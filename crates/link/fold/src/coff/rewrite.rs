@@ -2637,6 +2637,9 @@ fn synthesize<'a>(
     // The local COMDAT symbols' names of the local units copied, which two
     // copies mustn't share.
     let mut local_comdats: HashMap<Vec<u8>, u32> = HashMap::default();
+    // Each unit section's giver (member, section), by its section here: for
+    // the section checksums.
+    let mut given: HashMap<u32, (usize, SectionId)> = HashMap::default();
     for (k, &(m, u)) in placements.iter().enumerate() {
         let object = objects.get(m);
         let unit = &parsed[m].facts.units[u];
@@ -2657,7 +2660,9 @@ fn synthesize<'a>(
                 copy.relocations = Vec::new();
                 copy
             };
-            p.sections.insert(id.0, o.push_section(copy));
+            let new = o.push_section(copy);
+            given.insert(new.0, (m, id));
+            p.sections.insert(id.0, new);
         }
         let mut leader_named = false;
         for &id in &unit.symbols {
@@ -2844,9 +2849,63 @@ fn synthesize<'a>(
             .expect("a new object converts to big-obj");
     }
     tables::finish(&mut o, &table_fields);
+    synthesized_checksums(&mut o, &given, objects, &placements);
     o.sync_section_definitions();
     o.write_skeleton(HOLE)
         .expect("a synthesized member fits its format")
+}
+
+/// A member's `.chks64` of cl's form (8 bytes for each section), if it
+/// has one.
+fn checksums_of<'o>(object: &'o Object<'_>) -> Option<&'o [u8]> {
+    let s = object
+        .sections
+        .iter()
+        .find(|s| s.name.as_bytes() == b".chks64")?;
+    let b = s.bytes();
+    (b.len() == 8 * object.sections.len()).then_some(b)
+}
+
+/// A synthesized member's `.chks64`, if every member it was made from
+/// (`placements`') has one: each section's checksum its giver's (`given`)
+/// if it has the giver's bytes, else 0 (as [`checksums`] gives a changed
+/// member's). link.exe orders the copies of a section `/OPT:ICF` folds by
+/// these: without them, a synthesized member's copy led where the
+/// library's own member's did not (clang's compact libraries).
+fn synthesized_checksums(
+    o: &mut Object<'_>,
+    given: &HashMap<u32, (usize, SectionId)>,
+    objects: Objects<'_, '_>,
+    placements: &[(usize, usize)],
+) {
+    let mut members: Vec<usize> = placements.iter().map(|&(m, _)| m).collect();
+    members.sort_unstable();
+    members.dedup();
+    if members
+        .iter()
+        .any(|&m| checksums_of(objects.get(m)).is_none())
+    {
+        return;
+    }
+    let count = o.sections.len() + 1;
+    let mut data = Vec::with_capacity(8 * count);
+    for (j, s) in o.sections.iter().enumerate() {
+        let entry = given.get(&(j as u32)).and_then(|&(m, id)| {
+            let giver = objects.get(m);
+            let sums = checksums_of(giver)?;
+            (giver.sections[id.index()].bytes() == s.bytes())
+                .then(|| &sums[8 * id.index()..8 * id.index() + 8])
+        });
+        data.extend_from_slice(entry.unwrap_or(&[0; 8]));
+    }
+    // (And its own: 0.)
+    data.extend_from_slice(&[0; 8]);
+    let id = o.push_section(Section::new(
+        Name::new(b".chks64".to_vec()),
+        IMAGE_SCN_LNK_INFO | IMAGE_SCN_LNK_REMOVE,
+        SectionData::Bytes(Cow::Owned(data)),
+    ));
+    o.push_symbol(section_symbol(b".chks64", id, SectionDefinition::default()));
 }
 
 /// Where a synthesized member's copies of locals went.

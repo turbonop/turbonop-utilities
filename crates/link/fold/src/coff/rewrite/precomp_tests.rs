@@ -665,6 +665,64 @@ fn section_checksums_stay_for_the_sections_that_do() {
     }
 }
 
+/// A synthesized member has cl's .chks64 when its givers do: each section
+/// copied as it was has its giver's checksum (link.exe orders the copies
+/// `/OPT:ICF` folds by them), the others 0.
+#[test]
+fn synthesized_members_have_their_givers_checksums() {
+    let names = ["msvc-a.obj", "msvc-b.obj"];
+    let d = datas(&names);
+    let givers: Vec<Object<'_>> = d.iter().map(|x| object(x)).collect();
+    let sums = |o: &Object<'_>| -> Vec<u64> {
+        section(o, b".chks64")
+            .unwrap()
+            .bytes()
+            .chunks(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    };
+    let out = run(&names, &d, FOLD_LIBRARY);
+    let mut checked = 0;
+    for m in out.members.iter().filter(|m| m.synthesized) {
+        let mut data = m.data.to_vec();
+        for &(at, bytes) in &m.holes {
+            data[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        let o = object(&data);
+        // (Not the shared types' member: none of its sections is a giver's.)
+        if section(&o, b".debug$P").is_some() {
+            continue;
+        }
+        let new = sums(&o);
+        assert_eq!(new.len(), o.sections.len());
+        let mut kept = 0;
+        for (j, s) in o.sections.iter().enumerate() {
+            let name = s.name.as_bytes();
+            if name.starts_with(b".debug$") || name == b".chks64" || name == b".drectve" {
+                continue;
+            }
+            if new[j] == 0 {
+                continue;
+            }
+            // A nonzero checksum is a giver's, of a section of these bytes.
+            assert!(
+                givers.iter().any(|g| {
+                    let old = sums(g);
+                    g.sections.iter().enumerate().any(|(i, x)| {
+                        x.name.as_bytes() == name && x.bytes() == s.bytes() && old[i] == new[j]
+                    })
+                }),
+                "{}",
+                String::from_utf8_lossy(name)
+            );
+            kept += 1;
+        }
+        assert!(kept > 0);
+        checked += 1;
+    }
+    assert!(checked >= 1);
+}
+
 fn clustered(max: u32, weight: u64) -> Options<'static> {
     Options {
         precomp: Precomp::Clustered {

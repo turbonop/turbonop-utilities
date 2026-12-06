@@ -1477,6 +1477,13 @@ these choices and findings:
   takes its PDB's contribution CRCs from it, and without it
   `compare-images` labeled every contribution of a changed member
   differently, 28,064 failures for `llvm-nm` under `/OPT:REF`.)
+  A synthesized member gets one too when all its givers have one: each
+  section copied as it was has its giver's checksum, the others 0. link.exe
+  orders the copies `/OPT:ICF` folds by these checksums (one it computes
+  itself, of another kind, for a section without): before, a synthesized
+  member's copy of a folded vtable or unwind data led where the original
+  member's copy did, and its image differed from the one against the
+  build's own libraries (2026-12-06).
 - **Synthesized members (2.4)** name the same PCH, and their records that
   are shared are the PCH's; absorbed users' units go to the same
   synthesized members as everyone's (their key is the library's PCH now).
@@ -4369,7 +4376,7 @@ synthesized member that receives that code.
 | `.voltbl` | bytes, or symbol index | x64 `/volatileMetadata` (off by default in 14.52; ARM64 and ARM64EC write none): in a COMDAT associated with a function, its volatile accesses' offsets as bytes; outside COMDATs (`/Gy-`), records of `0xFFFFFFFF`, a symbol index, and offsets. Records move with their function. link.exe reads them only from objects with `@vol.md`, which synthesized members copy. lld-link writes no volatile metadata. |
 | `.retplne` | section number | cl `/d2guardretpoline` (`/guard:retpoline` includes the WDK's `guardcfw.h`, and with an empty one cl 14.52 rejects it, C1049; the `/Qspectre` options make none): `RetpolineV1\0`, then records of a size, a section number, and (kind, offset) pairs for the section's indirect calls, import jumps, and switch jumps. One table per object. Records move with their section. `link /guard:retpoline` makes dynamic relocations of them; lld-link has no `/guard:retpoline`. |
 | `.llvm_addrsig` (clang-cl) | ULEB128 symbol index | The address-significant symbols, for lld-link's ICF. Split as the `/guard` tables are. |
-| `.chks64` | per section | Dropped from every member turbonop-lib changes. Neither linker checks it in a full link (phase 0). Incremental linking is still to test. |
+| `.chks64` | per section | A changed member keeps the checksums of its sections that stay as they were (0 for the others); a synthesized member, when every member it was made from has one, gets each copied section's giver's checksum (0 for the others). Neither linker checks it in a full link (phase 0), but link.exe takes its PDB's contribution CRCs from it and orders the copies `/OPT:ICF` folds by it: without it, a synthesized member's copy of a folded vtable led where the library's own member's did (clang's compact libraries, 2026-12-06). Incremental linking is still to test. |
 | `.msvcjmc` | COMDAT already | Nothing to do. |
 | `.drectve` | directive | Stays in the original member. `/FAILIFMISMATCH` is also copied into synthesized members. `/EXPORT` of a folded symbol still resolves, through the synthesized member. |
 

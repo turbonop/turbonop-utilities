@@ -290,11 +290,11 @@ fn record_hash(
 /// apart (a hash and its flags together would take 32 bytes, padded).
 #[derive(Default)]
 struct HashedTable {
-    /// Each record's hash, but the first `skipped`'s.
+    /// Each record's hash and flags, but the first `skipped`'s.
     hashes: Vec<u128>,
     flags: Vec<u8>,
-    /// How many first records have flags but no hash here: another
-    /// source's (see [`Prehashed::with_shared_prefix`]).
+    /// How many first records have neither here: another source's (see
+    /// [`Prehashed::with_shared_prefix`]).
     skipped: usize,
 }
 
@@ -324,13 +324,21 @@ impl HashedTable {
     }
 
     fn len(&self) -> usize {
-        self.flags.len()
+        self.skipped + self.flags.len()
+    }
+
+    /// Record `i`'s flags (0 for one skipped).
+    fn flags_at(&self, i: usize) -> u8 {
+        i.checked_sub(self.skipped)
+            .and_then(|i| self.flags.get(i))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The hash of the record at `ti` (a type index), unless it is dropped.
     fn hash_of(&self, ti: u32) -> Option<u128> {
-        let i = (ti - 0x1000) as usize;
-        let h = *self.hashes.get(i.checked_sub(self.skipped)?)?;
+        let i = ((ti - 0x1000) as usize).checked_sub(self.skipped)?;
+        let h = *self.hashes.get(i)?;
         (self.flags.get(i)? & DROPPED == 0).then_some(h)
     }
 }
@@ -539,8 +547,7 @@ fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
             // (A table whose first records aren't hashed here: those
             // skipped, its hashes the rest's.)
             let from = list.skipped;
-            let flags = list.flags.get(from..).unwrap_or_default();
-            for (j, (&hash, &f)) in list.hashes.iter().zip(flags).enumerate() {
+            for (j, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate() {
                 let i = from + j;
                 if i < skip {
                     continue;
@@ -645,16 +652,15 @@ impl<'a> Prehashed<'a> {
         prefix: &[(u128, u8)],
         from: usize,
     ) -> Prehashed<'a> {
-        // (The prefix's flags only: its hashes are read from `prefix` as
-        // the rest are hashed, not copied: thousands of users of one
-        // header each copied its tens of thousands.)
+        // (Nothing of the prefix: its hashes are read from `prefix` as the
+        // rest are hashed, not copied (thousands of users of one header
+        // each copied its tens of thousands); its flags are its source's.)
         let n = prefix.len().min(head.len());
         let mut out = HashedTable {
             hashes: Vec::with_capacity(own.len()),
-            flags: Vec::with_capacity(n + own.len()),
+            flags: Vec::with_capacity(own.len()),
             skipped: n,
         };
-        out.flags.extend(prefix[..n].iter().map(|r| r.1));
         let mut refs = Vec::new();
         let hashed = (|| -> Result<(), String> {
             for r in &own {
@@ -1077,7 +1083,7 @@ fn number(
     });
     lap("shards");
     // 4. The winners in order, types and ids apart; their new indices.
-    let is_id = |&(s, t, i): &Place| table(s as usize, t).flags[i as usize] & ID != 0;
+    let is_id = |&(s, t, i): &Place| table(s as usize, t).flags_at(i as usize) & ID != 0;
     // Each shard's winners are in source order: each source gathers its
     // own from every shard, in parallel, and puts them in record order:
     // each one placed by its record's index (no sort: one source can hold
@@ -1192,7 +1198,7 @@ fn number(
                 types,
                 ids,
                 is_id: if matches!(sources[s], Source::Object(_) | Source::Prefixed { .. }) {
-                    a.flags[skip..].iter().map(|&f| f & ID != 0).collect()
+                    a.flags.iter().map(|&f| f & ID != 0).collect()
                 } else {
                     Vec::new()
                 },

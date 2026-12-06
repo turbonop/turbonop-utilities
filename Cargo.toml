@@ -47,6 +47,9 @@ bumpalo = "3.20"
 rustc-hash = "2.1"
 # A NUL or byte found with SIMD (already in the build: regex's).
 memchr = { version = "2.8", default-features = false }
+# A hash table whose entries keep their hashes, worked out elsewhere
+# (turbonop-hash's Names; already in the build: indexmap's).
+hashbrown = { version = "0.17", default-features = false }
 # The allocator of every native program and test (turbonop-global-alloc).
 # mimalloc 2 (the crate's default is 3): 3.3.2 crashes on Windows and macOS
 # reallocating a block another thread allocated (a String made on one

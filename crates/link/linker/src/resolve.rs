@@ -319,7 +319,7 @@ pub struct Resolved {
     /// The globals.
     pub globals: Vec<Global>,
     /// Each name's global.
-    pub names: Map<&'static [u8], u32>,
+    pub names: turbonop_hash::Names<'static, u32>,
     /// The entry point's global, if there is one.
     pub entry: Option<u32>,
     /// The configuration, with what the objects' directives added.
@@ -407,7 +407,7 @@ struct Linker {
     config: Config,
     files: Vec<File>,
     globals: Vec<Global>,
-    names: Map<&'static [u8], u32>,
+    names: turbonop_hash::Names<'static, u32>,
     libraries: Vec<Library>,
     /// The libraries' paths, lower case, so that each is searched once.
     library_paths: Set<String>,
@@ -470,12 +470,18 @@ struct Linker {
 
 impl Linker {
     fn intern(&mut self, name: &'static [u8]) -> u32 {
-        // (One lookup, the name hashed once, whether it's new or not.)
+        self.intern_hashed(name, turbonop_hash::name_hash(name))
+    }
+
+    /// [`Linker::intern`], of a name whose hash is `hash` (worked out
+    /// ahead, as its object was read).
+    fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> u32 {
+        // (One lookup, whether it's new or not.)
         let next = u32::try_from(self.globals.len()).expect("fewer than 4 billion symbols");
-        let g = match self.names.entry(name) {
-            std::collections::hash_map::Entry::Occupied(e) => return *e.get(),
-            std::collections::hash_map::Entry::Vacant(e) => *e.insert(next),
-        };
+        let (&g, found) = self.names.get_or_insert_with(hash, name, || next);
+        if found {
+            return g;
+        }
         // A function override's name (`f_$fo$`) that nothing defines is the
         // image's base (RVA 0), as link.exe makes it without /FUNCTIONOVERRIDE:
         // no library is searched for it, and an /ALTERNATENAME for it is not
@@ -539,7 +545,9 @@ impl Linker {
     fn add_file(&mut self, name: String, kind: LoadedKind) {
         let place = u32::try_from(self.files.len()).expect("fewer than 4 billion files");
         match kind {
-            LoadedKind::Object(object) => {
+            LoadedKind::Object(mut object) => {
+                let hashes = std::mem::take(&mut object.hashes);
+                let mut external = 0;
                 let n = object.symbols.len();
                 let mut globals = vec![NONE; n];
                 let mut kept = vec![true; object.sections.len()];
@@ -613,7 +621,12 @@ impl Linker {
                             idata = Some(IdataPiece::NullThunk(x.to_vec()));
                         }
                     }
-                    let g = self.intern(s.name);
+                    let hash = hashes
+                        .get(external)
+                        .copied()
+                        .unwrap_or_else(|| turbonop_hash::name_hash(s.name));
+                    external += 1;
+                    let g = self.intern_hashed(s.name, hash);
                     globals[i] = g;
                     self.define(g, place, &object, i, &mut kept, &name);
                 }
@@ -1648,7 +1661,7 @@ pub struct LtcgView<'a> {
     /// The globals.
     pub globals: &'a [Global],
     /// Each name's global.
-    pub names: &'a Map<&'static [u8], u32>,
+    pub names: &'a turbonop_hash::Names<'static, u32>,
     /// The entry point's global.
     pub entry: Option<u32>,
     /// The configuration, the objects' directives in it.
@@ -1925,7 +1938,7 @@ pub fn resolve_with(
         config,
         files: Vec::new(),
         globals: Vec::new(),
-        names: Map::default(),
+        names: turbonop_hash::Names::default(),
         libraries: Vec::new(),
         library_paths: Set::default(),
         next_library_order: 0,

@@ -139,9 +139,133 @@ impl Hasher for Hash {
     }
 }
 
+/// `name`'s hash for [`Names`]: keyed by the process's seed, as [`Map`]'s
+/// are; 32 bits, as [`Names`] keeps it beside each name.
+#[inline]
+pub fn name_hash(name: &[u8]) -> u32 {
+    let mut h = State::default().build_hasher();
+    h.write(name);
+    // (The high half: the fold's best mixed.)
+    u32::try_from(h.finish() >> 32).unwrap_or(0)
+}
+
+/// A table's 64-bit hash of a 32-bit one: the bucket from its low bits,
+/// the tag from its high (an odd multiplier carries every bit up).
+#[inline]
+fn spread(hash: u32) -> u64 {
+    u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Names (byte strings) to values, each name's [`name_hash`] kept beside
+/// it: a name whose hash was worked out ahead, on another thread, is
+/// found or added without hashing it again (nor are names rehashed as the
+/// table grows).
+#[derive(Clone, Debug)]
+pub struct Names<'a, V> {
+    table: hashbrown::HashTable<(u32, &'a [u8], V)>,
+}
+
+impl<V> Default for Names<'_, V> {
+    fn default() -> Self {
+        Self {
+            table: hashbrown::HashTable::new(),
+        }
+    }
+}
+
+impl<'a, V> Names<'a, V> {
+    /// How many names.
+    pub fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
+    }
+
+    /// `name`'s value (its hash `hash`, its [`name_hash`]).
+    #[inline]
+    pub fn get_hashed(&self, hash: u32, name: &[u8]) -> Option<&V> {
+        self.table
+            .find(spread(hash), |e| e.0 == hash && e.1 == name)
+            .map(|e| &e.2)
+    }
+
+    /// `name`'s value.
+    #[inline]
+    pub fn get(&self, name: &[u8]) -> Option<&V> {
+        self.get_hashed(name_hash(name), name)
+    }
+
+    /// Whether `name` is here.
+    pub fn contains_key(&self, name: &[u8]) -> bool {
+        self.get(name).is_some()
+    }
+
+    /// `name`'s value (its hash `hash`), and `true`; else `value()` added
+    /// for it, and `false`.
+    #[inline]
+    pub fn get_or_insert_with(
+        &mut self,
+        hash: u32,
+        name: &'a [u8],
+        value: impl FnOnce() -> V,
+    ) -> (&V, bool) {
+        match self.table.entry(
+            spread(hash),
+            |e| e.0 == hash && e.1 == name,
+            |e| spread(e.0),
+        ) {
+            hashbrown::hash_table::Entry::Occupied(e) => (&e.into_mut().2, true),
+            hashbrown::hash_table::Entry::Vacant(e) => {
+                (&e.insert((hash, name, value())).into_mut().2, false)
+            }
+        }
+    }
+
+    /// The names and their values, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &V)> {
+        self.table.iter().map(|e| (e.1, &e.2))
+    }
+}
+
+impl<V> std::ops::Index<&[u8]> for Names<'_, V> {
+    type Output = V;
+
+    /// `name`'s value; panics if `name` isn't here.
+    fn index(&self, name: &[u8]) -> &V {
+        self.get(name).expect("a name in the table")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names() {
+        let mut n: Names<'static, u32> = Names::default();
+        let words: Vec<&'static [u8]> = (0..50_000u32)
+            .map(|i| &*Box::leak(format!("?name{i}@@YAXXZ").into_bytes().into_boxed_slice()))
+            .collect();
+        for (i, w) in words.iter().enumerate() {
+            let i = u32::try_from(i).unwrap();
+            assert_eq!(n.get_or_insert_with(name_hash(w), w, || i), (&i, false));
+        }
+        assert_eq!(n.len(), words.len());
+        for (i, w) in words.iter().enumerate().step_by(97) {
+            let i = u32::try_from(i).unwrap();
+            assert_eq!(n.get(w), Some(&i));
+            assert_eq!(n.get_or_insert_with(name_hash(w), w, || 0), (&i, true));
+        }
+        assert!(!n.contains_key(b"?name50000@@YAXXZ"));
+        assert!(n.contains_key(b"?name0@@YAXXZ"));
+        assert_eq!(n[&b"?name7@@YAXXZ"[..]], 7);
+        // A hash that isn't the name's finds nothing (the name is compared).
+        assert_eq!(n.get_hashed(name_hash(b"x"), b"?name0@@YAXXZ"), None);
+        assert_eq!(n.iter().count(), words.len());
+    }
 
     #[test]
     fn maps_and_spread() {

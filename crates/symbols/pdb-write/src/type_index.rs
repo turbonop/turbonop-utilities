@@ -217,15 +217,17 @@ pub fn encode(entries: &[Entry]) -> Vec<u8> {
 }
 
 /// The member: an object for `machine` (the library's), of one section,
-/// `LNK_REMOVE`, holding `entries`; no symbols.
+/// `LNK_REMOVE`, holding `entries`; no symbols (an empty symbol table, and
+/// an empty string table after it: link.exe reads one).
 pub fn object(machine: u16, entries: &[Entry]) -> Vec<u8> {
     let data = encode(entries);
     let data_at: u32 = 20 + 40;
+    let table_at = data_at + u32::try_from(data.len()).unwrap_or(u32::MAX);
     let mut o = Vec::with_capacity(data_at as usize + data.len());
     o.extend_from_slice(&machine.to_le_bytes());
     o.extend_from_slice(&1u16.to_le_bytes()); // sections
     o.extend_from_slice(&0u32.to_le_bytes()); // time stamp
-    o.extend_from_slice(&0u32.to_le_bytes()); // symbol table
+    o.extend_from_slice(&table_at.to_le_bytes()); // symbol table
     o.extend_from_slice(&0u32.to_le_bytes()); // symbols
     o.extend_from_slice(&0u16.to_le_bytes()); // optional header
     o.extend_from_slice(&0u16.to_le_bytes()); // characteristics
@@ -240,6 +242,8 @@ pub fn object(machine: u16, entries: &[Entry]) -> Vec<u8> {
     o.extend_from_slice(&0u16.to_le_bytes());
     o.extend_from_slice(&CHARACTERISTICS.to_le_bytes());
     o.extend_from_slice(&data);
+    // (The string table: its size, 4, itself alone.)
+    o.extend_from_slice(&4u32.to_le_bytes());
     o
 }
 

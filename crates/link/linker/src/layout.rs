@@ -606,8 +606,8 @@ enum Part {
 
 /// What becomes of an object's section in the layout.
 enum Fate {
-    /// A chunk (the section, its alignment).
-    Chunk(u32, u32),
+    /// A chunk (the section, its alignment, its name's hash).
+    Chunk(u32, u32, u32),
     /// Discarded or folded: its group stays (name, characteristics,
     /// alignment).
     Discarded(&'static [u8], u32, u32),
@@ -690,10 +690,25 @@ pub fn layout(
     let mut first_chars: Map<Vec<u8>, u32> = Map::default();
     let user_merges: Vec<&[u8]> = config.merges.iter().map(|(a, _)| a.as_bytes()).collect();
     let guard_cf = config.guard_cf;
+    // (The input sections' names' hashes, found in parallel with their
+    // fates: `hint` gives the next call's, and `hashed` finds its partial
+    // section by it, without hashing the name again.)
+    let hint: std::cell::Cell<Option<u32>> = std::cell::Cell::new(None);
+    let mut hashed: turbonop_hash::Names<'static, Vec<(u32, usize)>> =
+        turbonop_hash::Names::default();
     let mut add = |name: &'static [u8], chars: u32, chunk: Chunk, chunks: &mut Vec<Chunk>| -> u32 {
         let chars = chars & scn::OUTPUT_MASK;
         let c = u32::try_from(chunks.len()).expect("fewer than 4 billion chunks");
         chunks.push(chunk);
+        let hash = hint.take();
+        if let Some(h) = hash
+            && let Some(&(_, p)) = hashed
+                .get_hashed(h, name)
+                .and_then(|v| v.iter().find(|e| e.0 == chars))
+        {
+            partials[p].1.push(c);
+            return c;
+        }
         let p = *partial_index.entry((name, chars)).or_insert_with(|| {
             // (A delay-load address table, written to as its DLL loads,
             // goes to .data as link.exe puts it, the rest of .didat to
@@ -722,6 +737,11 @@ pub fn layout(
             partials.push((key, Vec::new()));
             partials.len() - 1
         });
+        if let Some(h) = hash {
+            hashed
+                .get_mut_or_insert_with(h, name, Vec::new)
+                .push((chars, p));
+        }
         partials[p].1.push(c);
         c
     };
@@ -804,7 +824,11 @@ pub fn layout(
             let align = sec
                 .alignment()
                 .max(class_align.get(&key).copied().unwrap_or(1));
-            fates.push(Fate::Chunk(crate::n32(s), align));
+            fates.push(Fate::Chunk(
+                crate::n32(s),
+                align,
+                turbonop_hash::name_hash(sec.name),
+            ));
         }
         fates
     });
@@ -860,7 +884,7 @@ pub fn layout(
                 };
                 for fate in &fates[f] {
                     let s = match *fate {
-                        Fate::Chunk(s, _) => Some(s),
+                        Fate::Chunk(s, _, _) => Some(s),
                         _ => None,
                     };
                     let take = match part {
@@ -874,7 +898,8 @@ pub fn layout(
                     match *fate {
                         Fate::Discarded(name, chars, align) => discarded.push((name, chars, align)),
                         Fate::EmptyGroup(name, chars) => empty_groups.push((name, chars)),
-                        Fate::Chunk(s, align) => {
+                        Fate::Chunk(s, align, hash) => {
+                            hint.set(Some(hash));
                             let sec = &object.sections[s as usize];
                             let uninitialized =
                                 sec.characteristics & scn::CNT_UNINITIALIZED_DATA != 0;

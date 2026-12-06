@@ -224,6 +224,27 @@ impl<'a, V> Names<'a, V> {
         }
     }
 
+    /// `name`'s value (its hash `hash`), to change; `value()` added for it
+    /// first if it isn't here.
+    #[inline]
+    pub fn get_mut_or_insert_with(
+        &mut self,
+        hash: u32,
+        name: &'a [u8],
+        value: impl FnOnce() -> V,
+    ) -> &mut V {
+        match self.table.entry(
+            spread(hash),
+            |e| e.0 == hash && e.1 == name,
+            |e| spread(e.0),
+        ) {
+            hashbrown::hash_table::Entry::Occupied(e) => &mut e.into_mut().2,
+            hashbrown::hash_table::Entry::Vacant(e) => {
+                &mut e.insert((hash, name, value())).into_mut().2
+            }
+        }
+    }
+
     /// The names and their values, in no order.
     pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &V)> {
         self.table.iter().map(|e| (e.1, &e.2))
@@ -265,6 +286,12 @@ mod tests {
         // A hash that isn't the name's finds nothing (the name is compared).
         assert_eq!(n.get_hashed(name_hash(b"x"), b"?name0@@YAXXZ"), None);
         assert_eq!(n.iter().count(), words.len());
+        *n.get_mut_or_insert_with(name_hash(words[3]), words[3], || 0) += 100;
+        assert_eq!(n.get(words[3]), Some(&103));
+        assert_eq!(
+            *n.get_mut_or_insert_with(name_hash(b"new"), b"new", || 9),
+            9
+        );
     }
 
     #[test]

@@ -511,6 +511,11 @@ impl Project {
             }
             Edit::ToggleImport => {
                 u.import = match u.import {
+                    // (Half the time another function of the DLL: its
+                    // imports change, the DLLs it imports from don't.)
+                    Some(i) if r.one_in(2) => {
+                        Some((i + 1 + r.below(IMPORTS.len() - 1)) % IMPORTS.len())
+                    }
                     Some(_) => None,
                     None => Some(r.below(IMPORTS.len())),
                 }

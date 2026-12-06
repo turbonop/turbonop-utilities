@@ -66,10 +66,21 @@ impl Hash2 {
     }
 }
 
-/// The sections `/OPT:ICF` folds: for each, the section it is folded
-/// into (both as (file, section)). `live` says which sections are in the
+/// What `/OPT:ICF` folds (see [`fold`]).
+#[derive(Default)]
+pub struct Folds {
+    /// Each folded section's leader, the section it is folded into (both
+    /// as (file, section)).
+    pub folded: Map<(u32, u32), (u32, u32)>,
+    /// Each leader's class's largest alignment: the leader's (as link.exe
+    /// places main's unwind data on 8 bytes when handlers.obj's, aligned
+    /// on 8, is folded into it).
+    pub leaders: Map<(u32, u32), u32>,
+}
+
+/// The sections `/OPT:ICF` folds. `live` says which sections are in the
 /// image.
-pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
+pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     let started = std::time::Instant::now();
     // The candidates, in link order, and each one's associative sections:
     // file by file, in parallel.
@@ -175,7 +186,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         }
     }
     if candidates.len() < 2 {
-        return Map::default();
+        return Folds::default();
     }
 
     // Where a relocation of file `f` to its symbol `k` goes.
@@ -225,7 +236,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
     let gathered = started.elapsed();
     let parts = turbonop_par::map(&candidates, 64, |&(f, s)| {
         let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-            return ((0, 0), Vec::new());
+            return ((0, 0), Vec::new(), 1);
         };
         let sec = &object.sections[s as usize];
         let mut h = Hash2::new();
@@ -334,9 +345,16 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
                 hash_relocations(&mut h, kid, (f, s), false, &mut edges);
             }
         }
-        (h.digest(), edges)
+        (h.digest(), edges, sec.alignment())
     });
-    let (digests, edges): (Vec<Digest>, Vec<Vec<u32>>) = parts.into_iter().unzip();
+    let mut digests: Vec<Digest> = Vec::with_capacity(parts.len());
+    let mut edges: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
+    let mut aligns: Vec<u32> = Vec::with_capacity(parts.len());
+    for (d, e, a) in parts {
+        digests.push(d);
+        edges.push(e);
+        aligns.push(a);
+    }
     let hashed = started.elapsed();
 
     // The classes: candidates with the same digest, then split, round by
@@ -524,17 +542,26 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
         }
         at = end;
     }
+    // (And its class's largest alignment.)
     let leaders = turbonop_par::map(&classes, 64, |&(a, b)| {
         let members = &order[a as usize..b as usize];
-        members
+        let leader = members
             .iter()
             .copied()
             .min_by(|&x, &y| (name(x as usize), x).cmp(&(name(y as usize), y)))
-            .unwrap_or(members[0])
+            .unwrap_or(members[0]);
+        let align = members
+            .iter()
+            .map(|&i| aligns[i as usize])
+            .max()
+            .unwrap_or(1);
+        (leader, align)
     });
     let mut folded =
         turbonop_hash::map_with_capacity(classes.iter().map(|&(a, b)| (b - a) as usize).sum());
-    for (&(a, b), leader) in classes.iter().zip(leaders) {
+    let mut leader_aligns = turbonop_hash::map_with_capacity(classes.len());
+    for (&(a, b), (leader, align)) in classes.iter().zip(leaders) {
+        leader_aligns.insert(candidates[leader as usize], align);
         for &i in &order[a as usize..b as usize] {
             if i != leader {
                 folded.insert(candidates[i as usize], candidates[leader as usize]);
@@ -552,5 +579,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
             (started.elapsed() - refined).as_secs_f64() * 1e3,
         );
     }
-    folded
+    Folds {
+        folded,
+        leaders: leader_aligns,
+    }
 }

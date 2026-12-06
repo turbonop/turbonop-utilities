@@ -642,27 +642,19 @@ pub fn layout(
     // /OPT:ICF: each folded section's leader (which comes before it); then
     // the mark again, without the folded copies (what only they referred
     // to isn't kept, as link.exe doesn't keep it).
-    let folded = if config.icf() {
+    let crate::icf::Folds {
+        folded,
+        leaders: class_align,
+    } = if config.icf() {
         let f = crate::icf::fold(r, &live.sections);
         note("ICF");
         f
     } else {
-        Map::default()
+        crate::icf::Folds::default()
     };
     if !folded.is_empty() {
         live = mark(r, &graph, roots, &folded);
         note("mark again");
-    }
-    let leaders: turbonop_hash::Set<(u32, u32)> = folded.values().copied().collect();
-    // Each leader's alignment: the largest of its class (as link.exe places
-    // main's unwind data on 8 bytes when handlers.obj's, aligned on 8, is
-    // folded into it).
-    let mut class_align: Map<(u32, u32), u32> = Map::default();
-    for (&(f, s), &leader) in &folded {
-        if let FileKind::Object { object, .. } = &r.files[f as usize].kind {
-            let a = class_align.entry(leader).or_insert(1);
-            *a = (*a).max(object.sections[s as usize].alignment());
-        }
     }
     let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
         .merges
@@ -794,7 +786,7 @@ pub fn layout(
             }
             if let Some((Selection::Associative(parent), _)) = sec.comdat
                 && folded.contains_key(&(key.0, parent))
-                && !leaders.contains(&key)
+                && !class_align.contains_key(&key)
             {
                 // A folded section's unwind data goes with it (unless other
                 // copies' unwind data was folded into it).

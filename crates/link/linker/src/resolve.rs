@@ -1635,8 +1635,9 @@ impl Linker {
 
 /// A command-line input, read.
 enum Input {
-    /// An object or import object.
-    Loaded(LoadedKind),
+    /// An object or import object, and its full path as shown (for
+    /// LNK4042).
+    Loaded(LoadedKind, String),
     /// A library (searched later), found here.
     Library(PathBuf),
     /// A compiled resource file.
@@ -2058,23 +2059,42 @@ pub fn resolve_with(
         Ok(match identify(data) {
             InputKind::Library => Input::Library(p),
             InputKind::Resources => Input::Resources(data),
-            _ => Input::Loaded(match load(data, path)? {
-                LoadedKind::Il { data, .. } => LoadedKind::Il {
-                    data,
-                    path: Some(p),
-                },
-                kind => kind,
-            }),
+            _ => {
+                // (Its full path here, on every core: a call to the
+                // file system each.)
+                let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+                let shown = full.display().to_string();
+                let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+                Input::Loaded(
+                    match load(data, path)? {
+                        LoadedKind::Il { data, .. } => LoadedKind::Il {
+                            data,
+                            path: Some(p),
+                        },
+                        kind => kind,
+                    },
+                    shown,
+                )
+            }
         })
     });
+    // (Room for the objects' names at once, rather than growing to it: a
+    // bound, from their external symbols, that touches no memory.)
+    let externals: usize = read
+        .iter()
+        .map(|r| match r {
+            Ok(Input::Loaded(LoadedKind::Object(o), _)) => o.hashes.len(),
+            _ => 0,
+        })
+        .sum();
+    l.globals.reserve(externals);
+    l.hashes.reserve(externals);
+    l.pending.reserve(externals);
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
     for (path, r) in inputs.iter().zip(read) {
         match r {
-            Ok(Input::Loaded(kind)) => {
-                let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
-                let shown = full.display().to_string();
-                let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+            Ok(Input::Loaded(kind, shown)) => {
                 if !objects_seen.insert(shown.to_ascii_lowercase()) {
                     l.errors.push(
                         LinkError::warning(

@@ -130,7 +130,7 @@ def comdat_entries(turbonop_lib, library, env, cwd):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("turbonop-lib")
+    ap.add_argument("turbonop_lib", metavar="turbonop-lib")
     ap.add_argument("--work")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()

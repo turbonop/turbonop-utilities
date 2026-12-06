@@ -134,7 +134,7 @@ class Runner:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("turbonop-lib")
+    ap.add_argument("turbonop_lib", metavar="turbonop-lib")
     ap.add_argument("--work")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--inputs-from", help="the turbonop-lib.exe that makes x1 and x2")

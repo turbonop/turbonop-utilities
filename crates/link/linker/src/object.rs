@@ -163,6 +163,11 @@ pub struct Object {
     pub sections: Vec<Section>,
     /// The symbols, one per symbol table record.
     pub symbols: Vec<Symbol>,
+    /// The external symbols' names' hashes ([`turbonop_hash::name_hash`]),
+    /// in order: worked out as the object is read (on the thread that
+    /// reads it), for the link's table of names. Taken (emptied) once the
+    /// object's symbols are in the table.
+    pub hashes: Vec<u32>,
     /// For each COMDAT section, the symbol index of its leader (the first
     /// symbol after its section symbol in it); `u32::MAX` otherwise.
     pub comdat_leaders: Vec<u32>,
@@ -361,10 +366,16 @@ impl Object {
                 aux: u8::try_from(s.aux_count()).unwrap_or(u8::MAX),
             };
         }
+        let hashes = symbols
+            .iter()
+            .filter(|s| s.is_external())
+            .map(|s| turbonop_hash::name_hash(s.name))
+            .collect();
         Ok(Object {
             machine: file.machine(),
             sections,
             symbols,
+            hashes,
             comdat_leaders,
             directives,
             feat_00,

@@ -232,10 +232,6 @@ when they're ready. What's left:
   watch, kill and end, from Rust) passes there. The test says which wait
   timed out, the last events, and procupine's stderr; its live part is
   skipped on macOS until that's found and fixed.
-- **"ancestors dimmed" on Windows.** The extension's test of that name
-  failed once on CI's Windows runner (in #54, which touched no
-  Procupine code) and passed on its rerun: a race, likely the view's
-  update and the test's read of it.
 - **The system's CPU on macOS.** In `turbonop-process`'s live
   `cpu_usage` test on CI's macOS runner, the system's CPU share over a
   300 ms busy loop was once 0 (this process's own share was right): the
@@ -2141,13 +2137,42 @@ exports (and its x64 import library, byte for byte, and export object),
 delay loading, resources; with `/DEBUG /INCREMENTAL:NO`, the
 same but for the PDB's GUID, age, and name.
 
-- **The PDB's IPI isn't the same from one link to the next** (seen on a
-  /Z7 link of clang, 2026-12-05): about 49,000 `LF_UDT_MOD_SRC_LINE`
-  records' module field is 0 in one link and 1 in the next, the same
-  inputs. Each kept UDT's source line is "the first source's"
-  (`merge.rs`, `src_lines`), and `pdb.rs` takes the module from that
-  source (0: a source of no module). Find what makes the source differ
-  between runs. TPI and the other streams are the same.
+- **ICF's leader among copies in turbonop-lib's synthesized members**
+  (found 2026-12-05). Linked against the /Z7 clang build's libraries
+  re-archived `compact` (and `compact pch=`), the image is the same size
+  as link.exe's but one vtable class's leader differs:
+  `??_7FixItOptions`, `??_7ModuleFileExtensionWriter` and
+  `??_7ProgramPointTag` fold in both; turbonop-link keeps the copy first
+  in the image (Writer's, in TestModuleFileExtension.cpp.obj), link.exe
+  the copy in `clangStaticAnalyzerCheckers`' synthesized
+  `turbonop-lib1-ff7ed3e3cab2.obj`, placed much later in .rdata. With the
+  build's own libraries the two agree, so the rule for which copy leads
+  (load order? the COMDAT's selection or symbol in the synthesized
+  member?) needs a fixture. The scripts: `X:\cl\ident-nd.cmd` on the
+  ThreadRipper, maps by `one-map.cmd`, compared by `mapdiff.py`.
+- **Speed and working set, what's left** (2026-12-05; see
+  docs/turbonop-link-speed.md):
+  - Without /DEBUG (1.75 s for clang; link.exe 9.5 s), the link is
+    bound by its main thread. Resolve spends 0.33 s adding symbols (hash
+    probes that miss the cache; `Global` is 56 bytes, so a hot/cold split
+    or 48 bytes might help) and 0.23 s waiting on chains of library
+    members, each a 0.7 ms parse that is mostly page faults. Layout's
+    chunks hash each section's name serially (0.13 s; hashing in the
+    parallel fates would help).
+  - With /DEBUG the types are the critical path: the write waits about
+    0.4 s for them. Moving work earlier, into resolve, only moved the
+    contention (see "Tried, and not kept").
+  - Peak working set is on par with link.exe's (15.5 GB and 15.3 GB for
+    /Z7 clang; private 8.5 GB and 8.85 GB). Possible further cuts: the
+    merge's per-record state (a u128 hash, flags, a bin entry, an index:
+    25 to 45 bytes for each of about 100 million input records), and
+    trimming input pages from the working set once their last use is past
+    (`VirtualUnlock` of unlocked pages drops them; re-touching them costs
+    soft faults).
+- The IPI difference between two links of /Z7 clang (`LF_UDT_MOD_SRC_LINE`
+  records' module 0 in one, 1 in the other) came only from the two links'
+  different output names (a.pdb, b.pdb): with the same names, the PDBs
+  are byte-identical.
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), the "Creating

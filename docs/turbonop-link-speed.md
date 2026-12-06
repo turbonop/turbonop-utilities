@@ -80,6 +80,81 @@ The server's relink is a full link, byte-identical to a cold one, and
 already faster than link.exe's incremental relink. There's no padding and
 no thunks, and it never falls back.
 
+### Without /DEBUG
+
+The same clang, from the `/Z7` build (`build-z7`, its own response
+file), linked with `/DEBUG:NONE` (so `/OPT:REF /OPT:ICF`), on the
+ThreadRipper's Dev Drive, outputs left in place; medians of three:
+
+| | link | peak working set |
+|---|---|---|
+| link.exe 14.52 | 9.5–9.9 s | 2.94 GB |
+| link.exe 14.29 | 9.0 s | 2.92 GB |
+| turbonop-link, 2026-12-05 evening | 2.17 s | 2.70 GB |
+| turbonop-link, after #248 | 1.77 s | 2.75 GB |
+
+What #248 changed: names hashed as their objects are read (in parallel)
+and the table of names keeping the hashes (resolve 940 → 740 ms);
+libraries' indexes built on threads of their own; ICF's rounds looking
+again only at classes whose targets changed class (115 → 55 ms); the
+mark's graph built once, in parallel, for both marks (layout 740 →
+665 ms); base relocation sites found in parallel (92 → 31 ms). The link
+is serial-bound: 8 threads link as fast as 32 (1.87 s and 1.89 s), and
+the main thread is busy for 1.79 s of the worker's 1.9 s. Of resolve's
+0.74 s, 0.33 s is adding symbols to the table (hash probes that miss the
+cache) and 0.23 s is waiting for library members to be parsed.
+
+### turbonop-lib's compact libraries
+
+The `/Z7` build's 276 libraries (8.13 GiB) were archived again by their
+own archiver commands with turbonop-lib (`tools/turbonop-lib/corpus/pchlib.py
+archive`, 0 errors or warnings): `compact` is 6.40 GiB (21% smaller), and
+`compact pch=` (with the build's 8 PCH objects outside the libraries) is
+4.73 GiB (42% smaller). clang was linked against each set, from the same
+directory, with the libraries' paths changed (2026-12-05, medians of
+three; turbonop-link at the PDB work's head, #247, for /DEBUG; peak
+working set of the linker's processes):
+
+| | /DEBUG | | /DEBUG:NONE | |
+|---|---|---|---|---|
+| | link.exe 14.52 | turbonop-link | link.exe 14.52 | turbonop-link |
+| the build's libraries | 26.7 s, 15.3 GB | 6.4 s, 15.6 GB | 9.9 s, 2.94 GB | 2.03 s, 2.70 GB |
+| `compact` | 23.7 s, 12.0 GB | 6.1 s, 13.2 GB | 9.4 s, 2.86 GB | 1.88 s, 2.58 GB |
+| `compact pch=` | 18.4 s, 8.7 GB | 5.5 s, 10.6 GB | 9.5 s, 2.86 GB | 1.88 s, 2.55 GB |
+
+Compact libraries help where there are types to merge: with /DEBUG,
+`compact pch=` saves turbonop-link 14% of its time and 32% of its working
+set (link.exe 31% and 43%). Without /DEBUG they save 7%: the code is
+nearly all still there, only folded copies and duplicate members fewer.
+An incremental relink reads only what changed. After an edit inside a
+library (StringRef.cpp's object in LLVMSupport.lib, its library archived
+again: lib.exe 0.17 s, turbonop-lib `compact` 0.23 s), the patch takes the
+one member that changed with either set: 0.27–0.31 s with the build's
+libraries, 0.32–0.34 s with compact ones, against 11 s for a full link.
+(Before the library's precompiled header's object was known to the
+state, a patch of any `/Yu` member of LLVM's libraries fell back to a
+full link.) Of the compact library's members the link takes, rebuilding
+it changed only the edited one (the patch found one object changed, and
+the library's layout the same).
+
+turbonop-link's images are link.exe's byte for byte against the build's
+libraries (with and without /DEBUG, after #248), but not yet against
+compact ones: one ICF leader among copies in a synthesized member differs
+(TODO.md).
+
+What compact libraries could do next (docs/turbonop-link-incremental.md,
+"With turbonop-lib": an index member of work done at archive time) is
+measured now. In clang's /DEBUG link the `/Yu` objects' records are
+hashed for the merge in 16.6 CPU-seconds (about 0.5 s on every core;
+`with_shared_prefix`: 5.1 s finding the records' type indices, 3 to 4 s
+hashing, 3.9 s binning), and the types are the link's critical path: the
+write waits 0.4 s for them. Each record's merge hash (its kind and bytes,
+its indices replaced by their targets' hashes) depends only on its
+object and its precompiled header, so turbonop-lib could store it per
+member. That would save turbonop-link up to about 0.4 to 0.5 s of 6.4 s
+(6 to 8%), and the CPU to other work. Names' hashes for resolve are
+already found in parallel, so an index of them would save little.
+
 ## What it took
 
 - **A work queue that shuffled instead of working** (#167). The type
@@ -191,6 +266,27 @@ no thunks, and it never falls back.
   found these.
 
 ## Tried, and not kept
+
+- **Fewer or more warm threads** (2026-12-05, /DEBUG): the threads that
+  touch and hash type sections during resolve, 4, 8 or 16: medians of
+  6.75, 6.75 and 6.76 s (four runs each). Kept at 8.
+
+- **Finding the type sections' records during resolve** (2026-12-05,
+  /DEBUG): the warm threads split each `.debug$T` into records as its
+  object loaded, and the type sources took them (269 ms of finding
+  records off the types' path). The same PDB, but no faster (6.55 s
+  against 6.60 s, medians of four, ±0.25 s): resolve slowed by about as
+  much as the types gained, its page faults and the records' contending.
+
+- **Parsing the next library's members ahead of its walk** (2026-12-05,
+  without /DEBUG): the walk of a library waits for members to be parsed,
+  0.23 s in all, 0.15 s of it for each walk's first member (276 walks).
+  Parsing the 8 members the next library's walk would likely start with,
+  on helpers with nothing else to do, cut the first members' wait to
+  0.07 s but not the total: the wait moved to later members. The walk
+  waits on chains (a member's undefined symbols lead to the next member,
+  known only once it's parsed), each link a parse of about 0.7 ms, mostly
+  page faults. Fewer threads don't help either (8 as fast as 32).
 
 - **Finishing the module streams in parallel:** slower (14.00 s against
   13.56 s), page faults again. Tried again on 2026-12-04: still 0.23 s

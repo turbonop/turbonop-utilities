@@ -1242,6 +1242,7 @@ dependencies = [
 name = "turbonop-hash"
 version = "0.0.7"
 dependencies = [
+ "hashbrown",
  "turbonop-global-alloc",
 ]
 

@@ -301,7 +301,7 @@ struct Library {
     archive: Archive<'static>,
     /// Each symbol's member (its header's offset), the first member that
     /// defines it.
-    index: std::sync::Arc<Map<&'static [u8], u64>>,
+    index: LibraryIndex,
     loaded: Set<u64>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
@@ -312,6 +312,45 @@ struct Library {
     ordinals: Option<Map<u64, u32>>,
 }
 
+/// A library's index (see [`Library`]): built on a thread of its own from
+/// when the library is added (while other files are read and added),
+/// until a walk of it first needs it.
+struct LibraryIndex {
+    building: Option<std::thread::JoinHandle<turbonop_hash::Names<'static, u64>>>,
+    built: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
+}
+
+impl LibraryIndex {
+    /// Starts building `archive`'s index.
+    fn start(archive: Archive<'static>) -> LibraryIndex {
+        let building = std::thread::spawn(move || {
+            let symbols = archive.symbols();
+            // (The names hashed on every core; each found in the order
+            // the index has them, the first member that defines a name
+            // its.)
+            let hashes = turbonop_par::map(&symbols, 4096, |s| turbonop_hash::name_hash(s.name));
+            let mut index = turbonop_hash::Names::default();
+            for (s, &hash) in symbols.iter().zip(&hashes) {
+                index.get_or_insert_with(hash, s.name, || s.member);
+            }
+            index
+        });
+        LibraryIndex {
+            building: Some(building),
+            built: std::sync::Arc::default(),
+        }
+    }
+
+    /// The index, once built (waited for).
+    fn get(&mut self) -> &std::sync::Arc<turbonop_hash::Names<'static, u64>> {
+        if let Some(h) = self.building.take() {
+            self.built =
+                std::sync::Arc::new(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        &self.built
+    }
+}
+
 /// The link after symbol resolution.
 pub struct Resolved {
     /// The loaded files, in order (their place is their index).
@@ -319,7 +358,7 @@ pub struct Resolved {
     /// The globals.
     pub globals: Vec<Global>,
     /// Each name's global.
-    pub names: Map<&'static [u8], u32>,
+    pub names: turbonop_hash::Names<'static, u32>,
     /// The entry point's global, if there is one.
     pub entry: Option<u32>,
     /// The configuration, with what the objects' directives added.
@@ -410,7 +449,10 @@ struct Linker {
     config: Config,
     files: Vec<File>,
     globals: Vec<Global>,
-    names: Map<&'static [u8], u32>,
+    names: turbonop_hash::Names<'static, u32>,
+    /// Each global's name's hash ([`turbonop_hash::name_hash`]), by
+    /// global: for the libraries' indexes.
+    hashes: Vec<u32>,
     libraries: Vec<Library>,
     /// The libraries' paths, lower case, so that each is searched once.
     library_paths: Set<String>,
@@ -473,12 +515,19 @@ struct Linker {
 
 impl Linker {
     fn intern(&mut self, name: &'static [u8]) -> u32 {
-        // (One lookup, the name hashed once, whether it's new or not.)
+        self.intern_hashed(name, turbonop_hash::name_hash(name))
+    }
+
+    /// [`Linker::intern`], of a name whose hash is `hash` (worked out
+    /// ahead, as its object was read).
+    fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> u32 {
+        // (One lookup, whether it's new or not.)
         let next = u32::try_from(self.globals.len()).expect("fewer than 4 billion symbols");
-        let g = match self.names.entry(name) {
-            std::collections::hash_map::Entry::Occupied(e) => return *e.get(),
-            std::collections::hash_map::Entry::Vacant(e) => *e.insert(next),
-        };
+        let (&g, found) = self.names.get_or_insert_with(hash, name, || next);
+        if found {
+            return g;
+        }
+        self.hashes.push(hash);
         // A function override's name (`f_$fo$`) that nothing defines is the
         // image's base (RVA 0), as link.exe makes it without /FUNCTIONOVERRIDE:
         // no library is searched for it, and an /ALTERNATENAME for it is not
@@ -518,9 +567,13 @@ impl Linker {
             }
         }
         self.add_file(name, kind);
+        // (A member's place among its library's members of its name is
+        // only the incremental state's: finding it reads every member's
+        // header, pages all through a large library.)
         let ordinal = self
             .loading_from
             .zip(self.loading_member)
+            .filter(|_| self.config.turbonop.incremental)
             .map(|(lib, member)| {
                 let l = &mut self.libraries[lib as usize];
                 let archive = &l.archive;
@@ -541,7 +594,9 @@ impl Linker {
     fn add_file(&mut self, name: String, kind: LoadedKind) {
         let place = u32::try_from(self.files.len()).expect("fewer than 4 billion files");
         match kind {
-            LoadedKind::Object(object) => {
+            LoadedKind::Object(mut object) => {
+                let hashes = std::mem::take(&mut object.hashes);
+                let mut external = 0;
                 let n = object.symbols.len();
                 let mut globals = vec![NONE; n];
                 let mut kept = vec![true; object.sections.len()];
@@ -615,7 +670,12 @@ impl Linker {
                             idata = Some(IdataPiece::NullThunk(x.to_vec()));
                         }
                     }
-                    let g = self.intern(s.name);
+                    let hash = hashes
+                        .get(external)
+                        .copied()
+                        .unwrap_or_else(|| turbonop_hash::name_hash(s.name));
+                    external += 1;
+                    let g = self.intern_hashed(s.name, hash);
                     globals[i] = g;
                     self.define(g, place, &object, i, &mut kept, &name);
                 }
@@ -999,23 +1059,16 @@ impl Linker {
                 return None;
             }
         };
-        let start = std::time::Instant::now();
-        let symbols = archive.symbols();
-        let mut index = turbonop_hash::map_with_capacity(symbols.len());
-        for s in symbols {
-            index.entry(s.name).or_insert(s.member);
-        }
         self.libraries.push(Library {
             order,
             path,
             archive,
-            index: std::sync::Arc::new(index),
+            index: LibraryIndex::start(archive),
             loaded: Set::default(),
             parsed: Map::default(),
             ordinals: None,
             default,
         });
-        self.t_index += start.elapsed();
         Some(self.libraries.len() - 1)
     }
 
@@ -1359,12 +1412,21 @@ impl Linker {
                 let mut pending = std::mem::take(&mut self.pending);
                 pending.retain(|&g| self.wanted(&self.globals[g as usize]));
                 self.pending = pending;
+                let waited = std::time::Instant::now();
+                self.libraries[lib].index.get();
+                self.t_index += waited.elapsed();
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];
                     let mut seen = Set::default();
                     self.pending
                         .iter()
-                        .filter_map(|&g| library.index.get(self.globals[g as usize].name).copied())
+                        .filter_map(|&g| {
+                            library
+                                .index
+                                .built
+                                .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                                .copied()
+                        })
                         .filter(|m| !library.loaded.contains(m) && seen.insert(*m))
                         .collect()
                 };
@@ -1375,7 +1437,7 @@ impl Linker {
                 let library = &mut self.libraries[lib];
                 let done = std::mem::take(&mut library.parsed);
                 prefetch.begin(Session {
-                    index: library.index.clone(),
+                    index: library.index.built.clone(),
                     archive: library.archive,
                     path: library.path.display().to_string().into(),
                     queue: first
@@ -1393,7 +1455,7 @@ impl Linker {
                     started: done.keys().copied().collect(),
                     done,
                 });
-                let index = library.index.clone();
+                let index = library.index.built.clone();
                 self.walk(lib, &index, prefetch, &mut loaded_any);
                 self.libraries[lib].parsed = prefetch.end();
             }
@@ -1421,7 +1483,7 @@ impl Linker {
     fn walk(
         &mut self,
         lib: usize,
-        index: &Map<&'static [u8], u64>,
+        index: &turbonop_hash::Names<'static, u64>,
         prefetch: &Prefetch,
         loaded_any: &mut bool,
     ) {
@@ -1433,7 +1495,9 @@ impl Linker {
             if !self.wanted(&self.globals[g as usize]) {
                 continue;
             }
-            let Some(&member) = index.get(self.globals[g as usize].name) else {
+            let Some(&member) =
+                index.get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+            else {
                 continue;
             };
             if self.libraries[lib].loaded.contains(&member) {
@@ -1577,8 +1641,9 @@ impl Linker {
 
 /// A command-line input, read.
 enum Input {
-    /// An object or import object.
-    Loaded(LoadedKind),
+    /// An object or import object, and its full path as shown (for
+    /// LNK4042).
+    Loaded(LoadedKind, String),
     /// A library (searched later), found here.
     Library(PathBuf),
     /// A compiled resource file.
@@ -1650,7 +1715,7 @@ pub struct LtcgView<'a> {
     /// The globals.
     pub globals: &'a [Global],
     /// Each name's global.
-    pub names: &'a Map<&'static [u8], u32>,
+    pub names: &'a turbonop_hash::Names<'static, u32>,
     /// The entry point's global.
     pub entry: Option<u32>,
     /// The configuration, the objects' directives in it.
@@ -1692,7 +1757,7 @@ struct PrefetchState {
 
 /// One walk of a library, as [`Prefetch`] parses its members.
 struct Session {
-    index: std::sync::Arc<Map<&'static [u8], u64>>,
+    index: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
     archive: Archive<'static>,
     path: std::sync::Arc<str>,
     /// The members to parse, the walk's first.
@@ -1745,7 +1810,7 @@ impl Prefetch {
         generation: u64,
         archive: Archive<'static>,
         path: &str,
-        index: &Map<&'static [u8], u64>,
+        index: &turbonop_hash::Names<'static, u64>,
     ) {
         PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let parsed = match archive.member_at_offset(offset) {
@@ -1759,9 +1824,10 @@ impl Prefetch {
         };
         let mut next = Vec::new();
         if let Ok((_, LoadedKind::Object(object))) = &parsed {
-            for sym in &object.symbols {
+            let externals = object.symbols.iter().filter(|s| s.is_external());
+            for (sym, &hash) in externals.zip(&object.hashes) {
                 if matches!(sym.kind, SymbolKind::Undefined | SymbolKind::Weak { .. })
-                    && let Some(&m) = index.get(sym.name)
+                    && let Some(&m) = index.get_hashed(hash, sym.name)
                 {
                     next.push(m);
                 }
@@ -1927,7 +1993,8 @@ pub fn resolve_with(
         config,
         files: Vec::new(),
         globals: Vec::new(),
-        names: Map::default(),
+        names: turbonop_hash::Names::default(),
+        hashes: Vec::new(),
         libraries: Vec::new(),
         library_paths: Set::default(),
         next_library_order: 0,
@@ -1998,23 +2065,42 @@ pub fn resolve_with(
         Ok(match identify(data) {
             InputKind::Library => Input::Library(p),
             InputKind::Resources => Input::Resources(data),
-            _ => Input::Loaded(match load(data, path)? {
-                LoadedKind::Il { data, .. } => LoadedKind::Il {
-                    data,
-                    path: Some(p),
-                },
-                kind => kind,
-            }),
+            _ => {
+                // (Its full path here, on every core: a call to the
+                // file system each.)
+                let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+                let shown = full.display().to_string();
+                let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+                Input::Loaded(
+                    match load(data, path)? {
+                        LoadedKind::Il { data, .. } => LoadedKind::Il {
+                            data,
+                            path: Some(p),
+                        },
+                        kind => kind,
+                    },
+                    shown,
+                )
+            }
         })
     });
+    // (Room for the objects' names at once, rather than growing to it: a
+    // bound, from their external symbols, that touches no memory.)
+    let externals: usize = read
+        .iter()
+        .map(|r| match r {
+            Ok(Input::Loaded(LoadedKind::Object(o), _)) => o.hashes.len(),
+            _ => 0,
+        })
+        .sum();
+    l.globals.reserve(externals);
+    l.hashes.reserve(externals);
+    l.pending.reserve(externals);
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
     for (path, r) in inputs.iter().zip(read) {
         match r {
-            Ok(Input::Loaded(kind)) => {
-                let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
-                let shown = full.display().to_string();
-                let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+            Ok(Input::Loaded(kind, shown)) => {
                 if !objects_seen.insert(shown.to_ascii_lowercase()) {
                     l.errors.push(
                         LinkError::warning(

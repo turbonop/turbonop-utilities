@@ -512,9 +512,13 @@ impl Linker {
             }
         }
         self.add_file(name, kind);
+        // (A member's place among its library's members of its name is
+        // only the incremental state's: finding it reads every member's
+        // header, pages all through a large library.)
         let ordinal = self
             .loading_from
             .zip(self.loading_member)
+            .filter(|_| self.config.turbonop.incremental)
             .map(|(lib, member)| {
                 let l = &mut self.libraries[lib as usize];
                 let archive = &l.archive;

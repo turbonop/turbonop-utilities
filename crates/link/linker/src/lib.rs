@@ -32,6 +32,7 @@ pub mod pdb;
 pub mod resolve;
 pub mod resources;
 pub mod rich;
+pub mod warm;
 pub mod write;
 
 /// What a link sets for the whole process, from its command line: the

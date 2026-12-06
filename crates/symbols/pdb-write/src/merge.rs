@@ -103,7 +103,8 @@ impl<'a> FromIterator<&'a [u8]> for Records<'a> {
 /// A source's new indices.
 #[derive(Clone, Debug, Default)]
 pub struct IndexMap {
-    /// For an object, every record's; for a PDB, its TPI records'.
+    /// For an object, every record's (but its [`IndexMap::prefix`]'s); for
+    /// a PDB, its TPI records'.
     pub types: Vec<u32>,
     /// For a PDB, its IPI records' (empty for an object).
     pub ids: Vec<u32>,
@@ -113,6 +114,19 @@ pub struct IndexMap {
     /// Why the source's records couldn't be merged, if they couldn't (its
     /// symbols' indices are then all 0, `T_NOTYPE`).
     pub error: Option<String>,
+    /// For an object whose first records are a precompiled header's merged
+    /// once ([`Prehashed::with_shared_prefix`]): their indices, one list
+    /// for all the header's users; `types` and `is_id` the rest's.
+    pub prefix: Option<std::sync::Arc<Prefix>>,
+}
+
+/// A shared prefix's records' new indices (see [`IndexMap::prefix`]).
+#[derive(Clone, Debug, Default)]
+pub struct Prefix {
+    pub types: Vec<u32>,
+    pub is_id: Vec<bool>,
+    /// The source whose first records they are (by place).
+    pub from: usize,
 }
 
 impl IndexMap {
@@ -122,12 +136,31 @@ impl IndexMap {
         if ti < 0x1000 {
             return ti;
         }
+        let local = (ti - 0x1000) as usize;
+        if let Some(p) = &self.prefix {
+            return match p.types.get(local) {
+                Some(&v) => v,
+                None => self.types.get(local - p.types.len()).copied().unwrap_or(0),
+            };
+        }
         let table = if id && !self.ids.is_empty() {
             &self.ids
         } else {
             &self.types
         };
-        table.get((ti - 0x1000) as usize).copied().unwrap_or(0)
+        table.get(local).copied().unwrap_or(0)
+    }
+
+    /// An object's record `local`'s new index and whether it's an id.
+    fn index_at(&self, local: usize) -> Option<(bool, u32)> {
+        match &self.prefix {
+            Some(p) if local < p.types.len() => Some((p.is_id[local], p.types[local])),
+            Some(p) => {
+                let i = local - p.types.len();
+                Some((*self.is_id.get(i)?, *self.types.get(i)?))
+            }
+            None => Some((*self.is_id.get(local)?, *self.types.get(local)?)),
+        }
     }
 }
 
@@ -319,6 +352,33 @@ fn object_record<'a>(source: &Source<'a>, i: usize) -> Option<&'a [u8]> {
             }
         }
         _ => None,
+    }
+}
+
+/// Each map whose source's first records are another's (a precompiled
+/// header's users': see [`Prehashed::with_shared_prefix`]) given that
+/// source's indices of them: one list for each header, made from its map
+/// as it is now.
+fn share_prefixes(maps: &mut [IndexMap], pre: &[Option<&Prehashed<'_>>]) {
+    let mut made: turbonop_hash::Map<(usize, usize), std::sync::Arc<Prefix>> =
+        turbonop_hash::Map::default();
+    for s in 0..maps.len() {
+        let Some((f, n)) = pre.get(s).copied().flatten().and_then(|p| p.prefix_from) else {
+            continue;
+        };
+        let p = made
+            .entry((f, n))
+            .or_insert_with(|| {
+                let from = &maps[f];
+                let n = n.min(from.types.len()).min(from.is_id.len());
+                std::sync::Arc::new(Prefix {
+                    types: from.types[..n].to_vec(),
+                    is_id: from.is_id[..n].to_vec(),
+                    from: f,
+                })
+            })
+            .clone();
+        maps[s].prefix = Some(p);
     }
 }
 
@@ -1095,9 +1155,12 @@ fn number(
             ids: Vec::new(),
             is_id: Vec::new(),
             error: Some(e.clone()),
+            prefix: None,
         },
         Ok((a, b)) => {
-            let mut types = vec![0u32; a.len()];
+            // (A shared prefix's records not here: see `prefix`, below.)
+            let skip = a.skipped;
+            let mut types = vec![0u32; a.len() - skip];
             let mut ids = vec![0u32; b.len()];
             for (k, sh) in shards.iter().enumerate() {
                 let slots = &sh.slots[sh.starts[s]..];
@@ -1109,7 +1172,7 @@ fn number(
                         new_index[k][slot as usize].load(Ordering::Relaxed)
                     };
                     if t == 0 {
-                        types[i as usize] = v;
+                        types[i as usize - skip] = v;
                     } else {
                         ids[i as usize] = v;
                     }
@@ -1129,36 +1192,18 @@ fn number(
                 types,
                 ids,
                 is_id: if matches!(sources[s], Source::Object(_) | Source::Prefixed { .. }) {
-                    a.flags.iter().map(|&f| f & ID != 0).collect()
+                    a.flags[skip..].iter().map(|&f| f & ID != 0).collect()
                 } else {
                     Vec::new()
                 },
                 error: None,
+                prefix: None,
             }
         }
     });
-    // (A shared prefix's indices: its source's, copied in, on every core.)
+    // (A shared prefix's indices: its source's, one list for all its users.)
     let mut maps = maps;
-    let users: Vec<(usize, usize, usize)> = (0..sources.len())
-        .filter_map(|s| pre[s].and_then(|p| p.prefix_from).map(|(f, n)| (s, f, n)))
-        .collect();
-    if !users.is_empty() {
-        let mut taken: Vec<(usize, usize, usize, IndexMap)> = users
-            .iter()
-            .map(|&(s, f, n)| (s, f, n, std::mem::take(&mut maps[s])))
-            .collect();
-        let shared = &maps;
-        turbonop_par::for_each_chunk_mut(&mut taken, 1, |chunk| {
-            for (_, f, n, m) in chunk.iter_mut() {
-                let from = &shared[*f].types;
-                let n = (*n).min(from.len()).min(m.types.len());
-                m.types[..n].copy_from_slice(&from[..n]);
-            }
-        });
-        for (s, _, _, m) in taken {
-            maps[s] = m;
-        }
-    }
+    share_prefixes(&mut maps, pre);
     drop(binned);
     drop(hashed);
     drop(fresh);
@@ -1246,10 +1291,10 @@ impl Prepared<'_, '_> {
             }
             let m = &maps[s];
             let local = (ti - 0x1000) as usize;
-            let (class, g) = if m.is_id.is_empty() {
+            let (class, g) = if m.is_id.is_empty() && m.prefix.is_none() {
                 (id, m.map(ti, id))
             } else {
-                (*m.is_id.get(local)?, *m.types.get(local)?)
+                m.index_at(local)?
             };
             // (A known table's record: written already, never walked.)
             let b = base[usize::from(class)];
@@ -1464,6 +1509,28 @@ impl Prepared<'_, '_> {
                 }
             }
         });
+        // (The shared prefixes again, from their sources renumbered: each
+        // header's once, not each user's.)
+        let mut renumbered: turbonop_hash::Map<usize, std::sync::Arc<Prefix>> =
+            turbonop_hash::Map::default();
+        for s in 0..maps.len() {
+            let Some(p) = maps[s].prefix.clone() else {
+                continue;
+            };
+            let new = renumbered
+                .entry(p.from)
+                .or_insert_with(|| {
+                    let from = &maps[p.from];
+                    let n = p.types.len().min(from.types.len());
+                    std::sync::Arc::new(Prefix {
+                        types: from.types[..n].to_vec(),
+                        is_id: p.is_id.clone(),
+                        from: p.from,
+                    })
+                })
+                .clone();
+            maps[s].prefix = Some(new);
+        }
         let ty: Vec<(Place, u32, u32)> = ty
             .into_iter()
             .zip(&keep_t)

@@ -341,13 +341,6 @@ impl LibraryIndex {
         }
     }
 
-    /// Whether the index is built (or its thread done).
-    fn ready(&self) -> bool {
-        self.building
-            .as_ref()
-            .is_none_or(std::thread::JoinHandle::is_finished)
-    }
-
     /// The index, once built (waited for).
     fn get(&mut self) -> &std::sync::Arc<turbonop_hash::Names<'static, u64>> {
         if let Some(h) = self.building.take() {
@@ -1438,7 +1431,6 @@ impl Linker {
                 let library = &mut self.libraries[lib];
                 let done = std::mem::take(&mut library.parsed);
                 prefetch.begin(Session {
-                    lib,
                     index: library.index.built.clone(),
                     archive: library.archive,
                     path: library.path.display().to_string().into(),
@@ -1457,40 +1449,7 @@ impl Linker {
                     started: done.keys().copied().collect(),
                     done,
                 });
-                // The next library's members its walk is likely to start
-                // with (what the list wants of it now), parsed ahead.
-                if let Some(&next) = order.get(position)
-                    && next != lib
-                    && self.libraries[next].index.ready()
-                {
-                    self.libraries[next].index.get();
-                    let library = &self.libraries[next];
-                    let mut seen = Set::default();
-                    let likely: Vec<u64> = self
-                        .pending
-                        .iter()
-                        .filter_map(|&g| {
-                            library
-                                .index
-                                .built
-                                .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                                .copied()
-                        })
-                        .filter(|m| {
-                            !library.loaded.contains(m)
-                                && !library.parsed.contains_key(m)
-                                && seen.insert(*m)
-                        })
-                        .take(AHEAD)
-                        .collect();
-                    prefetch.ahead(
-                        next,
-                        library.archive,
-                        library.path.display().to_string().into(),
-                        &likely,
-                    );
-                }
-                let index = self.libraries[lib].index.built.clone();
+                let index = library.index.built.clone();
                 self.walk(lib, &index, prefetch, &mut loaded_any);
                 self.libraries[lib].parsed = prefetch.end();
             }
@@ -1778,10 +1737,6 @@ static PARSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 /// A parsed member (its name for messages, and what it is), or the error.
 type Parsed = Result<(String, LoadedKind), LinkError>;
 
-/// How many of the next library's members are parsed ahead of its walk
-/// (see [`PrefetchState::ahead`]).
-const AHEAD: usize = 8;
-
 /// What [`Prefetch`]'s threads share.
 #[derive(Default)]
 struct PrefetchState {
@@ -1791,41 +1746,10 @@ struct PrefetchState {
     generation: u64,
     /// Whether the search is over.
     over: bool,
-    /// The next library's members a walk is likely to start with, parsed
-    /// ahead by helpers with nothing else to do (so that the walk doesn't
-    /// start by waiting for one): to parse, being parsed (library,
-    /// member), and parsed.
-    ahead: std::collections::VecDeque<Ahead>,
-    ahead_started: Set<(usize, u64)>,
-    ahead_done: Map<(usize, u64), Parsed>,
-}
-
-/// A member to parse ahead (see [`PrefetchState::ahead`]).
-struct Ahead {
-    lib: usize,
-    offset: u64,
-    archive: Archive<'static>,
-    path: std::sync::Arc<str>,
-}
-
-/// What a [`Prefetch`] helper does next.
-enum Job {
-    /// Parse a member for the walk (generation) going on.
-    Walk(
-        u64,
-        u64,
-        Archive<'static>,
-        std::sync::Arc<str>,
-        std::sync::Arc<turbonop_hash::Names<'static, u64>>,
-    ),
-    /// Parse a member ahead.
-    Ahead(Ahead),
 }
 
 /// One walk of a library, as [`Prefetch`] parses its members.
 struct Session {
-    /// The library (its place in the linker's list).
-    lib: usize,
     index: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
     archive: Archive<'static>,
     path: std::sync::Arc<str>,
@@ -1846,81 +1770,13 @@ impl Prefetch {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Starts a walk: what was parsed ahead for its library is its own,
-    /// and what is being parsed ahead it waits for.
-    fn begin(&self, mut session: Session) {
+    /// Starts a walk.
+    fn begin(&self, session: Session) {
         let mut st = self.lock();
         st.generation += 1;
-        let lib = session.lib;
-        let taken: Vec<(usize, u64)> = st
-            .ahead_done
-            .keys()
-            .filter(|k| k.0 == lib)
-            .copied()
-            .collect();
-        for k in taken {
-            if let Some(p) = st.ahead_done.remove(&k) {
-                session.started.insert(k.1);
-                session.requested.insert(k.1);
-                session.done.entry(k.1).or_insert(p);
-            }
-        }
-        for &(l, offset) in &st.ahead_started {
-            if l == lib {
-                session.started.insert(offset);
-                session.requested.insert(offset);
-            }
-        }
-        st.ahead.retain(|a| a.lib != lib);
         st.session = Some(session);
         drop(st);
         self.work.notify_all();
-    }
-
-    /// Parses `offsets`, members of library `lib` (`archive`, named
-    /// `path`), ahead of its walk, in place of what was asked before.
-    fn ahead(
-        &self,
-        lib: usize,
-        archive: Archive<'static>,
-        path: std::sync::Arc<str>,
-        offsets: &[u64],
-    ) {
-        let mut st = self.lock();
-        st.ahead.clear();
-        for &offset in offsets {
-            if !st.ahead_started.contains(&(lib, offset))
-                && !st.ahead_done.contains_key(&(lib, offset))
-            {
-                st.ahead.push_back(Ahead {
-                    lib,
-                    offset,
-                    archive,
-                    path: path.clone(),
-                });
-            }
-        }
-        drop(st);
-        self.work.notify_all();
-    }
-
-    /// Parses `a`'s member: the walk's, if its library's is going on;
-    /// else kept for it.
-    fn parse_ahead(&self, a: &Ahead) {
-        PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let parsed = parse_member(a.archive, a.offset, &a.path);
-        let mut st = self.lock();
-        st.ahead_started.remove(&(a.lib, a.offset));
-        match st.session.as_mut() {
-            Some(session) if session.lib == a.lib => {
-                session.done.entry(a.offset).or_insert(parsed);
-                drop(st);
-                self.ready.notify_all();
-            }
-            _ => {
-                st.ahead_done.insert((a.lib, a.offset), parsed);
-            }
-        }
     }
 
     /// Ends the walk: what was parsed and not taken.
@@ -1950,7 +1806,15 @@ impl Prefetch {
         index: &turbonop_hash::Names<'static, u64>,
     ) {
         PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let parsed = parse_member(archive, offset, path);
+        let parsed = match archive.member_at_offset(offset) {
+            None => {
+                Err(LinkError::error(1136, format!("no member at offset {offset:#x}")).about(path))
+            }
+            Some(m) => {
+                let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
+                load(m.data, &name).map(|k| (name, k))
+            }
+        };
         let mut next = Vec::new();
         if let Ok((_, LoadedKind::Object(object))) = &parsed {
             let externals = object.symbols.iter().filter(|s| s.is_external());
@@ -1997,7 +1861,7 @@ impl Prefetch {
                     let mut job = None;
                     while let Some(m) = session.queue.pop_front() {
                         if session.started.insert(m) {
-                            job = Some(Job::Walk(
+                            job = Some((
                                 m,
                                 generation,
                                 session.archive,
@@ -2011,23 +1875,14 @@ impl Prefetch {
                         break job;
                     }
                 }
-                // (Nothing for the walk: the next library's, ahead.)
-                if let Some(a) = st.ahead.pop_front() {
-                    st.ahead_started.insert((a.lib, a.offset));
-                    break Job::Ahead(a);
-                }
                 st = self
                     .work
                     .wait(st)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             };
             drop(st);
-            match job {
-                Job::Walk(offset, generation, archive, path, index) => {
-                    self.parse(offset, generation, archive, &path, &index);
-                }
-                Job::Ahead(a) => self.parse_ahead(&a),
-            }
+            let (offset, generation, archive, path, index) = job;
+            self.parse(offset, generation, archive, &path, &index);
         }
     }
 
@@ -2059,18 +1914,6 @@ impl Prefetch {
                 .ready
                 .wait(st)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-    }
-}
-
-/// The library member at `offset` of `archive` (the library `path`),
-/// parsed.
-fn parse_member(archive: Archive<'static>, offset: u64, path: &str) -> Parsed {
-    match archive.member_at_offset(offset) {
-        None => Err(LinkError::error(1136, format!("no member at offset {offset:#x}")).about(path)),
-        Some(m) => {
-            let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
-            load(m.data, &name).map(|k| (name, k))
         }
     }
 }

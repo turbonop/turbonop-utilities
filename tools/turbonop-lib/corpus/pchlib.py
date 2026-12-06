@@ -253,7 +253,7 @@ def main():
     p.add_argument("out")
     p = sub.add_parser("archive")
     p.add_argument("build_dir")
-    p.add_argument("turbonop-lib")
+    p.add_argument("turbonop_lib", metavar="turbonop-lib")
     p.add_argument("out_dir")
     p.add_argument("--option", action="append", default=[])
     p.add_argument("--jobs", type=int, default=8)

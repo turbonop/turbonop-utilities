@@ -216,6 +216,13 @@ cache) and 0.23 s is waiting for library members to be parsed.
 
 ## Tried, and not kept
 
+- **Finding the type sections' records during resolve** (2026-12-05,
+  /DEBUG): the warm threads split each `.debug$T` into records as its
+  object loaded, and the type sources took them (269 ms of finding
+  records off the types' path). The same PDB, but no faster (6.55 s
+  against 6.60 s, medians of four, ±0.25 s): resolve slowed by about as
+  much as the types gained, its page faults and the records' contending.
+
 - **Parsing the next library's members ahead of its walk** (2026-12-05,
   without /DEBUG): the walk of a library waits for members to be parsed,
   0.23 s in all, 0.15 s of it for each walk's first member (276 walks).

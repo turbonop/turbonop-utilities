@@ -2489,15 +2489,31 @@ impl References {
                 .peekable();
             definers.peek().is_some() && definers.all(earlier)
         };
+        // (Defined by none of the objects: an import, whose first
+        // reference orders only the import tables, which are compared as
+        // sets of names; it stays in the image while another object refers
+        // to it.)
+        let import = |n: &Id| {
+            !self
+                .objects
+                .iter()
+                .any(|o| o.defines.binary_search(n).is_ok())
+        };
+        let referred_elsewhere = |n: &Id| {
+            self.objects
+                .iter()
+                .enumerate()
+                .any(|(k, o)| k != i && o.names.binary_search(n).is_ok())
+        };
         for n in gone {
-            if !moves_none(n) && !pulled_earlier(n) {
+            if !moves_none(n) && !pulled_earlier(n) && !(import(n) && referred_elsewhere(n)) {
                 return None;
             }
         }
         let mut alone = Vec::new();
         for n in new {
             if !moves_none(n) {
-                if !pulled_earlier(n) {
+                if !pulled_earlier(n) && !import(n) {
                     return None;
                 }
                 alone.push(*n);
@@ -4419,11 +4435,21 @@ mod tests {
             names,
             defines: vec![key * 1000],
         };
-        // Names 1 and 2 are members'; 3 an object's.
+        // Names 1 and 2 are a member's (the object with order 20); 3 an
+        // object's.
+        let member = |order: u32, defines: Vec<Id>| ObjectReferences {
+            order,
+            defines,
+            ..object(Id::from(order), vec![])
+        };
         let refs = References {
             link: 77,
             members: vec![1, 2],
-            objects: vec![object(5, vec![1, 2, 3]), object(6, vec![2])],
+            objects: vec![
+                object(5, vec![1, 2, 3]),
+                object(6, vec![2]),
+                member(20, vec![1, 2]),
+            ],
         };
         save_references(&crate::ilk::write_side(&path), &refs).unwrap();
         assert_eq!(
@@ -4442,23 +4468,33 @@ mod tests {
         // to them move no member.)
         assert!(refs.may_refer_to(1, &[]));
         assert!(refs.may_refer_to(1, &[1, 2]));
-        // A member (order 20) defines 1 and 7: object 6 refers anew to 7,
+        // Another member (order 21) defines 1 and 7: object 6 refers anew to 7,
         // the member already pulled in by object 5's reference to 1; but
         // object 5 can't (nothing before it pulls the member in), nor can
         // 6 refer to 8, which no object in the image defines.
         let mut with_member = refs.clone();
         with_member.members = vec![1, 2, 7, 8];
-        with_member.objects.push(ObjectReferences {
-            order: 20,
-            defines: vec![1, 7],
-            ..object(20, vec![])
-        });
+        with_member.objects.push(member(21, vec![1, 7]));
         assert_eq!(with_member.may_refer_to_if(1, &[2, 7]), Some(vec![7]));
         assert!(!with_member.may_refer_to(1, &[2, 7]));
         assert_eq!(with_member.may_refer_to_if(0, &[1, 2, 3, 7]), None);
-        assert_eq!(with_member.may_refer_to_if(1, &[2, 8]), None);
+        // (8, which no object defines, is an import's, if the image has it:
+        // the caller's to check.)
+        assert_eq!(with_member.may_refer_to_if(1, &[2, 8]), Some(vec![8]));
         // (And no longer: object 6 dropping 2, which 5 refers to too.)
         assert_eq!(with_member.may_refer_to_if(1, &[]), Some(vec![]));
+        // An import (a member's name no object defines: 9): object 5 may
+        // refer to it anew (the caller checks one library lists it, and the
+        // image has it); 6 may stop referring to it while 5 still does, but
+        // 5 may not stop while nothing else refers to it.
+        let mut with_import = with_member.clone();
+        with_import.members = vec![1, 2, 7, 8, 9];
+        assert_eq!(with_import.may_refer_to_if(0, &[1, 2, 3, 9]), Some(vec![9]));
+        with_import.objects[0].names = vec![1, 2, 3, 9];
+        with_import.objects[1].names = vec![2, 9];
+        assert_eq!(with_import.may_refer_to_if(1, &[2]), Some(vec![]));
+        with_import.objects[1].names = vec![2];
+        assert_eq!(with_import.may_refer_to_if(0, &[1, 2, 3]), None);
         crate::ilk::truncate_side(&path);
         assert_eq!(load_references(&crate::ilk::read_side(&path), 77), None);
         std::fs::remove_dir_all(&dir).unwrap();

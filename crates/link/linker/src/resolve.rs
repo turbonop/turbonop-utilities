@@ -326,18 +326,19 @@ struct LibraryIndex {
 /// A library's type hashes (see `turbonop_pdb_write::type_index`).
 pub type TypeIndex = turbonop_pdb_write::type_index::TypeIndex<'static>;
 
-/// The type index member of `archive`, whose index is `symbols`: past its
-/// last member the index names (the member none names, its last).
+/// The type index of `archive`, whose index is `symbols`: the first type
+/// index member past the last member the index names (no symbol names
+/// one) of a version this linker reads; `None` if there's none.
 fn type_index_of(
     archive: Archive<'static>,
     symbols: &[ArchiveSymbol<'static>],
 ) -> Option<TypeIndex> {
     let last = symbols.iter().map(|s| s.member).max()?;
-    let m = archive
+    archive
         .members_at(last)
         .skip(1)
-        .find(|m| *m.name == *turbonop_pdb_write::type_index::MEMBER_NAME)?;
-    TypeIndex::parse(m.data)
+        .filter(|m| *m.name == *turbonop_pdb_write::type_index::MEMBER_NAME)
+        .find_map(|m| TypeIndex::parse(m.data))
 }
 
 impl LibraryIndex {

@@ -426,6 +426,12 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
     }
 }
 
+/// The version of the hashes the merge makes of records (see
+/// [`hash_records`]): raised whenever it hashes them otherwise, so that
+/// hashes kept from before (in libraries' type indexes, see
+/// [`crate::type_index`]) aren't taken for its.
+pub const HASHES_VERSION: u32 = 1;
+
 /// An object's `records` hashed in order onto `out` (which may hold the
 /// hashes of records before them: a precompiled header's).
 fn hash_object(

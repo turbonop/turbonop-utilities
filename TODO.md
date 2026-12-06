@@ -2155,6 +2155,25 @@ same but for the PDB's GUID, age, and name.
   (load order? the COMDAT's selection or symbol in the synthesized
   member?) needs a fixture. The scripts: `X:\cl\ident-nd.cmd` on the
   ThreadRipper, maps by `one-map.cmd`, compared by `mapdiff.py`.
+- **Speed and working set, what's left** (2026-12-05; see
+  docs/turbonop-link-speed.md):
+  - Without /DEBUG (1.75 s for clang; link.exe 9.5 s), the link is
+    bound by its main thread. Resolve spends 0.33 s adding symbols (hash
+    probes that miss the cache; `Global` is 56 bytes, so a hot/cold split
+    or 48 bytes might help) and 0.23 s waiting on chains of library
+    members, each a 0.7 ms parse that is mostly page faults. Layout's
+    chunks hash each section's name serially (0.13 s; hashing in the
+    parallel fates would help).
+  - With /DEBUG the types are the critical path: the write waits about
+    0.4 s for them. Moving work earlier, into resolve, only moved the
+    contention (see "Tried, and not kept").
+  - Peak working set is on par with link.exe's (15.5 GB and 15.3 GB for
+    /Z7 clang; private 8.5 GB and 8.85 GB). Possible further cuts: the
+    merge's per-record state (a u128 hash, flags, a bin entry, an index:
+    25 to 45 bytes for each of about 100 million input records), and
+    trimming input pages from the working set once their last use is past
+    (`VirtualUnlock` of unlocked pages drops them; re-touching them costs
+    soft faults).
 - The IPI difference between two links of /Z7 clang (`LF_UDT_MOD_SRC_LINE`
   records' module 0 in one, 1 in the other) came only from the two links'
   different output names (a.pdb, b.pdb): with the same names, the PDBs

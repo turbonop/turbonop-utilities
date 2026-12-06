@@ -2547,7 +2547,12 @@ pub fn build_patch(
         let Some(map) = merged.maps.get(s).filter(|m| m.error.is_none()) else {
             continue;
         };
-        let now = &map.types[..count.min(map.types.len())];
+        // (Through `map`: a user of a header merged once has the header's
+        // indices in its prefix.)
+        let now: Vec<u32> = (0..crate::n32(count))
+            .map(|i| map.map(0x1000 + i, false))
+            .collect();
+        let now = &now[..];
         let was = pch_now.entry(key).or_default();
         if now.len() > was.len() || now.iter().zip(was.iter()).any(|(a, b)| a != b) {
             *was = now.to_vec();

@@ -26,7 +26,7 @@ leave this list when they ship.
     - re-relocating the objects that refer to a datum that moved (built on
       branch incremental-dependents, dropped): never needed by the fuzzer's
       edits; worth it once data moves are;
-    - `.tls$` added or changed: the TLS template is one table; and an
+    - `.tls$` added, grown or removed: done (2026-12-06: placed in the template's room before `_tls_end`; a removed one's place left; fuzz /Gy 583/672, no /Gy 576); and an
       object becoming a library member name's first referrer (the
       members' order would change).
   - the patch relink (`/TURBONOP:patch`): clang's one-object edit 0.57 s

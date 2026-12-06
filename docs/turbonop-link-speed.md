@@ -267,6 +267,10 @@ already found in parallel, so an index of them would save little.
 
 ## Tried, and not kept
 
+- **Fewer or more warm threads** (2026-12-05, /DEBUG): the threads that
+  touch and hash type sections during resolve, 4, 8 or 16: medians of
+  6.75, 6.75 and 6.76 s (four runs each). Kept at 8.
+
 - **Finding the type sections' records during resolve** (2026-12-05,
   /DEBUG): the warm threads split each `.debug$T` into records as its
   object loaded, and the type sources took them (269 ms of finding

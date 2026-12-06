@@ -567,6 +567,26 @@ fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, String
     Object::parse(m.data).map_err(|e| format!("{name}: {e:?}"))
 }
 
+/// How many of `libraries` (the state's: path and stamp) list `name` in
+/// their symbol tables.
+fn listed_by(
+    libraries: &[(String, Option<crate::incremental::Stamp>)],
+    name: &[u8],
+) -> Result<usize, String> {
+    let mut n = 0;
+    for (p, _) in libraries {
+        let data = crate::inputs::read(std::path::Path::new(p)).map_err(|e| format!("{p}: {e}"))?;
+        // (A resource file is among them: not an archive, listing nothing.)
+        let Ok(archive) = turbonop_archive::Archive::parse(data) else {
+            continue;
+        };
+        if archive.symbols().iter().any(|s| s.name == name) {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// An object on the command line's key in the state (see
 /// `incremental::object_key`): its path, no library, no member.
 fn key_of(path: &str) -> crate::incremental::Id {
@@ -814,7 +834,26 @@ pub fn relink(
                 return Err(format!("{p}: a reference to what the last image hadn't"));
             }
         }
-        if !refs.may_refer_to(i, &names) {
+        let alone = refs.may_refer_to_if(i, &names);
+        // (Names it newly refers to, whose member is pulled in earlier
+        // anyway: each listed by one of the link's libraries only.)
+        if let Some(alone) = alone.as_ref().filter(|a| !a.is_empty()) {
+            let wanted: Vec<&[u8]> = object
+                .symbols
+                .iter()
+                .filter(|s| matches!(s.kind, crate::object::SymbolKind::Undefined))
+                .map(|s| s.name)
+                .filter(|n| alone.binary_search(&stable_id(&[n])).is_ok())
+                .collect();
+            for n in wanted {
+                if listed_by(&last.libraries, n)? != 1 {
+                    return Err(format!(
+                        "{p}: it refers anew to a library member's name another library lists"
+                    ));
+                }
+            }
+        }
+        if alone.is_none() {
             return Err(format!(
                 "{p}: it refers anew, or no longer, to a library member's name"
             ));

@@ -821,6 +821,24 @@ pub fn types_of(
     // (The sources to hash on from their headers': each one's place among
     // the sources, its header's signature, how many of its records.)
     let mut with_prefix: Vec<(usize, u32, usize)> = Vec::new();
+    // (Each precompiled header's records' indices as the last link gave
+    // them, in the PDB this link updates in place: not looked up again.)
+    let key_of_sig: turbonop_hash::Map<u32, crate::incremental::Id> =
+        sigs.iter().copied().zip(keys.iter().copied()).collect();
+    let pch_fixed = match (ilk, last_key) {
+        (Some(i), Some(k)) => {
+            crate::incremental::load_pch_indices(&i.side(kind::PCH_INDICES), k.guid)
+        }
+        _ => turbonop_hash::Map::default(),
+    };
+    let fixed_for = |sig: u32, count: usize| -> Option<Vec<u32>> {
+        let v = pch_fixed.get(key_of_sig.get(&sig)?)?;
+        (v.len() >= count).then(|| v[..count].to_vec())
+    };
+    // (Else each header's records once, a source of their own right before
+    // their first user's: its users' first records theirs, not binned
+    // again. By signature: the source, how many records.)
+    let mut shared_of: turbonop_hash::Map<u32, (usize, usize)> = turbonop_hash::Map::default();
     // The type servers' names, as LF_TYPESERVER2 records give them.
     let server_name = |t: &[&'static [u8]]| -> Option<&'static [u8]> {
         let rec = *t.first().filter(|x| kind_of(x) == 0x1515)?;
@@ -979,7 +997,14 @@ pub fn types_of(
                             h.iter().take(count as usize).copied().collect();
                         recs.extend_from_slice(&t[1..]);
                         if pch_hashes.contains_key(&sig) {
-                            with_prefix.push((sources.len(), sig, count as usize));
+                            let count = count as usize;
+                            if fixed_for(sig, count).is_none() && !shared_of.contains_key(&sig) {
+                                shared_of.insert(sig, (sources.len(), count));
+                                sources.push(SourceOrPrehashed::Source(Source::Object(
+                                    h.iter().take(count).copied().collect(),
+                                )));
+                            }
+                            with_prefix.push((sources.len(), sig, count));
                         }
                         sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                         types.push(Types::Source(sources.len() - 1));
@@ -1002,39 +1027,53 @@ pub fn types_of(
             _ => types.push(Types::None),
         }
     }
-    // (Hashed on from their headers', on every core. Their headers'
-    // records numbered as the last link did, in the PDB this link updates
-    // in place: not looked up again.)
-    let key_of_sig: turbonop_hash::Map<u32, crate::incremental::Id> =
-        sigs.iter().copied().zip(keys.iter().copied()).collect();
-    let pch_fixed = match (ilk, last_key) {
-        (Some(i), Some(k)) => {
-            crate::incremental::load_pch_indices(&i.side(kind::PCH_INDICES), k.guid)
-        }
-        _ => turbonop_hash::Map::default(),
-    };
+    // (Hashed on from their headers', on every core.)
     let pch_users: Vec<(usize, crate::incremental::Id, usize)> = with_prefix
         .iter()
         .filter_map(|&(i, sig, count)| Some((i, *key_of_sig.get(&sig)?, count)))
         .collect();
-    let prehashed: Vec<Option<merge::Prehashed<'static>>> =
-        turbonop_par::map_balanced(&with_prefix, 1, |&(i, sig, count)| {
-            let SourceOrPrehashed::Source(Source::Object(recs)) = &sources[i] else {
-                return None;
+    // (The headers' own sources too: all their records hashed already.)
+    let mut prehash: Vec<(usize, u32, usize)> = with_prefix.clone();
+    prehash.extend(shared_of.iter().map(|(&sig, &(i, n))| (i, sig, n)));
+    // (Each one's records moved out, to be hashed: not copied.)
+    #[allow(clippy::type_complexity)]
+    let mut work: Vec<(
+        usize,
+        u32,
+        usize,
+        Vec<&'static [u8]>,
+        Option<merge::Prehashed<'static>>,
+    )> = prehash
+        .into_iter()
+        .filter(|&(_, sig, _)| pch_hashes.contains_key(&sig))
+        .filter_map(|(i, sig, count)| match &mut sources[i] {
+            SourceOrPrehashed::Source(Source::Object(recs)) => {
+                Some((i, sig, count, std::mem::take(recs), None))
+            }
+            _ => None,
+        })
+        .collect();
+    turbonop_par::for_each_chunk_mut(&mut work, 1, |chunk| {
+        for (i, sig, count, recs, out) in chunk.iter_mut() {
+            let (i, sig, count) = (*i, *sig, *count);
+            let recs = std::mem::take(recs);
+            let Some(all) = pch_hashes.get(&sig) else {
+                continue;
             };
-            let prefix = pch_hashes.get(&sig)?;
-            let fixed = key_of_sig
-                .get(&sig)
-                .and_then(|k| pch_fixed.get(k))
-                .map(|v| v[..count.min(v.len())].to_vec())
-                .unwrap_or_default();
-            Some(merge::Prehashed::with_prefix(
-                recs.clone(),
-                &prefix[..count.min(prefix.len())],
-                fixed,
-            ))
-        });
-    for (&(i, _, _), p) in with_prefix.iter().zip(prehashed) {
+            let prefix = &all[..count.min(all.len())];
+            *out = Some(if let Some(fixed) = fixed_for(sig, count) {
+                merge::Prehashed::with_prefix(recs, prefix, fixed)
+            } else {
+                match shared_of.get(&sig) {
+                    Some(&(from, n)) if from != i && n == count => {
+                        merge::Prehashed::with_shared_prefix(recs, prefix, from)
+                    }
+                    _ => merge::Prehashed::with_prefix(recs, prefix, Vec::new()),
+                }
+            });
+        }
+    });
+    for (i, _, _, _, p) in work {
         if let Some(p) = p {
             sources[i] = SourceOrPrehashed::Prehashed(std::sync::Arc::new(p));
         }

@@ -1080,18 +1080,12 @@ pub fn types_of(
     prehash.extend(shared_of.iter().map(|(&sig, &(i, n))| (i, sig, n)));
     // (Each one's records moved out, to be hashed: not copied.)
     #[allow(clippy::type_complexity)]
-    let mut work: Vec<(
-        usize,
-        u32,
-        usize,
-        Vec<&'static [u8]>,
-        Option<merge::Prehashed<'static>>,
-    )> = prehash
+    let work: Vec<(usize, u32, usize, std::sync::Mutex<Vec<&'static [u8]>>)> = prehash
         .into_iter()
         .filter(|&(_, sig, _)| pch_hashes.contains_key(&sig))
         .filter_map(|(i, sig, count)| match &mut sources[i] {
             SourceOrPrehashed::Source(Source::Object(recs)) => {
-                Some((i, sig, count, std::mem::take(recs), None))
+                Some((i, sig, count, std::sync::Mutex::new(std::mem::take(recs))))
             }
             _ => None,
         })
@@ -1104,18 +1098,23 @@ pub fn types_of(
             Some((sig, std::sync::Arc::from(&h[..n.min(h.len())])))
         })
         .collect();
-    turbonop_par::for_each_chunk_mut(&mut work, 1, |chunk| {
-        for (i, sig, count, recs, out) in chunk.iter_mut() {
+    // (The objects with the most records first, each to the first thread
+    // free: a few large ones, met last, left most threads idle.)
+    let made = turbonop_par::map_costed(
+        work.len(),
+        |k| work[k].3.lock().map_or(0, |r| r.len() as u64),
+        |k| -> Option<merge::Prehashed<'static>> {
+            let (i, sig, count, recs) = &work[k];
             let (i, sig, count) = (*i, *sig, *count);
-            let own = std::mem::take(recs);
-            let Some(all) = pch_hashes.get(&sig) else {
-                continue;
-            };
+            let own = recs
+                .lock()
+                .map(|mut r| std::mem::take(&mut *r))
+                .unwrap_or_default();
+            let all = pch_hashes.get(&sig)?;
             let prefix = &all[..count.min(all.len())];
             // (The header's own source: its records alone.)
             if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
-                *out = Some(merge::Prehashed::with_prefix(own, prefix, Vec::new()));
-                continue;
+                return Some(merge::Prehashed::with_prefix(own, prefix, Vec::new()));
             }
             // (A user of a header merged once: the header's records not
             // copied, one list for all its users.)
@@ -1124,27 +1123,27 @@ pub fn types_of(
                 && n == count
                 && let Some(head) = pch_heads.get(&sig)
             {
-                *out = Some(merge::Prehashed::with_shared_prefix(
+                return Some(merge::Prehashed::with_shared_prefix(
                     head.clone(),
                     own,
                     prefix,
                     from,
                 ));
-                continue;
             }
             // (Else its header's records, then its own.)
             let head = pch.get(&sig).map_or(&[][..], |h| &h[..count.min(h.len())]);
             let mut recs = Vec::with_capacity(head.len() + own.len());
             recs.extend_from_slice(head);
             recs.extend_from_slice(&own);
-            *out = Some(merge::Prehashed::with_prefix(
+            Some(merge::Prehashed::with_prefix(
                 recs,
                 prefix,
                 fixed_for(sig, count).unwrap_or_default(),
-            ));
-        }
-    });
-    for (i, _, _, _, p) in work {
+            ))
+        },
+    );
+    for ((i, _, _, _), p) in work.iter().zip(made) {
+        let i = *i;
         if let Some(p) = p {
             sources[i] = SourceOrPrehashed::Prehashed(std::sync::Arc::new(p));
         }

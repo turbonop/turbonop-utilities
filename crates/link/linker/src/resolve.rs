@@ -389,6 +389,9 @@ pub struct Resolved {
     pub ltcg_address_taken: Vec<bool>,
     /// Each library's path, by its index (see [`File::library`]).
     pub library_paths: Vec<PathBuf>,
+    /// Precompiled headers' records' hashes, made while symbols were
+    /// resolved (see [`crate::warm`]): some, or all, or none.
+    pub header_hashes: crate::warm::HeaderHashes,
 }
 
 /// Where a `/GL` object was in the link before its code was generated
@@ -558,6 +561,9 @@ impl Linker {
                 .filter(|s| matches!(s.name, b".debug$T" | b".debug$P"))
             {
                 w.touch(s.data);
+                if s.name == b".debug$P" {
+                    w.hash_header(s.data);
+                }
             }
         }
         self.add_file(name, kind);
@@ -2462,6 +2468,11 @@ pub fn resolve_with(
         log: l.log,
         resources: l.resources,
         times,
+        header_hashes: l
+            .warm
+            .as_ref()
+            .map(crate::warm::Warm::headers)
+            .unwrap_or_default(),
     })
 }
 

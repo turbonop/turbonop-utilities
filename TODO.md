@@ -48,8 +48,12 @@ leave this list when they ship.
   - shrinking a failing sequence, and keeping it as a regression test;
   - the robustness edits (a link killed, the state file damaged);
   - edits to libraries: the fuzzer archives units in lib.exe libraries
-    (`--library-units N|FRACTION`, `--library-update rebuild|replace`);
-    next, run it against turbonop-link, and turbonop-lib's libraries too;
+    (`--library-units N|FRACTION`, `--library-update rebuild|replace`),
+    with a precompiled header too (`--pch object|library`, 2026-12-05: a
+    `/Yu` library member's precompiled header's object found in its
+    library, LLVM's case; clang's LLVMSupport edit patched in 0.3 s, with
+    lib.exe's libraries and turbonop-lib's compact ones alike). Next: the
+    fuzzer's libraries archived by turbonop-lib `compact` too;
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
   - the in-place PDB (branch incremental-pdb; docs: "What stands in the

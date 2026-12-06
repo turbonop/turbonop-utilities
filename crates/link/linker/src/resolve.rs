@@ -301,7 +301,7 @@ struct Library {
     archive: Archive<'static>,
     /// Each symbol's member (its header's offset), the first member that
     /// defines it.
-    index: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
+    index: LibraryIndex,
     loaded: Set<u64>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
@@ -310,6 +310,45 @@ struct Library {
     /// [`File::member_ordinal`]), by offset: worked out once a member is
     /// loaded.
     ordinals: Option<Map<u64, u32>>,
+}
+
+/// A library's index (see [`Library`]): built on a thread of its own from
+/// when the library is added (while other files are read and added),
+/// until a walk of it first needs it.
+struct LibraryIndex {
+    building: Option<std::thread::JoinHandle<turbonop_hash::Names<'static, u64>>>,
+    built: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
+}
+
+impl LibraryIndex {
+    /// Starts building `archive`'s index.
+    fn start(archive: Archive<'static>) -> LibraryIndex {
+        let building = std::thread::spawn(move || {
+            let symbols = archive.symbols();
+            // (The names hashed on every core; each found in the order
+            // the index has them, the first member that defines a name
+            // its.)
+            let hashes = turbonop_par::map(&symbols, 4096, |s| turbonop_hash::name_hash(s.name));
+            let mut index = turbonop_hash::Names::default();
+            for (s, &hash) in symbols.iter().zip(&hashes) {
+                index.get_or_insert_with(hash, s.name, || s.member);
+            }
+            index
+        });
+        LibraryIndex {
+            building: Some(building),
+            built: std::sync::Arc::default(),
+        }
+    }
+
+    /// The index, once built (waited for).
+    fn get(&mut self) -> &std::sync::Arc<turbonop_hash::Names<'static, u64>> {
+        if let Some(h) = self.building.take() {
+            self.built =
+                std::sync::Arc::new(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        &self.built
+    }
 }
 
 /// The link after symbol resolution.
@@ -1014,26 +1053,16 @@ impl Linker {
                 return None;
             }
         };
-        let start = std::time::Instant::now();
-        let symbols = archive.symbols();
-        // (The names hashed on every core; each found in the order the
-        // index has them, the first member that defines a name its.)
-        let hashes = turbonop_par::map(&symbols, 4096, |s| turbonop_hash::name_hash(s.name));
-        let mut index = turbonop_hash::Names::default();
-        for (s, &hash) in symbols.iter().zip(&hashes) {
-            index.get_or_insert_with(hash, s.name, || s.member);
-        }
         self.libraries.push(Library {
             order,
             path,
             archive,
-            index: std::sync::Arc::new(index),
+            index: LibraryIndex::start(archive),
             loaded: Set::default(),
             parsed: Map::default(),
             ordinals: None,
             default,
         });
-        self.t_index += start.elapsed();
         Some(self.libraries.len() - 1)
     }
 
@@ -1377,6 +1406,9 @@ impl Linker {
                 let mut pending = std::mem::take(&mut self.pending);
                 pending.retain(|&g| self.wanted(&self.globals[g as usize]));
                 self.pending = pending;
+                let waited = std::time::Instant::now();
+                self.libraries[lib].index.get();
+                self.t_index += waited.elapsed();
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];
                     let mut seen = Set::default();
@@ -1385,6 +1417,7 @@ impl Linker {
                         .filter_map(|&g| {
                             library
                                 .index
+                                .built
                                 .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
                                 .copied()
                         })
@@ -1398,7 +1431,7 @@ impl Linker {
                 let library = &mut self.libraries[lib];
                 let done = std::mem::take(&mut library.parsed);
                 prefetch.begin(Session {
-                    index: library.index.clone(),
+                    index: library.index.built.clone(),
                     archive: library.archive,
                     path: library.path.display().to_string().into(),
                     queue: first
@@ -1416,7 +1449,7 @@ impl Linker {
                     started: done.keys().copied().collect(),
                     done,
                 });
-                let index = library.index.clone();
+                let index = library.index.built.clone();
                 self.walk(lib, &index, prefetch, &mut loaded_any);
                 self.libraries[lib].parsed = prefetch.end();
             }

@@ -510,6 +510,22 @@ struct Bin {
 /// A source's bins, one per shard.
 type Bins = Vec<Bin>;
 
+/// A source's bin of one shard, for numbering: its own (freed once the
+/// shard's numbered), or lent by a hashed source another holds too.
+enum BinOf<'b> {
+    Owned(Bin),
+    Lent(&'b Bin),
+}
+
+impl BinOf<'_> {
+    fn get(&self) -> &Bin {
+        match self {
+            BinOf::Owned(b) => b,
+            BinOf::Lent(b) => b,
+        }
+    }
+}
+
 /// A source's records hashed and binned (or why they can't be).
 fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
     let mut h = hash_source(src);
@@ -870,6 +886,9 @@ struct Shard {
     /// Each winner's hash.
     hashes: Vec<u128>,
     slots: Vec<u32>,
+    /// Each bin entry (its table and index), beside its slot: the bins'
+    /// hashes aren't kept.
+    entries: Vec<u32>,
     starts: Vec<usize>,
 }
 
@@ -943,7 +962,11 @@ impl<'a> Held<'_, 'a> {
 /// The merge's first part ([`Prepared`]), of sources it is lent.
 pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
     let refs: Vec<&Source<'a>> = sources.iter().collect();
-    let (ty, id, maps, hashes, base) = number(&refs, &vec![None; sources.len()]);
+    let (ty, id, maps, hashes, base) = number(
+        &refs,
+        &vec![None; sources.len()],
+        (0..sources.len()).map(|_| None).collect(),
+    );
     Prepared {
         sources: Held::Lent(sources),
         ty,
@@ -962,11 +985,23 @@ pub fn prepare_owned<'a>(sources: Vec<Source<'a>>) -> Prepared<'a, 'a> {
 
 /// The merge's first part ([`Prepared`]), of inputs it keeps (and frees
 /// with it): those hashed already aren't hashed again.
-pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a> {
+pub fn prepare_inputs<'a>(mut inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a> {
+    // (The bins of the hashed sources this merge alone has: taken, and
+    // freed shard by shard as they're numbered. Those another holds too,
+    // to merge again, lent.)
+    let taken: Vec<Option<Bins>> = inputs
+        .iter_mut()
+        .map(|x| match x {
+            SourceOrPrehashed::Prehashed(p) => {
+                std::sync::Arc::get_mut(p).map(|p| std::mem::take(&mut p.bins))
+            }
+            SourceOrPrehashed::Source(_) => None,
+        })
+        .collect();
     let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
     let pre: Vec<Option<&Prehashed<'_>>> =
         inputs.iter().map(SourceOrPrehashed::prehashed).collect();
-    let (ty, id, maps, hashes, base) = number(&refs, &pre);
+    let (ty, id, maps, hashes, base) = number(&refs, &pre, taken);
     Prepared {
         sources: Held::Own(inputs),
         ty,
@@ -989,6 +1024,7 @@ const KNOWN_SLOT: u32 = 1 << 31;
 fn number(
     sources: &[&Source<'_>],
     pre: &[Option<&Prehashed<'_>>],
+    taken: Vec<Option<Bins>>,
 ) -> (
     Vec<Winner>,
     Vec<Winner>,
@@ -1028,15 +1064,47 @@ fn number(
         turbonop_par::map_balanced(&order, 1, |&s| {
             pre[s].is_none().then(|| hash_and_bin(sources[s]))
         });
-    let (hashed, binned): (Vec<&Result<HashedSource, String>>, Vec<&Bins>) = fresh
+    let (fresh, mut owned): (Vec<Option<Result<HashedSource, String>>>, Vec<Option<Bins>>) = fresh
+        .into_iter()
+        .zip(taken)
+        .map(|(f, t)| match f {
+            Some((h, b)) => (Some(h), Some(b)),
+            None => (None, t),
+        })
+        .unzip();
+    let hashed: Vec<&Result<HashedSource, String>> = fresh
         .iter()
         .zip(pre)
         .map(|(f, p)| match (f, p) {
-            (Some((h, b)), _) => (h, b),
-            (None, Some(p)) => (&p.hashed, &p.bins),
+            (Some(h), _) => h,
+            (None, Some(p)) => &p.hashed,
             (None, None) => unreachable!("a source not hashed is hashed here"),
         })
-        .unzip();
+        .collect();
+    // (The bins by shard, each source's in order: owned, or lent by a
+    // hashed source another holds too. Each shard's freed once it's
+    // numbered: the bins, the size of the records' hashes, never all
+    // there with the shards' slots.)
+    let mut columns: Vec<Vec<BinOf<'_>>> = (0..SHARDS)
+        .map(|_| Vec::with_capacity(sources.len()))
+        .collect();
+    for (s, o) in owned.iter_mut().enumerate() {
+        match o.take() {
+            Some(bins) => {
+                for (k, b) in bins.into_iter().enumerate() {
+                    columns[k].push(BinOf::Owned(b));
+                }
+            }
+            None => {
+                let p = pre[s].expect("a source's bins, owned or lent");
+                for (k, b) in p.bins.iter().enumerate() {
+                    columns[k].push(BinOf::Lent(b));
+                }
+            }
+        }
+    }
+    let columns: Vec<std::sync::Mutex<Vec<BinOf<'_>>>> =
+        columns.into_iter().map(std::sync::Mutex::new).collect();
     lap("hash");
     // 2. Each source's records, by shard (records that are dropped, or of
     // a source that failed, take no part).
@@ -1050,15 +1118,21 @@ fn number(
     // keys are hashes already: their high half is the map's hash), and the
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
-        let n: usize = binned.iter().map(|b| b[k].entries.len()).sum();
+        let column = columns[k]
+            .lock()
+            .map(|mut c| std::mem::take(&mut *c))
+            .unwrap_or_default();
+        let n: usize = column.iter().map(|b| b.get().entries.len()).sum();
         let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
-        let mut starts: Vec<usize> = Vec::with_capacity(binned.len());
-        for (s, bins) in binned.iter().enumerate() {
+        let mut entries: Vec<u32> = Vec::with_capacity(n);
+        let mut starts: Vec<usize> = Vec::with_capacity(column.len());
+        for (s, bin) in column.iter().enumerate() {
             starts.push(slots.len());
-            let bin = &bins[k];
+            let bin = bin.get();
+            entries.extend_from_slice(&bin.entries);
             for (&hash, &e) in bin.hashes.iter().zip(&bin.entries) {
                 let (t, i) = bin_entry(e);
                 // (A known record: its index, never a winner.)
@@ -1078,6 +1152,7 @@ fn number(
             winners,
             hashes,
             slots,
+            entries,
             starts,
         }
     });
@@ -1169,8 +1244,9 @@ fn number(
             let mut types = vec![0u32; a.len() - skip];
             let mut ids = vec![0u32; b.len()];
             for (k, sh) in shards.iter().enumerate() {
-                let slots = &sh.slots[sh.starts[s]..];
-                for (&e, &slot) in binned[s][k].entries.iter().zip(slots) {
+                let end = sh.starts.get(s + 1).copied().unwrap_or(sh.slots.len());
+                let from = sh.starts[s];
+                for (&e, &slot) in sh.entries[from..end].iter().zip(&sh.slots[from..end]) {
                     let (t, i) = bin_entry(e);
                     let v = if slot & KNOWN_SLOT != 0 {
                         0x1000 + (slot & !KNOWN_SLOT)
@@ -1210,7 +1286,13 @@ fn number(
     // (A shared prefix's indices: its source's, one list for all its users.)
     let mut maps = maps;
     share_prefixes(&mut maps, pre);
-    drop(binned);
+    // (The slots and bin entries done with: freed.)
+    let mut shards = shards;
+    for sh in &mut shards {
+        sh.slots = Vec::new();
+        sh.entries = Vec::new();
+        sh.starts = Vec::new();
+    }
     drop(hashed);
     drop(fresh);
     lap("maps");

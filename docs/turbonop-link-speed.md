@@ -154,6 +154,8 @@ object and its precompiled header, so turbonop-lib could store it per
 member. That would save turbonop-link up to about 0.4 to 0.5 s of 6.4 s
 (6 to 8%), and the CPU to other work. Names' hashes for resolve are
 already found in parallel, so an index of them would save little.
+It was built and measured on 2026-12-06, and shelved: see "Tried, and
+not kept" (a type index member).
 
 ## What it took
 
@@ -266,6 +268,24 @@ already found in parallel, so an index of them would save little.
   found these.
 
 ## Tried, and not kept
+
+- **A type index member in compact libraries** (2026-12-06, /DEBUG;
+  branch `types-index`, not merged). turbonop-lib wrote `tnop-types.obj`
+  into each folded library: every member's type records hashed as the
+  merge hashes them, keyed by a hash of the section's bytes. No symbol
+  names the member and its one section is `LNK_REMOVE`, so link.exe and
+  lld-link ignore it, even under `/WHOLEARCHIVE`. The section began with
+  a magic and two versions, one for the layout and one for the merge's
+  hashes, so a tool that knows neither ignores it. turbonop-link read
+  the table at its front, and each used entry's hashes from the file.
+  Correct: the image and PDB were main's byte for byte, and every
+  precompiled header (99) and user (2,796) took its hashes from it. Not
+  faster: 5.86 s against main's 5.88 s (medians of five), the users'
+  hashing 45 ms of wall time. Since #243 a header's work is done once
+  for all its users, which left little of the 16.6 CPU-seconds above.
+  The libraries were 6.4% larger (6.40 to 6.81 GiB). The first version
+  read the hashes through the library's mapping, and the link's working
+  set grew 0.2 GB; reading them from the file kept it flat.
 
 - **Fewer or more warm threads** (2026-12-05, /DEBUG): the threads that
   touch and hash type sections during resolve, 4, 8 or 16: medians of

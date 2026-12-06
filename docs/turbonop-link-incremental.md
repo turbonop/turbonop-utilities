@@ -122,7 +122,11 @@ directory's range, in a read-only section, needs testing.
 - an option, a library list or the entry point changed;
 - the `.CRT$X*` initializer arrays or the TLS template must grow beyond
   their slack (each must stay one range between its markers, and they
-  rarely grow);
+  rarely grow). (An object's piece of an initializer array that shrinks,
+  or goes, is patched in place: its pointers first, as a full link's, the
+  freed slots null, which the CRT skips, and their base relocations made
+  type 0, which the loader skips; every removed section's base
+  relocations are made so too.);
 - resources changed;
 - a COMDAT or weak selection changed;
 - the state file is missing, stale or damaged;

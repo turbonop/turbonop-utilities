@@ -223,7 +223,6 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
 
     // Each candidate's own parts, and the candidates it refers to.
     let gathered = started.elapsed();
-    let self_by_class = r.config.debug == crate::config::Debug::None;
     let parts = turbonop_par::map(&candidates, 64, |&(f, s)| {
         let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
             return ((0, 0), Vec::new());
@@ -264,14 +263,11 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
                     // ReadNoFence64, LLVM's vector<GPUEntry>::_Change_array)
                     // apart from one whose .pdata names a label in it
                     // (`$LN4`, an external function's).
-                    // (Without /DEBUG, link.exe sees the code's own calls to
-                    // itself as any other's, by what they fold to: LLVM's
+                    // (But the code's own calls to itself are as any other's,
+                    // by what they fold to, as link.exe sees them: LLVM's
                     // traceBitCast and traceGEP, identical but for calling
-                    // themselves and each other, fold; with /DEBUG they
-                    // don't.)
-                    Target::Candidate(c, v)
-                        if candidates[c as usize] == own && !(code && self_by_class) =>
-                    {
+                    // themselves and each other, fold.)
+                    Target::Candidate(c, v) if candidates[c as usize] == own && !code => {
                         // (And by that symbol's kind: a static one isn't an
                         // external one.)
                         let k = rel.symbol_table_index.get();

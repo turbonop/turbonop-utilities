@@ -869,23 +869,36 @@ pub fn layout(
                 let code = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
                 if *delay {
                     // A call to the import itself (not through __imp_) goes
-                    // through an ordinary thunk to its delay-load slot. (It
-                    // comes first: before the DLL's tail merge when this is
-                    // its first import, as link.exe has it.)
-                    if live.thunks[f] {
-                        let c = add(
-                            b".text$mn",
-                            code,
-                            Chunk {
-                                kind: ChunkKind::Thunk(crate::n32(f)),
-                                align: 1,
-                                size: 6,
-                                uninitialized: false,
-                                rva: 0,
-                            },
-                            &mut chunks,
-                        );
-                        thunk_chunks.insert(crate::n32(f), c);
+                    // through an ordinary thunk to its delay-load slot. It
+                    // comes before the DLL's tail merge when this is the
+                    // DLL's first import; after it when the DLL's first
+                    // import loaded isn't kept (the tail merge is where the
+                    // first one kept is, then its thunk: LLVM's clang, whose
+                    // shell32 thunk follows __tailMerge_shell32_dll), as
+                    // link.exe has them.
+                    let thunk_first = delay_index.contains_key(import.dll)
+                        || delay_first_live.get(import.dll) != Some(&false);
+                    macro_rules! thunk {
+                        () => {
+                            if live.thunks[f] {
+                                let c = add(
+                                    b".text$mn",
+                                    code,
+                                    Chunk {
+                                        kind: ChunkKind::Thunk(crate::n32(f)),
+                                        align: 1,
+                                        size: 6,
+                                        uninitialized: false,
+                                        rva: 0,
+                                    },
+                                    &mut chunks,
+                                );
+                                thunk_chunks.insert(crate::n32(f), c);
+                            }
+                        };
+                    }
+                    if thunk_first {
+                        thunk!();
                     }
                     // A delay-loaded DLL's pieces, where its first import
                     // loads (as link.exe places them): the tail merge (code),
@@ -949,6 +962,9 @@ pub fn layout(
                             d
                         }
                     };
+                    if !thunk_first {
+                        thunk!();
+                    }
                     let slot = &mut delay_dlls[d as usize].imports;
                     delay_slots.insert(crate::n32(f), (d, crate::n32(slot.len())));
                     slot.push(crate::n32(f));

@@ -80,6 +80,30 @@ The server's relink is a full link, byte-identical to a cold one, and
 already faster than link.exe's incremental relink. There's no padding and
 no thunks, and it never falls back.
 
+### Without /DEBUG
+
+The same clang, from the `/Z7` build (`build-z7`, its own response
+file), linked with `/DEBUG:NONE` (so `/OPT:REF /OPT:ICF`), on the
+ThreadRipper's Dev Drive, outputs left in place; medians of three:
+
+| | link | peak working set |
+|---|---|---|
+| link.exe 14.52 | 9.5–9.9 s | 2.94 GB |
+| link.exe 14.29 | 9.0 s | 2.92 GB |
+| turbonop-link, 2026-12-05 evening | 2.17 s | 2.70 GB |
+| turbonop-link, after #248 | 1.77 s | 2.75 GB |
+
+What #248 changed: names hashed as their objects are read (in parallel)
+and the table of names keeping the hashes (resolve 940 → 740 ms);
+libraries' indexes built on threads of their own; ICF's rounds looking
+again only at classes whose targets changed class (115 → 55 ms); the
+mark's graph built once, in parallel, for both marks (layout 740 →
+665 ms); base relocation sites found in parallel (92 → 31 ms). The link
+is serial-bound: 8 threads link as fast as 32 (1.87 s and 1.89 s), and
+the main thread is busy for 1.79 s of the worker's 1.9 s. Of resolve's
+0.74 s, 0.33 s is adding symbols to the table (hash probes that miss the
+cache) and 0.23 s is waiting for library members to be parsed.
+
 ## What it took
 
 - **A work queue that shuffled instead of working** (#167). The type
@@ -191,6 +215,16 @@ no thunks, and it never falls back.
   found these.
 
 ## Tried, and not kept
+
+- **Parsing the next library's members ahead of its walk** (2026-12-05,
+  without /DEBUG): the walk of a library waits for members to be parsed,
+  0.23 s in all, 0.15 s of it for each walk's first member (276 walks).
+  Parsing the 8 members the next library's walk would likely start with,
+  on helpers with nothing else to do, cut the first members' wait to
+  0.07 s but not the total: the wait moved to later members. The walk
+  waits on chains (a member's undefined symbols lead to the next member,
+  known only once it's parsed), each link a parse of about 0.7 ms, mostly
+  page faults. Fewer threads don't help either (8 as fast as 32).
 
 - **Finishing the module streams in parallel:** slower (14.00 s against
   13.56 s), page faults again. Tried again on 2026-12-04: still 0.23 s

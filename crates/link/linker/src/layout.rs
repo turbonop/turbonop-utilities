@@ -2412,10 +2412,10 @@ impl Layout {
             // link.exe places them: utility.obj's 8-byte .bss starts .bss on
             // 16 bytes when another .bss in the group wants 16).
             let mut group_start: Map<u32, u32> = Map::default();
-            // (The thread-local template's groups, .tls and .tls$*, start
-            // at the template's largest alignment, as link.exe places them:
-            // /Z7 clang's 8-byte .tls (_tls_start) on 16 bytes when merged
-            // into .rdata after an 8-byte .rtc$TZZ.)
+            // (The thread-local template, .tls and .tls$*, starts at its
+            // largest alignment, as link.exe places it: /Z7 clang's 8-byte
+            // .tls (_tls_start) on 16 bytes when merged into .rdata after an
+            // 8-byte .rtc$TZZ; its other groups as any, .tls$ZZZ on 8.)
             let template = |name: &[u8]| name == b".tls" || name.starts_with(b".tls$");
             let largest = |chunks: &[u32]| {
                 chunks
@@ -2431,10 +2431,12 @@ impl Layout {
                 .map(|(_, chunks)| largest(chunks))
                 .max()
                 .unwrap_or(1);
+            let mut template_started = false;
             for (name, chunks) in &s.groups {
                 if let Some(&first) = chunks.first() {
                     let mut align = largest(chunks);
-                    if template(name) {
+                    if template(name) && !template_started {
+                        template_started = true;
                         align = align.max(tls_align);
                     }
                     group_start.insert(first, align);

@@ -347,56 +347,107 @@ struct Live {
 /// the threads, and a section is claimed by the first thread to flag it,
 /// so each is visited once. What is live is a set, the same whatever the
 /// threads' order.
-fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Live {
+/// What [`mark`] walks: every file's sections, numbered one after another
+/// (file `f`'s from `base[f]`); which can be in the image; each one's
+/// associative sections (a list through `first_child` and
+/// `next_sibling`); and the sections live whatever refers to them (all
+/// but COMDATs, under /OPT:REF). The same for both of the layout's marks.
+struct MarkGraph {
+    base: Vec<usize>,
+    eligible: Vec<bool>,
+    first_child: Vec<u32>,
+    next_sibling: Vec<u32>,
+    frontier: Vec<u32>,
+}
+
+impl MarkGraph {
+    /// `r`'s graph, file by file in parallel.
+    fn new(r: &Resolved) -> MarkGraph {
+        let gc = r.config.gc_sections();
+        let n = r.files.len();
+        let mut base = Vec::with_capacity(n + 1);
+        let mut total = 0usize;
+        for f in &r.files {
+            base.push(total);
+            if let FileKind::Object { object, .. } = &f.kind {
+                total += object.sections.len();
+            }
+        }
+        base.push(total);
+        let parts = turbonop_par::map_range(n, 64, |f| {
+            let FileKind::Object { object, kept, .. } = &r.files[f].kind else {
+                return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            };
+            let m = object.sections.len();
+            let mut eligible = vec![false; m];
+            let mut first_child = vec![u32::MAX; m];
+            let mut next_sibling = vec![u32::MAX; m];
+            let mut frontier = Vec::new();
+            for (s, sec) in object.sections.iter().enumerate() {
+                if !kept[s] || !sec.is_image() || dropped(sec.name) {
+                    continue;
+                }
+                let i = base[f] + s;
+                eligible[s] = true;
+                match sec.comdat {
+                    Some((Selection::Associative(parent), _)) => {
+                        let p = parent as usize;
+                        if p < m {
+                            next_sibling[s] = first_child[p];
+                            first_child[p] = crate::n32(i);
+                        }
+                    }
+                    Some(_) if gc => {}
+                    _ => frontier.push(crate::n32(i)),
+                }
+            }
+            (eligible, first_child, next_sibling, frontier)
+        });
+        let mut graph = MarkGraph {
+            base,
+            eligible: Vec::with_capacity(total),
+            first_child: Vec::with_capacity(total),
+            next_sibling: Vec::with_capacity(total),
+            frontier: Vec::new(),
+        };
+        for (e, c, s, f) in parts {
+            graph.eligible.extend(e);
+            graph.first_child.extend(c);
+            graph.next_sibling.extend(s);
+            graph.frontier.extend(f);
+        }
+        graph
+    }
+}
+
+fn mark(
+    r: &Resolved,
+    graph: &MarkGraph,
+    roots: &[u32],
+    folded: &Map<(u32, u32), (u32, u32)>,
+) -> Live {
     use std::sync::atomic::{AtomicBool, Ordering};
     let gc = r.config.gc_sections();
     let n = r.files.len();
     let started = std::time::Instant::now();
-    // Every file's sections, numbered one after another.
-    let mut base = Vec::with_capacity(n + 1);
-    let mut total = 0usize;
-    for f in &r.files {
-        base.push(total);
-        if let FileKind::Object { object, .. } = &f.kind {
-            total += object.sections.len();
-        }
-    }
-    base.push(total);
-    // Which sections can be in the image, and each one's associative
-    // sections (a list through `first_child` and `next_sibling`).
-    let mut eligible = vec![false; total];
-    let mut first_child = vec![u32::MAX; total];
-    let mut next_sibling = vec![u32::MAX; total];
-    let mut frontier: Vec<u32> = Vec::new();
-    for (f, file) in r.files.iter().enumerate() {
-        let FileKind::Object { object, kept, .. } = &file.kind else {
-            continue;
-        };
-        for (s, sec) in object.sections.iter().enumerate() {
-            if !kept[s] || !sec.is_image() || dropped(sec.name) {
-                continue;
-            }
-            let i = base[f] + s;
-            eligible[i] = true;
-            match sec.comdat {
-                Some((Selection::Associative(parent), _)) => {
-                    let p = base[f] + parent as usize;
-                    next_sibling[i] = first_child[p];
-                    first_child[p] = crate::n32(i);
-                }
-                Some(_) if gc => {}
-                _ => frontier.push(crate::n32(i)),
-            }
-        }
-    }
+    let base = &graph.base;
+    let total = base[n];
+    let (first_child, next_sibling) = (&graph.first_child, &graph.next_sibling);
+    let mut frontier = graph.frontier.clone();
     // A folded section's references are its leader's (and it is never
     // live itself).
-    let mut redirect: Vec<u32> = (0..crate::n32(total)).collect();
-    for (&(f, s), &(lf, ls)) in folded {
-        let i = base[f as usize] + s as usize;
-        redirect[i] = crate::n32(base[lf as usize] + ls as usize);
-        eligible[i] = false;
+    let mut eligible = std::borrow::Cow::Borrowed(&graph.eligible[..]);
+    let mut redirect: Vec<u32> = Vec::new();
+    if !folded.is_empty() {
+        redirect = (0..crate::n32(total)).collect();
+        let e = eligible.to_mut();
+        for (&(f, s), &(lf, ls)) in folded {
+            let i = base[f as usize] + s as usize;
+            redirect[i] = crate::n32(base[lf as usize] + ls as usize);
+            e[i] = false;
+        }
     }
+    let redirect = |i: usize| redirect.get(i).map_or(i, |&t| t as usize);
     let live: Vec<AtomicBool> = (0..total).map(|_| AtomicBool::new(false)).collect();
     let imports: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
     let thunks: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
@@ -404,7 +455,7 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
     let file_of = |i: usize| base.partition_point(|&b| b <= i) - 1;
     // Claims section `i` if it can be in the image and isn't yet live.
     let claim = |i: usize| {
-        let i = redirect[i] as usize;
+        let i = redirect(i);
         eligible[i] && !live[i].swap(true, Ordering::Relaxed)
     };
     // What global `g` keeps: a section (pushed to `next` if newly
@@ -417,7 +468,7 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
                 // points to.)
                 Def::Alias(t) | Def::LocalImport(t) => g = t,
                 Def::Section { file, section, .. } => {
-                    let i = redirect[base[file as usize] + section as usize] as usize;
+                    let i = redirect(base[file as usize] + section as usize);
                     if claim(i) {
                         next.push(crate::n32(i));
                     }
@@ -456,7 +507,7 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
         let mut c = first_child[i];
         while c != u32::MAX {
             if claim(c as usize) {
-                more.push(redirect[c as usize]);
+                more.push(crate::n32(redirect(c as usize)));
             }
             c = next_sibling[c as usize];
         }
@@ -474,7 +525,7 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
                     if let Some(sym) = object.symbols.get(k)
                         && let SymbolKind::Local { section, .. } = sym.kind
                     {
-                        let t = redirect[base[f] + section as usize] as usize;
+                        let t = redirect(base[f] + section as usize);
                         if claim(t) {
                             more.push(crate::n32(t));
                         }
@@ -515,13 +566,11 @@ fn mark(r: &Resolved, roots: &[u32], folded: &Map<(u32, u32), (u32, u32)>) -> Li
     };
     commons.sort_unstable_by(|&a, &b| owner(a).cmp(&owner(b)));
     commons.dedup();
-    let sections = (0..n)
-        .map(|f| {
-            (base[f]..base[f + 1])
-                .map(|i| live[i].load(Ordering::Relaxed))
-                .collect()
-        })
-        .collect();
+    let sections = turbonop_par::map_range(n, 256, |f| {
+        (base[f]..base[f + 1])
+            .map(|i| live[i].load(Ordering::Relaxed))
+            .collect()
+    });
     let mut live = Live {
         sections,
         commons,
@@ -586,7 +635,9 @@ pub fn layout(
         }
         lap = std::time::Instant::now();
     };
-    let mut live = mark(r, roots, &Map::default());
+    let graph = MarkGraph::new(r);
+    note("mark's graph");
+    let mut live = mark(r, &graph, roots, &Map::default());
     note("mark");
     // /OPT:ICF: each folded section's leader (which comes before it); then
     // the mark again, without the folded copies (what only they referred
@@ -599,7 +650,7 @@ pub fn layout(
         Map::default()
     };
     if !folded.is_empty() {
-        live = mark(r, roots, &folded);
+        live = mark(r, &graph, roots, &folded);
         note("mark again");
     }
     let leaders: turbonop_hash::Set<(u32, u32)> = folded.values().copied().collect();

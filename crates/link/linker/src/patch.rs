@@ -1057,6 +1057,57 @@ pub fn relink(
         .collect();
     // (Each move: the old place, the new, its section's index.)
     let mut moves: Vec<(Place, Place, usize)> = Vec::new();
+    // (The TLS template's room: after its last variable, before
+    // `_tls_end`; and that variable, which gives its room up. A
+    // thread-local variable grown or added goes there.)
+    let tls_end = match syms.place(b"_tls_end").map(|p| p.target) {
+        Some(crate::write::Target::Rva(r)) => Some(r),
+        _ => None,
+    };
+    let mut tls_last: Option<(crate::incremental::Id, Place)> = None;
+    let mut rooms_taken: Vec<(crate::incremental::Id, Place)> = Vec::new();
+    // The place for a thread-local variable of `size` and `align` in the
+    // template's room (`Err(())`: no room).
+    let tls_room = |tls_last: &mut Option<(crate::incremental::Id, Place)>,
+                    rooms_taken: &mut Vec<(crate::incremental::Id, Place)>,
+                    id: crate::incremental::Id,
+                    size: u32,
+                    align: u32|
+     -> Result<Place, ()> {
+        let (Some(end), Some((lo, _))) = (tls_end, syms.tls) else {
+            return Err(());
+        };
+        // (Aligned as the template is, at most: its directory says.)
+        if align > 8 {
+            return Err(());
+        }
+        let (prior_id, prior) = match *tls_last {
+            Some(x) => x,
+            None => last
+                .places
+                .iter()
+                .filter(|(_, p)| p.rva >= lo && p.rva < end)
+                .max_by_key(|(_, p)| p.rva + p.size)
+                .ok_or(())?,
+        };
+        let at = crate::layout::align_up(prior.rva + prior.size, align);
+        if at + size > end {
+            return Err(());
+        }
+        let taken = Place {
+            room: at - prior.rva - prior.size,
+            ..prior
+        };
+        rooms_taken.retain(|x| x.0 != prior_id);
+        rooms_taken.push((prior_id, taken));
+        let place = Place {
+            rva: at,
+            size,
+            room: end - at - size,
+        };
+        *tls_last = Some((id, place));
+        Ok(place)
+    };
     for r in &changed {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -1075,6 +1126,37 @@ pub fn relink(
                     format!("{}: a section's alignment grew past its place", r.path)
                 }
             };
+            // (A thread-local variable: moved into the template's room.)
+            if sec.name == b".tls$" && aligned {
+                let new = tls_room(
+                    &mut tls_last,
+                    &mut rooms_taken,
+                    ids[s],
+                    sec.size,
+                    section_alignment(sec.characteristics),
+                )
+                .map_err(|()| format!("{} (of a table, .tls$)", grew()))?;
+                let i = last
+                    .sections
+                    .iter()
+                    .position(|x| p.rva >= x.rva && p.rva < x.rva + x.virtual_size.max(1))
+                    .ok_or_else(grew)?;
+                patcher.moved.insert(ids[s], new);
+                for sym in &r.object.symbols {
+                    if let SymbolKind::Defined { section, value } = sym.kind
+                        && section as usize == s
+                    {
+                        patcher
+                            .moved_symbols
+                            .insert(sym.name.to_vec(), new.rva + value);
+                        if syms.place(sym.name).is_none() {
+                            patcher.added_symbols.insert(sym.name.to_vec(), 0);
+                        }
+                    }
+                }
+                moves.push((p, new, i));
+                continue;
+            }
             let why = if !crate::incremental::is_plain(sec.name, sec.characteristics) {
                 Some("of a table")
             } else if head.guarded || head.exports {
@@ -1144,14 +1226,6 @@ pub fn relink(
     // object's others of their name are; `.pdata`'s, at the end of its
     // table).
     let mut added_places: Vec<(crate::incremental::Id, Place)> = Vec::new();
-    // (The TLS template's room: after its last variable, before
-    // `_tls_end`; and that variable, which gives its room up.)
-    let tls_end = match syms.place(b"_tls_end").map(|p| p.target) {
-        Some(crate::write::Target::Rva(r)) => Some(r),
-        _ => None,
-    };
-    let mut tls_last: Option<(crate::incremental::Id, Place)> = None;
-    let mut rooms_taken: Vec<(crate::incremental::Id, Place)> = Vec::new();
     for r in changed.iter().filter(|r| !r.added.is_empty()) {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -1163,10 +1237,6 @@ pub fn relink(
             let name = String::from_utf8_lossy(sec.name).into_owned();
             let no_room = || format!("{}: no room for a section added ({name})", r.path);
             if sec.name == b".tls$" {
-                let (Some(end), Some((lo, _))) = (tls_end, syms.tls) else {
-                    return Err(no_room());
-                };
-                // (Aligned as the template is, at most: its directory says.)
                 let align = section_alignment(sec.characteristics);
                 if align > 8 {
                     return Err(format!(
@@ -1174,31 +1244,9 @@ pub fn relink(
                         r.path
                     ));
                 }
-                let (prior_id, prior) = match tls_last {
-                    Some(x) => x,
-                    None => last
-                        .places
-                        .iter()
-                        .filter(|(_, p)| p.rva >= lo && p.rva < end)
-                        .max_by_key(|(_, p)| p.rva + p.size)
-                        .ok_or_else(no_room)?,
-                };
-                let at = crate::layout::align_up(prior.rva + prior.size, align);
-                if at + sec.size > end {
-                    return Err(no_room());
-                }
-                let taken = Place {
-                    room: at - prior.rva - prior.size,
-                    ..prior
-                };
-                rooms_taken.retain(|x| x.0 != prior_id);
-                rooms_taken.push((prior_id, taken));
-                let place = Place {
-                    rva: at,
-                    size: sec.size,
-                    room: end - at - sec.size,
-                };
-                tls_last = Some((ids[k], place));
+                let place = tls_room(&mut tls_last, &mut rooms_taken, ids[k], sec.size, align)
+                    .map_err(|()| no_room())?;
+                let at = place.rva;
                 patcher.moved.insert(ids[k], place);
                 added_places.push((ids[k], place));
                 for sym in &r.object.symbols {

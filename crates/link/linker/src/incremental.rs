@@ -2451,18 +2451,73 @@ impl References {
     /// them, and the imports with them; one after another's moves none.
     /// Names it newly refers to are the caller's to find in the image.)
     pub fn may_refer_to(&self, i: usize, names: &[Id]) -> bool {
+        self.may_refer_to_if(i, names)
+            .is_some_and(|alone| alone.is_empty())
+    }
+
+    /// [`References::may_refer_to`], or with names it newly refers to whose
+    /// member an earlier object's reference to another of its names pulls
+    /// in: those returned, each to be listed by one library only (else a
+    /// library searched first would give the name a member the image
+    /// hasn't). `None`: no.
+    pub fn may_refer_to_if(&self, i: usize, names: &[Id]) -> Option<Vec<Id>> {
         let me = &self.objects[i];
         let was = &me.names;
         let gone = was.iter().filter(|n| names.binary_search(n).is_err());
         let new = names.iter().filter(|n| was.binary_search(n).is_err());
-        gone.chain(new).all(|n| {
+        // (Whether an object before this one refers to any name `of`
+        // defines: the member it is was pulled in there, at the latest.)
+        let earlier = |of: &ObjectReferences| {
+            self.objects
+                .iter()
+                .any(|o| o.order < me.order && intersect(&o.names, &of.defines))
+        };
+        let moves_none = |n: &Id| {
             self.members.binary_search(n).is_err()
                 || self
                     .objects
                     .iter()
                     .any(|o| o.order < me.order && o.names.binary_search(n).is_ok())
-        })
+        };
+        // (Each object in the image that defines it, its member, pulled in
+        // by an earlier object's reference to another of its names.)
+        let pulled_earlier = |n: &Id| {
+            let mut definers = self
+                .objects
+                .iter()
+                .filter(|o| o.defines.binary_search(n).is_ok())
+                .peekable();
+            definers.peek().is_some() && definers.all(earlier)
+        };
+        for n in gone {
+            if !moves_none(n) && !pulled_earlier(n) {
+                return None;
+            }
+        }
+        let mut alone = Vec::new();
+        for n in new {
+            if !moves_none(n) {
+                if !pulled_earlier(n) {
+                    return None;
+                }
+                alone.push(*n);
+            }
+        }
+        Some(alone)
     }
+}
+
+/// Whether the sorted lists `a` and `b` have a name in common.
+fn intersect(a: &[Id], b: &[Id]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => return true,
+        }
+    }
+    false
 }
 
 /// Writes `refs` to `path` (by way of a file beside it, renamed: never
@@ -4387,6 +4442,23 @@ mod tests {
         // to them move no member.)
         assert!(refs.may_refer_to(1, &[]));
         assert!(refs.may_refer_to(1, &[1, 2]));
+        // A member (order 20) defines 1 and 7: object 6 refers anew to 7,
+        // the member already pulled in by object 5's reference to 1; but
+        // object 5 can't (nothing before it pulls the member in), nor can
+        // 6 refer to 8, which no object in the image defines.
+        let mut with_member = refs.clone();
+        with_member.members = vec![1, 2, 7, 8];
+        with_member.objects.push(ObjectReferences {
+            order: 20,
+            defines: vec![1, 7],
+            ..object(20, vec![])
+        });
+        assert_eq!(with_member.may_refer_to_if(1, &[2, 7]), Some(vec![7]));
+        assert!(!with_member.may_refer_to(1, &[2, 7]));
+        assert_eq!(with_member.may_refer_to_if(0, &[1, 2, 3, 7]), None);
+        assert_eq!(with_member.may_refer_to_if(1, &[2, 8]), None);
+        // (And no longer: object 6 dropping 2, which 5 refers to too.)
+        assert_eq!(with_member.may_refer_to_if(1, &[]), Some(vec![]));
         crate::ilk::truncate_side(&path);
         assert_eq!(load_references(&crate::ilk::read_side(&path), 77), None);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -606,6 +606,71 @@ fn rel32(code: &[u8], rva: u32, at: usize) -> u32 {
     u32::try_from(end + i64::from(disp)).unwrap()
 }
 
+/// A delay-loaded DLL whose first import loaded isn't kept: its thunk for
+/// a direct call to a later import comes after the DLL's tail merge (clang's
+/// SHGetKnownFolderPath after `__tailMerge_shell32_dll`). Here `dead` (a
+/// COMDAT nothing calls) loads f's import first; `main` calls `g` itself.
+#[test]
+fn a_delay_thunk_follows_the_tail_merge_when_the_first_import_is_dropped() {
+    let dir = scratch("delay-first-dead");
+    // (Symbols 4 to 7: main, dead, __imp_f, g.)
+    let made = [
+        code(&[0xE8, 0, 0, 0, 0, 0xC3], &[(1, 7, 4)], false),
+        code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 6, 4)], true),
+    ];
+    let symbols = [
+        Symbol("main", 0, 1, 0x20, 2),
+        Symbol("dead", 0, 2, 0x20, 2),
+        Symbol("__imp_f", 0, 0, 0, 2),
+        Symbol("g", 0, 0, 0x20, 2),
+    ];
+    std::fs::write(dir.join("main.obj"), coff(&made, &symbols)).unwrap();
+    let x = archive(&[
+        ("x.dll", import("x.dll", "f", 7), &["f", "__imp_f"]),
+        ("x.dll", import("x.dll", "g", 9), &["g", "__imp_g"]),
+    ]);
+    std::fs::write(dir.join("x.lib"), x).unwrap();
+    let helper = archive(&[(
+        "helper.obj",
+        defining("__delayLoadHelper2"),
+        &["__delayLoadHelper2"],
+    )]);
+    std::fs::write(dir.join("delay.lib"), helper).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/OPT:REF",
+            "/DELAYLOAD:x.dll",
+            "main.obj",
+            "x.lib",
+            "delay.lib",
+        ],
+    )
+    .expect("links");
+    let text = sections(&image)
+        .into_iter()
+        .find(|s| s.0 == ".text")
+        .expect(".text");
+    let code = at_rva(&image, text.2, text.1 as usize).to_vec();
+    // (main: the call, after the stand-in helper's `.text`.)
+    let call = code.iter().position(|&b| b == 0xE8).expect("main's call");
+    let thunk = rel32(&code, text.2, call + 1);
+    let tail_merge = text.2
+        + n32(code
+            .windows(5)
+            .position(|w| w == [0x48, 0x89, 0x4C, 0x24, 0x08])
+            .expect("a tail merge"));
+    assert_eq!(at_rva(&image, thunk, 2), [0xFF, 0x25], "g's thunk");
+    assert!(
+        thunk > tail_merge,
+        "g's thunk ({thunk:#x}) after the tail merge ({tail_merge:#x})"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `main` calls `f` and `g` through their `__imp_` slots (as dllimport code
 /// does), from `x.dll`, delay-loaded; delay.lib has a stand-in
 /// `__delayLoadHelper2`.
@@ -1204,6 +1269,62 @@ fn calls_to_itself_fold_by_class() {
         rel32(&code, 0x1000, 1),
         rel32(&code, 0x1000, 6),
         "a and b fold"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The thread-local template's first group (.tls) starts at the
+/// template's largest alignment: merged into .rdata after an 8-byte
+/// .rtc$IAA, the 8-byte .tls (aligned on 8) starts on 16 for its .tls$
+/// (aligned on 16), and the .rtc$IAA group takes the 8 bytes between.
+/// (/Z7 clang's `_tls_start` after `.rtc$TZZ`, under /DEBUG.)
+#[test]
+fn the_tls_template_starts_at_its_alignment() {
+    let dir = scratch("tls-align");
+    let lea = [0x48, 0x8D, 0x05, 0, 0, 0, 0];
+    let code_bytes: Vec<u8> = lea.iter().copied().cycle().take(21).chain([0xC3]).collect();
+    let data = |name: &'static str, characteristics: u32, byte: u8, n: usize| Section {
+        name,
+        characteristics,
+        data: vec![byte; n],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // (Symbols 8 to 11: main, r, t, u.)
+    let sections = [
+        code(&code_bytes, &[(3, 9, 4), (10, 10, 4), (17, 11, 4)], false),
+        data(".rtc$IAA", 0x4040_0040, 0x11, 8),
+        data(".tls", 0xC040_0040, 0x22, 8),
+        data(".tls$", 0xC050_0040, 0x33, 16),
+    ];
+    let symbols = [
+        Symbol("main", 0, 1, 0x20, 2),
+        Symbol("r", 0, 2, 0, 2),
+        Symbol("t", 0, 3, 0, 2),
+        Symbol("u", 0, 4, 0, 2),
+    ];
+    std::fs::write(dir.join("t.obj"), coff(&sections, &symbols)).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/MERGE:.rtc=.rdata",
+            "t.obj",
+        ],
+    )
+    .expect("links");
+    let code = at_rva(&image, 0x1000, 21).to_vec();
+    // link.exe 14.52: .rtc$IAA at 0x20C0 (16 bytes), .tls at 0x20D0, .tls$
+    // at 0x20E0.
+    assert_eq!(
+        [
+            rel32(&code, 0x1000, 3),
+            rel32(&code, 0x1000, 10),
+            rel32(&code, 0x1000, 17)
+        ],
+        [0x20C0, 0x20D0, 0x20E0]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

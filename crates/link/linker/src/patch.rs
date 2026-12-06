@@ -521,6 +521,9 @@ struct Read {
     /// Its sections removed (by identity), and the names they defined.
     removed: Vec<crate::incremental::Id>,
     removed_names: Vec<crate::incremental::Id>,
+    /// Of those, the pieces of initializer tables: each one's identity and
+    /// its name's id (see `ObjectReferences::initializers`).
+    removed_initializers: Vec<(crate::incremental::Id, crate::incremental::Id)>,
     /// Its sections whose symbols moved within them (by identity).
     shifted: Vec<crate::incremental::Id>,
 }
@@ -535,6 +538,7 @@ struct Changes {
     kept: Option<Vec<u8>>,
     removed: Vec<crate::incremental::Id>,
     removed_names: Vec<crate::incremental::Id>,
+    removed_initializers: Vec<(crate::incremental::Id, crate::incremental::Id)>,
     shifted: Vec<crate::incremental::Id>,
 }
 
@@ -714,6 +718,31 @@ fn reloc_sites(reloc: &[u8]) -> Vec<(u32, u16)> {
     out
 }
 
+/// The base relocations in `reloc` (a `.reloc`'s bytes) that aren't of
+/// type 0: each one's site and its entry's offset in `reloc`.
+fn reloc_entries(reloc: &[u8]) -> Vec<(u32, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= reloc.len() {
+        let page = u32::from_le_bytes(reloc[at..at + 4].try_into().expect("4"));
+        let size = u32::from_le_bytes(reloc[at + 4..at + 8].try_into().expect("4")) as usize;
+        if size < 8 {
+            break;
+        }
+        let end = (at + size).min(reloc.len());
+        let mut e = at + 8;
+        while e + 2 <= end {
+            let v = u16::from_le_bytes([reloc[e], reloc[e + 1]]);
+            if v >> 12 != 0 {
+                out.push((page + u32::from(v & 0xFFF), e));
+            }
+            e += 2;
+        }
+        at += size;
+    }
+    out
+}
+
 /// A patch relink: the changed objects on the command line linked alone,
 /// against the last link's state and symbol table, into the last image
 /// and PDB, in place. `Err`: why it can't (the link then links as it
@@ -817,6 +846,8 @@ pub fn relink(
         // (Removed ones: plain code or data, whose names no other object
         // refers to or defines.)
         let mut removed: Vec<crate::incremental::Id> = Vec::new();
+        let mut removed_initializers: Vec<(crate::incremental::Id, crate::incremental::Id)> =
+            Vec::new();
         // (A section whose symbols only moved within it: shifted.)
         let forms = crate::incremental::section_forms(p, object);
         let mut shifted: Vec<crate::incremental::Id> = Vec::new();
@@ -835,7 +866,12 @@ pub fn relink(
                         String::from_utf8_lossy(name)
                     ));
                 }
-                Err(_) if was.plain.get(j).copied().unwrap_or(false) => removed.push(id),
+                Err(_) if was.plain.get(j).copied().unwrap_or(false) => {
+                    removed.push(id);
+                    if let Some(&name) = was.initializers.get(j).filter(|&&n| n != 0) {
+                        removed_initializers.push((id, name));
+                    }
+                }
                 Err(_) => return Err(format!("{p}: a section removed (of a table)")),
             }
         }
@@ -880,8 +916,11 @@ pub fn relink(
             // table the image reads whole.)
             // (Or a thread-local variable: placed at the TLS template's end,
             // in its room.)
-            let kind =
-                crate::incremental::is_plain(sec.name, sec.characteristics) || sec.name == b".tls$";
+            // (Or a piece of an initializer table: in the place of the one of
+            // its name it had, if it fits.)
+            let kind = crate::incremental::is_plain(sec.name, sec.characteristics)
+                || sec.name == b".tls$"
+                || crate::incremental::is_initializer_piece(sec.name);
             if !kind {
                 return Err(format!("{p}: a section added ({name})"));
             }
@@ -978,8 +1017,18 @@ pub fn relink(
             .map(|(id, _)| {
                 ids.iter().position(|x| x == id).is_some_and(|j| {
                     let sec = &object.sections[j];
-                    crate::incremental::is_plain(sec.name, sec.characteristics)
+                    crate::incremental::is_droppable(sec.name, sec.characteristics)
                 })
+            })
+            .collect();
+        let initializers: Vec<crate::incremental::Id> = sections
+            .iter()
+            .map(|(id, _)| {
+                ids.iter()
+                    .position(|x| x == id)
+                    .map(|j| object.sections[j].name)
+                    .filter(|n| crate::incremental::is_initializer_piece(n))
+                    .map_or(0, |n| stable_id(&[n]))
             })
             .collect();
         let entry = &mut refs.objects[i];
@@ -987,6 +1036,7 @@ pub fn relink(
         entry.sections = sections;
         entry.kept = kept_sorted;
         entry.plain = plain;
+        entry.initializers = initializers;
         let defined_before = std::mem::replace(&mut entry.defines, defines);
         entry.forms = forms.into_iter().map(|f| f.1).collect();
         let reshaped = !added.is_empty() || !removed.is_empty();
@@ -996,6 +1046,7 @@ pub fn relink(
             kept: reshaped.then_some(kept_now),
             removed,
             removed_names,
+            removed_initializers,
             shifted,
         })
     };
@@ -1039,6 +1090,7 @@ pub fn relink(
             kept: changes.kept,
             removed: changes.removed,
             removed_names: changes.removed_names,
+            removed_initializers: changes.removed_initializers,
             shifted: changes.shifted,
         });
     }
@@ -1155,6 +1207,7 @@ pub fn relink(
                 kept: changes.kept,
                 removed: changes.removed,
                 removed_names: changes.removed_names,
+                removed_initializers: changes.removed_initializers,
                 shifted: changes.shifted,
             });
         }
@@ -1171,21 +1224,31 @@ pub fn relink(
         .write(true)
         .open(out)
         .map_err(|e| format!("{}: {e}", out.display()))?;
-    let old_sites = match reloc_section {
+    let reloc_bytes = match reloc_section {
         Some(r) => {
             let mut b = vec![0u8; r.virtual_size.min(r.raw_size) as usize];
             image
                 .seek(SeekFrom::Start(u64::from(r.file_offset)))
                 .and_then(|_| image.read_exact(&mut b))
                 .map_err(|e| e.to_string())?;
-            // (Sorted, to be searched by range: one changed object's
-            // hundreds of sections each looked a million sites through.)
-            let mut v = reloc_sites(&b);
-            v.sort_unstable();
-            v
+            b
         }
         None => Vec::new(),
     };
+    // (Sorted, to be searched by range: one changed object's hundreds of
+    // sections each looked a million sites through.)
+    let old_sites = {
+        let mut v = reloc_sites(&reloc_bytes);
+        v.sort_unstable();
+        v
+    };
+    // The base relocations no longer at anything (in what was removed, or
+    // in an initializer table's piece's freed slots): made entries the
+    // loader skips.
+    let mut dead_sites: Vec<u32> = Vec::new();
+    // The places of initializer tables' pieces that shrank: their pieces
+    // now in them, not filled as gaps.
+    let mut reused: turbonop_hash::Set<u32> = turbonop_hash::Set::default();
     let sites_in = |from: u32, to: u32| -> &[(u32, u16)] {
         let lo = old_sites.partition_point(|&(a, _)| a < from);
         let hi = old_sites.partition_point(|&(a, _)| a < to);
@@ -1405,6 +1468,22 @@ pub fn relink(
                 }
                 continue;
             }
+            if crate::incremental::is_initializer_piece(sec.name) {
+                // (In the place of the piece of its name the object had:
+                // its pointers first, as a full link's, the rest null.)
+                let name = stable_id(&[sec.name]);
+                let place = r
+                    .removed_initializers
+                    .iter()
+                    .filter(|x| x.1 == name)
+                    .find_map(|x| last.places.get(&x.0))
+                    .filter(|p| p.size >= sec.size && !reused.contains(&p.rva))
+                    .ok_or_else(no_room)?;
+                reused.insert(place.rva);
+                patcher.moved.insert(ids[k], place);
+                added_places.push((ids[k], place));
+                continue;
+            }
             let i = if sec.name.starts_with(b".pdata") {
                 last.sections.iter().position(|x| x.name == b".pdata")
             } else {
@@ -1563,7 +1642,15 @@ pub fn relink(
             let end = p.rva + p.size.max(sec.size);
             let before = sites_in(p.rva, end);
             let had_sites = was.is_some_and(|w| !sites_in(w.rva, w.rva + w.size.max(1)).is_empty());
-            if sites != before || (was.is_some() && (had_sites || !sites.is_empty())) {
+            // (A shrunk initializer table's piece: its sites the first of
+            // those it had, the rest at its freed slots.)
+            if was.is_none()
+                && reused.contains(&p.rva)
+                && crate::incremental::is_initializer_piece(sec.name)
+                && before.starts_with(&sites)
+            {
+                dead_sites.extend(before[sites.len()..].iter().map(|x| x.0));
+            } else if sites != before || (was.is_some() && (had_sites || !sites.is_empty())) {
                 return Err(format!("{}: its base relocations moved", r.path));
             }
             if sec.name.starts_with(b".pdata") {
@@ -1661,13 +1748,26 @@ pub fn relink(
         .find(|x| x.name == b".pdata")
         .map_or((0, 0), |x| (x.rva, x.rva + x.raw_size));
     for &(rva, size) in &patcher.removed {
-        if rva >= pdata_range.0 && rva < pdata_range.1 {
+        if rva >= pdata_range.0 && rva < pdata_range.1 || reused.contains(&rva) {
             continue;
         }
+        dead_sites.extend(sites_in(rva, rva + size).iter().map(|x| x.0));
         let at = patcher
             .file_offset(rva)
             .ok_or("a place outside the image's file")?;
         writes.push((at, vec![patcher.gap_fill(rva); size as usize]));
+    }
+    // (The dead base relocations: each entry made one of type 0, which the
+    // loader skips, `.reloc` the size it was.)
+    if !dead_sites.is_empty() {
+        let r = reloc_section.ok_or("base relocations without a .reloc")?;
+        dead_sites.sort_unstable();
+        dead_sites.dedup();
+        for (rva, at) in reloc_entries(&reloc_bytes) {
+            if dead_sites.binary_search(&rva).is_ok() {
+                writes.push((r.file_offset as usize + at, vec![0, 0]));
+            }
+        }
     }
     for &(old, _, _) in &moves {
         // (`.pdata`'s: the table is written again whole.)
@@ -1769,6 +1869,7 @@ pub fn relink(
                     kept: None,
                     removed: Vec::new(),
                     removed_names: Vec::new(),
+                    removed_initializers: Vec::new(),
                     shifted: Vec::new(),
                 });
             }

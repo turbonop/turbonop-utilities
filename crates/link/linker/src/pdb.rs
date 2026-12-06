@@ -123,6 +123,14 @@ fn subsections(data: &[u8]) -> Vec<(u32, std::ops::Range<usize>)> {
     out
 }
 
+/// A module's stream as the PDB's modules are gathered: its bytes, or its
+/// records still to be put together (on every core, once all are
+/// gathered).
+enum ModuleStreamDone {
+    Bytes(Vec<u8>),
+    Stream(turbonop_pdb_write::module::ModuleStream),
+}
+
 /// The whole records of a `.debug$T` or `.debug$P` section.
 fn type_records(data: &'static [u8]) -> Vec<&'static [u8]> {
     let mut out = Vec::new();
@@ -1546,7 +1554,10 @@ pub fn build(
     lap("modules");
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
-    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();
+    // (Each module's stream finished afterwards, all at once: its records
+    // copied into one buffer. Its file names go into `/names` here, in
+    // order.)
+    let mut modules: Vec<(ModuleInfo, Option<ModuleStreamDone>)> = Vec::new();
     let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
     let mut new_fpo = Vec::new();
     // (By module with a stream: the last PDB's stream, if kept.)
@@ -1635,7 +1646,7 @@ pub fn build(
             info.sym_bytes = sym;
             info.c13_bytes = c13;
             kept.push(Some(old));
-            modules.push((info, Some(Vec::new())));
+            modules.push((info, Some(ModuleStreamDone::Bytes(Vec::new()))));
             continue;
         }
         if b.stream.is_empty() {
@@ -1645,8 +1656,29 @@ pub fn build(
         info.sym_bytes = b.stream.sym_bytes();
         info.c13_bytes = b.stream.c13_bytes();
         kept.push(None);
-        modules.push((info, Some(b.stream.finish())));
+        modules.push((info, Some(ModuleStreamDone::Stream(b.stream))));
     }
+    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = {
+        let mut list = modules;
+        turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
+            for (_, s) in chunk.iter_mut() {
+                if matches!(s, Some(ModuleStreamDone::Stream(_)))
+                    && let Some(ModuleStreamDone::Stream(st)) = s.take()
+                {
+                    *s = Some(ModuleStreamDone::Bytes(st.finish()));
+                }
+            }
+        });
+        list.into_iter()
+            .map(|(info, s)| {
+                let bytes = s.map(|s| match s {
+                    ModuleStreamDone::Bytes(b) => b,
+                    ModuleStreamDone::Stream(st) => st.finish(),
+                });
+                (info, bytes)
+            })
+            .collect()
+    };
     for k in unknown {
         warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
     }
@@ -2515,7 +2547,12 @@ pub fn build_patch(
         let Some(map) = merged.maps.get(s).filter(|m| m.error.is_none()) else {
             continue;
         };
-        let now = &map.types[..count.min(map.types.len())];
+        // (Through `map`: a user of a header merged once has the header's
+        // indices in its prefix.)
+        let now: Vec<u32> = (0..crate::n32(count))
+            .map(|i| map.map(0x1000 + i, false))
+            .collect();
+        let now = &now[..];
         let was = pch_now.entry(key).or_default();
         if now.len() > was.len() || now.iter().zip(was.iter()).any(|(a, b)| a != b) {
             *was = now.to_vec();

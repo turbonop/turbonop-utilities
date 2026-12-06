@@ -1014,25 +1014,30 @@ fn number(
         let (a, b) = tables(s);
         // Each record's winner (its shard and slot), by table and index;
         // u32::MAX for a record that isn't one.
+        // (Not a skipped record's: another source's, never this one's
+        // winner. A precompiled header's user's own records alone.)
         const NONE: (u32, u32) = (u32::MAX, 0);
-        let mut at = [vec![NONE; a.len()], vec![NONE; b.len()]];
+        let skip = [a.skipped, b.skipped];
+        let mut at = [vec![NONE; a.len() - skip[0]], vec![NONE; b.len() - skip[1]]];
         for (k, sh) in shards.iter().enumerate() {
             let w = &sh.winners;
             let from = w.partition_point(|p| p.0 < s32);
             let to = w.partition_point(|p| p.0 <= s32);
             for (slot, p) in w[from..to].iter().enumerate() {
-                at[usize::from(p.1)][p.2 as usize] = (crate::n32(k), crate::n32(from + slot));
+                let t = usize::from(p.1);
+                at[t][p.2 as usize - skip[t]] = (crate::n32(k), crate::n32(from + slot));
             }
         }
         let mut types: Vec<Winner> = Vec::new();
         let mut ids: Vec<Winner> = Vec::new();
         for (t, list) in at.iter().enumerate() {
+            let first = skip[t];
             let t = u8::try_from(t).expect("two tables");
             for (i, &(k, slot)) in list.iter().enumerate() {
                 if k == u32::MAX {
                     continue;
                 }
-                let place: Place = (s32, t, crate::n32(i));
+                let place: Place = (s32, t, crate::n32(first + i));
                 if is_id(&place) {
                     ids.push((place, k, slot));
                 } else {

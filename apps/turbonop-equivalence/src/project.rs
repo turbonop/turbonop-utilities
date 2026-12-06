@@ -237,6 +237,9 @@ impl Unit {
         for _ in 0..r.below(2) {
             u.add_thread_local();
         }
+        for _ in 0..r.below(3) {
+            u.add_initializer();
+        }
         u
     }
 

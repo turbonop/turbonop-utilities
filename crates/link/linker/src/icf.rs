@@ -393,25 +393,29 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Map<(u32, u32), (u32, u32)> {
     // Who refers to each candidate (its referrers are
     // `referrers[first[c]..first[c + 1]]`): a class is looked at again only
     // when a candidate one of its members refers to changed class.
-    let mut first = vec![0u32; n + 1];
-    for e in &edges {
+    // (Counted and filled on every core: the order of a candidate's
+    // referrers doesn't matter, only which they are.)
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let counts: Vec<AtomicU32> = (0..=n).map(|_| AtomicU32::new(0)).collect();
+    turbonop_par::map(&edges, 4096, |e| {
         for &t in e {
-            first[t as usize + 1] += 1;
+            counts[t as usize + 1].fetch_add(1, Relaxed);
         }
-    }
+    });
+    let mut first: Vec<u32> = counts.into_iter().map(AtomicU32::into_inner).collect();
     for k in 0..n {
         first[k + 1] += first[k];
     }
-    let mut referrers = vec![0u32; first[n] as usize];
-    {
-        let mut next = first.clone();
-        for (i, e) in edges.iter().enumerate() {
-            for &t in e {
-                referrers[next[t as usize] as usize] = crate::n32(i);
-                next[t as usize] += 1;
-            }
+    let next: Vec<AtomicU32> = first[..n].iter().map(|&f| AtomicU32::new(f)).collect();
+    let filled: Vec<AtomicU32> = (0..first[n]).map(|_| AtomicU32::new(0)).collect();
+    turbonop_par::map_range(n, 4096, |i| {
+        for &t in &edges[i] {
+            let at = next[t as usize].fetch_add(1, Relaxed);
+            filled[at as usize].store(crate::n32(i), Relaxed);
         }
-    }
+    });
+    drop(next);
+    let referrers: Vec<u32> = filled.into_iter().map(AtomicU32::into_inner).collect();
     let mut queued = vec![false; n];
     let classed = started.elapsed();
     let mut rounds = 0;

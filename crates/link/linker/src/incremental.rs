@@ -459,6 +459,14 @@ pub fn is_plain(name: &[u8], characteristics: u32) -> bool {
         ) && !matches!(name, b".rdata$voltmd" | b".rdata$zzzdbg"))
 }
 
+/// Whether a patch may drop a section of the name and characteristics
+/// (its place left as a gap): plain code or data (see [`is_plain`]), or a
+/// thread-local variable (`.tls$`: the template keeps its size, its bytes
+/// copied for each thread and read by no one once nothing refers to them).
+pub fn is_droppable(name: &[u8], characteristics: u32) -> bool {
+    is_plain(name, characteristics) || name == b".tls$"
+}
+
 /// The external names `object` defines (in a section, or common), each
 /// one's [`stable_id`], sorted, once each.
 pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
@@ -2343,8 +2351,9 @@ pub struct ObjectReferences {
     /// Whether the link kept each section (a COMDAT another copy of which
     /// won isn't), in the order of `sections`.
     pub kept: Vec<bool>,
-    /// Whether each is plain code or data (see [`is_plain`]): one a patch
-    /// may drop, not a piece of a table the image reads whole.
+    /// Whether a patch may drop each (see [`is_droppable`]): plain code or
+    /// data, or a thread-local variable; not a piece of a table the image
+    /// reads whole.
     pub plain: Vec<bool>,
     pub names: Vec<Id>,
     /// The external names it defines, each one's [`stable_id`], sorted.
@@ -2376,7 +2385,7 @@ impl References {
                 .map(|(id, _)| {
                     index(id).is_some_and(|i| {
                         let sec = &object.sections[i];
-                        is_plain(sec.name, sec.characteristics)
+                        is_droppable(sec.name, sec.characteristics)
                     })
                 })
                 .collect();

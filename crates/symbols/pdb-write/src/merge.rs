@@ -249,8 +249,12 @@ fn record_hash(
 /// apart (a hash and its flags together would take 32 bytes, padded).
 #[derive(Default)]
 struct HashedTable {
+    /// Each record's hash, but the first `skipped`'s.
     hashes: Vec<u128>,
     flags: Vec<u8>,
+    /// How many first records have flags but no hash here: another
+    /// source's (see [`Prehashed::with_shared_prefix`]).
+    skipped: usize,
 }
 
 /// The record is an id (it goes in the IPI).
@@ -263,6 +267,7 @@ impl HashedTable {
         HashedTable {
             hashes: Vec::with_capacity(n),
             flags: Vec::with_capacity(n),
+            skipped: 0,
         }
     }
 
@@ -284,7 +289,8 @@ impl HashedTable {
     /// The hash of the record at `ti` (a type index), unless it is dropped.
     fn hash_of(&self, ti: u32) -> Option<u128> {
         let i = (ti - 0x1000) as usize;
-        (self.flags.get(i)? & DROPPED == 0).then(|| self.hashes[i])
+        let h = *self.hashes.get(i.checked_sub(self.skipped)?)?;
+        (self.flags.get(i)? & DROPPED == 0).then_some(h)
     }
 }
 
@@ -443,7 +449,15 @@ fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
         for (t, list) in [(0u32, &mut *a), (1u32, &mut *b)] {
             let fixed = &fixed[t as usize];
             let skip = if t == 0 { skip } else { 0 };
-            for (i, (&hash, &f)) in list.hashes.iter().zip(&list.flags).enumerate().skip(skip) {
+            // (A table whose first records aren't hashed here: those
+            // skipped, its hashes the rest's.)
+            let from = list.skipped;
+            let flags = list.flags.get(from..).unwrap_or_default();
+            for (j, (&hash, &f)) in list.hashes.iter().zip(flags).enumerate() {
+                let i = from + j;
+                if i < skip {
+                    continue;
+                }
                 if f & DROPPED == 0 && fixed.get(i).is_none_or(|&v| v == 0) {
                     assert!(i < 1 << 31, "fewer than 2 billion records in a source");
                     let bin = &mut bins[shard(hash)];
@@ -543,13 +557,42 @@ impl<'a> Prehashed<'a> {
         prefix: &[(u128, u8)],
         from: usize,
     ) -> Prehashed<'a> {
-        let mut out = HashedTable::with_capacity(records.len());
-        out.extend_from(&prefix[..prefix.len().min(records.len())]);
-        let start = out.len();
-        let mut hashed = hash_object(&records[start..], &mut out, &mut Vec::new())
-            .map(|()| (out, HashedTable::default()));
+        // (The prefix's flags only: its hashes are read from `prefix` as
+        // the rest are hashed, not copied: thousands of users of one
+        // header each copied its tens of thousands.)
+        let n = prefix.len().min(records.len());
+        let mut out = HashedTable {
+            hashes: Vec::with_capacity(records.len() - n),
+            flags: Vec::with_capacity(records.len()),
+            skipped: n,
+        };
+        out.flags.extend(prefix[..n].iter().map(|r| r.1));
+        let mut refs = Vec::new();
+        let hashed = (|| -> Result<(), String> {
+            for r in &records[n..] {
+                let kind = if r.len() >= 4 {
+                    u16::from_le_bytes([r[2], r[3]])
+                } else {
+                    0
+                };
+                if is_dropped_kind(kind) {
+                    out.push(0, DROPPED);
+                    continue;
+                }
+                let hash = record_hash(r, &mut refs, |ti, _| {
+                    let i = ti.checked_sub(0x1000)? as usize;
+                    match prefix[..n].get(i) {
+                        Some(&(h, f)) => (f & DROPPED == 0).then_some(h),
+                        None => out.hash_of(ti),
+                    }
+                })?;
+                out.push(hash, if is_id_kind(kind) { ID } else { 0 });
+            }
+            Ok(())
+        })();
+        let mut hashed = hashed.map(|()| (out, HashedTable::default()));
         let bins = match &mut hashed {
-            Ok(h) => bin(h, &NO_FIXED, start),
+            Ok(h) => bin(h, &NO_FIXED, n),
             Err(_) => vec![Bin::default(); SHARDS],
         };
         Prehashed {
@@ -558,7 +601,7 @@ impl<'a> Prehashed<'a> {
             bins,
             table: None,
             fixed: NO_FIXED,
-            prefix_from: Some((from, start)),
+            prefix_from: Some((from, n)),
         }
     }
 
@@ -671,10 +714,12 @@ impl<'a> Prehashed<'a> {
             HashedTable {
                 hashes: types,
                 flags: vec![0; n],
+                skipped: 0,
             },
             HashedTable {
                 hashes: ids,
                 flags: vec![ID; m],
+                skipped: 0,
             },
         );
         let bins = bin(&mut hashed, &NO_FIXED, 0);

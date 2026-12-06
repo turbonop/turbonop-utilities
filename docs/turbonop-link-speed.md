@@ -126,8 +126,16 @@ Compact libraries help where there are types to merge: with /DEBUG,
 `compact pch=` saves turbonop-link 14% of its time and 32% of its working
 set (link.exe 31% and 43%). Without /DEBUG they save 7%: the code is
 nearly all still there, only folded copies and duplicate members fewer.
-An incremental relink after an edit reads only what changed, so the
-libraries matter to it only when one of them is rebuilt.
+An incremental relink reads only what changed. After an edit inside a
+library (StringRef.cpp's object in LLVMSupport.lib, its library archived
+again: lib.exe 0.17 s, turbonop-lib `compact` 0.23 s), the patch takes the
+one member that changed with either set: 0.27–0.31 s with the build's
+libraries, 0.32–0.34 s with compact ones, against 11 s for a full link.
+(Before the library's precompiled header's object was known to the
+state, a patch of any `/Yu` member of LLVM's libraries fell back to a
+full link.) Of the compact library's members the link takes, rebuilding
+it changed only the edited one (the patch found one object changed, and
+the library's layout the same).
 
 turbonop-link's images are link.exe's byte for byte against the build's
 libraries (with and without /DEBUG, after #248), but not yet against

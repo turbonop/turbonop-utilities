@@ -780,6 +780,10 @@ pub fn types_of(
         type_indexes.get(all[f].library? as usize)?.as_deref()
     };
     let any_index = type_indexes.iter().any(Option::is_some);
+    // (How many objects' hashes the indexes had, for `/TIME+`: headers',
+    // users', plain objects'.)
+    let index_hits: [std::sync::atomic::AtomicUsize; 3] = Default::default();
+    let hit = |k: usize| index_hits[k].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Each object's .debug$T and .debug$P records, found on every core;
     // and, with type indexes, their sections' keys (see
     // `type_index::key`): a library member's .debug$T's, if its library
@@ -867,6 +871,7 @@ pub fn types_of(
                     .filter(|h| h.len() == pch[&sigs[i]].len())
             });
             if let Some(h) = indexed {
+                hit(0);
                 return Some((h, true));
             }
             let early = ahead.lock().ok().and_then(|m| m.get(&sigs[i]).cloned());
@@ -1181,6 +1186,7 @@ pub fn types_of(
                     (h.len() == own.len()).then_some(h)
                 });
                 if let Some(h) = indexed {
+                    hit(1);
                     return merge::Prehashed::with_shared_prefix_hashed(
                         head.clone(),
                         own,
@@ -1240,15 +1246,25 @@ pub fn types_of(
                 .filter(|h| h.len() == recs.len());
             match hashes {
                 // (As many as its records: it is made.)
-                Some(h) => SourceOrPrehashed::Prehashed(std::sync::Arc::new(
-                    merge::Prehashed::object_hashed(recs, &h).expect("as many hashes as records"),
-                )),
+                Some(h) => SourceOrPrehashed::Prehashed(std::sync::Arc::new({
+                    hit(2);
+                    merge::Prehashed::object_hashed(recs, &h).expect("as many hashes as records")
+                })),
                 None => SourceOrPrehashed::Source(Source::Object(recs)),
             }
         },
     );
     for ((i, _, _, _), s) in plain.iter().zip(made) {
         sources[*i] = s;
+    }
+    if timing && any_index {
+        let [h, u, p] = index_hits.map(std::sync::atomic::AtomicUsize::into_inner);
+        eprintln!(
+            "pdb: type indexes: {h} of {} headers, {u} of {} users, {p} of {} other objects",
+            pch.len(),
+            indexed_user.len(),
+            plain.len()
+        );
     }
     lap("type sources");
     let prepared = merge::prepare_inputs(sources);

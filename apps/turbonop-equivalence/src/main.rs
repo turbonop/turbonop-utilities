@@ -5,7 +5,7 @@
 //!     turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link|turbonop-link-kept]
 //!     turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N]
 //!         [--library-units N|FRACTION] [--library-update rebuild|replace] [--librarian PATH]
-//!         [--work DIR] [--linker PATH] [--incremental-linker PATH]
+//!         [--pch none|object|library] [--work DIR] [--linker PATH] [--incremental-linker PATH]
 //!         [--omissions none|link.exe|turbonop-link|turbonop-link-kept] [--jobs N] [--shrink yes|no] [--replay plan.txt]
 //!
 //! `compare` compares the images and, beside each, its PDB. Exits 0 if
@@ -19,6 +19,11 @@
 //! their order (`--library-update rebuild`, the default, as MSBuild and
 //! CMake do), or the member given to lib.exe with the library (`replace`,
 //! a makefile's way: lib.exe moves the new member to the end).
+//!
+//! `--pch` compiles the units with a precompiled header (`shared.h`, made
+//! by `pch.cpp` with `/Yc`, used with `/Yu`): its object linked as one of
+//! the objects (`object`), or the first library's first member
+//! (`library`, as LLVM's builds put theirs).
 
 use turbonop_global_alloc as _;
 
@@ -35,7 +40,7 @@ const USAGE: &str = "usage:
   turbonop-equivalence compare <full.exe> <incremental.exe> [--omissions none|link.exe|turbonop-link|turbonop-link-kept]
   turbonop-equivalence fuzz [--seed N] [--sequences N] [--steps N] [--units N] [--work DIR]
       [--library-units N|FRACTION] [--library-update rebuild|replace] [--librarian PATH]
-      [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe|turbonop-link|turbonop-link-kept] [--jobs N]
+      [--pch none|object|library] [--linker PATH] [--incremental-linker PATH] [--omissions none|link.exe|turbonop-link|turbonop-link-kept] [--jobs N]
       [--incremental-options \"...\"] [--compile-options \"...\"] [--link-options \"...\"]
       [--shrink yes|no] [--replay plan.txt]";
 
@@ -116,6 +121,11 @@ fn run(args: &[String]) -> Result<bool, String> {
                     None => fuzz::LibraryUpdate::Rebuild,
                     Some(v) => fuzz::LibraryUpdate::parse(v)
                         .ok_or_else(|| format!("--library-update: rebuild or replace, not {v}"))?,
+                },
+                pch: match values.get("pch") {
+                    None => fuzz::Pch::None,
+                    Some(v) => fuzz::Pch::parse(v)
+                        .ok_or_else(|| format!("--pch: none, object or library, not {v}"))?,
                 },
                 work: values.get("work").map_or_else(
                     || std::env::temp_dir().join("turbonop-equivalence"),

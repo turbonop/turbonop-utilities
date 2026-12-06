@@ -1075,27 +1075,39 @@ fn pch_of(r: &Resolved) -> Vec<PchObject> {
         let FileKind::Object { object, .. } = &f.kind else {
             continue;
         };
-        for sec in object.sections.iter().filter(|s| s.name == b".debug$P") {
-            // (A signature, then records: each its length, then its kind.)
-            let d = sec.data;
-            let mut at = 4usize;
-            while at + 4 <= d.len() {
-                let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
-                let kind = u16::from_le_bytes([d[at + 2], d[at + 3]]);
-                if kind == 0x0014 && at + 8 <= d.len() {
-                    let sig = u32::from_le_bytes([d[at + 4], d[at + 5], d[at + 6], d[at + 7]]);
-                    out.push(PchObject {
-                        signature: sig,
-                        path: f.name.clone(),
-                        member: f.library.map(|l| (l, f.member_ordinal.unwrap_or(0))),
-                    });
-                    break;
-                }
-                at += 2 + len;
-            }
+        if let Some(signature) = pch_signature(object) {
+            out.push(PchObject {
+                signature,
+                path: f.name.clone(),
+                member: f.library.map(|l| (l, f.member_ordinal.unwrap_or(0))),
+            });
         }
     }
     out
+}
+
+/// A precompiled header's object's signature: its `.debug$P`'s
+/// `LF_ENDPRECOMP`'s (none for another object).
+pub fn pch_signature(object: &crate::object::Object) -> Option<u32> {
+    for sec in object.sections.iter().filter(|s| s.name == b".debug$P") {
+        // (A signature, then records: each its length, then its kind.)
+        let d = sec.data;
+        let mut at = 4usize;
+        while at + 4 <= d.len() {
+            let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
+            let kind = u16::from_le_bytes([d[at + 2], d[at + 3]]);
+            if kind == 0x0014 && at + 8 <= d.len() {
+                return Some(u32::from_le_bytes([
+                    d[at + 4],
+                    d[at + 5],
+                    d[at + 6],
+                    d[at + 7],
+                ]));
+            }
+            at += 2 + len;
+        }
+    }
+    None
 }
 
 /// Each object's types' hash (its `.debug$T`'s contents: see

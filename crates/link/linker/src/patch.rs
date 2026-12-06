@@ -1533,6 +1533,14 @@ pub fn relink(
         let d = t.data;
         if d.len() >= 20 && u16::from_le_bytes([d[6], d[7]]) == 0x1509 {
             let sig = u32::from_le_bytes([d[16], d[17], d[18], d[19]]);
+            // (A precompiled header compiled again: its object is one of
+            // the changed ones, its types theirs.)
+            if changed
+                .iter()
+                .any(|x| crate::incremental::pch_signature(&x.object) == Some(sig))
+            {
+                continue;
+            }
             let known = last
                 .pch
                 .iter()

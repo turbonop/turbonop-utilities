@@ -458,6 +458,47 @@ pub fn hash_records(records: &[&[u8]]) -> Result<Vec<(u128, u8)>, String> {
     Ok(out.hashes.into_iter().zip(out.flags).collect())
 }
 
+/// The hashes and flags of a precompiled header's user's own records
+/// (`own`: its `.debug$T`'s but the first, `LF_PRECOMP`), hashed as
+/// [`merge`] hashes them after its header's (`prefix`: the first records of
+/// its header's [`hash_records`], as many as `LF_PRECOMP` says).
+pub fn hash_records_after(prefix: &[(u128, u8)], own: &[&[u8]]) -> Result<Vec<(u128, u8)>, String> {
+    let out = hash_after(prefix, own)?;
+    Ok(out.hashes.into_iter().zip(out.flags).collect())
+}
+
+/// [`hash_records_after`]'s table: `own`'s hashes, `prefix`'s records
+/// skipped.
+fn hash_after(prefix: &[(u128, u8)], own: &[&[u8]]) -> Result<HashedTable, String> {
+    let n = prefix.len();
+    let mut out = HashedTable {
+        hashes: Vec::with_capacity(own.len()),
+        flags: Vec::with_capacity(own.len()),
+        skipped: n,
+    };
+    let mut refs = Vec::new();
+    for r in own {
+        let kind = if r.len() >= 4 {
+            u16::from_le_bytes([r[2], r[3]])
+        } else {
+            0
+        };
+        if is_dropped_kind(kind) {
+            out.push(0, DROPPED);
+            continue;
+        }
+        let hash = record_hash(r, &mut refs, |ti, _| {
+            let i = ti.checked_sub(0x1000)? as usize;
+            match prefix.get(i) {
+                Some(&(h, f)) => (f & DROPPED == 0).then_some(h),
+                None => out.hash_of(ti),
+            }
+        })?;
+        out.push(hash, if is_id_kind(kind) { ID } else { 0 });
+    }
+    Ok(out)
+}
+
 const SHARDS: usize = 256;
 
 /// What a [`Source::Known`]'s record reads as: a record of no kind, with
@@ -656,35 +697,40 @@ impl<'a> Prehashed<'a> {
         // rest are hashed, not copied (thousands of users of one header
         // each copied its tens of thousands); its flags are its source's.)
         let n = prefix.len().min(head.len());
-        let mut out = HashedTable {
-            hashes: Vec::with_capacity(own.len()),
-            flags: Vec::with_capacity(own.len()),
+        let hashed = hash_after(&prefix[..n], &own);
+        Self::shared_prefix_of(head, own, n, from, hashed)
+    }
+
+    /// [`Prehashed::with_shared_prefix`], `own`'s hashes and flags known
+    /// (`hashes`: [`hash_records_after`]'s, made at archive time); `n` the
+    /// prefix's length. `None` if they aren't as many as `own`'s records.
+    pub fn with_shared_prefix_hashed(
+        head: std::sync::Arc<[&'a [u8]]>,
+        own: Vec<&'a [u8]>,
+        n: usize,
+        from: usize,
+        hashes: &[(u128, u8)],
+    ) -> Option<Prehashed<'a>> {
+        if hashes.len() != own.len() {
+            return None;
+        }
+        let n = n.min(head.len());
+        let out = HashedTable {
+            hashes: hashes.iter().map(|x| x.0).collect(),
+            flags: hashes.iter().map(|x| x.1).collect(),
             skipped: n,
         };
-        let mut refs = Vec::new();
-        let hashed = (|| -> Result<(), String> {
-            for r in &own {
-                let kind = if r.len() >= 4 {
-                    u16::from_le_bytes([r[2], r[3]])
-                } else {
-                    0
-                };
-                if is_dropped_kind(kind) {
-                    out.push(0, DROPPED);
-                    continue;
-                }
-                let hash = record_hash(r, &mut refs, |ti, _| {
-                    let i = ti.checked_sub(0x1000)? as usize;
-                    match prefix[..n].get(i) {
-                        Some(&(h, f)) => (f & DROPPED == 0).then_some(h),
-                        None => out.hash_of(ti),
-                    }
-                })?;
-                out.push(hash, if is_id_kind(kind) { ID } else { 0 });
-            }
-            Ok(())
-        })();
-        let mut hashed = hashed.map(|()| (out, HashedTable::default()));
+        Some(Self::shared_prefix_of(head, own, n, from, Ok(out)))
+    }
+
+    fn shared_prefix_of(
+        head: std::sync::Arc<[&'a [u8]]>,
+        own: Vec<&'a [u8]>,
+        n: usize,
+        from: usize,
+        out: Result<HashedTable, String>,
+    ) -> Prehashed<'a> {
+        let mut hashed = out.map(|t| (t, HashedTable::default()));
         let bins = match &mut hashed {
             Ok(h) => bin(h, &NO_FIXED, n),
             Err(_) => vec![Bin::default(); SHARDS],
@@ -697,6 +743,33 @@ impl<'a> Prehashed<'a> {
             fixed: NO_FIXED,
             prefix_from: Some((from, n)),
         }
+    }
+
+    /// An object's `records` (as [`Source::Object`]'s), their hashes and
+    /// flags known (`hashes`: [`hash_records`]'s, made at archive time).
+    /// `None` if they aren't as many as its records.
+    pub fn object_hashed(records: Vec<&'a [u8]>, hashes: &[(u128, u8)]) -> Option<Prehashed<'a>> {
+        if hashes.len() != records.len() {
+            return None;
+        }
+        let out = HashedTable {
+            hashes: hashes.iter().map(|x| x.0).collect(),
+            flags: hashes.iter().map(|x| x.1).collect(),
+            skipped: 0,
+        };
+        let mut hashed = Ok((out, HashedTable::default()));
+        let bins = match &mut hashed {
+            Ok(h) => bin(h, &NO_FIXED, 0),
+            Err(_) => vec![Bin::default(); SHARDS],
+        };
+        Some(Prehashed {
+            source: Source::Object(records),
+            hashed,
+            bins,
+            table: None,
+            fixed: NO_FIXED,
+            prefix_from: None,
+        })
     }
 
     /// A PDB `source` (a type server) whose first types' and ids' hashes are

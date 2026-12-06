@@ -19,6 +19,7 @@ pub mod merge;
 pub mod module;
 pub mod msf;
 pub mod streams;
+pub mod type_index;
 
 pub use streams::StringTable;
 

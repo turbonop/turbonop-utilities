@@ -31,6 +31,14 @@ pub enum Source<'a> {
     /// An object's records (whole records: length, kind, body), in one
     /// index space from 0x1000 (for `/Yu`, the precompiled header's first).
     Object(Vec<&'a [u8]>),
+    /// A `/Yu` object's records as [`Source::Object`]'s, its precompiled
+    /// header's (the first `n` of `head`) not copied: one list for all the
+    /// header's users, then its own (`own`).
+    Prefixed {
+        head: std::sync::Arc<[&'a [u8]]>,
+        n: usize,
+        own: Vec<&'a [u8]>,
+    },
     /// A type server's (a PDB's) TPI and IPI records.
     Pdb {
         /// TPI records.
@@ -298,10 +306,29 @@ impl HashedTable {
 /// and its ids.
 type HashedSource = (HashedTable, HashedTable);
 
+/// Record `i` of an object's source (a [`Source::Object`] or
+/// [`Source::Prefixed`]); `None` for another source's.
+fn object_record<'a>(source: &Source<'a>, i: usize) -> Option<&'a [u8]> {
+    match source {
+        Source::Object(r) => r.get(i).copied(),
+        Source::Prefixed { head, n, own } => {
+            if i < *n {
+                head.get(i).copied()
+            } else {
+                own.get(i - n).copied()
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Hashes a source's records (or says why they can't be).
 fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
     let mut refs = Vec::new();
     match source {
+        Source::Prefixed { .. } => {
+            Err("a precompiled header's user comes with its header's hashes".to_owned())
+        }
         Source::Object(records) => {
             let mut out = HashedTable::with_capacity(records.len());
             hash_object(records, &mut out, &mut refs)?;
@@ -553,23 +580,24 @@ impl<'a> Prehashed<'a> {
     /// source's. So that a link's indices are as if each user had its
     /// own, `from` comes right before the first of them.
     pub fn with_shared_prefix(
-        records: Vec<&'a [u8]>,
+        head: std::sync::Arc<[&'a [u8]]>,
+        own: Vec<&'a [u8]>,
         prefix: &[(u128, u8)],
         from: usize,
     ) -> Prehashed<'a> {
         // (The prefix's flags only: its hashes are read from `prefix` as
         // the rest are hashed, not copied: thousands of users of one
         // header each copied its tens of thousands.)
-        let n = prefix.len().min(records.len());
+        let n = prefix.len().min(head.len());
         let mut out = HashedTable {
-            hashes: Vec::with_capacity(records.len() - n),
-            flags: Vec::with_capacity(records.len()),
+            hashes: Vec::with_capacity(own.len()),
+            flags: Vec::with_capacity(n + own.len()),
             skipped: n,
         };
         out.flags.extend(prefix[..n].iter().map(|r| r.1));
         let mut refs = Vec::new();
         let hashed = (|| -> Result<(), String> {
-            for r in &records[n..] {
+            for r in &own {
                 let kind = if r.len() >= 4 {
                     u16::from_le_bytes([r[2], r[3]])
                 } else {
@@ -596,7 +624,7 @@ impl<'a> Prehashed<'a> {
             Err(_) => vec![Bin::default(); SHARDS],
         };
         Prehashed {
-            source: Source::Object(records),
+            source: Source::Prefixed { head, n, own },
             hashed,
             bins,
             table: None,
@@ -704,7 +732,7 @@ impl<'a> Prehashed<'a> {
                 types: t, ids: d, ..
             } => (t.len(), d.len()),
             Source::Known { types: t, ids: d } => (*t as usize, *d as usize),
-            Source::Object(_) => return None,
+            Source::Object(_) | Source::Prefixed { .. } => return None,
         };
         if t != types.len() || d != ids.len() {
             return None;
@@ -1082,7 +1110,7 @@ fn number(
             IndexMap {
                 types,
                 ids,
-                is_id: if matches!(sources[s], Source::Object(_)) {
+                is_id: if matches!(sources[s], Source::Object(_) | Source::Prefixed { .. }) {
                     a.flags.iter().map(|&f| f & ID != 0).collect()
                 } else {
                     Vec::new()
@@ -1181,7 +1209,9 @@ impl Prepared<'_, '_> {
         // they name, through the sources' records.
         let record = |&(s, t, i): &Place| -> &[u8] {
             match &sources[s as usize] {
-                Source::Object(r) => r[i as usize],
+                Source::Object(_) | Source::Prefixed { .. } => {
+                    object_record(sources[s as usize], i as usize).expect("a winner's record")
+                }
                 // (Written already: no references to follow, and never
                 // emitted.)
                 Source::Known { .. } => KNOWN_RECORD,
@@ -1332,10 +1362,9 @@ impl Prepared<'_, '_> {
                 // An LF_STRING_ID: the substring list, then the name.
                 let src = u32_at(8);
                 let string = match &sources[s] {
-                    Source::Object(recs) => src
+                    Source::Object(_) | Source::Prefixed { .. } => src
                         .checked_sub(0x1000)
-                        .and_then(|i| recs.get(i as usize))
-                        .copied(),
+                        .and_then(|i| object_record(sources[s], i as usize)),
                     Source::Pdb { ids, .. } => {
                         src.checked_sub(0x1000).and_then(|i| ids.get(i as usize))
                     }
@@ -1484,7 +1513,7 @@ impl Prepared<'_, '_> {
                                     dst[o + 3],
                                 ]);
                                 let id = match &sources[p.0 as usize] {
-                                    Source::Object(_) => false,
+                                    Source::Object(_) | Source::Prefixed { .. } => false,
                                     Source::Pdb { .. } | Source::Known { .. } => f.id,
                                 };
                                 dst[o..o + 4].copy_from_slice(&map.map(ti, id).to_le_bytes());

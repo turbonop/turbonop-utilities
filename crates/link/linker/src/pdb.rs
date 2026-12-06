@@ -1059,35 +1059,52 @@ pub fn types_of(
             _ => None,
         })
         .collect();
+    // (Each header's records, one list for all its users.)
+    let pch_heads: turbonop_hash::Map<u32, std::sync::Arc<[&'static [u8]]>> = shared_of
+        .iter()
+        .filter_map(|(&sig, &(_, n))| {
+            let h = pch.get(&sig)?;
+            Some((sig, std::sync::Arc::from(&h[..n.min(h.len())])))
+        })
+        .collect();
     turbonop_par::for_each_chunk_mut(&mut work, 1, |chunk| {
         for (i, sig, count, recs, out) in chunk.iter_mut() {
             let (i, sig, count) = (*i, *sig, *count);
             let own = std::mem::take(recs);
-            // (A user's records: its header's, then its own; the header's
-            // own source's, the header's alone.)
-            let recs: Vec<&'static [u8]> = if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
-                own
-            } else {
-                let head = pch.get(&sig).map_or(&[][..], |h| &h[..count.min(h.len())]);
-                let mut v = Vec::with_capacity(head.len() + own.len());
-                v.extend_from_slice(head);
-                v.extend_from_slice(&own);
-                v
-            };
             let Some(all) = pch_hashes.get(&sig) else {
                 continue;
             };
             let prefix = &all[..count.min(all.len())];
-            *out = Some(if let Some(fixed) = fixed_for(sig, count) {
-                merge::Prehashed::with_prefix(recs, prefix, fixed)
-            } else {
-                match shared_of.get(&sig) {
-                    Some(&(from, n)) if from != i && n == count => {
-                        merge::Prehashed::with_shared_prefix(recs, prefix, from)
-                    }
-                    _ => merge::Prehashed::with_prefix(recs, prefix, Vec::new()),
-                }
-            });
+            // (The header's own source: its records alone.)
+            if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
+                *out = Some(merge::Prehashed::with_prefix(own, prefix, Vec::new()));
+                continue;
+            }
+            // (A user of a header merged once: the header's records not
+            // copied, one list for all its users.)
+            if fixed_for(sig, count).is_none()
+                && let Some(&(from, n)) = shared_of.get(&sig)
+                && n == count
+                && let Some(head) = pch_heads.get(&sig)
+            {
+                *out = Some(merge::Prehashed::with_shared_prefix(
+                    head.clone(),
+                    own,
+                    prefix,
+                    from,
+                ));
+                continue;
+            }
+            // (Else its header's records, then its own.)
+            let head = pch.get(&sig).map_or(&[][..], |h| &h[..count.min(h.len())]);
+            let mut recs = Vec::with_capacity(head.len() + own.len());
+            recs.extend_from_slice(head);
+            recs.extend_from_slice(&own);
+            *out = Some(merge::Prehashed::with_prefix(
+                recs,
+                prefix,
+                fixed_for(sig, count).unwrap_or_default(),
+            ));
         }
     });
     for (i, _, _, _, p) in work {

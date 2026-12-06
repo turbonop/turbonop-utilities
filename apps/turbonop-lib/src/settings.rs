@@ -25,6 +25,7 @@
 //! | `max-members` | `auto` (members that save at least 256 KiB each, at most half the library's member count; `compact` implies it), `auto,min=<bytes>[k|m],cap=<p>%|none` (either knob alone too), `none` (one COFF synthesized member for each set of members) |
 //! | `size-guard` | `on`, `off`: write the unfolded library if the folded one wouldn't be smaller (on by default, but for Mach-O without `compact`) |
 //! | `inject-failure` | `panic`, `verify`, `layout`: make folding fail, to test the fallback |
+//! | `types-index` | `on`, `off`: a member of the objects' type records' hashes (`turbonop_pdb_write::type_index`), for turbonop-link (COFF; `compact` implies `on`; other linkers ignore it) |
 //! | `pch` | a path: an object, or a library (archive) of objects, holding PCH objects (`/Yc`) that the library's members use but it doesn't hold; repeatable, in any order (COFF's; see below) |
 //!
 //! **`pch=<path>`** names PCH objects outside the library: a build that
@@ -186,6 +187,9 @@ pub struct Settings {
     /// `pch=<path>`, each time given: files holding PCH objects outside
     /// the library (COFF's).
     pub pch: Vec<String>,
+    /// `types-index`: the type hashes' member (`None`: `compact`'s, see
+    /// [`Settings::types_index`]).
+    pub types_index: Option<bool>,
     /// `sections`: the sections the user declared, in the order given.
     pub sections: Vec<turbonop_fold::SectionDeclaration>,
     /// Whether an option named `fold` (which `compact` then leaves alone).
@@ -262,6 +266,7 @@ impl Default for Settings {
             size_guard: None,
             inject: None,
             pch: Vec::new(),
+            types_index: None,
             sections: Vec::new(),
             named_fold: false,
             named_precomp: false,
@@ -332,6 +337,8 @@ impl Settings {
             ("verify", Some("links")) => self.verify = Verify::Links,
             ("verify", Some("off")) => self.verify = Verify::Off,
             ("strict", None) => self.strict = true,
+            ("types-index", None | Some("on")) => self.types_index = Some(true),
+            ("types-index", Some("off")) => self.types_index = Some(false),
             ("size-guard", Some("on")) => self.size_guard = Some(true),
             ("size-guard", Some("off")) => self.size_guard = Some(false),
             ("inject-failure", Some("panic")) => self.inject = Some(Inject::Panic),
@@ -385,6 +392,13 @@ impl Settings {
                 Format::Elf | Format::MachO => None,
             },
         }
+    }
+
+    /// Whether a COFF library gets the type hashes' member: as asked, else
+    /// if `compact` and something folds.
+    pub fn types_index(&self) -> bool {
+        self.types_index
+            .unwrap_or(self.compact && self.fold != Fold::None)
     }
 
     /// Completes the settings once every option is applied, for a

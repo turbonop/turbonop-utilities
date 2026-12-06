@@ -287,9 +287,13 @@ fn the_command_line_tunes_compact() {
         "/TURBONOP:fold=identical",
         "/TURBONOP:precomp=library",
         "/TURBONOP:max-members=auto",
+        "/TURBONOP:types-index",
     ];
     assert!(
         with(&all, None) == compact,
-        "compact is fold=identical precomp=library max-members=auto"
+        "compact is fold=identical precomp=library max-members=auto types-index"
     );
+    // (And without the type hashes' member, only that: its own bytes.)
+    let plain = with(&all[..3], None);
+    assert!(plain != compact && plain.len() < compact.len());
 }

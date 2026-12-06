@@ -792,8 +792,33 @@ fn build(
     // The unfolded library's layout, when the size guard found the folded
     // one no smaller.
     let mut not_smaller: Option<Layout<'_>> = None;
+    // (The type hashes' member, for turbonop-link, last in the folded
+    // library: no symbol names it, so no link takes it in.)
+    let types_index = folded
+        .as_ref()
+        .filter(|_| !unchanged && settings.types_index())
+        .and_then(|folded| {
+            let ms: Vec<super::types_index::Piece<'_>> = folded
+                .members
+                .iter()
+                .map(|m| (&*m.data, &m.holes[..]))
+                .collect();
+            super::types_index::member(&ms)
+        });
     if let Some(folded) = folded.as_ref().filter(|_| !unchanged) {
-        let finals = folded_finals(folded, &members, style);
+        let mut finals = folded_finals(folded, &members, style);
+        if let Some(bytes) = &types_index {
+            finals.push(Final {
+                name: turbonop_pdb_write::type_index::MEMBER_NAME,
+                fields: style.object_fields(now(), false),
+                data: bytes,
+                holes: &[],
+                symbol_table: None,
+                index_only: Some(&[]),
+                place: Cow::Borrowed("tnop-types.obj"),
+            });
+        }
+        clock.lap("types index");
         let write_output = r.write_output;
         let checked = std::cell::Cell::new(None);
         let sizes = std::cell::Cell::new(None);
@@ -841,8 +866,14 @@ fn build(
                 }
                 _ => {}
             }
+            // (What folding saved: the type hashes' member aside, which
+            // isn't folding's.)
+            let index_span = types_index
+                .as_ref()
+                .map_or(0, |b| 60 + b.len() as u64 + (b.len() as u64 & 1));
             if guard
-                && matches!(&originals, Some(Ok(Original::LaidOut(o))) if layout.size() >= fallback(o))
+                && matches!(&originals, Some(Ok(Original::LaidOut(o)))
+                    if layout.size().saturating_sub(index_span) >= fallback(o))
             {
                 let Some(Ok(Original::LaidOut(o))) = originals else {
                     unreachable!("matched above")

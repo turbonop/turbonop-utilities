@@ -26,6 +26,7 @@ turbonop-mmap.workspace = true
 turbonop-moduledef.workspace = true
 turbonop-object.workspace = true
 turbonop-par.workspace = true
+turbonop-pdb-write.workspace = true
 turbonop-hash.workspace = true
 turbonop-verify.workspace = true
 serde_json.workspace = true

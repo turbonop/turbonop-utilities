@@ -51,6 +51,7 @@ fn options_in_any_case() {
             size_guard: Some(false),
             inject: Some(Inject::Panic),
             pch: Vec::new(),
+            types_index: None,
             sections: Vec::new(),
             named_fold: true,
             named_precomp: true,

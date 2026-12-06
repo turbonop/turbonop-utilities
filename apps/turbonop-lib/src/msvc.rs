@@ -10,6 +10,7 @@ mod library;
 mod options;
 mod order;
 mod run;
+mod types_index;
 
 pub use args::Flavor;
 pub use run::{Env, run};

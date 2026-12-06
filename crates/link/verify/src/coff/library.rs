@@ -325,6 +325,21 @@ pub fn compare_with(
     check(&original.0, &rewritten.0, options, pch_files)
 }
 
+/// Whether `data` is an object no link takes anything of: no symbols,
+/// and every section `IMAGE_SCN_LNK_REMOVE` (so not even `/WHOLEARCHIVE`'s
+/// takes it in).
+fn is_inert(data: &[u8]) -> bool {
+    let Ok(f) = turbonop_coff_object::ObjectFile::parse(data) else {
+        return false;
+    };
+    let no_symbols = f.symbols().ok().flatten().is_none_or(|t| t.is_empty());
+    no_symbols
+        && !f.sections().is_empty()
+        && f.sections()
+            .iter()
+            .all(|s| s.characteristics.get() & 0x800 != 0)
+}
+
 /// The pairing of the two libraries' members.
 struct Pairing {
     /// For each original member, its rewritten counterpart.
@@ -524,6 +539,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
             && !o_defs.contains(&canonical(name))
     };
     let mut synthesized = Vec::new();
+    let mut inert = 0u64;
     for &j in &added {
         let anchored = r.members[j]
             .body
@@ -531,6 +547,10 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
             .is_some_and(|c| c.definitions.iter().any(|d| is_anchor(d.name)));
         if anchored {
             synthesized.push(j);
+        } else if is_inert(r.members[j].data) {
+            // (An object no link takes anything of: turbonop-lib's type
+            // hashes' member, for turbonop-link.)
+            inert += 1;
         } else {
             report.fail("added members that aren't synthesized (no anchor)", || {
                 format!("{}: {}", r.name(j), r.members[j].body.describe())
@@ -538,6 +558,7 @@ fn check(o: &Library<'_>, r: &Library<'_>, options: &Options, pch_files: &[&[u8]
         }
     }
     report.checked("synthesized members", synthesized.len() as u64);
+    report.checked("added members no link takes anything of", inert);
     // One alias default across the library: of the old form or the new,
     // not both (link.exe's LNK1227 for a name with both).
     let forms = turbonop_par::map(&r.members, 64, |m| {

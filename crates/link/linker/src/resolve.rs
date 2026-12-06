@@ -427,6 +427,9 @@ struct Linker {
     loading_from: Option<u32>,
     /// The member being loaded's offset (with `loading_from`).
     loading_member: Option<u64>,
+    /// For a link that makes a PDB: each object's type records touched as
+    /// it loads (see [`crate::warm`]).
+    warm: Option<crate::warm::Warm>,
     /// Whether a delay-loaded import has asked for `__delayLoadHelper2`.
     delay_helper_wanted: bool,
     /// Globals that may want a library's definition: every new global,
@@ -499,6 +502,15 @@ impl Linker {
     /// Adds the loaded file, its symbols resolved against those before it.
     fn add(&mut self, name: String, kind: LoadedKind) {
         let start = std::time::Instant::now();
+        if let (Some(w), LoadedKind::Object(o)) = (&self.warm, &kind) {
+            for s in o
+                .sections
+                .iter()
+                .filter(|s| matches!(s.name, b".debug$T" | b".debug$P"))
+            {
+                w.touch(s.data);
+            }
+        }
         self.add_file(name, kind);
         let ordinal = self
             .loading_from
@@ -1921,6 +1933,7 @@ pub fn resolve_with(
         load_config_wanted: false,
         loading_from: None,
         loading_member: None,
+        warm: None,
         delay_helper_wanted: false,
         resources: Vec::new(),
         ltcg,
@@ -1937,6 +1950,11 @@ pub fn resolve_with(
         disallowed: Vec::new(),
         mismatches: 0,
     };
+    // (A PDB's: its objects' type records touched as they load, while
+    // resolution leaves most processors idle.)
+    if l.config.debug != crate::config::Debug::None {
+        l.warm = Some(crate::warm::Warm::start(8));
+    }
     let mut times = Vec::new();
     let mut lap = std::time::Instant::now();
     let image_base = l.intern(b"__ImageBase");

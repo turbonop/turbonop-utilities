@@ -291,11 +291,19 @@ pub fn object(machine: u16, entries: &[Entry]) -> Vec<u8> {
     o
 }
 
+/// Reads the bytes at an offset in an index's section into a buffer, all
+/// of them (else `false`): see [`TypeIndex::reading_with`].
+pub type Read<'a> = Box<dyn Fn(u64, &mut [u8]) -> bool + Send + Sync + 'a>;
+
 /// An index read from a member (see [`TypeIndex::parse`]): its section,
 /// its entries looked up where they are (only what a link uses is read).
 pub struct TypeIndex<'a> {
     data: &'a [u8],
     n: usize,
+    /// Where the section is in the member.
+    at: usize,
+    /// How its entries' hashes are read, if not from `data`.
+    read: Option<Read<'a>>,
 }
 
 impl<'a> TypeIndex<'a> {
@@ -319,7 +327,28 @@ impl<'a> TypeIndex<'a> {
         if HEADER.checked_add(ENTRY.checked_mul(n)?)? > data.len() {
             return None;
         }
-        Some(TypeIndex { data, n })
+        Some(TypeIndex {
+            data,
+            n,
+            at,
+            read: None,
+        })
+    }
+
+    /// Where its section is in the member.
+    pub fn section_offset(&self) -> usize {
+        self.at
+    }
+
+    /// The index, its entries' hashes read by `read` (from the section's
+    /// file, say, into a buffer of the caller's: not paged in from a
+    /// mapping of it, and kept there, as each is read once); only its
+    /// header and table read from the member's bytes.
+    pub fn reading_with(self, read: Read<'a>) -> TypeIndex<'a> {
+        TypeIndex {
+            read: Some(read),
+            ..self
+        }
     }
 
     /// How many entries.
@@ -361,12 +390,23 @@ impl<'a> TypeIndex<'a> {
         if Kind::of(e[44])? != kind || (kind == Kind::User && h != header) {
             return None;
         }
-        let hashes = self
-            .data
-            .get(start..start.checked_add(count.checked_mul(16)?)?)?;
-        let flags = self
-            .data
-            .get(start + 16 * count..(start + 16 * count).checked_add(count)?)?;
+        let len = count.checked_mul(17)?;
+        let read;
+        let bytes = match &self.read {
+            Some(r) => {
+                if start.checked_add(len)? > self.data.len() {
+                    return None;
+                }
+                let mut buf = vec![0; len];
+                if !r(start as u64, &mut buf) {
+                    return None;
+                }
+                read = buf;
+                &read[..]
+            }
+            None => self.data.get(start..start.checked_add(len)?)?,
+        };
+        let (hashes, flags) = bytes.split_at(16 * count);
         Some(
             hashes
                 .as_chunks::<16>()
@@ -484,6 +524,23 @@ mod tests {
             assert_eq!(
                 index.hashes(Kind::Plain, key(t), 0),
                 Some(merge::hash_records(&records(t)).unwrap())
+            );
+        }
+        // (Read by a reader of the section: the same.)
+        let at = index.section_offset();
+        let copy = member.clone();
+        let read =
+            TypeIndex::parse(&member)
+                .unwrap()
+                .reading_with(Box::new(move |o, buf: &mut [u8]| {
+                    let o = at + usize::try_from(o).unwrap();
+                    buf.copy_from_slice(&copy[o..o + buf.len()]);
+                    true
+                }));
+        for t in &sections {
+            assert_eq!(
+                read.hashes(Kind::Plain, key(t), 0),
+                index.hashes(Kind::Plain, key(t), 0)
             );
         }
         assert_eq!(index.hashes(Kind::Plain, 1, 0), None);

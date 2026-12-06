@@ -326,25 +326,36 @@ struct LibraryIndex {
 /// A library's type hashes (see `turbonop_pdb_write::type_index`).
 pub type TypeIndex = turbonop_pdb_write::type_index::TypeIndex<'static>;
 
-/// The type index of `archive`, whose index is `symbols`: the first type
-/// index member past the last member the index names (no symbol names
-/// one) of a version this linker reads; `None` if there's none.
+/// The type index of `archive` (the library at `path`), whose index is
+/// `symbols`: the first type index member past the last member the index
+/// names (no symbol names one) of a version this linker reads; `None` if
+/// there's none. (Its hashes read from the file as they are used, into
+/// buffers that go once binned: pages of the library mapped and read stay
+/// in the link's working set.)
 fn type_index_of(
     archive: Archive<'static>,
     symbols: &[ArchiveSymbol<'static>],
+    path: &Path,
 ) -> Option<TypeIndex> {
     let last = symbols.iter().map(|s| s.member).max()?;
-    archive
+    let (m, index) = archive
         .members_at(last)
         .skip(1)
         .filter(|m| *m.name == *turbonop_pdb_write::type_index::MEMBER_NAME)
-        .find_map(|m| TypeIndex::parse(m.data))
+        .find_map(|m| Some((TypeIndex::parse(m.data)?, m)).map(|(i, m)| (m, i)))?;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Some(index);
+    };
+    let base = m.data_offset + index.section_offset() as u64;
+    Some(index.reading_with(Box::new(move |at, buf: &mut [u8]| {
+        turbonop_mmap::read_exact_at(&file, buf, base + at).is_ok()
+    })))
 }
 
 impl LibraryIndex {
     /// Starts building `archive`'s index (and, for a link with a PDB,
     /// reading its type index).
-    fn start(archive: Archive<'static>, types: bool) -> LibraryIndex {
+    fn start(archive: Archive<'static>, types: Option<PathBuf>) -> LibraryIndex {
         let building = std::thread::spawn(move || {
             let symbols = archive.symbols();
             // (The names hashed on every core; each found in the order
@@ -355,11 +366,7 @@ impl LibraryIndex {
             for (s, &hash) in symbols.iter().zip(&hashes) {
                 index.get_or_insert_with(hash, s.name, || s.member);
             }
-            let types = if types {
-                type_index_of(archive, &symbols)
-            } else {
-                None
-            };
+            let types = types.and_then(|path| type_index_of(archive, &symbols, &path));
             (index, types)
         });
         LibraryIndex {
@@ -1097,11 +1104,16 @@ impl Linker {
                 return None;
             }
         };
+        // (Its type index, for a link with a PDB.)
+        let index = LibraryIndex::start(
+            archive,
+            (self.config.debug != crate::config::Debug::None).then(|| path.clone()),
+        );
         self.libraries.push(Library {
             order,
             path,
             archive,
-            index: LibraryIndex::start(archive, self.config.debug != crate::config::Debug::None),
+            index,
             loaded: Set::default(),
             parsed: Map::default(),
             ordinals: None,

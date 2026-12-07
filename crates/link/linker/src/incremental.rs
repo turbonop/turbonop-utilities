@@ -621,15 +621,16 @@ pub fn member_ordinals(archive: &turbonop_archive::Archive<'_>) -> Map<u64, u32>
 /// has every member it had, and whose members' names are but for those a
 /// patch may change, resolves alike (lib.exe's `/REPLACE` moves a member to
 /// the end). A name may be another member's first (one that defines it
-/// added it, or dropped it) if the link never looked it up in the library
-/// (`found_by`: the names whose lookups loaded its members, sorted): the
-/// walk looks a name up only while it's undefined, so each of its lookups
-/// finds what it found.
+/// added it, or dropped it) unless the link looked it up in the library
+/// (`found_by`: the names whose lookups loaded its members, with those
+/// members' identities, sorted): the walk looks a name up only while it's
+/// undefined, so if each of those names finds the member it found, each of
+/// its lookups does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibraryLayout {
     pub order: Id,
     pub names: Vec<(Id, Id)>,
-    pub found_by: Vec<Id>,
+    pub found_by: Vec<(Id, Id)>,
 }
 
 impl LibraryLayout {
@@ -715,9 +716,17 @@ fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
             .map_or_else(LibraryLayout::default, |a| {
                 let mut layout = library_layout(&a);
                 let found_by = r.library_found_by.get(i).map_or(&[][..], Vec::as_slice);
+                let ordinals = member_ordinals(&a);
                 layout.found_by = found_by
                     .iter()
-                    .map(|&g| stable_id(&[r.globals[g as usize].name]))
+                    .filter_map(|&(g, offset)| {
+                        let m = a.member_at_offset(offset)?;
+                        let ordinal = ordinals.get(&offset).copied().unwrap_or(0);
+                        Some((
+                            stable_id(&[r.globals[g as usize].name]),
+                            member_identity(&m.name, ordinal),
+                        ))
+                    })
                     .collect();
                 layout.found_by.sort_unstable();
                 layout.found_by.dedup();
@@ -2279,8 +2288,9 @@ pub fn encode(s: &State) -> Vec<u8> {
             out.extend_from_slice(&names.to_le_bytes());
         }
         u32s(&mut out, &[crate::n32(l.found_by.len())]);
-        for n in &l.found_by {
-            out.extend_from_slice(&n.to_le_bytes());
+        for (name, member) in &l.found_by {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&member.to_le_bytes());
         }
     }
     u32s(&mut out, &[crate::n32(s.kept.len())]);
@@ -3817,7 +3827,9 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         let names = (0..r.u32()?)
             .map(|_| Some((r.u128()?, r.u128()?)))
             .collect::<Option<_>>()?;
-        let found_by = (0..r.u32()?).map(|_| r.u128()).collect::<Option<_>>()?;
+        let found_by = (0..r.u32()?)
+            .map(|_| Some((r.u128()?, r.u128()?)))
+            .collect::<Option<_>>()?;
         s.layouts.push(LibraryLayout {
             order,
             names,
@@ -4182,7 +4194,7 @@ mod tests {
         s.layouts = vec![LibraryLayout {
             order: 0x123,
             names: vec![(4, 5)],
-            found_by: vec![6],
+            found_by: vec![(6, 7)],
         }];
         s.kept = vec![(1, vec![1, 0, 1])];
         s.pch = vec![

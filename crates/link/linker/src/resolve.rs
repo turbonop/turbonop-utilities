@@ -303,10 +303,10 @@ struct Library {
     /// defines it.
     index: LibraryIndex,
     loaded: Set<u64>,
-    /// The names whose lookups loaded its members (their globals), in
-    /// order: what a patch needs to know whether a name now another
+    /// The names whose lookups loaded its members (their globals), with
+    /// the members (their headers' offsets), in order: what a patch needs to know whether a name now another
     /// member's first would have taken another member.
-    found_by: Vec<u32>,
+    found_by: Vec<(u32, u64)>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
     parsed: Map<u64, Parsed>,
@@ -394,8 +394,8 @@ pub struct Resolved {
     /// Each library's path, by its index (see [`File::library`]).
     pub library_paths: Vec<PathBuf>,
     /// Each library's names whose lookups loaded its members (their
-    /// globals), by its index.
-    pub library_found_by: Vec<Vec<u32>>,
+    /// globals), with the members (their headers' offsets), by its index.
+    pub library_found_by: Vec<Vec<(u32, u64)>>,
     /// Precompiled headers' records' hashes, made while symbols were
     /// resolved (see [`crate::warm`]): some, or all, or none.
     pub header_hashes: crate::warm::HeaderHashes,
@@ -1528,7 +1528,7 @@ impl Linker {
                 ));
             }
             self.libraries[lib].loaded.insert(member);
-            self.libraries[lib].found_by.push(g);
+            self.libraries[lib].found_by.push((g, member));
             match parsed {
                 Ok((name, kind)) => {
                     self.loading_from = Some(crate::n32(lib));

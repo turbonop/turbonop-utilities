@@ -1172,9 +1172,10 @@ pub fn relink(
         }
         // (Members whose names in the symbol table changed: one the last
         // link didn't take may name nothing the image has (else a link might
-        // take it now); one it took may be the first of no name the link
-        // looked up in the library (each lookup finds what it found), and
-        // of none the image has that it didn't define (see below).)
+        // take it now); one it took may be the first of none the image has
+        // that it didn't define (see below). And each name whose lookup
+        // loaded a member the first of that member still: each lookup finds
+        // what it found.)
         let first = crate::incremental::first_names(&archive);
         let mut renamed: Vec<usize> = Vec::new();
         let ordinals = crate::incremental::member_ordinals(&archive);
@@ -1188,6 +1189,18 @@ pub fn relink(
             let taken = last.objects.binary_search_by_key(&key, |o| o.0).is_ok();
             let identity = crate::incremental::member_identity(&m.name, ordinal);
             if layout.names_of(identity) != now_layout.names_of(identity) {
+                let found_elsewhere = first[at].iter().any(|n| {
+                    let h = stable_id(&[n]);
+                    layout
+                        .found_by
+                        .binary_search_by_key(&h, |f| f.0)
+                        .is_ok_and(|f| layout.found_by[f].1 != identity)
+                });
+                if found_elsewhere {
+                    return Err(format!(
+                        "{name}: it's now the first of a name whose lookup loaded another member"
+                    ));
+                }
                 if taken {
                     renamed.push(at);
                 } else if first[at].iter().any(|n| syms.place(n).is_some()) {
@@ -1215,17 +1228,6 @@ pub fn relink(
                 Ok((was != Some(contents)).then_some(object))
             });
         for ((name, key, ordinal, _, at), r) in members.into_iter().zip(read) {
-            let looked_up = || {
-                renamed.contains(&at)
-                    && first[at]
-                        .iter()
-                        .any(|n| layout.found_by.binary_search(&stable_id(&[n])).is_ok())
-            };
-            if looked_up() {
-                return Err(format!(
-                    "{name}: it's now the first of a name the link looked up in its library"
-                ));
-            }
             let Some(object) = r? else {
                 members_same.push((key, now));
                 continue;

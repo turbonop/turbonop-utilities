@@ -1559,8 +1559,9 @@ pub fn relink(
             let at = crate::layout::align_up(tails[i], section_alignment(sec.characteristics));
             if at + sec.size > end {
                 return Err(format!(
-                    "{}: a section grew past its room and its section's tail",
-                    r.path
+                    "{}: a section grew past its room and its section's tail ({})",
+                    r.path,
+                    String::from_utf8_lossy(&x.name)
                 ));
             }
             tails[i] = at + sec.size;

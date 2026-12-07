@@ -2195,9 +2195,15 @@ fn tail_of(incremental: bool, percent: u32, name: &[u8], size: u32) -> u32 {
     if !incremental || !matches!(name, b".text" | b".rdata" | b".data" | b".pdata") {
         return 0;
     }
-    let room = u64::from(size) * u64::from(percent) / 100;
+    let room = (u64::from(size) * u64::from(percent) / 100).max(u64::from(TAIL_ROOM));
     align_up(u32::try_from(room).unwrap_or(u32::MAX / 2), 16)
 }
+
+/// The least room at the end of a section of plain code and data in the
+/// incremental layout: a small program's sections' tenth is a few hundred
+/// bytes, which a function or two grown past its room fills. (A large
+/// program's tenth is far more.)
+const TAIL_ROOM: u32 = 64 * 1024;
 
 impl Layout {
     /// Section `i`'s virtual size as its header gives it: its own, but in

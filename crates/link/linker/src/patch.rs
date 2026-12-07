@@ -705,7 +705,20 @@ fn walk_the_same(
         .map(crate::incremental::object_key)
         .collect();
     if now != objects {
-        return Err("the library walk takes other members, or in another order".to_owned());
+        // (Which: members taken anew only, the others in their order; some
+        // no longer taken; or the same in another order.)
+        let gone = objects.iter().any(|o| !now.contains(o));
+        let added = now.iter().any(|o| !objects.contains(o));
+        let kept_in_order = now
+            .iter()
+            .filter(|o| objects.contains(o))
+            .eq(objects.iter().filter(|o| now.contains(o)));
+        return Err(match (added, gone, kept_in_order) {
+            (true, false, true) => "the library walk takes members anew",
+            (_, true, _) => "the library walk no longer takes members",
+            _ => "the library walk takes members in another order",
+        }
+        .to_owned());
     }
     // (Each DLL's imports, in the order the link first takes one of each:
     // the regular ones, then the delay-loaded ones.)

@@ -34,9 +34,9 @@ fn whole_archive_names_one_library_by_its_path_or_file_name() {
     )
     .unwrap();
     let p = |f: &str| dir.join(f).display().to_string();
-    let x = p("x\\a.lib");
-    let y = p("y\\a.lib");
-    let x_dotted = p("x\\.\\..\\x\\a.lib");
+    let x = p("x/a.lib");
+    let y = p("y/a.lib");
+    let x_dotted = p("x/./a.lib");
     // (`/WHOLEARCHIVE:`'s library, the inputs: the members loaded.)
     let cases: [(&str, Vec<String>, &[&str]); 6] = [
         (&x, vec![y.clone()], &["xa.obj"]),

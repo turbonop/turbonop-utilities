@@ -2813,10 +2813,10 @@ fn a_default_library_is_an_input_of_its_file_name() {
     };
     assert!(link(&["main.obj", "d.obj"]).is_ok(), "y\\a.lib searched");
     for files in [
-        &["main.obj", "d.obj", "x\\a.lib"][..],
-        &["x\\a.lib", "main.obj", "d.obj"],
-        &["main.obj", "x\\a.lib", "/DEFAULTLIB:a.lib"],
-        &["main.obj", "x\\a.lib", "/DEFAULTLIB:a"],
+        &["main.obj", "d.obj", "x/a.lib"][..],
+        &["x/a.lib", "main.obj", "d.obj"],
+        &["main.obj", "x/a.lib", "/DEFAULTLIB:a.lib"],
+        &["main.obj", "x/a.lib", "/DEFAULTLIB:a"],
     ] {
         let codes = link(files).expect_err("from_y unresolved");
         assert!(codes.contains(&2019), "{files:?}: {codes:?}");

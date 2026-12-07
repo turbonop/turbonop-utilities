@@ -1172,7 +1172,9 @@ pub fn relink(
         }
         // (Members whose names in the symbol table changed: one the last
         // link didn't take may name nothing the image has (else a link might
-        // take it now); one it took must have changed (see below).)
+        // take it now); one it took may be the first of no name the link
+        // looked up in the library (each lookup finds what it found), and
+        // of none the image has that it didn't define (see below).)
         let first = crate::incremental::first_names(&archive);
         let mut renamed: Vec<usize> = Vec::new();
         let ordinals = crate::incremental::member_ordinals(&archive);
@@ -1213,12 +1215,18 @@ pub fn relink(
                 Ok((was != Some(contents)).then_some(object))
             });
         for ((name, key, ordinal, _, at), r) in members.into_iter().zip(read) {
+            let looked_up = || {
+                renamed.contains(&at)
+                    && first[at]
+                        .iter()
+                        .any(|n| layout.found_by.binary_search(&stable_id(&[n])).is_ok())
+            };
+            if looked_up() {
+                return Err(format!(
+                    "{name}: it's now the first of a name the link looked up in its library"
+                ));
+            }
             let Some(object) = r? else {
-                if renamed.contains(&at) {
-                    return Err(format!(
-                        "{name}: names in its library's symbol table changed"
-                    ));
-                }
                 members_same.push((key, now));
                 continue;
             };
@@ -1233,16 +1241,15 @@ pub fn relink(
                 refers_anew(&object, key, &name)?
             };
             // (Its names in the symbol table changed: each one new to it a
-            // name the image hasn't, which no other object defines.)
-            if renamed.contains(&at) {
-                let before = changes.defined_before.as_deref().ok_or_else(|| {
-                    format!("{name}: names in its library's symbol table changed")
-                })?;
-                if first[at].iter().any(|n| {
+            // name the image hasn't, which no other object defines. Its
+            // shape the same, it defines what it did.)
+            if renamed.contains(&at)
+                && let Some(before) = changes.defined_before.as_deref()
+                && first[at].iter().any(|n| {
                     before.binary_search(&stable_id(&[n])).is_err() && syms.place(n).is_some()
-                }) {
-                    return Err(format!("{name}: it's the first of a name the image has"));
-                }
+                })
+            {
+                return Err(format!("{name}: it's the first of a name the image has"));
             }
             changed.push(Read {
                 path: name,

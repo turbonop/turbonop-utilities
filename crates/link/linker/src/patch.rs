@@ -1944,7 +1944,23 @@ pub fn relink(
                     }
                     None => {
                         let place = table_room(&mut rooms_taken, sec.name, ids[k], sec.size)
-                            .ok_or_else(no_room)?;
+                            .ok_or_else(|| {
+                                // (Why: its table's markers not in the image,
+                                // or its room full.)
+                                let markers =
+                                    initializer_markers(sec.name).is_some_and(|(a, z)| {
+                                        syms.place(&a).is_some() && syms.place(&z).is_some()
+                                    });
+                                format!(
+                                    "{} ({})",
+                                    no_room(),
+                                    if markers {
+                                        "its table's room full"
+                                    } else {
+                                        "its table's markers not in the image"
+                                    }
+                                )
+                            })?;
                         in_table_room.insert(place.rva);
                         place
                     }

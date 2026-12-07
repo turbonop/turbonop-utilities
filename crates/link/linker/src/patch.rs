@@ -2367,8 +2367,13 @@ pub fn relink(
         last.places.remove(*id);
         whole = true;
     }
-    // (The TLS template's last variable's room, given up to those added.)
+    // (The TLS template's and initializer tables' last contribution's room,
+    // given up to those added: unless this patch moved that contribution,
+    // the last itself grown, its old place left behind.)
     for (id, p) in rooms_taken {
+        if moved_places.contains_key(&id) {
+            continue;
+        }
         if let Some(i) = last.places.index_of(id) {
             last.places.set(id, p);
             records.places.push(i);

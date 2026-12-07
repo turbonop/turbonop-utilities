@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK014";
+const MAGIC: &[u8; 8] = b"TNILK015";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -280,8 +280,10 @@ pub struct State {
     /// The link's identity: the side files it wrote beside the state (the
     /// symbol table) carry it too.
     pub link: Id,
-    /// The command line's hash (see `Config::command`).
+    /// The command line's options' hash (see `Config::command`), and its
+    /// inputs, in order (`Config::inputs`).
     pub command: Id,
+    pub command_inputs: Vec<String>,
     /// The objects on the command line (not libraries' members), and the
     /// other files the link read (libraries, resource files: if one changes,
     /// a relink can't be a patch): each one's path and its file's stamp, if
@@ -1111,6 +1113,7 @@ pub fn state(
         shapes: Vec::new(),
         link: 0,
         command: r.config.command,
+        command_inputs: r.config.inputs.clone(),
         inputs: inputs_of(r, started),
         libraries: r
             .library_paths
@@ -2266,6 +2269,10 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&form.to_le_bytes());
     }
     out.extend_from_slice(&s.command.to_le_bytes());
+    u32s(&mut out, &[crate::n32(s.command_inputs.len())]);
+    for i in &s.command_inputs {
+        bytes(&mut out, i.as_bytes());
+    }
     let stamped = |out: &mut Vec<u8>, st: Option<Stamp>| {
         out.push(u8::from(st.is_some()));
         for v in st.unwrap_or_default() {
@@ -3805,6 +3812,10 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         s.shapes.push((r.u128()?, r.u128()?));
     }
     s.command = r.u128()?;
+    for _ in 0..r.u32()? {
+        s.command_inputs
+            .push(String::from_utf8(r.bytes()?.to_vec()).ok()?);
+    }
     let stamped = |r: &mut Reader<'_>| -> Option<Option<Stamp>> {
         let (&flag, rest) = r.data.split_first()?;
         r.data = rest;
@@ -4186,6 +4197,7 @@ mod tests {
         s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
         s.shapes = vec![(1, 15), (3, 16)];
         s.command = 99;
+        s.command_inputs = vec!["a.obj".to_owned(), "x.lib".to_owned()];
         s.inputs = vec![
             ("a.obj".to_owned(), Some([1, 2, 3, 4])),
             ("b.obj".to_owned(), None),

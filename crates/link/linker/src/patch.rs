@@ -770,6 +770,29 @@ fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
     out
 }
 
+/// How the command line's inputs changed from the last link's (`now`), as
+/// a patch's fallback says: an object added or removed (each one alone, the
+/// others in their order), a library's or another input's change, or their
+/// order.
+fn inputs_changed(last: &crate::incremental::State, now: &[String]) -> String {
+    let was = &last.command_inputs;
+    let removed: Vec<&String> = was.iter().filter(|i| !now.contains(i)).collect();
+    let added: Vec<&String> = now.iter().filter(|i| !was.contains(i)).collect();
+    let kept_was: Vec<&String> = was.iter().filter(|i| now.contains(i)).collect();
+    let kept_now: Vec<&String> = now.iter().filter(|i| was.contains(i)).collect();
+    if kept_was != kept_now {
+        return "the command line's inputs in another order".to_owned();
+    }
+    // (An object of the last link's: one of its inputs on the command line,
+    // not a library or a resource file.)
+    let object = |i: &String| last.inputs.iter().any(|x| &x.0 == i);
+    match (removed.as_slice(), added.as_slice()) {
+        ([], [_]) => "the command line changed: an input added".to_owned(),
+        ([r], []) if object(r) => "the command line changed: an object removed".to_owned(),
+        _ => "the command line changed: its inputs".to_owned(),
+    }
+}
+
 /// An initializer table's piece's (`.CRT$XCU`'s) table's markers' names:
 /// its start's (`__xc_a`) and its end's (`__xc_z`).
 fn initializer_markers(piece: &[u8]) -> Option<([u8; 6], [u8; 6])> {
@@ -820,7 +843,10 @@ pub fn relink(
         crate::incremental::load_for_patch(&ilk.side(kind::STATE)).ok_or("no state")?;
     lap("state read");
     if last.command != config.command {
-        return Err("the command line changed".to_owned());
+        return Err("the command line's options changed".to_owned());
+    }
+    if last.command_inputs != config.inputs {
+        return Err(inputs_changed(&last, &config.inputs));
     }
     if last.image.is_none() || stamp_of(out) != last.image {
         return Err("the image isn't the last link's".to_owned());

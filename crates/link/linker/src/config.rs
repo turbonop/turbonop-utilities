@@ -587,8 +587,9 @@ pub struct Config {
     pub kernel: bool,
     /// `/THROWINGNEW`.
     pub throwing_new: bool,
-    /// The command line's hash (its words, after response files and `LINK`):
-    /// an incremental relink patches only an image the same command made.
+    /// The command line's options' hash (their words, after response files
+    /// and `LINK`; its inputs are `inputs`): an incremental relink patches
+    /// only an image the same options made.
     pub command: u128,
 }
 
@@ -1058,9 +1059,11 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             Arg::Option { name, value } => apply(&mut c, name, value.as_deref(), a, diags),
         }
     }
-    // (Its words, as the command line has them.)
+    // (Its options' words, as the command line has them: its inputs apart,
+    // in `inputs`.)
     c.command = crate::incremental::stable_id(&[args
         .iter()
+        .filter(|a| !matches!(a, Arg::Input(_)))
         .map(|a| {
             format!(
                 "{a:?}

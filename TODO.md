@@ -15,6 +15,28 @@ leave this list when they ship.
     and nothing on stderr before info, size and xref answer (3 of 4 runs on
     PRs #205 and #218, which don't touch it; main passed). Likely a race in
     the wasm runtime's threads or its memory: find and fix.
+  - the patch relink, coverage (2026-12-07, after #266/#267): about 90%
+    of fuzzed steps patch (256 sequences × 30 steps, 0 failed). Left, per
+    7,936 steps: the command line changed ~220 (a unit added or removed),
+    a library member's name referred to anew ~118, a DLL's first import
+    ~110, a reference to what the last image hadn't ~65; the first link's
+    256 have no state. Objects added and removed, the plan:
+    1. the command hash split: the options and libraries one hash, the
+       objects a list (an object's path and its place among them);
+    2. an object added after the others (the fuzzer's add-unit): all its
+       sections added (rooms and tails, as a changed object's); it may
+       define no name the image has, nor one a library member defines
+       (a full link might then not take that member); a COMDAT of a name
+       the image has only if an earlier object, not a library member,
+       gave the image's copy; its references to what the image has; its
+       PDB module appended to the DBI's list; the state's records added;
+    3. an object removed: nothing left refers to what it defines; nothing
+       it pulled in from a library loses its only referrer (else a full
+       link wouldn't take it); none of its COMDATs is the copy the image
+       kept; its places freed (gaps, dead base relocations, null
+       initializer slots), its module removed from the DBI;
+    4. an object added among the others: as 2, if no COMDAT or library
+       member's order depends on where it is.
   - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
     steps, 410 patch with /Gy and 381 without (175 and 167 before), all
     equivalent. Left, and what was learned:

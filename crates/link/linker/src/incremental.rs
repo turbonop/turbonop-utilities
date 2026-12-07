@@ -461,6 +461,15 @@ pub fn is_plain(name: &[u8], characteristics: u32) -> bool {
         ) && !matches!(name, b".rdata$voltmd" | b".rdata$zzzdbg"))
 }
 
+/// Whether a patch removing an object may let go of a section of the name
+/// and characteristics: one it may drop from the image (see
+/// [`is_droppable`]), or one the link never places (directives,
+/// `.chks64`: `LNK_REMOVE` or `LNK_INFO`). The references' `plain`.
+pub fn may_drop(name: &[u8], characteristics: u32) -> bool {
+    is_droppable(name, characteristics)
+        || characteristics & (crate::object::scn::LNK_REMOVE | crate::object::scn::LNK_INFO) != 0
+}
+
 /// Whether a patch may drop a section of the name and characteristics
 /// (its place left as a gap): plain code or data (see [`is_plain`]), or a
 /// thread-local variable (`.tls$`: the template keeps its size, its bytes
@@ -502,6 +511,20 @@ pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
                 crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
             )
         })
+        .map(|s| stable_id(&[s.name]))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The names `object` gives as weak externals, each one's
+/// [`stable_id`], sorted (see [`ObjectReferences::weaks`]).
+pub fn weak_names(object: &crate::object::Object) -> Vec<Id> {
+    let mut out: Vec<Id> = object
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, crate::object::SymbolKind::Weak { .. }))
         .map(|s| stable_id(&[s.name]))
         .collect();
     out.sort_unstable();
@@ -2406,7 +2429,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF011";
+const REFS_MAGIC: &[u8; 8] = b"TNREF013";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2455,6 +2478,15 @@ pub struct ObjectReferences {
     pub names: Vec<Id>,
     /// The external names it defines, each one's [`stable_id`], sorted.
     pub defines: Vec<Id>,
+    /// The names it gives as weak externals (`??_E` destructors as
+    /// aliases, `/ALTERNATENAME`-like defaults), sorted: a patch that
+    /// removes it may take them out of the image (its file may be gone).
+    pub weaks: Vec<Id>,
+    /// Its `@comp.id` (0: none) and `@feat.00` (`u32::MAX`: none): what
+    /// the Rich header and the VC_FEATURE record count it as, if a patch
+    /// removes it (its file may be gone).
+    pub comp_id: u32,
+    pub feat_00: u32,
 }
 
 impl References {
@@ -2482,7 +2514,7 @@ impl References {
                 .map(|(id, _)| {
                     index(id).is_some_and(|i| {
                         let sec = &object.sections[i];
-                        is_droppable(sec.name, sec.characteristics)
+                        may_drop(sec.name, sec.characteristics)
                     })
                 })
                 .collect();
@@ -2506,6 +2538,9 @@ impl References {
                 plain,
                 names: references(object),
                 defines: definitions(object),
+                weaks: weak_names(object),
+                comp_id: object.comp_id.unwrap_or(0),
+                feat_00: object.feat_00.unwrap_or(u32::MAX),
             })
         })
         .into_iter()
@@ -2667,6 +2702,8 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
         out.extend_from_slice(&o.key.to_le_bytes());
         out.extend_from_slice(&o.order.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
+        out.extend_from_slice(&o.comp_id.to_le_bytes());
+        out.extend_from_slice(&o.feat_00.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
         for (((((id, l), &k), &p), f), &init) in o
             .sections
@@ -2685,7 +2722,7 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
                 out.extend_from_slice(&init.to_le_bytes());
             }
         }
-        for list in [&o.names, &o.defines] {
+        for list in [&o.names, &o.defines, &o.weaks] {
             out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
             for n in list {
                 out.extend_from_slice(&n.to_le_bytes());
@@ -2724,6 +2761,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
     refs.members = ids(&mut r, n)?;
     for _ in 0..r.u32()? {
         let (key, order, layout) = (r.u128()?, r.u32()?, r.u128()?);
+        let (comp_id, feat_00) = (r.u32()?, r.u32()?);
         let mut sections = Vec::new();
         let mut kept = Vec::new();
         let mut plain = Vec::new();
@@ -2742,6 +2780,8 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
         let names = ids(&mut r, n)?;
         let n = r.u32()? as usize;
         let defines = ids(&mut r, n)?;
+        let n = r.u32()? as usize;
+        let weaks = ids(&mut r, n)?;
         refs.objects.push(ObjectReferences {
             key,
             order,
@@ -2753,6 +2793,9 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
             initializers,
             names,
             defines,
+            weaks,
+            comp_id,
+            feat_00,
         });
     }
     let sorted = refs.members.is_sorted()
@@ -2760,7 +2803,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
         && refs
             .objects
             .iter()
-            .all(|o| o.names.is_sorted() && o.defines.is_sorted());
+            .all(|o| o.names.is_sorted() && o.defines.is_sorted() && o.weaks.is_sorted());
     (sorted && r.data.is_empty()).then_some(refs)
 }
 
@@ -4583,6 +4626,9 @@ mod tests {
             initializers: vec![0, key * 7],
             names,
             defines: vec![key * 1000],
+            weaks: Vec::new(),
+            comp_id: 0x0104_90A5,
+            feat_00: 0x8001_0190,
         };
         // Names 1 and 2 are a member's (the object with order 20); 3 an
         // object's.

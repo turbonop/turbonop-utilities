@@ -922,14 +922,26 @@ fn inputs_changed(last: &crate::incremental::State, now: &[String]) -> String {
 
 /// An initializer table's piece's (`.CRT$XCU`'s) table's markers' names:
 /// its start's (`__xc_a`) and its end's (`__xc_z`).
-fn initializer_markers(piece: &[u8]) -> Option<([u8; 6], [u8; 6])> {
+fn initializer_markers(piece: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    // (The run-time checks': `__rtc_iaa` and `__rtc_izz`, `__rtc_taa` and
+    // `__rtc_tzz`.)
+    if let Some(rest) = piece.strip_prefix(b".rtc$") {
+        let letter = rest.first()?.to_ascii_lowercase();
+        if !matches!(letter, b'i' | b't') {
+            return None;
+        }
+        return Some((
+            [b"__rtc_", &[letter][..], b"aa"].concat(),
+            [b"__rtc_", &[letter][..], b"zz"].concat(),
+        ));
+    }
     let letter = piece.get(6)?.to_ascii_lowercase();
     if !matches!(letter, b'c' | b'i' | b'p' | b't') {
         return None;
     }
     Some((
-        [b'_', b'_', b'x', letter, b'_', b'a'],
-        [b'_', b'_', b'x', letter, b'_', b'z'],
+        vec![b'_', b'_', b'x', letter, b'_', b'a'],
+        vec![b'_', b'_', b'x', letter, b'_', b'z'],
     ))
 }
 

@@ -475,6 +475,13 @@ pub fn is_droppable(name: &[u8], characteristics: u32) -> bool {
 /// tables' markers (the CRT's `.CRT$XCA`, `.CRT$XCZ`...). A patch may
 /// shrink one in place (or drop it), its freed slots null.
 pub fn is_initializer_piece(name: &[u8]) -> bool {
+    // (The run-time checks' tables too: `.rtc$I*` and `.rtc$T*`, between
+    // `.rtc$IAA` and `.rtc$IZZ`, `.rtc$TAA` and `.rtc$TZZ`.)
+    if let Some(rest) = name.strip_prefix(b".rtc$") {
+        return matches!(rest.first(), Some(b'I' | b'T'))
+            && rest.len() >= 2
+            && !matches!(&rest[1..], b"AA" | b"ZZ");
+    }
     let Some(rest) = name.strip_prefix(b".CRT$X") else {
         return false;
     };
@@ -2399,7 +2406,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF010";
+const REFS_MAGIC: &[u8; 8] = b"TNREF011";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -4701,6 +4708,43 @@ mod tests {
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The initializer tables' pieces: the CRT's and the run-time checks',
+    /// not their markers.
+    #[test]
+    fn initializer_pieces() {
+        for piece in [
+            &b".CRT$XCU"[..],
+            b".CRT$XIC",
+            b".CRT$XPX",
+            b".CRT$XTX",
+            b".rtc$IMZ",
+            b".rtc$TMZ",
+        ] {
+            assert!(
+                is_initializer_piece(piece),
+                "{}",
+                String::from_utf8_lossy(piece)
+            );
+        }
+        for other in [
+            &b".CRT$XCA"[..],
+            b".CRT$XCZ",
+            b".CRT$XLB",
+            b".rtc$IAA",
+            b".rtc$IZZ",
+            b".rtc$TAA",
+            b".rtc$TZZ",
+            b".rdata",
+            b".CRT",
+        ] {
+            assert!(
+                !is_initializer_piece(other),
+                "{}",
+                String::from_utf8_lossy(other)
+            );
+        }
     }
 
     /// A library's members of one name are told apart by their place among

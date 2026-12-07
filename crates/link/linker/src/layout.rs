@@ -2290,9 +2290,17 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Roo
     out
 }
 
-/// Each initializer table's end markers' pieces (`.CRT$XCZ`: `__xc_z`'s),
-/// in a section: the tables whose ends a patch adds pieces before.
-const INITIALIZER_ENDS: [&[u8]; 4] = [b".CRT$XCZ", b".CRT$XIZ", b".CRT$XPZ", b".CRT$XTZ"];
+/// Each initializer table's pieces' names' start, and its end marker's
+/// piece (`.CRT$XCZ`: `__xc_z`'s): the tables whose ends a patch adds
+/// pieces before.
+const INITIALIZER_TABLES: [(&[u8], &[u8]); 6] = [
+    (b".CRT$XC", b".CRT$XCZ"),
+    (b".CRT$XI", b".CRT$XIZ"),
+    (b".CRT$XP", b".CRT$XPZ"),
+    (b".CRT$XT", b".CRT$XTZ"),
+    (b".rtc$I", b".rtc$IZZ"),
+    (b".rtc$T", b".rtc$TZZ"),
+];
 
 /// The least room at an initializer table's end in the incremental layout,
 /// in bytes: 16 pointers.
@@ -2303,12 +2311,11 @@ const INITIALIZER_ROOM: u32 = 128;
 /// [`INITIALIZER_ROOM`], in whole pointers).
 fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    for end in INITIALIZER_ENDS {
+    for (table, end) in INITIALIZER_TABLES {
         let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
             continue;
         };
         // (The table: its pieces from its `A` marker's on.)
-        let table = &end[..end.len() - 1];
         let pieces = s.groups[..at]
             .iter()
             .filter(|g| g.0.starts_with(table))
@@ -2337,11 +2344,10 @@ impl Layout {
     pub fn initializer_rooms(&self) -> Vec<(u32, u32)> {
         let mut out = Vec::new();
         for s in &self.sections {
-            for end in INITIALIZER_ENDS {
+            for (table, end) in INITIALIZER_TABLES {
                 let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
                     continue;
                 };
-                let table = &end[..end.len() - 1];
                 // (The piece that ends last: in a pinned relink, a piece a
                 // patch put in the room is there, whatever its group.)
                 let Some(&c) = s.groups[..at]

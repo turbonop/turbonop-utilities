@@ -137,6 +137,19 @@ impl<'d> Side<'d> {
         })
     }
 
+    /// Whether `rva` is in a section of read-only data (neither code nor
+    /// writable).
+    pub(super) fn in_read_only_data(&self, rva: u32) -> bool {
+        self.pe.sections().iter().any(|s| {
+            let at = s.virtual_address.get();
+            let c = s.characteristics.get();
+            rva >= at
+                && rva < at.saturating_add(s.virtual_size.get().max(s.size_of_raw_data.get()))
+                && c & 0x2000_0000 == 0
+                && c & 0x8000_0000 == 0
+        })
+    }
+
     /// What holds `rva`, by the names both images have: their names and
     /// the offset into it (`Some(None)`: in the image, but this image
     /// names it otherwise, a name only it has); `None` outside the image.
@@ -1746,6 +1759,28 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
                 {
                     explained = Some(end);
                     break 'try_fields;
+                }
+                // (... or, named in neither, read-only data that reads the
+                // same: a constant the code reads, a string literal, which
+                // no name tells apart. Its bytes up to its first 0, at
+                // least 8 and at most 64.)
+                if a.through_stubs
+                    && how == 0
+                    && let (Some((px, None)), Some((py, None))) = (&tx, &ty)
+                    && let (Ok(px), Ok(py)) = (u32::try_from(*px), u32::try_from(*py))
+                    && a.in_read_only_data(px)
+                    && b.in_read_only_data(py)
+                {
+                    let (bx, by) = (a.bytes(px, 64), b.bytes(py, 64));
+                    let n = bx
+                        .iter()
+                        .position(|&c| c == 0)
+                        .map_or(64, |z| z + 1)
+                        .clamp(8, 64);
+                    if bx.len() >= n && by.len() >= n && bx[..n] == by[..n] {
+                        explained = Some(end);
+                        break 'try_fields;
+                    }
                 }
                 // (... or a biased table base: see `biased`.)
                 if a.through_stubs

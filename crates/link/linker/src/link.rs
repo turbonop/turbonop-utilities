@@ -730,6 +730,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 false,
                 None,
                 f,
+                None,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {

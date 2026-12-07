@@ -1067,6 +1067,73 @@ fn added_object_counts(
     recounted(image, patcher, object.comp_id, object.feat_00, &edit, true)
 }
 
+/// The writes that count an object a patch removes no longer: `gone` (its
+/// references), the command line's objects before it `objects` (their
+/// orders and compilers, `gone` among them). The Rich header's entries are
+/// in the order the walk (the command line's objects last first) first
+/// meets their compilers: its compiler's entry one fewer if the others meet
+/// theirs in the same order without it; gone if it was its compiler's only
+/// object (and no library member's). Else it declines.
+fn removed_object_counts(
+    image: &mut std::fs::File,
+    patcher: &Patcher<'_>,
+    gone: &crate::incremental::ObjectReferences,
+    objects: &[(u32, u32)],
+) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    let first_met = |without: Option<u32>| -> Vec<u32> {
+        let mut walk: Vec<(u32, u32)> = objects
+            .iter()
+            .copied()
+            .filter(|o| Some(o.0) != without)
+            .collect();
+        walk.sort_unstable_by_key(|o| std::cmp::Reverse(o.0));
+        let mut out: Vec<u32> = Vec::new();
+        for (_, id) in walk {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    };
+    let before = first_met(None);
+    let after = first_met(Some(gone.order));
+    let edit = |entries: &mut Vec<(u32, u32)>, id: u32| -> Result<(), String> {
+        let i = entries
+            .iter()
+            .position(|e| e.0 == id)
+            .ok_or("its compiler not in the Rich header")?;
+        let still = after.contains(&id);
+        let same_order = if still {
+            after == before
+        } else {
+            after
+                == before
+                    .iter()
+                    .copied()
+                    .filter(|&x| x != id)
+                    .collect::<Vec<_>>()
+        };
+        if !same_order {
+            return Err("the Rich header's order would change".to_owned());
+        }
+        if entries[i].1 > 1 {
+            if !still {
+                return Err("its compiler's entry would move (a library member's)".to_owned());
+            }
+            entries[i].1 -= 1;
+        } else {
+            if still {
+                return Err("the Rich header doesn't count it".to_owned());
+            }
+            entries.remove(i);
+        }
+        Ok(())
+    };
+    let comp_id = (gone.comp_id != 0).then_some(gone.comp_id);
+    let feat_00 = (gone.feat_00 != u32::MAX).then_some(gone.feat_00);
+    recounted(image, patcher, comp_id, feat_00, &edit, false)
+}
+
 /// An edit of the Rich header's entries (the linker's aside), given the
 /// object's compiler.
 type RichEdit<'a> = dyn Fn(&mut Vec<(u32, u32)>, u32) -> Result<(), String> + 'a;
@@ -1185,6 +1252,25 @@ fn recounted(
         }
     }
     Ok(out)
+}
+
+/// The object `now` leaves out of the last link's command line, if that's
+/// all that changed: one input fewer, one of the last link's objects, the
+/// others in their order.
+fn object_removed(last: &crate::incremental::State, now: &[String]) -> Option<String> {
+    let was = &last.command_inputs;
+    if was.len() != now.len() + 1 {
+        return None;
+    }
+    let at = (0..was.len()).find(|&k| was.get(k) != now.get(k))?;
+    if was[..at] != now[..at] || was[at + 1..] != now[at..] {
+        return None;
+    }
+    let gone = &was[at];
+    last.inputs
+        .iter()
+        .any(|x| &x.0 == gone)
+        .then(|| gone.clone())
 }
 
 /// The object `now` adds to the last link's command line, if that's all
@@ -1403,14 +1489,17 @@ pub fn relink(
     }
     // (An object added after the last link's objects, the command line
     // otherwise the same: patched as one whose sections are all added.)
-    let added_object: Option<String> = if last.command_inputs == config.inputs {
-        None
-    } else {
-        Some(
-            object_added(&last, &config.inputs)
-                .ok_or_else(|| inputs_changed(&last, &config.inputs))?,
-        )
-    };
+    // (Or one of its objects removed, the others in their order.)
+    let (added_object, removed_object): (Option<String>, Option<String>) =
+        if last.command_inputs == config.inputs {
+            (None, None)
+        } else if let Some(a) = object_added(&last, &config.inputs) {
+            (Some(a), None)
+        } else if let Some(r) = object_removed(&last, &config.inputs) {
+            (None, Some(r))
+        } else {
+            return Err(inputs_changed(&last, &config.inputs));
+        };
     if last.image.is_none() || stamp_of(out) != last.image {
         return Err("the image isn't the last link's".to_owned());
     }
@@ -1850,6 +1939,9 @@ pub fn relink(
         });
     }
     for (p, st) in &last.inputs {
+        if removed_object.as_ref() == Some(p) {
+            continue;
+        }
         let now = stamp(&path_of(p), started);
         if st.is_some() && now == *st {
             continue;
@@ -2028,6 +2120,91 @@ pub fn relink(
         libraries_now.push((i, now));
     }
     lap("libraries checked");
+    // The object removed: patched if nothing left refers to what it defined,
+    // nothing it alone pulled in from a library loses its reason to be
+    // there, and its sections are plain code or data, or pieces of
+    // initializer tables (their slots made null). Its places given up below.
+    let mut removed_names_gone: Vec<crate::incremental::Id> = Vec::new();
+    let mut rich_objects: Vec<(u32, u32)> = Vec::new();
+    let removed: Option<crate::incremental::ObjectReferences> =
+        match &removed_object {
+            None => None,
+            Some(p) => {
+                let refs = referred
+                    .get_or_insert_with(|| {
+                        crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link)
+                    })
+                    .as_mut()
+                    .ok_or("no references of the last link")?;
+                let key = key_of(p);
+                let i = refs
+                    .index_of(key)
+                    .ok_or_else(|| format!("{p}: removed, but not in the references"))?;
+                let objects = crate::n32(last.inputs.len());
+                // (The command line's objects' orders and compilers, for the
+                // Rich header.)
+                rich_objects = refs
+                    .objects
+                    .iter()
+                    .filter(|o| o.order < objects)
+                    .map(|o| (o.order, o.comp_id))
+                    .collect();
+                let gone = refs.objects.remove(i);
+                // (Each name it defined: its copy the image's if no object
+                // before it defines it too (the first copy stands). Then
+                // nothing may refer to it, and nothing else define it (a full
+                // link would place that copy); the name goes. Else it stays.)
+                let mut names_gone: Vec<crate::incremental::Id> = Vec::new();
+                for n in &gone.defines {
+                    let earlier = refs
+                        .objects
+                        .iter()
+                        .any(|o| o.order < gone.order && o.defines.binary_search(n).is_ok());
+                    if earlier {
+                        continue;
+                    }
+                    if refs.objects.iter().any(|o| {
+                        o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok()
+                    }) {
+                        return Err(format!(
+                            "{p}: removed, but what it defined is referred to or defined elsewhere"
+                        ));
+                    }
+                    names_gone.push(*n);
+                }
+                removed_names_gone = names_gone;
+                for n in &gone.names {
+                    let a_members = refs
+                        .objects
+                        .iter()
+                        .any(|o| o.order >= objects && o.defines.binary_search(n).is_ok());
+                    if a_members
+                        && !refs
+                            .objects
+                            .iter()
+                            .any(|o| o.names.binary_search(n).is_ok())
+                    {
+                        return Err(format!(
+                            "{p}: removed, and a library member it alone referred to with it"
+                        ));
+                    }
+                }
+                if gone
+                    .kept
+                    .iter()
+                    .zip(&gone.plain)
+                    .any(|(&k, &plain)| k && !plain)
+                {
+                    return Err(format!("{p}: removed, with a section of a table"));
+                }
+                for o in &mut refs.objects {
+                    if o.order > gone.order {
+                        o.order -= 1;
+                    }
+                }
+                Some(gone)
+            }
+        };
     if walk_check {
         let refs = referred
             .get_or_insert_with(|| {
@@ -2639,6 +2816,18 @@ pub fn relink(
     }
     // Removed: their places given up, their names gone.
     let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
+    // (The object removed: all its places, and the names only it gave.)
+    if let Some(g) = &removed {
+        for (id, _) in &g.sections {
+            if let Some(p) = last.places.get(id) {
+                patcher.removed.push((p.rva, p.size));
+                removed_places.push(*id);
+            }
+        }
+        patcher
+            .removed_names
+            .extend(removed_names_gone.iter().copied());
+    }
     for r in &changed {
         for id in &r.removed {
             if let Some(p) = last.places.get(id) {
@@ -2902,6 +3091,14 @@ pub fn relink(
         };
         writes.extend(recounted(&mut image, &patcher, None, None, &edit, true)?);
     }
+    if let Some(g) = &removed {
+        writes.extend(removed_object_counts(
+            &mut image,
+            &patcher,
+            g,
+            &rich_objects,
+        )?);
+    }
     // (The added sections' base relocations: blocks of their own after the
     // last ones, in `.reloc`'s room; the directory, and the section, that
     // much larger. The loader takes blocks in any order.)
@@ -3089,6 +3286,7 @@ pub fn relink(
         config.time_detail,
         gsi_read,
         &ilk,
+        removed_object.as_deref(),
     )?;
     lap("PDB made");
     // (What moved, for the state and the symbol table: the patcher done.)
@@ -3382,6 +3580,18 @@ pub fn relink(
     // (The library walk run again: its layouts, the state's.)
     if let Some(layouts) = layouts_now.take() {
         last.layouts = layouts;
+        whole = true;
+    }
+    // (The object removed: its records gone, the state written whole.)
+    if let Some(p) = &removed_object {
+        let key = key_of(p);
+        last.objects.retain(|o| o.0 != key);
+        last.types.retain(|o| o.0 != key);
+        last.stamps.retain(|o| o.0 != key);
+        last.shapes.retain(|o| o.0 != key);
+        last.kept.retain(|o| o.0 != key);
+        last.inputs.retain(|x| &x.0 != p);
+        last.command_inputs.clone_from(&config.inputs);
         whole = true;
     }
     // (The TLS template's and initializer tables' last contribution's room,

@@ -42,11 +42,13 @@ leave this list when they ship.
       7,431/7,436 of 7,936 steps patched (7,360/7,378 before), 0 failed.
       Left: imports of a DLL new to the image, or that reorder the DLLs
       (~25 a run); removing an import (declined: the walk checks it).
-    - An object removed (branch patch-removed, parked: correct, 0 failed,
-      but none of the fuzzer's removals patch): its .rdata$voltmd piece
-      (the volatile metadata table) and its winning copies of shared
-      inline functions (another object's copy, never placed, would have
-      to take their place) stop it. Rare in development (the user).
+    - An object removed from the command line (2026-12-07): patched; the
+      next object's COMDAT copies take over the removed one's; its weak
+      names (TNREF013) taken out; the walk checked. Fuzz: 7,447/7,451 of
+      7,936 patched (7,431/7,436 before), 0 failed. Left: ~35 a run
+      decline with "a section of a table" (being measured: likely the
+      .rdata$voltmd piece); a library member no longer taken (~25-30 a run,
+      all the walk's "other members" declines: object removal for members).
   - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
     steps, 410 patch with /Gy and 381 without (175 and 167 before), all
     equivalent. Left, and what was learned:

@@ -2406,7 +2406,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF011";
+const REFS_MAGIC: &[u8; 8] = b"TNREF012";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2455,6 +2455,11 @@ pub struct ObjectReferences {
     pub names: Vec<Id>,
     /// The external names it defines, each one's [`stable_id`], sorted.
     pub defines: Vec<Id>,
+    /// Its `@comp.id` (0: none) and `@feat.00` (`u32::MAX`: none): what
+    /// the Rich header and the VC_FEATURE record count it as, if a patch
+    /// removes it (its file may be gone).
+    pub comp_id: u32,
+    pub feat_00: u32,
 }
 
 impl References {
@@ -2506,6 +2511,8 @@ impl References {
                 plain,
                 names: references(object),
                 defines: definitions(object),
+                comp_id: object.comp_id.unwrap_or(0),
+                feat_00: object.feat_00.unwrap_or(u32::MAX),
             })
         })
         .into_iter()
@@ -2667,6 +2674,8 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
         out.extend_from_slice(&o.key.to_le_bytes());
         out.extend_from_slice(&o.order.to_le_bytes());
         out.extend_from_slice(&o.layout.to_le_bytes());
+        out.extend_from_slice(&o.comp_id.to_le_bytes());
+        out.extend_from_slice(&o.feat_00.to_le_bytes());
         out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
         for (((((id, l), &k), &p), f), &init) in o
             .sections
@@ -2724,6 +2733,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
     refs.members = ids(&mut r, n)?;
     for _ in 0..r.u32()? {
         let (key, order, layout) = (r.u128()?, r.u32()?, r.u128()?);
+        let (comp_id, feat_00) = (r.u32()?, r.u32()?);
         let mut sections = Vec::new();
         let mut kept = Vec::new();
         let mut plain = Vec::new();
@@ -2753,6 +2763,8 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
             initializers,
             names,
             defines,
+            comp_id,
+            feat_00,
         });
     }
     let sorted = refs.members.is_sorted()
@@ -4583,6 +4595,8 @@ mod tests {
             initializers: vec![0, key * 7],
             names,
             defines: vec![key * 1000],
+            comp_id: 0x0104_90A5,
+            feat_00: 0x8001_0190,
         };
         // Names 1 and 2 are a member's (the object with order 20); 3 an
         // object's.

@@ -1808,6 +1808,8 @@ pub fn relink(
             })
             .collect();
         let entry = &mut refs.objects[i];
+        entry.comp_id = object.comp_id.unwrap_or(0);
+        entry.feat_00 = object.feat_00.unwrap_or(u32::MAX);
         entry.names = names;
         entry.sections = sections;
         entry.kept = kept_sorted;

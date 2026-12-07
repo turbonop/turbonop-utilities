@@ -1239,7 +1239,10 @@ pub fn relink(
                     .place(sym.name)
                     .is_none_or(|x| x.target == Target::None)
             {
-                return Err(format!("{p}: a reference to what the last image hadn't"));
+                return Err(format!(
+                    "{p}: a reference to what the last image hadn't ({})",
+                    String::from_utf8_lossy(sym.name)
+                ));
             }
         }
         let allowed = refs.may_refer_to_if(i, &names);
@@ -2062,8 +2065,15 @@ pub fn relink(
                     patcher.target(&r.object, &places, rel.symbol_table_index.get(), false);
                 if !discardable && target == Target::None {
                     return Err(format!(
-                        "{}: a reference to what the last image hadn't",
-                        r.path
+                        "{}: a reference to what the last image hadn't ({}, from {})",
+                        r.path,
+                        r.object
+                            .symbols
+                            .get(rel.symbol_table_index.get() as usize)
+                            .map_or(std::borrow::Cow::Borrowed("?"), |x| {
+                                String::from_utf8_lossy(x.name)
+                            }),
+                        String::from_utf8_lossy(sec.name)
                     ));
                 }
                 let ty = match rel.kind.get() {

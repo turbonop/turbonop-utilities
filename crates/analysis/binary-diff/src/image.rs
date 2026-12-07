@@ -1655,10 +1655,20 @@ fn compare_copies(a: &Side<'_>, ra: u32, x: &[u8], b: &Side<'_>, rb: u32, y: &[u
     if x == y {
         return Same::Identical;
     }
+    let pad = |b: u8| b == 0xCC || b == 0;
     if x.len() != y.len() {
+        // (Sized as far as the next name: one may run on into padding the
+        // other hasn't, a datum last before an incremental image's room.
+        // The same but for that: at most a difference in padding.)
+        let n = x.len().min(y.len());
+        if x[n..].iter().all(|&b| pad(b)) && y[n..].iter().all(|&b| pad(b)) && n > 0 {
+            return match compare_copies(a, ra, &x[..n], b, rb, &y[..n]) {
+                Same::Identical => Same::Padding,
+                same => same,
+            };
+        }
         return Same::Different(0);
     }
-    let pad = |b: u8| b == 0xCC || b == 0;
     if x.iter().zip(y).all(|(p, q)| p == q || (pad(*p) && pad(*q))) {
         // (Padding only if the differences are at the end: what precedes
         // is the same.)

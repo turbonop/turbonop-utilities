@@ -461,6 +461,12 @@ impl<'a> Image<'a> {
                 }
             }
         }
+        // The incremental layout's initializer tables' room: a base
+        // relocation of type 0 (skipped) at each pointer, for a patch to
+        // make the pointer's when it adds a piece there.
+        for (rva, size) in self.l.initializer_rooms() {
+            extra.extend((0..size / 8).map(|k| (rva + 8 * k, 0)));
+        }
         extra.sort_unstable();
         if extra.is_empty() {
             return sites;

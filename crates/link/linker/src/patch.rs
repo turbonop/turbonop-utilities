@@ -804,6 +804,57 @@ fn object_added(last: &crate::incremental::State, now: &[String]) -> Option<Stri
     .then(|| added.clone())
 }
 
+/// Which of `object`'s sections (an object added to the link, its place in
+/// it `order`) a full link would discard: a COMDAT whose selection lets any
+/// copy stand (any, the same size, an exact match) whose name an object
+/// earlier on the command line defines (its copy is seen first); and those
+/// associated with one discarded.
+fn losing_comdats(
+    object: &crate::object::Object,
+    refs: &crate::incremental::References,
+    order: u32,
+) -> Vec<bool> {
+    use crate::object::Selection;
+    let mut losing = vec![false; object.sections.len()];
+    for (k, sec) in object.sections.iter().enumerate() {
+        let Some((selection, _)) = sec.comdat else {
+            continue;
+        };
+        if !matches!(
+            selection,
+            Selection::Any | Selection::SameSize | Selection::ExactMatch
+        ) {
+            continue;
+        }
+        let Some(leader) = object
+            .comdat_leaders
+            .get(k)
+            .and_then(|&l| object.symbols.get(l as usize))
+        else {
+            continue;
+        };
+        if !leader.is_external() {
+            continue;
+        }
+        let name = crate::incremental::stable_id(&[leader.name]);
+        losing[k] = refs
+            .objects
+            .iter()
+            .any(|o| o.order < order && o.defines.binary_search(&name).is_ok());
+    }
+    // (Associative ones: as their parents; a parent may be associative too.)
+    for _ in 0..4 {
+        for (k, sec) in object.sections.iter().enumerate() {
+            if let Some((Selection::Associative(parent), _)) = sec.comdat
+                && losing.get(parent as usize).copied().unwrap_or(false)
+            {
+                losing[k] = true;
+            }
+        }
+    }
+    losing
+}
+
 /// Whether an added object's directives are ones the link has already
 /// followed: `/DEFAULTLIB`s of libraries it searched, and `/FAILIFMISMATCH`.
 /// Another option (an export, an `/INCLUDE`, an alternate name...) or a
@@ -997,6 +1048,15 @@ pub fn relink(
             );
         }
         let i = refs.index_of(key).ok_or_else(shape_changed)?;
+        // (The object added: its COMDATs a full link would discard, an
+        // earlier object on the command line having a copy (it's after
+        // them all, and before the libraries' members): not placed, their
+        // names the image's copies'. Associative ones with their parents.)
+        let losing: Vec<bool> = if added_key == Some(key) {
+            losing_comdats(object, refs, refs.objects[i].order)
+        } else {
+            vec![false; object.sections.len()]
+        };
         // (Section by section: each one's as it was, none removed. Added
         // ones: plain code (with its unwind data) or data, or debug information,
         // whose names nothing in the last image defines.)
@@ -1041,6 +1101,11 @@ pub fn relink(
         // (A name it defines anew: one the last image didn't have, else
         // another object's definition, or COMDAT copy, is in play.)
         for sym in &object.symbols {
+            if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
+                && losing.get(section as usize).copied().unwrap_or(false)
+            {
+                continue;
+            }
             if matches!(
                 sym.kind,
                 crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
@@ -1070,6 +1135,7 @@ pub fn relink(
         let ids = crate::incremental::section_identities(p, object);
         let added: Vec<usize> = (0..ids.len())
             .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
+            .filter(|&k| !losing[k])
             .collect();
         for &k in &added {
             let sec = &object.sections[k];
@@ -1099,10 +1165,13 @@ pub fn relink(
         // ones too.)
         let kept_now: Vec<u8> = ids
             .iter()
-            .map(|id| {
+            .enumerate()
+            .map(|(k, id)| {
                 was.sections
                     .binary_search_by_key(id, |x| x.0)
-                    .map_or(1, |j| u8::from(was.kept.get(j).copied().unwrap_or(true)))
+                    .map_or(u8::from(!losing[k]), |j| {
+                        u8::from(was.kept.get(j).copied().unwrap_or(true))
+                    })
             })
             .collect();
         let names = crate::incremental::references(object);
@@ -1240,7 +1309,7 @@ pub fn relink(
         entry.initializers = initializers;
         let defined_before = std::mem::replace(&mut entry.defines, defines);
         entry.forms = forms.into_iter().map(|f| f.1).collect();
-        let reshaped = !added.is_empty() || !removed.is_empty();
+        let reshaped = !added.is_empty() || !removed.is_empty() || added_key == Some(key);
         Ok(Changes {
             defined_before: Some(defined_before),
             added,

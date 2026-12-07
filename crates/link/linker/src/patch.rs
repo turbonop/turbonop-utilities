@@ -1999,10 +1999,11 @@ pub fn relink(
         if sorted(regular..dlls.len()) != (regular..dlls.len()).collect::<Vec<_>>() {
             return Err("the delay-loaded DLLs in another order".to_owned());
         }
-        let order = sorted(0..regular);
-        if order != (0..regular).collect::<Vec<_>>() {
-            descriptors_now = Some((at, order.iter().flat_map(|&d| descriptors[d]).collect()));
-        }
+        // (The order a full link gives isn't its references': the import
+        // libraries', as searched. Measured: a first importer changed, the
+        // order stays. So the descriptors stay as they are; computed here
+        // only to check each DLL still has an importer.)
+        let _ = (at, &descriptors, sorted(0..regular));
     }
     let mut patcher = Patcher::new(&last, &syms);
     lap("patcher");

@@ -806,13 +806,15 @@ fn object_added(last: &crate::incremental::State, now: &[String]) -> Option<Stri
 
 /// Which of `object`'s sections (an object added to the link, its place in
 /// it `order`) a full link would discard: a COMDAT whose selection lets any
-/// copy stand (any, the same size, an exact match) whose name an object
+/// copy stand (any, the same size, an exact match), or the largest one and
+/// it's no larger than the image's (`image_size`), whose name an object
 /// earlier on the command line defines (its copy is seen first); and those
 /// associated with one discarded.
 fn losing_comdats(
     object: &crate::object::Object,
     refs: &crate::incremental::References,
     order: u32,
+    image_size: &dyn Fn(&[u8]) -> Option<u32>,
 ) -> Vec<bool> {
     use crate::object::Selection;
     let mut losing = vec![false; object.sections.len()];
@@ -822,7 +824,7 @@ fn losing_comdats(
         };
         if !matches!(
             selection,
-            Selection::Any | Selection::SameSize | Selection::ExactMatch
+            Selection::Any | Selection::SameSize | Selection::ExactMatch | Selection::Largest
         ) {
             continue;
         }
@@ -837,6 +839,13 @@ fn losing_comdats(
             continue;
         }
         let name = crate::incremental::stable_id(&[leader.name]);
+        // (The largest copy wins, the first of those that tie: this one if
+        // it's larger than the image's.)
+        if selection == Selection::Largest
+            && image_size(leader.name).is_none_or(|size| sec.size > size)
+        {
+            continue;
+        }
         losing[k] = refs
             .objects
             .iter()
@@ -1053,7 +1062,18 @@ pub fn relink(
         // them all, and before the libraries' members): not placed, their
         // names the image's copies'. Associative ones with their parents.)
         let losing: Vec<bool> = if added_key == Some(key) {
-            losing_comdats(object, refs, refs.objects[i].order)
+            // (The image's copy's size: its place's, the one its address is
+            // in.)
+            let image_size = |name: &[u8]| -> Option<u32> {
+                let crate::write::Target::Rva(at) = syms.place(name)?.target else {
+                    return None;
+                };
+                last.places
+                    .iter()
+                    .find(|(_, p)| p.rva <= at && at < p.rva + p.size.max(1))
+                    .map(|(_, p)| p.size)
+            };
+            losing_comdats(object, refs, refs.objects[i].order, &image_size)
         } else {
             vec![false; object.sections.len()]
         };

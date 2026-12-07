@@ -497,8 +497,30 @@ pub fn link(mut config: Config) -> Outcome {
                     && bytes.get(at..at + buf.len()) == Some(&buf[..]);
                 let _ = patcher.write_section(&mut patched, object, &places, s);
                 if !same {
+                    // (Where it first differs, and the relocation there:
+                    // its symbol, the patch's bytes and the link's.)
+                    let now = bytes.get(at..at + buf.len()).unwrap_or_default();
+                    let first = buf.iter().zip(now).position(|(x, y)| x != y);
+                    let detail = first.map_or_else(String::new, |i| {
+                        let rel = sec.relocations.iter().find(|r| {
+                            let o = r.virtual_address.get() as usize;
+                            o <= i && i < o + 8
+                        });
+                        let what = rel
+                            .and_then(|r| object.symbols.get(r.symbol_table_index.get() as usize))
+                            .map_or_else(
+                                || "no relocation".to_owned(),
+                                |sym| String::from_utf8_lossy(sym.name).into_owned(),
+                            );
+                        let end = (i + 8).min(buf.len()).min(now.len());
+                        format!(
+                            " (+{i:#x}: {what}; {:02x?} | {:02x?})",
+                            &buf[i..end],
+                            &now[i..end]
+                        )
+                    });
                     differ.push(format!(
-                        "{}:{}",
+                        "{}:{}{detail}",
                         file.name,
                         String::from_utf8_lossy(sec.name)
                     ));

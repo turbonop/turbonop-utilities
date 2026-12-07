@@ -38,7 +38,7 @@ pub const CVTRES_COMP_ID: u32 = 0x00FF_90A5;
 pub const RES_BESIDE_MANIFEST_COMP_ID: u32 = 0x0097_0000;
 
 /// What an import object counts as.
-const IMPORT: u32 = 0x0001_0000;
+pub(crate) const IMPORT: u32 = 0x0001_0000;
 
 /// The DOS stub's length: where the Rich header starts.
 pub const STUB: u32 = 0x80;

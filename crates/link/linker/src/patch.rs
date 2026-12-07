@@ -1994,6 +1994,8 @@ pub fn relink(
     // (The members the same: their stamps, the library's now.)
     let mut members_same: Vec<(crate::incremental::Id, Option<crate::incremental::Stamp>)> =
         Vec::new();
+    // (Whether a changed library lost members: the walk checked.)
+    let mut members_gone = false;
     // (Each library's stamp on many threads: a stat each of hundreds of
     // large files, 10.9 to 4.7 ms on clang's. The objects' stats, a few
     // microseconds each, gained nothing so.)
@@ -2024,7 +2026,7 @@ pub fn relink(
             .iter()
             .any(|&(identity, _)| now_layout.names_of(identity).is_none())
         {
-            walk_check = true;
+            members_gone = true;
         }
         // (Members whose names in the symbol table changed: one the last
         // link didn't take may name nothing the image has (else a link might
@@ -2380,6 +2382,7 @@ pub fn relink(
         });
     }
     walk_check |= removal_walk;
+    walk_check |= members_gone;
     if walk_check {
         let refs = referred
             .get_or_insert_with(|| {

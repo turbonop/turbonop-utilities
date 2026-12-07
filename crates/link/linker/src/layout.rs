@@ -2248,6 +2248,13 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Roo
                 }
             }
         }
+        // (Each initializer table: room at its end, before its end
+        // marker's piece, null slots (which the CRT skips) for the pieces
+        // a patch adds; each slot with a base relocation of type 0, which
+        // the patch makes the pointer's: see `initializer_rooms`.)
+        for (c, room) in initializer_rooms_of(l, s, percent) {
+            out.set(c, room);
+        }
         // (The TLS template: room at its end, before `_tls_end`'s
         // `.tls$ZZZ`, for the thread-local variables a patch adds. Its
         // variables' offsets are in code: none of them moves.)
@@ -2268,6 +2275,82 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Roo
         }
     }
     out
+}
+
+/// Each initializer table's end markers' pieces (`.CRT$XCZ`: `__xc_z`'s),
+/// in a section: the tables whose ends a patch adds pieces before.
+const INITIALIZER_ENDS: [&[u8]; 4] = [b".CRT$XCZ", b".CRT$XIZ", b".CRT$XPZ", b".CRT$XTZ"];
+
+/// The least room at an initializer table's end in the incremental layout,
+/// in bytes: 16 pointers.
+const INITIALIZER_ROOM: u32 = 128;
+
+/// The chunks before section `s`'s initializer tables' end markers, each
+/// with its room (`percent` of the table's size, at least
+/// [`INITIALIZER_ROOM`], in whole pointers).
+fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for end in INITIALIZER_ENDS {
+        let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
+            continue;
+        };
+        // (The table: its pieces from its `A` marker's on.)
+        let table = &end[..end.len() - 1];
+        let pieces = s.groups[..at]
+            .iter()
+            .filter(|g| g.0.starts_with(table))
+            .flat_map(|g| &g.1);
+        let Some(&c) = pieces.clone().last() else {
+            continue;
+        };
+        if !matches!(l.chunks[c as usize].kind, ChunkKind::Input(..)) {
+            continue;
+        }
+        let size: u64 = pieces.map(|&c| u64::from(l.chunks[c as usize].size)).sum();
+        let room = u32::try_from(size * u64::from(percent) / 100)
+            .unwrap_or(u32::MAX)
+            .max(INITIALIZER_ROOM);
+        out.push((c, align_up(room, 8)));
+    }
+    out
+}
+
+impl Layout {
+    /// The incremental layout's room at the end of its initializer tables:
+    /// each one's address and size (whole pointers; none in a full link's).
+    /// A patch puts the pieces it adds there; each pointer's base
+    /// relocation is there already, of type 0 (which the loader skips), for
+    /// the patch to make the pointer's.
+    pub fn initializer_rooms(&self) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for s in &self.sections {
+            for end in INITIALIZER_ENDS {
+                let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
+                    continue;
+                };
+                let table = &end[..end.len() - 1];
+                let Some(&c) = s.groups[..at]
+                    .iter()
+                    .filter(|g| g.0.starts_with(table))
+                    .flat_map(|g| &g.1)
+                    .last()
+                else {
+                    continue;
+                };
+                let room = self.slack.of(c);
+                if room == 0 {
+                    continue;
+                }
+                let chunk = &self.chunks[c as usize];
+                let from = align_up(chunk.rva + chunk.size, 8);
+                let to = (chunk.rva + chunk.size + room) & !7;
+                if to > from {
+                    out.push((from, to - from));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The least room at the TLS template's end in the incremental layout:

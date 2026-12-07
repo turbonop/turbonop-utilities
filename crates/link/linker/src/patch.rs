@@ -743,6 +743,46 @@ fn reloc_entries(reloc: &[u8]) -> Vec<(u32, usize)> {
     out
 }
 
+/// The base relocations of type 0 in `reloc` (a `.reloc`'s bytes): each
+/// one's site and its entry's offset in `reloc`. In the incremental
+/// layout's initializer tables' room, each pointer has one, for a patch to
+/// make the pointer's (see `Layout::initializer_rooms`).
+fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= reloc.len() {
+        let page = u32::from_le_bytes(reloc[at..at + 4].try_into().expect("4"));
+        let size = u32::from_le_bytes(reloc[at + 4..at + 8].try_into().expect("4")) as usize;
+        if size < 8 {
+            break;
+        }
+        let end = (at + size).min(reloc.len());
+        let mut e = at + 8;
+        while e + 2 <= end {
+            let v = u16::from_le_bytes([reloc[e], reloc[e + 1]]);
+            if v >> 12 == 0 {
+                out.push((page + u32::from(v & 0xFFF), e));
+            }
+            e += 2;
+        }
+        at += size;
+    }
+    out
+}
+
+/// An initializer table's piece's (`.CRT$XCU`'s) table's markers' names:
+/// its start's (`__xc_a`) and its end's (`__xc_z`).
+fn initializer_markers(piece: &[u8]) -> Option<([u8; 6], [u8; 6])> {
+    let letter = piece.get(6)?.to_ascii_lowercase();
+    if !matches!(letter, b'c' | b'i' | b'p' | b't') {
+        return None;
+    }
+    Some((
+        [b'_', b'_', b'x', letter, b'_', b'a'],
+        [b'_', b'_', b'x', letter, b'_', b'z'],
+    ))
+}
+
 /// A patch relink: the changed objects on the command line linked alone,
 /// against the last link's state and symbol table, into the last image
 /// and PDB, in place. `Err`: why it can't (the link then links as it
@@ -1373,6 +1413,55 @@ pub fn relink(
         *tls_last = Some((id, place));
         Ok(place)
     };
+    // (Each initializer table's room: after its last piece, before its end
+    // marker, as the TLS template's; by the end marker's address, the
+    // table's last place now. A piece a patch adds goes there; its
+    // pointers' base relocations are there, of type 0, made the pointers'.)
+    let mut table_last: turbonop_hash::Map<u32, (crate::incremental::Id, Place)> =
+        turbonop_hash::Map::default();
+    let mut table_room = |rooms_taken: &mut Vec<(crate::incremental::Id, Place)>,
+                          piece: &[u8],
+                          id: crate::incremental::Id,
+                          size: u32|
+     -> Option<Place> {
+        let (a, z) = initializer_markers(piece)?;
+        let rva = |name: &[u8]| match syms.place(name).map(|p| p.target) {
+            Some(crate::write::Target::Rva(r)) => Some(r),
+            _ => None,
+        };
+        let (lo, end) = (rva(&a)?, rva(&z)?);
+        let (prior_id, prior) = match table_last.get(&end) {
+            Some(&x) => x,
+            None => last
+                .places
+                .iter()
+                .filter(|(_, p)| p.rva >= lo && p.rva < end)
+                .max_by_key(|(_, p)| p.rva + p.size)?,
+        };
+        let at = crate::layout::align_up(prior.rva + prior.size, 8);
+        if at + size > prior.rva + prior.size + prior.room || at + size > end {
+            return None;
+        }
+        rooms_taken.retain(|x| x.0 != prior_id);
+        rooms_taken.push((
+            prior_id,
+            Place {
+                room: at - prior.rva - prior.size,
+                ..prior
+            },
+        ));
+        let place = Place {
+            rva: at,
+            size,
+            room: prior.rva + prior.size + prior.room - at - size,
+        };
+        table_last.insert(end, (id, place));
+        Some(place)
+    };
+    // (The pieces put in a table's room: their sites' base relocations are
+    // the room's, of type 0, to be made theirs.)
+    let mut in_table_room: turbonop_hash::Set<u32> = turbonop_hash::Set::default();
+    let mut flips: Vec<(u32, u16)> = Vec::new();
     for r in &changed {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -1527,15 +1616,26 @@ pub fn relink(
             if crate::incremental::is_initializer_piece(sec.name) {
                 // (In the place of the piece of its name the object had:
                 // its pointers first, as a full link's, the rest null.)
+                // (Else in its table's room, after its last piece.)
                 let name = stable_id(&[sec.name]);
-                let place = r
+                let place = match r
                     .removed_initializers
                     .iter()
                     .filter(|x| x.1 == name)
                     .find_map(|x| last.places.get(&x.0))
                     .filter(|p| p.size >= sec.size && !reused.contains(&p.rva))
-                    .ok_or_else(no_room)?;
-                reused.insert(place.rva);
+                {
+                    Some(place) => {
+                        reused.insert(place.rva);
+                        place
+                    }
+                    None => {
+                        let place = table_room(&mut rooms_taken, sec.name, ids[k], sec.size)
+                            .ok_or_else(no_room)?;
+                        in_table_room.insert(place.rva);
+                        place
+                    }
+                };
                 patcher.moved.insert(ids[k], place);
                 added_places.push((ids[k], place));
                 continue;
@@ -1701,7 +1801,9 @@ pub fn relink(
             // (A shrunk initializer table's piece, in its own place or the
             // one of its name it had: its sites the first of those it had,
             // the rest at its freed slots, now null.)
-            if was.is_none()
+            if was.is_none() && in_table_room.contains(&p.rva) && before.is_empty() {
+                flips.extend(sites.iter().copied());
+            } else if was.is_none()
                 && crate::incremental::is_initializer_piece(sec.name)
                 && sites.len() < before.len()
                 && before.starts_with(&sites)
@@ -1817,6 +1919,26 @@ pub fn relink(
             .file_offset(rva)
             .ok_or("a place outside the image's file")?;
         writes.push((at, vec![patcher.gap_fill(rva); size as usize]));
+    }
+    // (The base relocations of the pieces put in a table's room: the type
+    // 0 entries there made theirs, each one once.)
+    if !flips.is_empty() {
+        let r = reloc_section.ok_or("base relocations without a .reloc")?;
+        flips.sort_unstable();
+        let mut free = reloc_placeholders(&reloc_bytes);
+        free.sort_unstable();
+        let mut used = 0usize;
+        for &(rva, ty) in &flips {
+            let i = free[used..].partition_point(|x| x.0 < rva) + used;
+            let Some(&(at_rva, at)) = free.get(i).filter(|x| x.0 == rva) else {
+                return Err(format!(
+                    "a base relocation at {rva:#x} without its room's entry"
+                ));
+            };
+            used = i + 1;
+            let v = (ty << 12) | (at_rva & 0xFFF) as u16;
+            writes.push((r.file_offset as usize + at, v.to_le_bytes().to_vec()));
+        }
     }
     // (The dead base relocations: each entry made one of type 0, which the
     // loader skips, `.reloc` the size it was.)

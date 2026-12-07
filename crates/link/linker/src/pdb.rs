@@ -2542,6 +2542,7 @@ pub fn build_patch(
     timing: bool,
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
     ilk: &Arc<Ilk>,
+    removed: Option<&str>,
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -2638,6 +2639,12 @@ pub fn build_patch(
         .enumerate()
         .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
         .collect();
+    // (The object the patch removed: its module left out, those after it
+    // one lower.)
+    let removed_module: Option<usize> = removed.and_then(|path| {
+        let (name, obj) = module_key(path);
+        by_key.get(&(name, obj)).copied()
+    });
     // `/names`: the last PDB's strings first, at their offsets.
     let mut names = StringTable::default();
     if let Ok(old_names) = last.names() {
@@ -2729,7 +2736,7 @@ pub fn build_patch(
     let kept_files = dbi
         .module_file_counts()
         .ok()
-        .filter(|c| c.len() == dbi.modules().len())
+        .filter(|c| c.len() == dbi.modules().len() && removed_module.is_none())
         .filter(|_| {
             fresh.iter().all(|(&i, (info, _, _))| {
                 dbi.module_files(i).is_ok_and(|old| {
@@ -2830,6 +2837,9 @@ pub fn build_patch(
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut fresh_globals: turbonop_hash::Map<usize, usize> = turbonop_hash::Map::default();
     for (i, om) in dbi.modules().iter().enumerate() {
+        if Some(i) == removed_module {
+            continue;
+        }
         let first_of = |module: usize| {
             contribs
                 .iter()
@@ -2979,6 +2989,24 @@ pub fn build_patch(
         kept.push(None);
         modules.push((info, Some(stream)));
     }
+    if let Some(gone) = removed_module {
+        let lower = |m: u16| {
+            if usize::from(m) > gone { m - 1 } else { m }
+        };
+        contribs.retain(|c| usize::from(c.module) != gone);
+        for c in &mut contribs {
+            c.module = lower(c.module);
+        }
+        for (info, _) in &mut modules {
+            if info.first.module != 0xFFFF {
+                info.first.module = lower(info.first.module);
+            }
+        }
+        fresh_globals = fresh_globals
+            .into_iter()
+            .map(|(i, b)| (if i > gone { i - 1 } else { i }, b))
+            .collect();
+    }
     lap("contributions and modules");
     // The section headers, as they were (but the virtual sizes of those
     // that grew into their tails); the EC names too.
@@ -3021,7 +3049,9 @@ pub fn build_patch(
         _ => crate::incremental::load_gsi(&ilk.side(kind::GSI), last_key),
     }
     .ok_or("the last PDB's GSI state isn't at hand")?;
-    let afresh = !st.worth_updating();
+    // (A module removed: the GSI made afresh, every module's references
+    // numbered as they are now.)
+    let afresh = !st.worth_updating() || removed_module.is_some();
     lap("the GSI's state read");
     let mut gsi_modules: Vec<GsiModule> = st
         .modules

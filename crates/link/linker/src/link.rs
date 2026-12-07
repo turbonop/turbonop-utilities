@@ -721,6 +721,7 @@ pub fn link(mut config: Config) -> Outcome {
                 false,
                 None,
                 f,
+                None,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {

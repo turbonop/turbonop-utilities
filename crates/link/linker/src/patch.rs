@@ -778,6 +778,105 @@ fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
     out
 }
 
+/// The writes that count `object`, added after the last link's objects,
+/// in the image's Rich header and its VC_FEATURE debug record, as a full
+/// link with it counts. A full link's walk for the Rich header starts with
+/// the command line's last object: the added one's compiler's entry moves
+/// to the end (before the linker's own), one more. Declines (an error) if
+/// its compiler has no entry (the header would grow), if the entries'
+/// padding would change with the key (the PE header would move), or if the
+/// image counts resources or exports (they come first in the walk).
+fn added_object_counts(
+    image: &mut std::fs::File,
+    patcher: &Patcher<'_>,
+    object: &Object,
+) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    use crate::rich;
+    use std::io::{Read as _, Seek, SeekFrom};
+    let mut head = vec![0u8; 0x1000];
+    image
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| image.read_exact(&mut head))
+        .map_err(|e| e.to_string())?;
+    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
+    let pe = u32_at(&head, 0x3C) as usize;
+    if pe < 0x80 + 0x18 || pe + 0x200 > head.len() {
+        return Err("its Rich header isn't the link's".to_owned());
+    }
+    // (The Rich header: "Rich" and the key, after the entries.)
+    let rich_at = (0x80..pe - 4)
+        .step_by(4)
+        .find(|&at| &head[at..at + 4] == b"Rich")
+        .ok_or("no Rich header")?;
+    let key = u32_at(&head, rich_at + 4);
+    let mut entries: Vec<(u32, u32)> = (0x80 + 16..rich_at)
+        .step_by(8)
+        .map(|at| (u32_at(&head, at) ^ key, u32_at(&head, at + 4) ^ key))
+        .collect();
+    let padding_was = crate::n32((pe - rich_at - 8) / 8);
+    if entries.iter().any(|e| {
+        matches!(
+            e.0,
+            rich::CVTRES_COMP_ID | rich::EXPORT_COMP_ID | rich::RES_BESIDE_MANIFEST_COMP_ID
+        )
+    }) || entries.last().map(|e| e.0) != Some(rich::LINKER_COMP_ID)
+    {
+        return Err("its Rich header counts resources or exports".to_owned());
+    }
+    let id = object.comp_id.unwrap_or(0);
+    let linker = entries.pop().ok_or("no Rich header")?;
+    let i = entries
+        .iter()
+        .position(|e| e.0 == id)
+        .ok_or("its compiler not in the Rich header")?;
+    let (_, count) = entries.remove(i);
+    entries.push((id, count + 1));
+    entries.push(linker);
+    let key_now = rich::key(&crate::write::dos_header(), &entries);
+    let opt = pe + 24;
+    let is64 = u16_at(&head, opt) == 0x20B;
+    let sections = usize::from(u16_at(&head, pe + 6));
+    let file_align = u32_at(&head, opt + 36);
+    if rich::padding(key_now, entries.len(), sections, is64, file_align) != padding_was {
+        return Err("the Rich header's padding would change".to_owned());
+    }
+    let mut rich_bytes = vec![0u8; rich_at + 8 - 0x80];
+    rich::write(&mut rich_bytes, &entries, key_now);
+    let mut out = vec![(0x80, rich_bytes)];
+    // (The VC_FEATURE record: its five counts, the object's added.)
+    let dirs = opt + if is64 { 112 } else { 96 };
+    let (debug_rva, debug_size) = (u32_at(&head, dirs + 8 * 6), u32_at(&head, dirs + 8 * 6 + 4));
+    if debug_size > 0 {
+        let at = patcher
+            .file_offset(debug_rva)
+            .ok_or("the debug directory outside the file")?;
+        let mut dir = vec![0u8; debug_size as usize];
+        image
+            .seek(SeekFrom::Start(at as u64))
+            .and_then(|_| image.read_exact(&mut dir))
+            .map_err(|e| e.to_string())?;
+        for e in dir.as_chunks::<28>().0 {
+            // (IMAGE_DEBUG_TYPE_VC_FEATURE: its size, its data's offset.)
+            if u32_at(e, 12) == 12 && u32_at(e, 16) == 20 {
+                let data_at = u32_at(e, 24);
+                let mut data = [0u8; 20];
+                image
+                    .seek(SeekFrom::Start(u64::from(data_at)))
+                    .and_then(|_| image.read_exact(&mut data))
+                    .map_err(|e| e.to_string())?;
+                let add = crate::write::vc_feature_counts(object.comp_id, object.feat_00);
+                for (k, n) in add.iter().enumerate() {
+                    let v = u32_at(&data, 4 * k).wrapping_add(*n);
+                    data[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                out.push((data_at as usize, data.to_vec()));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The object `now` adds to the last link's command line, if that's all
 /// that changed: one input more, after every object the last link had, the
 /// others in their order; and an object (a COFF object's machine, not an
@@ -2292,6 +2391,11 @@ pub fn relink(
             let v = (ty << 12) | (at_rva & 0xFFF) as u16;
             writes.push((r.file_offset as usize + at, v.to_le_bytes().to_vec()));
         }
+    }
+    // (The object added: the Rich header's and the VC_FEATURE record's
+    // counts with it, as a full link counts them.)
+    if let Some(r) = changed.iter().find(|r| Some(r.key) == added_key) {
+        writes.extend(added_object_counts(&mut image, &patcher, &r.object)?);
     }
     // (The added sections' base relocations: blocks of their own after the
     // last ones, in `.reloc`'s room; the directory, and the section, that

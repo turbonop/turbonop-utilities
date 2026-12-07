@@ -2128,6 +2128,8 @@ pub fn relink(
     // (Names whose copy in the removed object was the image's, another
     // object having one too: that object's key, the name.)
     let mut takeovers: Vec<(crate::incremental::Id, crate::incremental::Id)> = Vec::new();
+    // (Whether the removal needs the walk checked: see below.)
+    let mut removal_walk = false;
     let mut rich_objects: Vec<(u32, u32)> = Vec::new();
     let removed: Option<crate::incremental::ObjectReferences> = match &removed_object {
         None => None,
@@ -2243,6 +2245,22 @@ pub fn relink(
                     o.order -= 1;
                 }
             }
+            // (Its weak externals: the references don't list them; one the
+            // image has may be its copy's alone. Declined. Unread, declined
+            // too.)
+            let object = crate::inputs::read(&path_of(p))
+                .ok()
+                .and_then(|d| Object::parse(d).ok())
+                .ok_or_else(|| format!("{p}: removed, and not there to read"))?;
+            if object.symbols.iter().any(|s| {
+                matches!(s.kind, crate::object::SymbolKind::Weak { .. })
+                    && syms.place(s.name).is_some()
+            }) {
+                return Err(format!("{p}: removed, with a weak external the image has"));
+            }
+            // (Its imports, and the members it alone pulled in: the walk run
+            // again, which must be the same without it.)
+            removal_walk = true;
             Some(gone)
         }
     };
@@ -2346,6 +2364,7 @@ pub fn relink(
             shifted: Vec::new(),
         });
     }
+    walk_check |= removal_walk;
     if walk_check {
         let refs = referred
             .get_or_insert_with(|| {

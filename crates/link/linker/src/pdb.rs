@@ -3172,8 +3172,14 @@ pub fn build_patch(
             let key = globals_key(&info.name, &info.obj);
             // (A kept module's references set to its number now, as when a
             // relink copies it.)
+            // (A changed module's too: built with its number before a
+            // module was removed.)
             let records = match fresh_globals.get(&i) {
-                Some(&b) => globals[b].clone(),
+                Some(&b) => {
+                    let mut v = globals[b].clone();
+                    set_module(&mut v, crate::n16(i));
+                    v
+                }
                 None => {
                     let mut v = kept_now.get(&key).map(<[u8]>::to_vec).unwrap_or_default();
                     set_module(&mut v, crate::n16(i));

@@ -152,11 +152,33 @@ fn run(args: &[String]) -> Result<bool, String> {
                     .get("compile-options")
                     .map(|v| v.split_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default(),
-                jobs: count("jobs", (threads / 2).max(1))?,
+                // (Many more sequences at once than cores: each runs its
+                // steps one after another, and much of a step is waiting on
+                // the processes it starts. 256 kept a 32-thread machine
+                // busy.)
+                jobs: count("jobs", threads * 8)?,
                 shrink: match values.get("shrink").copied() {
                     None | Some("yes") => true,
                     Some("no") => false,
                     Some(v) => return Err(format!("--shrink: yes or no, not {v}")),
+                },
+                worker_out: values.get("worker-out").map(PathBuf::from),
+                // (A worker's command line: this one's, but for what each
+                // worker is given its own.)
+                worker_args: {
+                    let mut out = vec![command.clone()];
+                    let mut it = rest.iter();
+                    while let Some(a) = it.next() {
+                        if matches!(
+                            a.as_str(),
+                            "--seed" | "--sequences" | "--jobs" | "--worker-out"
+                        ) {
+                            it.next();
+                        } else {
+                            out.push(a.clone());
+                        }
+                    }
+                    out
                 },
             };
             match values.get("replay") {

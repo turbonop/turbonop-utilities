@@ -56,8 +56,11 @@ leave this list when they ship.
     fuzzer's libraries archived by turbonop-lib `compact` too;
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
-  - the in-place PDB (branch incremental-pdb; docs: "What stands in the
-    way"): append-only type/id numbering done (the last PDB the merge's
+  - the in-place PDB: done (relinks and patches update the last PDB in
+    place: types and ids appended, changed modules' streams rewritten into
+    free blocks, the GUID kept and the age on). What follows is its
+    history and what's left of it (docs: "What stands in the way"):
+    append-only type/id numbering done (the last PDB the merge's
     first source; source lines left out; S_FILESTATIC remapped). Next:
     1. done: the merge keeps each kept record's ghash (number(): a hash beside
        each winner; finish(): filtered by keep) in `Merged`; the linker
@@ -2180,13 +2183,25 @@ same but for the PDB's GUID, age, and name.
   - With /DEBUG the types are the critical path: the write waits about
     0.4 s for them. Moving work earlier, into resolve, only moved the
     contention (see "Tried, and not kept").
-  - Peak working set is on par with link.exe's (15.5 GB and 15.3 GB for
-    /Z7 clang; private 8.5 GB and 8.85 GB). Possible further cuts: the
+  - Peak working set (longer term; 2026-12-06): 12.57 GB for /Z7 clang
+    against compact libraries (link.exe 15.3 GB), after #258 freed the
+    merge's hashes shard by shard. Peak live memory is only 4.58 GB:
+    private (7.2 to 7.8 GB) is mostly what mimalloc keeps (purge delay -1,
+    `for_batch_work`); a 10 ms purge delay gives 10.94 GB but 7.61 s
+    against 5.90. The thread count barely matters (8 to 64 threads: 11.9
+    to 12.7 GB), so per-thread heaps aren't it. What's left, measured with
+    the allocation profile (local branch `TEMP-alloc-profile`, never
+    merged: allocations of 1 MiB or more with their stacks): about 2.5 GB
+    of the peak is allocations under 1 MiB, in the PDB stages; the
+    largest are the merge's `finish_with` closure (428 MB), the image (167
+    MB), `TypeLookups::filtered` (153 MB) and `Image::relocated` (152 MB).
+    Ideas: fewer and smaller small allocations in the PDB stages; the
     merge's per-record state (a u128 hash, flags, a bin entry, an index:
-    25 to 45 bytes for each of about 100 million input records), and
-    trimming input pages from the working set once their last use is past
+    25 to 45 bytes for each of about 60 million input records); trimming
+    input pages from the working set once their last use is past
     (`VirtualUnlock` of unlocked pages drops them; re-touching them costs
-    soft faults).
+    soft faults). Tried and not kept: packed record offsets (see
+    docs/turbonop-link-speed.md).
 - The IPI difference between two links of /Z7 clang (`LF_UDT_MOD_SRC_LINE`
   records' module 0 in one, 1 in the other) came only from the two links'
   different output names (a.pdb, b.pdb): with the same names, the PDBs

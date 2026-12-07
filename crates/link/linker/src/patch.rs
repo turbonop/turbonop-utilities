@@ -1511,6 +1511,22 @@ pub fn relink(
                 moves.push((p, new, i));
                 continue;
             }
+            // (An initializer table's piece: moved into its table's room,
+            // its old slots made null, its base relocations the room's.)
+            if crate::incremental::is_initializer_piece(sec.name)
+                && aligned
+                && let Some(new) = table_room(&mut rooms_taken, sec.name, ids[s], sec.size)
+            {
+                let i = last
+                    .sections
+                    .iter()
+                    .position(|x| p.rva >= x.rva && p.rva < x.rva + x.virtual_size.max(1))
+                    .ok_or_else(grew)?;
+                patcher.moved.insert(ids[s], new);
+                in_table_room.insert(new.rva);
+                moves.push((p, new, i));
+                continue;
+            }
             let why = if !crate::incremental::is_plain(sec.name, sec.characteristics) {
                 Some("of a table")
             } else if head.guarded || head.exports {
@@ -1801,8 +1817,22 @@ pub fn relink(
             // (A shrunk initializer table's piece, in its own place or the
             // one of its name it had: its sites the first of those it had,
             // the rest at its freed slots, now null.)
-            if was.is_none() && in_table_room.contains(&p.rva) && before.is_empty() {
+            let piece = crate::incremental::is_initializer_piece(sec.name);
+            if in_table_room.contains(&p.rva) && before.is_empty() {
+                // (Added to its table's room, or moved there: its pointers'
+                // base relocations the room's; those where it was dead.)
                 flips.extend(sites.iter().copied());
+                if let Some(w) = was {
+                    dead_sites.extend(sites_in(w.rva, w.rva + w.size).iter().map(|x| x.0));
+                }
+            } else if was.is_none()
+                && piece
+                && sites.len() > before.len()
+                && sites.starts_with(before)
+            {
+                // (Grown in its place, into its table's room: the new
+                // pointers' base relocations the room's.)
+                flips.extend(sites[before.len()..].iter().copied());
             } else if was.is_none()
                 && crate::incremental::is_initializer_piece(sec.name)
                 && sites.len() < before.len()

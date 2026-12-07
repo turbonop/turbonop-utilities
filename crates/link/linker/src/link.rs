@@ -445,6 +445,26 @@ pub fn link(mut config: Config) -> Outcome {
             })
         })
     };
+    let slot_moved = |syms: &crate::incremental::SymbolTable, image_now: &Image<'_>| {
+        patch_plan.as_ref().is_some_and(|(_, changed)| {
+            changed.iter().any(|&f| {
+                let crate::resolve::FileKind::Object { object, .. } = &resolved.files[f].kind
+                else {
+                    return false;
+                };
+                object.symbols.iter().any(|sym| {
+                    sym.is_external()
+                        && sym.name.starts_with(b"__imp_")
+                        && syms.place(sym.name).is_some_and(|p| {
+                            resolved
+                                .names
+                                .get(sym.name)
+                                .is_some_and(|&g| image_now.global_place(g).0 != p.target)
+                        })
+                })
+            })
+        })
+    };
     if let Some((last, changed)) = &patch_plan
         && resolved.config.turbonop.check_patch
         && let Some(f) = state_ref
@@ -457,7 +477,17 @@ pub fn link(mut config: Config) -> Outcome {
                     "turbonop-link: incremental patch check: not comparable (a function a patch added, reached without a stub)",
                 );
             }
-            !not
+            // (Nor where an import's slot the changed objects reach is
+            // elsewhere in this link's table than in the last image's: a
+            // patch keeps the slots where they were, which may change
+            // order within a DLL's table.)
+            let moved = !not && slot_moved(&syms, &image_now);
+            if moved {
+                crate::tell(
+                    "turbonop-link: incremental patch check: not comparable (an import's slot elsewhere in the table)",
+                );
+            }
+            !not && !moved
         }
     {
         let patcher = crate::patch::Patcher::new(last, &syms);

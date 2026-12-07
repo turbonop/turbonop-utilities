@@ -46,6 +46,12 @@ pub struct Settings {
     pub jobs: usize,
     /// Whether a failing sequence is shrunk.
     pub shrink: bool,
+    /// A worker's: where it writes its one sequence's outcome (see
+    /// [`run`]).
+    pub worker_out: Option<PathBuf>,
+    /// The command line a worker is started with (but for its seed, its
+    /// one sequence, and where it writes).
+    pub worker_args: Vec<String>,
 }
 
 /// Whether the units use a precompiled header (`shared.h`, through
@@ -221,8 +227,21 @@ struct Outcome {
 }
 
 /// Runs the sequences; returns whether all were equivalent throughout.
+///
+/// Each sequence runs in a worker process of its own (this program again,
+/// `--worker-out` the file it writes its outcome to): Rust's standard
+/// library starts one child process at a time in a process (a lock keeps
+/// another spawn's pipes from being inherited), and Windows takes up to a
+/// second to start a program it hasn't seen before, as each step's linked
+/// images are; in one process, one such start held up every sequence.
 pub fn run(s: &Settings) -> Result<bool, String> {
     std::fs::create_dir_all(&s.work).map_err(|e| format!("{}: {e}", s.work.display()))?;
+    if let Some(out) = &s.worker_out {
+        let o = sequence(s, &Plan::random(s.seed, s.units, s.library_units, s.steps));
+        std::fs::write(out, encode_outcome(&o)).map_err(|e| format!("{}: {e}", out.display()))?;
+        return Ok(o.failure.is_none());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     let seeds: Vec<u64> = (0..s.sequences as u64).map(|i| s.seed + i).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let outcomes = std::sync::Mutex::new(Vec::new());
@@ -232,7 +251,7 @@ pub fn run(s: &Settings) -> Result<bool, String> {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(&seed) = seeds.get(i) else { break };
-                    let o = sequence(s, &Plan::random(seed, s.units, s.library_units, s.steps));
+                    let o = in_worker(s, &exe, seed);
                     if let Ok(mut v) = outcomes.lock() {
                         v.push(o);
                     }
@@ -243,6 +262,190 @@ pub fn run(s: &Settings) -> Result<bool, String> {
     let mut outcomes = outcomes.into_inner().map_err(|_| "a sequence panicked")?;
     outcomes.sort_by_key(|o| o.seed);
     Ok(summarize(&outcomes))
+}
+
+/// Sequence `seed` run by a worker process (see [`run`]); its outcome, or
+/// a failure saying why the worker gave none.
+fn in_worker(s: &Settings, exe: &Path, seed: u64) -> Outcome {
+    let out = s.work.join(format!("seq-{seed}.outcome"));
+    let _ = std::fs::remove_file(&out);
+    let ran = Command::new(exe)
+        .args(&s.worker_args)
+        .args([
+            "--seed",
+            &seed.to_string(),
+            "--sequences",
+            "1",
+            "--jobs",
+            "1",
+        ])
+        .arg("--worker-out")
+        .arg(&out)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output();
+    let failed = |why: String| Outcome {
+        seed,
+        steps: Vec::new(),
+        failure: Some(why),
+        patch_checked: 0,
+        patched: Vec::new(),
+    };
+    let o = match ran {
+        Ok(o) => o,
+        Err(e) => return failed(format!("its worker didn't start: {e}")),
+    };
+    match std::fs::read_to_string(&out)
+        .ok()
+        .and_then(|t| decode_outcome(&t))
+    {
+        Some(outcome) => outcome,
+        None => failed(format!(
+            "its worker gave no outcome ({}): {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+    }
+}
+
+/// `text` with tabs, line ends and backslashes escaped: one field of a
+/// line.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What [`escape`] escaped, as it was.
+fn unescape(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut chars = field.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
+/// A sequence's outcome as text, a worker's to its parent: a line each, a
+/// kind and its tab-separated fields; a step's lines after its `step`.
+fn encode_outcome(o: &Outcome) -> String {
+    use std::fmt::Write as _;
+    let mut t = String::new();
+    let _ = writeln!(t, "seed\t{}", o.seed);
+    let _ = writeln!(t, "checked\t{}", o.patch_checked);
+    if let Some(f) = &o.failure {
+        let _ = writeln!(t, "failure\t{}", escape(f));
+    }
+    for p in &o.patched {
+        let _ = writeln!(t, "patched\t{}", escape(p));
+    }
+    for step in &o.steps {
+        let _ = writeln!(
+            t,
+            "step\t{}\t{}\t{}\t{}\t{}",
+            step.edit.name(),
+            step.compiled,
+            step.library_members,
+            step.incremental.to_bits(),
+            step.full.to_bits()
+        );
+        if let Some(f) = &step.fell_back {
+            let _ = writeln!(t, "fell-back\t{}", escape(f));
+        }
+        if let Some((counts, why)) = &step.plan {
+            let _ = write!(t, "plan");
+            for n in counts {
+                let _ = write!(t, "\t{n}");
+            }
+            for w in why {
+                let _ = write!(t, "\t{}", escape(w));
+            }
+            t.push('\n');
+        }
+        if let Some([same, changed, new]) = step.types {
+            let _ = writeln!(t, "types\t{same}\t{changed}\t{new}");
+        }
+        match &step.patch {
+            Some(Ok(())) => t.push_str("patch\n"),
+            Some(Err(why)) => {
+                let _ = writeln!(t, "patch-not\t{}", escape(why));
+            }
+            None => {}
+        }
+    }
+    t.push_str("end\n");
+    t
+}
+
+/// What [`encode_outcome`] wrote; none if it isn't whole.
+fn decode_outcome(text: &str) -> Option<Outcome> {
+    let mut o = Outcome {
+        seed: 0,
+        steps: Vec::new(),
+        failure: None,
+        patch_checked: 0,
+        patched: Vec::new(),
+    };
+    let mut ended = false;
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        let kind = f.next()?;
+        match kind {
+            "seed" => o.seed = f.next()?.parse().ok()?,
+            "checked" => o.patch_checked = f.next()?.parse().ok()?,
+            "failure" => o.failure = Some(unescape(f.next()?)),
+            "patched" => o.patched.push(unescape(f.next()?)),
+            "step" => o.steps.push(Step {
+                edit: Edit::from_name(f.next()?)?,
+                compiled: f.next()?.parse().ok()?,
+                library_members: f.next()?.parse().ok()?,
+                incremental: f64::from_bits(f.next()?.parse().ok()?),
+                full: f64::from_bits(f.next()?.parse().ok()?),
+                fell_back: None,
+                plan: None,
+                types: None,
+                patch: None,
+            }),
+            "fell-back" => o.steps.last_mut()?.fell_back = Some(unescape(f.next()?)),
+            "plan" => {
+                let mut counts = [0u64; 5];
+                for n in &mut counts {
+                    *n = f.next()?.parse().ok()?;
+                }
+                o.steps.last_mut()?.plan = Some((counts, f.map(unescape).collect()));
+            }
+            "types" => {
+                let mut v = [0u64; 3];
+                for n in &mut v {
+                    *n = f.next()?.parse().ok()?;
+                }
+                o.steps.last_mut()?.types = Some(v);
+            }
+            "patch" => o.steps.last_mut()?.patch = Some(Ok(())),
+            "patch-not" => o.steps.last_mut()?.patch = Some(Err(unescape(f.next()?))),
+            "end" => ended = true,
+            _ => return None,
+        }
+    }
+    ended.then_some(o)
 }
 
 /// Runs the plan in `file` once (a failure kept, and shrunk if asked).
@@ -1201,6 +1404,44 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worker's outcome reads back as it was, its texts' tabs, line
+    /// ends and backslashes too.
+    #[test]
+    fn an_outcome_reads_back_as_written() {
+        let step = |patch| Step {
+            edit: Edit::GrowFunction,
+            compiled: 2,
+            library_members: 1,
+            incremental: 0.125,
+            full: 0.3,
+            fell_back: Some("a\tb\\c".to_owned()),
+            plan: Some(([1, 2, 3, 4, 5], vec!["x".to_owned(), "y\nz".to_owned()])),
+            types: Some([9, 8, 7]),
+            patch,
+        };
+        let o = Outcome {
+            seed: 42,
+            steps: vec![
+                step(Some(Ok(()))),
+                step(Some(Err("no room\r\n".to_owned()))),
+                step(None),
+            ],
+            failure: Some("step 3:\n\tnot equivalent".to_owned()),
+            patch_checked: 17,
+            patched: vec!["exact".to_owned()],
+        };
+        let back = decode_outcome(&encode_outcome(&o)).unwrap();
+        assert_eq!(encode_outcome(&back), encode_outcome(&o));
+        assert_eq!(back.failure, o.failure);
+        assert_eq!(back.steps[1].patch, o.steps[1].patch);
+        assert_eq!(back.steps[0].plan, o.steps[0].plan);
+        assert_eq!(back.steps[0].fell_back, o.steps[0].fell_back);
+        assert_eq!(back.steps[0].incremental.to_bits(), 0.125f64.to_bits());
+        // (Cut short: none.)
+        let text = encode_outcome(&o);
+        assert!(decode_outcome(&text[..text.len() - 4]).is_none());
+    }
 
     #[test]
     fn a_plan_reads_back_as_written() {

@@ -158,6 +158,24 @@ fn run(args: &[String]) -> Result<bool, String> {
                     Some("no") => false,
                     Some(v) => return Err(format!("--shrink: yes or no, not {v}")),
                 },
+                worker_out: values.get("worker-out").map(PathBuf::from),
+                // (A worker's command line: this one's, but for what each
+                // worker is given its own.)
+                worker_args: {
+                    let mut out = vec![command.clone()];
+                    let mut it = rest.iter();
+                    while let Some(a) = it.next() {
+                        if matches!(
+                            a.as_str(),
+                            "--seed" | "--sequences" | "--jobs" | "--worker-out"
+                        ) {
+                            it.next();
+                        } else {
+                            out.push(a.clone());
+                        }
+                    }
+                    out
+                },
             };
             match values.get("replay") {
                 Some(plan) => fuzz::replay(&s, std::path::Path::new(plan)),

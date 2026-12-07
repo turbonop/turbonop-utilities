@@ -461,6 +461,15 @@ pub fn is_plain(name: &[u8], characteristics: u32) -> bool {
         ) && !matches!(name, b".rdata$voltmd" | b".rdata$zzzdbg"))
 }
 
+/// Whether a patch removing an object may let go of a section of the name
+/// and characteristics: one it may drop from the image (see
+/// [`is_droppable`]), or one the link never places (directives,
+/// `.chks64`: `LNK_REMOVE` or `LNK_INFO`). The references' `plain`.
+pub fn may_drop(name: &[u8], characteristics: u32) -> bool {
+    is_droppable(name, characteristics)
+        || characteristics & (crate::object::scn::LNK_REMOVE | crate::object::scn::LNK_INFO) != 0
+}
+
 /// Whether a patch may drop a section of the name and characteristics
 /// (its place left as a gap): plain code or data (see [`is_plain`]), or a
 /// thread-local variable (`.tls$`: the template keeps its size, its bytes
@@ -2505,12 +2514,7 @@ impl References {
                 .map(|(id, _)| {
                     index(id).is_some_and(|i| {
                         let sec = &object.sections[i];
-                        // (Or one the link never places: directives, the
-                        // like.)
-                        is_droppable(sec.name, sec.characteristics)
-                            || sec.characteristics
-                                & (crate::object::scn::LNK_REMOVE | crate::object::scn::LNK_INFO)
-                                != 0
+                        may_drop(sec.name, sec.characteristics)
                     })
                 })
                 .collect();

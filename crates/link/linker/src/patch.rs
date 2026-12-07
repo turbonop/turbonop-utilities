@@ -1882,7 +1882,7 @@ pub fn relink(
             .map(|(id, _)| {
                 ids.iter().position(|x| x == id).is_some_and(|j| {
                     let sec = &object.sections[j];
-                    crate::incremental::is_droppable(sec.name, sec.characteristics)
+                    crate::incremental::may_drop(sec.name, sec.characteristics)
                 })
             })
             .collect();

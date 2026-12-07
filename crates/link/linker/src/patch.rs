@@ -770,6 +770,73 @@ fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
     out
 }
 
+/// The object `now` adds to the last link's command line, if that's all
+/// that changed: one input more, after every object the last link had, the
+/// others in their order; and an object (a COFF object's machine, not an
+/// archive's signature).
+fn object_added(last: &crate::incremental::State, now: &[String]) -> Option<String> {
+    let was = &last.command_inputs;
+    if now.len() != was.len() + 1 {
+        return None;
+    }
+    let at = (0..now.len()).find(|&k| was.get(k) != now.get(k))?;
+    if now[..at] != was[..at] || now[at + 1..] != was[at..] {
+        return None;
+    }
+    let added = &now[at];
+    // (After the objects: none of the last link's objects after it.)
+    if now[at + 1..]
+        .iter()
+        .any(|i| last.inputs.iter().any(|x| &x.0 == i))
+    {
+        return None;
+    }
+    let mut head = [0u8; 8];
+    let mut f = std::fs::File::open(added).ok()?;
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    let machine = u16::from_le_bytes([head[0], head[1]]);
+    // (x64's, or a big object's header: 0, 0xFFFF.)
+    let object = machine == 0x8664 || (machine == 0 && head[2..4] == [0xFF, 0xFF]);
+    (object
+        && &head
+            != b"!<arch>
+")
+    .then(|| added.clone())
+}
+
+/// Whether an added object's directives are ones the link has already
+/// followed: `/DEFAULTLIB`s of libraries it searched, and `/FAILIFMISMATCH`.
+/// Another option (an export, an `/INCLUDE`, an alternate name...) or a
+/// library it didn't search would change the link.
+fn added_directives_known(
+    object: &crate::object::Object,
+    last: &crate::incremental::State,
+) -> Result<(), String> {
+    let searched = |lib: &str| {
+        let want = if std::path::Path::new(lib).extension().is_some() {
+            lib.to_ascii_lowercase()
+        } else {
+            format!("{}.lib", lib.to_ascii_lowercase())
+        };
+        last.libraries.iter().any(|(p, _)| {
+            std::path::Path::new(p)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == want)
+        })
+    };
+    for d in &object.directives {
+        match d {
+            crate::args::Arg::Option { name, value }
+                if name.eq_ignore_ascii_case("defaultlib")
+                    && value.as_deref().is_some_and(searched) => {}
+            crate::args::Arg::Option { name, .. }
+                if name.eq_ignore_ascii_case("failifmismatch") => {}
+            other => return Err(format!("a directive the link hasn't followed ({other})")),
+        }
+    }
+    Ok(())
+}
+
 /// How the command line's inputs changed from the last link's (`now`), as
 /// a patch's fallback says: an object added or removed (each one alone, the
 /// others in their order), a library's or another input's change, or their
@@ -845,9 +912,16 @@ pub fn relink(
     if last.command != config.command {
         return Err("the command line's options changed".to_owned());
     }
-    if last.command_inputs != config.inputs {
-        return Err(inputs_changed(&last, &config.inputs));
-    }
+    // (An object added after the last link's objects, the command line
+    // otherwise the same: patched as one whose sections are all added.)
+    let added_object: Option<String> = if last.command_inputs == config.inputs {
+        None
+    } else {
+        Some(
+            object_added(&last, &config.inputs)
+                .ok_or_else(|| inputs_changed(&last, &config.inputs))?,
+        )
+    };
     if last.image.is_none() || stamp_of(out) != last.image {
         return Err("the image isn't the last link's".to_owned());
     }
@@ -864,6 +938,7 @@ pub fn relink(
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lib"));
         if !lib
+            && added_object.as_ref() != Some(i)
             && !last.inputs.iter().any(|x| x.0 == *i)
             && !last.libraries.iter().any(|x| x.0 == *i)
         {
@@ -888,6 +963,7 @@ pub fn relink(
     // last link left out isn't in the image, and declines (a pinned relink
     // brings it back). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
+    let added_key = added_object.as_deref().map(key_of);
     #[allow(clippy::type_complexity)]
     let mut refers_anew = |object: &crate::object::Object,
                            key,
@@ -900,6 +976,26 @@ pub fn relink(
             })
             .as_mut()
             .ok_or_else(shape_changed)?;
+        // (The object added: as one that had nothing before, after the
+        // command line's objects, before the libraries' members.)
+        if refs.index_of(key).is_none() && added_key == Some(key) {
+            let after = crate::n32(last.inputs.len());
+            for o in &mut refs.objects {
+                if o.order >= after {
+                    o.order += 1;
+                }
+            }
+            let at = refs.objects.partition_point(|o| o.key < key);
+            refs.objects.insert(
+                at,
+                crate::incremental::ObjectReferences {
+                    key,
+                    order: after,
+                    layout: crate::incremental::section_layouts(p, object).0,
+                    ..Default::default()
+                },
+            );
+        }
         let i = refs.index_of(key).ok_or_else(shape_changed)?;
         // (Section by section: each one's as it was, none removed. Added
         // ones: plain code (with its unwind data) or data, or debug information,
@@ -1157,6 +1253,25 @@ pub fn relink(
     };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
+    if let Some(p) = &added_object {
+        let object = read_object(p)?;
+        added_directives_known(&object, &last).map_err(|why| format!("{p}: {why}"))?;
+        let key = key_of(p);
+        let changes = refers_anew(&object, key, p)?;
+        changed.push(Read {
+            path: p.clone(),
+            key,
+            library: None,
+            ordinal: None,
+            object,
+            added: changes.added,
+            kept: changes.kept,
+            removed: changes.removed,
+            removed_names: changes.removed_names,
+            removed_initializers: changes.removed_initializers,
+            shifted: changes.shifted,
+        });
+    }
     for (p, st) in &last.inputs {
         let now = stamp(&path_of(p), started);
         if st.is_some() && now == *st {
@@ -2332,6 +2447,32 @@ pub fn relink(
         };
         let key = object_key(file);
         let kept: Vec<u8> = kept_bits.iter().map(|&k| u8::from(k)).collect();
+        // (The object added: its records made, each table's, to be filled
+        // in as a changed one's are; the state written whole.)
+        if added_key == Some(key) {
+            fn insert<T>(
+                v: &mut Vec<T>,
+                key: crate::incremental::Id,
+                of: impl Fn(&T) -> crate::incremental::Id,
+                x: T,
+            ) {
+                let at = v.partition_point(|e| of(e) < key);
+                v.insert(at, x);
+            }
+            insert(&mut last.kept, key, |k| k.0, (key, kept.clone()));
+            insert(&mut last.objects, key, |o| o.0, (key, 0));
+            insert(&mut last.types, key, |o| o.0, (key, 0));
+            insert(
+                &mut last.stamps,
+                key,
+                |o| o.0,
+                (key, Default::default(), 0, 0),
+            );
+            insert(&mut last.shapes, key, |o| o.0, (key, 0));
+            last.inputs.push((file.name.clone(), None));
+            last.command_inputs.clone_from(&config.inputs);
+            whole = true;
+        }
         if let Ok(i) = last.kept.binary_search_by_key(&key, |k| k.0)
             && last.kept[i].1 != kept
         {

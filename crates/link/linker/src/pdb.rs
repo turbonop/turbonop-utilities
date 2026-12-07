@@ -2661,14 +2661,21 @@ pub fn build_patch(
     // (Added sections' contributions: RVA, size, characteristics, module.)
     let mut added_contribs: Vec<(u32, u32, u32, u16)> = Vec::new();
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
+    let mut added_modules = 0usize;
     for (f, file) in files.iter().enumerate().take(changed) {
         let FileKind::Object { object, .. } = &file.kind else {
             continue;
         };
         let (name, obj) = module_key(&file.name);
-        let i = *by_key
-            .get(&(name.clone(), obj.clone()))
-            .ok_or_else(|| format!("{}: not a module of the last PDB", file.name))?;
+        // (An object the patch added: a module after the last PDB's.)
+        let i = match by_key.get(&(name.clone(), obj.clone())) {
+            Some(&i) => i,
+            None => {
+                let i = dbi.modules().len() + added_modules;
+                added_modules += 1;
+                i
+            }
+        };
         let m = crate::n16(i);
         let places = patcher.places(&file.name, object);
         let ids = crate::incremental::section_identities(&file.name, object);
@@ -2950,6 +2957,27 @@ pub fn build_patch(
             }
             None => modules.push((info, None)),
         }
+    }
+    // (The added objects' modules, after the last PDB's, in order.)
+    for i in dbi.modules().len()..dbi.modules().len() + added_modules {
+        let Some((mut info, stream, g)) = fresh.remove(&i) else {
+            continue;
+        };
+        info.first = contribs
+            .iter()
+            .find(|c| usize::from(c.module) == i)
+            .copied()
+            .unwrap_or(Contrib {
+                section: 0xFFFF,
+                module: 0xFFFF,
+                ..Contrib::default()
+            });
+        if !g.is_empty() {
+            fresh_globals.insert(i, globals.len());
+            globals.push(g);
+        }
+        kept.push(None);
+        modules.push((info, Some(stream)));
     }
     lap("contributions and modules");
     // The section headers, as they were (but the virtual sizes of those

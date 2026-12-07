@@ -6,3 +6,4 @@ mod absolute;
 mod alternate;
 mod args;
 mod ltcg;
+mod whole_archive;

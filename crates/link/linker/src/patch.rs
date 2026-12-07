@@ -1038,15 +1038,24 @@ fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
 }
 
 /// The writes that count `object`, added after the last link's objects, in
-/// the Rich header and the VC_FEATURE record (see [`recounted`]).
+/// the Rich header and the VC_FEATURE record (see [`recounted`]), and
+/// `imports` imports added (one recount: each reads the image as it was).
 fn added_object_counts(
     image: &mut std::fs::File,
     patcher: &Patcher<'_>,
     object: &Object,
+    imports: u32,
 ) -> Result<Vec<(usize, Vec<u8>)>, String> {
     // (The walk starts with the command line's last object: its compiler's
     // entry moves to the end, one more.)
     let edit = |entries: &mut Vec<(u32, u32)>, id: u32| -> Result<(), String> {
+        if imports > 0 {
+            entries
+                .iter_mut()
+                .find(|e| e.0 == crate::rich::IMPORT)
+                .ok_or("the Rich header counts no imports")?
+                .1 += imports;
+        }
         let i = entries
             .iter()
             .position(|e| e.0 == id)
@@ -1708,6 +1717,11 @@ pub fn relink(
             for n in imports {
                 if !dlls.iter().any(|d| d.binary_search(n).is_ok()) {
                     return Err(format!("{p}: it refers anew to an import the image hasn't"));
+                }
+                // (An import it no longer refers to: the walk may not take
+                // it, or take its DLL's first import later; checked.)
+                if !names.contains(n) {
+                    walk_check = true;
                 }
             }
             // (Before: the DLLs it was the first to import from, by its
@@ -2845,13 +2859,36 @@ pub fn relink(
         }
     }
     // (The object added: the Rich header's and the VC_FEATURE record's
-    // counts with it, as a full link counts them.)
-    if let Some(r) = changed.iter().find(|r| Some(r.key) == added_key) {
-        writes.extend(added_object_counts(&mut image, &patcher, &r.object)?);
+    // counts with it, as a full link counts them; the imports added with
+    // them, in the same recount.)
+    let added_object = changed.iter().find(|r| Some(r.key) == added_key);
+    if let Some(r) = added_object {
+        let n = crate::n32(new_imports.len());
+        writes.extend(added_object_counts(&mut image, &patcher, &r.object, n)?);
     }
-    // (The imports added: their entries; and the Rich header counts them.)
+    // (The imports added: their entries; and the Rich header counts them.
+    // Their names, a library's members' now, in the references: an object
+    // that no longer refers to one is checked as for the image's others.)
     if !new_imports.is_empty() {
         writes.append(&mut import_writes);
+        if let Some(Some(r)) = referred.as_mut() {
+            for imp in &new_imports {
+                let imp_name = [&b"__imp_"[..], &imp.name].concat();
+                let names = [
+                    Some(&imp.name[..]),
+                    Some(&imp_name[..]),
+                    imp.thunk.as_deref(),
+                ];
+                for n in names.into_iter().flatten() {
+                    let id = stable_id(&[n]);
+                    if let Err(at) = r.members.binary_search(&id) {
+                        r.members.insert(at, id);
+                    }
+                }
+            }
+        }
+    }
+    if !new_imports.is_empty() && added_object.is_none() {
         let n = crate::n32(new_imports.len());
         let edit = |entries: &mut Vec<(u32, u32)>, _: u32| -> Result<(), String> {
             let e = entries

@@ -465,6 +465,9 @@ struct Linker {
     library_paths: Set<String>,
     /// The next library's place in the search (see [`Library`]).
     next_library_order: u32,
+    /// Each `/WHOLEARCHIVE:lib`'s library, once an input is it (see
+    /// [`Loader::whole`]): its index in `libraries`.
+    whole_taken: Vec<Option<usize>>,
     /// `/DEFAULTLIB`s seen so far (lower case), so that each is added once.
     default_libs_seen: Set<String>,
     errors: Vec<LinkError>,
@@ -1005,6 +1008,28 @@ impl Linker {
         if !self.default_libs_seen.insert(stem.clone()) {
             return;
         }
+        // (A library of its file name given already, by any path, is it:
+        // an input, before or after the object that names it, or one
+        // added, as link.exe and lld have it.)
+        let file_stem = |p: &Path| {
+            p.file_name().map(|f| {
+                let f = f.to_string_lossy().to_ascii_lowercase();
+                f.strip_suffix(".lib").map_or(f.clone(), str::to_owned)
+            })
+        };
+        if let Some(wanted) = file_stem(Path::new(name))
+            && (self
+                .config
+                .inputs
+                .iter()
+                .any(|i| file_stem(Path::new(i)).is_some_and(|s| s == wanted))
+                || self
+                    .libraries
+                    .iter()
+                    .any(|l| file_stem(&l.path).is_some_and(|s| s == wanted)))
+        {
+            return;
+        }
         if let Some(d) = self.disallowed.iter_mut().find(|d| d.0 == stem && !d.3) {
             d.3 = true;
             self.errors
@@ -1080,22 +1105,52 @@ impl Linker {
         Some(self.libraries.len() - 1)
     }
 
-    /// Whether `/WHOLEARCHIVE` takes all of the library `path` (named
-    /// `given` on the command line): `/WHOLEARCHIVE` alone, or naming it
-    /// as given or by its file name.
-    fn whole(&self, given: &str, path: &Path) -> bool {
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        self.config.whole_archive.iter().any(|w| match w {
-            None => true,
-            Some(w) => {
-                w.eq_ignore_ascii_case(given)
-                    || file.as_ref().is_some_and(|f| w.eq_ignore_ascii_case(f))
-                    || Path::new(w).file_name().is_some_and(|n| {
-                        file.as_ref()
-                            .is_some_and(|f| n.to_string_lossy().eq_ignore_ascii_case(f))
-                    })
+    /// Whether `/WHOLEARCHIVE` takes all of the library `lib` (an input,
+    /// named `given` on the command line): `/WHOLEARCHIVE` alone, or a
+    /// `/WHOLEARCHIVE:lib` that names it and no input before it. As
+    /// link.exe has it, each `/WHOLEARCHIVE:lib` is one library: with a
+    /// directory, the one at that path; a file name alone, the first input
+    /// of that name. (One no input is: added after them.)
+    fn whole(&mut self, given: &str, lib: usize) -> bool {
+        let path = self.libraries[lib].path.clone();
+        self.whole_taken
+            .resize(self.config.whole_archive.len(), None);
+        let mut whole = false;
+        for (k, w) in self.config.whole_archive.iter().enumerate() {
+            let Some(w) = w else {
+                whole = true;
+                continue;
+            };
+            if self.whole_taken[k].is_none_or(|t| t == lib) && Self::names_library(w, given, &path)
+            {
+                self.whole_taken[k] = Some(lib);
+                whole = true;
             }
-        })
+        }
+        whole
+    }
+
+    /// Whether `/WHOLEARCHIVE:w` names the library at `path` (given as
+    /// `given`): with a directory, by the path, made absolute (`.` and `..`
+    /// resolved), letters' case aside; a file name alone, by its file name.
+    fn names_library(w: &str, given: &str, path: &Path) -> bool {
+        if w.eq_ignore_ascii_case(given) {
+            return true;
+        }
+        let named = Path::new(w);
+        let has_directory = named.parent().is_some_and(|d| !d.as_os_str().is_empty());
+        if !has_directory {
+            return path
+                .file_name()
+                .is_some_and(|f| f.eq_ignore_ascii_case(named.as_os_str()));
+        }
+        let absolute = |p: &Path| {
+            std::path::absolute(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        };
+        absolute(named) == absolute(path)
     }
 
     /// Loads every member of library `lib` (`/WHOLEARCHIVE`), in order,
@@ -2007,6 +2062,7 @@ pub fn resolve_with(
         libraries: Vec::new(),
         library_paths: Set::default(),
         next_library_order: 0,
+        whole_taken: Vec::new(),
         default_libs_seen: Set::default(),
         errors: Vec::new(),
         lib_env,
@@ -2123,9 +2179,8 @@ pub fn resolve_with(
                 l.add(path.clone(), kind);
             }
             Ok(Input::Library(p)) => {
-                let whole = l.whole(path, &p);
                 if let Some(lib) = l.add_library(p, false)
-                    && whole
+                    && l.whole(path, lib)
                 {
                     l.load_whole(lib);
                 }
@@ -2134,16 +2189,12 @@ pub fn resolve_with(
             Err(e) => l.errors.push(e),
         }
     }
-    // A `/WHOLEARCHIVE:lib` not among the inputs is one, after them.
-    for w in l.config.whole_archive.clone().into_iter().flatten() {
-        let named = l.libraries.iter().any(|lib| {
-            lib.path.file_name().is_some_and(|f| {
-                Path::new(&w)
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(f))
-            })
-        });
-        if named {
+    // A `/WHOLEARCHIVE:lib` no input is: one, after them.
+    let whole_archive = l.config.whole_archive.clone();
+    l.whole_taken.resize(whole_archive.len(), None);
+    for (k, w) in whole_archive.into_iter().enumerate() {
+        let Some(w) = w else { continue };
+        if l.whole_taken[k].is_some() {
             continue;
         }
         match l.find_library(&w) {

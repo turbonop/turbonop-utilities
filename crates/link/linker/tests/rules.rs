@@ -2759,6 +2759,68 @@ fn a_disallowed_default_library_is_a_warning() {
     let (image, warnings) = link(&["plain.obj", "e.obj", "x.lib"]);
     assert!(image.is_ok());
     assert!(warnings.is_empty(), "a command line library: {warnings:?}");
+    // (`/IGNORE:4098`: not reported.)
+    let (image, warnings) = link(&["/IGNORE:4098", "main.obj", "e.obj"]);
+    assert!(image.is_ok());
+    assert!(warnings.is_empty(), "ignored: {warnings:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/DEFAULTLIB:a.lib` (an option or an object's directive) is a library
+/// of that file name the command line gives, by any path, before or after
+/// the object: no other a.lib searched for. (As link.exe 14.52 and lld
+/// do.) Only y\a.lib, on the library path, defines `from_y`.
+#[test]
+fn a_default_library_is_an_input_of_its_file_name() {
+    let dir = scratch("defaultlib-file-name");
+    for sub in ["x", "y"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::write(
+        dir.join("main.obj"),
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1, 4)],
+            &[Sym("main", 1), Sym("from_y", 0)],
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("d.obj"),
+        with_directives("d", " /DEFAULTLIB:a.lib"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("x").join("a.lib"),
+        archive(&[("xa.obj", defining("from_x"), &["from_x"])]),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("y").join("a.lib"),
+        archive(&[("ya.obj", defining("from_y"), &["from_y"])]),
+    )
+    .unwrap();
+    let libpath = format!("/LIBPATH:{}", dir.join("y").display());
+    let link = |files: &[&str]| {
+        let mut words = vec![
+            "/NODEFAULTLIB:libcmt",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            libpath.as_str(),
+        ];
+        words.extend_from_slice(files);
+        run(&dir, &words)
+    };
+    assert!(link(&["main.obj", "d.obj"]).is_ok(), "y\\a.lib searched");
+    for files in [
+        &["main.obj", "d.obj", "x\\a.lib"][..],
+        &["x\\a.lib", "main.obj", "d.obj"],
+        &["main.obj", "x\\a.lib", "/DEFAULTLIB:a.lib"],
+        &["main.obj", "x\\a.lib", "/DEFAULTLIB:a"],
+    ] {
+        let codes = link(files).expect_err("from_y unresolved");
+        assert!(codes.contains(&2019), "{files:?}: {codes:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -74,12 +74,21 @@ fn function_order(
     Ok(order)
 }
 
-/// Links.
 /// Whether a relink copies its unchanged modules' streams (and globals)
 /// from the last PDB (see `crate::pdb::types`).
 const COPY_MODULES: bool = true;
 
-pub fn link(mut config: Config) -> Outcome {
+/// Links. The warnings `/IGNORE` names aren't reported.
+pub fn link(config: Config) -> Outcome {
+    let ignored = config.ignore_warnings.clone();
+    let mut out = link_reporting_all(config);
+    out.diagnostics
+        .retain(|d| !(d.warning && ignored.contains(&d.code)));
+    out
+}
+
+/// [`link`], every warning reported (`/IGNORE` not applied).
+fn link_reporting_all(mut config: Config) -> Outcome {
     // (When the link began: an input written since can't be trusted by its
     // stamp alone.)
     let started = std::time::SystemTime::now();

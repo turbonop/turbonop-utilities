@@ -1112,7 +1112,19 @@ pub fn relink(
             ) && was.defines.binary_search(&stable_id(&[sym.name])).is_err()
                 && syms.place(sym.name).is_some()
             {
-                return Err(format!("{p}: a name added that the last image defines"));
+                return Err(format!(
+                    "{p}: a name added that the last image defines ({}, in {})",
+                    String::from_utf8_lossy(sym.name),
+                    match sym.kind {
+                        crate::object::SymbolKind::Defined { section, .. } => object
+                            .sections
+                            .get(section as usize)
+                            .map_or("?".to_owned(), |s| {
+                                format!("{} {:?}", String::from_utf8_lossy(s.name), s.comdat)
+                            }),
+                        _ => "common".to_owned(),
+                    }
+                ));
             }
         }
         let removed_names: Vec<crate::incremental::Id> = was
@@ -1157,7 +1169,11 @@ pub fn relink(
                     && section as usize == k
                     && syms.place(sym.name).is_some()
                 {
-                    return Err(format!("{p}: a name added that the last image defines"));
+                    return Err(format!(
+                        "{p}: a name added that the last image defines ({}, in its added {})",
+                        String::from_utf8_lossy(sym.name),
+                        String::from_utf8_lossy(sec.name)
+                    ));
                 }
             }
         }

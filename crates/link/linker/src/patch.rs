@@ -1115,7 +1115,8 @@ fn taking_over(
                 Some((
                     crate::object::Selection::Any
                     | crate::object::Selection::SameSize
-                    | crate::object::Selection::ExactMatch,
+                    | crate::object::Selection::ExactMatch
+                    | crate::object::Selection::Largest,
                     _,
                 )) => keep[section as usize] = true,
                 other => {
@@ -2354,6 +2355,84 @@ pub fn relink(
     // (The objects whose copies take over: each read again, those copies'
     // sections (and the associative ones with them) added, as a changed
     // object's are; its kept bits, and the references', theirs now.)
+    // (A name whose copies are LARGEST COMDATs, vtables: a full link keeps
+    // the largest copy left, the first of those on a tie; each one's object
+    // read (a changed one's as read) to see.)
+    if !takeovers.is_empty() {
+        let refs = referred
+            .as_ref()
+            .and_then(Option::as_ref)
+            .ok_or("no references of the last link")?;
+        // (Each command-line object's path, by key.)
+        let path_of_key = |key: crate::incremental::Id| -> Option<String> {
+            last.inputs
+                .iter()
+                .map(|x| x.0.clone())
+                .find(|x| key_of(x) == key)
+        };
+        let mut read_objects: Vec<(crate::incremental::Id, Object)> = Vec::new();
+        for t in &mut takeovers {
+            let mut definers: Vec<(u32, crate::incremental::Id)> = refs
+                .objects
+                .iter()
+                .filter(|o| o.defines.binary_search(&t.1).is_ok())
+                .map(|o| (o.order, o.key))
+                .collect();
+            if definers.len() < 2 {
+                continue;
+            }
+            definers.sort_unstable();
+            let objects_n = crate::n32(last.inputs.len());
+            if definers.iter().any(|d| d.0 >= objects_n) {
+                return Err(
+                    "a removed object's copy would be taken over among a library member's copies"
+                        .to_owned(),
+                );
+            }
+            // (The size of the section defining the name, and whether it's
+            // LARGEST, in each definer, in order.)
+            let mut sizes: Vec<(crate::incremental::Id, u32, bool)> = Vec::new();
+            for &(_, key) in &definers {
+                let object: &Object = match changed.iter().find(|r| r.key == key) {
+                    Some(r) => &r.object,
+                    None => {
+                        if !read_objects.iter().any(|o| o.0 == key) {
+                            let path = path_of_key(key)
+                                .ok_or("a removed object's copy among an object unknown")?;
+                            let data = crate::inputs::read(&path_of(&path))
+                                .map_err(|e| format!("{path}: {e}"))?;
+                            let o = Object::parse(data).map_err(|e| format!("{path}: {e:?}"))?;
+                            read_objects.push((key, o));
+                        }
+                        &read_objects
+                            .iter()
+                            .find(|o| o.0 == key)
+                            .ok_or("an object not read")?
+                            .1
+                    }
+                };
+                let section = object.symbols.iter().find_map(|sym| match sym.kind {
+                    crate::object::SymbolKind::Defined { section, .. }
+                        if stable_id(&[sym.name]) == t.1 =>
+                    {
+                        object.sections.get(section as usize)
+                    }
+                    _ => None,
+                });
+                let Some(sec) = section else {
+                    return Err("a removed object's copy: a definer without it".to_owned());
+                };
+                let largest = matches!(sec.comdat, Some((crate::object::Selection::Largest, _)));
+                sizes.push((key, sec.size, largest));
+            }
+            if sizes.iter().any(|x| x.2) {
+                let max = sizes.iter().map(|x| x.1).max().unwrap_or(0);
+                if let Some(w) = sizes.iter().find(|x| x.1 == max) {
+                    t.0 = w.0;
+                }
+            }
+        }
+    }
     let mut successors: Vec<crate::incremental::Id> = takeovers.iter().map(|t| t.0).collect();
     successors.sort_unstable();
     successors.dedup();

@@ -133,10 +133,18 @@ impl<'a> Patcher<'a> {
                     None => p.target,
                 },
                 // (Added by this patch: reached directly.)
-                None => self
-                    .moved_symbols
-                    .get(sym.name)
-                    .map_or(Target::None, |&rva| Target::Rva(rva)),
+                None => match self.moved_symbols.get(sym.name) {
+                    Some(&rva) => Target::Rva(rva),
+                    // (A weak external nothing defines, its default: as a
+                    // full link resolves it, unless it would search the
+                    // libraries for it.)
+                    None => match sym.kind {
+                        SymbolKind::Weak { default, search } if search != 2 && default != i => {
+                            self.target(object, places, default, through_stub)
+                        }
+                        _ => Target::None,
+                    },
+                },
             };
         }
         match sym.kind {
@@ -770,16 +778,277 @@ fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
     out
 }
 
+/// The writes that count `object`, added after the last link's objects,
+/// in the image's Rich header and its VC_FEATURE debug record, as a full
+/// link with it counts. A full link's walk for the Rich header starts with
+/// the command line's last object: the added one's compiler's entry moves
+/// to the end (before the linker's own), one more. Declines (an error) if
+/// its compiler has no entry (the header would grow), if the entries'
+/// padding would change with the key (the PE header would move), or if the
+/// image counts resources or exports (they come first in the walk).
+fn added_object_counts(
+    image: &mut std::fs::File,
+    patcher: &Patcher<'_>,
+    object: &Object,
+) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    use crate::rich;
+    use std::io::{Read as _, Seek, SeekFrom};
+    let mut head = vec![0u8; 0x1000];
+    image
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| image.read_exact(&mut head))
+        .map_err(|e| e.to_string())?;
+    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
+    let pe = u32_at(&head, 0x3C) as usize;
+    if pe < 0x80 + 0x18 || pe + 0x200 > head.len() {
+        return Err("its Rich header isn't the link's".to_owned());
+    }
+    // (The Rich header: "Rich" and the key, after the entries.)
+    let rich_at = (0x80..pe - 4)
+        .step_by(4)
+        .find(|&at| &head[at..at + 4] == b"Rich")
+        .ok_or("no Rich header")?;
+    let key = u32_at(&head, rich_at + 4);
+    let mut entries: Vec<(u32, u32)> = (0x80 + 16..rich_at)
+        .step_by(8)
+        .map(|at| (u32_at(&head, at) ^ key, u32_at(&head, at + 4) ^ key))
+        .collect();
+    let padding_was = crate::n32((pe - rich_at - 8) / 8);
+    if entries.iter().any(|e| {
+        matches!(
+            e.0,
+            rich::CVTRES_COMP_ID | rich::EXPORT_COMP_ID | rich::RES_BESIDE_MANIFEST_COMP_ID
+        )
+    }) || entries.last().map(|e| e.0) != Some(rich::LINKER_COMP_ID)
+    {
+        return Err("its Rich header counts resources or exports".to_owned());
+    }
+    let id = object.comp_id.unwrap_or(0);
+    let linker = entries.pop().ok_or("no Rich header")?;
+    let i = entries
+        .iter()
+        .position(|e| e.0 == id)
+        .ok_or("its compiler not in the Rich header")?;
+    let (_, count) = entries.remove(i);
+    entries.push((id, count + 1));
+    entries.push(linker);
+    let key_now = rich::key(&crate::write::dos_header(), &entries);
+    let opt = pe + 24;
+    let is64 = u16_at(&head, opt) == 0x20B;
+    let sections = usize::from(u16_at(&head, pe + 6));
+    let file_align = u32_at(&head, opt + 36);
+    if rich::padding(key_now, entries.len(), sections, is64, file_align) != padding_was {
+        return Err("the Rich header's padding would change".to_owned());
+    }
+    let mut rich_bytes = vec![0u8; rich_at + 8 - 0x80];
+    rich::write(&mut rich_bytes, &entries, key_now);
+    let mut out = vec![(0x80, rich_bytes)];
+    // (The VC_FEATURE record: its five counts, the object's added.)
+    let dirs = opt + if is64 { 112 } else { 96 };
+    let (debug_rva, debug_size) = (u32_at(&head, dirs + 8 * 6), u32_at(&head, dirs + 8 * 6 + 4));
+    if debug_size > 0 {
+        let at = patcher
+            .file_offset(debug_rva)
+            .ok_or("the debug directory outside the file")?;
+        let mut dir = vec![0u8; debug_size as usize];
+        image
+            .seek(SeekFrom::Start(at as u64))
+            .and_then(|_| image.read_exact(&mut dir))
+            .map_err(|e| e.to_string())?;
+        for e in dir.as_chunks::<28>().0 {
+            // (IMAGE_DEBUG_TYPE_VC_FEATURE: its size, its data's offset.)
+            if u32_at(e, 12) == 12 && u32_at(e, 16) == 20 {
+                let data_at = u32_at(e, 24);
+                let mut data = [0u8; 20];
+                image
+                    .seek(SeekFrom::Start(u64::from(data_at)))
+                    .and_then(|_| image.read_exact(&mut data))
+                    .map_err(|e| e.to_string())?;
+                let add = crate::write::vc_feature_counts(object.comp_id, object.feat_00);
+                for (k, n) in add.iter().enumerate() {
+                    let v = u32_at(&data, 4 * k).wrapping_add(*n);
+                    data[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                out.push((data_at as usize, data.to_vec()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The object `now` adds to the last link's command line, if that's all
+/// that changed: one input more, after every object the last link had, the
+/// others in their order; and an object (a COFF object's machine, not an
+/// archive's signature).
+fn object_added(last: &crate::incremental::State, now: &[String]) -> Option<String> {
+    let was = &last.command_inputs;
+    if now.len() != was.len() + 1 {
+        return None;
+    }
+    let at = (0..now.len()).find(|&k| was.get(k) != now.get(k))?;
+    if now[..at] != was[..at] || now[at + 1..] != was[at..] {
+        return None;
+    }
+    let added = &now[at];
+    // (After the objects: none of the last link's objects after it.)
+    if now[at + 1..]
+        .iter()
+        .any(|i| last.inputs.iter().any(|x| &x.0 == i))
+    {
+        return None;
+    }
+    let mut head = [0u8; 8];
+    let mut f = std::fs::File::open(added).ok()?;
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    let machine = u16::from_le_bytes([head[0], head[1]]);
+    // (x64's, or a big object's header: 0, 0xFFFF.)
+    let object = machine == 0x8664 || (machine == 0 && head[2..4] == [0xFF, 0xFF]);
+    (object
+        && &head
+            != b"!<arch>
+")
+    .then(|| added.clone())
+}
+
+/// Which of `object`'s sections (an object added to the link, its place in
+/// it `order`) a full link would discard: a COMDAT whose selection lets any
+/// copy stand (any, the same size, an exact match), or the largest one and
+/// it's no larger than the image's (`image_size`), whose name an object
+/// earlier on the command line defines (its copy is seen first); and those
+/// associated with one discarded.
+fn losing_comdats(
+    object: &crate::object::Object,
+    refs: &crate::incremental::References,
+    order: u32,
+    image_size: &dyn Fn(&[u8]) -> Option<u32>,
+) -> Vec<bool> {
+    use crate::object::Selection;
+    let mut losing = vec![false; object.sections.len()];
+    for (k, sec) in object.sections.iter().enumerate() {
+        let Some((selection, _)) = sec.comdat else {
+            continue;
+        };
+        if !matches!(
+            selection,
+            Selection::Any | Selection::SameSize | Selection::ExactMatch | Selection::Largest
+        ) {
+            continue;
+        }
+        let Some(leader) = object
+            .comdat_leaders
+            .get(k)
+            .and_then(|&l| object.symbols.get(l as usize))
+        else {
+            continue;
+        };
+        if !leader.is_external() {
+            continue;
+        }
+        let name = crate::incremental::stable_id(&[leader.name]);
+        // (The largest copy wins, the first of those that tie: this one if
+        // it's larger than the image's.)
+        if selection == Selection::Largest
+            && image_size(leader.name).is_none_or(|size| sec.size > size)
+        {
+            continue;
+        }
+        losing[k] = refs
+            .objects
+            .iter()
+            .any(|o| o.order < order && o.defines.binary_search(&name).is_ok());
+    }
+    // (Associative ones: as their parents; a parent may be associative too.)
+    for _ in 0..4 {
+        for (k, sec) in object.sections.iter().enumerate() {
+            if let Some((Selection::Associative(parent), _)) = sec.comdat
+                && losing.get(parent as usize).copied().unwrap_or(false)
+            {
+                losing[k] = true;
+            }
+        }
+    }
+    losing
+}
+
+/// Whether an added object's directives are ones the link has already
+/// followed: `/DEFAULTLIB`s of libraries it searched, and `/FAILIFMISMATCH`.
+/// Another option (an export, an `/INCLUDE`, an alternate name...) or a
+/// library it didn't search would change the link.
+fn added_directives_known(
+    object: &crate::object::Object,
+    last: &crate::incremental::State,
+) -> Result<(), String> {
+    let searched = |lib: &str| {
+        let want = if std::path::Path::new(lib).extension().is_some() {
+            lib.to_ascii_lowercase()
+        } else {
+            format!("{}.lib", lib.to_ascii_lowercase())
+        };
+        last.libraries.iter().any(|(p, _)| {
+            std::path::Path::new(p)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == want)
+        })
+    };
+    for d in &object.directives {
+        match d {
+            crate::args::Arg::Option { name, value }
+                if name.eq_ignore_ascii_case("defaultlib")
+                    && value.as_deref().is_some_and(searched) => {}
+            crate::args::Arg::Option { name, .. }
+                if name.eq_ignore_ascii_case("failifmismatch") => {}
+            other => return Err(format!("a directive the link hasn't followed ({other})")),
+        }
+    }
+    Ok(())
+}
+
+/// How the command line's inputs changed from the last link's (`now`), as
+/// a patch's fallback says: an object added or removed (each one alone, the
+/// others in their order), a library's or another input's change, or their
+/// order.
+fn inputs_changed(last: &crate::incremental::State, now: &[String]) -> String {
+    let was = &last.command_inputs;
+    let removed: Vec<&String> = was.iter().filter(|i| !now.contains(i)).collect();
+    let added: Vec<&String> = now.iter().filter(|i| !was.contains(i)).collect();
+    let kept_was: Vec<&String> = was.iter().filter(|i| now.contains(i)).collect();
+    let kept_now: Vec<&String> = now.iter().filter(|i| was.contains(i)).collect();
+    if kept_was != kept_now {
+        return "the command line's inputs in another order".to_owned();
+    }
+    // (An object of the last link's: one of its inputs on the command line,
+    // not a library or a resource file.)
+    let object = |i: &String| last.inputs.iter().any(|x| &x.0 == i);
+    match (removed.as_slice(), added.as_slice()) {
+        ([], [_]) => "the command line changed: an input added".to_owned(),
+        ([r], []) if object(r) => "the command line changed: an object removed".to_owned(),
+        _ => "the command line changed: its inputs".to_owned(),
+    }
+}
+
 /// An initializer table's piece's (`.CRT$XCU`'s) table's markers' names:
 /// its start's (`__xc_a`) and its end's (`__xc_z`).
-fn initializer_markers(piece: &[u8]) -> Option<([u8; 6], [u8; 6])> {
+fn initializer_markers(piece: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    // (The run-time checks': `__rtc_iaa` and `__rtc_izz`, `__rtc_taa` and
+    // `__rtc_tzz`.)
+    if let Some(rest) = piece.strip_prefix(b".rtc$") {
+        let letter = rest.first()?.to_ascii_lowercase();
+        if !matches!(letter, b'i' | b't') {
+            return None;
+        }
+        return Some((
+            [b"__rtc_", &[letter][..], b"aa"].concat(),
+            [b"__rtc_", &[letter][..], b"zz"].concat(),
+        ));
+    }
     let letter = piece.get(6)?.to_ascii_lowercase();
     if !matches!(letter, b'c' | b'i' | b'p' | b't') {
         return None;
     }
     Some((
-        [b'_', b'_', b'x', letter, b'_', b'a'],
-        [b'_', b'_', b'x', letter, b'_', b'z'],
+        vec![b'_', b'_', b'x', letter, b'_', b'a'],
+        vec![b'_', b'_', b'x', letter, b'_', b'z'],
     ))
 }
 
@@ -820,8 +1089,18 @@ pub fn relink(
         crate::incremental::load_for_patch(&ilk.side(kind::STATE)).ok_or("no state")?;
     lap("state read");
     if last.command != config.command {
-        return Err("the command line changed".to_owned());
+        return Err("the command line's options changed".to_owned());
     }
+    // (An object added after the last link's objects, the command line
+    // otherwise the same: patched as one whose sections are all added.)
+    let added_object: Option<String> = if last.command_inputs == config.inputs {
+        None
+    } else {
+        Some(
+            object_added(&last, &config.inputs)
+                .ok_or_else(|| inputs_changed(&last, &config.inputs))?,
+        )
+    };
     if last.image.is_none() || stamp_of(out) != last.image {
         return Err("the image isn't the last link's".to_owned());
     }
@@ -838,6 +1117,7 @@ pub fn relink(
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lib"));
         if !lib
+            && added_object.as_ref() != Some(i)
             && !last.inputs.iter().any(|x| x.0 == *i)
             && !last.libraries.iter().any(|x| x.0 == *i)
         {
@@ -862,6 +1142,11 @@ pub fn relink(
     // last link left out isn't in the image, and declines (a pinned relink
     // brings it back). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
+    let added_key = added_object.as_deref().map(key_of);
+    // (The names the added object defines, its discarded COMDATs' aside:
+    // the other changed objects may refer to them, as they do in a full
+    // link. It's read first.)
+    let mut added_defines: Vec<crate::incremental::Id> = Vec::new();
     #[allow(clippy::type_complexity)]
     let mut refers_anew = |object: &crate::object::Object,
                            key,
@@ -874,7 +1159,63 @@ pub fn relink(
             })
             .as_mut()
             .ok_or_else(shape_changed)?;
+        // (The object added: as one that had nothing before, after the
+        // command line's objects, before the libraries' members.)
+        if refs.index_of(key).is_none() && added_key == Some(key) {
+            let after = crate::n32(last.inputs.len());
+            for o in &mut refs.objects {
+                if o.order >= after {
+                    o.order += 1;
+                }
+            }
+            let at = refs.objects.partition_point(|o| o.key < key);
+            refs.objects.insert(
+                at,
+                crate::incremental::ObjectReferences {
+                    key,
+                    order: after,
+                    layout: crate::incremental::section_layouts(p, object).0,
+                    ..Default::default()
+                },
+            );
+        }
         let i = refs.index_of(key).ok_or_else(shape_changed)?;
+        // (The object added: its COMDATs a full link would discard, an
+        // earlier object on the command line having a copy (it's after
+        // them all, and before the libraries' members): not placed, their
+        // names the image's copies'. Associative ones with their parents.)
+        let losing: Vec<bool> = if added_key == Some(key) {
+            // (The image's copy's size: its place's, the one its address is
+            // in.)
+            let image_size = |name: &[u8]| -> Option<u32> {
+                let crate::write::Target::Rva(at) = syms.place(name)?.target else {
+                    return None;
+                };
+                last.places
+                    .iter()
+                    .find(|(_, p)| p.rva <= at && at < p.rva + p.size.max(1))
+                    .map(|(_, p)| p.size)
+            };
+            losing_comdats(object, refs, refs.objects[i].order, &image_size)
+        } else {
+            vec![false; object.sections.len()]
+        };
+        if added_key == Some(key) {
+            added_defines = object
+                .symbols
+                .iter()
+                .filter(|sym| match sym.kind {
+                    crate::object::SymbolKind::Defined { section, .. } => {
+                        !losing.get(section as usize).copied().unwrap_or(true)
+                    }
+                    crate::object::SymbolKind::Common(_) => true,
+                    _ => false,
+                })
+                .map(|sym| stable_id(&[sym.name]))
+                .collect();
+            added_defines.sort_unstable();
+            added_defines.dedup();
+        }
         // (Section by section: each one's as it was, none removed. Added
         // ones: plain code (with its unwind data) or data, or debug information,
         // whose names nothing in the last image defines.)
@@ -919,13 +1260,30 @@ pub fn relink(
         // (A name it defines anew: one the last image didn't have, else
         // another object's definition, or COMDAT copy, is in play.)
         for sym in &object.symbols {
+            if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
+                && losing.get(section as usize).copied().unwrap_or(false)
+            {
+                continue;
+            }
             if matches!(
                 sym.kind,
                 crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
             ) && was.defines.binary_search(&stable_id(&[sym.name])).is_err()
                 && syms.place(sym.name).is_some()
             {
-                return Err(format!("{p}: a name added that the last image defines"));
+                return Err(format!(
+                    "{p}: a name added that the last image defines ({}, in {})",
+                    String::from_utf8_lossy(sym.name),
+                    match sym.kind {
+                        crate::object::SymbolKind::Defined { section, .. } => object
+                            .sections
+                            .get(section as usize)
+                            .map_or("?".to_owned(), |s| {
+                                format!("{} {:?}", String::from_utf8_lossy(s.name), s.comdat)
+                            }),
+                        _ => "common".to_owned(),
+                    }
+                ));
             }
         }
         let removed_names: Vec<crate::incremental::Id> = was
@@ -946,8 +1304,15 @@ pub fn relink(
         }
         let was = &refs.objects[i];
         let ids = crate::incremental::section_identities(p, object);
+        // (The object added: not its sections the link doesn't place, its
+        // directives (checked apart) and the like.)
+        let unplaced = |k: usize| {
+            added_key == Some(key)
+                && object.sections[k].characteristics & (scn::LNK_REMOVE | scn::LNK_INFO) != 0
+        };
         let added: Vec<usize> = (0..ids.len())
             .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
+            .filter(|&k| !losing[k] && !unplaced(k))
             .collect();
         for &k in &added {
             let sec = &object.sections[k];
@@ -969,7 +1334,11 @@ pub fn relink(
                     && section as usize == k
                     && syms.place(sym.name).is_some()
                 {
-                    return Err(format!("{p}: a name added that the last image defines"));
+                    return Err(format!(
+                        "{p}: a name added that the last image defines ({}, in its added {})",
+                        String::from_utf8_lossy(sym.name),
+                        String::from_utf8_lossy(sec.name)
+                    ));
                 }
             }
         }
@@ -977,10 +1346,13 @@ pub fn relink(
         // ones too.)
         let kept_now: Vec<u8> = ids
             .iter()
-            .map(|id| {
+            .enumerate()
+            .map(|(k, id)| {
                 was.sections
                     .binary_search_by_key(id, |x| x.0)
-                    .map_or(1, |j| u8::from(was.kept.get(j).copied().unwrap_or(true)))
+                    .map_or(u8::from(!losing[k]), |j| {
+                        u8::from(was.kept.get(j).copied().unwrap_or(true))
+                    })
             })
             .collect();
         let names = crate::incremental::references(object);
@@ -993,8 +1365,12 @@ pub fn relink(
                 && syms
                     .place(sym.name)
                     .is_none_or(|x| x.target == Target::None)
+                && added_defines.binary_search(&id).is_err()
             {
-                return Err(format!("{p}: a reference to what the last image hadn't"));
+                return Err(format!(
+                    "{p}: a reference to what the last image hadn't ({})",
+                    String::from_utf8_lossy(sym.name)
+                ));
             }
         }
         let allowed = refs.may_refer_to_if(i, &names);
@@ -1118,7 +1494,7 @@ pub fn relink(
         entry.initializers = initializers;
         let defined_before = std::mem::replace(&mut entry.defines, defines);
         entry.forms = forms.into_iter().map(|f| f.1).collect();
-        let reshaped = !added.is_empty() || !removed.is_empty();
+        let reshaped = !added.is_empty() || !removed.is_empty() || added_key == Some(key);
         Ok(Changes {
             defined_before: Some(defined_before),
             added,
@@ -1131,6 +1507,25 @@ pub fn relink(
     };
     let mut changed: Vec<Read> = Vec::new();
     let mut restamped: Vec<(String, Option<crate::incremental::Stamp>)> = Vec::new();
+    if let Some(p) = &added_object {
+        let object = read_object(p)?;
+        added_directives_known(&object, &last).map_err(|why| format!("{p}: {why}"))?;
+        let key = key_of(p);
+        let changes = refers_anew(&object, key, p)?;
+        changed.push(Read {
+            path: p.clone(),
+            key,
+            library: None,
+            ordinal: None,
+            object,
+            added: changes.added,
+            kept: changes.kept,
+            removed: changes.removed,
+            removed_names: changes.removed_names,
+            removed_initializers: changes.removed_initializers,
+            shifted: changes.shifted,
+        });
+    }
     for (p, st) in &last.inputs {
         let now = stamp(&path_of(p), started);
         if st.is_some() && now == *st {
@@ -1462,6 +1857,9 @@ pub fn relink(
     // the room's, of type 0, to be made theirs.)
     let mut in_table_room: turbonop_hash::Set<u32> = turbonop_hash::Set::default();
     let mut flips: Vec<(u32, u16)> = Vec::new();
+    // (An added section's base relocations: new entries, appended to
+    // `.reloc`'s in its room.)
+    let mut new_sites: Vec<(u32, u16)> = Vec::new();
     for r in &changed {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -1648,7 +2046,23 @@ pub fn relink(
                     }
                     None => {
                         let place = table_room(&mut rooms_taken, sec.name, ids[k], sec.size)
-                            .ok_or_else(no_room)?;
+                            .ok_or_else(|| {
+                                // (Why: its table's markers not in the image,
+                                // or its room full.)
+                                let markers =
+                                    initializer_markers(sec.name).is_some_and(|(a, z)| {
+                                        syms.place(&a).is_some() && syms.place(&z).is_some()
+                                    });
+                                format!(
+                                    "{} ({})",
+                                    no_room(),
+                                    if markers {
+                                        "its table's room full"
+                                    } else {
+                                        "its table's markers not in the image"
+                                    }
+                                )
+                            })?;
                         in_table_room.insert(place.rva);
                         place
                     }
@@ -1671,15 +2085,12 @@ pub fn relink(
                             .iter()
                             .position(|x| rva >= x.rva && rva < x.rva + x.virtual_size.max(1))
                     })
-                    // (None of its name in the object: the section its
-                    // name's part before `$` names, `.text` for `.text$x`.)
+                    // (None of its name in the object: the section a link
+                    // puts it in, `.text` for `.text$x`, `.rdata` for
+                    // `.xdata`.)
                     .or_else(|| {
-                        let base = sec
-                            .name
-                            .iter()
-                            .position(|&b| b == b'$')
-                            .map_or(sec.name, |i| &sec.name[..i]);
-                        last.sections.iter().position(|x| x.name == base)
+                        let out = crate::layout::output_section(sec.name, config);
+                        last.sections.iter().position(|x| x.name == out)
                     })
             }
             .ok_or_else(no_room)?;
@@ -1762,6 +2173,29 @@ pub fn relink(
             }
         }
     }
+    // (The added object's weak externals nothing defines: their names at
+    // their defaults' addresses, publics as a full link makes them.)
+    for r in changed.iter().filter(|r| Some(r.key) == added_key) {
+        let places = patcher.places(&r.path, &r.object);
+        for (k, sym) in r.object.symbols.iter().enumerate() {
+            let SymbolKind::Weak { default, .. } = sym.kind else {
+                continue;
+            };
+            if syms.place(sym.name).is_some() || patcher.moved_symbols.contains_key(sym.name) {
+                continue;
+            }
+            let Target::Rva(at) = patcher.target(&r.object, &places, crate::n32(k), false) else {
+                continue;
+            };
+            let flags = r
+                .object
+                .symbols
+                .get(default as usize)
+                .map_or(0, |d| if d.ty & 0xF0 == 0x20 { 2 } else { 0 });
+            patcher.moved_symbols.insert(sym.name.to_vec(), at);
+            patcher.added_symbols.insert(sym.name.to_vec(), flags);
+        }
+    }
     // Removed: their places given up, their names gone.
     let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
     for r in &changed {
@@ -1798,8 +2232,15 @@ pub fn relink(
                     patcher.target(&r.object, &places, rel.symbol_table_index.get(), false);
                 if !discardable && target == Target::None {
                     return Err(format!(
-                        "{}: a reference to what the last image hadn't",
-                        r.path
+                        "{}: a reference to what the last image hadn't ({}, from {})",
+                        r.path,
+                        r.object
+                            .symbols
+                            .get(rel.symbol_table_index.get() as usize)
+                            .map_or(std::borrow::Cow::Borrowed("?"), |x| {
+                                String::from_utf8_lossy(x.name)
+                            }),
+                        String::from_utf8_lossy(sec.name)
                     ));
                 }
                 let ty = match rel.kind.get() {
@@ -1819,7 +2260,10 @@ pub fn relink(
             // one of its name it had: its sites the first of those it had,
             // the rest at its freed slots, now null.)
             let piece = crate::incremental::is_initializer_piece(sec.name);
-            if in_table_room.contains(&p.rva) && before.is_empty() {
+            let added = was.is_none() && added_places.iter().any(|x| x.1.rva == p.rva);
+            if added && !piece && before.is_empty() && !in_table_room.contains(&p.rva) {
+                new_sites.extend(sites.iter().copied());
+            } else if in_table_room.contains(&p.rva) && before.is_empty() {
                 // (Added to its table's room, or moved there: its pointers'
                 // base relocations the room's; those where it was dead.)
                 flips.extend(sites.iter().copied());
@@ -1970,6 +2414,28 @@ pub fn relink(
             let v = (ty << 12) | (at_rva & 0xFFF) as u16;
             writes.push((r.file_offset as usize + at, v.to_le_bytes().to_vec()));
         }
+    }
+    // (The object added: the Rich header's and the VC_FEATURE record's
+    // counts with it, as a full link counts them.)
+    if let Some(r) = changed.iter().find(|r| Some(r.key) == added_key) {
+        writes.extend(added_object_counts(&mut image, &patcher, &r.object)?);
+    }
+    // (The added sections' base relocations: blocks of their own after the
+    // last ones, in `.reloc`'s room; the directory, and the section, that
+    // much larger. The loader takes blocks in any order.)
+    if !new_sites.is_empty() {
+        let r = reloc_section.ok_or("base relocations without a .reloc")?;
+        new_sites.sort_unstable();
+        new_sites.dedup();
+        let blocks = crate::write::base_relocation_blocks(&new_sites);
+        let end = head.base_relocations.1;
+        let now = end + crate::n32(blocks.len());
+        if end != r.virtual_size || now > r.raw_size {
+            return Err("no room for base relocations added".to_owned());
+        }
+        writes.push((r.file_offset as usize + end as usize, blocks));
+        writes.push((head.base_relocations.0, now.to_le_bytes().to_vec()));
+        patcher.grow(r.rva, now);
     }
     // (The dead base relocations: each entry made one of type 0, which the
     // loader skips, `.reloc` the size it was. Its offset kept: in an
@@ -2306,6 +2772,32 @@ pub fn relink(
         };
         let key = object_key(file);
         let kept: Vec<u8> = kept_bits.iter().map(|&k| u8::from(k)).collect();
+        // (The object added: its records made, each table's, to be filled
+        // in as a changed one's are; the state written whole.)
+        if added_key == Some(key) {
+            fn insert<T>(
+                v: &mut Vec<T>,
+                key: crate::incremental::Id,
+                of: impl Fn(&T) -> crate::incremental::Id,
+                x: T,
+            ) {
+                let at = v.partition_point(|e| of(e) < key);
+                v.insert(at, x);
+            }
+            insert(&mut last.kept, key, |k| k.0, (key, kept.clone()));
+            insert(&mut last.objects, key, |o| o.0, (key, 0));
+            insert(&mut last.types, key, |o| o.0, (key, 0));
+            insert(
+                &mut last.stamps,
+                key,
+                |o| o.0,
+                (key, Default::default(), 0, 0),
+            );
+            insert(&mut last.shapes, key, |o| o.0, (key, 0));
+            last.inputs.push((file.name.clone(), None));
+            last.command_inputs.clone_from(&config.inputs);
+            whole = true;
+        }
         if let Ok(i) = last.kept.binary_search_by_key(&key, |k| k.0)
             && last.kept[i].1 != kept
         {
@@ -2557,6 +3049,8 @@ struct ImageHead {
     section_headers: Vec<(usize, u32)>,
     /// The exception directory's size's offset in the file, and its size.
     exceptions: (usize, u32),
+    /// The base relocation directory's, likewise.
+    base_relocations: (usize, u32),
 }
 
 /// The last image's (`image`'s, whose first section is `last`'s first)
@@ -2591,6 +3085,7 @@ fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, Stri
         exports: dir_size(0) != 0,
         guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
         exceptions: (dirs + 8 * 3 + 4, dir_size(3)),
+        base_relocations: (dirs + 8 * 5 + 4, dir_size(5)),
         section_headers: (0..count)
             .map(|k| {
                 let at = table + 40 * k;

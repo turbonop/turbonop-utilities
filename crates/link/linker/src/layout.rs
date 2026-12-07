@@ -304,6 +304,36 @@ fn output_name(name: &[u8], merges: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// The `/MERGE`s a link with `config` makes: the command line's, then the
+/// defaults it doesn't change (see [`DEFAULT_MERGES`]).
+pub(crate) fn merges_of(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
+        .merges
+        .iter()
+        .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
+        .collect();
+    // (The incremental layout keeps apart what link.exe keeps apart in an
+    // incremental image: the imports, delay-load imports, load
+    // configuration's guard pointers, and the TLS template.)
+    let apart: &[&str] = if config.turbonop.incremental {
+        &[".idata", ".didat", ".00cfg", ".tls"]
+    } else {
+        &[]
+    };
+    for (a, b) in DEFAULT_MERGES {
+        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
+            merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
+        }
+    }
+    merges
+}
+
+/// The output section an input section named `name` goes to in a link
+/// with `config`.
+pub(crate) fn output_section(name: &[u8], config: &Config) -> Vec<u8> {
+    output_name(name, &merges_of(config))
+}
+
 const DEFAULT_MERGES: &[(&str, &str)] = &[
     (".idata", ".rdata"),
     (".didat", ".rdata"),
@@ -656,24 +686,7 @@ pub fn layout(
         live = mark(r, &graph, roots, &folded);
         note("mark again");
     }
-    let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
-        .merges
-        .iter()
-        .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
-        .collect();
-    // (The incremental layout keeps apart what link.exe keeps apart in an
-    // incremental image: the imports, delay-load imports, load
-    // configuration's guard pointers, and the TLS template.)
-    let apart: &[&str] = if config.turbonop.incremental {
-        &[".idata", ".didat", ".00cfg", ".tls"]
-    } else {
-        &[]
-    };
-    for (a, b) in DEFAULT_MERGES {
-        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
-            merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
-        }
-    }
+    let merges = merges_of(config);
 
     note("chunks: folds' leaders");
     let mut chunks: Vec<Chunk> = Vec::new();
@@ -2192,7 +2205,12 @@ const DEFAULT_TAIL: u32 = 10;
 /// and data's, and `.pdata`'s (a patch's new entries); none in a full
 /// link's.
 fn tail_of(incremental: bool, percent: u32, name: &[u8], size: u32) -> u32 {
-    if !incremental || !matches!(name, b".text" | b".rdata" | b".data" | b".pdata") {
+    if !incremental
+        || !matches!(
+            name,
+            b".text" | b".rdata" | b".data" | b".pdata" | b".reloc"
+        )
+    {
         return 0;
     }
     let room = (u64::from(size) * u64::from(percent) / 100).max(u64::from(TAIL_ROOM));
@@ -2290,9 +2308,17 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Roo
     out
 }
 
-/// Each initializer table's end markers' pieces (`.CRT$XCZ`: `__xc_z`'s),
-/// in a section: the tables whose ends a patch adds pieces before.
-const INITIALIZER_ENDS: [&[u8]; 4] = [b".CRT$XCZ", b".CRT$XIZ", b".CRT$XPZ", b".CRT$XTZ"];
+/// Each initializer table's pieces' names' start, and its end marker's
+/// piece (`.CRT$XCZ`: `__xc_z`'s): the tables whose ends a patch adds
+/// pieces before.
+const INITIALIZER_TABLES: [(&[u8], &[u8]); 6] = [
+    (b".CRT$XC", b".CRT$XCZ"),
+    (b".CRT$XI", b".CRT$XIZ"),
+    (b".CRT$XP", b".CRT$XPZ"),
+    (b".CRT$XT", b".CRT$XTZ"),
+    (b".rtc$I", b".rtc$IZZ"),
+    (b".rtc$T", b".rtc$TZZ"),
+];
 
 /// The least room at an initializer table's end in the incremental layout,
 /// in bytes: 16 pointers.
@@ -2303,12 +2329,11 @@ const INITIALIZER_ROOM: u32 = 128;
 /// [`INITIALIZER_ROOM`], in whole pointers).
 fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    for end in INITIALIZER_ENDS {
+    for (table, end) in INITIALIZER_TABLES {
         let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
             continue;
         };
         // (The table: its pieces from its `A` marker's on.)
-        let table = &end[..end.len() - 1];
         let pieces = s.groups[..at]
             .iter()
             .filter(|g| g.0.starts_with(table))
@@ -2337,11 +2362,10 @@ impl Layout {
     pub fn initializer_rooms(&self) -> Vec<(u32, u32)> {
         let mut out = Vec::new();
         for s in &self.sections {
-            for end in INITIALIZER_ENDS {
+            for (table, end) in INITIALIZER_TABLES {
                 let Some(at) = s.groups.iter().position(|g| g.0 == end) else {
                     continue;
                 };
-                let table = &end[..end.len() - 1];
                 // (The piece that ends last: in a pinned relink, a piece a
                 // patch put in the room is there, whatever its group.)
                 let Some(&c) = s.groups[..at]

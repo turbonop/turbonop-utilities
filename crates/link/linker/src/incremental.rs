@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK014";
+const MAGIC: &[u8; 8] = b"TNILK015";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -280,8 +280,10 @@ pub struct State {
     /// The link's identity: the side files it wrote beside the state (the
     /// symbol table) carry it too.
     pub link: Id,
-    /// The command line's hash (see `Config::command`).
+    /// The command line's options' hash (see `Config::command`), and its
+    /// inputs, in order (`Config::inputs`).
     pub command: Id,
+    pub command_inputs: Vec<String>,
     /// The objects on the command line (not libraries' members), and the
     /// other files the link read (libraries, resource files: if one changes,
     /// a relink can't be a patch): each one's path and its file's stamp, if
@@ -473,6 +475,13 @@ pub fn is_droppable(name: &[u8], characteristics: u32) -> bool {
 /// tables' markers (the CRT's `.CRT$XCA`, `.CRT$XCZ`...). A patch may
 /// shrink one in place (or drop it), its freed slots null.
 pub fn is_initializer_piece(name: &[u8]) -> bool {
+    // (The run-time checks' tables too: `.rtc$I*` and `.rtc$T*`, between
+    // `.rtc$IAA` and `.rtc$IZZ`, `.rtc$TAA` and `.rtc$TZZ`.)
+    if let Some(rest) = name.strip_prefix(b".rtc$") {
+        return matches!(rest.first(), Some(b'I' | b'T'))
+            && rest.len() >= 2
+            && !matches!(&rest[1..], b"AA" | b"ZZ");
+    }
     let Some(rest) = name.strip_prefix(b".CRT$X") else {
         return false;
     };
@@ -1111,6 +1120,7 @@ pub fn state(
         shapes: Vec::new(),
         link: 0,
         command: r.config.command,
+        command_inputs: r.config.inputs.clone(),
         inputs: inputs_of(r, started),
         libraries: r
             .library_paths
@@ -2266,6 +2276,10 @@ pub fn encode(s: &State) -> Vec<u8> {
         out.extend_from_slice(&form.to_le_bytes());
     }
     out.extend_from_slice(&s.command.to_le_bytes());
+    u32s(&mut out, &[crate::n32(s.command_inputs.len())]);
+    for i in &s.command_inputs {
+        bytes(&mut out, i.as_bytes());
+    }
     let stamped = |out: &mut Vec<u8>, st: Option<Stamp>| {
         out.push(u8::from(st.is_some()));
         for v in st.unwrap_or_default() {
@@ -2392,7 +2406,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF010";
+const REFS_MAGIC: &[u8; 8] = b"TNREF011";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -3805,6 +3819,10 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         s.shapes.push((r.u128()?, r.u128()?));
     }
     s.command = r.u128()?;
+    for _ in 0..r.u32()? {
+        s.command_inputs
+            .push(String::from_utf8(r.bytes()?.to_vec()).ok()?);
+    }
     let stamped = |r: &mut Reader<'_>| -> Option<Option<Stamp>> {
         let (&flag, rest) = r.data.split_first()?;
         r.data = rest;
@@ -4186,6 +4204,7 @@ mod tests {
         s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
         s.shapes = vec![(1, 15), (3, 16)];
         s.command = 99;
+        s.command_inputs = vec!["a.obj".to_owned(), "x.lib".to_owned()];
         s.inputs = vec![
             ("a.obj".to_owned(), Some([1, 2, 3, 4])),
             ("b.obj".to_owned(), None),
@@ -4689,6 +4708,43 @@ mod tests {
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The initializer tables' pieces: the CRT's and the run-time checks',
+    /// not their markers.
+    #[test]
+    fn initializer_pieces() {
+        for piece in [
+            &b".CRT$XCU"[..],
+            b".CRT$XIC",
+            b".CRT$XPX",
+            b".CRT$XTX",
+            b".rtc$IMZ",
+            b".rtc$TMZ",
+        ] {
+            assert!(
+                is_initializer_piece(piece),
+                "{}",
+                String::from_utf8_lossy(piece)
+            );
+        }
+        for other in [
+            &b".CRT$XCA"[..],
+            b".CRT$XCZ",
+            b".CRT$XLB",
+            b".rtc$IAA",
+            b".rtc$IZZ",
+            b".rtc$TAA",
+            b".rtc$TZZ",
+            b".rdata",
+            b".CRT",
+        ] {
+            assert!(
+                !is_initializer_piece(other),
+                "{}",
+                String::from_utf8_lossy(other)
+            );
+        }
     }
 
     /// A library's members of one name are told apart by their place among

@@ -33,6 +33,10 @@ pub struct Patcher<'a> {
     /// defined (each one's identity).
     pub removed: Vec<(u32, u32)>,
     pub removed_names: turbonop_hash::Set<crate::incremental::Id>,
+    /// The DLLs' import lookup and address tables a patch adds entries to:
+    /// each one's RVA and its entries' size now, its terminator's among
+    /// them (their PDB contributions').
+    pub import_tables: Vec<(u32, u32)>,
 }
 
 impl<'a> Patcher<'a> {
@@ -83,6 +87,7 @@ impl<'a> Patcher<'a> {
             added_symbols: turbonop_hash::Map::default(),
             removed: Vec::new(),
             removed_names: turbonop_hash::Set::default(),
+            import_tables: Vec::new(),
         }
     }
 
@@ -790,6 +795,8 @@ fn walk_the_same(
 /// and the slots each table has before the next thing (its terminator
 /// among them).
 struct ImportTables {
+    /// The DLL's name, as the descriptor names it.
+    name: Vec<u8>,
     lookup: u32,
     addresses: u32,
     entries: u32,
@@ -866,7 +873,16 @@ fn import_room(
             }
             entries += 1;
         }
+        let dll = {
+            let o = at(name).ok_or_else(bad)?;
+            let n = b
+                .get(o..)
+                .and_then(|x| x.iter().position(|&c| c == 0))
+                .ok_or_else(bad)?;
+            b[o..o + n].to_vec()
+        };
         tables.push(ImportTables {
+            name: dll,
             lookup,
             addresses,
             entries,
@@ -2036,6 +2052,23 @@ pub fn relink(
             patcher.added_symbols.insert(symbol, 0);
             names_at += len;
             used[imp.dll] += 1;
+        }
+        for (t, &n) in tables.iter().zip(&used) {
+            if n != t.entries {
+                for table in [t.lookup, t.addresses] {
+                    patcher.import_tables.push((table, 8 * (n + 1)));
+                }
+                // (The address table's terminator, a public, after them.)
+                let stem = t
+                    .name
+                    .iter()
+                    .rposition(|&c| c == b'.')
+                    .map_or(&t.name[..], |p| &t.name[..p]);
+                patcher.moved_symbols.insert(
+                    [&b"\x7f"[..], stem, b"_NULL_THUNK_DATA"].concat(),
+                    t.addresses + 8 * n,
+                );
+            }
         }
     }
     lap("patcher");

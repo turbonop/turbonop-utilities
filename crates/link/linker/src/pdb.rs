@@ -1861,10 +1861,21 @@ pub fn build(
             if chunk.size == 0 {
                 continue;
             }
+            // (A DLL's lookup and address tables: its entries and their
+            // terminator, not the null slots the incremental layout leaves
+            // after them for the imports a patch adds.)
+            let size = match chunk.kind {
+                ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
+                    l.dlls.get(d as usize).map_or(chunk.size, |dll| {
+                        crate::n32((dll.imports.len() + 1) * 8).min(chunk.size)
+                    })
+                }
+                _ => chunk.size,
+            };
             contribs.push(Contrib {
                 section,
                 offset: chunk.rva - sec.rva,
-                size: chunk.size,
+                size,
                 characteristics,
                 module,
                 data_crc: 0,
@@ -2797,6 +2808,14 @@ pub fn build_patch(
             }
         })
         .collect();
+    // (The import tables a patch adds entries to: as far as their
+    // terminators now.)
+    for c in &mut contribs {
+        let rva = section_rva(c.section) + c.offset;
+        if let Some(&(_, size)) = patcher.import_tables.iter().find(|t| t.0 == rva) {
+            c.size = size;
+        }
+    }
     // (Removed sections' contributions left out.)
     if !patcher.removed.is_empty() {
         contribs.retain(|c| {

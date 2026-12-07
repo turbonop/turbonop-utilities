@@ -37,6 +37,9 @@ pub struct Patcher<'a> {
     /// each one's RVA and its entries' size now, its terminator's among
     /// them (their PDB contributions').
     pub import_tables: Vec<(u32, u32)>,
+    /// The thunks of the imports a patch adds: each one's DLL's name (as
+    /// its import descriptor has it), its name, its RVA.
+    pub added_thunks: Vec<(Vec<u8>, Vec<u8>, u32)>,
 }
 
 impl<'a> Patcher<'a> {
@@ -88,6 +91,7 @@ impl<'a> Patcher<'a> {
             removed: Vec::new(),
             removed_names: turbonop_hash::Set::default(),
             import_tables: Vec::new(),
+            added_thunks: Vec::new(),
         }
     }
 
@@ -704,8 +708,8 @@ fn walk_the_same(
     let mut regular: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
     let mut delayed: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
     // (Each import, its DLL's place among the regular ones, its name, its
-    // hint, and whether it has a thunk.)
-    let mut imports: Vec<(usize, Vec<u8>, u16, bool, bool)> = Vec::new();
+    // hint, its thunk's name (a function's), whether it's delay-loaded.)
+    let mut imports: Vec<(NewImport, bool)> = Vec::new();
     for f in &r.files {
         let FileKind::Import {
             import,
@@ -729,10 +733,12 @@ fn walk_the_same(
             list[at].1.push(stable_id(&[n]));
             list[at].1.push(stable_id(&[&[&b"__imp_"[..], n].concat()]));
             imports.push((
-                at,
-                n.to_vec(),
-                import.ordinal_or_hint,
-                thunk.is_some(),
+                NewImport {
+                    dll: at,
+                    name: n.to_vec(),
+                    hint: import.ordinal_or_hint,
+                    thunk: thunk.map(|g| r.globals[g as usize].name.to_vec()),
+                },
                 *delay,
             ));
         }
@@ -764,21 +770,14 @@ fn walk_the_same(
         if n.len() == w.len() {
             continue;
         }
-        for (at, name, hint, thunk, delay) in &imports {
-            if *at != d || *delay || w.binary_search(&stable_id(&[name])).is_ok() {
+        for (imp, delay) in &imports {
+            if imp.dll != d || *delay || w.binary_search(&stable_id(&[&imp.name])).is_ok() {
                 continue;
             }
-            if *thunk {
-                return Err("an import added that is called through a thunk".to_owned());
-            }
-            added.push(NewImport {
-                dll: d,
-                name: name.clone(),
-                hint: *hint,
-            });
+            added.push(imp.clone());
         }
     }
-    // (Each import added is a regular one, by name, without a thunk.)
+    // (Each import added is a regular one, by name.)
     let counted: usize = now
         .iter()
         .zip(&was)
@@ -908,11 +907,15 @@ fn import_room(
 
 /// An import a patch adds to a DLL the image imports from (see
 /// [`walk_the_same`]): the DLL's place among the image's import
-/// descriptors, the name it's imported by, its hint.
+/// descriptors, the name it's imported by, its hint, and its thunk's name
+/// (a function's: link.exe keeps a thunk for each one an incremental link
+/// loads, called or not).
+#[derive(Clone)]
 struct NewImport {
     dll: usize,
     name: Vec<u8>,
     hint: u16,
+    thunk: Option<Vec<u8>>,
 }
 
 /// How many of `libraries` (the state's: path and stamp) list `name` in
@@ -2013,6 +2016,9 @@ pub fn relink(
     // its DLL's next null slots, its hint/name entry after the names;
     // `__imp_` its address entry, a public. Written with the rest.)
     let mut import_writes: Vec<(usize, Vec<u8>)> = Vec::new();
+    // (Their thunks, placed with the added sections: each one's DLL's
+    // name, its name, its address entry.)
+    let mut new_thunks: Vec<(Vec<u8>, Vec<u8>, u32)> = Vec::new();
     if !new_imports.is_empty() {
         let (tables, (mut names_at, names_end)) = import_room(out, &last)?;
         let mut used: Vec<u32> = tables.iter().map(|t| t.entries).collect();
@@ -2050,6 +2056,9 @@ pub fn relink(
                 .moved_symbols
                 .insert(symbol.clone(), t.addresses + 8 * k);
             patcher.added_symbols.insert(symbol, 0);
+            if let Some(thunk) = &imp.thunk {
+                new_thunks.push((t.name.clone(), thunk.clone(), t.addresses + 8 * k));
+            }
             names_at += len;
             used[imp.dll] += 1;
         }
@@ -2559,6 +2568,37 @@ pub fn relink(
                 .map_or(0, |d| if d.ty & 0xF0 == 0x20 { 2 } else { 0 });
             patcher.moved_symbols.insert(sym.name.to_vec(), at);
             patcher.added_symbols.insert(sym.name.to_vec(), flags);
+        }
+    }
+    // (The added imports' thunks: in the tail of `.text`, packed, as a
+    // full link packs them among the code; each one `jmp [its address
+    // entry]`, its name a function's public.)
+    if !new_thunks.is_empty() {
+        let no_room = || "no room for an added import's thunk".to_owned();
+        let i = last
+            .sections
+            .iter()
+            .position(|x| x.name == b".text")
+            .ok_or_else(no_room)?;
+        let x = &last.sections[i];
+        let end = last
+            .sections
+            .get(i + 1)
+            .map_or(x.rva + x.raw_size, |n| n.rva.min(x.rva + x.raw_size));
+        for (dll, thunk, slot) in new_thunks {
+            let at = tails[i];
+            if at + 6 > end {
+                return Err(no_room());
+            }
+            tails[i] = at + 6;
+            let rel = slot.wrapping_sub(at + 6);
+            let mut code = vec![0xFF, 0x25];
+            code.extend_from_slice(&rel.to_le_bytes());
+            let o = patcher.file_offset(at).ok_or_else(no_room)?;
+            import_writes.push((o, code));
+            patcher.moved_symbols.insert(thunk.clone(), at);
+            patcher.added_symbols.insert(thunk.clone(), 2);
+            patcher.added_thunks.push((dll, thunk, at));
         }
     }
     // Removed: their places given up, their names gone.

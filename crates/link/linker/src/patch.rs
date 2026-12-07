@@ -2722,6 +2722,10 @@ pub fn relink(
         .moved_symbols
         .keys()
         .filter(|n| !patcher.added_symbols.contains_key(*n))
+        // (A DLL's `\x7f..._NULL_THUNK_DATA`, its address table's
+        // terminator, moved by the imports added: a public only; the
+        // import tables are the link's own, and no section refers to it.)
+        .filter(|n| !(n.starts_with(b"\x7f") && n.ends_with(b"_NULL_THUNK_DATA")))
         .filter(|n| syms.place(n).is_some_and(|x| x.stub.is_none()))
         .collect();
     let mut dependents: Vec<String> = Vec::new();

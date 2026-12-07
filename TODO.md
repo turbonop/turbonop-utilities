@@ -2144,7 +2144,7 @@ same but for the PDB's GUID, age, and name.
 - **`/TURBONOP:check-patch` reports a difference where the patch is
   equivalent** (found 2026-12-06 by the wide fuzz, seed 34, `/Gy` with
   library units: toggle-import, add-function, change-function; plan in
-  `X:z\wide-gyailures\seed-34-step-16\minimal.txt` on the
+  `X:\fz\wide-gy\failures\seed-34-step-16\minimal.txt` on the
   ThreadRipper). The check, against the pinned relink, finds a library
   member's `.text$mn` and a stub's jump different (`Stubs+0x366`), and the
   link falls back to a full one; the same plan without the check patches,

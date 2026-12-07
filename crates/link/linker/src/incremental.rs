@@ -509,6 +509,20 @@ pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
     out
 }
 
+/// The names `object` gives as weak externals, each one's
+/// [`stable_id`], sorted (see [`ObjectReferences::weaks`]).
+pub fn weak_names(object: &crate::object::Object) -> Vec<Id> {
+    let mut out: Vec<Id> = object
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind, crate::object::SymbolKind::Weak { .. }))
+        .map(|s| stable_id(&[s.name]))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// [`shape`], or without what it refers to.
 fn shape_of(object: &crate::object::Object, references: bool) -> Id {
     use crate::object::{Selection, SymbolKind};
@@ -2406,7 +2420,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF012";
+const REFS_MAGIC: &[u8; 8] = b"TNREF013";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2455,6 +2469,10 @@ pub struct ObjectReferences {
     pub names: Vec<Id>,
     /// The external names it defines, each one's [`stable_id`], sorted.
     pub defines: Vec<Id>,
+    /// The names it gives as weak externals (`??_E` destructors as
+    /// aliases, `/ALTERNATENAME`-like defaults), sorted: a patch that
+    /// removes it may take them out of the image (its file may be gone).
+    pub weaks: Vec<Id>,
     /// Its `@comp.id` (0: none) and `@feat.00` (`u32::MAX`: none): what
     /// the Rich header and the VC_FEATURE record count it as, if a patch
     /// removes it (its file may be gone).
@@ -2516,6 +2534,7 @@ impl References {
                 plain,
                 names: references(object),
                 defines: definitions(object),
+                weaks: weak_names(object),
                 comp_id: object.comp_id.unwrap_or(0),
                 feat_00: object.feat_00.unwrap_or(u32::MAX),
             })
@@ -2699,7 +2718,7 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
                 out.extend_from_slice(&init.to_le_bytes());
             }
         }
-        for list in [&o.names, &o.defines] {
+        for list in [&o.names, &o.defines, &o.weaks] {
             out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
             for n in list {
                 out.extend_from_slice(&n.to_le_bytes());
@@ -2757,6 +2776,8 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
         let names = ids(&mut r, n)?;
         let n = r.u32()? as usize;
         let defines = ids(&mut r, n)?;
+        let n = r.u32()? as usize;
+        let weaks = ids(&mut r, n)?;
         refs.objects.push(ObjectReferences {
             key,
             order,
@@ -2768,6 +2789,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
             initializers,
             names,
             defines,
+            weaks,
             comp_id,
             feat_00,
         });
@@ -2777,7 +2799,7 @@ pub fn load_references(side: &Side, link: Id) -> Option<References> {
         && refs
             .objects
             .iter()
-            .all(|o| o.names.is_sorted() && o.defines.is_sorted());
+            .all(|o| o.names.is_sorted() && o.defines.is_sorted() && o.weaks.is_sorted());
     (sorted && r.data.is_empty()).then_some(refs)
 }
 
@@ -4600,6 +4622,7 @@ mod tests {
             initializers: vec![0, key * 7],
             names,
             defines: vec![key * 1000],
+            weaks: Vec::new(),
             comp_id: 0x0104_90A5,
             feat_00: 0x8001_0190,
         };

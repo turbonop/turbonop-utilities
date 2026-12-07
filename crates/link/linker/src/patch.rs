@@ -1905,6 +1905,7 @@ pub fn relink(
         entry.plain = plain;
         entry.initializers = initializers;
         let defined_before = std::mem::replace(&mut entry.defines, defines);
+        entry.weaks = crate::incremental::weak_names(object);
         entry.forms = forms.into_iter().map(|f| f.1).collect();
         let reshaped = !added.is_empty() || !removed.is_empty() || added_key == Some(key);
         Ok(Changes {
@@ -2245,18 +2246,27 @@ pub fn relink(
                     o.order -= 1;
                 }
             }
-            // (Its weak externals: the references don't list them; one the
-            // image has may be its copy's alone. Declined. Unread, declined
-            // too.)
-            let object = crate::inputs::read(&path_of(p))
-                .ok()
-                .and_then(|d| Object::parse(d).ok())
-                .ok_or_else(|| format!("{p}: removed, and not there to read"))?;
-            if object.symbols.iter().any(|s| {
-                matches!(s.kind, crate::object::SymbolKind::Weak { .. })
-                    && syms.place(s.name).is_some()
-            }) {
-                return Err(format!("{p}: removed, with a weak external the image has"));
+            // (Each name it gave as a weak external: the image's still if
+            // another object defines it, or gives it too; else gone, if
+            // nothing refers to it.)
+            for n in &gone.weaks {
+                if refs
+                    .objects
+                    .iter()
+                    .any(|o| o.defines.binary_search(n).is_ok() || o.weaks.binary_search(n).is_ok())
+                {
+                    continue;
+                }
+                if refs
+                    .objects
+                    .iter()
+                    .any(|o| o.names.binary_search(n).is_ok())
+                {
+                    return Err(format!(
+                        "{p}: removed, but a weak external it gave is referred to elsewhere"
+                    ));
+                }
+                removed_names_gone.push(*n);
             }
             // (Its imports, and the members it alone pulled in: the walk run
             // again, which must be the same without it.)

@@ -2240,8 +2240,15 @@ fn incremental_slack(l: &Layout, percent: u32, groups: Option<&[String]>) -> Roo
             for &c in chunks {
                 let chunk = &l.chunks[c as usize];
                 if matches!(chunk.kind, ChunkKind::Input(..) | ChunkKind::Common(_)) {
-                    let room = u32::try_from(u64::from(chunk.size) * u64::from(percent) / 100)
+                    let mut room = u32::try_from(u64::from(chunk.size) * u64::from(percent) / 100)
                         .unwrap_or(u32::MAX);
+                    // (Uninitialized data: at least a few variables' room, a
+                    // function's local static and its guard (8 bytes) twice.
+                    // It costs addresses, not file bytes; but it moves what
+                    // follows in the section's last page, so it's small.)
+                    if chunk.uninitialized {
+                        room = room.max(UNINITIALIZED_ROOM);
+                    }
                     // (Even none: a contribution that can have room, so
                     // that a relink can move it to an overflow section.)
                     out.set(c, room);
@@ -2357,6 +2364,10 @@ impl Layout {
         out
     }
 }
+
+/// The least room after a contribution of uninitialized data in the
+/// incremental layout.
+const UNINITIALIZED_ROOM: u32 = 16;
 
 /// The least room at the TLS template's end in the incremental layout:
 /// a few variables' worth.

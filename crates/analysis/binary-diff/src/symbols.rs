@@ -339,6 +339,14 @@ impl Names {
     }
 
     /// The contribution holding `rva`: its key, and how far into it.
+    /// Where each section contribution starts and ends (from the PDB):
+    /// what a name's extent stops at, as well as the next name.
+    pub fn contribution_bounds(&self) -> impl Iterator<Item = u32> + '_ {
+        self.contribs
+            .iter()
+            .flat_map(|(start, size, _)| [*start, start.saturating_add(*size)])
+    }
+
     pub fn contribution(&self, rva: u32) -> Option<(&str, u32)> {
         let i = self
             .contribs

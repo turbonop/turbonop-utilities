@@ -2086,6 +2086,10 @@ pub(crate) fn compare(
             .iter()
             .map(|n| n.rva)
             .chain(s.lengths.keys().copied())
+            // (And where each section contribution starts and ends: a
+            // datum ends with its contribution, not at the next name past
+            // what an incremental image put after it, unnamed.)
+            .chain(s.all.contribution_bounds())
             .collect();
         starts.sort_unstable();
         starts.dedup();

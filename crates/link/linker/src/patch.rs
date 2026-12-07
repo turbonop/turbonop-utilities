@@ -2012,14 +2012,19 @@ pub fn relink(
         let archive = turbonop_archive::Archive::parse(data).map_err(|e| format!("{p}: {e:?}"))?;
         let now_layout = crate::incremental::library_layout(&archive);
         // (Its members in another order are the same layout, unless they
-        // share names; every member it had still there.)
-        if now_layout.order != layout.order
-            || layout
-                .names
-                .iter()
-                .any(|&(identity, _)| now_layout.names_of(identity).is_none())
-        {
+        // share names: their identities, and the state's keys, follow it.)
+        if now_layout.order != layout.order {
             return Err(format!("{p}: its members changed"));
+        }
+        // (A member it had gone: if the last link didn't take it, no lookup
+        // found it, and the walk is the same; else it's an object removed.
+        // The resolver checks which, and the layouts are its.)
+        if layout
+            .names
+            .iter()
+            .any(|&(identity, _)| now_layout.names_of(identity).is_none())
+        {
+            walk_check = true;
         }
         // (Members whose names in the symbol table changed: one the last
         // link didn't take may name nothing the image has (else a link might

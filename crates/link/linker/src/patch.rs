@@ -2269,7 +2269,17 @@ pub fn relink(
         // removed, as the command line's object is.)
         if !gone_members.is_empty() {
             if gone_members.len() != 1 || removed.is_some() || added_object.is_some() {
-                return Err("the library walk no longer takes members".to_owned());
+                return Err(format!(
+                    "the library walk no longer takes members ({}{})",
+                    gone_members.len(),
+                    if removed.is_some() {
+                        ", with an object removed"
+                    } else if added_object.is_some() {
+                        ", with an object added"
+                    } else {
+                        ""
+                    }
+                ));
             }
             let objects_n = crate::n32(last.inputs.len());
             let refs = referred

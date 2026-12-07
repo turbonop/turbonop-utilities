@@ -1118,9 +1118,11 @@ fn taking_over(
                     | crate::object::Selection::ExactMatch,
                     _,
                 )) => keep[section as usize] = true,
-                _ => {
+                other => {
                     return Err(format!(
-                        "{path}: its copy would take over, but it isn't an ANY, SAME_SIZE or EXACT_MATCH COMDAT"
+                        "{path}: its copy would take over, but it isn't an ANY, SAME_SIZE or EXACT_MATCH COMDAT ({} {:?})",
+                        String::from_utf8_lossy(sec.name),
+                        other.map(|c| c.0)
                     ));
                 }
             }

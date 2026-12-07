@@ -304,6 +304,36 @@ fn output_name(name: &[u8], merges: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// The `/MERGE`s a link with `config` makes: the command line's, then the
+/// defaults it doesn't change (see [`DEFAULT_MERGES`]).
+pub(crate) fn merges_of(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
+        .merges
+        .iter()
+        .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
+        .collect();
+    // (The incremental layout keeps apart what link.exe keeps apart in an
+    // incremental image: the imports, delay-load imports, load
+    // configuration's guard pointers, and the TLS template.)
+    let apart: &[&str] = if config.turbonop.incremental {
+        &[".idata", ".didat", ".00cfg", ".tls"]
+    } else {
+        &[]
+    };
+    for (a, b) in DEFAULT_MERGES {
+        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
+            merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
+        }
+    }
+    merges
+}
+
+/// The output section an input section named `name` goes to in a link
+/// with `config`.
+pub(crate) fn output_section(name: &[u8], config: &Config) -> Vec<u8> {
+    output_name(name, &merges_of(config))
+}
+
 const DEFAULT_MERGES: &[(&str, &str)] = &[
     (".idata", ".rdata"),
     (".didat", ".rdata"),
@@ -656,24 +686,7 @@ pub fn layout(
         live = mark(r, &graph, roots, &folded);
         note("mark again");
     }
-    let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
-        .merges
-        .iter()
-        .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
-        .collect();
-    // (The incremental layout keeps apart what link.exe keeps apart in an
-    // incremental image: the imports, delay-load imports, load
-    // configuration's guard pointers, and the TLS template.)
-    let apart: &[&str] = if config.turbonop.incremental {
-        &[".idata", ".didat", ".00cfg", ".tls"]
-    } else {
-        &[]
-    };
-    for (a, b) in DEFAULT_MERGES {
-        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
-            merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
-        }
-    }
+    let merges = merges_of(config);
 
     note("chunks: folds' leaders");
     let mut chunks: Vec<Chunk> = Vec::new();

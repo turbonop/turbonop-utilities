@@ -1959,15 +1959,12 @@ pub fn relink(
                             .iter()
                             .position(|x| rva >= x.rva && rva < x.rva + x.virtual_size.max(1))
                     })
-                    // (None of its name in the object: the section its
-                    // name's part before `$` names, `.text` for `.text$x`.)
+                    // (None of its name in the object: the section a link
+                    // puts it in, `.text` for `.text$x`, `.rdata` for
+                    // `.xdata`.)
                     .or_else(|| {
-                        let base = sec
-                            .name
-                            .iter()
-                            .position(|&b| b == b'$')
-                            .map_or(sec.name, |i| &sec.name[..i]);
-                        last.sections.iter().position(|x| x.name == base)
+                        let out = crate::layout::output_section(sec.name, config);
+                        last.sections.iter().position(|x| x.name == out)
                     })
             }
             .ok_or_else(no_room)?;

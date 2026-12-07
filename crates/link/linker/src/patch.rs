@@ -1096,6 +1096,54 @@ fn added_object_counts(
     recounted(image, patcher, object.comp_id, object.feat_00, &edit, true)
 }
 
+/// The sections of `object` (`path` in messages) whose copies take over
+/// `names` from a removed object: those that define them (ANY, SAME_SIZE or
+/// EXACT_MATCH COMDATs; else declined), and those associative to them,
+/// transitively.
+fn taking_over(
+    path: &str,
+    object: &Object,
+    names: &[crate::incremental::Id],
+) -> Result<Vec<bool>, String> {
+    let mut keep = vec![false; object.sections.len()];
+    for sym in &object.symbols {
+        if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
+            && names.contains(&crate::incremental::stable_id(&[sym.name]))
+            && let Some(sec) = object.sections.get(section as usize)
+        {
+            match sec.comdat {
+                Some((
+                    crate::object::Selection::Any
+                    | crate::object::Selection::SameSize
+                    | crate::object::Selection::ExactMatch,
+                    _,
+                )) => keep[section as usize] = true,
+                _ => {
+                    return Err(format!(
+                        "{path}: its copy would take over, but it isn't an ANY, SAME_SIZE or EXACT_MATCH COMDAT"
+                    ));
+                }
+            }
+        }
+    }
+    loop {
+        let mut more = false;
+        for (k, sec) in object.sections.iter().enumerate() {
+            if let Some((crate::object::Selection::Associative(parent), _)) = sec.comdat
+                && !keep[k]
+                && keep.get(parent as usize).copied().unwrap_or(false)
+            {
+                keep[k] = true;
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    Ok(keep)
+}
+
 /// What removing an object means (see [`removal_analysis`]): its
 /// references (taken out of the link's), the names that go with it, and
 /// the names whose copies another object's take over (that object's key,
@@ -2313,8 +2361,50 @@ pub fn relink(
             .filter(|t| t.0 == key)
             .map(|t| t.1)
             .collect();
-        if changed.iter().any(|r| r.key == key) {
-            return Err("a removed object's copy would take over in a changed object".to_owned());
+        // (A changed object: its copies' sections added to what its read
+        // adds, its kept bits theirs, the references' too (refreshed to its
+        // sections now).)
+        if let Some(ix) = changed.iter().position(|r| r.key == key) {
+            let keep = taking_over(&changed[ix].path, &changed[ix].object, &names)?;
+            let ids =
+                crate::incremental::section_identities(&changed[ix].path, &changed[ix].object);
+            let refs = referred
+                .as_mut()
+                .and_then(Option::as_mut)
+                .ok_or("no references of the last link")?;
+            let i = refs
+                .index_of(key)
+                .ok_or_else(|| format!("{}: not in the references", changed[ix].path))?;
+            let was = &mut refs.objects[i];
+            let r = &mut changed[ix];
+            let mut kept_now: Vec<u8> = match r.kept.take() {
+                Some(k) => k,
+                None => ids
+                    .iter()
+                    .map(|id| {
+                        was.sections
+                            .binary_search_by_key(id, |x| x.0)
+                            .map_or(1, |j| u8::from(was.kept.get(j).copied().unwrap_or(true)))
+                    })
+                    .collect(),
+            };
+            for (k, id) in ids.iter().enumerate() {
+                if !keep[k] || kept_now.get(k).copied().unwrap_or(1) != 0 {
+                    continue;
+                }
+                kept_now[k] = 1;
+                if !r.added.contains(&k) {
+                    r.added.push(k);
+                }
+                if let Ok(j) = was.sections.binary_search_by_key(id, |x| x.0)
+                    && let Some(x) = was.kept.get_mut(j)
+                {
+                    *x = true;
+                }
+            }
+            r.added.sort_unstable();
+            r.kept = Some(kept_now);
+            continue;
         }
         let path = last
             .inputs
@@ -2325,44 +2415,7 @@ pub fn relink(
         let data = crate::inputs::read(&path_of(&path)).map_err(|e| format!("{path}: {e}"))?;
         let object = Object::parse(data).map_err(|e| format!("{path}: {e:?}"))?;
         let ids = crate::incremental::section_identities(&path, &object);
-        // (The sections that define those names; then those associative to
-        // them, transitively.)
-        let mut keep = vec![false; object.sections.len()];
-        for sym in &object.symbols {
-            if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
-                && names.contains(&stable_id(&[sym.name]))
-                && let Some(sec) = object.sections.get(section as usize)
-            {
-                match sec.comdat {
-                    Some((
-                        crate::object::Selection::Any
-                        | crate::object::Selection::SameSize
-                        | crate::object::Selection::ExactMatch,
-                        _,
-                    )) => keep[section as usize] = true,
-                    _ => {
-                        return Err(format!(
-                            "{path}: its copy would take over, but it isn't an ANY, SAME_SIZE or EXACT_MATCH COMDAT"
-                        ));
-                    }
-                }
-            }
-        }
-        loop {
-            let mut more = false;
-            for (k, sec) in object.sections.iter().enumerate() {
-                if let Some((crate::object::Selection::Associative(parent), _)) = sec.comdat
-                    && !keep[k]
-                    && keep.get(parent as usize).copied().unwrap_or(false)
-                {
-                    keep[k] = true;
-                    more = true;
-                }
-            }
-            if !more {
-                break;
-            }
-        }
+        let keep = taking_over(&path, &object, &names)?;
         let refs = referred
             .as_mut()
             .and_then(Option::as_mut)

@@ -133,10 +133,18 @@ impl<'a> Patcher<'a> {
                     None => p.target,
                 },
                 // (Added by this patch: reached directly.)
-                None => self
-                    .moved_symbols
-                    .get(sym.name)
-                    .map_or(Target::None, |&rva| Target::Rva(rva)),
+                None => match self.moved_symbols.get(sym.name) {
+                    Some(&rva) => Target::Rva(rva),
+                    // (A weak external nothing defines, its default: as a
+                    // full link resolves it, unless it would search the
+                    // libraries for it.)
+                    None => match sym.kind {
+                        SymbolKind::Weak { default, search } if search != 2 && default != i => {
+                            self.target(object, places, default, through_stub)
+                        }
+                        _ => Target::None,
+                    },
+                },
             };
         }
         match sym.kind {

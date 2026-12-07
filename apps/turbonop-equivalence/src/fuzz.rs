@@ -264,6 +264,16 @@ pub fn run(s: &Settings) -> Result<bool, String> {
     Ok(summarize(&outcomes))
 }
 
+/// A process's exit status as a failure's message gives it: its code in
+/// hexadecimal (an NTSTATUS, such as 0xc0000142, a DLL that failed to
+/// initialize, says why a process never ran).
+fn exit_status(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(c) => format!("exit code {c:#x}"),
+        None => "no exit code".to_owned(),
+    }
+}
+
 /// Sequence `seed` run by a worker process (see [`run`]); its outcome, or
 /// a failure saying why the worker gave none.
 fn in_worker(s: &Settings, exe: &Path, seed: u64) -> Outcome {
@@ -644,28 +654,69 @@ fn sequence(s: &Settings, plan: &Plan) -> Outcome {
 
 /// The fewest of `plan`'s edits, in its order, that still fail (any step
 /// not equivalent): chunks removed, halving, then edits one by one.
+/// A replay's outcome while shrinking: whether it still failed, and if so,
+/// the steps to the failure.
+type StillFails = Result<Option<Vec<(Edit, u64)>>, String>;
+
 fn shrink(s: &Settings, plan: &Plan) -> Result<Plan, String> {
     let dir = s.work.join(format!("shrink-{}", plan.seed));
     let mut steps = plan.steps.clone();
-    // Whether these steps still fail; if so, the steps to the failure.
-    let fails = |steps: &[(Edit, u64)]| -> Result<Option<Vec<(Edit, u64)>>, String> {
+    // Whether these steps still fail, replayed in `dir`; if so, the steps to
+    // the failure.
+    let fails = |steps: &[(Edit, u64)], dir: &Path| -> StillFails {
         let p = Plan {
             steps: steps.to_vec(),
             ..plan.clone()
         };
-        Ok(run_plan(s, &p, &dir)?
+        Ok(run_plan(s, &p, dir)?
             .failure
             .map(|(step, _)| steps[..step].to_vec()))
     };
+    // Each round's candidates (the steps without one chunk, from `at` on)
+    // replayed at once, each in a directory of its own; the first that
+    // still fails kept, as one at a time would find it, and the round goes
+    // on from there.
     let mut chunk = (steps.len() / 2).max(1);
     loop {
-        let mut i = 0;
-        while i < steps.len() {
-            let mut candidate = steps.clone();
-            candidate.drain(i..(i + chunk).min(steps.len()));
-            match fails(&candidate)? {
-                Some(shorter) => steps = shorter,
-                None => i += chunk,
+        let mut at = 0;
+        loop {
+            let starts: Vec<usize> = (at..steps.len()).step_by(chunk).collect();
+            if starts.is_empty() {
+                break;
+            }
+            let results: Vec<StillFails> = std::thread::scope(|scope| {
+                let handles: Vec<_> = starts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &start)| {
+                        let mut candidate = steps.clone();
+                        candidate.drain(start..(start + chunk).min(steps.len()));
+                        let dir = dir.join(k.to_string());
+                        let fails = &fails;
+                        scope.spawn(move || fails(&candidate, &dir))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("a shrinking replay panicked".to_owned()))
+                    })
+                    .collect()
+            });
+            let mut kept = None;
+            for (k, r) in results.into_iter().enumerate() {
+                if let Some(shorter) = r? {
+                    kept = Some((starts[k], shorter));
+                    break;
+                }
+            }
+            match kept {
+                Some((start, shorter)) => {
+                    steps = shorter;
+                    at = start;
+                }
+                None => break,
             }
         }
         if chunk == 1 {
@@ -980,7 +1031,8 @@ fn write_and_compile(
         let o = c.output().map_err(|e| format!("cl: {e}"))?;
         if !o.status.success() {
             return Err(format!(
-                "cl failed: {}{}",
+                "cl failed ({}): {}{}",
+                exit_status(o.status),
                 String::from_utf8_lossy(&o.stdout),
                 String::from_utf8_lossy(&o.stderr)
             ));
@@ -1103,8 +1155,9 @@ fn archive(
         .map_err(|e| format!("{}: {e}", librarian.display()))?;
     if !o.status.success() {
         return Err(format!(
-            "{} failed: {}{}",
+            "{} failed ({}): {}{}",
             librarian.display(),
+            exit_status(o.status),
             String::from_utf8_lossy(&o.stdout),
             String::from_utf8_lossy(&o.stderr)
         ));
@@ -1213,7 +1266,11 @@ fn link(
     let text =
         String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     if !o.status.success() {
-        return Err(format!("{} failed: {text}", linker.display()));
+        return Err(format!(
+            "{} failed ({}): {text}",
+            linker.display(),
+            exit_status(o.status)
+        ));
     }
     Ok((
         fell_back(&text, dir),

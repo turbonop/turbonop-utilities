@@ -2487,7 +2487,12 @@ impl References {
                 .map(|(id, _)| {
                     index(id).is_some_and(|i| {
                         let sec = &object.sections[i];
+                        // (Or one the link never places: directives, the
+                        // like.)
                         is_droppable(sec.name, sec.characteristics)
+                            || sec.characteristics
+                                & (crate::object::scn::LNK_REMOVE | crate::object::scn::LNK_INFO)
+                                != 0
                     })
                 })
                 .collect();

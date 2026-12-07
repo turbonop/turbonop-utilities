@@ -85,7 +85,14 @@ post-processing tool, a debugger's patch, a copy), that is a full link.
    reference, against the state's symbol table. A new undefined symbol
    that a library must satisfy loads that member as an added input. A
    symbol that changes which definition wins (a different COMDAT
-   selection, a different weak target) falls back.
+   selection, a different weak target) falls back. A changed library
+   resolves alike if it has every member it had (known by name and
+   ordinal, not place: lib.exe's `/REPLACE` moves a member to the end),
+   and each name whose lookup loaded a member (kept in the state) is
+   still that member's first: the walk looks a name up only while it's
+   undefined, so each of its lookups finds what it found. Other names may
+   pass between members that define them (a header's inline function
+   added to one).
 3. Lay out each changed contribution: in place if it fits its slack, else
    in an overflow section appended to the image (its old place becomes `int3` and slack).
    New contributions go to an overflow section too.

@@ -303,6 +303,10 @@ struct Library {
     /// defines it.
     index: LibraryIndex,
     loaded: Set<u64>,
+    /// The names whose lookups loaded its members (their globals), with
+    /// the members (their headers' offsets), in order: what a patch needs to know whether a name now another
+    /// member's first would have taken another member.
+    found_by: Vec<(u32, u64)>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
     parsed: Map<u64, Parsed>,
@@ -389,6 +393,9 @@ pub struct Resolved {
     pub ltcg_address_taken: Vec<bool>,
     /// Each library's path, by its index (see [`File::library`]).
     pub library_paths: Vec<PathBuf>,
+    /// Each library's names whose lookups loaded its members (their
+    /// globals), with the members (their headers' offsets), by its index.
+    pub library_found_by: Vec<Vec<(u32, u64)>>,
     /// Precompiled headers' records' hashes, made while symbols were
     /// resolved (see [`crate::warm`]): some, or all, or none.
     pub header_hashes: crate::warm::HeaderHashes,
@@ -1065,6 +1072,7 @@ impl Linker {
             archive,
             index: LibraryIndex::start(archive),
             loaded: Set::default(),
+            found_by: Vec::new(),
             parsed: Map::default(),
             ordinals: None,
             default,
@@ -1520,6 +1528,7 @@ impl Linker {
                 ));
             }
             self.libraries[lib].loaded.insert(member);
+            self.libraries[lib].found_by.push((g, member));
             match parsed {
                 Ok((name, kind)) => {
                     self.loading_from = Some(crate::n32(lib));
@@ -2452,8 +2461,14 @@ pub fn resolve_with(
     }
     let library_order = l.search_order().into_iter().map(crate::n32).collect();
     let library_paths = l.libraries.iter().map(|lib| lib.path.clone()).collect();
+    let library_found_by = l
+        .libraries
+        .iter_mut()
+        .map(|lib| std::mem::take(&mut lib.found_by))
+        .collect();
     Some(Resolved {
         library_paths,
+        library_found_by,
         ltcg: l.generated,
         ltcg_objects: std::mem::take(&mut l.ltcg_objects),
         ltcg_join: l.ltcg_join,

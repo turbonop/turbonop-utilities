@@ -1160,12 +1160,22 @@ pub fn relink(
         let data = crate::inputs::read(&path_of(p)).map_err(|e| format!("{p}: {e}"))?;
         let archive = turbonop_archive::Archive::parse(data).map_err(|e| format!("{p}: {e:?}"))?;
         let now_layout = crate::incremental::library_layout(&archive);
-        if now_layout.order != layout.order || now_layout.names.len() != layout.names.len() {
+        // (Its members in another order are the same layout, unless they
+        // share names; every member it had still there.)
+        if now_layout.order != layout.order
+            || layout
+                .names
+                .iter()
+                .any(|&(identity, _)| now_layout.names_of(identity).is_none())
+        {
             return Err(format!("{p}: its members changed"));
         }
         // (Members whose names in the symbol table changed: one the last
         // link didn't take may name nothing the image has (else a link might
-        // take it now); one it took must have changed (see below).)
+        // take it now); one it took may be the first of none the image has
+        // that it didn't define (see below). And each name whose lookup
+        // loaded a member the first of that member still: each lookup finds
+        // what it found.)
         let first = crate::incremental::first_names(&archive);
         let mut renamed: Vec<usize> = Vec::new();
         let ordinals = crate::incremental::member_ordinals(&archive);
@@ -1177,7 +1187,20 @@ pub fn relink(
             let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
             let key = crate::incremental::key_of(&name, Some(lib), Some(ordinal));
             let taken = last.objects.binary_search_by_key(&key, |o| o.0).is_ok();
-            if now_layout.names[at] != layout.names[at] {
+            let identity = crate::incremental::member_identity(&m.name, ordinal);
+            if layout.names_of(identity) != now_layout.names_of(identity) {
+                let found_elsewhere = first[at].iter().any(|n| {
+                    let h = stable_id(&[n]);
+                    layout
+                        .found_by
+                        .binary_search_by_key(&h, |f| f.0)
+                        .is_ok_and(|f| layout.found_by[f].1 != identity)
+                });
+                if found_elsewhere {
+                    return Err(format!(
+                        "{name}: it's now the first of a name whose lookup loaded another member"
+                    ));
+                }
                 if taken {
                     renamed.push(at);
                 } else if first[at].iter().any(|n| syms.place(n).is_some()) {
@@ -1206,11 +1229,6 @@ pub fn relink(
             });
         for ((name, key, ordinal, _, at), r) in members.into_iter().zip(read) {
             let Some(object) = r? else {
-                if renamed.contains(&at) {
-                    return Err(format!(
-                        "{name}: names in its library's symbol table changed"
-                    ));
-                }
                 members_same.push((key, now));
                 continue;
             };
@@ -1225,16 +1243,15 @@ pub fn relink(
                 refers_anew(&object, key, &name)?
             };
             // (Its names in the symbol table changed: each one new to it a
-            // name the image hasn't, which no other object defines.)
-            if renamed.contains(&at) {
-                let before = changes.defined_before.as_deref().ok_or_else(|| {
-                    format!("{name}: names in its library's symbol table changed")
-                })?;
-                if first[at].iter().any(|n| {
+            // name the image hasn't, which no other object defines. Its
+            // shape the same, it defines what it did.)
+            if renamed.contains(&at)
+                && let Some(before) = changes.defined_before.as_deref()
+                && first[at].iter().any(|n| {
                     before.binary_search(&stable_id(&[n])).is_err() && syms.place(n).is_some()
-                }) {
-                    return Err(format!("{name}: it's the first of a name the image has"));
-                }
+                })
+            {
+                return Err(format!("{name}: it's the first of a name the image has"));
             }
             changed.push(Read {
                 path: name,

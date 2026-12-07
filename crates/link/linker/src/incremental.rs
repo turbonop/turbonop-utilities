@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK013";
+const MAGIC: &[u8; 8] = b"TNILK014";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -609,38 +609,77 @@ pub fn member_ordinals(archive: &turbonop_archive::Archive<'_>) -> Map<u64, u32>
         .collect()
 }
 
-/// A library's layout: its members' names in order (`order`), and the
-/// names each member is the first of in its symbol table (`names`, a hash
-/// per member, in order): what decides which members a link takes, and in
-/// which order. A library whose order is the same, and whose members'
-/// names are but for those a patch may change, resolves alike.
+/// A library's layout: what decides which members a link takes, and in
+/// which order. link.exe's walk takes members in the order of the names it
+/// looks for, each name's member the first in the symbol table to define
+/// it, so the members' order in the library doesn't matter, only which
+/// names each member is the first of (`names`: each member's identity, its
+/// name and ordinal among members of that name, with a hash of those
+/// names, sorted by identity). Members that share a name are told apart by
+/// their order, which `order` keeps (the names of those, in order; never
+/// 0, which stands for no layout). A library whose order is the same, that
+/// has every member it had, and whose members' names are but for those a
+/// patch may change, resolves alike (lib.exe's `/REPLACE` moves a member to
+/// the end). A name may be another member's first (one that defines it
+/// added it, or dropped it) unless the link looked it up in the library
+/// (`found_by`: the names whose lookups loaded its members, with those
+/// members' identities, sorted): the walk looks a name up only while it's
+/// undefined, so if each of those names finds the member it found, each of
+/// its lookups does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibraryLayout {
     pub order: Id,
-    pub names: Vec<Id>,
+    pub names: Vec<(Id, Id)>,
+    pub found_by: Vec<(Id, Id)>,
+}
+
+impl LibraryLayout {
+    /// The hash of the names member `identity` is the first of, if the
+    /// library has it.
+    pub fn names_of(&self, identity: Id) -> Option<Id> {
+        self.names
+            .binary_search_by_key(&identity, |n| n.0)
+            .ok()
+            .map(|i| self.names[i].1)
+    }
+}
+
+/// A library member's identity in a [`LibraryLayout`]: its name and its
+/// ordinal among members of that name.
+pub fn member_identity(name: &[u8], ordinal: u32) -> Id {
+    stable_id(&[name, &ordinal.to_le_bytes()])
 }
 
 /// `archive`'s [`LibraryLayout`].
 pub fn library_layout(archive: &turbonop_archive::Archive<'_>) -> LibraryLayout {
-    let mut order = Vec::new();
+    let mut count: Map<std::borrow::Cow<'_, [u8]>, u32> = Map::default();
     for m in archive.files() {
+        *count.entry(m.name).or_insert(0) += 1;
+    }
+    let mut order = b"members".to_vec();
+    for m in archive.files().filter(|m| count[&m.name] > 1) {
         order.extend_from_slice(&crate::n32(m.name.len()).to_le_bytes());
         order.extend_from_slice(&m.name);
     }
-    let names = first_names(archive)
-        .iter()
-        .map(|list| {
+    let ordinals = member_ordinals(archive);
+    let mut names: Vec<(Id, Id)> = archive
+        .files()
+        .zip(first_names(archive))
+        .map(|(m, list)| {
             let mut out = Vec::new();
             for n in list {
                 out.extend_from_slice(&crate::n32(n.len()).to_le_bytes());
                 out.extend_from_slice(n);
             }
-            stable_id(&[&out])
+            let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
+            (member_identity(&m.name, ordinal), stable_id(&[&out]))
         })
         .collect();
+    names.sort_unstable();
     LibraryLayout {
-        order: stable_id(&[&order]),
+        order: stable_id(&[&order]).max(1),
         names,
+        found_by: Vec::new(),
     }
 }
 
@@ -669,11 +708,30 @@ pub fn first_names<'a>(archive: &turbonop_archive::Archive<'a>) -> Vec<Vec<&'a [
 /// Each of the link's libraries' layout ([`library_layout`]), on every
 /// core; then none for each resource file (see [`State::layouts`]).
 fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
-    turbonop_par::map(&r.library_paths, 1, |p| {
-        crate::inputs::read(p)
+    let libraries: Vec<usize> = (0..r.library_paths.len()).collect();
+    turbonop_par::map(&libraries, 1, |&i| {
+        crate::inputs::read(&r.library_paths[i])
             .ok()
             .and_then(|d| turbonop_archive::Archive::parse(d).ok())
-            .map_or_else(LibraryLayout::default, |a| library_layout(&a))
+            .map_or_else(LibraryLayout::default, |a| {
+                let mut layout = library_layout(&a);
+                let found_by = r.library_found_by.get(i).map_or(&[][..], Vec::as_slice);
+                let ordinals = member_ordinals(&a);
+                layout.found_by = found_by
+                    .iter()
+                    .filter_map(|&(g, offset)| {
+                        let m = a.member_at_offset(offset)?;
+                        let ordinal = ordinals.get(&offset).copied().unwrap_or(0);
+                        Some((
+                            stable_id(&[r.globals[g as usize].name]),
+                            member_identity(&m.name, ordinal),
+                        ))
+                    })
+                    .collect();
+                layout.found_by.sort_unstable();
+                layout.found_by.dedup();
+                layout
+            })
     })
     .into_iter()
     .chain(r.resources.iter().map(|_| LibraryLayout::default()))
@@ -2225,8 +2283,14 @@ pub fn encode(s: &State) -> Vec<u8> {
     for l in &s.layouts {
         out.extend_from_slice(&l.order.to_le_bytes());
         u32s(&mut out, &[crate::n32(l.names.len())]);
-        for n in &l.names {
-            out.extend_from_slice(&n.to_le_bytes());
+        for (identity, names) in &l.names {
+            out.extend_from_slice(&identity.to_le_bytes());
+            out.extend_from_slice(&names.to_le_bytes());
+        }
+        u32s(&mut out, &[crate::n32(l.found_by.len())]);
+        for (name, member) in &l.found_by {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&member.to_le_bytes());
         }
     }
     u32s(&mut out, &[crate::n32(s.kept.len())]);
@@ -3760,8 +3824,17 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     }
     for _ in 0..r.u32()? {
         let order = r.u128()?;
-        let names = (0..r.u32()?).map(|_| r.u128()).collect::<Option<_>>()?;
-        s.layouts.push(LibraryLayout { order, names });
+        let names = (0..r.u32()?)
+            .map(|_| Some((r.u128()?, r.u128()?)))
+            .collect::<Option<_>>()?;
+        let found_by = (0..r.u32()?)
+            .map(|_| Some((r.u128()?, r.u128()?)))
+            .collect::<Option<_>>()?;
+        s.layouts.push(LibraryLayout {
+            order,
+            names,
+            found_by,
+        });
     }
     for _ in 0..r.u32()? {
         let key = r.u128()?;
@@ -4120,7 +4193,8 @@ mod tests {
         s.libraries = vec![("x.lib".to_owned(), Some([5, 6, 7, 8]))];
         s.layouts = vec![LibraryLayout {
             order: 0x123,
-            names: vec![],
+            names: vec![(4, 5)],
+            found_by: vec![(6, 7)],
         }];
         s.kept = vec![(1, vec![1, 0, 1])];
         s.pch = vec![
@@ -4311,7 +4385,8 @@ mod tests {
         s.libraries = vec![("x.lib".to_owned(), None)];
         s.layouts = vec![LibraryLayout {
             order: 0xABC,
-            names: vec![1, 2],
+            names: vec![(1, 2)],
+            found_by: vec![],
         }];
         s.image = Some([4, 3, 2, 1]);
         s.stubs = Stubs::from_map(
@@ -4668,13 +4743,22 @@ mod tests {
         );
         let g = turbonop_archive::Archive::parse(&grown).unwrap();
         assert_eq!(library_layout(&g), layout);
-        // (Members in another order, or a name another's: another layout.)
+        // (A member moved, each name the first of the same one's: the same
+        // layout, as lib.exe's /REPLACE leaves it.)
         let moved = archive(
             &[(b"y.obj", b"b"), (b"x.obj", b"aa"), (b"x.obj", b"c")],
-            symbols,
+            &[(b"f", 1), (b"g", 0), (b"h", 2)],
         );
         let m = turbonop_archive::Archive::parse(&moved).unwrap();
-        assert_ne!(library_layout(&m).order, layout.order);
+        assert_eq!(library_layout(&m), layout);
+        // (Members of one name in another order: another order.)
+        let z = archive(
+            &[(b"x.obj", b"aa"), (b"y.obj", b"b"), (b"z.obj", b"c")],
+            symbols,
+        );
+        let z = library_layout(&turbonop_archive::Archive::parse(&z).unwrap());
+        assert_ne!(z.order, layout.order);
+        // (A name another's: those two members' names differ.)
         let renamed = archive(
             &[(b"x.obj", b"aa"), (b"y.obj", b"b"), (b"x.obj", b"c")],
             &[(b"f", 0), (b"g", 1), (b"h", 1)],
@@ -4682,8 +4766,12 @@ mod tests {
         let r = turbonop_archive::Archive::parse(&renamed).unwrap();
         let now = library_layout(&r);
         assert_eq!(now.order, layout.order);
-        assert_eq!(now.names[0], layout.names[0]);
-        assert_ne!(now.names[1], layout.names[1]);
-        assert_ne!(now.names[2], layout.names[2]);
+        let x0 = member_identity(b"x.obj", 0);
+        let y = member_identity(b"y.obj", 0);
+        let x1 = member_identity(b"x.obj", 1);
+        assert_eq!(now.names_of(x0), layout.names_of(x0));
+        assert_ne!(now.names_of(y), layout.names_of(y));
+        assert_ne!(now.names_of(x1), layout.names_of(x1));
+        assert!(now.names_of(member_identity(b"z.obj", 0)).is_none());
     }
 }

@@ -40,6 +40,9 @@ pub struct Patcher<'a> {
     /// The thunks of the imports a patch adds: each one's DLL's name (as
     /// its import descriptor has it), its name, its RVA.
     pub added_thunks: Vec<(Vec<u8>, Vec<u8>, u32)>,
+    /// The Rich header's padding now, if a recount changed it (its key
+    /// did): the PE header moved after it (see [`move_pe_header`]).
+    pub rich_padding: std::cell::Cell<Option<u32>>,
 }
 
 impl<'a> Patcher<'a> {
@@ -92,6 +95,7 @@ impl<'a> Patcher<'a> {
             removed_names: turbonop_hash::Set::default(),
             import_tables: Vec::new(),
             added_thunks: Vec::new(),
+            rich_padding: std::cell::Cell::new(None),
         }
     }
 
@@ -1114,8 +1118,24 @@ fn recounted(
     let is64 = u16_at(&head, opt) == 0x20B;
     let sections = usize::from(u16_at(&head, pe + 6));
     let file_align = u32_at(&head, opt + 36);
-    if rich::padding(key_now, entries.len(), sections, is64, file_align) != padding_was {
-        return Err("the Rich header's padding would change".to_owned());
+    // (Other padding, as the key now has it: the PE header and the section
+    // headers moved after it, if they still fit before the first section.)
+    let padding_now = rich::padding(key_now, entries.len(), sections, is64, file_align);
+    if padding_now != padding_was {
+        let optional = usize::from(u16_at(&head, pe + 20));
+        let end = rich_at + 8 + 8 * padding_now as usize + 24 + optional + 40 * sections;
+        let first = patcher
+            .last
+            .sections
+            .iter()
+            .map(|s| s.file_offset as usize)
+            .filter(|&o| o > 0)
+            .min()
+            .unwrap_or(0);
+        if end > first {
+            return Err("the Rich header's padding would change".to_owned());
+        }
+        patcher.rich_padding.set(Some(padding_now));
     }
     let mut rich_bytes = vec![0u8; rich_at + 8 - 0x80];
     rich::write(&mut rich_bytes, &entries, key_now);
@@ -3043,6 +3063,7 @@ pub fn relink(
         .filter(|(n, _)| patcher.added_symbols.contains_key(n))
         .cloned()
         .collect();
+    let rich_padding = patcher.rich_padding.get();
     drop(patcher);
     let moved_entries = syms.moved_entries(
         &moved_names
@@ -3135,6 +3156,9 @@ pub fn relink(
             _ => Ok(()),
         })
     };
+    if let Some(padding) = rich_padding {
+        move_pe_header(&mut image, padding)?;
+    }
     patch_headers(&mut image, stamp_now, &u.guid, u.age)?;
     image.flush().map_err(|e| e.to_string())?;
     drop(image);
@@ -3466,6 +3490,46 @@ fn patch_headers(
 }
 
 /// What a patch needs of the last image's headers.
+/// Moves the PE header, the optional header and the section headers to
+/// follow the Rich header and `padding` empty entries (as a full link
+/// places them, the padding following the key), the bytes they leave
+/// zero, and `e_lfanew` to them. Nothing in the image refers to where they
+/// are but `e_lfanew`; the headers' size is the same.
+fn move_pe_header(image: &mut std::fs::File, padding: u32) -> Result<(), String> {
+    use std::io::{Read as _, Seek, SeekFrom, Write as _};
+    let mut head = vec![0u8; 0x1000];
+    image
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| image.read_exact(&mut head))
+        .map_err(|e| e.to_string())?;
+    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
+    let pe = u32_at(&head, 0x3C) as usize;
+    let rich_at = (0x80..pe - 4)
+        .step_by(4)
+        .find(|&at| &head[at..at + 4] == b"Rich")
+        .ok_or("no Rich header")?;
+    let sections = usize::from(u16_at(&head, pe + 6));
+    let optional = usize::from(u16_at(&head, pe + 20));
+    let len = 24 + optional + 40 * sections;
+    let now = rich_at + 8 + 8 * padding as usize;
+    if pe + len > head.len() || now + len > head.len() {
+        return Err("the PE header past the first page".to_owned());
+    }
+    let block = head[pe..pe + len].to_vec();
+    let start = pe.min(now);
+    let end = (pe + len).max(now + len);
+    head[start..end].fill(0);
+    head[now..now + len].copy_from_slice(&block);
+    head[0x3C..0x40].copy_from_slice(&crate::n32(now).to_le_bytes());
+    image
+        .seek(SeekFrom::Start(0x3C))
+        .and_then(|_| image.write_all(&head[0x3C..0x40]))
+        .and_then(|_| image.seek(SeekFrom::Start(start as u64)))
+        .and_then(|_| image.write_all(&head[start..end]))
+        .map_err(|e| e.to_string())
+}
+
 struct ImageHead {
     /// Its entry point's RVA.
     entry: u32,

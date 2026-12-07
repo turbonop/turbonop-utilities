@@ -716,7 +716,7 @@ pub fn first_names<'a>(archive: &turbonop_archive::Archive<'a>) -> Vec<Vec<&'a [
 
 /// Each of the link's libraries' layout ([`library_layout`]), on every
 /// core; then none for each resource file (see [`State::layouts`]).
-fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
+pub(crate) fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
     let libraries: Vec<usize> = (0..r.library_paths.len()).collect();
     turbonop_par::map(&libraries, 1, |&i| {
         crate::inputs::read(&r.library_paths[i])

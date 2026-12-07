@@ -663,6 +663,78 @@ fn import_dlls(
     Ok(dlls)
 }
 
+/// Whether a full link with `config` would take the files the last link
+/// took, in its order, and import what the image imports, from its DLLs in
+/// their order: the resolver itself run on the link's inputs, its loaded
+/// objects (the command line's and the libraries' members) against the
+/// references' (`objects`, the last link's keys in their order), its
+/// imports against the image's DLLs (`dlls`: each one's names and their
+/// `__imp_` names, sorted, in the image's order, the delay-loaded ones
+/// last). Run only where a changed object's references change which
+/// members a link might take, or the DLLs' order.
+fn walk_the_same(
+    config: &crate::config::Config,
+    objects: &[crate::incremental::Id],
+    dlls: &[Vec<crate::incremental::Id>],
+) -> Result<crate::resolve::Resolved, String> {
+    use crate::incremental::stable_id;
+    use crate::resolve::FileKind;
+    let mut errors = Vec::new();
+    let r = crate::resolve::resolve(config.clone(), &mut errors)
+        .ok_or("its inputs don't resolve as a link's")?;
+    if errors.iter().any(|e| !e.warning) {
+        return Err("its inputs don't resolve as a link's".to_owned());
+    }
+    let now: Vec<crate::incremental::Id> = r
+        .files
+        .iter()
+        .filter(|f| matches!(f.kind, FileKind::Object { .. }))
+        .map(crate::incremental::object_key)
+        .collect();
+    if now != objects {
+        return Err("the library walk takes other members, or in another order".to_owned());
+    }
+    // (Each DLL's imports, in the order the link first takes one of each:
+    // the regular ones, then the delay-loaded ones.)
+    let mut regular: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
+    let mut delayed: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
+    for f in &r.files {
+        let FileKind::Import { import, delay, .. } = &f.kind else {
+            continue;
+        };
+        let list = if *delay { &mut delayed } else { &mut regular };
+        let dll = import.dll.to_ascii_lowercase();
+        let at = match list.iter().position(|d| d.0 == dll) {
+            Some(at) => at,
+            None => {
+                list.push((dll, Vec::new()));
+                list.len() - 1
+            }
+        };
+        if let Some(n) = import.import_name() {
+            list[at].1.push(stable_id(&[n]));
+            list[at].1.push(stable_id(&[&[&b"__imp_"[..], n].concat()]));
+        }
+    }
+    let now: Vec<Vec<crate::incremental::Id>> = regular
+        .into_iter()
+        .chain(delayed)
+        .map(|(_, mut names)| {
+            names.sort_unstable();
+            names.dedup();
+            names
+        })
+        .collect();
+    let mut was: Vec<Vec<crate::incremental::Id>> = dlls.to_vec();
+    for d in &mut was {
+        d.dedup();
+    }
+    if now != was {
+        return Err("its imports, or their DLLs' order, other than the image's".to_owned());
+    }
+    Ok(r)
+}
+
 /// How many of `libraries` (the state's: path and stamp) list `name` in
 /// their symbol tables.
 fn listed_by(
@@ -1142,6 +1214,11 @@ pub fn relink(
     // last link left out isn't in the image, and declines (a pinned relink
     // brings it back). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
+    // (Whether a changed object's references may change the library walk:
+    // the members taken, their order, the DLLs' order. Checked by the
+    // resolver itself, once every object is read: see `walk_the_same`.)
+    let mut walk_check = false;
+    let mut layouts_now: Option<Vec<crate::incremental::LibraryLayout>> = None;
     let added_key = added_object.as_deref().map(key_of);
     // (The names the added object defines, its discarded COMDATs' aside:
     // the other changed objects may refer to them, as they do in a full
@@ -1408,9 +1485,7 @@ pub fn relink(
                 .collect();
             let touched = |d: usize| imports.iter().any(|n| dlls[d].binary_search(n).is_ok());
             if first_then != first_now {
-                return Err(format!(
-                    "{p}: it refers anew, or no longer, to the first import of a DLL"
-                ));
+                walk_check = true;
             }
             if first_now.iter().any(|&d| touched(d)) {
                 // (Its first references to them, in its symbols' order.)
@@ -1429,9 +1504,7 @@ pub fn relink(
                     }
                 }
                 if seen != first_now {
-                    return Err(format!(
-                        "{p}: its first imports of DLLs in another order than the image's"
-                    ));
+                    walk_check = true;
                 }
             }
         }
@@ -1448,16 +1521,12 @@ pub fn relink(
                 .collect();
             for n in wanted {
                 if listed_by(&last.libraries, n)? != 1 {
-                    return Err(format!(
-                        "{p}: it refers anew to a library member's name another library lists"
-                    ));
+                    walk_check = true;
                 }
             }
         }
         if alone.is_none() {
-            return Err(format!(
-                "{p}: it refers anew, or no longer, to a library member's name"
-            ));
+            walk_check = true;
         }
         let kept_sorted: Vec<bool> = sections
             .iter()
@@ -1705,6 +1774,24 @@ pub fn relink(
         libraries_now.push((i, now));
     }
     lap("libraries checked");
+    if walk_check {
+        let refs = referred
+            .get_or_insert_with(|| {
+                crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link)
+            })
+            .as_ref()
+            .ok_or("no references of the last link")?;
+        let mut objects: Vec<(u32, crate::incremental::Id)> =
+            refs.objects.iter().map(|o| (o.order, o.key)).collect();
+        objects.sort_unstable();
+        let objects: Vec<crate::incremental::Id> = objects.into_iter().map(|o| o.1).collect();
+        let dlls = import_dlls(out, &last)?;
+        let walked = walk_the_same(config, &objects, &dlls)?;
+        // (The names whose lookups loaded each member, as this walk found
+        // them: the next patch's.)
+        layouts_now = Some(crate::incremental::library_layouts(&walked));
+        lap("the library walk checked");
+    }
     let mut patcher = Patcher::new(&last, &syms);
     lap("patcher");
     // Each changed section fits its room; its targets were in the image;
@@ -2891,6 +2978,11 @@ pub fn relink(
     }
     for id in &removed_places {
         last.places.remove(*id);
+        whole = true;
+    }
+    // (The library walk run again: its layouts, the state's.)
+    if let Some(layouts) = layouts_now.take() {
+        last.layouts = layouts;
         whole = true;
     }
     // (The TLS template's and initializer tables' last contribution's room,

@@ -624,6 +624,64 @@ impl ObjectDebug {
     }
 }
 
+/// The linker's `S_COMPILE3`, for the CodeView CPU `cpu` (CV_CFL_*).
+fn compile3(link: &mut ModuleStream, cpu: u16) {
+    let mut c = Vec::new();
+    c.extend_from_slice(&7u32.to_le_bytes()); // language: link
+    c.extend_from_slice(&cpu.to_le_bytes());
+    for v in [0u16, 0, 0, 0, 14, 52, 0, 0] {
+        c.extend_from_slice(&v.to_le_bytes());
+    }
+    c.extend_from_slice(b"turbonop-link\0");
+    link.add_record(0x113C, &c); // S_COMPILE3
+}
+
+/// `S_OBJNAME`: an object's name, no signature.
+fn objname(link: &mut ModuleStream, name: &[u8]) {
+    let mut b = 0u32.to_le_bytes().to_vec();
+    b.extend_from_slice(name);
+    b.push(0);
+    link.add_record(0x1101, &b); // S_OBJNAME
+}
+
+/// The CodeView CPU (CV_CFL_*) for a COFF machine.
+fn codeview_cpu(machine: u16) -> u16 {
+    match machine {
+        0x14C => 0x03,
+        0x1C4 => 0xF4,
+        0x8664 => 0xD0,
+        _ => 0xF6,
+    }
+}
+
+/// An import thunk's records in its DLL's `Import:` module (`module`):
+/// the DLL's name as an object's, the compiler's, the thunk (`S_THUNK32`,
+/// at `(segment, offset)`, `size` bytes, named `name`) and its end.
+fn thunk_symbols(
+    s: &mut ModuleStream,
+    cpu: u16,
+    dll: &[u8],
+    (segment, offset): (u16, u32),
+    size: u16,
+    name: &[u8],
+    module: u16,
+) {
+    objname(s, dll);
+    compile3(s, cpu);
+    let mut b = Vec::new();
+    for _ in 0..3 {
+        b.extend_from_slice(&0u32.to_le_bytes()); // parent, end, next
+    }
+    b.extend_from_slice(&offset.to_le_bytes());
+    b.extend_from_slice(&segment.to_le_bytes());
+    b.extend_from_slice(&size.to_le_bytes());
+    b.push(0); // ordinal: none
+    b.extend_from_slice(name);
+    b.push(0);
+    s.add_symbols(&record(0x1102, &b), &|t, _| t, &|t| t, module);
+    s.add_symbols(&record(0x0006, &[]), &|t, _| t, &|t| t, module);
+}
+
 /// A whole symbol record of `kind` and `body` (as a subsection holds it).
 fn record(kind: u16, body: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(4 + body.len());
@@ -1718,29 +1776,14 @@ pub fn build(
     let objects = modules.len();
     let dlls = l.dlls.len();
     let linker_module = objects + 2 * dlls;
-    let compile3 = |link: &mut ModuleStream| {
-        let mut c = Vec::new();
-        c.extend_from_slice(&7u32.to_le_bytes()); // language: link
-        // The CodeView CPU (CV_CFL_*), not the image's machine.
-        let cpu: u16 = match r.config.machine.unwrap_or(crate::config::Machine::X64) {
-            crate::config::Machine::X86 => 0x03,
-            crate::config::Machine::Arm => 0xF4,
-            crate::config::Machine::X64 => 0xD0,
-            _ => 0xF6,
-        };
-        c.extend_from_slice(&cpu.to_le_bytes());
-        for v in [0u16, 0, 0, 0, 14, 52, 0, 0] {
-            c.extend_from_slice(&v.to_le_bytes());
-        }
-        c.extend_from_slice(b"turbonop-link\0");
-        link.add_record(0x113C, &c); // S_COMPILE3
+    // The CodeView CPU (CV_CFL_*), not the image's machine.
+    let cpu: u16 = match r.config.machine.unwrap_or(crate::config::Machine::X64) {
+        crate::config::Machine::X86 => 0x03,
+        crate::config::Machine::Arm => 0xF4,
+        crate::config::Machine::X64 => 0xD0,
+        _ => 0xF6,
     };
-    let objname = |link: &mut ModuleStream, name: &[u8]| {
-        let mut b = 0u32.to_le_bytes().to_vec();
-        b.extend_from_slice(name);
-        b.push(0);
-        link.add_record(0x1101, &b); // S_OBJNAME
-    };
+    let compile3 = |link: &mut ModuleStream| compile3(link, cpu);
     let library_of = |f: u32| -> Vec<u8> {
         let n = &r.files[f as usize].name;
         full_path(n.rfind('(').map_or(n.as_str(), |p| &n[..p])).into_bytes()
@@ -1783,29 +1826,13 @@ pub fn build(
             let FileKind::Import { thunk: Some(g), .. } = r.files[f as usize].kind else {
                 continue;
             };
-            objname(&mut s, dll.name);
-            compile3(&mut s);
-            let (seg, off) = image.section_offset(chunk.rva);
-            let mut b = Vec::new();
-            for _ in 0..3 {
-                b.extend_from_slice(&0u32.to_le_bytes()); // parent, end, next
-            }
-            b.extend_from_slice(&off.to_le_bytes());
-            b.extend_from_slice(&seg.to_le_bytes());
-            b.extend_from_slice(&u16::try_from(chunk.size).unwrap_or(0).to_le_bytes());
-            b.push(0); // ordinal: none
-            b.extend_from_slice(r.globals[g as usize].name);
-            b.push(0);
-            s.add_symbols(
-                &record(0x1102, &b),
-                &|t, _| t,
-                &|t| t,
-                crate::n16(objects + dlls + d),
-            );
-            s.add_symbols(
-                &record(0x0006, &[]),
-                &|t, _| t,
-                &|t| t,
+            thunk_symbols(
+                &mut s,
+                cpu,
+                dll.name,
+                image.section_offset(chunk.rva),
+                u16::try_from(chunk.size).unwrap_or(0),
+                r.globals[g as usize].name,
                 crate::n16(objects + dlls + d),
             );
         }
@@ -1861,10 +1888,21 @@ pub fn build(
             if chunk.size == 0 {
                 continue;
             }
+            // (A DLL's lookup and address tables: its entries and their
+            // terminator, not the null slots the incremental layout leaves
+            // after them for the imports a patch adds.)
+            let size = match chunk.kind {
+                ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
+                    l.dlls.get(d as usize).map_or(chunk.size, |dll| {
+                        crate::n32((dll.imports.len() + 1) * 8).min(chunk.size)
+                    })
+                }
+                _ => chunk.size,
+            };
             contribs.push(Contrib {
                 section,
                 offset: chunk.rva - sec.rva,
-                size: chunk.size,
+                size,
                 characteristics,
                 module,
                 data_crc: 0,
@@ -2721,6 +2759,45 @@ pub fn build_patch(
         info.c13_bytes = b.stream.c13_bytes();
         fresh.insert(i, (info, b.stream.finish(), globals));
     }
+    // (The thunks of the imports added: each one's records after its DLL's
+    // `Import:` module's others, and a contribution of that module's.)
+    let mut thunk_dlls: Vec<&[u8]> = patcher.added_thunks.iter().map(|t| &t.0[..]).collect();
+    thunk_dlls.sort_unstable();
+    thunk_dlls.dedup();
+    for dll in thunk_dlls {
+        let name = [&b"Import:"[..], dll].concat();
+        let i = dbi
+            .modules()
+            .iter()
+            .position(|m| m.name == name.as_slice())
+            .ok_or("an import added to a DLL the PDB has no module of")?;
+        let om = &dbi.modules()[i];
+        let m = crate::n16(i);
+        let mut s = ModuleStream::default();
+        if let Some(old) = om.stream().and_then(|x| msf.stream(x).ok()) {
+            let end = (om.header.sym_byte_size.get() as usize).min(old.len());
+            s.add_symbols(old.get(4..end).unwrap_or(&[]), &|t, _| t, &|t| t, m);
+        }
+        for (_, thunk, rva) in patcher.added_thunks.iter().filter(|t| t.0 == dll) {
+            let (k, sec) = patcher
+                .last
+                .sections
+                .iter()
+                .enumerate()
+                .find(|(_, x)| *rva >= x.rva && *rva < x.rva + x.raw_size)
+                .ok_or("an added thunk outside every section")?;
+            let at = (crate::n16(k + 1), rva - sec.rva);
+            thunk_symbols(&mut s, codeview_cpu(machine), dll, at, 6, thunk, m);
+            added_contribs.push((*rva, 6, sec.characteristics, m));
+        }
+        let info = ModuleInfo {
+            name,
+            obj: om.object_name.to_vec(),
+            sym_bytes: s.sym_bytes(),
+            ..ModuleInfo::default()
+        };
+        fresh.insert(i, (info, s.finish(), Vec::new()));
+    }
     for k in unknown {
         warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
     }
@@ -2797,6 +2874,14 @@ pub fn build_patch(
             }
         })
         .collect();
+    // (The import tables a patch adds entries to: as far as their
+    // terminators now.)
+    for c in &mut contribs {
+        let rva = section_rva(c.section) + c.offset;
+        if let Some(&(_, size)) = patcher.import_tables.iter().find(|t| t.0 == rva) {
+            c.size = size;
+        }
+    }
     // (Removed sections' contributions left out.)
     if !patcher.removed.is_empty() {
         contribs.retain(|c| {

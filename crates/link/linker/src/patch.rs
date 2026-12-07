@@ -33,6 +33,16 @@ pub struct Patcher<'a> {
     /// defined (each one's identity).
     pub removed: Vec<(u32, u32)>,
     pub removed_names: turbonop_hash::Set<crate::incremental::Id>,
+    /// The DLLs' import lookup and address tables a patch adds entries to:
+    /// each one's RVA and its entries' size now, its terminator's among
+    /// them (their PDB contributions').
+    pub import_tables: Vec<(u32, u32)>,
+    /// The thunks of the imports a patch adds: each one's DLL's name (as
+    /// its import descriptor has it), its name, its RVA.
+    pub added_thunks: Vec<(Vec<u8>, Vec<u8>, u32)>,
+    /// The Rich header's padding now, if a recount changed it (its key
+    /// did): the PE header moved after it (see [`move_pe_header`]).
+    pub rich_padding: std::cell::Cell<Option<u32>>,
 }
 
 impl<'a> Patcher<'a> {
@@ -83,6 +93,9 @@ impl<'a> Patcher<'a> {
             added_symbols: turbonop_hash::Map::default(),
             removed: Vec::new(),
             removed_names: turbonop_hash::Set::default(),
+            import_tables: Vec::new(),
+            added_thunks: Vec::new(),
+            rich_padding: std::cell::Cell::new(None),
         }
     }
 
@@ -676,7 +689,7 @@ fn walk_the_same(
     config: &crate::config::Config,
     objects: &[crate::incremental::Id],
     dlls: &[Vec<crate::incremental::Id>],
-) -> Result<crate::resolve::Resolved, String> {
+) -> Result<(crate::resolve::Resolved, Vec<NewImport>), String> {
     use crate::incremental::stable_id;
     use crate::resolve::FileKind;
     let mut errors = Vec::new();
@@ -698,8 +711,17 @@ fn walk_the_same(
     // the regular ones, then the delay-loaded ones.)
     let mut regular: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
     let mut delayed: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
+    // (Each import, its DLL's place among the regular ones, its name, its
+    // hint, its thunk's name (a function's), whether it's delay-loaded.)
+    let mut imports: Vec<(NewImport, bool)> = Vec::new();
     for f in &r.files {
-        let FileKind::Import { import, delay, .. } = &f.kind else {
+        let FileKind::Import {
+            import,
+            delay,
+            thunk,
+            ..
+        } = &f.kind
+        else {
             continue;
         };
         let list = if *delay { &mut delayed } else { &mut regular };
@@ -714,6 +736,15 @@ fn walk_the_same(
         if let Some(n) = import.import_name() {
             list[at].1.push(stable_id(&[n]));
             list[at].1.push(stable_id(&[&[&b"__imp_"[..], n].concat()]));
+            imports.push((
+                NewImport {
+                    dll: at,
+                    name: n.to_vec(),
+                    hint: import.ordinal_or_hint,
+                    thunk: thunk.map(|g| r.globals[g as usize].name.to_vec()),
+                },
+                *delay,
+            ));
         }
     }
     let now: Vec<Vec<crate::incremental::Id>> = regular
@@ -729,10 +760,166 @@ fn walk_the_same(
     for d in &mut was {
         d.dedup();
     }
-    if now != was {
-        return Err("its imports, or their DLLs' order, other than the image's".to_owned());
+    // (The same DLLs, in their order, each with every import it had; the
+    // regular ones' imports more, by name: added to their tables.)
+    let other = || "its imports, or their DLLs' order, other than the image's".to_owned();
+    if now.len() != was.len() {
+        return Err(other());
     }
-    Ok(r)
+    let mut added: Vec<NewImport> = Vec::new();
+    for (d, (n, w)) in now.iter().zip(&was).enumerate() {
+        if w.iter().any(|x| n.binary_search(x).is_err()) {
+            return Err(other());
+        }
+        if n.len() == w.len() {
+            continue;
+        }
+        for (imp, delay) in &imports {
+            if imp.dll != d || *delay || w.binary_search(&stable_id(&[&imp.name])).is_ok() {
+                continue;
+            }
+            added.push(imp.clone());
+        }
+    }
+    // (Each import added is a regular one, by name.)
+    let counted: usize = now
+        .iter()
+        .zip(&was)
+        .map(|(n, w)| (n.len() - w.len()) / 2)
+        .sum();
+    if counted != added.len() {
+        return Err(other());
+    }
+    Ok((r, added))
+}
+
+/// One of the image's regular import descriptors' tables (see
+/// [`import_room`]): its lookup and address tables' RVAs, its entries,
+/// and the slots each table has before the next thing (its terminator
+/// among them).
+struct ImportTables {
+    /// The DLL's name, as the descriptor names it.
+    name: Vec<u8>,
+    lookup: u32,
+    addresses: u32,
+    entries: u32,
+    slots: u32,
+}
+
+/// The image's room for imports a patch adds: each regular DLL's tables,
+/// in the descriptors' order, and the free span after the hint/name
+/// entries and DLL names (to the end of their section's file data), from
+/// the image itself (the incremental layout leaves null slots after each
+/// table and room after the names).
+fn import_room(
+    out: &std::path::Path,
+    last: &State,
+) -> Result<(Vec<ImportTables>, (u32, u32)), String> {
+    let b = std::fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let bad = || "the last image's imports aren't read".to_owned();
+    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+    let u32_at = |at: usize| {
+        b.get(at..at + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    };
+    let u64_at = |at: usize| {
+        b.get(at..at + 8)
+            .map(|x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
+    };
+    let section_of = |rva: u32| {
+        last.sections
+            .iter()
+            .find(|s| rva >= s.rva && rva < s.rva + s.raw_size.max(1))
+    };
+    let at = |rva: u32| -> Option<usize> {
+        let s = section_of(rva)?;
+        usize::try_from(rva - s.rva + s.file_offset).ok()
+    };
+    // (A string's end, its terminator and the even padding after it.)
+    let string_end = |rva: u32| -> Option<u32> {
+        let o = at(rva)?;
+        let n = b.get(o..)?.iter().position(|&c| c == 0)?;
+        Some((rva + crate::n32(n) + 2) & !1)
+    };
+    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
+    let opt = pe + 24;
+    if u16_at(opt).ok_or_else(bad)? != 0x20B {
+        return Err("imports added to a 32-bit image".to_owned());
+    }
+    let dirs = opt + 112;
+    let dir = u32_at(dirs + 8).ok_or_else(bad)?;
+    let mut o = at(dir).ok_or_else(bad)?;
+    let mut tables: Vec<ImportTables> = Vec::new();
+    let mut names_start = u32::MAX;
+    let mut names_end = 0u32;
+    loop {
+        let (lookup, name, addresses) = (
+            u32_at(o).ok_or_else(bad)?,
+            u32_at(o + 12).ok_or_else(bad)?,
+            u32_at(o + 16).ok_or_else(bad)?,
+        );
+        if lookup == 0 && name == 0 {
+            break;
+        }
+        names_start = names_start.min(name);
+        names_end = names_end.max(string_end(name).ok_or_else(bad)?);
+        let mut entries = 0u32;
+        loop {
+            let e = u64_at(at(lookup + 8 * entries).ok_or_else(bad)?).ok_or_else(bad)?;
+            if e == 0 {
+                break;
+            }
+            if e >> 63 == 0 {
+                let hint = u32::try_from(e).map_err(|_| bad())?;
+                names_start = names_start.min(hint);
+                names_end = names_end.max(string_end(hint + 2).ok_or_else(bad)?);
+            }
+            entries += 1;
+        }
+        let dll = {
+            let o = at(name).ok_or_else(bad)?;
+            let n = b
+                .get(o..)
+                .and_then(|x| x.iter().position(|&c| c == 0))
+                .ok_or_else(bad)?;
+            b[o..o + n].to_vec()
+        };
+        tables.push(ImportTables {
+            name: dll,
+            lookup,
+            addresses,
+            entries,
+            slots: 0,
+        });
+        o += 20;
+    }
+    // (Each table's slots: as far as the next table, or the names.)
+    let mut starts: Vec<u32> = tables
+        .iter()
+        .flat_map(|t| [t.lookup, t.addresses])
+        .chain([names_start])
+        .collect();
+    starts.sort_unstable();
+    for t in &mut tables {
+        let next = |x: u32| starts.iter().copied().find(|&s| s > x).unwrap_or(x);
+        let slots = |x: u32| (next(x) - x) / 8;
+        t.slots = slots(t.lookup).min(slots(t.addresses));
+    }
+    let s = section_of(names_start).ok_or_else(bad)?;
+    Ok((tables, (names_end, s.rva + s.raw_size)))
+}
+
+/// An import a patch adds to a DLL the image imports from (see
+/// [`walk_the_same`]): the DLL's place among the image's import
+/// descriptors, the name it's imported by, its hint, and its thunk's name
+/// (a function's: link.exe keeps a thunk for each one an incremental link
+/// loads, called or not).
+#[derive(Clone)]
+struct NewImport {
+    dll: usize,
+    name: Vec<u8>,
+    hint: u16,
+    thunk: Option<Vec<u8>>,
 }
 
 /// How many of `libraries` (the state's: path and stamp) list `name` in
@@ -850,18 +1037,53 @@ fn reloc_placeholders(reloc: &[u8]) -> Vec<(u32, usize)> {
     out
 }
 
-/// The writes that count `object`, added after the last link's objects,
-/// in the image's Rich header and its VC_FEATURE debug record, as a full
-/// link with it counts. A full link's walk for the Rich header starts with
-/// the command line's last object: the added one's compiler's entry moves
-/// to the end (before the linker's own), one more. Declines (an error) if
-/// its compiler has no entry (the header would grow), if the entries'
-/// padding would change with the key (the PE header would move), or if the
-/// image counts resources or exports (they come first in the walk).
+/// The writes that count `object`, added after the last link's objects, in
+/// the Rich header and the VC_FEATURE record (see [`recounted`]), and
+/// `imports` imports added (one recount: each reads the image as it was).
 fn added_object_counts(
     image: &mut std::fs::File,
     patcher: &Patcher<'_>,
     object: &Object,
+    imports: u32,
+) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    // (The walk starts with the command line's last object: its compiler's
+    // entry moves to the end, one more.)
+    let edit = |entries: &mut Vec<(u32, u32)>, id: u32| -> Result<(), String> {
+        if imports > 0 {
+            entries
+                .iter_mut()
+                .find(|e| e.0 == crate::rich::IMPORT)
+                .ok_or("the Rich header counts no imports")?
+                .1 += imports;
+        }
+        let i = entries
+            .iter()
+            .position(|e| e.0 == id)
+            .ok_or("its compiler not in the Rich header")?;
+        let (_, count) = entries.remove(i);
+        entries.push((id, count + 1));
+        Ok(())
+    };
+    recounted(image, patcher, object.comp_id, object.feat_00, &edit, true)
+}
+
+/// An edit of the Rich header's entries (the linker's aside), given the
+/// object's compiler.
+type RichEdit<'a> = dyn Fn(&mut Vec<(u32, u32)>, u32) -> Result<(), String> + 'a;
+
+/// The writes that recount the image's Rich header (its entries, but the
+/// linker's last, through `edit`, given the object's compiler) and its
+/// VC_FEATURE record (the object's counts `added`, or taken away),
+/// as a full link counts them. Declines (an error) if the entries' padding
+/// would change with the key (the PE header would move), or if the image
+/// counts resources or exports (they come first in the walk).
+fn recounted(
+    image: &mut std::fs::File,
+    patcher: &Patcher<'_>,
+    comp_id: Option<u32>,
+    feat_00: Option<u32>,
+    edit: &RichEdit<'_>,
+    added: bool,
 ) -> Result<Vec<(usize, Vec<u8>)>, String> {
     use crate::rich;
     use std::io::{Read as _, Seek, SeekFrom};
@@ -896,22 +1118,33 @@ fn added_object_counts(
     {
         return Err("its Rich header counts resources or exports".to_owned());
     }
-    let id = object.comp_id.unwrap_or(0);
+    let id = comp_id.unwrap_or(0);
     let linker = entries.pop().ok_or("no Rich header")?;
-    let i = entries
-        .iter()
-        .position(|e| e.0 == id)
-        .ok_or("its compiler not in the Rich header")?;
-    let (_, count) = entries.remove(i);
-    entries.push((id, count + 1));
+    edit(&mut entries, id)?;
     entries.push(linker);
     let key_now = rich::key(&crate::write::dos_header(), &entries);
     let opt = pe + 24;
     let is64 = u16_at(&head, opt) == 0x20B;
     let sections = usize::from(u16_at(&head, pe + 6));
     let file_align = u32_at(&head, opt + 36);
-    if rich::padding(key_now, entries.len(), sections, is64, file_align) != padding_was {
-        return Err("the Rich header's padding would change".to_owned());
+    // (Other padding, as the key now has it: the PE header and the section
+    // headers moved after it, if they still fit before the first section.)
+    let padding_now = rich::padding(key_now, entries.len(), sections, is64, file_align);
+    if padding_now != padding_was {
+        let optional = usize::from(u16_at(&head, pe + 20));
+        let end = rich_at + 8 + 8 * padding_now as usize + 24 + optional + 40 * sections;
+        let first = patcher
+            .last
+            .sections
+            .iter()
+            .map(|s| s.file_offset as usize)
+            .filter(|&o| o > 0)
+            .min()
+            .unwrap_or(0);
+        if end > first {
+            return Err("the Rich header's padding would change".to_owned());
+        }
+        patcher.rich_padding.set(Some(padding_now));
     }
     let mut rich_bytes = vec![0u8; rich_at + 8 - 0x80];
     rich::write(&mut rich_bytes, &entries, key_now);
@@ -937,9 +1170,14 @@ fn added_object_counts(
                     .seek(SeekFrom::Start(u64::from(data_at)))
                     .and_then(|_| image.read_exact(&mut data))
                     .map_err(|e| e.to_string())?;
-                let add = crate::write::vc_feature_counts(object.comp_id, object.feat_00);
-                for (k, n) in add.iter().enumerate() {
-                    let v = u32_at(&data, 4 * k).wrapping_add(*n);
+                let counts = crate::write::vc_feature_counts(comp_id, feat_00);
+                for (k, n) in counts.iter().enumerate() {
+                    let was = u32_at(&data, 4 * k);
+                    let v = if added {
+                        was.wrapping_add(*n)
+                    } else {
+                        was.wrapping_sub(*n)
+                    };
                     data[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
                 }
                 out.push((data_at as usize, data.to_vec()));
@@ -1219,6 +1457,8 @@ pub fn relink(
     // resolver itself, once every object is read: see `walk_the_same`.)
     let mut walk_check = false;
     let mut layouts_now: Option<Vec<crate::incremental::LibraryLayout>> = None;
+    // (The imports the walk adds: see `NewImport`.)
+    let mut new_imports: Vec<NewImport> = Vec::new();
     let added_key = added_object.as_deref().map(key_of);
     // (The names the added object defines, its discarded COMDATs' aside:
     // the other changed objects may refer to them, as they do in a full
@@ -1444,6 +1684,13 @@ pub fn relink(
                     .is_none_or(|x| x.target == Target::None)
                 && added_defines.binary_search(&id).is_err()
             {
+                // (An import the image hasn't: the walk run again, which
+                // finds its member; added to its DLL's tables if it's a
+                // DLL the image imports from.)
+                if sym.name.starts_with(b"__imp_") {
+                    walk_check = true;
+                    continue;
+                }
                 return Err(format!(
                     "{p}: a reference to what the last image hadn't ({})",
                     String::from_utf8_lossy(sym.name)
@@ -1470,6 +1717,11 @@ pub fn relink(
             for n in imports {
                 if !dlls.iter().any(|d| d.binary_search(n).is_ok()) {
                     return Err(format!("{p}: it refers anew to an import the image hasn't"));
+                }
+                // (An import it no longer refers to: the walk may not take
+                // it, or take its DLL's first import later; checked.)
+                if !names.contains(n) {
+                    walk_check = true;
                 }
             }
             // (Before: the DLLs it was the first to import from, by its
@@ -1786,13 +2038,82 @@ pub fn relink(
         objects.sort_unstable();
         let objects: Vec<crate::incremental::Id> = objects.into_iter().map(|o| o.1).collect();
         let dlls = import_dlls(out, &last)?;
-        let walked = walk_the_same(config, &objects, &dlls)?;
+        let (walked, imports) = walk_the_same(config, &objects, &dlls)?;
+        new_imports = imports;
         // (The names whose lookups loaded each member, as this walk found
         // them: the next patch's.)
         layouts_now = Some(crate::incremental::library_layouts(&walked));
         lap("the library walk checked");
     }
     let mut patcher = Patcher::new(&last, &syms);
+    // (The imports the walk adds: each one's lookup and address entries in
+    // its DLL's next null slots, its hint/name entry after the names;
+    // `__imp_` its address entry, a public. Written with the rest.)
+    let mut import_writes: Vec<(usize, Vec<u8>)> = Vec::new();
+    // (Their thunks, placed with the added sections: each one's DLL's
+    // name, its name, its address entry.)
+    let mut new_thunks: Vec<(Vec<u8>, Vec<u8>, u32)> = Vec::new();
+    if !new_imports.is_empty() {
+        let (tables, (mut names_at, names_end)) = import_room(out, &last)?;
+        let mut used: Vec<u32> = tables.iter().map(|t| t.entries).collect();
+        for imp in &new_imports {
+            let t = tables
+                .get(imp.dll)
+                .ok_or("an import added to a DLL the image hasn't")?;
+            let k = used[imp.dll];
+            if k + 2 > t.slots {
+                return Err("no room in a DLL's import tables".to_owned());
+            }
+            let mut entry = imp.hint.to_le_bytes().to_vec();
+            entry.extend_from_slice(&imp.name);
+            entry.push(0);
+            if entry.len() % 2 == 1 {
+                entry.push(0);
+            }
+            let len = crate::n32(entry.len());
+            if names_at + len > names_end {
+                return Err("no room for an added import's name".to_owned());
+            }
+            let value = u64::from(names_at).to_le_bytes().to_vec();
+            for table in [t.lookup, t.addresses] {
+                let at = patcher
+                    .file_offset(table + 8 * k)
+                    .ok_or("an import table outside the image's file")?;
+                import_writes.push((at, value.clone()));
+            }
+            let at = patcher
+                .file_offset(names_at)
+                .ok_or("the import names outside the image's file")?;
+            import_writes.push((at, entry));
+            let symbol = [&b"__imp_"[..], &imp.name].concat();
+            patcher
+                .moved_symbols
+                .insert(symbol.clone(), t.addresses + 8 * k);
+            patcher.added_symbols.insert(symbol, 0);
+            if let Some(thunk) = &imp.thunk {
+                new_thunks.push((t.name.clone(), thunk.clone(), t.addresses + 8 * k));
+            }
+            names_at += len;
+            used[imp.dll] += 1;
+        }
+        for (t, &n) in tables.iter().zip(&used) {
+            if n != t.entries {
+                for table in [t.lookup, t.addresses] {
+                    patcher.import_tables.push((table, 8 * (n + 1)));
+                }
+                // (The address table's terminator, a public, after them.)
+                let stem = t
+                    .name
+                    .iter()
+                    .rposition(|&c| c == b'.')
+                    .map_or(&t.name[..], |p| &t.name[..p]);
+                patcher.moved_symbols.insert(
+                    [&b"\x7f"[..], stem, b"_NULL_THUNK_DATA"].concat(),
+                    t.addresses + 8 * n,
+                );
+            }
+        }
+    }
     lap("patcher");
     // Each changed section fits its room; its targets were in the image;
     // its base relocations are where they were.
@@ -2283,6 +2604,37 @@ pub fn relink(
             patcher.added_symbols.insert(sym.name.to_vec(), flags);
         }
     }
+    // (The added imports' thunks: in the tail of `.text`, packed, as a
+    // full link packs them among the code; each one `jmp [its address
+    // entry]`, its name a function's public.)
+    if !new_thunks.is_empty() {
+        let no_room = || "no room for an added import's thunk".to_owned();
+        let i = last
+            .sections
+            .iter()
+            .position(|x| x.name == b".text")
+            .ok_or_else(no_room)?;
+        let x = &last.sections[i];
+        let end = last
+            .sections
+            .get(i + 1)
+            .map_or(x.rva + x.raw_size, |n| n.rva.min(x.rva + x.raw_size));
+        for (dll, thunk, slot) in new_thunks {
+            let at = tails[i];
+            if at + 6 > end {
+                return Err(no_room());
+            }
+            tails[i] = at + 6;
+            let rel = slot.wrapping_sub(at + 6);
+            let mut code = vec![0xFF, 0x25];
+            code.extend_from_slice(&rel.to_le_bytes());
+            let o = patcher.file_offset(at).ok_or_else(no_room)?;
+            import_writes.push((o, code));
+            patcher.moved_symbols.insert(thunk.clone(), at);
+            patcher.added_symbols.insert(thunk.clone(), 2);
+            patcher.added_thunks.push((dll, thunk, at));
+        }
+    }
     // Removed: their places given up, their names gone.
     let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
     for r in &changed {
@@ -2404,6 +2756,10 @@ pub fn relink(
         .moved_symbols
         .keys()
         .filter(|n| !patcher.added_symbols.contains_key(*n))
+        // (A DLL's `\x7f..._NULL_THUNK_DATA`, its address table's
+        // terminator, moved by the imports added: a public only; the
+        // import tables are the link's own, and no section refers to it.)
+        .filter(|n| !(n.starts_with(b"\x7f") && n.ends_with(b"_NULL_THUNK_DATA")))
         .filter(|n| syms.place(n).is_some_and(|x| x.stub.is_none()))
         .collect();
     let mut dependents: Vec<String> = Vec::new();
@@ -2503,9 +2859,46 @@ pub fn relink(
         }
     }
     // (The object added: the Rich header's and the VC_FEATURE record's
-    // counts with it, as a full link counts them.)
-    if let Some(r) = changed.iter().find(|r| Some(r.key) == added_key) {
-        writes.extend(added_object_counts(&mut image, &patcher, &r.object)?);
+    // counts with it, as a full link counts them; the imports added with
+    // them, in the same recount.)
+    let added_object = changed.iter().find(|r| Some(r.key) == added_key);
+    if let Some(r) = added_object {
+        let n = crate::n32(new_imports.len());
+        writes.extend(added_object_counts(&mut image, &patcher, &r.object, n)?);
+    }
+    // (The imports added: their entries; and the Rich header counts them.
+    // Their names, a library's members' now, in the references: an object
+    // that no longer refers to one is checked as for the image's others.)
+    if !new_imports.is_empty() {
+        writes.append(&mut import_writes);
+        if let Some(Some(r)) = referred.as_mut() {
+            for imp in &new_imports {
+                let imp_name = [&b"__imp_"[..], &imp.name].concat();
+                let names = [
+                    Some(&imp.name[..]),
+                    Some(&imp_name[..]),
+                    imp.thunk.as_deref(),
+                ];
+                for n in names.into_iter().flatten() {
+                    let id = stable_id(&[n]);
+                    if let Err(at) = r.members.binary_search(&id) {
+                        r.members.insert(at, id);
+                    }
+                }
+            }
+        }
+    }
+    if !new_imports.is_empty() && added_object.is_none() {
+        let n = crate::n32(new_imports.len());
+        let edit = |entries: &mut Vec<(u32, u32)>, _: u32| -> Result<(), String> {
+            let e = entries
+                .iter_mut()
+                .find(|e| e.0 == crate::rich::IMPORT)
+                .ok_or("the Rich header counts no imports")?;
+            e.1 += n;
+            Ok(())
+        };
+        writes.extend(recounted(&mut image, &patcher, None, None, &edit, true)?);
     }
     // (The added sections' base relocations: blocks of their own after the
     // last ones, in `.reloc`'s room; the directory, and the section, that
@@ -2707,6 +3100,7 @@ pub fn relink(
         .filter(|(n, _)| patcher.added_symbols.contains_key(n))
         .cloned()
         .collect();
+    let rich_padding = patcher.rich_padding.get();
     drop(patcher);
     let moved_entries = syms.moved_entries(
         &moved_names
@@ -2799,6 +3193,9 @@ pub fn relink(
             _ => Ok(()),
         })
     };
+    if let Some(padding) = rich_padding {
+        move_pe_header(&mut image, padding)?;
+    }
     patch_headers(&mut image, stamp_now, &u.guid, u.age)?;
     image.flush().map_err(|e| e.to_string())?;
     drop(image);
@@ -3130,6 +3527,46 @@ fn patch_headers(
 }
 
 /// What a patch needs of the last image's headers.
+/// Moves the PE header, the optional header and the section headers to
+/// follow the Rich header and `padding` empty entries (as a full link
+/// places them, the padding following the key), the bytes they leave
+/// zero, and `e_lfanew` to them. Nothing in the image refers to where they
+/// are but `e_lfanew`; the headers' size is the same.
+fn move_pe_header(image: &mut std::fs::File, padding: u32) -> Result<(), String> {
+    use std::io::{Read as _, Seek, SeekFrom, Write as _};
+    let mut head = vec![0u8; 0x1000];
+    image
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| image.read_exact(&mut head))
+        .map_err(|e| e.to_string())?;
+    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
+    let pe = u32_at(&head, 0x3C) as usize;
+    let rich_at = (0x80..pe - 4)
+        .step_by(4)
+        .find(|&at| &head[at..at + 4] == b"Rich")
+        .ok_or("no Rich header")?;
+    let sections = usize::from(u16_at(&head, pe + 6));
+    let optional = usize::from(u16_at(&head, pe + 20));
+    let len = 24 + optional + 40 * sections;
+    let now = rich_at + 8 + 8 * padding as usize;
+    if pe + len > head.len() || now + len > head.len() {
+        return Err("the PE header past the first page".to_owned());
+    }
+    let block = head[pe..pe + len].to_vec();
+    let start = pe.min(now);
+    let end = (pe + len).max(now + len);
+    head[start..end].fill(0);
+    head[now..now + len].copy_from_slice(&block);
+    head[0x3C..0x40].copy_from_slice(&crate::n32(now).to_le_bytes());
+    image
+        .seek(SeekFrom::Start(0x3C))
+        .and_then(|_| image.write_all(&head[0x3C..0x40]))
+        .and_then(|_| image.seek(SeekFrom::Start(start as u64)))
+        .and_then(|_| image.write_all(&head[start..end]))
+        .map_err(|e| e.to_string())
+}
+
 struct ImageHead {
     /// Its entry point's RVA.
     entry: u32,

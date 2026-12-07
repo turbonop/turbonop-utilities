@@ -34,10 +34,14 @@ leave this list when they ship.
       command line before the default libraries: KERNEL32 first if an
       object imports from it, last if only the CRT's members do), not the
       first importer's place, and not fixed.
-    - Then new imports: room for more entries in each DLL's lookup and
-      address tables (null slots after each) and in the hint/name table;
-      the import member taken as above, its entries written, `__imp_`
-      published, its PDB contributions.
+    - New imports, done (2026-12-07): 16 null slots after each DLL's
+      lookup and address entries and 1 KB after the hint/names; a patch
+      writes an import the walk adds to a DLL the image imports from, its
+      thunk in `.text`'s tail and its `Import:` module's records; the Rich
+      header recounted, the PE header moved if the padding changes. Fuzz:
+      7,431/7,436 of 7,936 steps patched (7,360/7,378 before), 0 failed.
+      Left: imports of a DLL new to the image, or that reorder the DLLs
+      (~25 a run); removing an import (declined: the walk checks it).
     - An object removed (branch patch-removed, parked: correct, 0 failed,
       but none of the fuzzer's removals patch): its .rdata$voltmd piece
       (the volatile metadata table) and its winning copies of shared

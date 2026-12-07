@@ -2329,11 +2329,16 @@ impl Layout {
                     continue;
                 };
                 let table = &end[..end.len() - 1];
+                // (The piece that ends last: in a pinned relink, a piece a
+                // patch put in the room is there, whatever its group.)
                 let Some(&c) = s.groups[..at]
                     .iter()
                     .filter(|g| g.0.starts_with(table))
                     .flat_map(|g| &g.1)
-                    .last()
+                    .max_by_key(|&&c| {
+                        let chunk = &self.chunks[c as usize];
+                        chunk.rva + chunk.size
+                    })
                 else {
                     continue;
                 };

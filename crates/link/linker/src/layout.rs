@@ -1284,7 +1284,15 @@ pub fn layout(
     let mut dll_name_offsets = Vec::new();
     if !dlls.is_empty() {
         let data = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
-        let table = |n: usize| u32::try_from((n + 1) * 8).unwrap_or(u32::MAX);
+        // (In the incremental layout, null slots after each DLL's entries:
+        // room for the imports a patch adds; the loader stops at the first
+        // null.)
+        let room = if config.turbonop.incremental {
+            IMPORT_ROOM
+        } else {
+            0
+        };
+        let table = |n: usize| u32::try_from((n + 1 + room) * 8).unwrap_or(u32::MAX);
         // The DLLs' entries (`.idata$2`, from each import descriptor), and
         // the null entry after them (`.idata$3`, the null import
         // descriptor's): link.exe's groups.
@@ -1388,6 +1396,10 @@ pub fn layout(
                 dll_name_offsets[n] = at;
                 at += (crate::n32(dll.name.len()) + 1 + 1) & !1;
             }
+        }
+        // (And room after the names, for added imports' hint/name entries.)
+        if config.turbonop.incremental {
+            at += IMPORT_NAMES_ROOM;
         }
         add(
             b".idata$6",
@@ -2398,6 +2410,14 @@ impl Layout {
 /// The least room after a contribution of uninitialized data in the
 /// incremental layout.
 const UNINITIALIZED_ROOM: u32 = 16;
+
+/// The null slots after each DLL's import lookup and address entries in
+/// the incremental layout: imports a patch may add to the DLL.
+const IMPORT_ROOM: usize = 16;
+
+/// The room after the import names in the incremental layout, in bytes:
+/// added imports' hint/name entries.
+const IMPORT_NAMES_ROOM: u32 = 1024;
 
 /// The least room at the TLS template's end in the incremental layout:
 /// a few variables' worth.

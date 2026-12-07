@@ -2215,7 +2215,28 @@ pub fn relink(
                 .zip(&gone.plain)
                 .any(|(&k, &plain)| k && !plain)
             {
-                return Err(format!("{p}: removed, with a section of a table"));
+                // (Which, if the object is still there to read: its kept
+                // sections no patch may drop, by name.)
+                let mut names: Vec<String> = crate::inputs::read(&path_of(p))
+                    .ok()
+                    .and_then(|d| Object::parse(d).ok())
+                    .map(|o| {
+                        o.sections
+                            .iter()
+                            .filter(|s| {
+                                !crate::incremental::is_droppable(s.name, s.characteristics)
+                                    && s.characteristics & (scn::LNK_REMOVE | scn::LNK_INFO) == 0
+                            })
+                            .map(|s| String::from_utf8_lossy(s.name).into_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                names.sort_unstable();
+                names.dedup();
+                return Err(format!(
+                    "{p}: removed, with a section of a table ({})",
+                    names.join(", ")
+                ));
             }
             for o in &mut refs.objects {
                 if o.order > gone.order {

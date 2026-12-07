@@ -46,10 +46,13 @@ leave this list when they ship.
       next object's COMDAT copies take over the removed one's; its weak
       names (TNREF013) taken out; the walk checked; sections the link never
       places (directives, .chks64) don't hold it. Fuzz: 7,470/7,478 of
-      7,936 patched (7,431/7,436 before), 0 failed. Left: a library member
-      no longer taken (~25-30 a run, all the walk's "other members"
-      declines: object removal for members), and one whose removal leaves
-      a library member nothing refers to (~3).
+      7,936 patched (7,431/7,436 before), 0 failed.
+    - A library member the walk no longer takes (2026-12-07): removed as
+      a command-line object is (one at a time; its PDB module by its key;
+      the Rich header a full link's, from the walk). Fuzz: 7,530/7,527
+      patched, 0 failed. Left: ~30 a run still "no longer takes members"
+      (several at once, or with another removal: being measured), and a
+      removal that leaves a library member nothing refers to (~3).
   - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
     steps, 410 patch with /Gy and 381 without (175 and 167 before), all
     equivalent. Left, and what was learned:

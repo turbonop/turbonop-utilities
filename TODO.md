@@ -15,28 +15,34 @@ leave this list when they ship.
     and nothing on stderr before info, size and xref answer (3 of 4 runs on
     PRs #205 and #218, which don't touch it; main passed). Likely a race in
     the wasm runtime's threads or its memory: find and fix.
-  - the patch relink, coverage (2026-12-07, after #266/#267): about 90%
-    of fuzzed steps patch (256 sequences × 30 steps, 0 failed). Left, per
-    7,936 steps: the command line changed ~220 (a unit added or removed),
-    a library member's name referred to anew ~118, a DLL's first import
-    ~110, a reference to what the last image hadn't ~65; the first link's
-    256 have no state. Objects added and removed, the plan:
-    1. the command hash split: the options and libraries one hash, the
-       objects a list (an object's path and its place among them);
-    2. an object added after the others (the fuzzer's add-unit): all its
-       sections added (rooms and tails, as a changed object's); it may
-       define no name the image has, nor one a library member defines
-       (a full link might then not take that member); a COMDAT of a name
-       the image has only if an earlier object, not a library member,
-       gave the image's copy; its references to what the image has; its
-       PDB module appended to the DBI's list; the state's records added;
-    3. an object removed: nothing left refers to what it defines; nothing
-       it pulled in from a library loses its only referrer (else a full
-       link wouldn't take it); none of its COMDATs is the copy the image
-       kept; its places freed (gaps, dead base relocations, null
-       initializer slots), its module removed from the DBI;
-    4. an object added among the others: as 2, if no COMDAT or library
-       member's order depends on where it is.
+  - the patch relink, coverage (2026-12-07, after #268): about 91% of
+    fuzzed steps patch (256 sequences × 30 steps, 0 failed; 93% in 100-step
+    sequences). Left, per 7,936 steps: a library member's name referred to
+    anew or no longer ~115, a DLL's first import ~100, a new import's
+    reference ~70, an object removed ~65; the first link's 256 have no
+    state. Done: an object added after the others (#268).
+    - Next, the library walk (the user's priority: projects with many
+      intermediate libraries): where a changed object refers anew or no
+      longer to a library member's name, or to a DLL's first import, run
+      the resolver itself on the link's inputs (only then: about 1.5% of
+      steps; a resolve, 0.9 s on clang), and compare with the state: the
+      members taken, their order, and the DLLs' order. The same: patch.
+      A member taken anew: patch it in as an added object (#268's), at the
+      libraries' end. A member no longer taken: free it as a removed one.
+      Measured (reverted attempts): a full link's DLL order follows when
+      the walk first pulls each DLL's import member (kernel32.lib on the
+      command line before the default libraries: KERNEL32 first if an
+      object imports from it, last if only the CRT's members do), not the
+      first importer's place, and not fixed.
+    - Then new imports: room for more entries in each DLL's lookup and
+      address tables (null slots after each) and in the hint/name table;
+      the import member taken as above, its entries written, `__imp_`
+      published, its PDB contributions.
+    - An object removed (branch patch-removed, parked: correct, 0 failed,
+      but none of the fuzzer's removals patch): its .rdata$voltmd piece
+      (the volatile metadata table) and its winning copies of shared
+      inline functions (another object's copy, never placed, would have
+      to take their place) stop it. Rare in development (the user).
   - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
     steps, 410 patch with /Gy and 381 without (175 and 167 before), all
     equivalent. Left, and what was learned:

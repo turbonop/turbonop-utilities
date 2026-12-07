@@ -2125,86 +2125,206 @@ pub fn relink(
     // there, and its sections are plain code or data, or pieces of
     // initializer tables (their slots made null). Its places given up below.
     let mut removed_names_gone: Vec<crate::incremental::Id> = Vec::new();
+    // (Names whose copy in the removed object was the image's, another
+    // object having one too: that object's key, the name.)
+    let mut takeovers: Vec<(crate::incremental::Id, crate::incremental::Id)> = Vec::new();
     let mut rich_objects: Vec<(u32, u32)> = Vec::new();
-    let removed: Option<crate::incremental::ObjectReferences> =
-        match &removed_object {
-            None => None,
-            Some(p) => {
-                let refs = referred
-                    .get_or_insert_with(|| {
-                        crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link)
-                    })
-                    .as_mut()
-                    .ok_or("no references of the last link")?;
-                let key = key_of(p);
-                let i = refs
-                    .index_of(key)
-                    .ok_or_else(|| format!("{p}: removed, but not in the references"))?;
-                let objects = crate::n32(last.inputs.len());
-                // (The command line's objects' orders and compilers, for the
-                // Rich header.)
-                rich_objects = refs
+    let removed: Option<crate::incremental::ObjectReferences> = match &removed_object {
+        None => None,
+        Some(p) => {
+            let refs = referred
+                .get_or_insert_with(|| {
+                    crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link)
+                })
+                .as_mut()
+                .ok_or("no references of the last link")?;
+            let key = key_of(p);
+            let i = refs
+                .index_of(key)
+                .ok_or_else(|| format!("{p}: removed, but not in the references"))?;
+            let objects = crate::n32(last.inputs.len());
+            // (The command line's objects' orders and compilers, for the
+            // Rich header.)
+            rich_objects = refs
+                .objects
+                .iter()
+                .filter(|o| o.order < objects)
+                .map(|o| (o.order, o.comp_id))
+                .collect();
+            let gone = refs.objects.remove(i);
+            // (Each name it defined: its copy the image's if no object
+            // before it defines it too (the first copy stands). Then
+            // nothing may refer to it, and nothing else define it (a full
+            // link would place that copy); the name goes. Else it stays.)
+            let mut names_gone: Vec<crate::incremental::Id> = Vec::new();
+            for n in &gone.defines {
+                let earlier = refs
                     .objects
                     .iter()
-                    .filter(|o| o.order < objects)
-                    .map(|o| (o.order, o.comp_id))
-                    .collect();
-                let gone = refs.objects.remove(i);
-                // (Each name it defined: its copy the image's if no object
-                // before it defines it too (the first copy stands). Then
-                // nothing may refer to it, and nothing else define it (a full
-                // link would place that copy); the name goes. Else it stays.)
-                let mut names_gone: Vec<crate::incremental::Id> = Vec::new();
-                for n in &gone.defines {
-                    let earlier = refs
-                        .objects
-                        .iter()
-                        .any(|o| o.order < gone.order && o.defines.binary_search(n).is_ok());
-                    if earlier {
-                        continue;
-                    }
-                    if refs.objects.iter().any(|o| {
-                        o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok()
-                    }) {
-                        return Err(format!(
-                            "{p}: removed, but what it defined is referred to or defined elsewhere"
-                        ));
-                    }
-                    names_gone.push(*n);
+                    .any(|o| o.order < gone.order && o.defines.binary_search(n).is_ok());
+                if earlier {
+                    continue;
                 }
-                removed_names_gone = names_gone;
-                for n in &gone.names {
-                    let a_members = refs
-                        .objects
-                        .iter()
-                        .any(|o| o.order >= objects && o.defines.binary_search(n).is_ok());
-                    if a_members
-                        && !refs
-                            .objects
-                            .iter()
-                            .any(|o| o.names.binary_search(n).is_ok())
-                    {
-                        return Err(format!(
-                            "{p}: removed, and a library member it alone referred to with it"
-                        ));
-                    }
-                }
-                if gone
-                    .kept
+                // (Another object's copy, which the link discarded: the
+                // first of them, in the walk's order, a full link's now.)
+                let successor = refs
+                    .objects
                     .iter()
-                    .zip(&gone.plain)
-                    .any(|(&k, &plain)| k && !plain)
-                {
-                    return Err(format!("{p}: removed, with a section of a table"));
+                    .filter(|o| o.defines.binary_search(n).is_ok())
+                    .min_by_key(|o| o.order);
+                if let Some(s) = successor {
+                    if s.order >= objects {
+                        return Err(format!(
+                            "{p}: removed, and a library member's copy of what it defined would take over"
+                        ));
+                    }
+                    takeovers.push((s.key, *n));
+                    continue;
                 }
-                for o in &mut refs.objects {
-                    if o.order > gone.order {
-                        o.order -= 1;
+                if refs
+                    .objects
+                    .iter()
+                    .any(|o| o.names.binary_search(n).is_ok())
+                {
+                    return Err(format!(
+                        "{p}: removed, but what it defined is referred to elsewhere"
+                    ));
+                }
+                names_gone.push(*n);
+            }
+            removed_names_gone = names_gone;
+            for n in &gone.names {
+                let a_members = refs
+                    .objects
+                    .iter()
+                    .any(|o| o.order >= objects && o.defines.binary_search(n).is_ok());
+                if a_members
+                    && !refs
+                        .objects
+                        .iter()
+                        .any(|o| o.names.binary_search(n).is_ok())
+                {
+                    return Err(format!(
+                        "{p}: removed, and a library member it alone referred to with it"
+                    ));
+                }
+            }
+            if gone
+                .kept
+                .iter()
+                .zip(&gone.plain)
+                .any(|(&k, &plain)| k && !plain)
+            {
+                return Err(format!("{p}: removed, with a section of a table"));
+            }
+            for o in &mut refs.objects {
+                if o.order > gone.order {
+                    o.order -= 1;
+                }
+            }
+            Some(gone)
+        }
+    };
+    // (The objects whose copies take over: each read again, those copies'
+    // sections (and the associative ones with them) added, as a changed
+    // object's are; its kept bits, and the references', theirs now.)
+    let mut successors: Vec<crate::incremental::Id> = takeovers.iter().map(|t| t.0).collect();
+    successors.sort_unstable();
+    successors.dedup();
+    for key in successors {
+        let names: Vec<crate::incremental::Id> = takeovers
+            .iter()
+            .filter(|t| t.0 == key)
+            .map(|t| t.1)
+            .collect();
+        if changed.iter().any(|r| r.key == key) {
+            return Err("a removed object's copy would take over in a changed object".to_owned());
+        }
+        let path = last
+            .inputs
+            .iter()
+            .map(|x| x.0.clone())
+            .find(|x| key_of(x) == key)
+            .ok_or("a removed object's copy would take over in an object unknown")?;
+        let data = crate::inputs::read(&path_of(&path)).map_err(|e| format!("{path}: {e}"))?;
+        let object = Object::parse(data).map_err(|e| format!("{path}: {e:?}"))?;
+        let ids = crate::incremental::section_identities(&path, &object);
+        // (The sections that define those names; then those associative to
+        // them, transitively.)
+        let mut keep = vec![false; object.sections.len()];
+        for sym in &object.symbols {
+            if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
+                && names.contains(&stable_id(&[sym.name]))
+                && let Some(sec) = object.sections.get(section as usize)
+            {
+                match sec.comdat {
+                    Some((
+                        crate::object::Selection::Any
+                        | crate::object::Selection::SameSize
+                        | crate::object::Selection::ExactMatch,
+                        _,
+                    )) => keep[section as usize] = true,
+                    _ => {
+                        return Err(format!(
+                            "{path}: its copy would take over, but it isn't an ANY, SAME_SIZE or EXACT_MATCH COMDAT"
+                        ));
                     }
                 }
-                Some(gone)
             }
-        };
+        }
+        loop {
+            let mut more = false;
+            for (k, sec) in object.sections.iter().enumerate() {
+                if let Some((crate::object::Selection::Associative(parent), _)) = sec.comdat
+                    && !keep[k]
+                    && keep.get(parent as usize).copied().unwrap_or(false)
+                {
+                    keep[k] = true;
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let refs = referred
+            .as_mut()
+            .and_then(Option::as_mut)
+            .ok_or("no references of the last link")?;
+        let i = refs
+            .index_of(key)
+            .ok_or_else(|| format!("{path}: not in the references"))?;
+        let was = &mut refs.objects[i];
+        let mut added: Vec<usize> = Vec::new();
+        let mut kept_now: Vec<u8> = Vec::with_capacity(ids.len());
+        for (k, id) in ids.iter().enumerate() {
+            let j = was
+                .sections
+                .binary_search_by_key(id, |x| x.0)
+                .map_err(|_| format!("{path}: changed since the last link"))?;
+            let kept = was.kept.get(j).copied().unwrap_or(true);
+            if keep[k] && !kept {
+                added.push(k);
+                if let Some(x) = was.kept.get_mut(j) {
+                    *x = true;
+                }
+            }
+            kept_now.push(u8::from(kept || keep[k]));
+        }
+        changed.push(Read {
+            path,
+            key,
+            library: None,
+            ordinal: None,
+            object,
+            added,
+            kept: Some(kept_now),
+            removed: Vec::new(),
+            removed_names: Vec::new(),
+            removed_initializers: Vec::new(),
+            shifted: Vec::new(),
+        });
+    }
     if walk_check {
         let refs = referred
             .get_or_insert_with(|| {
@@ -2717,7 +2837,11 @@ pub fn relink(
                     } else {
                         0
                     };
-                    patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                    // (A name the image has: a copy taking over a removed
+                    // object's, moved, not new.)
+                    if syms.place(sym.name).is_none() {
+                        patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                    }
                 }
             }
         }

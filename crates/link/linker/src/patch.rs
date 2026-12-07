@@ -1165,9 +1165,15 @@ pub fn relink(
         }
         let was = &refs.objects[i];
         let ids = crate::incremental::section_identities(p, object);
+        // (The object added: not its sections the link doesn't place, its
+        // directives (checked apart) and the like.)
+        let unplaced = |k: usize| {
+            added_key == Some(key)
+                && object.sections[k].characteristics & (scn::LNK_REMOVE | scn::LNK_INFO) != 0
+        };
         let added: Vec<usize> = (0..ids.len())
             .filter(|&k| was.sections.binary_search_by_key(&ids[k], |x| x.0).is_err())
-            .filter(|&k| !losing[k])
+            .filter(|&k| !losing[k] && !unplaced(k))
             .collect();
         for &k in &added {
             let sec = &object.sections[k];

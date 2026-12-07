@@ -2581,6 +2581,7 @@ pub fn build_patch(
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
     ilk: &Arc<Ilk>,
     removed: Option<&str>,
+    removed_member: Option<crate::incremental::Id>,
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -2679,10 +2680,39 @@ pub fn build_patch(
         .collect();
     // (The object the patch removed: its module left out, those after it
     // one lower.)
-    let removed_module: Option<usize> = removed.and_then(|path| {
-        let (name, obj) = module_key(path);
-        by_key.get(&(name, obj)).copied()
-    });
+    // (A library member's: the module whose name, library and place among
+    // that library's members of its name give its key.)
+    let member_module = || -> Option<usize> {
+        let key = removed_member?;
+        let mut seen: turbonop_hash::Map<(Vec<u8>, Vec<u8>), u32> = turbonop_hash::Map::default();
+        for (i, m) in dbi.modules().iter().enumerate() {
+            let count = seen
+                .entry((m.name.to_vec(), m.object_name.to_vec()))
+                .or_insert(0);
+            let ordinal = *count;
+            *count += 1;
+            for (li, (lib, _)) in patcher.last.libraries.iter().enumerate() {
+                if full_path(lib).as_bytes() != m.object_name {
+                    continue;
+                }
+                let name = format!("{lib}({})", String::from_utf8_lossy(m.name));
+                if crate::incremental::key_of(&name, Some(crate::n32(li)), Some(ordinal)) == key {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    };
+    let removed_module: Option<usize> = match removed {
+        Some(path) => {
+            let (name, obj) = module_key(path);
+            by_key.get(&(name, obj)).copied()
+        }
+        None => member_module(),
+    };
+    if removed_member.is_some() && removed_module.is_none() {
+        return Err("a library member removed, but its module not found".to_owned());
+    }
     // `/names`: the last PDB's strings first, at their offsets.
     let mut names = StringTable::default();
     if let Ok(old_names) = last.names() {

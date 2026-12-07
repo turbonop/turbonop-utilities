@@ -644,28 +644,69 @@ fn sequence(s: &Settings, plan: &Plan) -> Outcome {
 
 /// The fewest of `plan`'s edits, in its order, that still fail (any step
 /// not equivalent): chunks removed, halving, then edits one by one.
+/// A replay's outcome while shrinking: whether it still failed, and if so,
+/// the steps to the failure.
+type StillFails = Result<Option<Vec<(Edit, u64)>>, String>;
+
 fn shrink(s: &Settings, plan: &Plan) -> Result<Plan, String> {
     let dir = s.work.join(format!("shrink-{}", plan.seed));
     let mut steps = plan.steps.clone();
-    // Whether these steps still fail; if so, the steps to the failure.
-    let fails = |steps: &[(Edit, u64)]| -> Result<Option<Vec<(Edit, u64)>>, String> {
+    // Whether these steps still fail, replayed in `dir`; if so, the steps to
+    // the failure.
+    let fails = |steps: &[(Edit, u64)], dir: &Path| -> StillFails {
         let p = Plan {
             steps: steps.to_vec(),
             ..plan.clone()
         };
-        Ok(run_plan(s, &p, &dir)?
+        Ok(run_plan(s, &p, dir)?
             .failure
             .map(|(step, _)| steps[..step].to_vec()))
     };
+    // Each round's candidates (the steps without one chunk, from `at` on)
+    // replayed at once, each in a directory of its own; the first that
+    // still fails kept, as one at a time would find it, and the round goes
+    // on from there.
     let mut chunk = (steps.len() / 2).max(1);
     loop {
-        let mut i = 0;
-        while i < steps.len() {
-            let mut candidate = steps.clone();
-            candidate.drain(i..(i + chunk).min(steps.len()));
-            match fails(&candidate)? {
-                Some(shorter) => steps = shorter,
-                None => i += chunk,
+        let mut at = 0;
+        loop {
+            let starts: Vec<usize> = (at..steps.len()).step_by(chunk).collect();
+            if starts.is_empty() {
+                break;
+            }
+            let results: Vec<StillFails> = std::thread::scope(|scope| {
+                let handles: Vec<_> = starts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &start)| {
+                        let mut candidate = steps.clone();
+                        candidate.drain(start..(start + chunk).min(steps.len()));
+                        let dir = dir.join(k.to_string());
+                        let fails = &fails;
+                        scope.spawn(move || fails(&candidate, &dir))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("a shrinking replay panicked".to_owned()))
+                    })
+                    .collect()
+            });
+            let mut kept = None;
+            for (k, r) in results.into_iter().enumerate() {
+                if let Some(shorter) = r? {
+                    kept = Some((starts[k], shorter));
+                    break;
+                }
+            }
+            match kept {
+                Some((start, shorter)) => {
+                    steps = shorter;
+                    at = start;
+                }
+                None => break,
             }
         }
         if chunk == 1 {

@@ -2173,6 +2173,29 @@ pub fn relink(
             }
         }
     }
+    // (The added object's weak externals nothing defines: their names at
+    // their defaults' addresses, publics as a full link makes them.)
+    for r in changed.iter().filter(|r| Some(r.key) == added_key) {
+        let places = patcher.places(&r.path, &r.object);
+        for (k, sym) in r.object.symbols.iter().enumerate() {
+            let SymbolKind::Weak { default, .. } = sym.kind else {
+                continue;
+            };
+            if syms.place(sym.name).is_some() || patcher.moved_symbols.contains_key(sym.name) {
+                continue;
+            }
+            let Target::Rva(at) = patcher.target(&r.object, &places, crate::n32(k), false) else {
+                continue;
+            };
+            let flags = r
+                .object
+                .symbols
+                .get(default as usize)
+                .map_or(0, |d| if d.ty & 0xF0 == 0x20 { 2 } else { 0 });
+            patcher.moved_symbols.insert(sym.name.to_vec(), at);
+            patcher.added_symbols.insert(sym.name.to_vec(), flags);
+        }
+    }
     // Removed: their places given up, their names gone.
     let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
     for r in &changed {

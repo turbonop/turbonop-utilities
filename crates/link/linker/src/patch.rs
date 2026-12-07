@@ -1941,14 +1941,17 @@ pub fn relink(
         }
     }
     // (The dead base relocations: each entry made one of type 0, which the
-    // loader skips, `.reloc` the size it was.)
+    // loader skips, `.reloc` the size it was. Its offset kept: in an
+    // initializer table's room, the entry a later patch's piece there makes
+    // its pointer's.)
     if !dead_sites.is_empty() {
         let r = reloc_section.ok_or("base relocations without a .reloc")?;
         dead_sites.sort_unstable();
         dead_sites.dedup();
         for (rva, at) in reloc_entries(&reloc_bytes) {
             if dead_sites.binary_search(&rva).is_ok() {
-                writes.push((r.file_offset as usize + at, vec![0, 0]));
+                let v = (rva & 0xFFF) as u16;
+                writes.push((r.file_offset as usize + at, v.to_le_bytes().to_vec()));
             }
         }
     }

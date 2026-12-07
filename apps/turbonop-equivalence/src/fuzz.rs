@@ -264,6 +264,16 @@ pub fn run(s: &Settings) -> Result<bool, String> {
     Ok(summarize(&outcomes))
 }
 
+/// A process's exit status as a failure's message gives it: its code in
+/// hexadecimal (an NTSTATUS, such as 0xc0000142, a DLL that failed to
+/// initialize, says why a process never ran).
+fn exit_status(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(c) => format!("exit code {c:#x}"),
+        None => "no exit code".to_owned(),
+    }
+}
+
 /// Sequence `seed` run by a worker process (see [`run`]); its outcome, or
 /// a failure saying why the worker gave none.
 fn in_worker(s: &Settings, exe: &Path, seed: u64) -> Outcome {
@@ -1021,7 +1031,8 @@ fn write_and_compile(
         let o = c.output().map_err(|e| format!("cl: {e}"))?;
         if !o.status.success() {
             return Err(format!(
-                "cl failed: {}{}",
+                "cl failed ({}): {}{}",
+                exit_status(o.status),
                 String::from_utf8_lossy(&o.stdout),
                 String::from_utf8_lossy(&o.stderr)
             ));
@@ -1144,8 +1155,9 @@ fn archive(
         .map_err(|e| format!("{}: {e}", librarian.display()))?;
     if !o.status.success() {
         return Err(format!(
-            "{} failed: {}{}",
+            "{} failed ({}): {}{}",
             librarian.display(),
+            exit_status(o.status),
             String::from_utf8_lossy(&o.stdout),
             String::from_utf8_lossy(&o.stderr)
         ));
@@ -1254,7 +1266,11 @@ fn link(
     let text =
         String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     if !o.status.success() {
-        return Err(format!("{} failed: {text}", linker.display()));
+        return Err(format!(
+            "{} failed ({}): {text}",
+            linker.display(),
+            exit_status(o.status)
+        ));
     }
     Ok((
         fell_back(&text, dir),

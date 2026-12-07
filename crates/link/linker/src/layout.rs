@@ -2205,7 +2205,12 @@ const DEFAULT_TAIL: u32 = 10;
 /// and data's, and `.pdata`'s (a patch's new entries); none in a full
 /// link's.
 fn tail_of(incremental: bool, percent: u32, name: &[u8], size: u32) -> u32 {
-    if !incremental || !matches!(name, b".text" | b".rdata" | b".data" | b".pdata") {
+    if !incremental
+        || !matches!(
+            name,
+            b".text" | b".rdata" | b".data" | b".pdata" | b".reloc"
+        )
+    {
         return 0;
     }
     let room = (u64::from(size) * u64::from(percent) / 100).max(u64::from(TAIL_ROOM));

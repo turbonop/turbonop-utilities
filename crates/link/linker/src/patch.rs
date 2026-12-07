@@ -1758,6 +1758,9 @@ pub fn relink(
     // the room's, of type 0, to be made theirs.)
     let mut in_table_room: turbonop_hash::Set<u32> = turbonop_hash::Set::default();
     let mut flips: Vec<(u32, u16)> = Vec::new();
+    // (An added section's base relocations: new entries, appended to
+    // `.reloc`'s in its room.)
+    let mut new_sites: Vec<(u32, u16)> = Vec::new();
     for r in &changed {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -2135,7 +2138,10 @@ pub fn relink(
             // one of its name it had: its sites the first of those it had,
             // the rest at its freed slots, now null.)
             let piece = crate::incremental::is_initializer_piece(sec.name);
-            if in_table_room.contains(&p.rva) && before.is_empty() {
+            let added = was.is_none() && added_places.iter().any(|x| x.1.rva == p.rva);
+            if added && !piece && before.is_empty() && !in_table_room.contains(&p.rva) {
+                new_sites.extend(sites.iter().copied());
+            } else if in_table_room.contains(&p.rva) && before.is_empty() {
                 // (Added to its table's room, or moved there: its pointers'
                 // base relocations the room's; those where it was dead.)
                 flips.extend(sites.iter().copied());
@@ -2286,6 +2292,23 @@ pub fn relink(
             let v = (ty << 12) | (at_rva & 0xFFF) as u16;
             writes.push((r.file_offset as usize + at, v.to_le_bytes().to_vec()));
         }
+    }
+    // (The added sections' base relocations: blocks of their own after the
+    // last ones, in `.reloc`'s room; the directory, and the section, that
+    // much larger. The loader takes blocks in any order.)
+    if !new_sites.is_empty() {
+        let r = reloc_section.ok_or("base relocations without a .reloc")?;
+        new_sites.sort_unstable();
+        new_sites.dedup();
+        let blocks = crate::write::base_relocation_blocks(&new_sites);
+        let end = head.base_relocations.1;
+        let now = end + crate::n32(blocks.len());
+        if end != r.virtual_size || now > r.raw_size {
+            return Err("no room for base relocations added".to_owned());
+        }
+        writes.push((r.file_offset as usize + end as usize, blocks));
+        writes.push((head.base_relocations.0, now.to_le_bytes().to_vec()));
+        patcher.grow(r.rva, now);
     }
     // (The dead base relocations: each entry made one of type 0, which the
     // loader skips, `.reloc` the size it was. Its offset kept: in an
@@ -2899,6 +2922,8 @@ struct ImageHead {
     section_headers: Vec<(usize, u32)>,
     /// The exception directory's size's offset in the file, and its size.
     exceptions: (usize, u32),
+    /// The base relocation directory's, likewise.
+    base_relocations: (usize, u32),
 }
 
 /// The last image's (`image`'s, whose first section is `last`'s first)
@@ -2933,6 +2958,7 @@ fn image_head(image: &mut std::fs::File, last: &State) -> Result<ImageHead, Stri
         exports: dir_size(0) != 0,
         guarded: u16_at(opt + 70).ok_or_else(bad)? & 0x4000 != 0,
         exceptions: (dirs + 8 * 3 + 4, dir_size(3)),
+        base_relocations: (dirs + 8 * 5 + 4, dir_size(5)),
         section_headers: (0..count)
             .map(|k| {
                 let at = table + 40 * k;

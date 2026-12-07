@@ -663,47 +663,6 @@ fn import_dlls(
     Ok(dlls)
 }
 
-/// The image's import descriptors (not the delay-load ones): where their
-/// array is in the file, and each one's 20 bytes, in order (the DLLs'
-/// order, as [`import_dlls`] gives them first).
-fn import_descriptors(
-    out: &std::path::Path,
-    last: &State,
-) -> Result<(usize, Vec<[u8; 20]>), String> {
-    let b = std::fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let bad = || "the last image's imports aren't read".to_owned();
-    let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
-    let u32_at = |at: usize| {
-        b.get(at..at + 4)
-            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
-    };
-    let pe = u32_at(0x3C).ok_or_else(bad)? as usize;
-    let opt = pe + 24;
-    let is64 = u16_at(opt).ok_or_else(bad)? == 0x20B;
-    let dirs = opt + if is64 { 112 } else { 96 };
-    let rva = u32_at(dirs + 8).ok_or_else(bad)?;
-    let s = last
-        .sections
-        .iter()
-        .find(|s| rva >= s.rva && rva < s.rva + s.raw_size.max(1))
-        .ok_or_else(bad)?;
-    let start = usize::try_from(rva - s.rva + s.file_offset).map_err(|_| bad())?;
-    let mut out = Vec::new();
-    let mut o = start;
-    loop {
-        let entry: [u8; 20] = b
-            .get(o..o + 20)
-            .and_then(|x| x.try_into().ok())
-            .ok_or_else(bad)?;
-        if entry == [0; 20] {
-            break;
-        }
-        out.push(entry);
-        o += 20;
-    }
-    Ok((start, out))
-}
-
 /// How many of `libraries` (the state's: path and stamp) list `name` in
 /// their symbol tables.
 fn listed_by(
@@ -1298,8 +1257,6 @@ pub fn relink(
     // last link left out isn't in the image, and declines (a pinned relink
     // brings it back). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
-    // (Whether the DLLs' order may change: see `dll_order`.)
-    let mut dll_order_check = false;
     let added_key = added_object.as_deref().map(key_of);
     // (The names the added object defines, its discarded COMDATs' aside:
     // the other changed objects may refer to them, as they do in a full
@@ -1565,12 +1522,12 @@ pub fn relink(
                 .filter(|&d| !earlier(&dlls[d]) && crate::incremental::intersect(&names, &dlls[d]))
                 .collect();
             let touched = |d: usize| imports.iter().any(|n| dlls[d].binary_search(n).is_ok());
-            // (Another DLL's first importer, or its first references in
-            // another order: the DLLs' order checked once every object is
-            // read, their descriptors put in a full link's order.)
             if first_then != first_now {
-                dll_order_check = true;
-            } else if first_now.iter().any(|&d| touched(d)) {
+                return Err(format!(
+                    "{p}: it refers anew, or no longer, to the first import of a DLL"
+                ));
+            }
+            if first_now.iter().any(|&d| touched(d)) {
                 // (Its first references to them, in its symbols' order.)
                 let mut seen: Vec<usize> = Vec::new();
                 for sym in &object.symbols {
@@ -1587,7 +1544,9 @@ pub fn relink(
                     }
                 }
                 if seen != first_now {
-                    dll_order_check = true;
+                    return Err(format!(
+                        "{p}: its first imports of DLLs in another order than the image's"
+                    ));
                 }
             }
         }
@@ -1866,13 +1825,6 @@ pub fn relink(
         libraries_now.push((i, now));
     }
     lap("libraries checked");
-    // (The DLLs' order, if an object's first imports changed, or an object
-    // was removed: a full link's, each DLL's place its first importer's
-    // (the objects in their order, then the libraries' members as taken),
-    // then that object's first reference to it (its symbols' order, if it
-    // changed; else as the image has them). Their descriptors rewritten in
-    // that order; the delay-load ones may not move. Written below.)
-    let mut descriptors_now: Option<(usize, Vec<u8>)> = None;
     // The object removed: patched if nothing left refers to what it defined,
     // nothing it alone pulled in from a library loses its reason to be
     // there, and its sections are plain code or data, or pieces of
@@ -1958,52 +1910,6 @@ pub fn relink(
                 Some(gone)
             }
         };
-    if dll_order_check || removed.is_some() {
-        let refs = referred
-            .get_or_insert_with(|| {
-                crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link)
-            })
-            .as_ref()
-            .ok_or("no references of the last link")?;
-        let dlls = import_dlls(out, &last)?;
-        let (at, descriptors) = import_descriptors(out, &last)?;
-        let regular = descriptors.len();
-        let changed_objects: turbonop_hash::Map<crate::incremental::Id, &Object> =
-            changed.iter().map(|r| (r.key, &r.object)).collect();
-        let mut keys: Vec<(u32, usize)> = Vec::with_capacity(dlls.len());
-        for (d, names) in dlls.iter().enumerate() {
-            let first = refs
-                .objects
-                .iter()
-                .filter(|o| crate::incremental::intersect(&o.names, names))
-                .min_by_key(|o| o.order)
-                .ok_or("a DLL no longer imported from")?;
-            let within = match changed_objects.get(&first.key) {
-                Some(object) => object
-                    .symbols
-                    .iter()
-                    .position(|sym| {
-                        matches!(sym.kind, SymbolKind::Undefined)
-                            && names.binary_search(&stable_id(&[sym.name])).is_ok()
-                    })
-                    .unwrap_or(usize::MAX),
-                None => d,
-            };
-            keys.push((first.order, within));
-        }
-        let sorted = |range: std::ops::Range<usize>| {
-            let mut v: Vec<usize> = range.collect();
-            v.sort_by_key(|&d| (keys[d], d));
-            v
-        };
-        if sorted(regular..dlls.len()) != (regular..dlls.len()).collect::<Vec<_>>() {
-            return Err("the delay-loaded DLLs in another order".to_owned());
-        }
-        let order = sorted(0..regular);
-        if order != (0..regular).collect::<Vec<_>>() {
-            descriptors_now = Some((at, order.iter().flat_map(|&d| descriptors[d]).collect()));
-        }
-    }
     let mut patcher = Patcher::new(&last, &syms);
     lap("patcher");
     // Each changed section fits its room; its targets were in the image;
@@ -2738,10 +2644,6 @@ pub fn relink(
             g,
             &rich_objects,
         )?);
-    }
-    // (The DLLs in a full link's order: their descriptors' bytes moved.)
-    if let Some((at, bytes)) = descriptors_now.take() {
-        writes.push((at, bytes));
     }
     // (The added sections' base relocations: blocks of their own after the
     // last ones, in `.reloc`'s room; the directory, and the section, that

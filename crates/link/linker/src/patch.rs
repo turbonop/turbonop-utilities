@@ -1160,7 +1160,14 @@ pub fn relink(
         let data = crate::inputs::read(&path_of(p)).map_err(|e| format!("{p}: {e}"))?;
         let archive = turbonop_archive::Archive::parse(data).map_err(|e| format!("{p}: {e:?}"))?;
         let now_layout = crate::incremental::library_layout(&archive);
-        if now_layout.order != layout.order || now_layout.names.len() != layout.names.len() {
+        // (Its members in another order are the same layout, unless they
+        // share names; every member it had still there.)
+        if now_layout.order != layout.order
+            || layout
+                .names
+                .iter()
+                .any(|&(identity, _)| now_layout.names_of(identity).is_none())
+        {
             return Err(format!("{p}: its members changed"));
         }
         // (Members whose names in the symbol table changed: one the last
@@ -1177,7 +1184,8 @@ pub fn relink(
             let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
             let key = crate::incremental::key_of(&name, Some(lib), Some(ordinal));
             let taken = last.objects.binary_search_by_key(&key, |o| o.0).is_ok();
-            if now_layout.names[at] != layout.names[at] {
+            let identity = crate::incremental::member_identity(&m.name, ordinal);
+            if layout.names_of(identity) != now_layout.names_of(identity) {
                 if taken {
                     renamed.push(at);
                 } else if first[at].iter().any(|n| syms.place(n).is_some()) {

@@ -152,7 +152,11 @@ fn run(args: &[String]) -> Result<bool, String> {
                     .get("compile-options")
                     .map(|v| v.split_whitespace().map(str::to_owned).collect())
                     .unwrap_or_default(),
-                jobs: count("jobs", (threads / 2).max(1))?,
+                // (Many more sequences at once than cores: each runs its
+                // steps one after another, and much of a step is waiting on
+                // the processes it starts. 256 kept a 32-thread machine
+                // busy.)
+                jobs: count("jobs", threads * 8)?,
                 shrink: match values.get("shrink").copied() {
                     None | Some("yes") => true,
                     Some("no") => false,

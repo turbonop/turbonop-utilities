@@ -56,8 +56,11 @@ leave this list when they ship.
     fuzzer's libraries archived by turbonop-lib `compact` too;
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
-  - the in-place PDB (branch incremental-pdb; docs: "What stands in the
-    way"): append-only type/id numbering done (the last PDB the merge's
+  - the in-place PDB: done (relinks and patches update the last PDB in
+    place: types and ids appended, changed modules' streams rewritten into
+    free blocks, the GUID kept and the age on). What follows is its
+    history and what's left of it (docs: "What stands in the way"):
+    append-only type/id numbering done (the last PDB the merge's
     first source; source lines left out; S_FILESTATIC remapped). Next:
     1. done: the merge keeps each kept record's ghash (number(): a hash beside
        each winner; finish(): filtered by keep) in `Merged`; the linker

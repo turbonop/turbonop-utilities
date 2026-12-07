@@ -2141,6 +2141,18 @@ exports (and its x64 import library, byte for byte, and export object),
 delay loading, resources; with `/DEBUG /INCREMENTAL:NO`, the
 same but for the PDB's GUID, age, and name.
 
+- **`/TURBONOP:check-patch` reports a difference where the patch is
+  equivalent** (found 2026-12-06 by the wide fuzz, seed 34, `/Gy` with
+  library units: toggle-import, add-function, change-function; plan in
+  `X:z\wide-gyailures\seed-34-step-16\minimal.txt` on the
+  ThreadRipper). The check, against the pinned relink, finds a library
+  member's `.text$mn` and a stub's jump different (`Stubs+0x366`), and the
+  link falls back to a full one; the same plan without the check patches,
+  and the image is equivalent. Likely a function added or moved by an
+  earlier patch, reached through a stub in one and directly in the other,
+  beyond the case the check already declines ("a function a patch added,
+  reached without a stub"). The fuzzer counts it a failure. Also with
+  the linker from before #256 and #257.
 - **ICF's leader among copies with and without `.chks64`** (found
   2026-12-05, cause found 2026-12-06). link.exe orders the copies of a
   section `/OPT:ICF` folds by the compiler's section checksums

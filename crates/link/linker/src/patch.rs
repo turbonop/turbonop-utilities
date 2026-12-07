@@ -1036,6 +1036,10 @@ pub fn relink(
     // brings it back). Each one's references, for the side file.
     let mut referred: Option<Option<crate::incremental::References>> = None;
     let added_key = added_object.as_deref().map(key_of);
+    // (The names the added object defines, its discarded COMDATs' aside:
+    // the other changed objects may refer to them, as they do in a full
+    // link. It's read first.)
+    let mut added_defines: Vec<crate::incremental::Id> = Vec::new();
     #[allow(clippy::type_complexity)]
     let mut refers_anew = |object: &crate::object::Object,
                            key,
@@ -1089,6 +1093,22 @@ pub fn relink(
         } else {
             vec![false; object.sections.len()]
         };
+        if added_key == Some(key) {
+            added_defines = object
+                .symbols
+                .iter()
+                .filter(|sym| match sym.kind {
+                    crate::object::SymbolKind::Defined { section, .. } => {
+                        !losing.get(section as usize).copied().unwrap_or(true)
+                    }
+                    crate::object::SymbolKind::Common(_) => true,
+                    _ => false,
+                })
+                .map(|sym| stable_id(&[sym.name]))
+                .collect();
+            added_defines.sort_unstable();
+            added_defines.dedup();
+        }
         // (Section by section: each one's as it was, none removed. Added
         // ones: plain code (with its unwind data) or data, or debug information,
         // whose names nothing in the last image defines.)
@@ -1238,6 +1258,7 @@ pub fn relink(
                 && syms
                     .place(sym.name)
                     .is_none_or(|x| x.target == Target::None)
+                && added_defines.binary_search(&id).is_err()
             {
                 return Err(format!(
                     "{p}: a reference to what the last image hadn't ({})",

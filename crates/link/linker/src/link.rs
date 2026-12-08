@@ -966,6 +966,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         if let Err(e) = f.side(kind::STATE).write(&state) {
             crate::tell(&format!("turbonop-link: the incremental state: {e}"));
         }
+        // (A state written whole: no overlay.)
+        f.side(kind::OVERLAY).remove();
         // (The symbol table and references: written with the PDB.)
         if let Err(m) = saved {
             crate::tell(&m);

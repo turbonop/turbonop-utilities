@@ -40,6 +40,10 @@ pub mod kind {
     pub const SERVERS: u32 = 8;
     /// The precompiled headers' records' indices in the PDB.
     pub const PCH_INDICES: u32 = 9;
+    /// The state's overlay: what patches changed since it was written
+    /// whole that its records' places can't hold (places added and
+    /// removed, kept bits changed).
+    pub const OVERLAY: u32 = 10;
 }
 
 /// The superblocks' first bytes (and the format's version).
@@ -467,6 +471,14 @@ impl Side {
     /// Given up: none.
     pub fn remove(&self) {
         self.ilk.remove(self.kind);
+    }
+
+    /// The region `kind` of the same file.
+    pub fn sibling(&self, kind: u32) -> Side {
+        Side {
+            ilk: Arc::clone(&self.ilk),
+            kind,
+        }
     }
 
     /// Its size now, if it has any.

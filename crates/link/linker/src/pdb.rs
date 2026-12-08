@@ -2181,7 +2181,7 @@ pub fn build(
     let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
         (Some(st), Some(old)) => {
             lap("publics");
-            let (u, st) = update_gsi(st, Some(publics), &globals, &gsi_modules, old)?;
+            let (u, st) = update_gsi(st, Some(publics), &globals, &gsi_modules, old, false)?;
             lap("the GSI updated");
             (Some(u), Some(st), Vec::new(), Vec::new())
         }
@@ -2356,9 +2356,20 @@ fn update_gsi(
     globals: &[Vec<u8>],
     modules: &[GsiModule],
     old: &[u8],
+    timing: bool,
 ) -> Result<(turbonop_pdb_write::GsiUpdate, crate::incremental::GsiState), String> {
     use crate::incremental::{ModuleGsi, SharedRecord};
     use turbonop_pdb_write::gsi;
+    let mut lap_at = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if timing {
+            eprintln!(
+                "pdb (patch):   GSI, {what}: {:.1} ms",
+                lap_at.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        lap_at = std::time::Instant::now();
+    };
     const GLOBALS: u32 = 8;
     const RECORDS: u32 = 10;
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
@@ -2384,6 +2395,10 @@ fn update_gsi(
     let publics_stream = if let Some((publics, hash)) = publics {
         const PUBLICS: u32 = 9;
         let old_records = msf.stream(RECORDS).map_err(|e| e.to_string())?;
+        lap(&format!(
+            "the records read ({} MB)",
+            old_records.len() >> 20
+        ));
         let old_publics = msf
             .stream(PUBLICS)
             .ok()
@@ -2452,6 +2467,7 @@ fn update_gsi(
             olds.push(old);
         }
     }
+    lap("the publics, and the changed modules' records");
     let present: turbonop_hash::Set<&[u8]> = modules.iter().map(|m| m.0.as_slice()).collect();
     let gone: Vec<Vec<u8>> = st
         .modules
@@ -2479,6 +2495,7 @@ fn update_gsi(
             }
         }
     }
+    lap("the old modules' records dropped");
     // The globals' table: the last one's, the records dropped and added.
     let stream = msf.stream(GLOBALS).map_err(|e| e.to_string())?;
     let mut buckets =
@@ -2506,6 +2523,7 @@ fn update_gsi(
         Some(gsi::name_of(&rec).to_vec())
     };
     gsi::update_buckets(&mut buckets, &removed, &names, &name_at);
+    lap("the globals' table");
     st.records_len = base + crate::n32(tail.len());
     let globals_stream = gsi::hash_stream(&buckets);
     Ok((
@@ -3319,7 +3337,8 @@ pub fn build_patch(
         )?)
     };
     lap("the publics moved");
-    let (gsi_update, gsi_state) = update_gsi(st, moved_publics, &globals, &gsi_modules, &old)?;
+    let (gsi_update, gsi_state) =
+        update_gsi(st, moved_publics, &globals, &gsi_modules, &old, timing)?;
     shared.extend(
         touched
             .iter()

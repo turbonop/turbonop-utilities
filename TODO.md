@@ -10,6 +10,17 @@ leave this list when they ship.
   The equivalence tester (`turbonop-binary-diff`'s equivalence mode) and
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
   incremental links. Next:
+  - Incremental speed on a large program (the user's: 12,349 modules, 869
+    libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there.
+    Done (2026-12-08): the references appended (TNREF014), the GSI's
+    publics kept in place, regions read whole touched on every core, the
+    full link's symbol table and references written while its PDB is
+    made. Left: the state written whole when a patch adds a place (an
+    overlay of added places and kept bits); the user's "hashes and
+    globals kept" (9.8 s, now split by /TIME+); and the link returning
+    while its worker still maps the inputs (lib.exe rewriting one fails,
+    LNK1104, and deletes it): fix waits on the user (an unsafe unmap?).
+    Repro: X:\scale\gen.py and scale.cmd on the ThreadRipper.
   - CI's `web` job (editors/web/test/run.py, the runtime page) fails
     intermittently: `hexcavator serve` in WebAssembly ends with no exit code
     and nothing on stderr before info, size and xref answer (3 of 4 runs on

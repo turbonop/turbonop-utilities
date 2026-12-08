@@ -146,11 +146,14 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
         (hash_v1(&publics[i].name), crate::n32(i))
     });
     turbonop_par::sort_by(&mut order, |a, b| {
-        let (p, q) = (&publics[a.1 as usize], &publics[b.1 as usize]);
-        a.0.cmp(&b.0)
-            .then_with(|| p.name.cmp(&q.name))
-            .then(p.segment.cmp(&q.segment))
-            .then(p.offset.cmp(&q.offset))
+        // (The publics read only on a tie of hashes: `then_with`.)
+        a.0.cmp(&b.0).then_with(|| {
+            let (p, q) = (&publics[a.1 as usize], &publics[b.1 as usize]);
+            p.name
+                .cmp(&q.name)
+                .then(p.segment.cmp(&q.segment))
+                .then(p.offset.cmp(&q.offset))
+        })
     });
     let mut by_name: Vec<(u32, &[u8], u32, &[u8])> = turbonop_par::map(old, 4096, |&(at, r)| {
         let n = name_of(r);

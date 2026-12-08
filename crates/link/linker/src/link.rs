@@ -859,8 +859,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         key,
                         &record_hashes,
                         last,
-                    )
-                    .and_then(|()| {
+                    );
+                    lap("PDB written: records' hashes kept", &mut out);
+                    let saved = saved.and_then(|()| {
                         crate::incremental::save_globals(
                             &f.side(kind::GLOBALS),
                             key,

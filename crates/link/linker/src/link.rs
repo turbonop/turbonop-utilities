@@ -382,6 +382,17 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     },
                     || {
                         incremental_ids.as_ref().map(|ids| {
+                            // (Its steps timed, with /TIME+.)
+                            let mut arm_at = std::time::Instant::now();
+                            let mut arm = |what: &str| {
+                                if resolved.config.time_detail {
+                                    crate::tell(&format!(
+                                        "turbonop-link:   incremental, {what}: {:.1} ms",
+                                        arm_at.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                arm_at = std::time::Instant::now();
+                            };
                             let mut state = crate::incremental::state(
                                 &resolved,
                                 &layout,
@@ -390,6 +401,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                                 started,
                             );
                             state.link = link_id;
+                            arm("the state made");
                             // (And every global's place, for a patch.)
                             let places: Vec<(&'static [u8], crate::incremental::SymbolPlace)> =
                                 turbonop_par::map_range(resolved.globals.len(), 4096, |g| {
@@ -400,9 +412,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                                     )
                                 });
                             let (relocator, stubs) = image.relocator();
+                            arm("the globals' places");
                             // (And what each object refers to, for a patch
                             // whose references change.)
                             let refs = crate::incremental::References::of(&resolved, link_id);
+                            arm("the references made");
                             // (The symbol table and the references written
                             // now, while the PDB is made: into the `.ilk`'s
                             // fresh pages, committed with the rest at the
@@ -433,7 +447,10 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                                 );
                                 syms.and(refs)
                             });
-                            (crate::incremental::encode(&state), saved)
+                            arm("the symbol table and references saved");
+                            let encoded = crate::incremental::encode(&state);
+                            arm("the state encoded");
+                            (encoded, saved)
                         })
                     },
                 )

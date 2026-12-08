@@ -104,6 +104,18 @@ fn expected(old: &[Option<Vec<u8>>], streams: &[NewStream<'_>]) -> Vec<Option<Ve
                 v.extend(tail.concat());
                 Some(v)
             }
+            NewStream::Edit {
+                old: o,
+                edits,
+                tail,
+            } => {
+                let mut v = old[*o as usize].clone().unwrap();
+                for &(at, bytes) in edits {
+                    v[at..at + bytes.len()].copy_from_slice(bytes);
+                }
+                v.extend(tail.concat());
+                Some(v)
+            }
             NewStream::Fresh(pieces) | NewStream::Replace { pieces, .. } => Some(pieces.concat()),
         })
         .collect()
@@ -199,6 +211,32 @@ fn update(old: &[u8], streams: &[NewStream<'_>]) -> (Vec<u8>, usize) {
             }
             NewStream::Fresh(_) => {
                 assert!(mine.iter().all(|&b| !old_used.contains(&b)), "stream {s}");
+            }
+            // (Kept but the blocks an edit is in, the last partial one when
+            // there's a tail, and the tail's.)
+            NewStream::Edit {
+                old: o,
+                edits,
+                tail,
+            } => {
+                let old_len = old_streams[*o as usize].as_ref().unwrap().len();
+                let theirs = &old_blocks[*o as usize][..old_len.div_ceil(bs as usize)];
+                let partial = !old_len.is_multiple_of(bs as usize);
+                let tail_len: usize = tail.iter().map(|p| p.len()).sum();
+                let bsz = bs as usize;
+                for (i, &b) in mine.iter().enumerate() {
+                    let edited = edits.iter().any(|&(at, bytes)| {
+                        !bytes.is_empty() && at / bsz <= i && i <= (at + bytes.len() - 1) / bsz
+                    });
+                    let kept = i < theirs.len()
+                        && !edited
+                        && !(i + 1 == theirs.len() && partial && tail_len > 0);
+                    if kept {
+                        assert_eq!(b, theirs[i], "stream {s}, block {i}");
+                    } else {
+                        assert!(!old_used.contains(&b), "stream {s}, block {i}: {b}");
+                    }
+                }
             }
             // (Each block kept where the old stream's there has its bytes,
             // else new.)
@@ -716,4 +754,47 @@ fn a_spliced_stream_keeps_its_first_blocks() {
     // stream 3's one; stream 4's head block and its partial last; stream
     // 5's one: 7 blocks; the directory and its map; free block map 2.
     assert_eq!(written, (7 + 2 + 1) * bs);
+}
+
+/// An edited stream: its bytes rewritten in place in a few blocks (one
+/// edit across two), the rest kept; with a tail, its last partial block
+/// written again too.
+#[test]
+fn an_edited_stream_writes_only_the_blocks_its_edits_are_in() {
+    let bs = 4096usize;
+    let old: Vec<Vec<u8>> = [0, 6 * bs + 300, 4 * bs, 3 * bs + 9]
+        .iter()
+        .zip(1..)
+        .map(|(&n, seed)| bytes(n, seed))
+        .collect();
+    let file = file_of(&old, 4096);
+    let (a, b, c, d, tail) = (
+        bytes(8, 80),
+        bytes(100, 81),
+        bytes(12, 82),
+        bytes(3, 83),
+        bytes(5000, 84),
+    );
+    let streams = [
+        NewStream::Fresh(vec![]),
+        // (Block 1, across blocks 2 and 3, and the last's middle; a tail.)
+        NewStream::Edit {
+            old: 1,
+            edits: vec![(bs + 16, &a), (3 * bs - 50, &b), (6 * bs + 100, &c)],
+            tail: vec![&tail],
+        },
+        // (One edit, no tail: one block written.)
+        NewStream::Edit {
+            old: 2,
+            edits: vec![(2 * bs + 5, &d)],
+            tail: vec![],
+        },
+        // (No edits, no tail: all kept.)
+        NewStream::Edit {
+            old: 3,
+            edits: vec![],
+            tail: vec![],
+        },
+    ];
+    update(&file, &streams);
 }

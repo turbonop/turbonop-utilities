@@ -118,6 +118,102 @@ pub fn publics_at(mut publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
     (records, stream)
 }
 
+/// An update's publics (see [`publics_at`]), the last PDB's records reused:
+/// `old` is each public record it had (its offset in the symbol record
+/// stream, and its bytes). A public whose name one of them has (so its
+/// record's length) keeps that record, rewritten in place if its bytes
+/// changed (a moved public's offset); the others' records go at `base`.
+/// The old records no public keeps are dead.
+pub struct PublicsReused {
+    /// The records rewritten in place: offset, bytes.
+    pub edits: Vec<(u32, Vec<u8>)>,
+    /// The records appended (at `base`).
+    pub records: Vec<u8>,
+    /// The publics stream.
+    pub stream: Vec<u8>,
+    /// The publics' records' bytes, and the old records' bytes no longer
+    /// any public's.
+    pub bytes: u64,
+    pub dead: u64,
+}
+
+pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
+    turbonop_par::sort_by(&mut publics, |a, b| {
+        a.name
+            .cmp(&b.name)
+            .then(a.segment.cmp(&b.segment))
+            .then(a.offset.cmp(&b.offset))
+    });
+    let made: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
+    // (The old records by name: each name's, in the order they come.)
+    let mut by_name: std::collections::HashMap<&[u8], Vec<(u32, &[u8])>> =
+        std::collections::HashMap::with_capacity(old.len());
+    for &(at, r) in old.iter().rev() {
+        by_name.entry(name_of(r)).or_default().push((at, r));
+    }
+    let mut edits: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut records: Vec<u8> = Vec::new();
+    let mut offsets: Vec<u32> = Vec::with_capacity(publics.len());
+    let mut bytes = 0u64;
+    for (p, r) in publics.iter().zip(made) {
+        bytes += r.len() as u64;
+        let reused = by_name.get_mut(p.name.as_slice()).and_then(|v| {
+            let k = v.iter().rposition(|o| o.1.len() == r.len())?;
+            Some(v.remove(k))
+        });
+        match reused {
+            Some((at, was)) => {
+                if was != r.as_slice() {
+                    edits.push((at, r));
+                }
+                offsets.push(at);
+            }
+            None => {
+                offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+                records.extend_from_slice(&r);
+            }
+        }
+    }
+    let dead = by_name.values().flatten().map(|o| o.1.len() as u64).sum();
+    edits.sort_unstable_by_key(|e| e.0);
+    let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let table = hash_table(&names, &offsets);
+    let stream = publics_stream(&publics, &offsets, table);
+    PublicsReused {
+        edits,
+        records,
+        stream,
+        bytes,
+        dead,
+    }
+}
+
+/// The public records a publics stream (`stream`, of a PDB whose symbol
+/// record stream is `records`) lists: each one's offset and bytes, by its
+/// address map.
+pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a [u8])>> {
+    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    };
+    let table = u32_at(stream, 0)? as usize;
+    let map = u32_at(stream, 4)? as usize;
+    let at = 28 + table;
+    let offsets = stream.get(at..at + map)?;
+    offsets
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|o| {
+            let o = u32::from_le_bytes(*o);
+            let start = o as usize;
+            let len = usize::from(u16::from_le_bytes(
+                records.get(start..start + 2)?.try_into().ok()?,
+            ));
+            Some((o, records.get(start..start + 2 + len)?))
+        })
+        .collect()
+}
+
 /// A hash table over `names` (the records' names), whose records start at
 /// `offsets` in the symbol record stream.
 pub fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {

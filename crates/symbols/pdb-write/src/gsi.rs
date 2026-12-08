@@ -137,55 +137,45 @@ pub struct PublicsReused {
     pub dead: u64,
 }
 
-pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
-    // (Both sides by their name's hash, then name, on every core: integers
-    // compared, mostly, not names. The publics' own order is kept for the
-    // table and the address map, which sort as they need; the records
-    // added go in this order.)
-    let mut order: Vec<(u32, u32)> = turbonop_par::map_range(publics.len(), 4096, |i| {
-        (hash_v1(&publics[i].name), crate::n32(i))
+pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
+    turbonop_par::sort_by(&mut publics, |a, b| {
+        a.name
+            .cmp(&b.name)
+            .then(a.segment.cmp(&b.segment))
+            .then(a.offset.cmp(&b.offset))
     });
-    turbonop_par::sort_by(&mut order, |a, b| {
-        let (p, q) = (&publics[a.1 as usize], &publics[b.1 as usize]);
-        a.0.cmp(&b.0)
-            .then_with(|| p.name.cmp(&q.name))
-            .then(p.segment.cmp(&q.segment))
-            .then(p.offset.cmp(&q.offset))
-    });
-    let mut by_name: Vec<(u32, &[u8], u32, &[u8])> = turbonop_par::map(old, 4096, |&(at, r)| {
-        let n = name_of(r);
-        (hash_v1(n), n, at, r)
-    });
-    turbonop_par::sort_by(&mut by_name, |a, b| {
-        a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)).then(a.2.cmp(&b.2))
-    });
+    // (The old records by name, then place, on every core: walked beside
+    // the publics, sorted by name too. Each public takes its name's first
+    // record of its length not taken yet.)
+    let mut by_name: Vec<(&[u8], u32, &[u8])> =
+        turbonop_par::map(old, 4096, |&(at, r)| (name_of(r), at, r));
+    turbonop_par::sort_by(&mut by_name, |a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
     let mut taken = vec![false; by_name.len()];
     let mut edits: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut records: Vec<u8> = Vec::new();
-    let mut offsets: Vec<u32> = vec![0; publics.len()];
+    let mut offsets: Vec<u32> = Vec::with_capacity(publics.len());
     let mut bytes = 0u64;
     let mut k = 0usize;
     // (A record made only for a public that moved or is new: one kept has
     // its name, so its length; its flags, offset and section compared.)
-    for &(h, i) in &order {
-        let p = &publics[i as usize];
+    for p in &publics {
         let len = public_len(p);
         bytes += len as u64;
         let name = p.name.as_slice();
-        while k < by_name.len() && (by_name[k].0, by_name[k].1) < (h, name) {
+        while k < by_name.len() && by_name[k].0 < name {
             k += 1;
         }
         let mut reused = None;
         let mut j = k;
-        while j < by_name.len() && by_name[j].0 == h && by_name[j].1 == name {
-            if !taken[j] && by_name[j].3.len() == len {
+        while j < by_name.len() && by_name[j].0 == name {
+            if !taken[j] && by_name[j].2.len() == len {
                 taken[j] = true;
-                reused = Some((by_name[j].2, by_name[j].3));
+                reused = Some((by_name[j].1, by_name[j].2));
                 break;
             }
             j += 1;
         }
-        offsets[i as usize] = match reused {
+        match reused {
             Some((at, was)) => {
                 let same = was.get(4..14).is_some_and(|f| {
                     f[..4] == p.flags.to_le_bytes()
@@ -195,25 +185,27 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
                 if !same {
                     edits.push((at, public_record(p)));
                 }
-                at
+                offsets.push(at);
             }
             None => {
-                let at = base + u32::try_from(records.len()).expect("under 4 GB");
+                offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
                 put_public(p, &mut records);
-                at
             }
-        };
+        }
     }
     let dead = by_name
         .iter()
         .zip(&taken)
         .filter(|(_, t)| !**t)
-        .map(|(o, _)| o.3.len() as u64)
+        .map(|(o, _)| o.2.len() as u64)
         .sum();
     edits.sort_unstable_by_key(|e| e.0);
+    let t = std::time::Instant::now();
     let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
     let table = hash_table(&names, &offsets);
+    let tt = t.elapsed();
     let stream = publics_stream(&publics, &offsets, table);
+    eprintln!("TEMP gsi: table {:.1} ms, stream {:.1} ms", tt.as_secs_f64()*1e3, (t.elapsed()-tt).as_secs_f64()*1e3);
     PublicsReused {
         edits,
         records,

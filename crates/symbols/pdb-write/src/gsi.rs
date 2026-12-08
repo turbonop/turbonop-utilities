@@ -144,7 +144,6 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
             .then(a.segment.cmp(&b.segment))
             .then(a.offset.cmp(&b.offset))
     });
-    let made: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
     // (The old records by name, then place, on every core: walked beside
     // the publics, sorted by name too. Each public takes its name's first
     // record of its length not taken yet.)
@@ -157,8 +156,11 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
     let mut offsets: Vec<u32> = Vec::with_capacity(publics.len());
     let mut bytes = 0u64;
     let mut k = 0usize;
-    for (p, r) in publics.iter().zip(made) {
-        bytes += r.len() as u64;
+    // (A record made only for a public that moved or is new: one kept has
+    // its name, so its length; its flags, offset and section compared.)
+    for p in &publics {
+        let len = public_len(p);
+        bytes += len as u64;
         let name = p.name.as_slice();
         while k < by_name.len() && by_name[k].0 < name {
             k += 1;
@@ -166,7 +168,7 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
         let mut reused = None;
         let mut j = k;
         while j < by_name.len() && by_name[j].0 == name {
-            if !taken[j] && by_name[j].2.len() == r.len() {
+            if !taken[j] && by_name[j].2.len() == len {
                 taken[j] = true;
                 reused = Some((by_name[j].1, by_name[j].2));
                 break;
@@ -175,14 +177,19 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
         }
         match reused {
             Some((at, was)) => {
-                if was != r.as_slice() {
-                    edits.push((at, r));
+                let same = was.get(4..14).is_some_and(|f| {
+                    f[..4] == p.flags.to_le_bytes()
+                        && f[4..8] == p.offset.to_le_bytes()
+                        && f[8..] == p.segment.to_le_bytes()
+                });
+                if !same {
+                    edits.push((at, public_record(p)));
                 }
                 offsets.push(at);
             }
             None => {
                 offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
-                records.extend_from_slice(&r);
+                put_public(p, &mut records);
             }
         }
     }

@@ -2388,6 +2388,7 @@ fn update_gsi(
             (p, h)
         })
         .filter(|&(_, h)| h != st.publics);
+    lap("the publics hashed");
     // (Their records the last PDB's where they still are, moved ones' in
     // place; only those added after the last records, so the GSI isn't
     // left mostly dead: a public moved shouldn't make it all again.)
@@ -2405,7 +2406,9 @@ fn update_gsi(
             .and_then(|s| gsi::publics_of(&s, &old_records));
         match old_publics {
             Some(old_publics) => {
+                lap(&format!("the old publics read ({})", old_publics.len()));
                 let r = gsi::publics_reused(publics, base, &old_publics);
+                lap(&format!("the publics' records reused ({} edits)", r.edits.len()));
                 st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
                 st.publics_bytes = u32::try_from(r.bytes).unwrap_or(u32::MAX);
                 st.publics = hash;

@@ -18,9 +18,9 @@ leave this list when they ship.
     made; the state's overlay (places added and removed, kept bits
     changed) written apart, the state whole only past an eighth. Left:
     the user's "hashes and
-    globals kept" (9.8 s, now split by /TIME+); and the link returning
-    while its worker still maps the inputs (lib.exe rewriting one fails,
-    LNK1104, and deletes it): fix waits on the user (an unsafe unmap?).
+    globals kept" (9.8 s, now split by /TIME+). Done too: the inputs
+    given back before the worker says it's done (lib.exe rewriting one
+    failed, LNK1104, and deleted it).
     Repro: X:\scale\gen.py and scale.cmd on the ThreadRipper.
   - CI's `web` job (editors/web/test/run.py, the runtime page) fails
     intermittently: `hexcavator serve` in WebAssembly ends with no exit code

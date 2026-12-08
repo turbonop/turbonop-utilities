@@ -2429,13 +2429,14 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF013";
+const REFS_MAGIC: &[u8; 8] = b"TNREF014";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
 /// object whose references changed, to tell whether a full link would
 /// still pull in the same library members. Written whole by a full link;
-/// its changed objects' entries by a patch.
+/// a patch appends the entries that changed, and a new index (see
+/// [`save_references`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct References {
     /// The link's id ([`State::link`]).
@@ -2688,123 +2689,304 @@ pub(crate) fn intersect(a: &[Id], b: &[Id]) -> bool {
     false
 }
 
-/// Writes `refs` to `path` (by way of a file beside it, renamed: never
-/// half written).
-pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
-    let mut out = REFS_MAGIC.to_vec();
-    out.extend_from_slice(&refs.link.to_le_bytes());
-    out.extend_from_slice(&crate::n32(refs.members.len()).to_le_bytes());
-    for m in &refs.members {
-        out.extend_from_slice(&m.to_le_bytes());
+/// The references region's header (see [`save_references`]): its magic, the
+/// link's id, the members' list (where, how many, their hash), the index
+/// (where, how many entries), and how many of the region's bytes no longer
+/// count (entries and lists since replaced).
+const REFS_HEADER: usize = 8 + 16 + 8 + 4 + 16 + 8 + 4 + 8;
+
+/// An index entry: an object's key, its order, its entry's place and
+/// length, and its entry's hash.
+const REFS_ENTRY: usize = 16 + 4 + 8 + 4 + 16;
+
+/// One object's entry in the references region: all but its key and order
+/// (the index's).
+fn encode_object_references(o: &ObjectReferences) -> Vec<u8> {
+    let mut out = Vec::with_capacity(48 + 49 * o.sections.len() + 16 * o.names.len());
+    out.extend_from_slice(&o.layout.to_le_bytes());
+    out.extend_from_slice(&o.comp_id.to_le_bytes());
+    out.extend_from_slice(&o.feat_00.to_le_bytes());
+    out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
+    for (((((id, l), &k), &p), f), &init) in o
+        .sections
+        .iter()
+        .zip(&o.kept)
+        .zip(&o.plain)
+        .zip(&o.forms)
+        .zip(&o.initializers)
+    {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&l.to_le_bytes());
+        out.extend_from_slice(&f.to_le_bytes());
+        out.push(u8::from(k) | u8::from(p) << 1 | u8::from(init != 0) << 2);
+        // (An initializer table's piece: its name.)
+        if init != 0 {
+            out.extend_from_slice(&init.to_le_bytes());
+        }
     }
-    out.extend_from_slice(&crate::n32(refs.objects.len()).to_le_bytes());
-    for o in &refs.objects {
-        out.extend_from_slice(&o.key.to_le_bytes());
-        out.extend_from_slice(&o.order.to_le_bytes());
-        out.extend_from_slice(&o.layout.to_le_bytes());
-        out.extend_from_slice(&o.comp_id.to_le_bytes());
-        out.extend_from_slice(&o.feat_00.to_le_bytes());
-        out.extend_from_slice(&crate::n32(o.sections.len()).to_le_bytes());
-        for (((((id, l), &k), &p), f), &init) in o
-            .sections
+    for list in [&o.names, &o.defines, &o.weaks] {
+        out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
+        for n in list {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// An object's entry (see [`encode_object_references`]), its key and order
+/// given.
+fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectReferences> {
+    let mut r = Reader { data };
+    let ids = |r: &mut Reader<'_>| -> Option<Vec<Id>> {
+        let n = r.u32()? as usize;
+        let (b, rest) = r.data.split_at_checked(16 * n)?;
+        r.data = rest;
+        let v: Vec<Id> = b
+            .as_chunks::<16>()
+            .0
             .iter()
-            .zip(&o.kept)
-            .zip(&o.plain)
-            .zip(&o.forms)
-            .zip(&o.initializers)
-        {
-            out.extend_from_slice(&id.to_le_bytes());
-            out.extend_from_slice(&l.to_le_bytes());
-            out.extend_from_slice(&f.to_le_bytes());
-            out.push(u8::from(k) | u8::from(p) << 1 | u8::from(init != 0) << 2);
-            // (An initializer table's piece: its name.)
-            if init != 0 {
-                out.extend_from_slice(&init.to_le_bytes());
+            .map(|c| u128::from_le_bytes(*c))
+            .collect();
+        v.is_sorted().then_some(v)
+    };
+    let layout = r.u128()?;
+    let (comp_id, feat_00) = (r.u32()?, r.u32()?);
+    let n = r.u32()? as usize;
+    let mut sections = Vec::with_capacity(n);
+    let mut kept = Vec::with_capacity(n);
+    let mut plain = Vec::with_capacity(n);
+    let mut forms = Vec::with_capacity(n);
+    let mut initializers = Vec::with_capacity(n);
+    for _ in 0..n {
+        sections.push((r.u128()?, r.u128()?));
+        forms.push(r.u128()?);
+        let (&k, rest) = r.data.split_first()?;
+        r.data = rest;
+        kept.push(k & 1 != 0);
+        plain.push(k & 2 != 0);
+        initializers.push(if k & 4 != 0 { r.u128()? } else { 0 });
+    }
+    let names = ids(&mut r)?;
+    let defines = ids(&mut r)?;
+    let weaks = ids(&mut r)?;
+    r.data.is_empty().then_some(ObjectReferences {
+        key,
+        order,
+        layout,
+        sections,
+        forms,
+        kept,
+        plain,
+        initializers,
+        names,
+        defines,
+        weaks,
+        comp_id,
+        feat_00,
+    })
+}
+
+/// The references region's header and index, as read (see
+/// [`save_references`]).
+struct RefsHeader {
+    link: Id,
+    members: (u64, u32),
+    members_hash: Id,
+    index: (u64, u32),
+    dead: u64,
+}
+
+fn refs_header(data: &[u8]) -> Option<RefsHeader> {
+    let mut r = Reader {
+        data: data.strip_prefix(REFS_MAGIC)?,
+    };
+    let link = r.u128()?;
+    let members = (r.u64()?, r.u32()?);
+    let members_hash = r.u128()?;
+    let index = (r.u64()?, r.u32()?);
+    let dead = r.u64()?;
+    // (Each part inside the region.)
+    let fits = |(at, n): (u64, u32), size: usize| {
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| at.checked_add(n as usize * size))
+            .is_some_and(|end| end <= data.len())
+    };
+    (fits(members, 16) && fits(index, REFS_ENTRY)).then_some(RefsHeader {
+        link,
+        members,
+        members_hash,
+        index,
+        dead,
+    })
+}
+
+/// Each index entry: key, order, place, length, hash.
+fn refs_index(data: &[u8], h: &RefsHeader) -> Vec<(Id, u32, u64, u32, Id)> {
+    // (In the region: `refs_header` checked.)
+    let at = usize::try_from(h.index.0).unwrap_or(0);
+    data.get(at..at + h.index.1 as usize * REFS_ENTRY)
+        .unwrap_or(&[])
+        .as_chunks::<REFS_ENTRY>()
+        .0
+        .iter()
+        .map(|e| {
+            let mut r = Reader { data: e };
+            (
+                r.u128().unwrap_or(0),
+                r.u32().unwrap_or(0),
+                r.u64().unwrap_or(0),
+                r.u32().unwrap_or(0),
+                r.u128().unwrap_or(0),
+            )
+        })
+        .collect()
+}
+
+/// Writes `refs` to its region. The region: a header ([`REFS_HEADER`]
+/// bytes: magic, link, the members' list's place, count and hash, the
+/// index's place and count, the dead bytes), then the members' list, each
+/// object's entry ([`encode_object_references`]), and the index (by key:
+/// [`REFS_ENTRY`] bytes each). A full link's written whole; a patch's (the
+/// region the same link's) appends only the entries whose bytes changed
+/// (each one's hash in the index), the members' list if it changed, and a
+/// new index, then writes the header in place (its magic cleared first,
+/// written last); unless as many of the region's bytes would be dead as
+/// live, when it's written whole again.
+pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
+    // (Each object's entry, and its hash, on every core.)
+    let entries: Vec<(Vec<u8>, Id)> = turbonop_par::map(&refs.objects, 64, |o| {
+        let e = encode_object_references(o);
+        let h = stable_id(&[&e]);
+        (e, h)
+    });
+    let members_hash = stable_id(&[&refs
+        .members
+        .iter()
+        .flat_map(|m| m.to_le_bytes())
+        .collect::<Vec<u8>>()]);
+    let header = |members: (u64, u32), index: (u64, u32), dead: u64| {
+        let mut h = REFS_MAGIC.to_vec();
+        h.extend_from_slice(&refs.link.to_le_bytes());
+        h.extend_from_slice(&members.0.to_le_bytes());
+        h.extend_from_slice(&members.1.to_le_bytes());
+        h.extend_from_slice(&members_hash.to_le_bytes());
+        h.extend_from_slice(&index.0.to_le_bytes());
+        h.extend_from_slice(&index.1.to_le_bytes());
+        h.extend_from_slice(&dead.to_le_bytes());
+        h
+    };
+    let index_bytes = |places: &[(u64, u32)]| {
+        let mut out = Vec::with_capacity(places.len() * REFS_ENTRY);
+        for ((o, &(at, len)), (_, h)) in refs.objects.iter().zip(places).zip(&entries) {
+            out.extend_from_slice(&o.key.to_le_bytes());
+            out.extend_from_slice(&o.order.to_le_bytes());
+            out.extend_from_slice(&at.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&h.to_le_bytes());
+        }
+        out
+    };
+    let members_bytes =
+        || -> Vec<u8> { refs.members.iter().flat_map(|m| m.to_le_bytes()).collect() };
+    // (A patch's: the region the same link's, its entries kept where their
+    // bytes are the same.)
+    if let Some(data) = side.read()
+        && let Some(h) = refs_header(&data)
+        && h.link == refs.link
+    {
+        let size = data.len() as u64;
+        let old: Map<Id, (u64, u32, Id)> = refs_index(&data, &h)
+            .into_iter()
+            .map(|(k, _, at, len, hash)| (k, (at, len, hash)))
+            .collect();
+        let mut tail: Vec<u8> = Vec::new();
+        let mut dead = h.dead;
+        let mut places: Vec<(u64, u32)> = Vec::with_capacity(entries.len());
+        for (o, (e, hash)) in refs.objects.iter().zip(&entries) {
+            match old.get(&o.key) {
+                Some(&(at, len, was)) if was == *hash => places.push((at, len)),
+                was => {
+                    if let Some(&(_, len, _)) = was {
+                        dead += u64::from(len);
+                    }
+                    places.push((size + tail.len() as u64, crate::n32(e.len())));
+                    tail.extend_from_slice(e);
+                }
             }
         }
-        for list in [&o.names, &o.defines, &o.weaks] {
-            out.extend_from_slice(&crate::n32(list.len()).to_le_bytes());
-            for n in list {
-                out.extend_from_slice(&n.to_le_bytes());
-            }
+        // (Those removed: dead.)
+        let keys: turbonop_hash::Set<Id> = refs.objects.iter().map(|o| o.key).collect();
+        dead += old
+            .iter()
+            .filter(|(k, _)| !keys.contains(k))
+            .map(|(_, v)| u64::from(v.1))
+            .sum::<u64>();
+        let mut members = h.members;
+        if h.members_hash != members_hash {
+            dead += u64::from(h.members.1) * 16;
+            members = (size + tail.len() as u64, crate::n32(refs.members.len()));
+            tail.extend_from_slice(&members_bytes());
+        }
+        dead += u64::from(h.index.1) * REFS_ENTRY as u64;
+        let index = (size + tail.len() as u64, crate::n32(places.len()));
+        tail.extend_from_slice(&index_bytes(&places));
+        let total = size + tail.len() as u64;
+        if dead <= total - dead {
+            side.write_at(0, &[0u8; 8])?;
+            side.append(&tail)?;
+            let mut hd = header(members, index, dead);
+            let magic: Vec<u8> = hd.drain(..8).collect();
+            side.write_at(8, &hd)?;
+            return side.write_at(0, &magic);
         }
     }
+    // (Whole: header, members, entries, index.)
+    let mut out = vec![0u8; REFS_HEADER];
+    let members = (out.len() as u64, crate::n32(refs.members.len()));
+    out.extend_from_slice(&members_bytes());
+    let mut places: Vec<(u64, u32)> = Vec::with_capacity(entries.len());
+    for (e, _) in &entries {
+        places.push((out.len() as u64, crate::n32(e.len())));
+        out.extend_from_slice(e);
+    }
+    let index = (out.len() as u64, crate::n32(places.len()));
+    out.extend_from_slice(&index_bytes(&places));
+    out[..REFS_HEADER].copy_from_slice(&header(members, index, 0));
     side.write(&out)
 }
 
 /// The references at `path` of the link `link`; `None` if they're
 /// another's (or none, or damaged).
 pub fn load_references(side: &Side, link: Id) -> Option<References> {
-    let map = side.read()?;
-    let mut r = Reader {
-        data: map.strip_prefix(REFS_MAGIC)?,
-    };
-    let mut refs = References {
-        link: r.u128()?,
-        ..References::default()
-    };
-    if refs.link != link {
+    let data = side.read()?;
+    let h = refs_header(&data)?;
+    if h.link != link {
         return None;
     }
-    let ids = |r: &mut Reader<'_>, n: usize| -> Option<Vec<Id>> {
-        let (b, rest) = r.data.split_at_checked(16 * n)?;
-        r.data = rest;
-        Some(
-            b.as_chunks::<16>()
-                .0
-                .iter()
-                .map(|c| u128::from_le_bytes(*c))
-                .collect(),
-        )
-    };
-    let n = r.u32()? as usize;
-    refs.members = ids(&mut r, n)?;
-    for _ in 0..r.u32()? {
-        let (key, order, layout) = (r.u128()?, r.u32()?, r.u128()?);
-        let (comp_id, feat_00) = (r.u32()?, r.u32()?);
-        let mut sections = Vec::new();
-        let mut kept = Vec::new();
-        let mut plain = Vec::new();
-        let mut forms = Vec::new();
-        let mut initializers = Vec::new();
-        for _ in 0..r.u32()? {
-            sections.push((r.u128()?, r.u128()?));
-            forms.push(r.u128()?);
-            let (&k, rest) = r.data.split_first()?;
-            r.data = rest;
-            kept.push(k & 1 != 0);
-            plain.push(k & 2 != 0);
-            initializers.push(if k & 4 != 0 { r.u128()? } else { 0 });
-        }
-        let n = r.u32()? as usize;
-        let names = ids(&mut r, n)?;
-        let n = r.u32()? as usize;
-        let defines = ids(&mut r, n)?;
-        let n = r.u32()? as usize;
-        let weaks = ids(&mut r, n)?;
-        refs.objects.push(ObjectReferences {
-            key,
-            order,
-            layout,
-            sections,
-            forms,
-            kept,
-            plain,
-            initializers,
-            names,
-            defines,
-            weaks,
-            comp_id,
-            feat_00,
+    let at = usize::try_from(h.members.0).ok()?;
+    let members: Vec<Id> = data
+        .get(at..at + 16 * h.members.1 as usize)?
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|c| u128::from_le_bytes(*c))
+        .collect();
+    let index = refs_index(&data, &h);
+    // (Each entry decoded, on every core.)
+    let objects: Vec<Option<ObjectReferences>> =
+        turbonop_par::map(&index, 64, |&(key, order, at, len, _)| {
+            let at = usize::try_from(at).ok()?;
+            let e = data.get(at..at.checked_add(len as usize)?)?;
+            decode_object_references(e, key, order)
         });
-    }
-    let sorted = refs.members.is_sorted()
-        && refs.objects.is_sorted_by_key(|o| o.key)
-        && refs
-            .objects
-            .iter()
-            .all(|o| o.names.is_sorted() && o.defines.is_sorted() && o.weaks.is_sorted());
-    (sorted && r.data.is_empty()).then_some(refs)
+    let objects: Vec<ObjectReferences> = objects.into_iter().collect::<Option<_>>()?;
+    let sorted = members.is_sorted() && objects.is_sorted_by_key(|o| o.key);
+    sorted.then_some(References {
+        link,
+        members,
+        objects,
+    })
 }
 
 impl SymbolTable {
@@ -4652,6 +4834,34 @@ mod tests {
             Some(refs.clone())
         );
         assert_eq!(load_references(&crate::ilk::read_side(&path), 78), None);
+        // (A patch's: object 6's entry changed, appended with a new index;
+        // the rest where they were. Again and again: written whole once as
+        // many bytes are dead as live, the same references read back.)
+        let size = |p: &std::path::Path| crate::ilk::read_side(p).read().map_or(0, |d| d.len());
+        let mut changed = refs.clone();
+        let whole = size(&path);
+        for round in 0..12u128 {
+            changed.objects[1].names = vec![2, 100 + round];
+            changed.members = if round % 3 == 0 {
+                vec![1, 2, 9]
+            } else {
+                vec![1, 2]
+            };
+            save_references(&crate::ilk::write_side(&path), &changed).unwrap();
+            assert_eq!(
+                load_references(&crate::ilk::read_side(&path), 77),
+                Some(changed.clone()),
+                "round {round}"
+            );
+            assert!(size(&path) < 4 * whole, "round {round}: compacted");
+        }
+        let appended = {
+            let before = size(&path);
+            changed.objects[1].names = vec![2, 999];
+            save_references(&crate::ilk::write_side(&path), &changed).unwrap();
+            size(&path) - before
+        };
+        assert!(appended < whole, "a patch appends ({appended} of {whole})");
         // (Dropping or adding 3 or 4, no member's: the same members. Dropping
         // 2, though object 6 refers to it too, or 1, or adding a member's
         // name: members perhaps in another order.)

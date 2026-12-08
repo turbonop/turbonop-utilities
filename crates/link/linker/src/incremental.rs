@@ -1945,7 +1945,7 @@ impl KnownTable {
     /// The table at `path` of the PDB `key`; `None` if it is another
     /// PDB's (or none, or damaged).
     pub fn open(side: &Side, key: PdbKey) -> Option<KnownTable> {
-        let map = side.read()?;
+        let map = side.read_whole()?;
         let mut r = Reader {
             data: side_contents(&map, HASHES_MAGIC, key)?,
         };
@@ -2223,7 +2223,7 @@ impl KeptGlobals {
 /// The modules' globals at `path`, of the PDB `key`; `None` if they are
 /// another PDB's (or none, or damaged).
 pub fn load_globals(side: &Side, key: PdbKey) -> Option<KeptGlobals> {
-    let map = side.read()?;
+    let map = side.read_whole()?;
     let mut r = Reader {
         data: side_contents(&map, GLOBALS_MAGIC, key)?,
     };
@@ -2959,7 +2959,7 @@ pub fn save_references(side: &Side, refs: &References) -> std::io::Result<()> {
 /// The references at `path` of the link `link`; `None` if they're
 /// another's (or none, or damaged).
 pub fn load_references(side: &Side, link: Id) -> Option<References> {
-    let data = side.read()?;
+    let data = side.read_whole()?;
     let h = refs_header(&data)?;
     if h.link != link {
         return None;
@@ -3844,7 +3844,7 @@ pub fn save_gsi_changes(
 /// The GSI state at `path` of the PDB `key`; `None` if it is another
 /// PDB's (or none, or damaged).
 pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
-    let view = side.read()?;
+    let view = side.read_whole()?;
     let start = side_contents(&view, GSI_MAGIC, key)?.as_ptr() as usize - view.as_ptr() as usize;
     let mut r = Reader {
         data: view.get(start..)?,
@@ -3981,7 +3981,7 @@ pub fn read_stubs(side: &Side, s: &mut State, o: &Offsets) -> std::io::Result<()
 fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     // (Mapped, not read: it's tens of megabytes, its places most of it,
     // which are read where they are.)
-    let map = std::sync::Arc::new(side.read()?);
+    let map = std::sync::Arc::new(side.read_whole()?);
     let data: &[u8] = &map[..];
     let mut o = Offsets::default();
     let mut r = Reader {

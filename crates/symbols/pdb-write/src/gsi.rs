@@ -200,12 +200,9 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
         .map(|(o, _)| o.2.len() as u64)
         .sum();
     edits.sort_unstable_by_key(|e| e.0);
-    let t = std::time::Instant::now();
     let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
     let table = hash_table(&names, &offsets);
-    let tt = t.elapsed();
     let stream = publics_stream(&publics, &offsets, table);
-    eprintln!("TEMP gsi: table {:.1} ms, stream {:.1} ms", tt.as_secs_f64()*1e3, (t.elapsed()-tt).as_secs_f64()*1e3);
     PublicsReused {
         edits,
         records,

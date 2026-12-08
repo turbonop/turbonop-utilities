@@ -2408,7 +2408,10 @@ fn update_gsi(
             Some(old_publics) => {
                 lap(&format!("the old publics read ({})", old_publics.len()));
                 let r = gsi::publics_reused(publics, base, &old_publics);
-                lap(&format!("the publics' records reused ({} edits)", r.edits.len()));
+                lap(&format!(
+                    "the publics' records reused ({} edits)",
+                    r.edits.len()
+                ));
                 st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
                 st.publics_bytes = u32::try_from(r.bytes).unwrap_or(u32::MAX);
                 st.publics = hash;

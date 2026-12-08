@@ -145,22 +145,34 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
             .then(a.offset.cmp(&b.offset))
     });
     let made: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
-    // (The old records by name: each name's, in the order they come.)
-    let mut by_name: std::collections::HashMap<&[u8], Vec<(u32, &[u8])>> =
-        std::collections::HashMap::with_capacity(old.len());
-    for &(at, r) in old.iter().rev() {
-        by_name.entry(name_of(r)).or_default().push((at, r));
-    }
+    // (The old records by name, then place, on every core: walked beside
+    // the publics, sorted by name too. Each public takes its name's first
+    // record of its length not taken yet.)
+    let mut by_name: Vec<(&[u8], u32, &[u8])> =
+        turbonop_par::map(old, 4096, |&(at, r)| (name_of(r), at, r));
+    turbonop_par::sort_by(&mut by_name, |a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+    let mut taken = vec![false; by_name.len()];
     let mut edits: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut records: Vec<u8> = Vec::new();
     let mut offsets: Vec<u32> = Vec::with_capacity(publics.len());
     let mut bytes = 0u64;
+    let mut k = 0usize;
     for (p, r) in publics.iter().zip(made) {
         bytes += r.len() as u64;
-        let reused = by_name.get_mut(p.name.as_slice()).and_then(|v| {
-            let k = v.iter().rposition(|o| o.1.len() == r.len())?;
-            Some(v.remove(k))
-        });
+        let name = p.name.as_slice();
+        while k < by_name.len() && by_name[k].0 < name {
+            k += 1;
+        }
+        let mut reused = None;
+        let mut j = k;
+        while j < by_name.len() && by_name[j].0 == name {
+            if !taken[j] && by_name[j].2.len() == r.len() {
+                taken[j] = true;
+                reused = Some((by_name[j].1, by_name[j].2));
+                break;
+            }
+            j += 1;
+        }
         match reused {
             Some((at, was)) => {
                 if was != r.as_slice() {
@@ -174,7 +186,12 @@ pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])])
             }
         }
     }
-    let dead = by_name.values().flatten().map(|o| o.1.len() as u64).sum();
+    let dead = by_name
+        .iter()
+        .zip(&taken)
+        .filter(|(_, t)| !**t)
+        .map(|(o, _)| o.2.len() as u64)
+        .sum();
     edits.sort_unstable_by_key(|e| e.0);
     let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
     let table = hash_table(&names, &offsets);
@@ -199,19 +216,21 @@ pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a 
     let map = u32_at(stream, 4)? as usize;
     let at = 28 + table;
     let offsets = stream.get(at..at + map)?;
-    offsets
+    let offsets: Vec<u32> = offsets
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|o| {
-            let o = u32::from_le_bytes(*o);
-            let start = o as usize;
-            let len = usize::from(u16::from_le_bytes(
-                records.get(start..start + 2)?.try_into().ok()?,
-            ));
-            Some((o, records.get(start..start + 2 + len)?))
-        })
-        .collect()
+        .map(|o| u32::from_le_bytes(*o))
+        .collect();
+    turbonop_par::map(&offsets, 4096, |&o| {
+        let start = o as usize;
+        let len = usize::from(u16::from_le_bytes(
+            records.get(start..start + 2)?.try_into().ok()?,
+        ));
+        Some((o, records.get(start..start + 2 + len)?))
+    })
+    .into_iter()
+    .collect()
 }
 
 /// A hash table over `names` (the records' names), whose records start at

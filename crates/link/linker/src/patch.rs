@@ -3738,8 +3738,15 @@ pub fn relink(
             if last.places.index_of(ids[s]).is_none()
                 && let Some(&new) = moved_places.get(&ids[s])
             {
-                // (A place added: the overlay's.)
+                // (A place added: the overlay's. Or one the state's file
+                // has, removed by an earlier patch, back: written where it
+                // is, as a moved one's.)
                 last.places.insert(ids[s], new);
+                if let Some(i) = last.places.index_of(ids[s])
+                    && last.places.in_file(i)
+                {
+                    records.places.push(i);
+                }
                 continue;
             }
             if let Some(i) = last.places.index_of(ids[s])

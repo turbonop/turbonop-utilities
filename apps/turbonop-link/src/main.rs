@@ -160,20 +160,11 @@ fn main() -> ExitCode {
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);
         let code = run(argv);
-        // (The sign to the parent, last on each: its output is all written.)
-        use std::io::Write;
-        let mark = [
-            DONE,
-            code.to_string().as_bytes(),
-            b"
-",
-        ]
-        .concat();
-        let _ = std::io::stdout().lock().write_all(&mark);
-        let _ = std::io::stdout().lock().flush();
-        let _ = std::io::stderr().lock().write_all(&mark);
-        let _ = std::io::stderr().lock().flush();
-        std::process::exit(code);
+        // (The sign to the parent, last on each: its output is all written;
+        // the inputs given back before it, so that the build may rewrite
+        // them as soon as it hears.)
+        let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
+        turbonop_linker::inputs::exit_given_back(code, &mark);
     }
     if !in_process(&argv)
         && let Some(code) = in_worker()

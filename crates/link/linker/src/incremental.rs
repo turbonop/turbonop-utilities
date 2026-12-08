@@ -65,12 +65,16 @@ pub struct Places(PlacesData);
 enum PlacesData {
     Made(Vec<(Id, Place)>),
     /// The `n` places at `at` in `view` (each [`PLACE_BYTES`]), and those
-    /// set since, by index.
+    /// set since, by index; those added (`extra`, sorted: by index, `n` on)
+    /// and those of the `n` removed (`gone`), kept apart (the state's
+    /// overlay, see [`encode_overlay`]).
     Read {
         view: std::sync::Arc<crate::ilk::View>,
         at: usize,
         n: usize,
         set: Map<usize, Place>,
+        extra: Vec<(Id, Place)>,
+        gone: turbonop_hash::Set<usize>,
     },
 }
 
@@ -109,14 +113,96 @@ impl Places {
             at,
             n,
             set: Map::default(),
+            extra: Vec::new(),
+            gone: turbonop_hash::Set::default(),
         })
     }
 
     pub fn len(&self) -> usize {
         match &self.0 {
             PlacesData::Made(v) => v.len(),
+            PlacesData::Read { n, extra, gone, .. } => n - gone.len() + extra.len(),
+        }
+    }
+
+    /// How many places the file (or the list made) has, by index: those
+    /// added since are past them.
+    fn base_len(&self) -> usize {
+        match &self.0 {
+            PlacesData::Made(v) => v.len(),
             PlacesData::Read { n, .. } => *n,
         }
+    }
+
+    fn extras(&self) -> &[(Id, Place)] {
+        match &self.0 {
+            PlacesData::Made(_) => &[],
+            PlacesData::Read { extra, .. } => extra,
+        }
+    }
+
+    fn is_gone(&self, i: usize) -> bool {
+        match &self.0 {
+            PlacesData::Made(_) => false,
+            PlacesData::Read { gone, .. } => gone.contains(&i),
+        }
+    }
+
+    /// Whether place `i` (by index) is one of the file's, written where it
+    /// is (see [`update_records`]); not one added since (the overlay's).
+    pub fn in_file(&self, i: usize) -> bool {
+        matches!(&self.0, PlacesData::Read { n, .. } if i < *n)
+    }
+
+    /// The overlay's places: those added since the file's, and those of
+    /// its removed (identities).
+    pub fn overlay(&self) -> (Vec<(Id, Place)>, Vec<Id>) {
+        match &self.0 {
+            PlacesData::Made(_) => (Vec::new(), Vec::new()),
+            PlacesData::Read { extra, gone, .. } => {
+                let mut g: Vec<Id> = gone.iter().map(|&i| self.id_at(i)).collect();
+                g.sort_unstable();
+                (extra.clone(), g)
+            }
+        }
+    }
+
+    /// The overlay's places applied: `extra` added (sorted), `gone`
+    /// removed. `None` if one isn't the file's to remove, or one added
+    /// is the file's.
+    fn apply_overlay(&mut self, extra: Vec<(Id, Place)>, gone: &[Id]) -> Option<()> {
+        let mut gone_at = turbonop_hash::Set::default();
+        for id in gone {
+            gone_at.insert(self.base_index(*id)?);
+        }
+        if extra.iter().any(|e| self.base_index(e.0).is_some()) || !extra.is_sorted_by_key(|e| e.0)
+        {
+            return None;
+        }
+        match &mut self.0 {
+            PlacesData::Read {
+                extra: x, gone: g, ..
+            } => {
+                *x = extra;
+                *g = gone_at;
+                Some(())
+            }
+            PlacesData::Made(_) => None,
+        }
+    }
+
+    /// Where `id` is among the file's places (gone or not).
+    fn base_index(&self, id: Id) -> Option<usize> {
+        let (mut lo, mut hi) = (0, self.base_len());
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            match self.id_at(mid).cmp(&id) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
     }
 
     pub fn is_empty(&self) -> bool {
@@ -138,6 +224,7 @@ impl Places {
     pub fn entry(&self, i: usize) -> (Id, Place) {
         match &self.0 {
             PlacesData::Made(v) => v[i],
+            PlacesData::Read { n, extra, .. } if i >= *n => extra[i - n],
             PlacesData::Read { view, at, set, .. } => {
                 let e = &view[at + PLACE_BYTES * i..at + PLACE_BYTES * (i + 1)];
                 let id = u128::from_le_bytes(e[..16].try_into().expect("16"));
@@ -157,23 +244,46 @@ impl Places {
         }
     }
 
-    /// Every place, by identity.
+    /// Every place, by identity (the file's but those removed, and those
+    /// added, in order).
     pub fn iter(&self) -> impl Iterator<Item = (Id, Place)> + '_ {
-        (0..self.len()).map(|i| self.entry(i))
+        let n = self.base_len();
+        let extra = self.extras();
+        let mut i = 0usize;
+        let mut j = 0usize;
+        std::iter::from_fn(move || {
+            while i < n && self.is_gone(i) {
+                i += 1;
+            }
+            match (i < n, extra.get(j)) {
+                (true, Some(e)) if e.0 < self.id_at(i) => {
+                    j += 1;
+                    Some(*e)
+                }
+                (true, _) => {
+                    i += 1;
+                    Some(self.entry(i - 1))
+                }
+                (false, Some(e)) => {
+                    j += 1;
+                    Some(*e)
+                }
+                (false, None) => None,
+            }
+        })
     }
 
-    /// Where `id` is among the places, if it has one.
+    /// Where `id` is among the places, if it has one: the file's index, or
+    /// past them, an added one's.
     pub fn index_of(&self, id: Id) -> Option<usize> {
-        let (mut lo, mut hi) = (0, self.len());
-        while lo < hi {
-            let mid = usize::midpoint(lo, hi);
-            match self.id_at(mid).cmp(&id) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(mid),
-            }
+        if let Some(i) = self.base_index(id) {
+            return (!self.is_gone(i)).then_some(i);
         }
-        None
+        let extra = self.extras();
+        extra
+            .binary_search_by_key(&id, |e| e.0)
+            .ok()
+            .map(|j| self.base_len() + j)
     }
 
     /// Each of `ids`' place (by index), if it has one: the identities
@@ -207,36 +317,55 @@ impl Places {
         self.index_of(*id).is_some()
     }
 
-    /// The places, made (a read one decoded, on every core): to be added
-    /// to or removed from.
-    fn made(&mut self) -> &mut Vec<(Id, Place)> {
-        if let PlacesData::Read { .. } = self.0 {
-            let all: Vec<usize> = (0..self.len()).collect();
-            let v = turbonop_par::map(&all, 1 << 16, |&i| self.entry(i));
-            self.0 = PlacesData::Made(v);
-        }
-        match &mut self.0 {
-            PlacesData::Made(v) => v,
-            PlacesData::Read { .. } => unreachable!("made above"),
-        }
-    }
-
-    /// Removes `id`'s place, if it has one.
+    /// Removes `id`'s place, if it has one (a read one's: in the overlay).
     pub fn remove(&mut self, id: Id) {
-        if let Some(i) = self.index_of(id) {
-            self.made().remove(i);
+        let Some(i) = self.index_of(id) else { return };
+        match &mut self.0 {
+            PlacesData::Made(v) => {
+                v.remove(i);
+            }
+            PlacesData::Read {
+                n,
+                extra,
+                gone,
+                set,
+                ..
+            } => {
+                if i < *n {
+                    gone.insert(i);
+                    set.remove(&i);
+                } else {
+                    extra.remove(i - *n);
+                }
+            }
         }
     }
 
-    /// Adds `id`'s place (or sets it, if it has one).
+    /// Adds `id`'s place (or sets it, if it has one; a read one's added:
+    /// in the overlay).
     pub fn insert(&mut self, id: Id, place: Place) {
         if self.index_of(id).is_some() {
             self.set(id, place);
             return;
         }
-        let v = self.made();
-        let i = v.partition_point(|p| p.0 < id);
-        v.insert(i, (id, place));
+        // (One the file has, removed: back where it was.)
+        if let Some(i) = self.base_index(id)
+            && let PlacesData::Read { gone, set, .. } = &mut self.0
+        {
+            gone.remove(&i);
+            set.insert(i, place);
+            return;
+        }
+        match &mut self.0 {
+            PlacesData::Made(v) => {
+                let i = v.partition_point(|p| p.0 < id);
+                v.insert(i, (id, place));
+            }
+            PlacesData::Read { extra, .. } => {
+                let i = extra.partition_point(|p| p.0 < id);
+                extra.insert(i, (id, place));
+            }
+        }
     }
 
     /// Sets `id`'s place, if it has one.
@@ -244,8 +373,12 @@ impl Places {
         let Some(i) = self.index_of(id) else { return };
         match &mut self.0 {
             PlacesData::Made(v) => v[i].1 = place,
-            PlacesData::Read { set, .. } => {
-                set.insert(i, place);
+            PlacesData::Read { n, extra, set, .. } => {
+                if i < *n {
+                    set.insert(i, place);
+                } else {
+                    extra[i - *n].1 = place;
+                }
             }
         }
     }
@@ -298,6 +431,9 @@ pub struct State {
     /// Each object's sections the link kept (a COMDAT that lost to another
     /// copy wasn't), by its key, sorted: a byte each.
     pub kept: Vec<(Id, Vec<u8>)>,
+    /// The keys whose kept bits the overlay holds (changed by patches since
+    /// the state was written whole), sorted.
+    pub kept_overlay: Vec<Id>,
     /// The precompiled headers' objects: each one's signature and path
     /// (a library member's `library(member)`, as its file is named).
     pub pch: Vec<PchObject>,
@@ -1157,6 +1293,7 @@ pub fn state(
             .collect(),
         layouts: library_layouts(r),
         kept: Vec::new(),
+        kept_overlay: Vec::new(),
         pch: pch_of(r),
         image: None,
     }
@@ -4102,8 +4239,100 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     if !s.stamps.is_sorted_by_key(|x| x.0) {
         return None;
     }
-    let s = r.data.is_empty().then_some(s)?;
+    let mut s = r.data.is_empty().then_some(s)?;
+    // (The overlay, if patches left one: applied. One not this state's
+    // stands for a state that can't be trusted.)
+    if let Some(data) = side.sibling(crate::ilk::kind::OVERLAY).read() {
+        apply_overlay(&mut s, &data)?;
+    }
     Some((s, o))
+}
+
+/// The overlay's first bytes (and its format's version).
+const OVERLAY_MAGIC: &[u8; 8] = b"TNOVL001";
+
+/// The state's overlay (region [`crate::ilk::kind::OVERLAY`]): what patches
+/// changed since the state was written whole that its fixed-size records
+/// can't hold, so that a patch adding a place (a function, with `/Gy`)
+/// writes this, not the state: the link's id, how many places the state's
+/// file has; the places added (identity, RVA, size, room) and those of the
+/// file removed (identity); the objects whose kept bits changed (key,
+/// bits).
+pub fn encode_overlay(s: &State) -> Vec<u8> {
+    let (extra, gone) = s.places.overlay();
+    let mut out = OVERLAY_MAGIC.to_vec();
+    out.extend_from_slice(&s.link.to_le_bytes());
+    out.extend_from_slice(&crate::n32(s.places.base_len()).to_le_bytes());
+    out.extend_from_slice(&crate::n32(extra.len()).to_le_bytes());
+    for (id, p) in &extra {
+        out.extend_from_slice(&id.to_le_bytes());
+        for v in [p.rva, p.size, p.room] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&crate::n32(gone.len()).to_le_bytes());
+    for id in &gone {
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    let kept: Vec<&(Id, Vec<u8>)> = s
+        .kept_overlay
+        .iter()
+        .filter_map(|k| {
+            s.kept
+                .binary_search_by_key(k, |e| e.0)
+                .ok()
+                .map(|i| &s.kept[i])
+        })
+        .collect();
+    out.extend_from_slice(&crate::n32(kept.len()).to_le_bytes());
+    for (key, bits) in kept {
+        out.extend_from_slice(&key.to_le_bytes());
+        out.extend_from_slice(&crate::n32(bits.len()).to_le_bytes());
+        out.extend_from_slice(bits);
+    }
+    out
+}
+
+/// The overlay `data` (see [`encode_overlay`]) applied to `s`, read from
+/// its file. `None` if it isn't this state's.
+fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
+    let mut r = Reader {
+        data: data.strip_prefix(OVERLAY_MAGIC)?,
+    };
+    if r.u128()? != s.link || r.u32()? as usize != s.places.base_len() {
+        return None;
+    }
+    let n = r.u32()? as usize;
+    let mut extra = Vec::with_capacity(n);
+    for _ in 0..n {
+        let id = r.u128()?;
+        extra.push((
+            id,
+            Place {
+                rva: r.u32()?,
+                size: r.u32()?,
+                room: r.u32()?,
+            },
+        ));
+    }
+    let n = r.u32()? as usize;
+    let mut gone = Vec::with_capacity(n);
+    for _ in 0..n {
+        gone.push(r.u128()?);
+    }
+    s.places.apply_overlay(extra, &gone)?;
+    let n = r.u32()? as usize;
+    let mut keys = Vec::with_capacity(n);
+    for _ in 0..n {
+        let key = r.u128()?;
+        let bits = r.bytes()?.to_vec();
+        let i = s.kept.binary_search_by_key(&key, |e| e.0).ok()?;
+        s.kept[i].1 = bits;
+        keys.push(key);
+    }
+    keys.sort_unstable();
+    s.kept_overlay = keys;
+    r.data.is_empty().then_some(())
 }
 
 /// The records of a state a patch changed, by their indices (see
@@ -4147,6 +4376,10 @@ pub fn update_records(
     let mut f = ();
     put(&mut f, 0, &[0u8; 8])?;
     for &i in places {
+        // (An added place: the overlay's, written apart.)
+        if !s.places.in_file(i) {
+            continue;
+        }
         let (id, p) = s.places.entry(i);
         let mut b = id.to_le_bytes().to_vec();
         for v in [p.rva, p.size, p.room] {
@@ -4633,6 +4866,7 @@ mod tests {
             found_by: vec![],
         }];
         s.image = Some([4, 3, 2, 1]);
+        s.kept = vec![(1, vec![1, 0]), (3, vec![1])];
         s.stubs = Stubs::from_map(
             [(b"f".to_vec(), 3), (b"g".to_vec(), 7)]
                 .into_iter()
@@ -4687,7 +4921,55 @@ mod tests {
             sections: vec![1],
         };
         update_records(&crate::ilk::write_side(&p), &t, &o, &changed).unwrap();
-        assert_eq!(load(&crate::ilk::read_side(&p)), Some(t));
+        assert_eq!(load(&crate::ilk::read_side(&p)), Some(t.clone()));
+        // (A patch's overlay: a place added, one removed, an object's kept
+        // bits changed; the state's records in place, the overlay apart.
+        // Read back as changed.)
+        let (mut u, uo) = load_with_offsets(&crate::ilk::read_side(&p)).unwrap();
+        let added = Place {
+            rva: 0x9000,
+            size: 8,
+            room: 0,
+        };
+        u.places.insert(100, added);
+        u.places.remove(8);
+        u.places.set(
+            22,
+            Place {
+                rva: 0x7000,
+                size: 16,
+                room: 4,
+            },
+        );
+        u.kept[0].1 = vec![0, 0];
+        u.kept_overlay = vec![1];
+        let changed = ChangedRecords {
+            places: vec![
+                u.places.index_of(100).unwrap(),
+                u.places.index_of(22).unwrap(),
+            ],
+            ..ChangedRecords::default()
+        };
+        update_records(&crate::ilk::write_side(&p), &u, &uo, &changed).unwrap();
+        crate::ilk::write_side(&p)
+            .sibling(crate::ilk::kind::OVERLAY)
+            .write(&encode_overlay(&u))
+            .unwrap();
+        let back = load(&crate::ilk::read_side(&p)).unwrap();
+        assert_eq!(back.places, u.places);
+        assert_eq!(back.places.get(&100), Some(added));
+        assert_eq!(back.places.get(&8), None);
+        assert_eq!(back.places.get(&22).map(|p| p.rva), Some(0x7000));
+        assert_eq!(back.places.len(), 5);
+        assert_eq!((&back.kept, &back.kept_overlay), (&u.kept, &vec![1]));
+        // (One removed added back: where it was in the file.)
+        let (mut v, _) = load_with_offsets(&crate::ilk::read_side(&p)).unwrap();
+        v.places.insert(8, added);
+        assert_eq!(
+            v.places.index_of(8).map(|i| v.places.in_file(i)),
+            Some(true)
+        );
+        assert_eq!(v.places.len(), 6);
         // (The states read hold the file mapped: their places are read
         // where they are.)
         let _ = std::fs::remove_dir_all(&dir);

@@ -15,8 +15,9 @@ leave this list when they ship.
     Done (2026-12-08): the references appended (TNREF014), the GSI's
     publics kept in place, regions read whole touched on every core, the
     full link's symbol table and references written while its PDB is
-    made. Left: the state written whole when a patch adds a place (an
-    overlay of added places and kept bits); the user's "hashes and
+    made; the state's overlay (places added and removed, kept bits
+    changed) written apart, the state whole only past an eighth. Left:
+    the user's "hashes and
     globals kept" (9.8 s, now split by /TIME+); and the link returning
     while its worker still maps the inputs (lib.exe rewriting one fails,
     LNK1104, and deletes it): fix waits on the user (an unsafe unmap?).

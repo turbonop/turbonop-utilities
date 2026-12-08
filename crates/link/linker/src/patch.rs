@@ -3672,11 +3672,14 @@ pub fn relink(
             last.command_inputs.clone_from(&config.inputs);
             whole = true;
         }
+        // (Its kept bits changed: the overlay's.)
         if let Ok(i) = last.kept.binary_search_by_key(&key, |k| k.0)
             && last.kept[i].1 != kept
         {
             last.kept[i].1.clone_from(&kept);
-            whole = true;
+            if let Err(at) = last.kept_overlay.binary_search(&key) {
+                last.kept_overlay.insert(at, key);
+            }
         }
         // (A precompiled header compiled again: its signature now, for
         // the next patch's users.)
@@ -3735,8 +3738,15 @@ pub fn relink(
             if last.places.index_of(ids[s]).is_none()
                 && let Some(&new) = moved_places.get(&ids[s])
             {
+                // (A place added: the overlay's. Or one the state's file
+                // has, removed by an earlier patch, back: written where it
+                // is, as a moved one's.)
                 last.places.insert(ids[s], new);
-                whole = true;
+                if let Some(i) = last.places.index_of(ids[s])
+                    && last.places.in_file(i)
+                {
+                    records.places.push(i);
+                }
                 continue;
             }
             if let Some(i) = last.places.index_of(ids[s])
@@ -3763,9 +3773,9 @@ pub fn relink(
             }
         }
     }
+    // (Places removed: the overlay's.)
     for id in &removed_places {
         last.places.remove(*id);
-        whole = true;
     }
     // (The library walk run again: its layouts, the state's.)
     if let Some(layouts) = layouts_now.take() {
@@ -3835,6 +3845,15 @@ pub fn relink(
     }
     last.image = stamp_of(out);
     let state = ilk.side(kind::STATE);
+    let overlay_side = ilk.side(kind::OVERLAY);
+    // (What only the overlay holds: written apart, the state's records in
+    // place; unless the overlay grew past an eighth of the state (16 MB at
+    // least), when the state is written whole, the overlay folded in.)
+    let overlay = (!whole).then(|| crate::incremental::encode_overlay(&last));
+    let limit = (state.size().unwrap_or(0) / 8).max(16 << 20);
+    if overlay.as_ref().is_some_and(|o| o.len() as u64 > limit) {
+        whole = true;
+    }
     if whole {
         lap(&format!("references saved (state whole: {whole})"));
         crate::incremental::read_stubs(&state, &mut last, &offsets).map_err(|e| e.to_string())?;
@@ -3842,9 +3861,18 @@ pub fn relink(
         let encoded = crate::incremental::encode(&last);
         lap(&format!("state encoded ({} MB)", encoded.len() >> 20));
         state.write(&encoded).map_err(|e| e.to_string())?;
+        overlay_side.remove();
     } else {
         crate::incremental::update_records(&state, &last, &offsets, &records)
             .map_err(|e| e.to_string())?;
+        let overlay = overlay.unwrap_or_default();
+        // (Nothing in it: none.)
+        if overlay.len() <= 8 + 16 + 4 + 3 * 4 {
+            overlay_side.remove();
+        } else {
+            overlay_side.write(&overlay).map_err(|e| e.to_string())?;
+        }
+        lap(&format!("overlay written ({} KB)", overlay.len() >> 10));
     }
     lap("state written (the GSI's still being)");
     if let Ok(Err(e)) = gsi_saving.join() {

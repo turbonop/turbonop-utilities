@@ -19,7 +19,9 @@
 
 // The `unsafe` calls are `memmap2::MmapOptions::map`, unsafe only because
 // of the caveat above, and `map_mut` for `Output` (a file this process
-// created and holds without sharing: see there).
+// created and holds without sharing: see there); and [`open_static`]'s
+// slice of a mapping it keeps, given up only by [`release_all`] (an
+// `unsafe fn`: see there).
 #![allow(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -314,6 +316,44 @@ impl From<Vec<u8>> for Mmap {
             inner: Inner::Owned(data.into_boxed_slice()),
         }
     }
+}
+
+/// The mappings [`open_static`] made: owned here until [`release_all`].
+static STATIC_MAPS: std::sync::Mutex<Vec<Mmap>> = std::sync::Mutex::new(Vec::new());
+
+/// The bytes of the file at `path`, mapped ([`Mmap::open`]), for the rest
+/// of the process: until [`release_all`], which the process calls, if it
+/// does, once it reads none of them again (a program that hands its input
+/// files back before it exits, so that others may write them).
+pub fn open_static(path: impl AsRef<Path>) -> io::Result<&'static [u8]> {
+    let map = Mmap::open(path)?;
+    let (ptr, len) = (map.as_slice().as_ptr(), map.len());
+    // (Moving the `Mmap` into the list moves neither its mapped pages nor
+    // an owned copy's heap bytes.)
+    STATIC_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(map);
+    // SAFETY: `ptr` and `len` are the bytes of the mapping just kept in
+    // `STATIC_MAPS`, which nothing drops but `release_all`, whose caller
+    // promises that no slice from here is read after it.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// Unmaps every file [`open_static`] mapped, and closes it: others may
+/// then write or replace the files (on Windows, a mapped file can't be
+/// truncated or rewritten).
+///
+/// # Safety
+///
+/// No slice [`open_static`] returned may be read after this, on any
+/// thread: the bytes are gone. A program calls it at its end, its work
+/// done and its threads finished, before it exits.
+pub unsafe fn release_all() {
+    STATIC_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 impl Deref for Mmap {
@@ -698,6 +738,30 @@ fn open_named_read_only(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file [`open_static`] mapped reads as its bytes; on Windows it
+    /// can't be rewritten until [`release_all`], and can be after.
+    #[test]
+    fn a_static_mapping_is_given_back() {
+        let dir = std::env::temp_dir().join(format!("turbonop-mmap-static-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("in.bin");
+        std::fs::write(&p, b"input bytes").unwrap();
+        let bytes = open_static(&p).unwrap();
+        assert_eq!(bytes, b"input bytes");
+        if cfg!(windows) {
+            assert!(
+                std::fs::write(&p, b"rewritten").is_err(),
+                "mapped: not writable"
+            );
+        }
+        // SAFETY: `bytes` isn't read again (nor is any other slice from
+        // `open_static`: no other test makes one).
+        unsafe { release_all() };
+        std::fs::write(&p, b"rewritten").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"rewritten");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp_file(name: &str, contents: &[u8]) -> std::path::PathBuf {
         let path =

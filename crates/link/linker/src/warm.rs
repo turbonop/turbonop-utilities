@@ -28,6 +28,23 @@ pub struct Warm {
 /// A page's size, as the touches step.
 const PAGE: usize = 4096;
 
+/// Every thread a [`Warm`] started (see [`join_all`]).
+static THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Waits for every [`Warm`]'s threads: each ends once its `Warm` is gone
+/// and what was sent is done (a link's ends with its symbol resolution).
+pub fn join_all() {
+    let handles: Vec<std::thread::JoinHandle<()>> = std::mem::take(
+        &mut *THREADS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
 impl Warm {
     /// `threads` threads doing what's sent.
     pub fn start(threads: usize) -> Warm {
@@ -37,7 +54,7 @@ impl Warm {
         for _ in 0..threads.max(1) {
             let take = Arc::clone(&take);
             let headers = Arc::clone(&headers);
-            std::thread::spawn(move || {
+            let handle = std::thread::spawn(move || {
                 loop {
                     let next = match take.lock() {
                         Ok(t) => t.recv(),
@@ -66,6 +83,10 @@ impl Warm {
                     }
                 }
             });
+            THREADS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(handle);
         }
         Warm { send, headers }
     }

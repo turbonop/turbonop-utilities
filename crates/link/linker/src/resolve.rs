@@ -355,6 +355,17 @@ impl LibraryIndex {
     }
 }
 
+/// A build still running when its library is given up (one never searched,
+/// or a link that failed): waited for, so that no thread reads an input
+/// once the link is over (see `inputs::quiesce`).
+impl Drop for LibraryIndex {
+    fn drop(&mut self) {
+        if let Some(h) = self.building.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// The link after symbol resolution.
 pub struct Resolved {
     /// The loaded files, in order (their place is their index).

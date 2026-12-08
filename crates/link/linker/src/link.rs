@@ -407,21 +407,31 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             // now, while the PDB is made: into the `.ilk`'s
                             // fresh pages, committed with the rest at the
                             // end; until then the last link's are read.)
+                            // (The two at once.)
                             let saved = state_ref.map_or(Ok(()), |f| {
-                                crate::incremental::save_syms(
-                                    &f.side(kind::SYMBOLS),
-                                    link_id,
-                                    relocator.base,
-                                    relocator.tls,
-                                    stubs,
-                                    &places,
-                                )
-                                .map_err(|e| format!("turbonop-link: the symbol table: {e}"))?;
-                                crate::incremental::save_references(
-                                    &f.side(kind::REFERENCES),
-                                    &refs,
-                                )
-                                .map_err(|e| format!("turbonop-link: the references: {e}"))
+                                let (syms, refs) = turbonop_par::join(
+                                    || {
+                                        crate::incremental::save_syms(
+                                            &f.side(kind::SYMBOLS),
+                                            link_id,
+                                            relocator.base,
+                                            relocator.tls,
+                                            stubs,
+                                            &places,
+                                        )
+                                        .map_err(|e| {
+                                            format!("turbonop-link: the symbol table: {e}")
+                                        })
+                                    },
+                                    || {
+                                        crate::incremental::save_references(
+                                            &f.side(kind::REFERENCES),
+                                            &refs,
+                                        )
+                                        .map_err(|e| format!("turbonop-link: the references: {e}"))
+                                    },
+                                );
+                                syms.and(refs)
                             });
                             (crate::incremental::encode(&state), saved)
                         })

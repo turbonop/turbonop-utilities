@@ -118,6 +118,121 @@ pub fn publics_at(mut publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
     (records, stream)
 }
 
+/// An update's publics (see [`publics_at`]), the last PDB's records reused:
+/// `old` is each public record it had (its offset in the symbol record
+/// stream, and its bytes). A public whose name one of them has (so its
+/// record's length) keeps that record, rewritten in place if its bytes
+/// changed (a moved public's offset); the others' records go at `base`.
+/// The old records no public keeps are dead.
+pub struct PublicsReused {
+    /// The records rewritten in place: offset, bytes.
+    pub edits: Vec<(u32, Vec<u8>)>,
+    /// The records appended (at `base`).
+    pub records: Vec<u8>,
+    /// The publics stream.
+    pub stream: Vec<u8>,
+    /// The publics' records' bytes, and the old records' bytes no longer
+    /// any public's.
+    pub bytes: u64,
+    pub dead: u64,
+}
+
+pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
+    turbonop_par::sort_by(&mut publics, |a, b| {
+        a.name
+            .cmp(&b.name)
+            .then(a.segment.cmp(&b.segment))
+            .then(a.offset.cmp(&b.offset))
+    });
+    let made: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
+    // (The old records by name, then place, on every core: walked beside
+    // the publics, sorted by name too. Each public takes its name's first
+    // record of its length not taken yet.)
+    let mut by_name: Vec<(&[u8], u32, &[u8])> =
+        turbonop_par::map(old, 4096, |&(at, r)| (name_of(r), at, r));
+    turbonop_par::sort_by(&mut by_name, |a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+    let mut taken = vec![false; by_name.len()];
+    let mut edits: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut records: Vec<u8> = Vec::new();
+    let mut offsets: Vec<u32> = Vec::with_capacity(publics.len());
+    let mut bytes = 0u64;
+    let mut k = 0usize;
+    for (p, r) in publics.iter().zip(made) {
+        bytes += r.len() as u64;
+        let name = p.name.as_slice();
+        while k < by_name.len() && by_name[k].0 < name {
+            k += 1;
+        }
+        let mut reused = None;
+        let mut j = k;
+        while j < by_name.len() && by_name[j].0 == name {
+            if !taken[j] && by_name[j].2.len() == r.len() {
+                taken[j] = true;
+                reused = Some((by_name[j].1, by_name[j].2));
+                break;
+            }
+            j += 1;
+        }
+        match reused {
+            Some((at, was)) => {
+                if was != r.as_slice() {
+                    edits.push((at, r));
+                }
+                offsets.push(at);
+            }
+            None => {
+                offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
+                records.extend_from_slice(&r);
+            }
+        }
+    }
+    let dead = by_name
+        .iter()
+        .zip(&taken)
+        .filter(|(_, t)| !**t)
+        .map(|(o, _)| o.2.len() as u64)
+        .sum();
+    edits.sort_unstable_by_key(|e| e.0);
+    let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let table = hash_table(&names, &offsets);
+    let stream = publics_stream(&publics, &offsets, table);
+    PublicsReused {
+        edits,
+        records,
+        stream,
+        bytes,
+        dead,
+    }
+}
+
+/// The public records a publics stream (`stream`, of a PDB whose symbol
+/// record stream is `records`) lists: each one's offset and bytes, by its
+/// address map.
+pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a [u8])>> {
+    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    };
+    let table = u32_at(stream, 0)? as usize;
+    let map = u32_at(stream, 4)? as usize;
+    let at = 28 + table;
+    let offsets = stream.get(at..at + map)?;
+    let offsets: Vec<u32> = offsets
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|o| u32::from_le_bytes(*o))
+        .collect();
+    turbonop_par::map(&offsets, 4096, |&o| {
+        let start = o as usize;
+        let len = usize::from(u16::from_le_bytes(
+            records.get(start..start + 2)?.try_into().ok()?,
+        ));
+        Some((o, records.get(start..start + 2 + len)?))
+    })
+    .into_iter()
+    .collect()
+}
+
 /// A hash table over `names` (the records' names), whose records start at
 /// `offsets` in the symbol record stream.
 pub fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {

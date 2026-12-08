@@ -429,6 +429,21 @@ impl Side {
         self.ilk.view(self.kind)
     }
 
+    /// [`Side::read`], for a region to be read whole: each of its pages
+    /// touched first, on every core at once. A cold file read through its
+    /// mapping a fault at a time waits on the disk for each (on a disk far
+    /// away, a gigabyte's in tens of seconds); so many at once, the disk's
+    /// queue full. Read already (cached), a page's touch costs nanoseconds.
+    pub fn read_whole(&self) -> Option<View> {
+        let v = self.read()?;
+        let bytes: &[u8] = &v;
+        const PAGE: usize = 4096;
+        let touched: Vec<u8> =
+            turbonop_par::map_range(bytes.len().div_ceil(PAGE), 64, |i| bytes[i * PAGE]);
+        std::hint::black_box(touched);
+        Some(v)
+    }
+
     /// Its bytes now `bytes`.
     pub fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
         self.ilk.replace(self.kind, bytes)

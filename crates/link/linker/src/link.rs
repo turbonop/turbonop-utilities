@@ -403,10 +403,37 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             // (And what each object refers to, for a patch
                             // whose references change.)
                             let refs = crate::incremental::References::of(&resolved, link_id);
-                            (
-                                crate::incremental::encode(&state),
-                                (places, relocator.base, relocator.tls, stubs, refs),
-                            )
+                            // (The symbol table and the references written
+                            // now, while the PDB is made: into the `.ilk`'s
+                            // fresh pages, committed with the rest at the
+                            // end; until then the last link's are read.)
+                            // (The two at once.)
+                            let saved = state_ref.map_or(Ok(()), |f| {
+                                let (syms, refs) = turbonop_par::join(
+                                    || {
+                                        crate::incremental::save_syms(
+                                            &f.side(kind::SYMBOLS),
+                                            link_id,
+                                            relocator.base,
+                                            relocator.tls,
+                                            stubs,
+                                            &places,
+                                        )
+                                        .map_err(|e| {
+                                            format!("turbonop-link: the symbol table: {e}")
+                                        })
+                                    },
+                                    || {
+                                        crate::incremental::save_references(
+                                            &f.side(kind::REFERENCES),
+                                            &refs,
+                                        )
+                                        .map_err(|e| format!("turbonop-link: the references: {e}"))
+                                    },
+                                );
+                                syms.and(refs)
+                            });
+                            (crate::incremental::encode(&state), saved)
                         })
                     },
                 )
@@ -842,8 +869,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         key,
                         &record_hashes,
                         last,
-                    )
-                    .and_then(|()| {
+                    );
+                    lap("PDB written: records' hashes kept", &mut out);
+                    let saved = saved.and_then(|()| {
                         crate::incremental::save_globals(
                             &f.side(kind::GLOBALS),
                             key,
@@ -931,29 +959,18 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     lap("output", &mut out);
     // The incremental layout's state, for the next link: last, so that it
     // never describes an image not written.
-    let mut syms_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
-    if let Some((mut state, (places, base, tls, stubs, refs))) = ilk {
+    if let Some((mut state, saved)) = ilk {
         let f = state_file.as_ref().expect("the incremental layout's");
         // (The image's stamp, as written: a patch patches only that image.)
         crate::incremental::set_image_stamp(&mut state, crate::incremental::stamp_of(&path));
         if let Err(e) = f.side(kind::STATE).write(&state) {
             crate::tell(&format!("turbonop-link: the incremental state: {e}"));
         }
-        // (The symbol table, written meanwhile: waited for at the end.)
-        let (syms, refs_side) = (f.side(kind::SYMBOLS), f.side(kind::REFERENCES));
-        syms_saving = Some(std::thread::spawn(move || {
-            crate::incremental::save_syms(&syms, link_id, base, tls, stubs, &places)
-                .map_err(|e| format!("turbonop-link: the symbol table: {e}"))?;
-            crate::incremental::save_references(&refs_side, &refs)
-                .map_err(|e| format!("turbonop-link: the references: {e}"))
-        }));
-        lap("incremental state", &mut out);
-    }
-    if let Some(h) = syms_saving.take() {
-        if let Ok(Err(m)) = h.join() {
+        // (The symbol table and references: written with the PDB.)
+        if let Err(m) = saved {
             crate::tell(&m);
         }
-        lap("symbol table written", &mut out);
+        lap("incremental state", &mut out);
     }
     if let Some(h) = gsi_saving.take() {
         if let Ok(Err(m)) = h.join() {

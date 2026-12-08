@@ -67,6 +67,9 @@ pub struct Input {
 /// publics' new stream (`None`: the last one's kept, its records too).
 pub struct GsiUpdate {
     pub records: Vec<u8>,
+    /// Records rewritten in place in the symbol record stream (offset,
+    /// bytes; sorted, apart): moved publics', say.
+    pub record_edits: Vec<(u32, Vec<u8>)>,
     pub globals: Vec<u8>,
     pub publics: Option<Vec<u8>>,
 }
@@ -400,9 +403,13 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
                 Some(p) => msf::NewStream::Fresh(vec![p]),
                 None => msf::NewStream::Keep(n32(stream::PUBLICS)),
             },
-            stream::RECORDS if let Some(u) = &gsi_update => msf::NewStream::Append {
+            stream::RECORDS if let Some(u) = &gsi_update => msf::NewStream::Edit {
                 old: n32(stream::RECORDS),
-                head: &[],
+                edits: u
+                    .record_edits
+                    .iter()
+                    .map(|(at, b)| (*at as usize, b.as_slice()))
+                    .collect(),
                 tail: vec![&u.records],
             },
             i if i >= stream::FIRST_MODULE => match kept.get(i - stream::FIRST_MODULE) {

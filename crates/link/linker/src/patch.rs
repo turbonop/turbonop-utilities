@@ -3631,6 +3631,7 @@ pub fn relink(
             .collect::<Vec<_>>(),
     )
     .map_err(|e| e.to_string())?;
+    lap("symbol table updated");
     let mut records = crate::incremental::ChangedRecords::default();
     // (Places or kept bits added: the state written whole, not in place.)
     let mut whole = false;
@@ -3826,6 +3827,7 @@ pub fn relink(
             records.sections.push(i);
         }
     }
+    lap("state's records made");
     // (The changed references, before the state that relies on them.)
     if let Some(Some(r)) = &referred {
         crate::incremental::save_references(&ilk.side(kind::REFERENCES), r)
@@ -3834,10 +3836,12 @@ pub fn relink(
     last.image = stamp_of(out);
     let state = ilk.side(kind::STATE);
     if whole {
+        lap(&format!("references saved (state whole: {whole})"));
         crate::incremental::read_stubs(&state, &mut last, &offsets).map_err(|e| e.to_string())?;
-        state
-            .write(&crate::incremental::encode(&last))
-            .map_err(|e| e.to_string())?;
+        lap("stubs read");
+        let encoded = crate::incremental::encode(&last);
+        lap(&format!("state encoded ({} MB)", encoded.len() >> 20));
+        state.write(&encoded).map_err(|e| e.to_string())?;
     } else {
         crate::incremental::update_records(&state, &last, &offsets, &records)
             .map_err(|e| e.to_string())?;

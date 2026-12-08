@@ -2377,13 +2377,36 @@ fn update_gsi(
             (p, h)
         })
         .filter(|&(_, h)| h != st.publics);
+    // (Their records the last PDB's where they still are, moved ones' in
+    // place; only those added after the last records, so the GSI isn't
+    // left mostly dead: a public moved shouldn't make it all again.)
+    let mut record_edits: Vec<(u32, Vec<u8>)> = Vec::new();
     let publics_stream = if let Some((publics, hash)) = publics {
-        let (records, stream) = gsi::publics_at(publics, base);
-        st.live = st.live - u64::from(st.publics_bytes) + records.len() as u64;
-        st.publics_bytes = crate::n32(records.len());
-        st.publics = hash;
-        tail.extend_from_slice(&records);
-        Some(stream)
+        const PUBLICS: u32 = 9;
+        let old_records = msf.stream(RECORDS).map_err(|e| e.to_string())?;
+        let old_publics = msf
+            .stream(PUBLICS)
+            .ok()
+            .and_then(|s| gsi::publics_of(&s, &old_records));
+        match old_publics {
+            Some(old_publics) => {
+                let r = gsi::publics_reused(publics, base, &old_publics);
+                st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
+                st.publics_bytes = u32::try_from(r.bytes).unwrap_or(u32::MAX);
+                st.publics = hash;
+                tail.extend_from_slice(&r.records);
+                record_edits = r.edits;
+                Some(r.stream)
+            }
+            None => {
+                let (records, stream) = gsi::publics_at(publics, base);
+                st.live = st.live - u64::from(st.publics_bytes) + records.len() as u64;
+                st.publics_bytes = crate::n32(records.len());
+                st.publics = hash;
+                tail.extend_from_slice(&records);
+                Some(stream)
+            }
+        }
     } else {
         None
     };
@@ -2488,6 +2511,7 @@ fn update_gsi(
     Ok((
         turbonop_pdb_write::GsiUpdate {
             records: tail,
+            record_edits,
             globals: globals_stream,
             publics: publics_stream,
         },

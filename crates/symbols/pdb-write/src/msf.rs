@@ -309,6 +309,19 @@ pub enum NewStream<'a> {
         /// The bytes appended, in pieces.
         tail: Pieces<'a>,
     },
+    /// The old file's stream `old`, bytes of it rewritten in place (`edits`:
+    /// each one's offset and its new bytes, sorted, apart, within the old
+    /// stream), and `tail` appended: [`NewStream::Append`] with edits
+    /// anywhere. Only the blocks an edit falls in, the last partial one
+    /// (when `tail` isn't empty) and the tail's are written.
+    Edit {
+        /// The old stream's number.
+        old: u32,
+        /// Each edit: where, and its bytes.
+        edits: Vec<(usize, &'a [u8])>,
+        /// The bytes appended, in pieces.
+        tail: Pieces<'a>,
+    },
     /// The old file's stream `old`, its first `head.len()` bytes replaced
     /// by `head`, its bytes from `keep` on dropped, and `tail` written after
     /// them: [`NewStream::Append`] of a shorter stream. The old bytes before
@@ -686,6 +699,89 @@ impl<'a> Update<'a> {
                             len: len as usize - head.len(),
                         },
                     ];
+                    parts.extend(tail.iter().map(|p| Segment::New(p)));
+                    segments.push(parts);
+                }
+                NewStream::Edit {
+                    old: s,
+                    edits,
+                    tail,
+                } => {
+                    let s = *s;
+                    name(s)?;
+                    let len = msf.stream_size(s).ok_or(UpdateError::NilStream(s))? as usize;
+                    // (The edits in order, apart, within the old stream.)
+                    let mut end = 0usize;
+                    for &(at, bytes) in edits {
+                        if at < end || at + bytes.len() > len {
+                            return Err(UpdateError::HeadTooLong {
+                                stream: s,
+                                head: at + bytes.len(),
+                                len: u32::try_from(len).unwrap_or(u32::MAX),
+                            });
+                        }
+                        end = at + bytes.len();
+                    }
+                    let bsz = bs as usize;
+                    let mine = &old_blocks[s as usize][..per(len)];
+                    for (i, &b) in mine.iter().enumerate() {
+                        let used = (len - i * bsz).min(bsz);
+                        if b as usize * bsz + used > old.len() {
+                            return Err(UpdateError::OutsideFile(s));
+                        }
+                    }
+                    let tail_len: usize = tail.iter().map(|p| p.len()).sum();
+                    let new_len = len + tail_len;
+                    let partial = !len.is_multiple_of(bsz);
+                    let mut touched = vec![false; per(new_len)];
+                    for &(at, bytes) in edits {
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        for t in &mut touched[at / bsz..=(at + bytes.len() - 1) / bsz] {
+                            *t = true;
+                        }
+                    }
+                    let mut list = Vec::with_capacity(per(new_len));
+                    for (i, &t) in touched.iter().enumerate() {
+                        let rewritten = t
+                            || i >= mine.len()
+                            || (i + 1 == mine.len() && partial && tail_len > 0);
+                        if rewritten {
+                            let b = alloc.one();
+                            written.push((b, index, i * bsz));
+                            list.push(b);
+                        } else {
+                            list.push(mine[i]);
+                        }
+                    }
+                    sizes.push(
+                        u32::try_from(new_len)
+                            .ok()
+                            .filter(|&n| n != u32::MAX)
+                            .ok_or_else(|| too_large("a stream over 4 GB"))?,
+                    );
+                    blocks.push(list);
+                    let mut parts = Vec::with_capacity(2 * edits.len() + 1 + tail.len());
+                    let mut from = 0usize;
+                    for &(at, bytes) in edits {
+                        if at > from {
+                            parts.push(Segment::Old {
+                                stream: s,
+                                from,
+                                len: at - from,
+                            });
+                        }
+                        parts.push(Segment::New(bytes));
+                        from = at + bytes.len();
+                    }
+                    if from < len {
+                        parts.push(Segment::Old {
+                            stream: s,
+                            from,
+                            len: len - from,
+                        });
+                    }
                     parts.extend(tail.iter().map(|p| Segment::New(p)));
                     segments.push(parts);
                 }

@@ -1563,7 +1563,7 @@ pub fn relink(
         lap_at = std::time::Instant::now();
     };
     // (The GSI's state read meanwhile: the PDB's step needs it.)
-    let ilk = Arc::new(Ilk::open(&out.with_extension("ilk")));
+    let ilk = Arc::new(Ilk::open(&config.ilk_path(out)));
     let gsi_ahead = {
         let (p, side) = (pdb_path.to_path_buf(), ilk.side(kind::GSI));
         std::thread::spawn(move || crate::incremental::load_gsi_beside(&p, &side))

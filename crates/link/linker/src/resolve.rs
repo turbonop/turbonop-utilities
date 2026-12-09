@@ -666,9 +666,14 @@ impl Linker {
                 }
                 let new_includes = self.config.includes.split_off(includes_before);
                 for d in diags {
-                    if let crate::config::Diagnostic::Bad(m) = d {
-                        self.errors.push(LinkError::warning(4229, m).about(&name));
-                    }
+                    let m = match d {
+                        crate::config::Diagnostic::Bad(m) => m,
+                        crate::config::Diagnostic::Missing(o) => {
+                            format!("no argument specified with option '{o}'")
+                        }
+                        _ => continue,
+                    };
+                    self.errors.push(LinkError::warning(4229, m).about(&name));
                 }
                 let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
                 for lib in new_libs {

@@ -85,7 +85,8 @@ fn run(argv: Vec<String>) -> i32 {
     let mut diags = Vec::new();
     let config = config::parse(&words, &mut diags);
     turbonop_linker::start(&config);
-    let mut failed = false;
+    // (The exit code of the first fatal one, as link.exe's: its number.)
+    let mut failed = None;
     for d in &diags {
         match d {
             config::Diagnostic::Unknown(o) => {
@@ -105,17 +106,25 @@ fn run(argv: Vec<String>) -> i32 {
             }
             config::Diagnostic::NotYet(o) => {
                 say(&error(0, false, format!("'{o}' is not supported yet")));
-                failed = true;
+                failed.get_or_insert(1);
             }
             config::Diagnostic::Ignored(_) => {}
             config::Diagnostic::Bad(m) => {
                 say(&error(0, false, m.clone()));
-                failed = true;
+                failed.get_or_insert(1);
+            }
+            config::Diagnostic::Missing(o) => {
+                say(&error(
+                    1146,
+                    false,
+                    format!("no argument specified with option '{o}'"),
+                ));
+                failed.get_or_insert(1146);
             }
         }
     }
-    if failed {
-        return 1;
+    if let Some(code) = failed {
+        return code;
     }
     if config.inputs.is_empty() {
         say(&error(0, false, "no input files".to_owned()));

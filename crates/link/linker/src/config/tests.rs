@@ -149,7 +149,7 @@ fn diagnostics() {
             Diagnostic::Ignored("/CLRIMAGETYPE:IJW".into()),
             Diagnostic::NotYet("/LTCG:INCREMENTAL".into()),
             Diagnostic::NotYet("/WINMD".into()),
-            Diagnostic::Bad("option '/OUT' needs a value".into()),
+            Diagnostic::Missing("/OUT".into()),
             Diagnostic::Bad("invalid option '/MACHINE:Z80'".into()),
         ]
     );
@@ -228,4 +228,16 @@ fn debug_types() {
         d,
         [Diagnostic::Bad("invalid option '/DEBUGTYPE:OMAP'".into())]
     );
+}
+
+/// `/ILK` names the incremental layout's state file (any name, as
+/// link.exe takes it); with no name, LNK1146.
+#[test]
+fn the_state_file_is_ilks() {
+    let out = std::path::Path::new("x/out.exe");
+    assert_eq!(clean("").ilk_path(out), std::path::Path::new("x/out.ilk"));
+    let c = clean("/ILK:y/state.xyz");
+    assert_eq!(c.ilk_path(out), std::path::Path::new("y/state.xyz"));
+    let (_, d) = config("/ILK");
+    assert_eq!(d, [Diagnostic::Missing("/ILK".into())]);
 }

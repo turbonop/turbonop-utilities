@@ -7,7 +7,7 @@
 //! yet is reported as such ([`Diagnostic::NotYet`]), never mistaken for a
 //! misspelling, which `link.exe` ignores with LNK4044.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
 
@@ -527,6 +527,8 @@ pub struct Config {
     /// `/DEBUGTYPE:FIXUP`: the PDB keeps a list of the image's relocations
     /// (each one's type, site and target); the image isn't incremental.
     pub debug_fixup: bool,
+    /// `/ILK`: the incremental layout's state file (else `<out>.ilk`).
+    pub ilk: Option<PathBuf>,
     /// `/ORDER:@file`.
     pub order: Option<PathBuf>,
     /// `/DELAYLOAD` DLLs.
@@ -663,6 +665,7 @@ impl Default for Config {
             map_pdata: false,
             debug_pdata: false,
             debug_fixup: false,
+            ilk: None,
             order: None,
             delay_load: Vec::new(),
             delay_unload: false,
@@ -702,6 +705,14 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The incremental layout's state file for the image at `out`:
+    /// `/ILK`'s, or `<out>.ilk`.
+    pub fn ilk_path(&self, out: &Path) -> PathBuf {
+        self.ilk
+            .clone()
+            .unwrap_or_else(|| out.with_extension("ilk"))
+    }
+
     /// Whether `/WX` makes warning `code` an error: `/WX` alone, or
     /// `/WX:nnnn,...` naming it (a later `/WX:NO` undoes either).
     pub fn treats_as_error(&self, code: u32) -> bool {
@@ -746,6 +757,9 @@ pub enum Diagnostic {
     Ignored(String),
     /// A bad value (`link.exe` stops: LNK1117 and others).
     Bad(String),
+    /// An option (as given) that needs a value and has none (`link.exe`
+    /// stops: LNK1146).
+    Missing(String),
 }
 
 /// `strtoul(s, 0)`: decimal, `0x` hexadecimal, or `0` octal.
@@ -1047,7 +1061,6 @@ const IGNORED: &[&str] = &[
     "experimental",
     "idlout",
     "ignoreidl",
-    "ilk",
     "iltcgwarningoff",
     "keycontainer",
     "keyfile",
@@ -1144,7 +1157,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         match value {
             Some(v) if !v.is_empty() => Some(v.to_owned()),
             _ => {
-                d.push(Diagnostic::Bad(format!("option '{arg}' needs a value")));
+                d.push(Diagnostic::Missing(arg.to_string()));
                 None
             }
         }
@@ -1349,6 +1362,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             }
         }
         "pdb" => c.pdb = need(d).map(PathBuf::from),
+        "ilk" => c.ilk = need(d).map(PathBuf::from),
         "pdbaltpath" => c.pdb_alt_path = need(d),
         "pdbstripped" => c.pdb_stripped = need(d).map(PathBuf::from),
         "natvis" => {

@@ -2342,9 +2342,10 @@ same but for the PDB's GUID, age, and name.
   it in a native link).
 - **`/MERGE`, the rest** (the matrix of section kinds in the private
   data, `turbolink/merge/all.py`, is link.exe's for every pair):
-  - A `/MERGE` from `.tls`: link.exe ignores `.tls=.x` silently, and
-    `.tls=.rdata` is LNK4254 then LNK1145 for `.rdata` (its own placing of
-    the template isn't a merge); turbonop-link carries both out.
+  - Code in a section that isn't code (`/MERGE:.tls=.text` takes `.text`
+    into `.rdata`, which stays read-only data): link.exe pads after the
+    code with 0xCC (turbonop-link: zeros) and its `__guard_flags` is 0
+    (turbonop-link: 0x100).
   - LNK4210's object when several have `.CRT` groups (the first is
     assumed), and whether it is said for a library member.
   - Sections of one name, other attributes (LNK4078) in a merge: only the

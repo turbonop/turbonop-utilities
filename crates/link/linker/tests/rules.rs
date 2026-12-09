@@ -4534,6 +4534,79 @@ fn merges_are_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A `/MERGE` from `.tls`, as link.exe 14.52 carries it out: its own
+/// placing of the TLS template in `.rdata` comes after the command line's
+/// merges and is of wherever `.tls` went, changing no attributes:
+/// `/MERGE:.tls=.r` takes `.r` into `.rdata`, and `.tls=.text` takes the
+/// code there, `.rdata` staying read-only data. `.tls=.rdata` and
+/// `.rdata=.tls` close cycles (LNK1145, for `.rdata` and for `.tls`).
+#[test]
+fn merges_from_tls_are_link_exes() {
+    let dir = scratch("merges-tls");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let tls = coff(
+        &[Section {
+            name: ".tls$",
+            characteristics: 0xC030_0040,
+            data: vec![5, 0, 0, 0],
+            relocations: Vec::new(),
+            comdat: None,
+        }],
+        &[],
+    );
+    std::fs::write(dir.join("t.obj"), tls).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/INCLUDE:paged",
+        "/Brepro",
+        "a.obj",
+        "t.obj",
+    ];
+    let words = |more: &[&'static str]| base.iter().chain(more).copied().collect::<Vec<_>>();
+    let with = |more: &[&'static str]| {
+        let image = run(&dir, &words(more)).expect("links");
+        (
+            section_characteristics(&image),
+            output_lines(&dir, &words(more)),
+        )
+    };
+    let names = |s: &[(String, u32)]| s.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    let (s, _) = with(&[]);
+    assert_eq!(names(&s), [".text", "PAGE", ".u", ".rdata", ".r", ".w"]);
+    let (s, lines) = with(&["/MERGE:.tls=.r"]);
+    assert_eq!(names(&s), [".text", "PAGE", ".u", ".rdata", ".w"]);
+    assert_eq!(
+        lines,
+        [
+            "LINK : warning LNK4254: section '.tls' (C0000040) merged into '.r' (40000040) with different attributes"
+        ]
+    );
+    let (s, _) = with(&["/MERGE:.tls=.text"]);
+    assert_eq!(names(&s), ["PAGE", ".u", ".rdata", ".r", ".w"]);
+    assert_eq!(s[2], (".rdata".to_owned(), 0x4000_0040));
+    // (Into a section no input has: nothing.)
+    let (s, lines) = with(&["/MERGE:.tls=.new"]);
+    assert_eq!(names(&s), [".text", "PAGE", ".u", ".rdata", ".r", ".w"]);
+    assert_eq!(lines, Vec::<String>::new());
+    assert_eq!(
+        output_lines(&dir, &words(&["/MERGE:.tls=.rdata"])),
+        [
+            "LINK : warning LNK4254: section '.tls' (C0000040) merged into '.rdata' (40000040) with different attributes",
+            "LINK : fatal error LNK1145: /MERGE created circular link for section '.rdata'",
+        ]
+    );
+    assert_eq!(
+        output_lines(&dir, &words(&["/MERGE:.rdata=.tls"])),
+        [
+            "LINK : warning LNK4254: section '.rdata' (40000040) merged into '.tls' (C0000040) with different attributes",
+            "LINK : fatal error LNK1145: /MERGE created circular link for section '.tls'",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Uninitialized data (.bss) goes where .data goes, after the inputs'
 /// groups, as link.exe lays it out; merged by name (`/MERGE:.bss=.data`),
 /// it is a group as any, by name: before .data's, its zeros in the file.

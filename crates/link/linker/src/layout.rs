@@ -2016,9 +2016,28 @@ pub fn layout(
     };
     // Each section's contents: the strongest of everything in it (its
     // groups', discarded ones' too), as link.exe's merges make them: code
-    // over initialized data over uninitialized data.
+    // over initialized data over uninitialized data. (Not what came by a
+    // placing that changes nothing, `.tls`'s: see `Plan::unchanging`.)
+    let unchanged = |p: &Partial| {
+        let name = &p.0.1;
+        let mut at = name
+            .iter()
+            .position(|&b| b == b'$')
+            .map_or(name.as_slice(), |i| &name[..i])
+            .to_vec();
+        for _ in 0..=merges.len() {
+            if plan.unchanging.contains(&at) {
+                return true;
+            }
+            match merges.iter().find(|(from, _)| *from == at) {
+                Some((_, to)) => at.clone_from(to),
+                None => break,
+            }
+        }
+        false
+    };
     let mut contents: Vec<u32> = out_names.iter().map(|o| o.2).collect();
-    for p in &partials {
+    for p in partials.iter().filter(|p| !unchanged(p)) {
         if let Some(i) = section_index(p, &out_names) {
             contents[i] = crate::merge::stronger_contents(contents[i], p.0.2);
         }

@@ -314,6 +314,13 @@ lists every COFF group with its address and size) and by experiment:
   is a group as any, its zeros in the file. The function table goes
   wherever `.pdata` went (the exception directory follows it). LNK4210
   warns of a `.CRT` section in the image, about its first object.
+  link.exe's own placings in `.rdata` (`.edata`, `.00cfg`, the `/GUARD`
+  tables', the TLS template's) come after the command line's merges, each
+  silent; one that closes a cycle is LNK1145 for its source
+  (`/MERGE:.rdata=.00cfg`: `.00cfg`). The TLS template's is of wherever
+  `.tls` went, and changes no attributes: `/MERGE:.tls=.x` takes `.x`
+  into `.rdata` (`.tls=.text` takes the code there, `.rdata` staying
+  read-only data), and `.tls=.rdata` is LNK1145 for `.rdata`.
 - **Inputs:** an object named twice is taken once (LNK4042); NULs
   separate directives as spaces do; an external absolute symbol defines
   its name; `/WHOLEARCHIVE[:lib]` loads every member (a `/WHOLEARCHIVE:lib`

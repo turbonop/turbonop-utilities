@@ -100,6 +100,9 @@ pub struct Plan {
     /// to where `.data` goes, if it makes it: what goes by it is laid out
     /// after the rest of the section.
     pub bss_follows: Option<usize>,
+    /// The sources of `merges` that change no attributes where they go:
+    /// link.exe's own placing of the section `.tls` went to (see [`plan`]).
+    pub unchanging: Vec<Vec<u8>>,
     /// LNK4254, LNK4253, LNK1145, LNK1272, LNK1184.
     pub diagnostics: Vec<LinkError>,
     /// Whether one of them stops the link.
@@ -184,6 +187,17 @@ struct Section {
     characteristics: u32,
     /// Where it was merged, if it was.
     into: Option<usize>,
+}
+
+/// Where section `at`'s merges take it: the section it ends in.
+fn terminal(sections: &[Section], mut at: usize) -> usize {
+    for _ in 0..=sections.len() {
+        match sections[at].into {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    at
 }
 
 /// The link's `/MERGE`s, carried out as link.exe does.
@@ -301,6 +315,59 @@ pub fn plan(r: &Resolved) -> Plan {
             plan.merges.push((a, b));
         }
     }
+    // (The incremental layout keeps apart what link.exe keeps apart in an
+    // incremental image: the imports, delay-load imports, load
+    // configuration's guard pointers, and the TLS template.)
+    let apart: &[&str] = if config.turbonop.incremental {
+        &[".idata", ".didat", ".00cfg", ".tls"]
+    } else {
+        &[]
+    };
+    // link.exe's own placings, after the command line's merges, each
+    // silent and changing no attributes: a section the command line merged
+    // stays where it went, but the TLS template's placing is of wherever
+    // `.tls` went (`/MERGE:.tls=.x` takes `.x` into `.rdata`). One that
+    // closes a cycle is LNK1145, for its source (`.rdata=.tls`: `.tls`;
+    // `.tls=.rdata`: `.rdata`).
+    if !user.is_empty() {
+        let name_of = |names: &Map<Vec<u8>, usize>, i: usize| {
+            names
+                .iter()
+                .find(|(_, at)| **at == i)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_default()
+        };
+        for &(a, b) in PLACED.iter().filter(|(a, _)| !apart.contains(a)) {
+            let (Some(&from), Some(&to)) = (names.get(a.as_bytes()), names.get(b.as_bytes()))
+            else {
+                continue;
+            };
+            let from = if a == ".tls" {
+                terminal(&sections, from)
+            } else if sections[from].into.is_some() {
+                continue;
+            } else {
+                from
+            };
+            if terminal(&sections, to) == from {
+                plan.diagnostics.push(fatal(
+                    1145,
+                    format!(
+                        "/MERGE created circular link for section '{}'",
+                        String::from_utf8_lossy(&name_of(&names, from))
+                    ),
+                ));
+                plan.fatal = true;
+                return plan;
+            }
+            sections[from].into = Some(to);
+            if a == ".tls" && Some(&from) != names.get(a.as_bytes()) {
+                let source = name_of(&names, from);
+                plan.unchanging.push(source.clone());
+                plan.merges.push((source, b.as_bytes().to_vec()));
+            }
+        }
+    }
     // A merge of the command line's whose source no input has still
     // names where such a section of the linker's goes.
     for (a, b) in &user {
@@ -310,15 +377,6 @@ pub fn plan(r: &Resolved) -> Plan {
     }
     // Uninitialized data (.bss) follows .data where it goes, unless
     // either has become code, or .data went into .bss.
-    let terminal = |mut at: usize| {
-        for _ in 0..=sections.len() {
-            match sections[at].into {
-                Some(next) => at = next,
-                None => break,
-            }
-        }
-        at
-    };
     let code = |n: &[u8]| {
         names
             .get(n)
@@ -330,17 +388,9 @@ pub fn plan(r: &Resolved) -> Plan {
             names.get(b".data".as_slice()),
             names.get(b".bss".as_slice()),
         ) {
-            (Some(&d), Some(&b)) => terminal(d) == b,
+            (Some(&d), Some(&b)) => terminal(&sections, d) == b,
             _ => false,
         };
-    // (The incremental layout keeps apart what link.exe keeps apart in an
-    // incremental image: the imports, delay-load imports, load
-    // configuration's guard pointers, and the TLS template.)
-    let apart: &[&str] = if config.turbonop.incremental {
-        &[".idata", ".didat", ".00cfg", ".tls"]
-    } else {
-        &[]
-    };
     let mut own: Vec<(&str, &str)> = PLACED
         .iter()
         .copied()

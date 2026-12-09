@@ -6332,3 +6332,69 @@ fn the_exports_messages_come_after_the_objects() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An object defining `function` (code) with a `.foo` section of
+/// `characteristics`.
+fn foo_object(function: &'static str, characteristics: u32) -> Vec<u8> {
+    coff(
+        &[
+            code(&[0xC3], &[], false),
+            Section {
+                name: ".foo",
+                characteristics,
+                data: vec![1, 0, 0, 0],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[Symbol(function, 0, 1, 0x20, 2)],
+    )
+}
+
+/// LNK4078 (link.exe 14.52): each new set of attributes of a section name
+/// after its first, about the object it first comes in, with that
+/// section's characteristics, as each object loads (a library member's
+/// after the command line's objects); alignment doesn't count.
+#[test]
+fn sections_of_a_name_with_other_attributes_are_said() {
+    let dir = scratch("lnk4078");
+    std::fs::write(dir.join("a.obj"), foo_object("main", 0x4030_0040)).unwrap();
+    std::fs::write(dir.join("g.obj"), foo_object("getg", 0x4050_0040)).unwrap();
+    std::fs::write(dir.join("f.obj"), foo_object("getf", 0x6030_0040)).unwrap();
+    std::fs::write(dir.join("f2.obj"), foo_object("getf2", 0x6030_0040)).unwrap();
+    std::fs::write(
+        dir.join("b.lib"),
+        archive(&[("b.obj", foo_object("getb", 0xC030_0040), &["getb"])]),
+    )
+    .unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/INCLUDE:getb",
+            "/INCLUDE:getg",
+            "/INCLUDE:getf",
+            "/INCLUDE:getf2",
+            "a.obj",
+            "b.lib",
+            "g.obj",
+            "f.obj",
+            "f2.obj",
+        ],
+    );
+    let lnk4078 = |about: &str, characteristics: &str| {
+        format!(
+            "{about} : warning LNK4078: multiple '.foo' sections found with different attributes ({characteristics})"
+        )
+    };
+    assert_eq!(
+        lines,
+        [
+            lnk4078("f.obj", "60300040"),
+            lnk4078("b.lib(b.obj)", "C0300040"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -316,7 +316,14 @@ lists every COFF group with its address and size) and by experiment:
   wherever `.pdata` went (the exception directory follows it). LNK4210
   warns of a `.CRT` section in the image, about each object with a `.CRT`
   contribution (a library member as `lib(member)`), in the contributions'
-  order.
+  order. LNK4078 ("multiple '.foo' sections found with different
+  attributes (C0300040)") is said as each object loads, after its
+  directives' messages and before its symbols' (LNK2005, LNK4006): for
+  each set of attributes a section name (before any `$`) hasn't had yet,
+  after its first, about that object, with that section's raw
+  characteristics. Alignment and the COMDAT, info and remove flags don't
+  count; a library member's come after the command line's objects. The
+  image is the same with or without it.
   link.exe's own placings in `.rdata` (`.edata`, `.00cfg`, the `/GUARD`
   tables', the TLS template's) come after the command line's merges, each
   silent; one that closes a cycle is LNK1145 for its source

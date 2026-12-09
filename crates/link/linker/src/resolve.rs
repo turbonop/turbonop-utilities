@@ -504,6 +504,9 @@ struct Linker {
     /// What the command line wants: the `/INCLUDE`s, in order, then the
     /// entry point (link.exe reports these first when unresolved).
     command_line_wants: Vec<u32>,
+    /// Each section name's (before any `$`) attribute sets so far, for
+    /// LNK4078.
+    section_attributes: Map<Vec<u8>, Vec<u32>>,
     files: Vec<File>,
     globals: Vec<Global>,
     names: turbonop_hash::Names<'static, u32>,
@@ -696,6 +699,41 @@ impl Linker {
         self.t_add += start.elapsed();
     }
 
+    /// Sections of one name (before any `$`) with other attributes: LNK4078
+    /// for each new set of attributes after a name's first, about the
+    /// object it first comes in (as it loads, after its directives'
+    /// messages), with its section's characteristics, as link.exe 14.52's.
+    /// (Alignment and the COMDAT, info and remove flags don't count.)
+    fn section_attributes_said(&mut self, object: &Object, name: &str) {
+        const IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
+        for s in &object.sections {
+            if s.characteristics & 0x800 != 0 {
+                continue;
+            }
+            let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
+            let attributes = s.characteristics & !IGNORED;
+            let known = self.section_attributes.entry(base.to_vec()).or_default();
+            if known.contains(&attributes) {
+                continue;
+            }
+            let first = known.is_empty();
+            known.push(attributes);
+            if !first {
+                self.errors.push(
+                    LinkError::warning(
+                        4078,
+                        format!(
+                            "multiple '{}' sections found with different attributes ({:08X})",
+                            String::from_utf8_lossy(base),
+                            s.characteristics
+                        ),
+                    )
+                    .about(name),
+                );
+            }
+        }
+    }
+
     fn add_file(&mut self, name: String, kind: LoadedKind) {
         let place = u32::try_from(self.files.len()).expect("fewer than 4 billion files");
         match kind {
@@ -778,6 +816,7 @@ impl Linker {
                         break;
                     }
                 }
+                self.section_attributes_said(&object, &name);
                 let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
                 for lib in new_libs {
                     self.add_default_lib(&lib);
@@ -2232,6 +2271,7 @@ pub fn resolve_with(
         config,
         export_names: crate::exports::ExportNames::default(),
         command_line_wants: Vec::new(),
+        section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
         names: turbonop_hash::Names::default(),

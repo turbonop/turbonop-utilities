@@ -2360,8 +2360,8 @@ same but for the PDB's GUID, age, and name.
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links
   fully),
   the rest of link.exe's messages' wording
-  (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4088,
-  "Creating library"; unresolved symbols' order and every referring
+  (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4078,
+  4088, "Creating library"; unresolved symbols' order and every referring
   object),
   long-form import objects (old `.idata$`
   members), `IMAGE_REL_AMD64_TOKEN` (CLR's: link.exe 14.52 crashes on
@@ -2397,7 +2397,9 @@ same but for the PDB's GUID, age, and name.
   LNK2001 are link.exe's):
   - On LNK1169 (multiply defined symbols) link.exe still writes the
     import library and export object ("Creating library", then LNK1169);
-    turbonop-link stops before them.
+    turbonop-link stops before them. It does the same when symbols other
+    than exports are unresolved: "Creating library", then the LNK2001s
+    and LNK1120.
   - On LNK1120 for an export, and its fatal export errors, link.exe leaves
     an empty image (and with `/DEBUG` an `.ilk` and a `.pdb`); turbonop-link
     leaves nothing, as link.exe does for other LNK1120s.

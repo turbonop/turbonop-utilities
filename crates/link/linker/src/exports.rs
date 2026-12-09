@@ -164,9 +164,9 @@ fn def_export(words: &[String]) -> Result<Export, String> {
 }
 
 /// Applies a `.def` file to the configuration (the command line's options
-/// win where both say).
+/// win where both say, but for exports: see [`settle`]).
 pub fn apply_def(c: &mut Config, def: &DefFile) {
-    c.exports.extend(def.exports.iter().cloned());
+    c.exports.splice(0..0, def.exports.iter().cloned());
     c.def_exports += def.exports.len();
     if def.library {
         c.dll = true;
@@ -221,9 +221,10 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
 /// The exports, merged (the first of each name wins, as link.exe keeps
 /// the first and warns, LNK4197: by the name, not what `EXPORTAS` exports
 /// it as) and given ordinals: explicit ones kept, the others, in name
-/// order, the free ones from the smallest given (1 if none) up, as
-/// link.exe numbers them.
-pub fn finish(exports: &[Export]) -> Result<Vec<Export>, String> {
+/// order, the free ones from the smallest given (with `reserved`, the
+/// `.def`'s dropped repeats' ordinals; 1 if none) up, as link.exe numbers
+/// them.
+pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, String> {
     let mut seen = turbonop_hash::Set::default();
     let mut out: Vec<Export> = Vec::new();
     for e in exports {
@@ -239,10 +240,22 @@ pub fn finish(exports: &[Export]) -> Result<Vec<Export>, String> {
             return Err(format!("ordinal {o} is exported twice"));
         }
     }
-    let mut next = out.iter().filter_map(|e| e.ordinal).min().unwrap_or(1);
+    let mut next = out
+        .iter()
+        .filter_map(|e| e.ordinal)
+        .chain(reserved.iter().copied())
+        .min()
+        .unwrap_or(1);
     let mut unnumbered: Vec<usize> = (0..out.len())
         .filter(|&i| out[i].ordinal.is_none())
         .collect();
+    // (Too few free from there up to 65535: from as far below as makes
+    // enough, as link.exe 14.52 numbers them.)
+    let mut free = (next..=u16::MAX).filter(|o| !used.contains(o)).count();
+    while free < unnumbered.len() && next > 1 {
+        next -= 1;
+        free += usize::from(!used.contains(&next));
+    }
     unnumbered.sort_by(|&a, &b| out[a].name.cmp(&out[b].name));
     for i in unnumbered {
         while used.contains(&next) {
@@ -252,6 +265,118 @@ pub fn finish(exports: &[Export]) -> Result<Vec<Export>, String> {
         used.insert(next);
     }
     Ok(out)
+}
+
+/// LNK4197's message (link.exe keeps the first of an export's names).
+pub fn repeated_message(name: &str) -> String {
+    format!("export '{name}' specified multiple times; using first specification")
+}
+
+/// Whether an object's export (a directive's, `later`) says otherwise than
+/// the first of its name, as link.exe 14.52 sees it (LNK4197): it gives
+/// another ordinal, adds `NONAME` or `PRIVATE`, differs in `DATA`, or
+/// names another symbol as written (`f` and `f=f` differ); `EXPORTAS` only
+/// against a `.def`'s or the command line's (`first_given`), never
+/// against another object's.
+pub fn directive_differs(first: &Export, later: &Export, first_given: bool) -> bool {
+    later.ordinal.is_some_and(|o| first.ordinal != Some(o))
+        || (later.noname && !first.noname)
+        || (later.private && !first.private)
+        || later.data != first.data
+        || later.internal != first.internal
+        || (first_given && later.export_as != first.export_as)
+}
+
+/// The exports' names, for finding the first of a name as objects'
+/// directives add exports (the index grows with the list; exports are
+/// only ever added after it, never removed from what it covers).
+#[derive(Default)]
+pub struct ExportNames {
+    first: turbonop_hash::Map<String, usize>,
+    covered: usize,
+}
+
+impl ExportNames {
+    /// The first export in `exports` named `name`.
+    pub fn first(&mut self, exports: &[Export], name: &str) -> Option<usize> {
+        for (i, e) in exports.iter().enumerate().skip(self.covered) {
+            self.first.entry(e.name.clone()).or_insert(i);
+        }
+        self.covered = self.covered.max(exports.len());
+        self.first.get(name).copied()
+    }
+}
+
+/// Drops each export from `from` on whose name an earlier one exports
+/// (link.exe keeps the first): LNK4197 for each that differs at all, about
+/// `source` (the `.def` file; `None`: the command line). The dropped ones'
+/// ordinals go to `dropped_ordinals`.
+pub fn drop_repeated(
+    exports: &mut Vec<Export>,
+    from: usize,
+    source: Option<&str>,
+    dropped_ordinals: &mut Vec<u16>,
+) -> Vec<crate::resolve::LinkError> {
+    let mut seen: turbonop_hash::Map<String, usize> = exports[..from]
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.name.clone(), i))
+        .collect();
+    let mut warnings = Vec::new();
+    for e in exports.split_off(from) {
+        match seen.get(&e.name) {
+            Some(&first) => {
+                dropped_ordinals.extend(e.ordinal);
+                if exports[first] != e {
+                    let w = crate::resolve::LinkError::warning(4197, repeated_message(&e.name));
+                    warnings.push(match source {
+                        Some(s) => w.about(s),
+                        None => w,
+                    });
+                }
+            }
+            None => {
+                seen.insert(e.name.clone(), exports.len());
+                exports.push(e);
+            }
+        }
+    }
+    warnings
+}
+
+/// The exports as link.exe takes them, before the objects': the `.def`
+/// file's (`def_exports`, about `def`), then the command line's
+/// (`option_exports`), each name once ([`drop_repeated`]): the `.def`
+/// file's warnings and the command line's.
+pub fn settle(
+    c: &mut Config,
+    def: Option<&str>,
+) -> (
+    Vec<crate::resolve::LinkError>,
+    Vec<crate::resolve::LinkError>,
+) {
+    let options = c.exports.split_off(c.def_exports);
+    let mut dropped = Vec::new();
+    let def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
+    c.def_dropped_ordinals = dropped;
+    c.def_exports = c.exports.len();
+    c.exports.extend(options);
+    // (The command line's dropped ordinals count for nothing.)
+    let option_warnings = drop_repeated(&mut c.exports, c.def_exports, None, &mut Vec::new());
+    c.option_exports = c.exports.len() - c.def_exports;
+    (def_warnings, option_warnings)
+}
+
+/// The symbol a forwarder (`f=other.g`) needs defined, as link.exe does:
+/// what follows its last `.` (`g`), or for one by ordinal (`other.#5`)
+/// the export's own name. `None` for an export that isn't one.
+pub fn forwarded_symbol(e: &Export) -> Option<&str> {
+    let (_, after) = e.internal.as_deref()?.rsplit_once('.')?;
+    Some(if after.starts_with('#') {
+        &e.name
+    } else {
+        after
+    })
 }
 
 /// The name an export is exported by.
@@ -284,10 +409,23 @@ pub struct Directory {
 }
 
 /// Plans the export directory for `exports` (from [`finish`]), with
-/// `forwarders[i]` the forwarder string of export `i`, if it is one.
-pub fn plan(exports: Vec<Export>, dll_name: &str, forwarders: &[Option<String>]) -> Directory {
-    let base = exports.iter().filter_map(|e| e.ordinal).min().unwrap_or(1);
-    let max = exports.iter().filter_map(|e| e.ordinal).max().unwrap_or(0);
+/// `forwarders[i]` the forwarder string of export `i`, if it is one; the
+/// ordinals' range takes in `reserved` too (the `.def`'s dropped repeats'
+/// ordinals, as link.exe's: empty slots).
+pub fn plan(
+    exports: Vec<Export>,
+    dll_name: &str,
+    forwarders: &[Option<String>],
+    reserved: &[u16],
+) -> Directory {
+    let ordinals = || {
+        exports
+            .iter()
+            .filter_map(|e| e.ordinal)
+            .chain(reserved.iter().copied())
+    };
+    let base = ordinals().min().unwrap_or(1);
+    let max = ordinals().max().unwrap_or(0);
     let functions = u32::from(max.saturating_sub(base)) + u32::from(!exports.is_empty());
     let mut names: Vec<(String, usize)> = exports
         .iter()
@@ -352,19 +490,19 @@ impl Directory {
     /// the image) and their offsets in the directory: the section, the
     /// address table (`rgpv`), the name pointers (`rgszName`), the
     /// ordinals (`rgwOrd`), the DLL's name (`szName`), and each name's
-    /// string (`$N` and its export's ordinal, five digits).
+    /// string (`$N` and its export's ordinal, five digits). With no export
+    /// by name, no `rgszName` or `rgwOrd`, as link.exe's.
     pub fn symbols(&self, dll_name: &str) -> Vec<(String, u32)> {
         let functions_at = 40u32;
         let names_at = functions_at + self.functions * 4;
         let ordinals_at = names_at + crate::n32(self.names.len()) * 4;
         let strings_at = ordinals_at + crate::n32(self.names.len()) * 2;
-        let mut out = vec![
-            (".edata".to_owned(), 0),
-            ("rgpv".to_owned(), functions_at),
-            ("rgszName".to_owned(), names_at),
-            ("rgwOrd".to_owned(), ordinals_at),
-            ("szName".to_owned(), strings_at),
-        ];
+        let mut out = vec![(".edata".to_owned(), 0), ("rgpv".to_owned(), functions_at)];
+        if !self.names.is_empty() {
+            out.push(("rgszName".to_owned(), names_at));
+            out.push(("rgwOrd".to_owned(), ordinals_at));
+        }
+        out.push(("szName".to_owned(), strings_at));
         let (name_at, _) = self.strings(dll_name);
         for (_, i) in &self.names {
             let ordinal = self.exports[*i].ordinal.unwrap_or(self.base);
@@ -400,8 +538,11 @@ impl Directory {
         put32(out, 20, self.functions);
         put32(out, 24, crate::n32(self.names.len()));
         put32(out, 28, rva + functions_at);
-        put32(out, 32, rva + names_at);
-        put32(out, 36, rva + ordinals_at);
+        // (No export by name: no tables, both addresses 0, as link.exe's.)
+        if !self.names.is_empty() {
+            put32(out, 32, rva + names_at);
+            put32(out, 36, rva + ordinals_at);
+        }
         let (name_at, forwarder_at) = self.strings(dll_name);
         for (k, (name, i)) in self.names.iter().enumerate() {
             let at = name_at[*i].unwrap_or(0);

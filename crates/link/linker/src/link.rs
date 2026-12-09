@@ -172,26 +172,37 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         &std::process::id().to_le_bytes(),
     ]);
     let mut out = Outcome::default();
+    // The `.def` file: read now (it sets options), its messages said in
+    // the exports pass, first, as link.exe reads it there: LNK1104 if it
+    // can't be read, LNK1118 if it can't be parsed (either ending the link
+    // there, after the objects' own messages).
+    let mut def_messages = Vec::new();
     if let Some(def) = config.def.clone() {
-        let parsed = std::fs::read(&def)
-            .map_err(|e| format!("cannot open file '{}': {e}", def.display()))
-            .and_then(|b| {
-                exports::parse_def(&crate::args::decode_text(&b))
-                    .map_err(|e| format!("{}: {e}", def.display()))
-            });
-        match parsed {
-            Ok(d) => exports::apply_def(&mut config, &d),
-            Err(m) => {
-                out.diagnostics.push(LinkError {
-                    code: 1118,
-                    message: m,
-                    warning: false,
-                    source: None,
-                });
-                return out;
-            }
+        match std::fs::read(&def) {
+            Err(_) => def_messages.push(LinkError::error(
+                1104,
+                format!("cannot open file '{}'", def.display()),
+            )),
+            Ok(b) => match exports::parse_def(&crate::args::decode_text(&b)) {
+                Ok(d) => exports::apply_def(&mut config, &d),
+                Err(m) => {
+                    def_messages.push(LinkError::error(1118, format!("{}: {m}", def.display())));
+                }
+            },
         }
     }
+    // (Each export's name once: LNK4197 for one given again otherwise.)
+    let def_name = config
+        .def
+        .as_ref()
+        .map(|d| crate::resolve::shown_name(&d.display().to_string()));
+    // (Said in the exports pass: the .def file's, then the command line's
+    // /EXPORTs' own, then theirs given again.)
+    let (def_repeated, options_repeated) = exports::settle(&mut config, def_name.as_deref());
+    def_messages.extend(def_repeated);
+    def_messages.append(&mut config.export_messages);
+    def_messages.extend(options_repeated);
+    config.export_messages = def_messages;
     let mut phase = Instant::now();
     let mut lap = |name: &'static str, out: &mut Outcome| {
         let now = Instant::now();
@@ -387,18 +398,19 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             roots.push(g);
         }
     }
-    let export_table = match export_table(&resolved, &path) {
-        Ok(t) => t,
-        Err(m) => {
-            out.diagnostics.push(LinkError {
-                code: 1120,
-                message: m,
-                warning: false,
-                source: None,
-            });
-            return out;
-        }
-    };
+    let export_table =
+        match export_table(&resolved.config, &resolved.names, &resolved.globals, &path) {
+            Ok(t) => t,
+            Err(m) => {
+                out.diagnostics.push(LinkError {
+                    code: 1120,
+                    message: m,
+                    warning: false,
+                    source: None,
+                });
+                return out;
+            }
+        };
     let mut all = Vec::new();
     for (source, (name, data)) in resolved.resources.iter().enumerate() {
         match crate::resources::parse_res(data) {
@@ -703,25 +715,24 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         (layout, written, pdb, ilk, map_body)
     });
     // A .CRT section in the image (not merged into .rdata, as the CRT's
-    // directives merge it): LNK4210, about the first object in it.
+    // directives merge it): LNK4210, about each object in it, in the
+    // order of its contributions (its groups by name), as link.exe's.
     if let Some(crt) = layout.sections.iter().find(|s| s.name == b".CRT") {
-        let first = crt
-            .chunks
-            .iter()
-            .find_map(|&c| match layout.chunks[c as usize].kind {
-                crate::layout::ChunkKind::Input(f, _) => {
-                    Some(resolved.files[f as usize].name.clone())
-                }
-                _ => None,
-            });
-        out.diagnostics.push(LinkError {
-            code: 4210,
-            message:
-                ".CRT section exists; there may be unhandled static initializers or terminators"
-                    .to_owned(),
-            warning: true,
-            source: first,
-        });
+        let mut said: Vec<u32> = Vec::new();
+        for &c in &crt.chunks {
+            if let crate::layout::ChunkKind::Input(f, _) = layout.chunks[c as usize].kind
+                && !said.contains(&f)
+            {
+                said.push(f);
+                out.diagnostics.push(LinkError {
+                    code: 4210,
+                    message: ".CRT section exists; there may be unhandled static initializers or terminators"
+                        .to_owned(),
+                    warning: true,
+                    source: Some(resolved.files[f as usize].name.clone()),
+                });
+            }
+        }
     }
     // `/SECTION` naming a section the image hasn't: LNK4039.
     for attributes in &resolved.config.sections {
@@ -1298,109 +1309,21 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         }
         lap(".ilk committed", &mut out);
     }
-    // The import library, for a DLL (or anything exporting).
-    let c = &resolved.config;
+    // The import library, for a DLL (or anything exporting), and link.exe's
+    // line about it, where its exports pass ended.
     if let Some(t) = &layout.exports {
-        let lib_path = c
-            .implib
-            .clone()
-            .unwrap_or_else(|| path.with_extension("lib"));
-        let machine = c.machine.unwrap_or(crate::config::Machine::X64);
-        let mut hints = vec![0u16; t.directory.exports.len()];
-        for (k, (_, i)) in t.directory.names.iter().enumerate() {
-            hints[*i] = u16::try_from(k).unwrap_or(0);
-        }
-        // The exports given an ordinal (`@n`): imported by it, and so
-        // marked in the .exp.
-        let ordinals_given: Vec<String> = c
-            .exports
-            .iter()
-            .filter(|e| e.ordinal.is_some())
-            .map(|e| crate::exports::exported_name(e).to_owned())
-            .collect();
-        // (Not with /NOIMPLIB; the export object still, as link.exe.)
-        let lib = (!c.no_implib).then(|| {
-            implib::write(
-                &t.dll_name,
-                machine.coff(),
-                machine.is_64(),
-                &t.directory.exports,
-                &hints,
-                &ordinals_given,
-            )
-        });
-        if let Some(lib) = lib
-            && let Err(e) = std::fs::write(&lib_path, lib)
-        {
-            out.diagnostics.push(LinkError {
-                code: 1104,
-                message: format!("cannot open file '{}': {e}", lib_path.display()),
-                warning: false,
-                source: None,
-            });
-            return out;
-        }
-        lap("import library", &mut out);
-        // link.exe's line about them: before LNK4088, which ends its
-        // output.
-        let note = match (!c.no_implib, !c.no_exp) {
-            (true, true) => Some(format!(
-                "   Creating library {} and object {}",
-                lib_path.display(),
-                lib_path.with_extension("exp").display()
-            )),
-            (true, false) => Some(format!("   Creating library {}", lib_path.display())),
-            (false, true) => Some(format!(
-                "   Creating object {}",
-                lib_path.with_extension("exp").display()
-            )),
-            (false, false) => None,
-        };
-        if let Some(note) = note {
-            let at = out
-                .diagnostics
-                .iter()
-                .position(|d| d.code == 4088)
-                .unwrap_or(out.diagnostics.len());
-            out.diagnostics.insert(at, LinkError::note(note));
-        }
-        // The export object beside it (link.exe's .exp), unless /NOEXP.
-        if !c.no_exp {
-            let exp_path = lib_path.with_extension("exp");
-            let cwd = std::env::current_dir()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default();
-            let exe = std::env::current_exe()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default();
-            let def_text = c.def.as_ref().and_then(|d| std::fs::read(d).ok());
-            let def_path = c
-                .def
-                .as_ref()
-                .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()));
-            let exp = crate::exp::write(
-                &t.directory,
-                &crate::exp::Inputs {
-                    path: &exp_path,
-                    dll_name: &t.dll_name,
-                    directives: c.def_directives.as_deref(),
-                    machine: machine.coff(),
-                    def: def_path.as_deref().zip(def_text.as_deref()),
-                    cwd: &cwd,
-                    exe: &exe,
-                    ordinals_given: &ordinals_given,
-                },
-            );
-            if let Err(e) = std::fs::write(&exp_path, exp) {
-                out.diagnostics.push(LinkError {
-                    code: 1104,
-                    message: format!("cannot open file '{}': {e}", exp_path.display()),
-                    warning: false,
-                    source: None,
-                });
+        match write_export_files(&resolved.config, t, &path) {
+            Ok(note) => {
+                if let Some(note) = note {
+                    let at = resolved.creating_library_at.min(out.diagnostics.len());
+                    out.diagnostics.insert(at, LinkError::note(note));
+                }
+                lap("import library and export object", &mut out);
+            }
+            Err(e) => {
+                out.diagnostics.push(e);
                 return out;
             }
-            lap("export object", &mut out);
         }
     }
     out.written = true;
@@ -1408,18 +1331,20 @@ fn link_reporting_all(mut config: Config) -> Outcome {
 }
 
 /// The export directory's plan, if the image exports anything.
-fn export_table(
-    r: &resolve::Resolved,
+pub(crate) fn export_table(
+    config: &crate::config::Config,
+    names: &turbonop_hash::Names<'static, u32>,
+    globals: &[resolve::Global],
     path: &std::path::Path,
 ) -> Result<Option<exports::ExportTable>, String> {
-    if r.config.exports.is_empty() {
+    if config.exports.is_empty() {
         return Ok(None);
     }
-    let list = exports::finish(&r.config.exports)?;
+    let list = exports::finish(&config.exports, &config.def_dropped_ordinals)?;
     let defined = |n: &str| {
-        r.names
+        names
             .get(n.as_bytes())
-            .is_some_and(|&g| r.globals[g as usize].def != resolve::Def::Undefined)
+            .is_some_and(|&g| globals[g as usize].def != resolve::Def::Undefined)
     };
     let mut forwarders = Vec::with_capacity(list.len());
     let mut targets = Vec::with_capacity(list.len());
@@ -1429,24 +1354,123 @@ fn export_table(
         targets.push(if f.is_some() {
             u32::MAX
         } else {
-            match r.names.get(target.as_bytes()) {
-                Some(&g) if r.globals[g as usize].def != resolve::Def::Undefined => g,
+            match names.get(target.as_bytes()) {
+                Some(&g) if globals[g as usize].def != resolve::Def::Undefined => g,
                 _ => return Err(format!("unresolved external symbol {target} (an export)")),
             }
         });
         forwarders.push(f);
     }
-    let dll_name = r.config.library_name.clone().unwrap_or_else(|| {
+    let dll_name = config.library_name.clone().unwrap_or_else(|| {
         path.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     });
-    let directory = exports::plan(list, &dll_name, &forwarders);
+    let directory = exports::plan(list, &dll_name, &forwarders, &config.def_dropped_ordinals);
     Ok(Some(exports::ExportTable {
         directory,
         forwarders,
         targets,
         dll_name,
     }))
+}
+
+/// Writes the import library (unless /NOIMPLIB) and the export object
+/// (unless /NOEXP) of export table `t`, for the image at `path`: link.exe's
+/// line about them ("   Creating library ..."), or LNK1104.
+pub(crate) fn write_export_files(
+    c: &crate::config::Config,
+    t: &exports::ExportTable,
+    path: &std::path::Path,
+) -> Result<Option<String>, LinkError> {
+    let lib_path = c
+        .implib
+        .clone()
+        .unwrap_or_else(|| path.with_extension("lib"));
+    let machine = c.machine.unwrap_or(crate::config::Machine::X64);
+    let mut hints = vec![0u16; t.directory.exports.len()];
+    for (k, (_, i)) in t.directory.names.iter().enumerate() {
+        hints[*i] = u16::try_from(k).unwrap_or(0);
+    }
+    // The exports given an ordinal (`@n`): imported by it, and so
+    // marked in the .exp.
+    let ordinals_given: Vec<String> = c
+        .exports
+        .iter()
+        .filter(|e| e.ordinal.is_some())
+        .map(|e| crate::exports::exported_name(e).to_owned())
+        .collect();
+    // (Not with /NOIMPLIB; the export object still, as link.exe.)
+    let lib = (!c.no_implib).then(|| {
+        implib::write(
+            &t.dll_name,
+            machine.coff(),
+            machine.is_64(),
+            &t.directory.exports,
+            &hints,
+            &ordinals_given,
+        )
+    });
+    if let Some(lib) = lib
+        && let Err(e) = std::fs::write(&lib_path, lib)
+    {
+        return Err(LinkError {
+            code: 1104,
+            message: format!("cannot open file '{}': {e}", lib_path.display()),
+            warning: false,
+            source: None,
+        });
+    }
+    // link.exe's line about them.
+    let note = match (!c.no_implib, !c.no_exp) {
+        (true, true) => Some(format!(
+            "   Creating library {} and object {}",
+            lib_path.display(),
+            lib_path.with_extension("exp").display()
+        )),
+        (true, false) => Some(format!("   Creating library {}", lib_path.display())),
+        (false, true) => Some(format!(
+            "   Creating object {}",
+            lib_path.with_extension("exp").display()
+        )),
+        (false, false) => None,
+    };
+    // The export object beside it (link.exe's .exp), unless /NOEXP.
+    if !c.no_exp {
+        let exp_path = lib_path.with_extension("exp");
+        let cwd = std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        let exe = std::env::current_exe()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        let def_text = c.def.as_ref().and_then(|d| std::fs::read(d).ok());
+        let def_path = c
+            .def
+            .as_ref()
+            .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()));
+        let exp = crate::exp::write(
+            &t.directory,
+            &crate::exp::Inputs {
+                path: &exp_path,
+                dll_name: &t.dll_name,
+                directives: c.def_directives.as_deref(),
+                machine: machine.coff(),
+                def: def_path.as_deref().zip(def_text.as_deref()),
+                cwd: &cwd,
+                exe: &exe,
+                ordinals_given: &ordinals_given,
+            },
+        );
+        if let Err(e) = std::fs::write(&exp_path, exp) {
+            return Err(LinkError {
+                code: 1104,
+                message: format!("cannot open file '{}': {e}", exp_path.display()),
+                warning: false,
+                source: None,
+            });
+        }
+    }
+    Ok(note)
 }
 
 /// The base a file of bases (`/BASE:@file,key`) gives `key`: its first

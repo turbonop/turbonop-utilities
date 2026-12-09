@@ -314,7 +314,16 @@ lists every COFF group with its address and size) and by experiment:
   either has become code or `.data` went into `.bss`; merged by name, it
   is a group as any, its zeros in the file. The function table goes
   wherever `.pdata` went (the exception directory follows it). LNK4210
-  warns of a `.CRT` section in the image, about its first object.
+  warns of a `.CRT` section in the image, about each object with a `.CRT`
+  contribution (a library member as `lib(member)`), in the contributions'
+  order. LNK4078 ("multiple '.foo' sections found with different
+  attributes (C0300040)") is said as each object loads, after its
+  directives' messages and before its symbols' (LNK2005, LNK4006): for
+  each set of attributes a section name (before any `$`) hasn't had yet,
+  after its first, about that object, with that section's raw
+  characteristics. Alignment and the COMDAT, info and remove flags don't
+  count; a library member's come after the command line's objects. The
+  image is the same with or without it.
   link.exe's own placings in `.rdata` (`.edata`, `.00cfg`, the `/GUARD`
   tables', the TLS template's) come after the command line's merges, each
   silent; one that closes a cycle is LNK1145 for its source
@@ -648,15 +657,53 @@ lists every COFF group with its address and size) and by experiment:
   Computed on every core, as the contributions are listed; a patch relink
   works out its changed sections' afresh (an incremental link folds
   nothing).
-- **Exports** (`crates/link/linker/src/exports.rs`): one per name, the
-  first given (the command line's, then the `.def` file's, then the
-  objects' directives; by its name, not what `EXPORTAS` exports it as);
-  the unnumbered ones, in the order of their names, take the free
-  ordinals from the smallest given (1 if none) up, filling the gaps
-  between given ones (4 and 7 given: 5, 6, 8, ...). The directory's
-  strings, after the DLL's name, go by export in the order of their names
-  (`EXPORTAS` aside), each's exported name then its forwarder's string;
-  the name pointers are sorted by exported name.
+- **Exports** (`crates/link/linker/src/exports.rs`), as link.exe 14.52
+  takes them:
+  - One per name, the first given: the `.def` file's, then the command
+    line's, then the objects' directives' (by its name, not what
+    `EXPORTAS` exports it as). A repeat that says otherwise is LNK4197:
+    a `.def`'s (about it) or the command line's (about the link) if it
+    differs at all; a directive's (about its object, in order among its
+    other messages) if it gives another ordinal, adds `NONAME` or
+    `PRIVATE`, differs in `DATA` or in the symbol as written (`f` and
+    `f=f` differ), or, against a `.def`'s or the command line's, in
+    `EXPORTAS`.
+  - The unnumbered ones, in the order of their names, take the free
+    ordinals from the smallest given (1 if none) up, filling the gaps
+    between given ones (4 and 7 given: 5, 6, 8, ...); with too few free up
+    to 65535, from as far below as makes enough. The `.def`'s dropped
+    repeats' ordinals count in the range (the directory's base and size,
+    where numbering starts: empty slots) but are free.
+  - `/EXPORT:name[=internal][,@n[,NONAME]][,DATA][,PRIVATE | ,EXPORTAS,x]`:
+    the words in that order, any case, each once, empty fields skipped;
+    otherwise LNK1161, and LNK1119 for an ordinal outside 1..=65535
+    (decimal digits, as many as there are, in 32 bits that wrap: `@3x`
+    is 3); LNK4051 "extra delimiter" for one or two trailing empty fields
+    with none before them, or a trailing `=` (inferred from probes). An
+    object's first bad export ends the link.
+  - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
+    export's own name), as any export needs its symbol: LNK2001 for each
+    `.def` or command-line export whose symbol nothing defines, by export
+    name, about the `.def` or the link, even with `/FORCE:UNRESOLVED`;
+    then LNK1120 about the import library. (link.exe leaves an empty image
+    behind then, and on its fatal export errors; turbonop-link doesn't.)
+  - link.exe's exports pass, after every input is loaded (and so after
+    the objects' own messages): the `.def` file's messages (LNK1104 if it
+    can't be read, LNK1118, its repeats' LNK4197), the command line's
+    `/EXPORT`s', each object's directives', each fatal one ending the
+    link; the exports' unresolved symbols (above); LNK4216 for an export
+    named for the entry point; then the import library and export object
+    are written, and said ("   Creating library x.lib and object x.exp",
+    or of the one with `/NOIMPLIB` or `/NOEXP`), before the unresolved
+    symbols' lines and the layout's warnings (LNK4039). A link that ends
+    at its unresolved symbols (LNK1120) or its symbols defined twice
+    (LNK1169) has written them. turbonop-link reads the `.def` file before
+    the link (it sets options) but says what it found there in that pass.
+  - The directory's strings, after the DLL's name, go by export in the
+    order of their names (`EXPORTAS` aside), each's exported name then
+    its forwarder's string; the name pointers are sorted by exported
+    name. With no export by name, no name pointers or ordinals and both
+    addresses 0.
 - **`/NATVIS` files** go in the PDB as link.exe 14.52 puts them
   (`pdb::natvis_sources`; rustc passes four):
   - Each is an injected source. `/src/headerblock` is a `SrcHeaderBlock`
@@ -684,7 +731,8 @@ lists every COFF group with its address and size) and by experiment:
   (and the lengths and offsets it moves): an x64 object stamped
   0xFFFFFFFF; `.edata` (the directory with its addresses zero, a
   forwarder's string in it, ADDR32NB relocations to `szName`, `rgpv`,
-  `rgszName`, `rgwOrd`, then per export, by the exports' names, its slot
+  `rgszName`, `rgwOrd` (those two, and their symbols, only with an export
+  by name), then per export, by the exports' names, its slot
   to its symbol and, if it has a name, the next name pointer to its
   string's `$N`); `.debug$S` (S_OBJNAME the `.exp`'s path as formed,
   S_COMPILE3 for LINK 14.52.37029, S_ENVBLOCK cwd and exe, an S_EXPORT per
@@ -756,7 +804,12 @@ lists every COFF group with its address and size) and by experiment:
   `LINK`. The kind goes by the number: 1xxx a fatal error, 4xxx a
   warning, the others errors (`/FORCE`'s unresolved symbols are still
   errors, though the image is written). An unresolved symbol a function
-  refers to is LNK2019 (`... referenced in function f`), else LNK2001; a
+  refers to is LNK2019 (`... referenced in function f`), else LNK2001,
+  about the object that first refers to it, then LNK2001 about each other
+  object that refers to it, in the objects' order; what the command line
+  wants comes first (the `/INCLUDE`s in order, then the entry point), a
+  line for each object that refers to it, or about the link if none
+  does; LNK1120 counts symbols, not lines. A
   missing input is LNK1181 (`cannot open input file 'x.obj'`). A failed
   link's exit code is its fatal error's number (1120, 1169, 1181).
 

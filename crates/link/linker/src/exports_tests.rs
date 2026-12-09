@@ -46,12 +46,15 @@ fn ordinals() {
         private: false,
         export_as: None,
     };
-    let done = finish(&[
-        e("zeta", None),
-        e("alpha", Some(3)),
-        e("mid", None),
-        e("alpha", None),
-    ])
+    let done = finish(
+        &[
+            e("zeta", None),
+            e("alpha", Some(3)),
+            e("mid", None),
+            e("alpha", None),
+        ],
+        &[],
+    )
     .unwrap();
     let got: Vec<_> = done.iter().map(|x| (x.name.as_str(), x.ordinal)).collect();
     // Duplicates dropped; unnumbered ones from the smallest given, by name.
@@ -59,16 +62,19 @@ fn ordinals() {
         got,
         [("zeta", Some(5)), ("alpha", Some(3)), ("mid", Some(4))]
     );
-    assert!(finish(&[e("a", Some(1)), e("b", Some(1))]).is_err());
+    assert!(finish(&[e("a", Some(1)), e("b", Some(1))], &[]).is_err());
     // The free ordinals between the given ones first (link.exe's: 4 and 7
     // given, the others 5, 6, 8), none below the smallest.
-    let done = finish(&[
-        e("c", None),
-        e("x", Some(7)),
-        e("a", None),
-        e("n", Some(4)),
-        e("b", None),
-    ])
+    let done = finish(
+        &[
+            e("c", None),
+            e("x", Some(7)),
+            e("a", None),
+            e("n", Some(4)),
+            e("b", None),
+        ],
+        &[],
+    )
     .unwrap();
     let got: Vec<_> = done.iter().map(|x| (x.name.as_str(), x.ordinal)).collect();
     assert_eq!(
@@ -85,9 +91,55 @@ fn ordinals() {
     // numbered by its name, not what it is exported as.
     let mut shown = e("alpha", None);
     shown.export_as = Some("zz".into());
-    let done = finish(&[shown, e("beta", None), e("alpha", None)]).unwrap();
+    let done = finish(&[shown, e("beta", None), e("alpha", None)], &[]).unwrap();
     let got: Vec<_> = done.iter().map(|x| (exported_name(x), x.ordinal)).collect();
     assert_eq!(got, [("zz", Some(1)), ("beta", Some(2))]);
+    // Too few free from the smallest given up to 65535: from as far below
+    // as makes enough, still upward by name (link.exe 14.52: 65531 and
+    // 65533 given; aa, dx, mm, zz 65530, 65532, 65534, 65535).
+    let done = finish(
+        &[
+            e("f", Some(65533)),
+            e("bb", Some(65531)),
+            e("zz", None),
+            e("aa", None),
+            e("mm", None),
+            e("dx", None),
+        ],
+        &[],
+    )
+    .unwrap();
+    let got: Vec<_> = done.iter().map(|x| (x.name.as_str(), x.ordinal)).collect();
+    assert_eq!(
+        got,
+        [
+            ("f", Some(65533)),
+            ("bb", Some(65531)),
+            ("zz", Some(65535)),
+            ("aa", Some(65530)),
+            ("mm", Some(65534)),
+            ("dx", Some(65532))
+        ]
+    );
+    let done = finish(&[e("f", Some(65535)), e("dx", None)], &[]).unwrap();
+    assert_eq!(done[1].ordinal, Some(65534));
+}
+
+/// No export by name: no name pointers or ordinals, both addresses 0, and
+/// no `rgszName` or `rgwOrd` symbols, as link.exe's.
+#[test]
+fn a_directory_without_names() {
+    let only = Export::parse("hidden,@3,NONAME").unwrap();
+    let d = plan(vec![only], "x.dll", &[None], &[]);
+    assert!(d.names.is_empty());
+    let mut out = vec![0xAAu8; d.size as usize];
+    out[..40].fill(0);
+    d.write(&mut out, 0x5000, "x.dll", 0, |_| 0x1000);
+    let u32_at = |o: usize| u32::from_le_bytes(out[o..o + 4].try_into().unwrap());
+    assert_eq!((u32_at(24), u32_at(32), u32_at(36)), (0, 0, 0));
+    assert_eq!(u32_at(28), 0x5000 + 40);
+    let symbols: Vec<String> = d.symbols("x.dll").into_iter().map(|s| s.0).collect();
+    assert_eq!(symbols, [".edata", "rgpv", "szName"]);
 }
 
 #[test]
@@ -96,12 +148,11 @@ fn directory() {
     a.ordinal = Some(2);
     let mut b = Export::parse("a_func").unwrap();
     b.ordinal = Some(4);
-    let mut c = Export::parse("hidden,NONAME").unwrap();
-    c.ordinal = Some(3);
+    let c = Export::parse("hidden,@3,NONAME").unwrap();
     let mut f = Export::parse("fwd=other.Real").unwrap();
     f.ordinal = Some(5);
     let forwarders = [None, None, None, Some("other.Real".to_owned())];
-    let d = plan(vec![a, b, c, f], "x.dll", &forwarders);
+    let d = plan(vec![a, b, c, f], "x.dll", &forwarders, &[]);
     assert_eq!((d.base, d.functions), (2, 4));
     assert_eq!(
         d.names.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(),

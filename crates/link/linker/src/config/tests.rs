@@ -107,6 +107,102 @@ fn exports() {
     assert!(Export::parse("f,EXPORTAS").is_err());
 }
 
+/// `/EXPORT`'s grammar as link.exe 14.52 reads it: the words in order
+/// (`@n`, `NONAME` right after it, `DATA`, then `PRIVATE` or `EXPORTAS
+/// name` last), any case, each once, empty fields skipped; LNK1161
+/// otherwise, LNK1119 for an ordinal (decimal digits, 32 bits wrapping)
+/// outside 1..=65535; LNK4051 for one or two trailing empty fields with
+/// none before them, or a trailing `=`. (Each row probed against
+/// link.exe.)
+#[test]
+fn export_grammar_is_link_exes() {
+    let ok = |v: &str| Export::parse_spec(v).map(|e| (e.ordinal, e.noname, e.data, e.private));
+    for (v, want) in [
+        ("f,@3,NONAME,DATA", Ok((Some(3), true, true, false))),
+        ("f,@3,DATA,PRIVATE", Ok((Some(3), false, true, true))),
+        ("f,@3,NONAME,PRIVATE", Ok((Some(3), true, false, true))),
+        ("f,DATA,PRIVATE", Ok((None, false, true, true))),
+        ("f,data", Ok((None, false, true, false))),
+        ("f,@3,noname", Ok((Some(3), true, false, false))),
+        ("f,@03", Ok((Some(3), false, false, false))),
+        ("f,@3x", Ok((Some(3), false, false, false))),
+        ("f,@4294967299", Ok((Some(3), false, false, false))),
+        ("f,@65535", Ok((Some(65535), false, false, false))),
+        ("f,,DATA", Ok((None, false, true, false))),
+        ("f,@3,,NONAME", Ok((Some(3), true, false, false))),
+        ("f,,,", Ok((None, false, false, false))),
+        ("=f", Ok((None, false, false, false))),
+        ("f,NONAME", Err(1161)),
+        ("f,NONAME,@3", Err(1161)),
+        ("f,DATA,@3", Err(1161)),
+        ("f,@3,DATA,NONAME", Err(1161)),
+        ("f,PRIVATE,@3", Err(1161)),
+        ("f,PRIVATE,DATA", Err(1161)),
+        ("f,EXPORTAS,g,DATA", Err(1161)),
+        ("f,PRIVATE,EXPORTAS,g", Err(1161)),
+        ("f,DATA,EXPORTAS,g,PRIVATE", Err(1161)),
+        ("f,EXPORTAS", Err(1161)),
+        ("f,EXPORTAS,,", Err(1161)),
+        ("f,@3,NONAME,NONAME", Err(1161)),
+        ("f,@3,@4", Err(1161)),
+        ("f,DATA,DATA", Err(1161)),
+        ("f,CONSTANT", Err(1161)),
+        ("f,EXPORTAS=g", Err(1161)),
+        (",f", Err(1161)),
+        ("f,@0", Err(1119)),
+        ("f,@65536", Err(1119)),
+        ("f,@99999999999", Err(1119)),
+        ("f,@abc", Err(1119)),
+        ("f,@-1", Err(1119)),
+        ("f,@0x10", Err(1119)),
+        ("f,@", Err(1119)),
+    ] {
+        assert_eq!(ok(v).map_err(|(code, _)| code), want, "{v}");
+    }
+    assert_eq!(
+        Export::parse_spec("f,@0x10").unwrap_err().1,
+        "invalid ordinal number '0x10'"
+    );
+    let e = Export::parse_spec("f,DATA,EXPORTAS,g").unwrap();
+    assert_eq!(e.export_as.as_deref(), Some("g"));
+    let e = Export::parse_spec("f==g").unwrap();
+    assert_eq!((e.name.as_str(), e.internal.as_deref()), ("f", Some("=g")));
+    for (v, want) in [
+        ("f,", true),
+        ("f,,", true),
+        ("f,DATA,", true),
+        ("f,DATA,,", true),
+        ("f,@3,NONAME,", true),
+        ("f=", true),
+        ("f,EXPORTAS,,", true),
+        ("f", false),
+        ("f,,,", false),
+        ("f,DATA,,,", false),
+        ("f,,DATA", false),
+        ("f,,DATA,", false),
+        ("f=,DATA", false),
+    ] {
+        assert_eq!(Export::extra_delimiter(v), want, "{v}");
+    }
+    // On the command line: LNK4051 for each, LNK1161 and LNK1119 fatal,
+    // kept for the exports pass; LNK1146 for none, at once.
+    use crate::resolve::LinkError;
+    let lnk4051 = LinkError::warning(4051, "extra delimiter in /EXPORT specification".into());
+    let (c, d) = config("/EXPORT:f, /EXPORT:g,,");
+    assert!(d.is_empty());
+    assert_eq!(c.export_messages, [lnk4051.clone(), lnk4051]);
+    let (c, d) = config("/EXPORT:f,NONAME");
+    assert!(d.is_empty());
+    assert_eq!(
+        c.export_messages,
+        [LinkError::error(
+            1161,
+            "invalid export specification".into()
+        )]
+    );
+    assert!(matches!(config("/EXPORT:").1[..], [Diagnostic::Missing(_)]));
+}
+
 #[test]
 fn section_attributes() {
     let s = SectionAttributes::parse(".shared,RWS").unwrap();
@@ -179,7 +275,7 @@ fn directives_are_limited() {
     let args = crate::args::directives(
         br#"/DEFAULTLIB:"LIBCMT" /FAILIFMISMATCH:"_MSC_VER=1900" /DISALLOWLIB:msvcrt.lib /OUT:x.exe"#,
     );
-    apply_directives(&mut c, &args, &mut d);
+    apply_directives(&mut c, &args, &mut d, &mut Default::default());
     assert_eq!(c.default_libs, ["LIBCMT"]);
     assert_eq!(c.fail_if_mismatch, [("_MSC_VER".into(), "1900".into())]);
     assert_eq!(c.disallow_libs, ["msvcrt.lib"]);

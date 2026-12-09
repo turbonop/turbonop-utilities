@@ -4518,6 +4518,9 @@ mod tests {
 
     fn side_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("turbonop-{name}-{}", std::process::id()));
+        // (Empty: an earlier run of the same process id leaves its files,
+        // an overlay a state written whole here doesn't take away.)
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

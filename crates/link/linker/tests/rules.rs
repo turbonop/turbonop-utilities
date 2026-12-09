@@ -4709,7 +4709,9 @@ fn uninitialized_data_goes_after_data_unless_merged_by_name() {
 }
 
 /// A .CRT section in the image (one the CRT's directives didn't merge
-/// into .rdata): link.exe's LNK4210, about the object it came from.
+/// into .rdata): link.exe's LNK4210, about each object in it, in the order
+/// of their contributions (groups by name), a library member's as
+/// `lib(member)`.
 #[test]
 fn a_crt_section_of_its_own_is_warned_of() {
     let dir = scratch("crt-section");
@@ -4742,6 +4744,43 @@ fn a_crt_section_of_its_own_is_warned_of() {
     );
     let merged: Vec<&str> = base.iter().copied().chain(["/MERGE:.CRT=.rdata"]).collect();
     assert_eq!(output_lines(&dir, &merged), Vec::<String>::new());
+    // Several objects: by their groups (`$XCA` before `$XCU`), the
+    // library's member in its place.
+    let crt = |group: &'static str, name: &'static str| {
+        coff(
+            &[Section {
+                name: group,
+                characteristics: 0x4030_0040,
+                data: vec![0; 8],
+                relocations: Vec::new(),
+                comdat: None,
+            }],
+            &[Symbol(name, 0, 1, 0, 2)],
+        )
+    };
+    std::fs::write(dir.join("z.obj"), crt(".CRT$XCZ", "z")).unwrap();
+    std::fs::write(dir.join("b.obj"), crt(".CRT$XCA", "b")).unwrap();
+    let lib = archive(&[("m.obj", crt(".CRT$XCL", "m"), &["m"])]);
+    std::fs::write(dir.join("m.lib"), lib).unwrap();
+    let several: Vec<&str> = base
+        .iter()
+        .copied()
+        .chain(["z.obj", "b.obj", "/INCLUDE:m", "m.lib"])
+        .collect();
+    let warned = |name: String| {
+        format!(
+            "{name} : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators"
+        )
+    };
+    assert_eq!(
+        output_lines(&dir, &several),
+        [
+            warned(input(&dir, "b.obj")),
+            warned(format!("{}(m.obj)", input(&dir, "m.lib"))),
+            warned(input(&dir, "a.obj")),
+            warned(input(&dir, "z.obj")),
+        ]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6064,5 +6103,389 @@ fn arm64_range_extension_thunks_are_link_exes() {
     assert_eq!(thunk_target(&image, text + 0x22C), x1);
     assert_eq!(tbz_target(&image, text), text + 0x100);
     assert_eq!(tbz_target(&image, text + 0x120), text + 0x220);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// link.exe 14.52's exports, line for line:
+/// - The `.def` file's exports come first, then the command line's, then
+///   the objects' directives'; the first of a name is kept. A repeat is
+///   LNK4197 if it says otherwise: a `.def`'s or the command line's if it
+///   differs at all; a directive's (about its object, in order among its
+///   other messages) if it gives another ordinal, adds `NONAME` or
+///   `PRIVATE`, differs in `DATA`, or names another symbol as written, and
+///   for `EXPORTAS` only against a `.def`'s or the command line's.
+/// - A forwarder (`x=dll.g`) needs `g` defined (one by ordinal,
+///   `dll.#5`, its own name): LNK2001 for each export of the `.def` or the
+///   command line whose symbol nothing defines, by export name, about the
+///   `.def` or the link, even with `/FORCE:UNRESOLVED`.
+/// - An object's first bad export (LNK1161, LNK1119) ends the link.
+#[test]
+fn exports_are_link_exes() {
+    let dir = scratch("export-repeats");
+    std::fs::write(dir.join("f.obj"), defining("f")).unwrap();
+    let dll = ["/NODEFAULTLIB", "/DLL", "/NOENTRY"];
+    let with = |more: &[&str]| -> Vec<String> {
+        let words: Vec<&str> = dll.iter().chain(more).copied().collect();
+        let mut lines = output_lines(&dir, &words);
+        lines.retain(|l| !l.starts_with("   Creating library"));
+        lines
+    };
+    let repeated = |about: &str, name: &str| {
+        format!(
+            "{about} : warning LNK4197: export '{name}' specified multiple times; using first specification"
+        )
+    };
+    // Directives, against the command line's `gg,@7`: `gg` (no ordinal)
+    // agrees; PRIVATE added, EXPORTAS (against the command line's), DATA
+    // don't; `gg,` agrees but has an extra delimiter.
+    std::fs::write(
+        dir.join("g.obj"),
+        with_directives(
+            "gg",
+            "/EXPORT:gg /EXPORT:gg,PRIVATE /EXPORT:gg,EXPORTAS,zz /EXPORT:gg,DATA /EXPORT:gg,",
+        ),
+    )
+    .unwrap();
+    let g = "g.obj";
+    assert_eq!(
+        with(&["/EXPORT:gg,@7", "f.obj", "g.obj"]),
+        [
+            repeated(g, "gg"),
+            repeated(g, "gg"),
+            repeated(g, "gg"),
+            format!("{g} : warning LNK4051: extra delimiter in /EXPORT specification"),
+        ]
+    );
+    // Among directives: EXPORTAS never; against the first, not the last.
+    std::fs::write(
+        dir.join("h.obj"),
+        with_directives(
+            "hh",
+            "/EXPORT:hh,@3 /EXPORT:hh,EXPORTAS,zz /EXPORT:hh,@4 /EXPORT:hh,@3 /EXPORT:hh",
+        ),
+    )
+    .unwrap();
+    assert_eq!(with(&["f.obj", "h.obj"]), [repeated("h.obj", "hh")]);
+    // The .def's first, then the command line's (each against the .def's
+    // `f @3`; the command line's about the link). The .def's dropped
+    // `f @5` still counts in the ordinals' range: three slots, 3 to 5.
+    std::fs::write(dir.join("o.def"), "EXPORTS\n  f @3\n  f @3\n  f @5\n").unwrap();
+    let def = format!("/DEF:{}", input(&dir, "o.def"));
+    let words = ["/EXPORT:f,@4", &def, "/EXPORT:f,@4", "f.obj"];
+    assert_eq!(
+        with(&words),
+        [
+            repeated("o.def", "f"),
+            repeated("LINK", "f"),
+            repeated("LINK", "f")
+        ]
+    );
+    let all: Vec<&str> = dll.iter().chain(&words).copied().collect();
+    let image = run(&dir, &all).expect("links");
+    let header = at_rva(&image, directory(&image, 0).0, 40);
+    assert_eq!((u32_at(header, 16), u32_at(header, 20)), (3, 3));
+    // Exports whose symbols nothing defines, by export name.
+    std::fs::write(dir.join("mix.def"), "EXPORTS\n  m=other.k\n  c=zz1\n").unwrap();
+    let def = format!("/DEF:{}", input(&dir, "mix.def"));
+    let lib = input(&dir, "out.lib");
+    let unresolved = |about: &str, name: &str| {
+        format!("{about} : error LNK2001: unresolved external symbol {name}")
+    };
+    assert_eq!(
+        with(&[
+            &def,
+            "/EXPORT:d=other.h",
+            "/EXPORT:a=yy",
+            "/EXPORT:x=other.f",
+            "f.obj"
+        ]),
+        [
+            unresolved("LINK", "yy"),
+            unresolved("mix.def", "zz1"),
+            unresolved("LINK", "h"),
+            unresolved("mix.def", "k"),
+            format!("{lib} : fatal error LNK1120: 4 unresolved externals"),
+        ]
+    );
+    assert_eq!(
+        with(&["/EXPORT:x=other.#5", "/FORCE:UNRESOLVED", "f.obj"]),
+        [
+            unresolved("LINK", "x"),
+            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+        ]
+    );
+    // An object's first bad export ends the link.
+    std::fs::write(
+        dir.join("bad.obj"),
+        with_directives("bad", "/EXPORT:bad,BAD /EXPORT:bad,@0"),
+    )
+    .unwrap();
+    assert_eq!(
+        with(&["f.obj", "bad.obj"]),
+        ["bad.obj : fatal error LNK1161: invalid export specification"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// link.exe 14.52's unresolved symbols, line for line: what the command
+/// line wants first (the `/INCLUDE`s in order, then the entry point), a
+/// line for each object that refers to it (LNK2001), or the link's if none
+/// does; then the rest by first reference, each followed by a line for
+/// each other object that refers to it (LNK2001, though from a function),
+/// in the objects' order. LNK1120 counts symbols.
+#[test]
+fn every_object_that_refers_to_an_unresolved_symbol_is_said() {
+    let dir = scratch("unresolved-objects");
+    // fa calls alpha; fb calls alpha and beta.
+    let a = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("fa", 1), Sym("alpha", 0)],
+    );
+    let b = object(
+        &[0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4), (6, 2, 4)],
+        &[Sym("fb", 1), Sym("alpha", 0), Sym("beta", 0)],
+    );
+    std::fs::write(dir.join("a.obj"), a).unwrap();
+    std::fs::write(dir.join("b.obj"), b).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:fa",
+            "/SUBSYSTEM:CONSOLE",
+            "/INCLUDE:fb",
+            "/INCLUDE:beta",
+            "/INCLUDE:gamma",
+            "a.obj",
+            "b.obj",
+        ],
+    );
+    let out = input(&dir, "out.img");
+    assert_eq!(
+        lines,
+        [
+            "b.obj : error LNK2001: unresolved external symbol beta".to_owned(),
+            "LINK : error LNK2001: unresolved external symbol gamma".to_owned(),
+            "a.obj : error LNK2019: unresolved external symbol alpha referenced in function fa"
+                .to_owned(),
+            "b.obj : error LNK2001: unresolved external symbol alpha".to_owned(),
+            format!("{out} : fatal error LNK1120: 3 unresolved externals"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// link.exe 14.52's order of messages: each object's invalid directives
+/// (LNK4229) and then its symbols' (LNK2005) as it is loaded; then the
+/// exports pass, the command line's exports' messages and each object's
+/// directives' in the objects' order; then LNK4216 for an export named for
+/// the entry point.
+#[test]
+fn the_exports_messages_come_after_the_objects() {
+    let dir = scratch("exports-pass");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(
+        dir.join("y.obj"),
+        with_directives("e", "/EXPORT:y1, /BOGUS1"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("z.obj"),
+        with_directives("e", "/EXPORT:z1, /BOGUS2"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("y1.obj"), defining("y1")).unwrap();
+    std::fs::write(dir.join("z1.obj"), defining("z1")).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/ENTRY:e",
+            "/EXPORT:e,",
+            "e.obj",
+            "y.obj",
+            "z.obj",
+            "y1.obj",
+            "z1.obj",
+        ],
+    );
+    let out = input(&dir, "out.dll");
+    let lnk4051 = |about: &str| {
+        format!("{about} : warning LNK4051: extra delimiter in /EXPORT specification")
+    };
+    assert_eq!(
+        lines,
+        [
+            "y.obj : warning LNK4229: invalid directive '/BOGUS1' encountered; ignored".to_owned(),
+            "y.obj : error LNK2005: e already defined in e.obj".to_owned(),
+            "z.obj : warning LNK4229: invalid directive '/BOGUS2' encountered; ignored".to_owned(),
+            "z.obj : error LNK2005: e already defined in e.obj".to_owned(),
+            lnk4051("LINK"),
+            lnk4051("y.obj"),
+            lnk4051("z.obj"),
+            "LINK : warning LNK4216: Exported entry point e".to_owned(),
+            format!(
+                "   Creating library {} and object {}",
+                input(&dir, "out.lib"),
+                input(&dir, "out.exp")
+            ),
+            format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An object defining `function` (code) with a `.foo` section of
+/// `characteristics`.
+fn foo_object(function: &'static str, characteristics: u32) -> Vec<u8> {
+    coff(
+        &[
+            code(&[0xC3], &[], false),
+            Section {
+                name: ".foo",
+                characteristics,
+                data: vec![1, 0, 0, 0],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[Symbol(function, 0, 1, 0x20, 2)],
+    )
+}
+
+/// LNK4078 (link.exe 14.52): each new set of attributes of a section name
+/// after its first, about the object it first comes in, with that
+/// section's characteristics, as each object loads (a library member's
+/// after the command line's objects); alignment doesn't count.
+#[test]
+fn sections_of_a_name_with_other_attributes_are_said() {
+    let dir = scratch("lnk4078");
+    std::fs::write(dir.join("a.obj"), foo_object("main", 0x4030_0040)).unwrap();
+    std::fs::write(dir.join("g.obj"), foo_object("getg", 0x4050_0040)).unwrap();
+    std::fs::write(dir.join("f.obj"), foo_object("getf", 0x6030_0040)).unwrap();
+    std::fs::write(dir.join("f2.obj"), foo_object("getf2", 0x6030_0040)).unwrap();
+    std::fs::write(
+        dir.join("b.lib"),
+        archive(&[("b.obj", foo_object("getb", 0xC030_0040), &["getb"])]),
+    )
+    .unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/INCLUDE:getb",
+            "/INCLUDE:getg",
+            "/INCLUDE:getf",
+            "/INCLUDE:getf2",
+            "a.obj",
+            "b.lib",
+            "g.obj",
+            "f.obj",
+            "f2.obj",
+        ],
+    );
+    let lnk4078 = |about: &str, characteristics: &str| {
+        format!(
+            "{about} : warning LNK4078: multiple '.foo' sections found with different attributes ({characteristics})"
+        )
+    };
+    assert_eq!(
+        lines,
+        [
+            lnk4078("f.obj", "60300040"),
+            lnk4078("b.lib(b.obj)", "C0300040"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// link.exe's import library (link.exe 14.52): written, and said, where
+/// its exports pass ends (before the unresolved symbols' lines and the
+/// layout's warnings), even when the link ends at its unresolved symbols
+/// (LNK1120) or its symbols defined twice (LNK1169); not when an export's
+/// symbol is unresolved, which ends the link before LNK4216. A `.def` file
+/// that can't be read is LNK1104, in the exports pass, after the objects'
+/// own messages.
+#[test]
+fn the_import_library_is_written_where_the_exports_pass_ends() {
+    let dir = scratch("creating-library");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(dir.join("e2.obj"), defining("e")).unwrap();
+    let out = input(&dir, "out.dll");
+    let lib = input(&dir, "out.lib");
+    let exp = input(&dir, "out.exp");
+    let creating = format!("   Creating library {lib} and object {exp}");
+    let lnk4216 = "LINK : warning LNK4216: Exported entry point e".to_owned();
+    let base = ["/NODEFAULTLIB", "/DLL", "/ENTRY:e", "/EXPORT:e", "e.obj"];
+    let lines = |more: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("out.lib"));
+        let _ = std::fs::remove_file(dir.join("out.exp"));
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        let lines = output_lines(&dir, &words);
+        let written = (dir.join("out.lib").exists(), dir.join("out.exp").exists());
+        (lines, written)
+    };
+    assert_eq!(
+        lines(&["/SECTION:.zzz,R"]),
+        (
+            vec![
+                lnk4216.clone(),
+                creating.clone(),
+                "LINK : warning LNK4039: section '.zzz' specified with /SECTION option does not exist"
+                    .to_owned(),
+            ],
+            (true, true)
+        )
+    );
+    assert_eq!(
+        lines(&["/INCLUDE:nope"]),
+        (
+            vec![
+                lnk4216.clone(),
+                creating.clone(),
+                "LINK : error LNK2001: unresolved external symbol nope".to_owned(),
+                format!("{out} : fatal error LNK1120: 1 unresolved externals"),
+            ],
+            (true, true)
+        )
+    );
+    assert_eq!(
+        lines(&["e2.obj"]),
+        (
+            vec![
+                "e2.obj : error LNK2005: e already defined in e.obj".to_owned(),
+                lnk4216.clone(),
+                creating.clone(),
+                format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
+            ],
+            (true, true)
+        )
+    );
+    assert_eq!(
+        lines(&["/EXPORT:nope2", "/INCLUDE:nope"]),
+        (
+            vec![
+                "LINK : error LNK2001: unresolved external symbol nope2".to_owned(),
+                format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+            ],
+            (false, false)
+        )
+    );
+    let def = input(&dir, "missing.def");
+    assert_eq!(
+        lines(&["e2.obj", &format!("/DEF:{def}")]),
+        (
+            vec![
+                "e2.obj : error LNK2005: e already defined in e.obj".to_owned(),
+                format!("LINK : fatal error LNK1104: cannot open file '{def}'"),
+            ],
+            (false, false)
+        )
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

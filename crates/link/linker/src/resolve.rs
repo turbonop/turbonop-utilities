@@ -421,6 +421,11 @@ pub struct Resolved {
     /// The libraries (their indices, as files name them) in the order they
     /// are searched: the command line's, then the default libraries.
     pub library_order: Vec<u32>,
+    /// Where link.exe's line about the import library ("   Creating
+    /// library ...") goes among the link's messages: where its exports
+    /// pass ended (before the unresolved symbols' lines and the layout's
+    /// warnings).
+    pub creating_library_at: usize,
     /// Whether the link had `/GL` objects (their code generated).
     pub ltcg: bool,
     /// The `/GL` objects there were, where each was in the link.
@@ -499,6 +504,14 @@ pub fn identify(data: &[u8]) -> InputKind {
 
 struct Linker {
     config: Config,
+    /// The exports' names, as objects' directives add exports.
+    export_names: crate::exports::ExportNames,
+    /// What the command line wants: the `/INCLUDE`s, in order, then the
+    /// entry point (link.exe reports these first when unresolved).
+    command_line_wants: Vec<u32>,
+    /// Each section name's (before any `$`) attribute sets so far, for
+    /// LNK4078.
+    section_attributes: Map<Vec<u8>, Vec<u32>>,
     files: Vec<File>,
     globals: Vec<Global>,
     names: turbonop_hash::Names<'static, u32>,
@@ -691,6 +704,41 @@ impl Linker {
         self.t_add += start.elapsed();
     }
 
+    /// Sections of one name (before any `$`) with other attributes: LNK4078
+    /// for each new set of attributes after a name's first, about the
+    /// object it first comes in (as it loads, after its directives'
+    /// messages), with its section's characteristics, as link.exe 14.52's.
+    /// (Alignment and the COMDAT, info and remove flags don't count.)
+    fn section_attributes_said(&mut self, object: &Object, name: &str) {
+        const IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
+        for s in &object.sections {
+            if s.characteristics & 0x800 != 0 {
+                continue;
+            }
+            let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
+            let attributes = s.characteristics & !IGNORED;
+            let known = self.section_attributes.entry(base.to_vec()).or_default();
+            if known.contains(&attributes) {
+                continue;
+            }
+            let first = known.is_empty();
+            known.push(attributes);
+            if !first {
+                self.errors.push(
+                    LinkError::warning(
+                        4078,
+                        format!(
+                            "multiple '{}' sections found with different attributes ({:08X})",
+                            String::from_utf8_lossy(base),
+                            s.characteristics
+                        ),
+                    )
+                    .about(name),
+                );
+            }
+        }
+    }
+
     fn add_file(&mut self, name: String, kind: LoadedKind) {
         let place = u32::try_from(self.files.len()).expect("fewer than 4 billion files");
         match kind {
@@ -707,7 +755,17 @@ impl Linker {
                 let includes_before = self.config.includes.len();
                 let mismatch_before = self.config.fail_if_mismatch.len();
                 let disallow_before = self.config.disallow_libs.len();
-                crate::config::apply_directives(&mut self.config, &object.directives, &mut diags);
+                let export_messages_before = self.config.export_messages.len();
+                crate::config::apply_directives(
+                    &mut self.config,
+                    &object.directives,
+                    &mut diags,
+                    &mut self.export_names,
+                );
+                // (Its exports' messages are about it.)
+                for e in &mut self.config.export_messages[export_messages_before..] {
+                    *e = std::mem::take(e).about(&name);
+                }
                 // /DISALLOWLIB: a default library the link uses anyway is
                 // LNK4098 (named for this file if the library comes later).
                 for lib in &self.config.disallow_libs[disallow_before..] {
@@ -744,8 +802,10 @@ impl Linker {
                 }
                 let new_includes = self.config.includes.split_off(includes_before);
                 // (A directive's: about its object; link.exe's fatal ones
-                // fatal, LNK1117 a value it can't read.)
+                // fatal, LNK1117 a value it can't read; link.exe stops at
+                // the first of those.)
                 for d in diags {
+                    let fatal = matches!(d, crate::config::Diagnostic::Fatal(..));
                     let e = match d {
                         crate::config::Diagnostic::Bad(m) => LinkError::warning(4229, m),
                         crate::config::Diagnostic::Missing(o) => LinkError::warning(
@@ -757,7 +817,11 @@ impl Linker {
                         _ => continue,
                     };
                     self.errors.push(e.about(&name));
+                    if fatal {
+                        break;
+                    }
                 }
+                self.section_attributes_said(&object, &name);
                 let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
                 for lib in new_libs {
                     self.add_default_lib(&lib);
@@ -1308,23 +1372,36 @@ impl Linker {
         {
             self.globals[g as usize].referenced_by = 0;
         }
+        self.command_line_wants.clear();
         for name in self.config.includes.clone() {
             let g = self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
             if self.globals[g as usize].referenced_by == NONE {
                 self.globals[g as usize].referenced_by = 0;
             }
+            if !self.command_line_wants.contains(&g) {
+                self.command_line_wants.push(g);
+            }
+        }
+        if let Some(g) = entry
+            && !self.command_line_wants.contains(&g)
+        {
+            self.command_line_wants.push(g);
         }
         // What is exported is wanted (a forwarder, `f=other.g`, names no
-        // symbol: it is optional).
+        // symbol: it is optional; but link.exe wants `g` defined).
         for e in self.config.exports.clone() {
             let target = e.internal.clone().unwrap_or_else(|| e.name.clone());
-            let forwarder = target.contains('.');
+            let forwarded = crate::exports::forwarded_symbol(&e).map(str::to_owned);
             let g = self.intern(Box::leak(target.into_bytes().into_boxed_slice()));
             if self.globals[g as usize].referenced_by == NONE {
                 self.globals[g as usize].referenced_by = 0;
             }
-            if forwarder {
+            if let Some(w) = forwarded {
                 self.globals[g as usize].optional = true;
+                let w = self.intern(Box::leak(w.into_bytes().into_boxed_slice()));
+                if self.globals[w as usize].referenced_by == NONE {
+                    self.globals[w as usize].referenced_by = 0;
+                }
             }
         }
     }
@@ -2197,6 +2274,9 @@ pub fn resolve_with(
         .unwrap_or_default();
     let mut l = Linker {
         config,
+        export_names: crate::exports::ExportNames::default(),
+        command_line_wants: Vec::new(),
+        section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
         names: turbonop_hash::Names::default(),
@@ -2388,7 +2468,9 @@ pub fn resolve_with(
     // The entry point, the /INCLUDEs, and what the image needs if a
     // library has it, are wanted before the libraries are searched.
     let entry_name = entry_point(&l);
-    let entry = entry_name.map(|n| l.intern(Box::leak(n.into_bytes().into_boxed_slice())));
+    let entry = entry_name
+        .clone()
+        .map(|n| l.intern(Box::leak(n.into_bytes().into_boxed_slice())));
     l.want_named(entry);
 
     times.push(("  libraries' indexes", lap.elapsed()));
@@ -2541,6 +2623,22 @@ pub fn resolve_with(
         errors.append(&mut l.errors);
         return None;
     }
+    // link.exe's exports pass, after the inputs are loaded: the command
+    // line's exports' messages, then each object's directives', to the
+    // first fatal one (which ends the link); then, once no export's
+    // symbol is unresolved (below), LNK4216 for an export named for the
+    // entry point.
+    for e in std::mem::take(&mut l.config.export_messages) {
+        let fatal = !e.warning && (1000..2000).contains(&e.code);
+        l.errors.push(e);
+        if fatal {
+            errors.append(&mut l.errors);
+            return None;
+        }
+    }
+    let exported_entry = entry_name
+        .as_ref()
+        .filter(|entry| l.config.exports.iter().any(|e| e.name == **entry));
     // Without /SUBSYSTEM, link.exe's inference: what the image defines
     // (main or wmain: the console; WinMain or wWinMain: Windows), then a
     // DLL's (Windows, entry point or not); an EXE's can't be inferred.
@@ -2596,34 +2694,106 @@ pub fn resolve_with(
         Def,
         Directive,
     }
-    let mut export_from: Map<&[u8], ExportFrom> = Map::default();
-    for (k, e) in l.config.exports.iter().enumerate() {
-        let target = e.internal.as_deref().unwrap_or(&e.name).as_bytes();
-        let from = if k < l.config.option_exports {
-            ExportFrom::Options
-        } else if k < l.config.option_exports + l.config.def_exports {
-            ExportFrom::Def
-        } else {
-            ExportFrom::Directive
-        };
-        export_from.entry(target).or_insert(from);
-    }
     let output = crate::link::output_path(&l.config);
     let def_name = l
         .config
         .def
         .as_ref()
         .map(|d| shown_name(&d.display().to_string()));
+    // (The .def file's and the options' exports said first, one line for
+    // each export whose symbol is undefined, by the exports' names, as
+    // link.exe; a forwarder's (`other.g`: `g`) even with /FORCE.)
+    let mut export_from: Map<&[u8], ExportFrom> = Map::default();
+    let mut forwarded: Set<&[u8]> = Set::default();
+    let mut early: Vec<(&str, LinkError)> = Vec::new();
+    let options_end = l.config.def_exports + l.config.option_exports;
+    for (k, e) in l.config.exports.iter().enumerate() {
+        let target = e.internal.as_deref().unwrap_or(&e.name);
+        let from = if k < l.config.def_exports {
+            ExportFrom::Def
+        } else if k < options_end {
+            ExportFrom::Options
+        } else {
+            ExportFrom::Directive
+        };
+        export_from.entry(target.as_bytes()).or_insert(from);
+        if from == ExportFrom::Directive {
+            continue;
+        }
+        let needed = crate::exports::forwarded_symbol(e);
+        if let Some(n) = needed {
+            forwarded.insert(n.as_bytes());
+        }
+        let symbol = needed.unwrap_or(target);
+        let undefined = l
+            .names
+            .get(symbol.as_bytes())
+            .is_none_or(|&g| l.globals[g as usize].def == Def::Undefined);
+        if undefined && (needed.is_some() || !l.config.force_unresolved) {
+            let error = LinkError::error(
+                2001,
+                format!("unresolved external symbol {}", shown_symbol(symbol)),
+            );
+            early.push((
+                &e.name,
+                match (&def_name, from) {
+                    (Some(d), ExportFrom::Def) => error.about(d),
+                    _ => error,
+                },
+            ));
+        }
+    }
+    early.sort_by(|a, b| a.0.cmp(b.0));
+    let mut early: Vec<LinkError> = early.into_iter().map(|(_, e)| e).collect();
     let exp_name = output
         .as_ref()
         .and_then(|o| o.file_stem())
         .map(|s| format!("{}.exp", s.to_string_lossy()));
-    let mut early = Vec::new();
-    for (i, g) in l.globals.iter().enumerate() {
-        if g.alias_only && !alias_targets.contains(&crate::n32(i)) {
-            continue;
+    let reported = |i: usize, g: &Global| {
+        !(g.alias_only && !alias_targets.contains(&crate::n32(i)))
+            && g.def == Def::Undefined
+            && g.referenced_by != NONE
+            && !g.optional
+            && !forwarded.contains(g.name)
+    };
+    // (Each other object that refers to an unresolved symbol, in the
+    // objects' order: LNK2001 about it, after the symbol's first line, as
+    // link.exe's. Found in one pass, only when something is unresolved.)
+    // (What the command line wants first, in its order: each object that
+    // refers to it LNK2001, or the link if none does; then the rest.)
+    let wanted: Set<u32> = l.command_line_wants.iter().copied().collect();
+    let order: Vec<usize> = l
+        .command_line_wants
+        .iter()
+        .map(|&g| g as usize)
+        .chain((0..l.globals.len()).filter(|&i| !wanted.contains(&crate::n32(i))))
+        .collect();
+    let mut also: Map<u32, Vec<u32>> = Map::default();
+    // (Those lines: LNK1120 counts symbols.)
+    let mut also_lines = 0;
+    if l.globals.iter().enumerate().any(|(i, g)| reported(i, g)) {
+        for (k, f) in l.files.iter().enumerate() {
+            if let FileKind::Object { globals, .. } = &f.kind {
+                for &i in globals {
+                    if i != NONE
+                        && l.globals
+                            .get(i as usize)
+                            .is_some_and(|g| reported(i as usize, g))
+                        && (wanted.contains(&i)
+                            || l.globals[i as usize].referenced_by != crate::n32(k))
+                    {
+                        let files = also.entry(i).or_default();
+                        if files.last() != Some(&crate::n32(k)) {
+                            files.push(crate::n32(k));
+                        }
+                    }
+                }
+            }
         }
-        if g.def == Def::Undefined && g.referenced_by != NONE && !g.optional {
+    }
+    for i in order {
+        let g = &l.globals[i];
+        if reported(i, g) {
             let symbol = shown_symbol(&String::from_utf8_lossy(g.name));
             // LNK2019 if a function refers to it (named as link.exe names
             // it), LNK2001 if not; about the file that refers to it, or
@@ -2644,15 +2814,8 @@ pub fn resolve_with(
                 LinkError::error(code, message)
             };
             match export_from.get(g.name).copied() {
-                Some(ExportFrom::Options) if !l.config.force_unresolved => {
-                    early.push(e);
-                    continue;
-                }
-                Some(ExportFrom::Def) if !l.config.force_unresolved => {
-                    early.push(match &def_name {
-                        Some(d) => e.about(d),
-                        None => e,
-                    });
+                // (Said above.)
+                Some(ExportFrom::Options | ExportFrom::Def) if !l.config.force_unresolved => {
                     continue;
                 }
                 Some(ExportFrom::Directive) => {
@@ -2662,9 +2825,31 @@ pub fn resolve_with(
                 }
                 _ => {}
             }
+            let i = crate::n32(i);
+            let lnk2001 = || {
+                let message = format!("unresolved external symbol {symbol}");
+                if l.config.force_unresolved {
+                    LinkError::warning(2001, message)
+                } else {
+                    LinkError::error(2001, message)
+                }
+            };
+            let referrers = also.get(&i).map_or(&[][..], Vec::as_slice);
+            if wanted.contains(&i) {
+                // (What the command line wants: each object's line, or the
+                // link's if none refers to it.)
+                if referrers.is_empty() {
+                    unresolved.push(lnk2001());
+                } else {
+                    for &k in referrers {
+                        unresolved.push(lnk2001().about(&l.files[k as usize].name));
+                    }
+                    also_lines += referrers.len() - 1;
+                }
+                continue;
+            }
             // (File 0 stands for the command line too: only a file that
             // refers to it names it.)
-            let i = crate::n32(i);
             if let Some(f) = l.files.get(g.referenced_by as usize)
                 && match &f.kind {
                     FileKind::Object { globals, .. } => globals.contains(&i),
@@ -2674,6 +2859,10 @@ pub fn resolve_with(
                 e = e.about(&f.name);
             }
             unresolved.push(e);
+            for &k in referrers {
+                unresolved.push(lnk2001().about(&l.files[k as usize].name));
+                also_lines += 1;
+            }
         }
     }
     // (The exports' first, alone: the link ends there.)
@@ -2691,7 +2880,16 @@ pub fn resolve_with(
         errors.push(e);
         return None;
     }
-    let unresolved_count = unresolved.len();
+    if let Some(entry) = exported_entry {
+        l.errors.push(LinkError::warning(
+            4216,
+            format!("Exported entry point {entry}"),
+        ));
+    }
+    // (The import library is written here, its line said here: before
+    // the unresolved symbols' lines.)
+    let creating_library_at = l.errors.len();
+    let unresolved_count = unresolved.len() - also_lines;
     l.errors.append(&mut unresolved);
     // A default library disallowed after it was named: LNK4098, the link's.
     for d in &mut l.disallowed {
@@ -2761,8 +2959,27 @@ pub fn resolve_with(
             "image being generated due to /FORCE option; image may not run".to_owned(),
         )));
     }
+    let creating_library_at = errors.len() + creating_library_at;
+    // A link that ends at its unresolved symbols (LNK1120) or its
+    // symbols defined twice (LNK1169) still writes the import library
+    // and export object, as link.exe's.
+    let ended_at_symbols = l
+        .errors
+        .iter()
+        .any(|e| !e.warning && matches!(e.code, 1120 | 1169));
     errors.append(&mut l.errors);
     if errors.iter().any(|e| !e.warning) {
+        if ended_at_symbols
+            && let Some(path) = crate::link::output_path(&l.config)
+            && let Ok(Some(table)) =
+                crate::link::export_table(&l.config, &l.names, &l.globals, &path)
+        {
+            match crate::link::write_export_files(&l.config, &table, &path) {
+                Ok(Some(note)) => errors.insert(creating_library_at, LinkError::note(note)),
+                Ok(None) => {}
+                Err(e) => errors.push(e),
+            }
+        }
         return None;
     }
     if no_code_generation {
@@ -2787,6 +3004,7 @@ pub fn resolve_with(
         ltcg_origins: std::mem::take(&mut l.ltcg_origins),
         ltcg_address_taken: std::mem::take(&mut l.ltcg_address_taken),
         library_order,
+        creating_library_at,
         files: l.files,
         globals: l.globals,
         names: l.names,

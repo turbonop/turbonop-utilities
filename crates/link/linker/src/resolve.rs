@@ -90,6 +90,13 @@ impl LinkError {
         self
     }
 
+    /// About file `name` as the command line gave it (a `.def` file, as
+    /// link.exe names it in its own messages: its directory too).
+    pub(crate) fn about_as_given(mut self, name: &str) -> LinkError {
+        self.source = Some(name.to_owned());
+        self
+    }
+
     /// As link.exe writes it: `source : kind LNKnnnn: message`, the kind by
     /// the number (1xxx fatal, 4xxx a warning, others errors: `/FORCE`'s
     /// unresolved symbols are still errors; `/WX`'s LNK1218 an error).
@@ -2849,6 +2856,7 @@ pub fn resolve_with(
         l.errors.push(e);
         if fatal {
             errors.append(&mut l.errors);
+            leave_empty_image(&l.config);
             return None;
         }
     }
@@ -2910,26 +2918,21 @@ pub fn resolve_with(
         Directive,
     }
     let output = crate::link::output_path(&l.config);
-    let def_name = l
-        .config
-        .def
-        .as_ref()
-        .map(|d| shown_name(&d.display().to_string()));
+    // (The .def file as given, as link.exe names it.)
+    let def_name = l.config.def.as_ref().map(|d| d.display().to_string());
     // (The .def file's and the options' exports said first, one line for
     // each export whose symbol is undefined, by the exports' names, as
     // link.exe; a forwarder's (`other.g`: `g`) even with /FORCE.)
     let mut export_from: Map<&[u8], ExportFrom> = Map::default();
     let mut forwarded: Set<&[u8]> = Set::default();
     let mut early: Vec<(&str, LinkError)> = Vec::new();
+    let mut late: Vec<&str> = Vec::new();
     let options_end = l.config.def_exports + l.config.option_exports;
     for (k, e) in l.config.exports.iter().enumerate() {
         let target = crate::exports::given(e);
         // (A decorated name, `f@4`, `?f@@YAXXZ`, unresolved, is about the
-        // export object, as a directive's: link.exe looks it up as the
-        // object's symbol.)
-        let from = if crate::exports::decorated(target) {
-            ExportFrom::Directive
-        } else if k < l.config.def_exports {
+        // export object, as a directive's: `late`, below.)
+        let from = if k < l.config.def_exports {
             ExportFrom::Def
         } else if k < options_end {
             ExportFrom::Options
@@ -2950,7 +2953,16 @@ pub fn resolve_with(
             .names
             .get(symbol.as_bytes())
             .is_none_or(|&g| l.globals[g as usize].def == Def::Undefined);
-        if undefined && (needed.is_some() || !l.config.force_unresolved) {
+        // (A name with an `@` (decorated, as link.exe takes it) is left to
+        // the export object, which refers to it: said with the objects'
+        // unresolved symbols, below.)
+        // (Only these does /FORCE:UNRESOLVED let through, as link.exe:
+        // exported with no address.)
+        if undefined && needed.is_none() && symbol.contains('@') {
+            late.push(symbol);
+            continue;
+        }
+        if undefined {
             let error = LinkError::error(
                 2001,
                 format!("unresolved external symbol {}", shown_symbol(symbol)),
@@ -3036,7 +3048,10 @@ pub fn resolve_with(
             };
             match export_from.get(g.name).copied() {
                 // (Said above.)
-                Some(ExportFrom::Options | ExportFrom::Def) if !l.config.force_unresolved => {
+                Some(ExportFrom::Options | ExportFrom::Def)
+                    if !l.config.force_unresolved
+                        || late.iter().any(|s| s.as_bytes() == g.name) =>
+                {
                     continue;
                 }
                 Some(ExportFrom::Directive) => {
@@ -3099,6 +3114,7 @@ pub fn resolve_with(
         let mut e = LinkError::error(1120, format!("{n} unresolved externals"));
         e.source = library.map(|p| p.display().to_string());
         errors.push(e);
+        leave_empty_image(&l.config);
         return None;
     }
     if let Some(entry) = exported_entry {
@@ -3107,9 +3123,67 @@ pub fn resolve_with(
             format!("Exported entry point {entry}"),
         ));
     }
+    // An ordinal given twice ends the link as the export table is built,
+    // after link.exe's line about the import library (which it doesn't
+    // leave): LNK1121 about the .def file if the repeat is its, else the
+    // link's.
+    if let Some((ordinal, k)) = crate::exports::repeated_ordinal(&l.config.exports) {
+        errors.append(&mut l.errors);
+        if let Some(note) = output
+            .as_ref()
+            .and_then(|o| crate::link::creating_library(&l.config, o))
+        {
+            errors.push(LinkError::note(note));
+        }
+        let mut e = LinkError::error(1121, format!("duplicate ordinal number '{ordinal}'"));
+        if k < l.config.def_exports {
+            e.source.clone_from(&def_name);
+        }
+        errors.push(e);
+        leave_empty_image(&l.config);
+        return None;
+    }
     // (The import library is written here, its line said here: before
     // the unresolved symbols' lines.)
     let creating_library_at = l.errors.len();
+    // The export object's references, after the objects' (as link.exe
+    // loads it after them), by name: each about it, by its file's name,
+    // with link.exe's hint of what is defined and could be meant (the
+    // name before its `@`, or a C++ name's own).
+    late.sort_unstable();
+    late.dedup();
+    let exp_file = l
+        .config
+        .implib
+        .clone()
+        .or_else(|| output.as_ref().map(|o| o.with_extension("lib")))
+        .and_then(|p| {
+            p.file_stem()
+                .map(|s| format!("{}.exp", s.to_string_lossy()))
+        });
+    for symbol in late {
+        let message = format!("unresolved external symbol {}", shown_symbol(symbol));
+        let mut e = if l.config.force_unresolved {
+            forced = true;
+            LinkError::warning(2001, message)
+        } else {
+            LinkError::error(2001, message)
+        };
+        e.source.clone_from(&exp_file);
+        unresolved.push(e);
+        let defined = |n: &str| {
+            l.names
+                .get(n.as_bytes())
+                .is_some_and(|&g| l.globals[g as usize].def != Def::Undefined)
+        };
+        if let Some(hint) = undecorated_hint(symbol).filter(|h| defined(h)) {
+            unresolved.push(LinkError::note(
+                "  Hint on symbols that are defined and could potentially match:".to_owned(),
+            ));
+            unresolved.push(LinkError::note(format!("    {hint}")));
+            also_lines += 2;
+        }
+    }
     let unresolved_count = unresolved.len() - also_lines;
     l.errors.append(&mut unresolved);
     // A default library disallowed after it was named: LNK4098, the link's.
@@ -3193,11 +3267,16 @@ pub fn resolve_with(
         if ended_at_symbols
             && let Some(path) = crate::link::output_path(&l.config)
             && let Ok(Some(table)) =
-                crate::link::export_table(&l.config, &l.names, &l.globals, &path)
+                crate::link::export_table(&l.config, &l.names, &l.globals, &path, true)
         {
             match crate::link::write_export_files(&l.config, &table, &path) {
-                Ok(Some(note)) => errors.insert(creating_library_at, LinkError::note(note)),
-                Ok(None) => {}
+                Ok(note) => {
+                    let differs = crate::link::export_object_out_differs(&l.config, &path);
+                    errors.splice(
+                        creating_library_at..creating_library_at,
+                        note.map(LinkError::note).into_iter().chain(differs),
+                    );
+                }
                 Err(e) => errors.push(e),
             }
         }
@@ -3374,4 +3453,21 @@ pub fn shown_symbol(name: &str) -> String {
         }
     }
     name.to_owned()
+}
+
+/// What link.exe leaves of the image when its exports pass ends the link:
+/// the file it opened there, empty.
+fn leave_empty_image(config: &crate::config::Config) {
+    if let Some(path) = crate::link::output_path(config) {
+        let _ = std::fs::write(path, []);
+    }
+}
+
+/// What link.exe hints a decorated name unresolved could mean: the name
+/// before its first `@` (`g@8`: `g`; none for `@f@4`), or a C++ name's
+/// own (`?f@@YAHXZ`: `f`).
+fn undecorated_hint(symbol: &str) -> Option<&str> {
+    let name = symbol.strip_prefix('?').unwrap_or(symbol);
+    let base = name.split('@').next()?;
+    (!base.is_empty() && base != symbol).then_some(base)
 }

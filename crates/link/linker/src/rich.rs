@@ -60,6 +60,7 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
         ));
         walk.push(CVTRES_COMP_ID);
     }
+    // Any export table, even a .def's empty one, comes from an export object.
     if !r.config.exports.is_empty() || r.config.def.is_some() {
         walk.push(EXPORT_COMP_ID);
     }

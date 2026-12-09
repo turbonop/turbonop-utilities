@@ -1,9 +1,23 @@
 use super::*;
 
+/// Reads `text` as `x.def`, its messages as link.exe says them (the
+/// source, the code, the text).
+fn def(text: &str) -> (DefFile, Vec<(Option<String>, u32, String)>) {
+    let (d, m) = parse_def(text, "x.def");
+    let m = m
+        .into_iter()
+        .map(|e| (e.source, e.code, e.message))
+        .collect();
+    (d, m)
+}
+
+fn codes(text: &str) -> Vec<u32> {
+    def(text).1.into_iter().map(|(_, c, _)| c).collect()
+}
+
 #[test]
 fn def_files() {
-    let def = parse_def(
-        "; a comment\n\
+    let (def, messages) = def("; a comment\n\
          LIBRARY \"mylib\" BASE=0x10000000\n\
          HEAPSIZE 0x20000,0x1000\n\
          VERSION 3.7\n\
@@ -13,13 +27,12 @@ fn def_files() {
          \tthird=impl3 @ 6 DATA PRIVATE ; trailing comment\n\
          \tfourth @7\n\
          SECTIONS\n\
-         \t.shared RWS\n",
-    )
-    .unwrap();
+         \t.shared READ WRITE SHARED\n");
+    assert!(messages.is_empty(), "{messages:?}");
     assert_eq!(def.name.as_deref(), Some("mylib"));
     assert!(def.library);
     assert_eq!(def.base, Some(0x1000_0000));
-    assert_eq!(def.heap, Some((0x20000, Some(0x1000))));
+    assert_eq!(def.heap, Some((Some(0x20000), Some(0x1000))));
     assert_eq!(def.version, Some((3, 7)));
     let names: Vec<_> = def.exports.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["first", "second", "third", "fourth"]);
@@ -29,10 +42,88 @@ fn def_files() {
     assert_eq!(def.exports[2].internal.as_deref(), Some("impl3"));
     assert!(def.exports[2].data && def.exports[2].private);
     assert_eq!(def.exports[3].ordinal, Some(7));
-    assert_eq!(def.sections, [".shared,RWS"]);
-    assert!(parse_def("BOGUS x").is_err());
-    assert!(parse_def("EXPORTS\n f @0").is_err());
-    assert!(parse_def("EXPORTS\n f WHAT").is_err());
+    assert_eq!(def.sections.len(), 1);
+    assert_eq!(def.sections[0].name, ".shared");
+    assert_eq!(def.sections[0].set, 0xD000_0000);
+}
+
+#[test]
+fn def_statements_not_supported() {
+    let (_, m) = def("DESCRIPTION \"x\"\nexports\n");
+    assert_eq!(
+        m,
+        [
+            (
+                Some("x.def(1)".into()),
+                4017,
+                "DESCRIPTION statement not supported for the target platform; ignored".into()
+            ),
+            (
+                Some("x.def(2)".into()),
+                4017,
+                "exports statement not supported for the target platform; ignored".into()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn def_names() {
+    // The first word is the name, whatever it is; NAME adds nothing here
+    // (the extension is the linker's).
+    assert_eq!(def("LIBRARY BASE=0x2").0.name.as_deref(), Some("BASE=0x2"));
+    assert_eq!(def("LIBRARY EXPORTS").0.name.as_deref(), Some("EXPORTS"));
+    assert_eq!(def("LIBRARY \"a b\"").0.name.as_deref(), Some("a b"));
+    assert_eq!(def("LIBRARY \"a b").0.name.as_deref(), Some("a b"));
+    assert!(!def("NAME n").0.library);
+    // A bad BASE is NAME's syntax error, even for LIBRARY.
+    assert_eq!(
+        def("LIBRARY a BASE=zz").1[0].2,
+        "syntax error in 'NAME' statement"
+    );
+    assert_eq!(
+        def("LIBRARY a junk").1[0].2,
+        "syntax error in 'LIBRARY' statement"
+    );
+    assert_eq!(codes(r"LIBRARY d\a"), [4093]);
+    assert_eq!(codes("LIBRARY a\nNAME b"), [4275]);
+}
+
+#[test]
+fn def_sizes_and_versions() {
+    assert_eq!(def("STACKSIZE 9,2,3").0.stack, Some((Some(9), Some(2))));
+    assert_eq!(def("STACKSIZE ,8").0.stack, Some((None, Some(8))));
+    assert_eq!(
+        def("STACKSIZE 9\nSTACKSIZE 10").0.stack,
+        Some((Some(9), None))
+    );
+    assert_eq!(def("STACKSIZE 9,2").1, []);
+    assert_eq!(codes("STACKSIZE 9,"), [1118]);
+    assert_eq!(def("STACKSIZE 1,2000").1[0].1, 1229);
+    assert_eq!(def("VERSION 1\nVERSION 2.5").0.version, Some((2, 5)));
+    assert_eq!(def("VERSION 70000").1.len(), 1);
+}
+
+#[test]
+fn def_exports() {
+    let (d, m) = def("EXPORTS\n a=\n b==f\n c = g\n d @3x\n e @3NONAME\n \"f\"\n");
+    assert!(m.is_empty(), "{m:?}");
+    let e = &d.exports;
+    assert_eq!(e[0].internal, None);
+    assert_eq!(e[1].internal.as_deref(), Some("=f"));
+    assert_eq!(e[2].internal.as_deref(), Some("g"));
+    assert_eq!(e[3].ordinal, Some(3));
+    assert_eq!((e[4].ordinal, e[4].noname), (Some(3), false));
+    assert_eq!(e[5].name, "\"f\"");
+    assert_eq!(codes("EXPORTS\n f @0"), [1119]);
+    assert_eq!(codes("EXPORTS\n f @65536"), [1119]);
+    assert_eq!(
+        def("EXPORTS\n f WHAT").1[0].2,
+        "syntax error in 'WHAT' statement"
+    );
+    let (d, m) = def("EXPORTS\n k CONSTANT");
+    assert!(d.exports[0].constant);
+    assert_eq!(m[0].1, 4087);
 }
 
 #[test]
@@ -43,6 +134,7 @@ fn ordinals() {
         ordinal: ord,
         noname: false,
         data: false,
+        constant: false,
         private: false,
         export_as: None,
         symbol: None,

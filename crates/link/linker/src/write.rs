@@ -2438,16 +2438,21 @@ impl<'a> Image<'a> {
             dll |= 0x8000;
         }
         w.u16(dll);
+        // (Without a commit, 0x1000 committed, and at least that reserved:
+        // `/STACK:0` reserves 0x1000, as link.exe's.)
         let commit = |s: (u64, Option<u64>)| s.1.unwrap_or(0x1000);
+        let reserve = |s: (u64, Option<u64>)| {
+            if s.1.is_none() { s.0.max(0x1000) } else { s.0 }
+        };
         if is64 {
-            w.u64(c.stack.0);
+            w.u64(reserve(c.stack));
             w.u64(commit(c.stack));
-            w.u64(c.heap.0);
+            w.u64(reserve(c.heap));
             w.u64(commit(c.heap));
         } else {
-            w.u32(field32(c.stack.0));
+            w.u32(field32(reserve(c.stack)));
             w.u32(field32(commit(c.stack)));
-            w.u32(field32(c.heap.0));
+            w.u32(field32(reserve(c.heap)));
             w.u32(field32(commit(c.heap)));
         }
         w.u32(0); // loader flags
@@ -2526,7 +2531,15 @@ impl<'a> Image<'a> {
         if let Some(r) = sections.iter().find(|s| s.name == b".reloc") {
             dirs[5] = (r.rva, r.virtual_size);
         }
-        let find = |name: &[u8]| self.r.names.get(name).copied();
+        // (Only if defined: /FORCE:UNRESOLVED gives an undefined symbol an
+        // address, 0, and link.exe no directory.)
+        let find = |name: &[u8]| {
+            self.r
+                .names
+                .get(name)
+                .copied()
+                .filter(|&g| self.r.globals[g as usize].def != Def::Undefined)
+        };
         if let Some(g) = find(&c.symbol(b"_tls_used"))
             && let Some(rva) = self.rva_of(g)
         {

@@ -297,7 +297,14 @@ fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: 
     } else {
         hint
     };
-    let kind: u16 = if e.data { 1 } else { 0 };
+    // (Code 0, data 1, a constant 2.)
+    let kind: u16 = if e.constant {
+        2
+    } else if e.data {
+        1
+    } else {
+        0
+    };
     // The symbol programs refer to: the exported name, decorated as the
     // symbol it was found as.
     let symbol = crate::exports::import_symbol(e);
@@ -321,7 +328,7 @@ fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: 
     data.extend_from_slice(&(kind | (name_type << 2)).to_le_bytes());
     data.extend_from_slice(&names);
     let mut symbols = vec![[b"__imp_".as_slice(), symbol.as_bytes()].concat()];
-    if !e.data {
+    if !e.data || e.constant {
         symbols.push(symbol.as_bytes().to_vec());
     }
     Member {

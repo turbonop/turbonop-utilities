@@ -691,9 +691,16 @@ lists every COFF group with its address and size) and by experiment:
   - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
     export's own name), as any export needs its symbol: LNK2001 for each
     `.def` or command-line export whose symbol nothing defines, by export
-    name, about the `.def` or the link, even with `/FORCE:UNRESOLVED`;
-    then LNK1120 about the import library. (link.exe leaves an empty image
-    behind then, and on its fatal export errors; turbonop-link doesn't.)
+    name, about the `.def` (its file name) or the link, even with
+    `/FORCE:UNRESOLVED`; then LNK1120 about the import library. But a
+    symbol with an `@` in it (decorated, as link.exe takes it: `g@8`,
+    `?f@@YAHXZ`, `@3`) is the export object's reference instead: said
+    with the objects' unresolved symbols, after theirs, by name, about the
+    `.exp` by its file name, each followed by link.exe's hint ("  Hint on
+    symbols that are defined and could potentially match:", then the
+    name) when what comes before its first `@` (a C++ name's own name) is
+    defined; then LNK1120 about the image. Those `/FORCE:UNRESOLVED` lets
+    through, exported with address 0.
   - link.exe's exports pass, after every input is loaded (and so after
     the objects' own messages): the `.def` file's messages (LNK1104 if it
     can't be read, LNK1118, its repeats' LNK4197), the command line's
@@ -701,11 +708,54 @@ lists every COFF group with its address and size) and by experiment:
     link; the exports' unresolved symbols (above); LNK4216 for an export
     named for the entry point; then the import library and export object
     are written, and said ("   Creating library x.lib and object x.exp",
-    or of the one with `/NOIMPLIB` or `/NOEXP`), before the unresolved
-    symbols' lines and the layout's warnings (LNK4039). A link that ends
-    at its unresolved symbols (LNK1120) or its symbols defined twice
-    (LNK1169) has written them. turbonop-link reads the `.def` file before
-    the link (it sets options) but says what it found there in that pass.
+    or of the one with `/NOIMPLIB` or `/NOEXP`), then LNK4070 if the
+    `.def`'s `LIBRARY` or `NAME` (its extension added) isn't the image's
+    file name in any case (`x.exp : warning LNK4070: /OUT:other.exe
+    directive in .EXP differs from output filename 'x.dll'; ignoring
+    directive`, the `.exp` by its file name, the image as given), before
+    the unresolved symbols' lines and the layout's warnings (LNK4039). An
+    ordinal given twice ends the link after that line: LNK1121
+    "duplicate ordinal number '3'", about the `.def` if the repeat is its,
+    else the link, and no import library is left. A link that ends at its
+    unresolved symbols (LNK1120) or its symbols defined twice (LNK1169)
+    has written them. A fatal error in the pass (before the objects'
+    unresolved symbols) leaves the image link.exe opened there, empty.
+    turbonop-link reads the `.def` file before the link (it sets options)
+    but says what it found there in that pass.
+  - The `.def` file, read line by line: `;` starts a comment (in quotes
+    too); words are split by spaces and tabs. A line's first word starts
+    a statement if it is `NAME`, `LIBRARY`, `EXPORTS`, `SECTIONS`,
+    `STACKSIZE`, `HEAPSIZE` or `VERSION`, in upper case only. Inside
+    `EXPORTS` or `SECTIONS` any other is an export's or a section's
+    name; elsewhere LNK4017 "<word> statement not supported for the
+    target platform; ignored" (`DESCRIPTION`, `exports`). Its messages
+    name it as given, with its line (`sub\x.def(4)`), or without one
+    for its LNK4197s and LNK1121, in line order; the first fatal one ends
+    the link.
+    - `LIBRARY` or `NAME`: the first word is the name, whatever it is
+      (`LIBRARY BASE=0x2` names it `BASE=0x2`); only double quotes group
+      (an unclosed one runs to the end). Then `BASE=n`: anything else is
+      LNK1118 "syntax error in '<keyword>' statement", a bad or spaced
+      base "syntax error in 'NAME' statement" even for `LIBRARY`. A
+      directory is dropped (LNK4093); a second such statement is LNK4275.
+      `.exe` or `.dll` is added; that is the export directory's name.
+    - `STACKSIZE` and `HEAPSIZE`: one word, `[reserve][,commit]`: the
+      reserve a whole number, the commit what a number starts the rest
+      (`1,2,3` commits 2); `x,` is a syntax error; a commit above the
+      reserve LNK1229. The first statement counts. `VERSION
+      major[.minor]`, decimal, each at most 65535; the last counts.
+    - `SECTIONS`: `name attributes`, each of `READ`, `WRITE`, `EXECUTE`,
+      `SHARED`, `DISCARDABLE` in any case, as `/SECTION`'s letters.
+    - `EXPORTS`: `name[=internal]` (spaces around `=` allowed; `a=` no
+      internal; `a==f` the internal `=f`; quotes are the name's own),
+      then in order `@n` (or `@ n`: sign and decimal digits, wrapping in
+      32 bits; LNK1119 outside 1..=65535) and `NONAME`; `DATA` or
+      `CONSTANT` (LNK4087, imported as a constant: `IMPORT_OBJECT_CONST`,
+      with both its names); `PRIVATE` or `EXPORTAS x`. Keywords in any
+      case; anything else LNK1118 "syntax error in '<word>' statement".
+    - Any `.def`, even empty, makes an export table (with no exports, no
+      address table: `AddressOfFunctions` 0), import library and export
+      object, and the Rich header counts the export object.
   - The directory's strings, after the DLL's name, go by export in the
     order of their names (`EXPORTAS` aside), each's exported name then
     its forwarder's string; the name pointers are sorted by exported
@@ -766,7 +816,7 @@ lists every COFF group with its address and size) and by experiment:
   0xFFFFFFFF; `.edata` (the directory with its addresses zero, a
   forwarder's string in it, ADDR32NB relocations to `szName`, `rgpv`,
   `rgszName`, `rgwOrd` (those two, and their symbols, only with an export
-  by name), then per export, by the exports' names, its slot
+  by name; `rgpv` only with an export), then per export, by the exports' names, its slot
   to its symbol and, if it has a name, the next name pointer to its
   string's `$N`); `.debug$S` (S_OBJNAME the `.exp`'s path as formed,
   S_COMPILE3 for LINK 14.52.37029, S_ENVBLOCK cwd and exe, an S_EXPORT per

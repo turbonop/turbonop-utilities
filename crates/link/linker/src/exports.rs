@@ -7,235 +7,515 @@ use crate::config::{Config, Export};
 /// A `.def` file, read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DefFile {
-    /// `LIBRARY name` (or `NAME name`, for an EXE).
+    /// `LIBRARY name` or `NAME name`: the name, its directory taken away.
     pub name: Option<String>,
-    /// Whether it says `LIBRARY` (a DLL).
+    /// Whether the statement was `LIBRARY` (a DLL).
     pub library: bool,
     /// `LIBRARY name BASE=n`.
     pub base: Option<u64>,
-    /// `EXPORTS`.
+    /// `EXPORTS`: each name once, the first given.
     pub exports: Vec<Export>,
-    /// `HEAPSIZE reserve[,commit]`.
-    pub heap: Option<(u64, Option<u64>)>,
-    /// `STACKSIZE reserve[,commit]`.
-    pub stack: Option<(u64, Option<u64>)>,
-    /// `VERSION major[.minor]`.
+    /// The ordinals of exports given again (dropped): they count in the
+    /// ordinals' range (see [`finish`]).
+    pub dropped_ordinals: Vec<u16>,
+    /// `HEAPSIZE [reserve][,commit]`, the first.
+    pub heap: Option<(Option<u64>, Option<u64>)>,
+    /// `STACKSIZE [reserve][,commit]`, the first.
+    pub stack: Option<(Option<u64>, Option<u64>)>,
+    /// `VERSION major[.minor]`, the last.
     pub version: Option<(u16, u16)>,
-    /// `SECTIONS`: names and attributes, as `/SECTION` takes them.
-    pub sections: Vec<String>,
+    /// `SECTIONS`: each section given attributes, as `/SECTION` gives
+    /// them.
+    pub sections: Vec<crate::config::SectionAttributes>,
 }
 
-/// Reads a `.def` file's text. Keywords are in any case; `;` starts a
-/// comment; names may be quoted.
-pub fn parse_def(text: &str) -> Result<DefFile, String> {
-    let mut def = DefFile::default();
-    // The words, by line (a statement's arguments are on its line, or on
-    // the lines after, for EXPORTS and SECTIONS).
+/// Reads a `.def` file's text (`shown`, its name in messages) as link.exe
+/// 14.52 reads it, line by line: `;` starts a comment; words are
+/// separated by spaces and tabs. A line begins a
+/// statement if its first word is `NAME`, `LIBRARY`, `EXPORTS`,
+/// `SECTIONS`, `STACKSIZE`, `HEAPSIZE` or `VERSION` (in upper case only);
+/// any other word is an export's or a section's name in `EXPORTS` or
+/// `SECTIONS`, and elsewhere a statement not supported. Its messages, in
+/// order: warnings (LNK4017 for a statement it doesn't support, LNK4275
+/// for a second `LIBRARY` or `NAME`, LNK4093 for a name's directory,
+/// LNK4087 for `CONSTANT`, LNK4197 for an export given again otherwise),
+/// then, if the file can't be read, the error that ends it (LNK1118
+/// "syntax error in 'x' statement", LNK1119 for an ordinal, LNK1229 for a
+/// commit larger than the reserve), about `shown(line)`.
+pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<crate::resolve::LinkError>) {
+    use crate::resolve::LinkError;
     #[derive(PartialEq)]
     enum In {
         Top,
         Exports,
         Sections,
     }
+    let mut def = DefFile::default();
+    let mut messages = Vec::new();
     let mut state = In::Top;
-    for raw in text.lines() {
-        let line = raw.split(';').next().unwrap_or_default().trim();
-        if line.is_empty() {
-            continue;
-        }
-        let words = crate::args::split_words(line);
-        let Some(first) = words.first() else { continue };
-        // (In `EXPORTS`, a statement only as written in capitals, and not
-        // `DATA`, `CODE`, `STUB`, `DESCRIPTION` or `EXETYPE`: a line of
-        // those, or of a word in other case, is an export, as link.exe
-        // reads it.)
-        let statement = state != In::Exports
-            || matches!(
-                first.as_str(),
-                "LIBRARY"
-                    | "NAME"
-                    | "EXPORTS"
-                    | "SECTIONS"
-                    | "SEGMENTS"
-                    | "HEAPSIZE"
-                    | "STACKSIZE"
-                    | "VERSION"
-            );
-        let keyword = if statement {
-            first.to_ascii_uppercase()
-        } else {
-            String::new()
+    let mut named = false;
+    // (Each export's name, where it is in `def.exports`.)
+    let mut first: turbonop_hash::Map<String, usize> = turbonop_hash::Map::default();
+    for (n, raw) in text.lines().enumerate() {
+        let at = format!("{shown}({})", n + 1);
+        let syntax = |w: &str| {
+            LinkError::error(1118, format!("syntax error in '{w}' statement")).about_as_given(&at)
         };
-        match keyword.as_str() {
-            "LIBRARY" | "NAME" => {
+        let line = without_comment(raw);
+        let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+        let Some(&head) = words.first() else { continue };
+        let rest = &words[1..];
+        match head {
+            "NAME" | "LIBRARY" => {
                 state = In::Top;
-                def.library = keyword == "LIBRARY";
-                for w in &words[1..] {
-                    if let Some(b) = w.to_ascii_uppercase().strip_prefix("BASE=") {
-                        def.base = Some(
-                            crate::config::parse_number(b)
-                                .ok_or_else(|| format!("bad BASE '{w}'"))?,
-                        );
-                    } else if def.name.is_none() {
-                        def.name = Some(w.clone());
+                if named {
+                    messages.push(
+                        LinkError::warning(
+                            4275,
+                            format!("'{head}' statement cannot appear after 'LIBRARY' or 'NAME'; ignored"),
+                        )
+                        .about_as_given(&at),
+                    );
+                    continue;
+                }
+                named = true;
+                def.library = head == "LIBRARY";
+                // (The name: the first word, or what double quotes hold;
+                // then `BASE=n`, a bad one 'NAME''s error.)
+                let after = line.trim_start()[head.len()..].trim_start_matches([' ', '\t']);
+                let (name, others): (Option<&str>, Vec<&str>) =
+                    if let Some(q) = after.strip_prefix('"') {
+                        let (inside, tail) = q.split_once('"').unwrap_or((q, ""));
+                        (
+                            Some(inside),
+                            tail.split([' ', '\t']).filter(|w| !w.is_empty()).collect(),
+                        )
+                    } else {
+                        (
+                            rest.first().copied(),
+                            rest.iter().skip(1).copied().collect(),
+                        )
+                    };
+                match others.as_slice() {
+                    [] => {}
+                    [b, ..] if b.starts_with("BASE") => {
+                        match b
+                            .strip_prefix("BASE=")
+                            .and_then(crate::config::parse_number)
+                        {
+                            Some(v) if others.len() == 1 => def.base = Some(v),
+                            _ => {
+                                messages.push(syntax("NAME"));
+                                return (def, messages);
+                            }
+                        }
+                    }
+                    _ => {
+                        messages.push(syntax(head));
+                        return (def, messages);
                     }
                 }
-                continue;
+                if let Some(name) = name {
+                    let file = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
+                    if file.len() != name.len() {
+                        messages.push(
+                            LinkError::warning(
+                                4093,
+                                format!("Drive/Directory component ignored in '{head}' statement"),
+                            )
+                            .about_as_given(&at),
+                        );
+                    }
+                    def.name = Some(file.to_owned());
+                }
             }
             "EXPORTS" => {
                 state = In::Exports;
-                if words.len() > 1 {
-                    def.exports.push(def_export(&words[1..])?);
+                if !rest.is_empty() {
+                    match def_export(rest, &at, &mut messages) {
+                        Ok(e) => keep_export(&mut def, &mut first, e, shown, &mut messages),
+                        Err(e) => {
+                            messages.push(e);
+                            return (def, messages);
+                        }
+                    }
                 }
-                continue;
             }
-            "SECTIONS" | "SEGMENTS" => {
+            "SECTIONS" => {
                 state = In::Sections;
-                if words.len() > 1 {
-                    def.sections.push(words[1..].join(","));
+                if !rest.is_empty()
+                    && let Err(e) = def_section(&mut def, rest, &at)
+                {
+                    messages.push(e);
+                    return (def, messages);
                 }
-                continue;
             }
-            "HEAPSIZE" | "STACKSIZE" => {
+            "STACKSIZE" | "HEAPSIZE" => {
                 state = In::Top;
-                let v = words
-                    .get(1)
-                    .ok_or_else(|| format!("{keyword} needs a size"))?;
-                let mut parts = v.split(',');
-                let reserve = crate::config::parse_number(parts.next().unwrap_or_default())
-                    .ok_or_else(|| format!("bad {keyword} '{v}'"))?;
-                let commit = parts.next().and_then(crate::config::parse_number);
-                if keyword == "HEAPSIZE" {
-                    def.heap = Some((reserve, commit));
-                } else {
-                    def.stack = Some((reserve, commit));
+                let sizes = match rest {
+                    [v] => def_sizes(v),
+                    _ => None,
+                };
+                let Some((reserve, commit)) = sizes else {
+                    messages.push(syntax(head));
+                    return (def, messages);
+                };
+                if let Some(c) = commit
+                    && c > reserve.unwrap_or(0x10_0000)
+                {
+                    messages.push(
+                        LinkError::error(
+                            1229,
+                            format!("Commit size greater than reserve size in '{head}'"),
+                        )
+                        .about_as_given(&at),
+                    );
+                    return (def, messages);
                 }
-                continue;
+                let slot = if head == "STACKSIZE" {
+                    &mut def.stack
+                } else {
+                    &mut def.heap
+                };
+                if slot.is_none() {
+                    *slot = Some((reserve, commit));
+                }
             }
             "VERSION" => {
                 state = In::Top;
-                let v = words.get(1).ok_or("VERSION needs a version")?;
-                let (a, b) = v.split_once('.').unwrap_or((v, "0"));
-                def.version = Some((
-                    a.parse().map_err(|_| format!("bad VERSION '{v}'"))?,
-                    b.parse().map_err(|_| format!("bad VERSION '{v}'"))?,
-                ));
-                continue;
+                let version = match rest {
+                    [v] => def_version(v),
+                    _ => None,
+                };
+                let Some(v) = version else {
+                    messages.push(syntax(head));
+                    return (def, messages);
+                };
+                def.version = Some(v);
             }
-            // Ignored by link.exe too (or meaningless for Win32).
-            "DESCRIPTION" | "STUB" | "CODE" | "DATA" | "EXETYPE" | "HEAPSIZE_" => {
-                state = In::Top;
-                continue;
+            _ => match state {
+                In::Exports => match def_export(&words, &at, &mut messages) {
+                    Ok(e) => keep_export(&mut def, &mut first, e, shown, &mut messages),
+                    Err(e) => {
+                        messages.push(e);
+                        return (def, messages);
+                    }
+                },
+                In::Sections => {
+                    if let Err(e) = def_section(&mut def, &words, &at) {
+                        messages.push(e);
+                        return (def, messages);
+                    }
+                }
+                In::Top => messages.push(
+                    LinkError::warning(
+                        4017,
+                        format!("{head} statement not supported for the target platform; ignored"),
+                    )
+                    .about_as_given(&at),
+                ),
+            },
+        }
+    }
+    (def, messages)
+}
+
+/// `line` without its comment: from a `;`, in double quotes too
+/// (`LIBRARY "x;y"` names `x`).
+fn without_comment(line: &str) -> &str {
+    line.split_once(';').map_or(line, |(code, _)| code)
+}
+
+/// An export read, kept if its name is new; otherwise dropped (its
+/// ordinal counting in the range), LNK4197 about the file if it says
+/// anything otherwise than the first.
+fn keep_export(
+    def: &mut DefFile,
+    first: &mut turbonop_hash::Map<String, usize>,
+    e: Export,
+    shown: &str,
+    messages: &mut Vec<crate::resolve::LinkError>,
+) {
+    match first.get(&e.name) {
+        Some(&i) => {
+            def.dropped_ordinals.extend(e.ordinal);
+            if def.exports[i] != e {
+                messages.push(
+                    crate::resolve::LinkError::warning(4197, repeated_message(&e.name))
+                        .about_as_given(shown),
+                );
+            }
+        }
+        None => {
+            first.insert(e.name.clone(), def.exports.len());
+            def.exports.push(e);
+        }
+    }
+}
+
+/// One `EXPORTS` line's words: `name[=internal]` (`name = internal`,
+/// `name =internal`, `name= internal` too; `name=` none), then in this
+/// order `@ordinal` (or `@ ordinal`) and `NONAME`, `DATA` or `CONSTANT`
+/// (LNK4087), `PRIVATE` or `EXPORTAS name`, in any case; another word is
+/// LNK1118 for it. Double quotes are a name's own. An ordinal is decimal
+/// digits after an optional sign, as many as there are, in 32 bits that
+/// wrap (`@3x` is 3); outside 1..=65535, LNK1119 quoting it.
+fn def_export(
+    words: &[&str],
+    at: &str,
+    messages: &mut Vec<crate::resolve::LinkError>,
+) -> Result<Export, crate::resolve::LinkError> {
+    use crate::resolve::LinkError;
+    let syntax = |w: &str| {
+        LinkError::error(1118, format!("syntax error in '{w}' statement")).about_as_given(at)
+    };
+    let mut i = 1;
+    let (name, mut internal) = match words[0].split_once('=') {
+        Some((n, inner)) => (n, Some(inner.to_owned())),
+        None => (words[0], None),
+    };
+    if internal.as_deref() == Some("") {
+        internal = None;
+        if let Some(w) = words.get(1) {
+            internal = Some((*w).to_owned());
+            i = 2;
+        }
+    } else if internal.is_none() {
+        match words.get(1) {
+            Some(&"=") => {
+                internal = words.get(2).map(|w| (*w).to_owned());
+                i = 3.min(words.len());
+            }
+            Some(w) if w.starts_with('=') => {
+                internal = Some(w[1..].to_owned());
+                i = 2;
             }
             _ => {}
         }
-        match state {
-            In::Exports => def.exports.push(def_export(&words)?),
-            In::Sections => def.sections.push(words.join(",")),
-            In::Top => return Err(format!("unknown statement '{first}'")),
-        }
     }
-    Ok(def)
-}
-
-/// One `EXPORTS` entry: `name[=internal] [@ordinal [NONAME]] [DATA]
-/// [PRIVATE] [EXPORTAS name]`.
-fn def_export(words: &[String]) -> Result<Export, String> {
-    let head = &words[0];
-    // `name = internal` may be written with spaces.
-    let mut rest = &words[1..];
-    let mut spec = head.clone();
-    if rest.first().is_some_and(|w| w == "=") && rest.len() > 1 {
-        spec = format!("{head}={}", rest[1]);
-        rest = &rest[2..];
-    } else if let Some(r) = rest.first().and_then(|w| w.strip_prefix('=')) {
-        spec = format!("{head}={r}");
-        rest = &rest[1..];
-    }
-    let mut e = Export::parse(&spec)?;
-    let mut it = rest.iter();
-    while let Some(w) = it.next() {
-        if let Some(o) = w.strip_prefix('@') {
-            // `@ 5` is allowed too.
-            let o = if o.is_empty() {
-                it.next().map_or("", String::as_str)
+    let mut e = Export {
+        name: name.to_owned(),
+        internal,
+        ordinal: None,
+        noname: false,
+        data: false,
+        constant: false,
+        private: false,
+        export_as: None,
+        symbol: None,
+        as_symbol: false,
+    };
+    // (How far along the order: 1 after the ordinal, 2 NONAME, 3 DATA or
+    // CONSTANT, 4 PRIVATE or EXPORTAS.)
+    let mut done = 0;
+    while let Some(&w) = words.get(i) {
+        i += 1;
+        let upper = w.to_ascii_uppercase();
+        if let Some(o) = w.strip_prefix('@')
+            && done < 1
+        {
+            let text = if o.is_empty() {
+                i += 1;
+                words.get(i - 1).copied().unwrap_or_default()
             } else {
                 o
             };
-            e.ordinal = Some(
-                crate::config::parse_number(o)
-                    .and_then(|n| u16::try_from(n).ok())
-                    .filter(|&n| n != 0)
-                    .ok_or_else(|| format!("bad ordinal '{w}'"))?,
-            );
-            continue;
-        }
-        match w.to_ascii_uppercase().as_str() {
-            "NONAME" => e.noname = true,
-            "DATA" | "CONSTANT" => e.data = true,
-            "PRIVATE" => e.private = true,
-            "EXPORTAS" => {
-                e.export_as = Some(it.next().ok_or("EXPORTAS needs a name")?.clone());
+            let n = ordinal_prefix(text);
+            e.ordinal = Some(u16::try_from(n).ok().filter(|&n| n != 0).ok_or_else(|| {
+                LinkError::error(1119, format!("invalid ordinal number '{text}'"))
+                    .about_as_given(at)
+            })?);
+            done = 1;
+        } else if upper == "NONAME" && done == 1 {
+            e.noname = true;
+            done = 2;
+        } else if (upper == "DATA" || upper == "CONSTANT") && done < 3 {
+            if upper == "CONSTANT" {
+                messages.push(
+                    LinkError::warning(4087, "CONSTANT keyword is obsolete; use DATA".to_owned())
+                        .about_as_given(at),
+                );
+                e.constant = true;
+            } else {
+                e.data = true;
             }
-            _ => return Err(format!("unknown export attribute '{w}'")),
+            done = 3;
+        } else if upper == "PRIVATE" && done < 4 {
+            e.private = true;
+            done = 4;
+        } else if upper == "EXPORTAS" && done < 4 {
+            let Some(&a) = words.get(i) else {
+                return Err(syntax(w));
+            };
+            i += 1;
+            e.export_as = Some(a.to_owned());
+            done = 4;
+        } else {
+            return Err(syntax(w));
         }
     }
     Ok(e)
 }
 
+/// An ordinal's digits as link.exe reads them: an optional sign, then
+/// decimal digits as many as there are, in 32 bits that wrap.
+fn ordinal_prefix(text: &str) -> u32 {
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let n = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0u32, |n, d| {
+            n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
+        });
+    if negative { n.wrapping_neg() } else { n }
+}
+
+/// One `SECTIONS` line's words: a section's name, then its attributes
+/// (`READ`, `WRITE`, `EXECUTE`, `SHARED`, `DISCARDABLE`, in any case: as
+/// `/SECTION`'s R, W, E, S, D), none a line that does nothing; another
+/// word is LNK1118 for `SECTIONS`.
+fn def_section(
+    def: &mut DefFile,
+    words: &[&str],
+    at: &str,
+) -> Result<(), crate::resolve::LinkError> {
+    let mut letters = String::new();
+    for w in &words[1..] {
+        letters.push(match w.to_ascii_uppercase().as_str() {
+            "READ" => 'R',
+            "WRITE" => 'W',
+            "EXECUTE" => 'E',
+            "SHARED" => 'S',
+            "DISCARDABLE" => 'D',
+            _ => {
+                return Err(crate::resolve::LinkError::error(
+                    1118,
+                    "syntax error in 'SECTIONS' statement".to_owned(),
+                )
+                .about_as_given(at));
+            }
+        });
+    }
+    if !letters.is_empty()
+        && let Ok(a) = crate::config::SectionAttributes::parse(&format!("{},{letters}", words[0]))
+    {
+        def.sections.push(a);
+    }
+    Ok(())
+}
+
+/// `STACKSIZE`'s or `HEAPSIZE`'s value: `[reserve][,commit]`, the reserve
+/// a number whole (`strtoul`'s: decimal, `0x` hexadecimal, `0` octal),
+/// the commit its number's digits (what follows them is ignored: `1,2,3`
+/// commits 2).
+fn def_sizes(v: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let (reserve, commit) = match v.split_once(',') {
+        Some((r, c)) => (r, Some(c)),
+        None => (v, None),
+    };
+    let reserve = if reserve.is_empty() {
+        None
+    } else {
+        Some(crate::config::parse_number(reserve)?)
+    };
+    let commit = match commit {
+        None => None,
+        Some(c) => Some(number_prefix(c)?),
+    };
+    Some((reserve, commit))
+}
+
+/// `strtoul(s, 0)` of a number's leading characters, if there are any.
+fn number_prefix(s: &str) -> Option<u64> {
+    let (radix, digits) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (16, h)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (8, &s[1..])
+    } else {
+        (10, s)
+    };
+    let end = digits
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(digits.len());
+    if end == 0 {
+        return (radix == 8).then_some(0);
+    }
+    u64::from_str_radix(&digits[..end], radix).ok()
+}
+
+/// `VERSION`'s value: `major[.minor]`, each decimal digits up to 65535.
+fn def_version(v: &str) -> Option<(u16, u16)> {
+    let (a, b) = v.split_once('.').map_or((v, None), |(a, b)| (a, Some(b)));
+    let part = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| s.parse::<u16>().ok())
+            .flatten()
+    };
+    Some((part(a)?, b.map_or(Some(0), part)?))
+}
+
 /// Applies a `.def` file to the configuration (the command line's options
-/// win where both say, but for exports: see [`settle`]).
+/// win where both say, but for exports: see [`settle`]). `LIBRARY`'s name
+/// without an extension is a `.dll`'s, `NAME`'s an `.exe`'s: the DLL's
+/// name in the export directory, the export object's `/OUT`, and the
+/// output's without `/OUT`.
 pub fn apply_def(c: &mut Config, def: &DefFile) {
     c.exports.splice(0..0, def.exports.iter().cloned());
     c.def_exports += def.exports.len();
+    c.def_dropped_ordinals.extend(&def.dropped_ordinals);
     if def.library {
         c.dll = true;
-    }
-    if def.library
-        && let Some(n) = &def.name
-    {
-        let mut p = std::path::PathBuf::from(n);
-        if p.extension().is_none() {
-            p.set_extension("dll");
-        }
-        c.library_name = Some(p.to_string_lossy().into_owned());
     }
     if let Some(n) = &def.name {
         let mut p = std::path::PathBuf::from(n);
         if p.extension().is_none() {
             p.set_extension(if def.library { "dll" } else { "exe" });
         }
+        c.library_name = Some(p.to_string_lossy().into_owned());
         let dll = if def.library { " /DLL" } else { "" };
         c.def_directives = Some(format!("{dll} /OUT:{}", p.display()));
-    }
-    if c.out.is_none()
-        && let Some(n) = &def.name
-    {
-        let mut p = std::path::PathBuf::from(n);
-        if p.extension().is_none() {
-            p.set_extension(if def.library { "dll" } else { "exe" });
+        if c.out.is_none() {
+            c.out = Some(p);
         }
-        c.out = Some(p);
     }
     if c.base.is_none() {
         c.base = def.base;
     }
+    let default =
+        |s: (u64, Option<u64>), d: (Option<u64>, Option<u64>)| (d.0.unwrap_or(s.0), d.1.or(s.1));
     if let Some(h) = def.heap {
-        c.heap = h;
+        c.heap = default(c.heap, h);
     }
     if let Some(s) = def.stack {
-        c.stack = s;
+        c.stack = default(c.stack, s);
     }
     if let Some(v) = def.version
         && c.version == (0, 0)
     {
         c.version = v;
     }
-    for s in &def.sections {
-        if let Ok(a) = crate::config::SectionAttributes::parse(s) {
-            c.sections.push(a);
+    c.sections.extend(def.sections.iter().cloned());
+}
+
+/// The first ordinal given twice (link.exe's LNK1121), of the exports
+/// merged as [`finish`] merges them, and where its second is in
+/// `exports`.
+pub fn repeated_ordinal(exports: &[Export]) -> Option<(u16, usize)> {
+    let mut seen = turbonop_hash::Set::default();
+    let mut used = turbonop_hash::Set::default();
+    for (k, e) in exports.iter().enumerate() {
+        if seen.insert(e.name.as_str())
+            && let Some(o) = e.ordinal
+            && !used.insert(o)
+        {
+            return Some((o, k));
         }
     }
+    None
 }
 
 /// The exports, merged (the first of each name wins, as link.exe keeps
@@ -245,6 +525,9 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
 /// smallest given (with `reserved`, the `.def`'s dropped repeats'
 /// ordinals; 1 if none) up, as link.exe numbers them.
 pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, String> {
+    if let Some((o, _)) = repeated_ordinal(exports) {
+        return Err(format!("duplicate ordinal number '{o}'"));
+    }
     let mut seen = turbonop_hash::Set::default();
     let mut out: Vec<Export> = Vec::new();
     for e in exports {
@@ -252,14 +535,7 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, Strin
             out.push(e.clone());
         }
     }
-    let mut used = turbonop_hash::Set::default();
-    for e in &out {
-        if let Some(o) = e.ordinal
-            && !used.insert(o)
-        {
-            return Err(format!("ordinal {o} is exported twice"));
-        }
-    }
+    let mut used: turbonop_hash::Set<u16> = out.iter().filter_map(|e| e.ordinal).collect();
     let mut next = out
         .iter()
         .filter_map(|e| e.ordinal)
@@ -353,7 +629,7 @@ pub fn drop_repeated(
                 if exports[first] != e {
                     let w = crate::resolve::LinkError::warning(4197, repeated_message(&e.name));
                     warnings.push(match source {
-                        Some(s) => w.about(s),
+                        Some(s) => w.about_as_given(s),
                         None => w,
                     });
                 }
@@ -381,7 +657,7 @@ pub fn settle(
     let options = c.exports.split_off(c.def_exports);
     let mut dropped = Vec::new();
     let def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
-    c.def_dropped_ordinals = dropped;
+    c.def_dropped_ordinals.extend(dropped);
     c.def_exports = c.exports.len();
     c.exports.extend(options);
     // (The command line's dropped ordinals count for nothing.)

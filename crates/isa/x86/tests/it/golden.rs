@@ -39,7 +39,7 @@ fn golden() {
             Err(_) => (String::new(), 0),
         };
         let expected = (text.to_string(), len.parse::<usize>().unwrap());
-        if actual != expected {
+        if actual != expected && !newer_than_dumpbin(&bytes, mode, text) {
             failures.push(format!(
                 "{hex}: expected '{}' [{}], got '{}' [{}]",
                 expected.0, expected.1, actual.0, actual.1
@@ -57,4 +57,50 @@ fn golden() {
         failures.len(),
         failures[..failures.len().min(30)].join("\n")
     );
+}
+
+/// Whether this crate decodes an instruction that the dumpbin the golden
+/// data came from didn't know (it shows the bytes as invalid, or `0F 01
+/// FA` with F3 as `rep monitorx`): `int1` (a newer dumpbin, 14.52, shows
+/// it), `salc`, `ud0`, `ud1`, `mcommit`, `test` /1, and `prefetch` and
+/// `prefetchw` with the reserved hints (`0F 0D` /3 to /7).
+fn newer_than_dumpbin(bytes: &[u8], mode: Mode, dumpbin: &str) -> bool {
+    use turbonop_x86::Mnemonic as M;
+    let Ok(i) = decode(bytes, mode) else {
+        return false;
+    };
+    match i.mnemonic() {
+        M::Int1 | M::Salc | M::Ud0 | M::Ud1 => dumpbin.is_empty(),
+        M::Mcommit => dumpbin.is_empty() || dumpbin.ends_with("monitorx rax,rcx,rdx"),
+        M::Test | M::Prefetch | M::Prefetchw => dumpbin.is_empty() && test_alias(&i),
+        _ => false,
+    }
+}
+
+/// Whether `i` is `test` /1 or a reserved-hint `prefetch` (`0F 0D` /3 to
+/// /7): table lines that XED has and dumpbin and LLVM don't.
+pub fn test_alias(i: &turbonop_x86::EncodedInstruction) -> bool {
+    use std::sync::OnceLock;
+    static FORMS: OnceLock<Vec<u16>> = OnceLock::new();
+    let forms = FORMS.get_or_init(|| {
+        [
+            "F6 C8 00",
+            "F7 C8 00 00 00 00",
+            "0F 0D 18",
+            "0F 0D 20",
+            "0F 0D 28",
+            "0F 0D 30",
+            "0F 0D 38",
+        ]
+        .iter()
+        .map(|hex| {
+            let b: Vec<u8> = hex
+                .split(' ')
+                .map(|x| u8::from_str_radix(x, 16).unwrap())
+                .collect();
+            decode(&b, Mode::Bits64).unwrap().form()
+        })
+        .collect()
+    });
+    forms.contains(&i.form())
 }

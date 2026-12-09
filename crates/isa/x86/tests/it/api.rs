@@ -192,7 +192,7 @@ fn vex_and_evex() {
 #[test]
 fn invalid_and_truncated() {
     assert_eq!(
-        decode(&[0x0F, 0xFF], Mode::Bits64),
+        decode(&[0x0F, 0x0A], Mode::Bits64),
         Err(turbonop_x86::DecodeError::Undefined)
     );
     assert_eq!(

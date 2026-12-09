@@ -159,6 +159,7 @@ pub fn isa(arch: Arch, mode: Mode) -> Option<AnyIsa> {
             big_endian: mode.big,
             mips_flags: mode.mips_flags,
             riscv_features: None,
+            x86_features: None,
         },
     )
 }

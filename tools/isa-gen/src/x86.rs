@@ -28,6 +28,17 @@
 //! | `os16` `os32` `os64` | operand size |
 //! | `as16` `as32` `as64` | address size |
 //!
+//! The maps `ALT` and `ALT.0F` hold the one-byte and `0F` opcodes that
+//! some CPUs decode otherwise (the 8086's aliases and `pop cs`, short
+//! `ud0`, Cyrix's): the decoder reads an opcode from them when the
+//! features of one of their forms there are on.
+//!
+//! Attribute `isa:<set>` names the XED ISA set (`tables/isa-sets.txt`) an
+//! instruction belongs to: what it needs of the CPU. A line that covers
+//! several vector lengths whose sets differ lists one set per length (in
+//! increasing order; `STEM_*` is `STEM_128,STEM_256,STEM_512` for as many
+//! as there are); an APX line, one without and one with ND or NF.
+//!
 //! Operands follow the notation of the Intel SDM, Volume 2, Appendix A,
 //! extended so that sizes are explicit; see `operand()` below.
 
@@ -36,6 +47,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 mod access;
+mod cpu;
 
 const MAPS: &[(&str, usize)] = &[
     ("0F", 1),
@@ -57,8 +69,10 @@ const MAPS: &[(&str, usize)] = &[
     ("EVEX.M7", 17),
     ("VEX.M7", 18),
     ("VEX.M5", 19),
+    ("ALT", 20),
+    ("ALT.0F", 21),
 ];
-const MAP_COUNT: usize = 20;
+const MAP_COUNT: usize = 22;
 const EVEX_M4: usize = 11;
 const EVEX_M7: usize = 17;
 
@@ -92,6 +106,13 @@ struct Form {
     /// An APX new-data-destination form made from one without (`ndd`): its
     /// first operand is the one added.
     ndd_dest: bool,
+    /// The ISA sets, as written (`isa:`).
+    isa: Vec<String>,
+    /// An `ALT` map form: the feature whose presence turns it off
+    /// (`unless:`), the one its opcode's other instruction needs.
+    unless: Option<String>,
+    /// The vector lengths the line names (`L0` `L1` `L2`), in order.
+    lengths: Vec<u8>,
     origin: String,
 }
 
@@ -312,6 +333,9 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
         nf: 0,
         scc: 0xFF,
         ndd_dest: false,
+        isa: Vec::new(),
+        unless: None,
+        lengths: Vec::new(),
         origin,
     };
     // Expansions: `NP66` (both, 66 setting a 16-bit operand size), `SCC`
@@ -359,9 +383,18 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
             "W0" => form.w = 1,
             "W1" => form.w = 2,
             "WIG" => form.w = 3,
-            "L0" => form.l |= 1,
-            "L1" => form.l |= 2,
-            "L2" => form.l |= 4,
+            "L0" => {
+                form.l |= 1;
+                form.lengths.push(0);
+            }
+            "L1" => {
+                form.l |= 2;
+                form.lengths.push(1);
+            }
+            "L2" => {
+                form.l |= 4;
+                form.lengths.push(2);
+            }
             "LIG" => {
                 form.l = 15;
                 form.attrs.push("LIG");
@@ -463,6 +496,14 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
             "cmp" => "CMP_PSEUDO",
             "ew" => "ELEM_W",
             "store" => "STORE",
+            _ if attr.starts_with("unless:") => {
+                form.unless = Some(attr[7..].to_string());
+                continue;
+            }
+            _ if attr.starts_with("isa:") => {
+                form.isa = attr[4..].split(',').map(str::to_string).collect();
+                continue;
+            }
             "e1" | "e2" | "e4" | "e8" => {
                 form.elem = attr[1..].parse().unwrap();
                 continue;
@@ -577,15 +618,77 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
     Ok(forms)
 }
 
+/// A form's ISA sets by variant: by vector length (VEX, EVEX, XOP), or
+/// for APX forms without and with ND or NF.
+fn isa_row(f: &Form, cpu: &cpu::CpuData) -> Result<[u16; 4], String> {
+    if f.isa.is_empty() {
+        return Err("no isa: attribute".to_string());
+    }
+    let vex = matches!(f.map, 5..=7 | 18 | 19);
+    let evex = matches!(f.map, 8..=13 | 17);
+    let xop = matches!(f.map, 14..=16);
+    let apx = f.attrs.contains(&"APX");
+    let lengths: Vec<u8> = if !f.lengths.is_empty() {
+        f.lengths.clone()
+    } else if evex {
+        vec![0, 1, 2]
+    } else {
+        vec![0, 1]
+    };
+    let mut names: Vec<String> = Vec::new();
+    for s in &f.isa {
+        match s.strip_suffix("_*") {
+            Some(stem) => {
+                for &l in &lengths {
+                    names.push(format!("{stem}_{}", [128, 256, 512][usize::from(l)]));
+                }
+            }
+            None => names.push(s.clone()),
+        }
+    }
+    let mut sets = Vec::new();
+    for n in &names {
+        let s = cpu.set(n).ok_or_else(|| format!("unknown ISA set '{n}'"))?;
+        sets.push(s as u16);
+    }
+    if sets.len() == 1 {
+        return Ok([sets[0]; 4]);
+    }
+    if apx {
+        if sets.len() != 2 {
+            return Err("an APX line takes one or two ISA sets".to_string());
+        }
+        return Ok([sets[0], sets[1], sets[1], sets[1]]);
+    }
+    if !(vex || evex || xop) || f.attrs.contains(&"LIG") {
+        return Err("only a line with vector lengths takes several ISA sets".to_string());
+    }
+    if sets.len() != lengths.len() {
+        return Err(format!(
+            "{} ISA sets for {} vector lengths",
+            sets.len(),
+            lengths.len()
+        ));
+    }
+    let mut row = [sets[sets.len() - 1]; 4];
+    for (&l, &s) in lengths.iter().zip(&sets) {
+        row[usize::from(l)] = s;
+    }
+    Ok(row)
+}
+
 fn variant(mnemonic: &str) -> String {
+    // (`bb0_reset` as `Bb0Reset`.)
     let mut s = String::new();
-    for (i, c) in mnemonic.chars().enumerate() {
-        if i == 0 {
+    let mut upper = true;
+    for c in mnemonic.chars() {
+        if !c.is_ascii_alphanumeric() {
+            upper = true;
+        } else if upper {
             s.extend(c.to_uppercase());
-        } else if c.is_ascii_alphanumeric() {
-            s.push(c);
+            upper = false;
         } else {
-            s.push('_');
+            s.push(c);
         }
     }
     s
@@ -596,7 +699,12 @@ pub fn main(dest: &Path) {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .expect("tables directory")
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "txt")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        })
         .collect();
     files.sort();
 
@@ -615,6 +723,33 @@ pub fn main(dest: &Path) {
                 Ok(f) => forms.extend(f),
                 Err(e) => errors.push(format!("{origin}: {e}: {line}")),
             }
+        }
+    }
+
+    let cpu = match cpu::CpuData::load(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            for e in &e {
+                eprintln!("warning: {e}");
+            }
+            panic!("{} error(s) in CPU data", e.len());
+        }
+    };
+    // Each form's ISA sets, per variant (vector length, or APX's ND/NF).
+    let mut isa_rows: Vec<[u16; 4]> = Vec::new();
+    let mut form_row = vec![0u16; forms.len()];
+    let mut form_off = vec![false; forms.len()];
+    for (i, f) in forms.iter().enumerate() {
+        match isa_row(f, &cpu) {
+            Ok(row) => {
+                form_off[i] = row.iter().any(|&s| !cpu.set_default(usize::from(s)));
+                let r = isa_rows.iter().position(|&x| x == row).unwrap_or_else(|| {
+                    isa_rows.push(row);
+                    isa_rows.len() - 1
+                });
+                form_row[i] = r as u16;
+            }
+            Err(e) => errors.push(format!("{}: {e}", f.origin)),
         }
     }
 
@@ -652,7 +787,10 @@ pub fn main(dest: &Path) {
                 has_modrm[key / 256][key % 256] |= 1 << pfx;
             }
         }
-        members.sort_by_key(|&i| std::cmp::Reverse(forms[i].specificity()));
+        // Forms that are off by default (they take encodings the default
+        // decodes as others) last, so that the default finds its forms
+        // first.
+        members.sort_by_key(|&i| (form_off[i], std::cmp::Reverse(forms[i].specificity())));
     }
     if !errors.is_empty() {
         for e in &errors {
@@ -707,7 +845,7 @@ pub fn main(dest: &Path) {
         };
         writeln!(
             out,
-            "    // {}\n    Entry {{ mnemonic: Mnemonic::{}, ops: [{}], pfx: {}, reg: {}, rm: {}, md: {}, w: {}, l: {}, mode: {}, os: {}, asz: {}, attrs: {attrs}, tuple: Tuple::{}, elem: {}, nd: {}, nf: {}, scc: {} }},",
+            "    // {}\n    Entry {{ mnemonic: Mnemonic::{}, ops: [{}], pfx: {}, reg: {}, rm: {}, md: {}, w: {}, l: {}, mode: {}, os: {}, asz: {}, attrs: {attrs}, tuple: Tuple::{}, elem: {}, nd: {}, nf: {}, scc: {}, isa: {} }},",
             f.origin,
             variant(&f.mnemonic),
             ops.join(", "),
@@ -724,7 +862,8 @@ pub fn main(dest: &Path) {
             f.elem,
             f.nd,
             f.nf,
-            f.scc
+            f.scc,
+            form_row[i] | if form_off[i] { 0x8000 } else { 0 }
         )
         .unwrap();
     }
@@ -748,6 +887,59 @@ pub fn main(dest: &Path) {
         .unwrap();
     }
     out.push_str("];\n\n");
+
+    writeln!(
+        out,
+        "/// Each form's ISA sets (`ISA_SETS` indices), by variant: the vector\n\
+         /// length (L'L), or for APX forms, whether ND or NF is set.\n\
+         pub(crate) static ISA_ROWS: [[u16; 4]; {}] = [",
+        isa_rows.len()
+    )
+    .unwrap();
+    for row in &isa_rows {
+        writeln!(out, "    {row:?},").unwrap();
+    }
+    out.push_str("];\n\n");
+    cpu.emit(&mut out);
+
+    // The ALT maps' forms: which opcode each takes, when its ISA set is on
+    // and its `unless:` feature off.
+    let alt: Vec<&Form> = forms.iter().filter(|f| f.map >= 20).collect();
+    writeln!(
+        out,
+        "/// The `ALT` maps' forms: (table: 0 one-byte, 1 `0F`; opcode; ISA set;\n\
+         /// the feature that turns it off, or 0xFF).\n\
+         pub(crate) static ALT_FORMS: [(u8, u8, u16, u8); {}] = [",
+        alt.len()
+    )
+    .unwrap();
+    for f in &alt {
+        let set = isa_row(f, &cpu).map(|r| r[0]).unwrap_or(0);
+        let unless = match &f.unless {
+            Some(name) => match cpu.feature(name) {
+                Some(i) => i as u8,
+                None => {
+                    errors.push(format!("{}: unknown feature '{name}'", f.origin));
+                    0xFF
+                }
+            },
+            None => 0xFF,
+        };
+        writeln!(
+            out,
+            "    ({}, {:#04x}, {set}, {unless}),",
+            f.map - 20,
+            f.opcode
+        )
+        .unwrap();
+    }
+    out.push_str("];\n\n");
+    if !errors.is_empty() {
+        for e in &errors {
+            eprintln!("warning: {e}");
+        }
+        panic!("{} error(s) in ALT forms", errors.len());
+    }
 
     let rules = std::fs::read_to_string(dir.join("access.rules")).expect("tables/access.rules");
     let infos: Vec<access::FormInfo> = ordered

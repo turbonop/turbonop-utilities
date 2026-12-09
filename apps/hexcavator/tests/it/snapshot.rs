@@ -59,9 +59,20 @@ fn disasm_with_pdb_matches_dumpbin_snapshot() {
     let expected = normalize(&expected);
     let actual = normalize(&String::from_utf8(actual.stdout).unwrap());
     for (i, (e, a)) in expected.iter().zip(&actual).enumerate() {
+        if e != a && dumpbin_lacks(e, a) {
+            continue;
+        }
         assert_eq!(e, a, "line {}", i + 1);
     }
     assert_eq!(expected.len(), actual.len());
+}
+
+/// Whether `actual` is `expected`, a byte dumpbin (14.52 too) shows
+/// undecoded, decoded as an instruction it doesn't know (`F1`: `int1`).
+fn dumpbin_lacks(expected: &str, actual: &str) -> bool {
+    actual
+        .strip_prefix(expected)
+        .is_some_and(|rest| matches!(rest.trim(), "int1" | "salc" | "ud0" | "ud1"))
 }
 
 /// `/unwindinfo` with the image's PDB: function and handler names, and the

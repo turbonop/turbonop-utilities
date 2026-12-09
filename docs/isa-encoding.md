@@ -523,6 +523,40 @@ mode, canonical bytes against `llvm-mc -x86-asm-syntax=intel
 
 The largest piece: about as much code as the decoder.
 
+#### The CPU
+
+An `X86` is a mode and the CPU's `Features` (`X86::new(mode, features)`):
+a bit set of about 170 features (`Feature`: the generation levels
+`i186` to `p6`, `long-mode`, XED's CPUID features in LLVM's spelling,
+and the vendors' and generations' own: `i8086-aliases`, `pop-cs`,
+`loadall286`, `umov`, `via-padlock-*`, `cyrix-*`), from a `CpuModel`
+(the 8086 to the Pentium 4, the x86-64 psABI's levels `x86-64` to
+`x86-64-v4`, and XED's chip models) or `Features::parse` (a command
+line's `x86-64-v3,-avx2,+gfni`). Every table form belongs to an Intel
+XED ISA set (`isa:` in the tables; `IsaSet`, `EncodedInstruction::isa_set`),
+and each ISA set needs any one of a few feature lists
+(`tables/isa-sets.txt`, from XED's CPUID data); per form the set may
+depend on the vector length (AVX's 128-bit forms, AVX2's 256-bit ones;
+AVX-512's narrow forms also need AVX512VL) or on APX's ND and NF.
+`tools/x86/xedisa.py` assigns the sets from XED's instruction data and
+writes the features, sets, and models; the decoder's tests check every
+sample's set against XED's.
+
+Decoding takes it into account: a form whose set is off is
+`DecodeError::Unsupported`, unless the same bytes are another form on
+that CPU (an F3-prefixed form the CPU lacks is the plain one, `lzcnt`
+`bsr`; the 80286's `0F 05` is `loadall286`; the 8086's `0F` is `pop
+cs`). The default features decode what `dumpbin` does: everything but
+the forms that take others' encodings.
+
+The encoder uses the same data in reverse: it refuses a machine
+instruction whose form's ISA set (for the variant it would encode) the
+configured features don't allow, and among a mnemonic's forms it picks
+only those the CPU has (no EVEX form on an AVX2 target, no APX NDD
+without `apx-f-nci-ndd-nf`). Encodings that differ by generation (`ud0`
+with or without a ModRM byte, `0F 05`) follow from the CPU's forms, as
+decoding does.
+
 ### TableGen family (RISC-V, LoongArch, PowerPC, MIPS)
 
 One encoder in `turbonop-tablegen` covers all four. Each `Op` lists its

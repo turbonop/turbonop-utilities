@@ -154,6 +154,8 @@ iret iretd iretq : pop*5 cs:w ss:w ssp:rw f=/all/
 # The handler (a debugger's) isn't modeled.
 int : r f=/t,i,nt,rf,vm,ac,vif/
 into : f=o/t,i,nt,rf,vm,ac/
+# (XED has no flags for INT1.)
+int1 :
 # A software interrupt is a system call, whose results the kernel writes:
 # every general-purpose register (an over-approximation).
 int/Ib : r gpr*:w f=/all/
@@ -165,6 +167,8 @@ xabort : r eax:rw
 xend :
 xtest : f=/oszapc/
 ud2 hlt pause :
+ud0 ud1 :
+ud0/0 :
 nop/0 :
 nop/1 : n
 endbr32 endbr64 :
@@ -408,3 +412,31 @@ llwpcb : rw
 slwpcb : w
 lwpins : rw,r,r f=/c/
 lwpval : rw,r,r
+
+# --- Undocumented, obsolete, and vendor instructions -----------------------
+# (tables/10-generations.txt.) Their effects beyond what they name aren't
+# modeled (`Attributes::UNMODELED`).
+
+salc : al:w f=c//
+mcommit : f=/c/
+umov : w,r
+loadall286 loadall : gpr*:w f=/all/
+xstore : eax:w edx:r edi:rw
+xcryptecb xcryptcbc xcryptctr xcryptcfb xcryptofb : eax:r ebx:r ecx:rw edx:r esi:rw edi:rw
+montmul : eax:rw ecx:rw edx:rw esi:r edi:r
+xsha1 xsha256 : eax:rw ecx:rw esi:rw edi:r
+svdc : w,r
+svts svldt : w
+rsdc : w,r
+rsts rsldt : r
+rdshr : w
+wrshr : r
+smint dmint rdm bb0_reset bb1_reset cpu_write cpu_read :
+
+# Knights Mill's four-register forms read four registers from their second
+# operand's on (over-approximated: every vector register).
+v4fmaddps v4fnmaddps vp4dpwssd vp4dpwssds : rw,r,r zmm*:r
+v4fmaddss v4fnmaddss : rw,r,r zmm*:r
+# Knights Landing's prefetches read memory and (as XED has it) read and
+# write their mask.
+vgatherpf* vscatterpf* : r kmask:rw

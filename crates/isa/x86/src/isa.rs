@@ -8,16 +8,54 @@ use turbonop_isa::{
     TokenSink, Update,
 };
 
+use crate::decode::Config;
 use crate::{
-    EncodedInstruction, Encoding, Memory, Mnemonic, Mode, Operand, Register, RegisterClass,
-    RegisterSet, prefix,
+    EncodedInstruction, Encoding, Features, Memory, Mnemonic, Mode, Operand, Register,
+    RegisterClass, RegisterSet, prefix,
 };
 
-/// The x86 decoder, in a mode (16-, 32-, or 64-bit code).
+/// The x86 decoder, in a mode (16-, 32-, or 64-bit code), for a CPU with
+/// some [`Features`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct X86 {
+    pub(crate) mode: Mode,
+    features: Features,
+    pub(crate) config: Config,
+}
+
+impl X86 {
+    /// The decoder for code in `mode`, for a CPU with `features`
+    /// ([`Features::default()`]: every instruction, as `dumpbin` decodes
+    /// them).
+    pub fn new(mode: Mode, features: Features) -> Self {
+        Self {
+            mode,
+            features,
+            config: Config::new(mode, &features),
+        }
+    }
+
+    /// The decoder for code in `mode`, for a CPU with the default
+    /// features: `X86::new(mode, Features::default())`, in a `const`.
+    pub const fn with_default_features(mode: Mode) -> Self {
+        Self {
+            mode,
+            features: Features::DEFAULT,
+            config: crate::decode::DEFAULT_CONFIG,
+        }
+    }
+
     /// The mode code is decoded in.
-    pub mode: Mode,
+    #[inline]
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The CPU's features.
+    #[inline]
+    pub fn features(&self) -> Features {
+        self.features
+    }
 }
 
 /// x86's text syntaxes.
@@ -261,6 +299,39 @@ impl EncodedInstruction {
                 system = true;
                 privileged = true;
             }
+            // Undocumented, obsolete, and vendor instructions whose effects
+            // the access rules don't fully say.
+            M::Loadall286
+            | M::Loadall
+            | M::Umov
+            | M::Svdc
+            | M::Rsdc
+            | M::Svldt
+            | M::Rsldt
+            | M::Svts
+            | M::Rsts
+            | M::Rdshr
+            | M::Wrshr
+            | M::Smint
+            | M::Dmint
+            | M::Rdm
+            | M::Bb0Reset
+            | M::Bb1Reset
+            | M::CpuWrite
+            | M::CpuRead => {
+                system = true;
+                privileged = true;
+                a |= Attributes::UNMODELED;
+            }
+            M::Xstore
+            | M::Xcryptecb
+            | M::Xcryptcbc
+            | M::Xcryptctr
+            | M::Xcryptcfb
+            | M::Xcryptofb
+            | M::Montmul
+            | M::Xsha1
+            | M::Xsha256 => a |= Attributes::UNMODELED,
             M::Cpuid | M::Clflush | M::Clflushopt | M::Clwb | M::Pause | M::Smsw => system = true,
             M::Nop => a |= Attributes::NOP,
             _ => {}
@@ -370,7 +441,7 @@ impl Isa for X86 {
 
     #[inline]
     fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
-        crate::decode(bytes, self.mode)
+        crate::decode_with(bytes, self)
     }
 
     #[inline]

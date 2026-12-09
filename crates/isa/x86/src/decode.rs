@@ -8,9 +8,13 @@
 //! REX/REX2/VEX/EVEX, the opcode, ModRM/SIB/displacement, then a match
 //! against the opcode table's candidate forms, then immediates.
 
+use crate::cpu::Features;
 use crate::instruction::{EncodedInstruction, Encoding, Rounding, prefix};
-use crate::spec::{Entry, Loc, OpSpec, Size, Tuple, attr, map};
-use crate::tables::{ENTRIES, HAS_MODRM, INDEX};
+use crate::spec::{self, Entry, Loc, OpSpec, Size, Tuple, attr, map};
+use crate::tables::{
+    ALT_FORMS, DEFAULT_ISA_SETS, ENTRIES, FEATURES, Feature, HAS_MODRM, INDEX, ISA_ROWS,
+    ISA_SET_WORDS,
+};
 use crate::{Immediate, Memory, MemorySize, Mnemonic, Operand, Register, RegisterClass, Relative};
 
 /// The processor mode, which sets default operand and address sizes.
@@ -29,17 +33,158 @@ pub use turbonop_isa::DecodeError;
 /// The maximum length of an instruction.
 pub const MAX_LENGTH: usize = 15;
 
-/// Decodes one instruction at the start of `bytes` (more may follow).
+/// Decodes one instruction at the start of `bytes` (more may follow), for
+/// a CPU with the default [`Features`].
 ///
 /// # Errors
 ///
 /// [`DecodeError::Truncated`]: `bytes` ends before the instruction does;
 /// [`DecodeError::Undefined`]: no instruction is encoded so (or one
-/// longer than [`MAX_LENGTH`] would be).
+/// longer than [`MAX_LENGTH`] would be); [`DecodeError::Unsupported`]:
+/// one is, but its features are off by default.
 pub fn decode(bytes: &[u8], mode: Mode) -> Result<EncodedInstruction, DecodeError> {
     let bytes = &bytes[..bytes.len().min(MAX_LENGTH)];
-    let mut d = Decoder::new(bytes, mode);
+    let mut d = Decoder::<true>::new(bytes, mode, &DEFAULT_CONFIG);
     d.run()
+}
+
+/// Decodes one instruction at the start of `bytes` (more may follow), in
+/// `x86`'s mode for a CPU with its features.
+///
+/// # Errors
+///
+/// As [`decode`]'s; [`DecodeError::Unsupported`] also for an instruction
+/// whose features `x86` doesn't have (in a mode it has none of: every
+/// instruction).
+pub fn decode_with(bytes: &[u8], x86: &crate::X86) -> Result<EncodedInstruction, DecodeError> {
+    let bytes = &bytes[..bytes.len().min(MAX_LENGTH)];
+    // (Most configurations have no quirks: the default's, and those that
+    // only add features. Theirs is the decoder without the checks.)
+    if x86.config.quirks == 0 {
+        Decoder::<true>::new(bytes, x86.mode, &x86.config).run()
+    } else {
+        Decoder::<false>::new(bytes, x86.mode, &x86.config).run()
+    }
+}
+
+/// What decoding needs of a CPU's features: which ISA sets they allow,
+/// and how they change the decoding of prefixes and opcodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Config {
+    /// The ISA sets allowed (bit `IsaSet as usize`).
+    isa_sets: [u64; ISA_SET_WORDS],
+    /// [`quirk`] bits.
+    quirks: u8,
+    /// The opcodes read from the `ALT` maps: one-byte (bits 0 to 255) and
+    /// `0F` (256 to 511).
+    reroute: [u64; 8],
+}
+
+/// How a CPU's features change decoding beyond its ISA sets.
+mod quirk {
+    /// The mode isn't the CPU's: nothing decodes.
+    pub const NO_MODE: u8 = 1 << 0;
+    /// Before the 80386: 64, 65, 66, and 67 aren't prefixes.
+    pub const NO_386_PREFIXES: u8 = 1 << 1;
+    /// Before the 80286: 0F isn't an escape.
+    pub const NO_0F: u8 = 1 << 2;
+    /// The 8086: F1 is a `lock` prefix.
+    pub const LOCK_F1: u8 = 1 << 3;
+    /// Without APX: no REX2 prefix.
+    pub const NO_REX2: u8 = 1 << 4;
+    /// Some opcodes are read from the `ALT` maps.
+    pub const REROUTE: u8 = 1 << 5;
+    /// Some ISA set that is on by default is off.
+    pub const NARROW: u8 = 1 << 6;
+}
+
+/// The default features' configuration (built so by the generator: every
+/// default ISA set, no quirks, and no opcode from the `ALT` maps).
+pub(crate) const DEFAULT_CONFIG: Config = Config {
+    isa_sets: DEFAULT_ISA_SETS,
+    quirks: 0,
+    reroute: [0; 8],
+};
+
+impl Config {
+    pub(crate) fn new(mode: Mode, features: &Features) -> Self {
+        let isa_sets = features.isa_sets();
+        let mut quirks = 0;
+        let has = |f: Feature| features.contains(f);
+        if (mode == Mode::Bits32 && !has(Feature::I386))
+            || (mode == Mode::Bits64 && !has(Feature::LongMode))
+        {
+            quirks |= quirk::NO_MODE;
+        }
+        if !has(Feature::I386) {
+            quirks |= quirk::NO_386_PREFIXES;
+        }
+        if !has(Feature::I286) {
+            quirks |= quirk::NO_0F;
+        }
+        if has(Feature::I8086Aliases) && !has(Feature::I186) {
+            quirks |= quirk::LOCK_F1;
+        }
+        if !has(Feature::ApxF) {
+            quirks |= quirk::NO_REX2;
+        }
+        if isa_sets
+            .iter()
+            .zip(DEFAULT_ISA_SETS)
+            .any(|(&on, default)| on & default != default)
+        {
+            quirks |= quirk::NARROW;
+        }
+        let mut config = Config {
+            isa_sets,
+            quirks,
+            reroute: [0; 8],
+        };
+        // An ALT map's form takes its opcode when its ISA set is on and the
+        // feature of the opcode's other instruction is off.
+        for &(table, opcode, set, unless) in &ALT_FORMS {
+            let other = FEATURES
+                .get(usize::from(unless))
+                .is_some_and(|&f| features.contains(f));
+            if config.allows(set) && !other {
+                let bit = usize::from(table) * 256 + usize::from(opcode);
+                config.reroute[bit / 64] |= 1 << (bit % 64);
+                config.quirks |= quirk::REROUTE;
+            }
+        }
+        config
+    }
+
+    /// Whether ISA set `set` (an index) is allowed.
+    #[inline]
+    fn allows(&self, set: u16) -> bool {
+        let i = usize::from(set);
+        self.isa_sets[i / 64] >> (i % 64) & 1 != 0
+    }
+
+    /// Whether `opcode` of `table` (0: one-byte, 1: `0F`) is read from its
+    /// `ALT` map.
+    #[inline]
+    fn reroutes(&self, table: usize, opcode: u8) -> bool {
+        let bit = table * 256 + usize::from(opcode);
+        self.reroute[bit / 64] >> (bit % 64) & 1 != 0
+    }
+}
+
+/// The variant of a form's ISA sets an instruction is: its vector length
+/// (VEX, EVEX, XOP: 16, 32, or 64 bytes), or for an APX form whether it
+/// has ND or NF.
+#[inline]
+pub(crate) fn isa_variant(e: &Entry, vector_length: u16, nd_or_nf: bool) -> usize {
+    if e.attrs & attr::APX != 0 {
+        usize::from(nd_or_nf)
+    } else {
+        match vector_length {
+            32 => 1,
+            64 => 2,
+            _ => 0,
+        }
+    }
 }
 
 /// Why `needed` bytes (from the instruction's start) weren't there: the
@@ -72,10 +217,12 @@ struct ModRm {
     sib_index: Option<u8>,
 }
 
-struct Decoder<'a> {
+/// The decoder, for a configuration with no quirks (`PLAIN`), or any.
+struct Decoder<'a, const PLAIN: bool> {
     bytes: &'a [u8],
     pos: usize,
     mode: Mode,
+    config: &'a Config,
 
     lock: bool,
     /// The last of F2/F3, if any.
@@ -113,12 +260,26 @@ struct Decoder<'a> {
     modrm: Option<ModRm>,
 }
 
-impl<'a> Decoder<'a> {
-    fn new(bytes: &'a [u8], mode: Mode) -> Self {
+impl<'a, const PLAIN: bool> Decoder<'a, PLAIN> {
+    /// The configuration's [`quirk`]s (none, known so at compile time, for
+    /// a plain decoder).
+    #[inline(always)]
+    fn quirks(&self) -> u8 {
+        if PLAIN { 0 } else { self.config.quirks }
+    }
+
+    /// Whether `opcode` of `table` is read from its `ALT` map.
+    #[inline(always)]
+    fn reroutes(&self, table: usize, opcode: u8) -> bool {
+        self.quirks() & quirk::REROUTE != 0 && self.config.reroutes(table, opcode)
+    }
+
+    fn new(bytes: &'a [u8], mode: Mode, config: &'a Config) -> Self {
         Self {
             bytes,
             pos: 0,
             mode,
+            config,
             lock: false,
             rep: 0,
             has_66: false,
@@ -194,10 +355,12 @@ impl<'a> Decoder<'a> {
                 0x2E => self.segment = Some(1),
                 0x36 => self.segment = Some(2),
                 0x3E => self.segment = Some(3),
+                0x64..=0x67 if self.quirks() & quirk::NO_386_PREFIXES != 0 => return Ok(()),
                 0x64 => self.segment = Some(4),
                 0x65 => self.segment = Some(5),
                 0x66 => self.has_66 = true,
                 0x67 => self.has_67 = true,
+                0xF1 if self.quirks() & quirk::LOCK_F1 != 0 => self.lock = true,
                 0x40..=0x4F if self.is64() => {
                     self.pos += 1;
                     match self.peek()? {
@@ -236,11 +399,19 @@ impl<'a> Decoder<'a> {
     /// Reads the opcode (and any VEX/EVEX/REX2 prefix), setting `map` and `opcode`.
     fn opcode(&mut self) -> Result<(), DecodeError> {
         let b = self.next()?;
+        if self.reroutes(0, b) {
+            self.map = map::ALT;
+            self.opcode = b;
+            return Ok(());
+        }
         let next_is_reg = |d: &Self| d.bytes.get(d.pos).is_some_and(|&n| n >= 0xC0);
         match b {
             0xD5 if self.is64() => {
                 if self.rex {
                     return Err(DecodeError::Undefined);
+                }
+                if self.quirks() & quirk::NO_REX2 != 0 {
+                    return Err(DecodeError::Unsupported);
                 }
                 let p = self.next()?;
                 self.encoding = Encoding::Rex2;
@@ -357,7 +528,15 @@ impl<'a> Decoder<'a> {
                 self.opcode = self.next()?;
             }
             0x0F => {
+                if self.quirks() & quirk::NO_0F != 0 {
+                    return Err(DecodeError::Unsupported);
+                }
                 let b2 = self.next()?;
+                if self.reroutes(1, b2) {
+                    self.map = map::ALT0F;
+                    self.opcode = b2;
+                    return Ok(());
+                }
                 match b2 {
                     0x38 => {
                         self.map = map::M0F38;
@@ -636,6 +815,9 @@ impl<'a> Decoder<'a> {
     }
 
     fn run(&mut self) -> Result<EncodedInstruction, DecodeError> {
+        if self.quirks() & quirk::NO_MODE != 0 {
+            return Err(DecodeError::Unsupported);
+        }
         self.prefixes()?;
         self.opcode()?;
         // A 66/F2/F3 prefix on an instruction that has no form for it (MMX,
@@ -702,10 +884,29 @@ impl<'a> Decoder<'a> {
 
         let (start, count) = INDEX[self.map][usize::from(opcode)];
         let candidates = &ENTRIES[usize::from(start)..usize::from(start) + usize::from(count)];
-        let found = candidates
-            .iter()
-            .position(|e| self.matches(e))
-            .ok_or(DecodeError::Undefined)?;
+        let Some(mut found) = candidates.iter().position(|e| self.matches(e)) else {
+            // Before the 80386, 64 to 67 aren't prefixes: instructions with
+            // them are the 80386's.
+            if self.quirks() & quirk::NO_386_PREFIXES != 0
+                && self.map == map::LEGACY
+                && (0x64..=0x67).contains(&opcode)
+            {
+                return Err(DecodeError::Unsupported);
+            }
+            return Err(DecodeError::Undefined);
+        };
+        // The form's features must be on; if they aren't, a later form
+        // (one that is off by default, or a hint's plain `nop`) may be
+        // what the CPU makes of the bytes.
+        if !self.allowed(&candidates[found]) {
+            found = match candidates[found + 1..]
+                .iter()
+                .position(|e| self.matches(e) && self.allowed(e))
+            {
+                Some(i) => found + 1 + i,
+                None => self.without_mandatory_prefix(candidates)?,
+            };
+        }
         let entry = &candidates[found];
         let form = start + found as u16;
 
@@ -793,6 +994,49 @@ impl<'a> Decoder<'a> {
         self.evex_aaa = 0;
         self.evex_z = false;
         Ok(apx)
+    }
+
+    /// A legacy instruction whose F3 or F2 form the CPU doesn't have is
+    /// what CPUs before it make of the bytes: the form without the prefix,
+    /// which they ignore (`lzcnt` is `bsr`, `wbnoinvd` is `wbinvd`), if
+    /// the CPU has that, and it has a ModRM byte just as the other does.
+    fn without_mandatory_prefix(&mut self, candidates: &[Entry]) -> Result<usize, DecodeError> {
+        let mp = self.mandatory_prefix();
+        if !matches!(self.encoding, Encoding::Legacy | Encoding::Rex2)
+            || !matches!(mp, 3 | 4)
+            || self.mp_override != 0
+        {
+            return Err(DecodeError::Unsupported);
+        }
+        let modrm = HAS_MODRM[self.map][usize::from(self.opcode)];
+        if (modrm >> mp & 1) != (modrm >> 1 & 1) {
+            return Err(DecodeError::Unsupported);
+        }
+        self.mp_override = 1;
+        let found = candidates
+            .iter()
+            .position(|e| e.pfx != 0 && self.matches(e) && self.allowed(e));
+        if found.is_none() {
+            self.mp_override = 0;
+        }
+        found.ok_or(DecodeError::Unsupported)
+    }
+
+    /// Whether `e`'s ISA set (for this instruction's variant of it) is
+    /// allowed.
+    #[inline]
+    fn allowed(&self, e: &Entry) -> bool {
+        // With every default ISA set on, every form that is on by default
+        // is allowed (whichever variant it is).
+        if self.quirks() & quirk::NARROW == 0 && e.isa & spec::ISA_OFF == 0 {
+            return true;
+        }
+        let p2 = self.evex_p2;
+        let nd_or_nf = e.attrs & attr::APX != 0
+            && (p2 & 0x10 != 0 || (e.attrs & attr::SCC == 0 && p2 & 0x04 != 0));
+        let set = ISA_ROWS[usize::from(e.isa & spec::ISA_ROW)]
+            [isa_variant(e, self.vector_length(e), nd_or_nf)];
+        self.config.allows(set)
     }
 
     fn vector_length(&self, e: &Entry) -> u16 {
@@ -1461,9 +1705,11 @@ struct Apx {
 fn rex2_invalid(map: usize, opcode: u8) -> bool {
     if map == map::LEGACY {
         // (A1 is JMPABS; its table entry takes only REX2.W = 0.)
-        matches!(opcode >> 4, 0x4 | 0x7 | 0xE) || matches!(opcode, 0xA0 | 0xA2..=0xAF | 0x0F)
+        // (And INT1, as LLVM has it.)
+        matches!(opcode >> 4, 0x4 | 0x7 | 0xE) || matches!(opcode, 0xA0 | 0xA2..=0xAF | 0x0F | 0xF1)
     } else {
-        matches!(opcode >> 4, 0x3 | 0x8) || matches!(opcode, 0x0F)
+        // (And UD1 and UD0, as LLVM has them.)
+        matches!(opcode >> 4, 0x3 | 0x8) || matches!(opcode, 0x0F | 0xB9 | 0xFF)
     }
 }
 

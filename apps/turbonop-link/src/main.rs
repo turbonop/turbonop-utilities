@@ -94,6 +94,14 @@ fn run(argv: Vec<String>) -> i32 {
                     true,
                     format!("unrecognized option '{o}'; ignored"),
                 ));
+                // (`/WX` making it an error: the link goes no further.)
+                if config.treats_as_error(4044) {
+                    let e = turbonop_linker::link::warning_as_error(
+                        turbonop_linker::link::output_path(&config).as_deref(),
+                    );
+                    say(&e.line());
+                    return 4044;
+                }
             }
             config::Diagnostic::NotYet(o) => {
                 say(&error(0, false, format!("'{o}' is not supported yet")));
@@ -126,6 +134,9 @@ fn run(argv: Vec<String>) -> i32 {
                 t.as_secs_f64() * 1000.0
             ));
         }
+    }
+    if let Some(code) = outcome.exit_code {
+        return code;
     }
     if outcome.written {
         return 0;

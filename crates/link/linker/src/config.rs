@@ -691,6 +691,14 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether `/WX` makes warning `code` an error: `/WX` alone, or
+    /// `/WX:nnnn,...` naming it (a later `/WX:NO` undoes either).
+    pub fn treats_as_error(&self, code: u32) -> bool {
+        self.warnings_as_errors
+            .as_ref()
+            .is_some_and(|list| list.is_empty() || list.contains(&code))
+    }
+
     /// Whether `/DELAYLOAD` names DLL `dll` (as an import object names it;
     /// case aside).
     pub fn is_delay_loaded(&self, dll: &[u8]) -> bool {

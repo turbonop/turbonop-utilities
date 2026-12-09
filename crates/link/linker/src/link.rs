@@ -20,6 +20,24 @@ pub struct Outcome {
     pub times: Vec<(&'static str, std::time::Duration)>,
     /// Whether the image was written.
     pub written: bool,
+    /// The process's exit code, if not the last fatal error's: a warning
+    /// `/WX` made an error exits with the warning's number, as link.exe's.
+    pub exit_code: Option<i32>,
+}
+
+/// What `/WX` does with a warning it makes an error (`code`, reported
+/// already): link.exe's LNK1218, and the image (`out`) not left behind: one
+/// written, or the last link's, deleted. The process exits with `code`.
+pub fn warning_as_error(out: Option<&std::path::Path>) -> LinkError {
+    if let Some(p) = out {
+        let _ = std::fs::remove_file(p);
+    }
+    LinkError {
+        code: 1218,
+        message: "warning treated as error; no output file generated".to_owned(),
+        warning: false,
+        source: None,
+    }
 }
 
 /// The output's path: `/OUT`, or the first object's name with `.exe`
@@ -81,9 +99,24 @@ const COPY_MODULES: bool = true;
 /// Links. The warnings `/IGNORE` names aren't reported.
 pub fn link(config: Config) -> Outcome {
     let ignored = config.ignore_warnings.clone();
+    // (`/WX`: kept to apply after; the output's path, to delete it.)
+    let wx = config.clone();
+    let path = output_path(&config);
     let mut out = link_reporting_all(config);
     out.diagnostics
         .retain(|d| !(d.warning && ignored.contains(&d.code)));
+    // (A warning `/WX` makes an error: LNK1218, no image, and the warning's
+    // number the exit code.)
+    if let Some(code) = out
+        .diagnostics
+        .iter()
+        .find(|d| d.warning && wx.treats_as_error(d.code))
+        .map(|d| d.code)
+    {
+        out.diagnostics.push(warning_as_error(path.as_deref()));
+        out.written = false;
+        out.exit_code = Some(i32::try_from(code).unwrap_or(1));
+    }
     out
 }
 

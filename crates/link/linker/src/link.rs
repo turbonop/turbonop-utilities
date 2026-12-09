@@ -83,9 +83,10 @@ fn function_order(
             }
             None => diagnostics.push(LinkError {
                 code: 4037,
-                message: format!("{}: '{name}' does not exist; ignored", file.display()),
+                message: format!("'{name}' does not exist; ignored"),
                 warning: true,
-                source: None,
+                // (The order file, as the command line names it.)
+                source: Some(file.display().to_string()),
             }),
         }
     }
@@ -110,7 +111,7 @@ pub fn link(config: Config) -> Outcome {
     if let Some(code) = out
         .diagnostics
         .iter()
-        .find(|d| d.warning && wx.treats_as_error(d.code))
+        .find(|d| d.warning && d.code != LinkError::NOTE && wx.treats_as_error(d.code))
         .map(|d| d.code)
     {
         out.diagnostics.push(warning_as_error(path.as_deref()));
@@ -1107,6 +1108,29 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             return out;
         }
         lap("import library", &mut out);
+        // link.exe's line about them: before LNK4088, which ends its
+        // output.
+        let note = match (!c.no_implib, !c.no_exp) {
+            (true, true) => Some(format!(
+                "   Creating library {} and object {}",
+                lib_path.display(),
+                lib_path.with_extension("exp").display()
+            )),
+            (true, false) => Some(format!("   Creating library {}", lib_path.display())),
+            (false, true) => Some(format!(
+                "   Creating object {}",
+                lib_path.with_extension("exp").display()
+            )),
+            (false, false) => None,
+        };
+        if let Some(note) = note {
+            let at = out
+                .diagnostics
+                .iter()
+                .position(|d| d.code == 4088)
+                .unwrap_or(out.diagnostics.len());
+            out.diagnostics.insert(at, LinkError::note(note));
+        }
         // The export object beside it (link.exe's .exp), unless /NOEXP.
         if !c.no_exp {
             let exp_path = lib_path.with_extension("exp");

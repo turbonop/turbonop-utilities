@@ -332,6 +332,22 @@ struct Library {
     /// [`File::member_ordinal`]), by offset: worked out once a member is
     /// loaded.
     ordinals: Option<Map<u64, u32>>,
+    /// Whether its members are of another machine than the target's
+    /// (its first member's, found when it is first searched): then it is
+    /// not searched (LNK4272), as link.exe skips it.
+    foreign: Option<bool>,
+}
+
+/// The machine of an archive member: an object's, or an import object's
+/// (or a big object's); `None` if it is neither or says none.
+fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
+    let u16_at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let m = if u16_at(0)? == 0 && u16_at(2)? == 0xFFFF {
+        u16_at(6)?
+    } else {
+        u16_at(0)?
+    };
+    Some(turbonop_coff::Machine(m)).filter(|&m| m != turbonop_coff::Machine::UNKNOWN)
 }
 
 /// A library's index (see [`Library`]): built on a thread of its own from
@@ -549,6 +565,10 @@ struct Linker {
     /// Whether `/FORCE` let a problem through (LNK4088 once the image is
     /// made): a multiply defined symbol's.
     forced: bool,
+    /// The libraries a member of another machine than the target's came
+    /// from (skipped, as link.exe skips them: LNK4272 once the link's
+    /// errors are said), with the member's machine; in order.
+    wrong_machine: Vec<(u32, turbonop_coff::Machine)>,
     /// /DISALLOWLIB's libraries: the name's stem (lower case, no `.lib`),
     /// as written, by which file, and whether LNK4098 was said for it.
     disallowed: Vec<(String, String, String, bool)>,
@@ -595,6 +615,41 @@ impl Linker {
 
     /// Adds the loaded file, its symbols resolved against those before it.
     fn add(&mut self, name: String, kind: LoadedKind) {
+        // The target machine: `/MACHINE`, or the first file's. A file of
+        // another: an object, LNK1112 (fatal); a library's member, skipped
+        // (LNK4272 for its library, at the end), as link.exe does.
+        let machine = match &kind {
+            LoadedKind::Object(o) => Some(o.machine),
+            LoadedKind::Import(i) => Some(i.machine),
+            LoadedKind::Il { .. } => None,
+        }
+        .filter(|&m| m != turbonop_coff::Machine::UNKNOWN);
+        if let Some(m) = machine {
+            match self.config.machine {
+                None => self.config.machine = crate::config::Machine::of_coff(m),
+                Some(t) if !t.takes(m) => {
+                    if let Some(lib) = self.loading_from {
+                        if !self.wrong_machine.iter().any(|&(l, _)| l == lib) {
+                            self.wrong_machine.push((lib, m));
+                        }
+                        self.loading_member = None;
+                        return;
+                    }
+                    self.errors.push(LinkError {
+                        code: 1112,
+                        message: format!(
+                            "module machine type '{}' conflicts with target machine type '{}'",
+                            crate::config::machine_name(m),
+                            crate::config::machine_name(t.coff())
+                        ),
+                        warning: false,
+                        source: Some(name),
+                    });
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
         let start = std::time::Instant::now();
         if let (Some(w), LoadedKind::Object(o)) = (&self.warm, &kind) {
             for s in o
@@ -1151,6 +1206,7 @@ impl Linker {
             parsed: Map::default(),
             ordinals: None,
             default,
+            foreign: None,
         });
         Some(self.libraries.len() - 1)
     }
@@ -1525,6 +1581,32 @@ impl Linker {
                 let mut pending = std::mem::take(&mut self.pending);
                 pending.retain(|&g| self.wanted(&self.globals[g as usize]));
                 self.pending = pending;
+                // (Searched for the first time, a name wanted (not only
+                // one the link looks for itself, `_load_config_used`): its
+                // machine, its first member's. Of another than the target's, it
+                // isn't searched: LNK4272.)
+                if self.libraries[lib].foreign.is_none()
+                    && self
+                        .pending
+                        .iter()
+                        .any(|&g| !self.globals[g as usize].optional)
+                {
+                    let m = self.libraries[lib]
+                        .archive
+                        .files()
+                        .find_map(|m| member_machine(m.data));
+                    let foreign = match (self.config.machine, m) {
+                        (Some(t), Some(m)) if !t.takes(m) => {
+                            self.wrong_machine.push((crate::n32(lib), m));
+                            true
+                        }
+                        _ => false,
+                    };
+                    self.libraries[lib].foreign = Some(foreign);
+                }
+                if self.libraries[lib].foreign == Some(true) {
+                    continue;
+                }
                 let waited = std::time::Instant::now();
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
@@ -2138,6 +2220,7 @@ pub fn resolve_with(
         disallowed: Vec::new(),
         mismatches: 0,
         forced: false,
+        wrong_machine: Vec::new(),
     };
     // (A PDB's: its objects' type records touched as they load, while
     // resolution leaves most processors idle.)
@@ -2438,6 +2521,11 @@ pub fn resolve_with(
         }
     }
 
+    // (A file of another machine ends the link there, as link.exe's.)
+    if l.errors.iter().any(|e| e.code == 1112) {
+        errors.append(&mut l.errors);
+        return None;
+    }
     // Without /SUBSYSTEM, link.exe's inference: what the image defines
     // (main or wmain: the console; WinMain or wWinMain: Windows), then a
     // DLL's (Windows, entry point or not); an EXE's can't be inferred.
@@ -2527,15 +2615,31 @@ pub fn resolve_with(
                 .push(LinkError::warning(4098, disallowed(&d.1, None)));
         }
     }
+    // A library whose members were of another machine (skipped):
+    // LNK4272, after the unresolved symbols, as link.exe says it.
+    let target = l.config.machine.unwrap_or(crate::config::Machine::X64);
+    for &(lib, m) in &l.wrong_machine {
+        l.errors.push(LinkError {
+            code: 4272,
+            message: format!(
+                "library machine type '{}' conflicts with target machine type '{}'",
+                crate::config::machine_name(m),
+                crate::config::machine_name(target.coff())
+            ),
+            warning: true,
+            source: Some(l.libraries[lib as usize].path.display().to_string()),
+        });
+    }
     // Mismatches end the link (LNK1319), unless unresolved symbols end it
     // first (LNK1120, as link.exe reports it: the LNK1319 only with
     // /FORCE:UNRESOLVED).
     // (The link's own summaries are about its output, as link.exe names
     // them: `a.exe : fatal error LNK1120: 2 unresolved externals`.)
     let output = crate::link::output_path(&l.config).map(|p| p.display().to_string());
-    let about_output = |e: LinkError| match &output {
-        Some(o) => e.about(o),
-        None => e,
+    // (As the command line names it: `out\x.exe`, its directory too.)
+    let about_output = |mut e: LinkError| {
+        e.source.clone_from(&output);
+        e
     };
     if l.mismatches > 0 && (l.config.force_unresolved || unresolved_count == 0) {
         l.errors.push(about_output(LinkError::error(

@@ -62,7 +62,8 @@ fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool
 
 /// An object's debug information: its `.debug$S` sections the link keeps
 /// (`placed`: whether a section is in the image), each relocated
-/// (`relocated`), and their subsections.
+/// (`relocated`), and their subsections; and its kept `.debug$F` sections'
+/// FPO records (x86's), relocated.
 fn object_debug(
     object: &Object,
     placed: &dyn Fn(usize) -> bool,
@@ -70,8 +71,12 @@ fn object_debug(
 ) -> ObjectDebug {
     let mut subs = Vec::new();
     let mut sections = Vec::new();
+    let mut fpo = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
-        if sec.name == b".debug$S" && kept_debug(object, placed, s) {
+        if sec.name == b".debug$F" && kept_debug(object, placed, s) {
+            let relocated = relocated(s);
+            fpo.extend(relocated.as_chunks::<16>().0.iter().flatten());
+        } else if sec.name == b".debug$S" && kept_debug(object, placed, s) {
             // (The subsections are ranges of it, not copies.)
             let relocated = relocated(s);
             let at = sections.len();
@@ -86,6 +91,7 @@ fn object_debug(
     ObjectDebug {
         sections,
         subsections: subs,
+        fpo,
     }
 }
 
@@ -522,6 +528,16 @@ impl<'a> TypeLookups<'a> {
         kept
     }
 }
+/// The frame data records (32 bytes each) in order of their RVA, as link.exe
+/// writes them, whatever order the modules gave them in.
+fn sort_frames(new_fpo: &mut Vec<u8>) {
+    let mut records: Vec<&[u8; 32]> = new_fpo.as_chunks::<32>().0.iter().collect();
+    if records.is_sorted_by_key(|r| u32::from_le_bytes(r[0..4].try_into().expect("4"))) {
+        return;
+    }
+    records.sort_by_key(|r| u32::from_le_bytes(r[0..4].try_into().expect("4")));
+    *new_fpo = records.into_iter().flatten().copied().collect();
+}
 
 /// A module's finishing steps (`b`, built: see [`module_built`]): a fresh
 /// one's file statics' and checksums' names put in `/names` (`names`), and
@@ -566,17 +582,7 @@ fn finish_module(
         }
         b.stream.add_subsection(sub::CHECKSUMS, &c);
     }
-    if b.frames.len() >= 4 {
-        // A relocated base (the function's address), then FRAMEDATA
-        // records (32 bytes) whose start is relative to it.
-        let base = u32::from_le_bytes(b.frames[0..4].try_into().expect("4"));
-        for rec in b.frames[4..].as_chunks::<32>().0 {
-            let mut rec = rec.to_vec();
-            let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
-            rec[0..4].copy_from_slice(&start.wrapping_add(base).to_le_bytes());
-            new_fpo.extend_from_slice(&rec);
-        }
-    }
+    new_fpo.extend_from_slice(&b.frames);
     for k in &b.stream.unknown_kinds {
         if !unknown.contains(k) {
             unknown.push(*k);
@@ -626,7 +632,17 @@ fn module_built(
                 }
                 stream.add_subsection(kind, &v);
             }
-            sub::FRAMEDATA => frames.extend_from_slice(data),
+            // Each subsection: a relocated base (its function's address),
+            // then FRAMEDATA records (32 bytes) whose start is relative to
+            // it; the records, at their addresses.
+            sub::FRAMEDATA if data.len() >= 4 => {
+                let base = u32::from_le_bytes(data[0..4].try_into().expect("4"));
+                for rec in data[4..].as_chunks::<32>().0 {
+                    let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
+                    frames.extend_from_slice(&start.wrapping_add(base).to_le_bytes());
+                    frames.extend_from_slice(&rec[4..]);
+                }
+            }
             _ => {}
         }
     }
@@ -650,6 +666,8 @@ struct ObjectDebug {
     sections: Vec<Vec<u8>>,
     /// Each subsection: its kind, its section, where it is in that.
     subsections: Vec<(u32, usize, std::ops::Range<usize>)>,
+    /// FPO records (`FPO_DATA`, 16 bytes each) from `.debug$F`, relocated.
+    fpo: Vec<u8>,
 }
 
 impl ObjectDebug {
@@ -1626,6 +1644,14 @@ pub fn build(
     });
 
     lap("relocate debug sections");
+    // (The objects' FPO records (x86's `.debug$F`), in order of their RVA,
+    // as link.exe writes the DBI's FPO stream.)
+    let mut fpo: Vec<[u8; 16]> = debug
+        .iter()
+        .flatten()
+        .flat_map(|d| d.fpo.as_chunks::<16>().0.iter().copied())
+        .collect();
+    fpo.sort_by_key(|r| u32::from_le_bytes(r[0..4].try_into().expect("4")));
     // Modules: one per object (ids from 0), but one for the objects of one
     // name and object name (link.exe's: an import library's descriptor,
     // null descriptor and null thunk objects, its module where the first
@@ -2542,13 +2568,14 @@ pub fn build(
     // (as link.exe lists them: `__guard_flags`).
     let absolute = u16::try_from(l.sections.len() + 1).unwrap_or(u16::MAX);
     // link.exe's own absolute zero.
-    if !r.names.contains_key(&b"__AbsoluteZero"[..])
+    let absolute_zero = r.config.symbol(b"__AbsoluteZero");
+    if !r.names.contains_key(&absolute_zero[..])
         && r.names
-            .get(&b"_load_config_used"[..])
+            .get(&r.config.symbol(b"_load_config_used")[..])
             .is_some_and(|&g| image.rva_of(g).is_some())
     {
         publics.push(Public {
-            name: b"__AbsoluteZero".to_vec(),
+            name: absolute_zero,
             flags: 0,
             segment: absolute,
             offset: 0,
@@ -2678,6 +2705,9 @@ pub fn build(
     // (`/DEBUGTYPE`'s copies of the image's tables: its relocations, its
     // function table and unwind information.)
     let mut debug_streams = Vec::new();
+    if !fpo.is_empty() {
+        debug_streams.push((debug_stream::FPO, fpo.concat()));
+    }
     if r.config.debug_fixup {
         debug_streams.push((debug_stream::FIXUP, image.fixups()));
     }
@@ -2703,6 +2733,7 @@ pub fn build(
     } else {
         None
     };
+    sort_frames(&mut new_fpo);
     let input = Input {
         machine: r
             .config
@@ -3867,6 +3898,7 @@ pub fn build_patch(
         )?;
         let hash = crate::incremental::publics_hash(&publics);
         drop(lookups);
+        sort_frames(&mut new_fpo);
         let input = Input {
             machine,
             age: 1,
@@ -3946,6 +3978,7 @@ pub fn build_patch(
     shared.dedup();
     drop(lookups);
     lap("the GSI updated");
+    sort_frames(&mut new_fpo);
     let input = Input {
         machine,
         age: 1,

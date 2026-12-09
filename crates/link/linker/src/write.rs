@@ -24,7 +24,7 @@ pub enum Target {
     None,
 }
 
-use turbonop_coff::relocation::{Types, amd64, arm64};
+use turbonop_coff::relocation::{Types, amd64, arm64, i386};
 
 /// Relocations' arithmetic: what a relocation's field becomes, given its
 /// target, with the image's base, its sections (each one's address and
@@ -54,6 +54,28 @@ impl Relocator {
         if self.types == Types::Arm64 {
             return self.relocate_arm64(out, at, kind, target, rva);
         }
+        // x86's are x64's arithmetic, by other numbers (`DIR32` is
+        // `ADDR32`'s; no `ADDR64`, no `REL32_1` to `_5`).
+        let kind = if self.types == Types::I386 {
+            match kind {
+                i386::ABSOLUTE => amd64::ABSOLUTE,
+                i386::DIR32 => amd64::ADDR32,
+                i386::DIR32NB => amd64::ADDR32NB,
+                i386::REL32 => amd64::REL32,
+                i386::SECTION => amd64::SECTION,
+                i386::SECREL => amd64::SECREL,
+                i386::SECREL7 => amd64::SECREL7,
+                other => {
+                    return Err(format!(
+                        "relocation type {other:#x} ({}) is not supported",
+                        turbonop_coff::relocation::name(turbonop_coff::Machine::I386, other)
+                            .unwrap_or("unknown")
+                    ));
+                }
+            }
+        } else {
+            kind
+        };
         let place = rva.wrapping_add(crate::n32(at));
         let size = match kind {
             // (A span-dependent value: link.exe leaves it as it is.)
@@ -417,7 +439,7 @@ impl<'a> Image<'a> {
         // (Only an image with a TLS directory has a template: without one,
         // link.exe's SECREL to a .tls variable is from its section's start
         // as any.)
-        let templated = r.names.contains_key(&b"_tls_used"[..]);
+        let templated = r.names.contains_key(&r.config.symbol(b"_tls_used")[..]);
         let mut add_tls = |c: &crate::layout::Chunk| {
             if templated
                 && let ChunkKind::Input(f, s) = c.kind
@@ -466,6 +488,27 @@ impl<'a> Image<'a> {
         }
     }
 
+    /// Puts `v` in entry `k` of a table of pointers (8 bytes; x86's 4).
+    fn put_pointer(&self, out: &mut [u8], k: usize, v: u64) {
+        let size = self.l.pointer as usize;
+        out[k * size..k * size + size].copy_from_slice(&v.to_le_bytes()[..size]);
+    }
+
+    /// An import lookup entry's flag for an import by ordinal (its top
+    /// bit: bit 63, x86's 31).
+    fn by_ordinal(&self) -> u64 {
+        if self.l.pointer == 4 {
+            1 << 31
+        } else {
+            1 << 63
+        }
+    }
+
+    /// A pointer's base relocation type: `DIR64` (10), x86's `HIGHLOW` (3).
+    fn pointer_fixup(&self) -> u16 {
+        if self.l.pointer == 4 { 3 } else { 10 }
+    }
+
     /// The address of the (delay-load) chunk of kind `k`.
     fn delay_rva(&self, k: ChunkKind) -> Option<u32> {
         self.delay.get(&k).copied()
@@ -473,11 +516,11 @@ impl<'a> Image<'a> {
 
     fn import_slot(&self, f: u32) -> Option<u32> {
         if let Some(&(d, k)) = self.l.delay_slots.get(&f) {
-            return Some(self.delay_rva(ChunkKind::DelayAddresses(d))? + 8 * k);
+            return Some(self.delay_rva(ChunkKind::DelayAddresses(d))? + self.l.pointer * k);
         }
         let &(d, k) = self.l.import_slots.get(&f)?;
         let chunk = self.l.chunks.get(*self.iat.get(d as usize)? as usize)?;
-        Some(chunk.rva + 8 * k)
+        Some(chunk.rva + self.l.pointer * k)
     }
 
     fn section_rva(&self, file: u32, section: u32) -> Option<u32> {
@@ -511,6 +554,18 @@ impl<'a> Image<'a> {
                 Def::Absolute(v) => Target::Absolute(v),
                 Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
                 Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
+                Def::Synthetic(Synthetic::SafeSehTable) => self
+                    .l
+                    .chunks
+                    .iter()
+                    .find(|c| c.kind == ChunkKind::SafeSehTable)
+                    .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
+                Def::Synthetic(Synthetic::SafeSehCount) => Target::Absolute(
+                    self.l
+                        .safe_seh
+                        .as_ref()
+                        .map_or(0, |h| u64::try_from(h.len()).unwrap_or(0)),
+                ),
                 Def::Synthetic(Synthetic::Guard(s)) => match s {
                     crate::guard::Symbol::Table(i) => self
                         .l
@@ -913,7 +968,7 @@ impl<'a> Image<'a> {
             let helper = self
                 .r
                 .names
-                .get(&b"__delayLoadHelper2"[..])
+                .get(self.r.config.target_machine().delay_load_helper())
                 .map(|&g| self.global(g));
             if let Some(Target::Rva(h)) = helper {
                 put(
@@ -1146,6 +1201,11 @@ impl<'a> Image<'a> {
         self.relocator.types == Types::Arm64
     }
 
+    /// Whether the image's code is x86's.
+    fn x86(&self) -> bool {
+        self.relocator.types == Types::I386
+    }
+
     /// The size of a function table (`.pdata`) entry: 12 bytes on x64
     /// (start, end, unwind data), 8 on ARM64 (start, and the unwind data
     /// or its packed form).
@@ -1267,10 +1327,11 @@ impl<'a> Image<'a> {
             .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
             .flat_map(|sec| sec.chunks.iter().copied())
             .collect();
-        let (addr64, addr32) = if self.relocator.types == Types::Arm64 {
-            (arm64::ADDR64, arm64::ADDR32)
-        } else {
-            (amd64::ADDR64, amd64::ADDR32)
+        let (addr64, addr32) = match self.relocator.types {
+            Types::Arm64 => (arm64::ADDR64, arm64::ADDR32),
+            // (x86 has no 64-bit address.)
+            Types::I386 => (u16::MAX, i386::DIR32),
+            _ => (amd64::ADDR64, amd64::ADDR32),
         };
         let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
             let mut sites = Vec::new();
@@ -1309,7 +1370,7 @@ impl<'a> Image<'a> {
             if let Def::LocalImport(t) = self.r.globals[g as usize].def
                 && let Target::Rva(_) = self.global(t)
             {
-                extra.push((self.l.chunks[c as usize].rva, 10));
+                extra.push((self.l.chunks[c as usize].rva, self.pointer_fixup()));
             }
         }
         // The delay-load address tables (and unload tables): each slot holds
@@ -1319,9 +1380,23 @@ impl<'a> Image<'a> {
             for kind in [ChunkKind::DelayAddresses(d), ChunkKind::DelayUnload(d)] {
                 if let Some(rva) = self.delay_rva(kind) {
                     for k in 0..dll.imports.len() {
-                        extra.push((rva + 8 * crate::n32(k), 10));
+                        extra.push((rva + self.l.pointer * crate::n32(k), self.pointer_fixup()));
                     }
                 }
+            }
+        }
+        // x86's thunks hold addresses: an import's thunk its slot's (`jmp
+        // [slot]`), a delay-load thunk its slot's (`mov eax, slot`), a tail
+        // merge its descriptor's (`push descriptor`).
+        if self.x86() {
+            for c in &self.l.chunks {
+                let at = match c.kind {
+                    ChunkKind::Thunk(_) => 2,
+                    ChunkKind::DelayThunk(_) => 1,
+                    ChunkKind::TailMerge(_) => crate::n32(crate::layout::X86_TAIL_MERGE_DESCRIPTOR),
+                    _ => continue,
+                };
+                extra.push((c.rva + at, 3));
             }
         }
         // The incremental layout's initializer tables' room: a base
@@ -1431,6 +1506,12 @@ impl<'a> Image<'a> {
                     let _ = self.relocate(out, at, kind, target, chunk.rva);
                 }
             }
+            ChunkKind::Thunk(f) if self.x86() => {
+                // jmp dword ptr [slot]
+                out[..2].copy_from_slice(&[0xFF, 0x25]);
+                let slot = self.base + u64::from(self.import_slot(f).unwrap_or(0));
+                out[2..6].copy_from_slice(&crate::low32(slot).to_le_bytes());
+            }
             ChunkKind::Thunk(f) => {
                 // jmp qword ptr [rip + disp32]
                 out[..2].copy_from_slice(&[0xFF, 0x25]);
@@ -1468,9 +1549,9 @@ impl<'a> Image<'a> {
                     let v: u64 = match self.l.name_offsets.get(&f) {
                         Some(&o) => u64::from(names + o),
                         // By ordinal.
-                        None => (1 << 63) | u64::from(import.ordinal_or_hint),
+                        None => self.by_ordinal() | u64::from(import.ordinal_or_hint),
                     };
-                    out[k * 8..k * 8 + 8].copy_from_slice(&v.to_le_bytes());
+                    self.put_pointer(out, k, v);
                 }
             }
             ChunkKind::ImportNames => {
@@ -1576,9 +1657,9 @@ impl<'a> Image<'a> {
                     };
                     let v: u64 = match self.l.delay_name_offsets.get(&f) {
                         Some(&o) => u64::from(names + o),
-                        None => (1 << 63) | u64::from(import.ordinal_or_hint),
+                        None => self.by_ordinal() | u64::from(import.ordinal_or_hint),
                     };
-                    out[k * 8..k * 8 + 8].copy_from_slice(&v.to_le_bytes());
+                    self.put_pointer(out, k, v);
                 }
             }
             ChunkKind::DelayHintNames => {
@@ -1602,12 +1683,38 @@ impl<'a> Image<'a> {
                 for (k, &f) in self.l.delay_tables[d as usize].iter().enumerate() {
                     let thunk = self.delay_rva(ChunkKind::DelayThunk(f)).unwrap_or(0);
                     let v = self.base + u64::from(thunk);
-                    out[k * 8..k * 8 + 8].copy_from_slice(&v.to_le_bytes());
+                    self.put_pointer(out, k, v);
                 }
             }
             ChunkKind::DelayDllName(d) => {
                 let name = self.l.delay_dlls[d as usize].name;
                 out[..name.len()].copy_from_slice(name);
+            }
+            ChunkKind::TailMerge(d) if self.x86() => {
+                use crate::layout::{
+                    X86_TAIL_MERGE, X86_TAIL_MERGE_DESCRIPTOR, X86_TAIL_MERGE_HELPER,
+                };
+                let descriptor = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0) + 32 * d;
+                out[..X86_TAIL_MERGE.len()].copy_from_slice(&X86_TAIL_MERGE);
+                let at = X86_TAIL_MERGE_DESCRIPTOR;
+                let va = crate::low32(self.base + u64::from(descriptor));
+                out[at..at + 4].copy_from_slice(&va.to_le_bytes());
+                let helper = self
+                    .r
+                    .names
+                    .get(self.r.config.target_machine().delay_load_helper())
+                    .map_or(Target::None, |&g| self.global(g));
+                match helper {
+                    Target::Rva(h) => {
+                        let at = X86_TAIL_MERGE_HELPER;
+                        let rel = i64::from(h) - i64::from(chunk.rva + crate::n32(at) + 4);
+                        out[at..at + 4]
+                            .copy_from_slice(&i32::try_from(rel).unwrap_or(0).to_le_bytes());
+                    }
+                    _ => {
+                        problems.push("___delayLoadHelper2@8 is not defined (delayimp.lib)".into());
+                    }
+                }
             }
             ChunkKind::TailMerge(d) => {
                 use crate::layout::{TAIL_MERGE, TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
@@ -1620,7 +1727,7 @@ impl<'a> Image<'a> {
                     let helper = self
                         .r
                         .names
-                        .get(&b"__delayLoadHelper2"[..])
+                        .get(self.r.config.target_machine().delay_load_helper())
                         .map_or(Target::None, |&g| self.global(g));
                     if helper == Target::None {
                         problems.push("__delayLoadHelper2 is not defined (delayimp.lib)".into());
@@ -1641,7 +1748,7 @@ impl<'a> Image<'a> {
                 let helper = self
                     .r
                     .names
-                    .get(&b"__delayLoadHelper2"[..])
+                    .get(self.r.config.target_machine().delay_load_helper())
                     .map(|&g| self.global(g));
                 let helper = match helper {
                     Some(Target::Rva(h)) => h,
@@ -1697,6 +1804,17 @@ impl<'a> Image<'a> {
                     }
                 }
             }
+            ChunkKind::DelayThunk(f) if self.x86() => {
+                // mov eax, slot; jmp tail merge
+                let (d, _) = self.l.delay_slots.get(&f).copied().unwrap_or((0, 0));
+                let slot = self.base + u64::from(self.import_slot(f).unwrap_or(0));
+                let tail = self.delay_rva(ChunkKind::TailMerge(d)).unwrap_or(0);
+                out[0] = 0xB8;
+                out[1..5].copy_from_slice(&crate::low32(slot).to_le_bytes());
+                out[5] = 0xE9;
+                let rel = i64::from(tail) - i64::from(chunk.rva + 10);
+                out[6..10].copy_from_slice(&i32::try_from(rel).unwrap_or(0).to_le_bytes());
+            }
             ChunkKind::DelayThunk(f) => {
                 // lea rax, [rip + slot]; jmp tail merge
                 let (d, _) = self.l.delay_slots.get(&f).copied().unwrap_or((0, 0));
@@ -1717,7 +1835,22 @@ impl<'a> Image<'a> {
                         Target::Absolute(v) => v,
                         Target::None => 0,
                     };
-                    out[..8].copy_from_slice(&va.to_le_bytes());
+                    self.put_pointer(out, 0, va);
+                }
+            }
+            ChunkKind::SafeSehTable => {
+                // The handlers' RVAs, ascending.
+                let mut rvas: Vec<u32> = self
+                    .l
+                    .safe_seh
+                    .iter()
+                    .flatten()
+                    .map(|&(c, off)| self.l.chunks[c as usize].rva + off)
+                    .collect();
+                rvas.sort_unstable();
+                rvas.dedup();
+                for (k, v) in rvas.into_iter().enumerate() {
+                    out[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
                 }
             }
             ChunkKind::VolatileMetadata => {
@@ -2023,12 +2156,13 @@ impl<'a> Image<'a> {
             let mut offset = 0u32;
             // Code's padding between chunks is int3 (0xCC), as link.exe's;
             // after the last chunk with contents (before an empty group's
-            // place at the end), zeros.
+            // place at the end), zeros. (Up to an empty section an object
+            // has, int3 too: x86 LIBCMT's llshl.obj's, after a DLL's code.)
             let code = sec.characteristics & scn::CNT_CODE != 0;
             let arm64 = self.arm64();
             for &c in &sec.chunks {
                 let chunk = &self.l.chunks[c as usize];
-                if chunk.size == 0 {
+                if chunk.size == 0 && !matches!(chunk.kind, ChunkKind::Input(..)) {
                     continue;
                 }
                 let start = chunk.rva - sec.rva;
@@ -2090,7 +2224,7 @@ impl<'a> Image<'a> {
         }
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.
-        if let Some(g) = self.r.names.get(&b"_tls_used"[..])
+        if let Some(g) = self.r.names.get(&self.r.config.symbol(b"_tls_used")[..])
             && let Some(rva) = self.rva_of(*g)
         {
             let align = self
@@ -2272,8 +2406,10 @@ impl<'a> Image<'a> {
         if c.dynamic_base() {
             dll |= 0x0040;
         }
-        // (As link.exe: with /DYNAMICBASE:NO or /FIXED too.)
-        if is64 && c.high_entropy_va.unwrap_or(true) {
+        // (64-bit's high entropy addresses: with `/FIXED` or without
+        // `/DYNAMICBASE` too, as link.exe marks them, not when the image
+        // isn't large address aware.)
+        if is64 && c.high_entropy_va.unwrap_or(true) && c.large_address_aware.unwrap_or(true) {
             dll |= 0x0020;
         }
         if c.integrity_check {
@@ -2290,6 +2426,10 @@ impl<'a> Image<'a> {
         }
         if c.app_container {
             dll |= 0x1000;
+        }
+        // (A SafeSEH image with no handlers: no SEH, as link.exe marks it.)
+        if self.l.safe_seh.as_ref().is_some_and(Vec::is_empty) {
+            dll |= 0x0400;
         }
         if c.guard_cf {
             dll |= 0x4000;
@@ -2387,17 +2527,22 @@ impl<'a> Image<'a> {
             dirs[5] = (r.rva, r.virtual_size);
         }
         let find = |name: &[u8]| self.r.names.get(name).copied();
-        if let Some(g) = find(b"_tls_used")
+        if let Some(g) = find(&c.symbol(b"_tls_used"))
             && let Some(rva) = self.rva_of(g)
         {
             dirs[9] = (rva, if is64 { 0x28 } else { 0x18 });
         }
-        if let Some(g) = find(b"_load_config_used")
+        if let Some(g) = find(&c.symbol(b"_load_config_used"))
             && let Some(rva) = self.rva_of(g)
         {
-            let size = self
-                .read_u32(rva)
-                .unwrap_or(if is64 { 0x140 } else { 0xC0 });
+            // (x86's: 0x40, whatever its own size says, as link.exe
+            // gives it, for loaders that know only that much of it.)
+            let size = if machine.is_x86() {
+                0x40
+            } else {
+                self.read_u32(rva)
+                    .unwrap_or(if is64 { 0x140 } else { 0xC0 })
+            };
             dirs[10] = (rva, size);
         }
         for (rva, size) in dirs {
@@ -2468,13 +2613,16 @@ pub fn dos_header() -> [u8; 0x80] {
 }
 
 /// The image's base: `/BASE`, or the default (0x140000000 for a 64-bit
-/// EXE, 0x180000000 for a 64-bit DLL; 0x400000 and 0x10000000 for 32-bit).
+/// EXE, 0x180000000 for a 64-bit DLL; 0x400000 and 0x10000000 for 32-bit;
+/// an x64 EXE not large address aware 0x400000, as link.exe's).
 pub fn image_base(c: &Config) -> u64 {
     if let Some(b) = c.base {
         return b;
     }
     let is64 = c.machine.is_none_or(Machine::is_64);
+    let x64 = c.machine.is_none_or(|m| m == Machine::X64);
     match (is64, c.dll) {
+        (true, false) if x64 && c.large_address_aware == Some(false) => 0x40_0000,
         (true, false) => 0x1_4000_0000,
         (true, true) => 0x1_8000_0000,
         (false, false) => 0x40_0000,

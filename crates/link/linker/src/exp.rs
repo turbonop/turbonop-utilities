@@ -49,8 +49,9 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     // Exports by their names (what `EXPORTAS` exports as aside): the order
     // of the strings and of the exports' symbols.
     let mut by_own_name: Vec<usize> = (0..exports.len()).collect();
-    by_own_name.sort_by(|&a, &b| exports[a].name.cmp(&exports[b].name));
-    let internal = |e: &Export| -> String { e.internal.clone().unwrap_or_else(|| e.name.clone()) };
+    // (Decorated as their imports' symbols: x86's `@f@8` before `_a@4`.)
+    by_own_name.sort_by_cached_key(|&i| crate::exports::import_symbol(&exports[i]));
+    let internal = |e: &Export| -> String { crate::exports::target(e).to_owned() };
 
     // .edata: the directory, at 0, with no addresses yet.
     let mut edata = vec![0u8; dir.size as usize];
@@ -86,7 +87,8 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         .collect();
     // Symbol indices: 0 @comp.id, 1 @feat.00, 2 .edata, 3 .debug$S, then
     // szName, rgpv, rgszName, rgwOrd (those there are: no export by name,
-    // no rgszName or rgwOrd), the names, then the externals.
+    // no rgszName or rgwOrd; no exports, no rgpv), the names, then the
+    // externals.
     let local_names: Vec<&str> = ["szName", "rgpv", "rgszName", "rgwOrd"]
         .into_iter()
         .filter(|n| statics.iter().any(|(s, _)| s == n))
@@ -113,12 +115,18 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
 
     // .edata's relocations: the directory's four addresses, then each export
     // (by name): its address, then its name's.
-    let mut relocations: Vec<(u32, u32)> =
-        vec![(12, local_index("szName")), (28, local_index("rgpv"))];
-    if !dir.names.is_empty() {
-        relocations.push((32, local_index("rgszName")));
-        relocations.push((36, local_index("rgwOrd")));
-    }
+    let mut relocations: Vec<(u32, u32)> = local_names
+        .iter()
+        .map(|&n| {
+            let at = match n {
+                "szName" => 12,
+                "rgpv" => 28,
+                "rgszName" => 32,
+                _ => 36,
+            };
+            (at, local_index(n))
+        })
+        .collect();
     // (As link.exe orders them: by export, by the exports' names, its slot
     // to its symbol, and if it has a name, the next name pointer (by the
     // table's order, sorted by exported name) to its string's symbol.)
@@ -203,7 +211,14 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     out.extend_from_slice(&u32::MAX.to_le_bytes());
     out.extend_from_slice(&crate::n32(symbols_at).to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&[0; 2]);
+    // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
+    let characteristics: u16 = if x.machine == turbonop_coff::Machine::I386 {
+        0x100
+    } else {
+        0
+    };
+    out.extend_from_slice(&characteristics.to_le_bytes());
     let header = |out: &mut Vec<u8>,
                   name: &[u8; 8],
                   size: usize,

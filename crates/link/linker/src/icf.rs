@@ -112,12 +112,13 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
     let Some((selection, _)) = sec.comdat else {
         return false;
     };
-    // Only the C/C++ compiler's code folds (link.exe keeps an assembler's
-    // functions apart, as identical as they are: libvcruntime's
-    // __NLG_Dispatch2 and __NLG_Return2; their unwind data still folds).
+    // An assembler's code folds too (x86's libvcruntime memmove.obj into
+    // memcpy.obj; measured on x64 alike). (libvcruntime's x64
+    // __NLG_Dispatch2 and __NLG_Return2 stay apart for their associative
+    // .gsspr$y and .gssep$x sections, below.)
     let c = sec.characteristics;
     let read_only = c & scn::MEM_WRITE == 0;
-    let code = c & scn::MEM_EXECUTE != 0 && is_compiled(object);
+    let code = c & scn::MEM_EXECUTE != 0;
     // Unwind data folds too (link.exe shares identical .xdata); other data
     // doesn't (link.exe keeps every constant apart: .00cfg's pointers,
     // `static const` objects).

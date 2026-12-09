@@ -98,6 +98,34 @@ impl Machine {
         matches!(self, Machine::Arm64 | Machine::Arm64Ec | Machine::Arm64X)
     }
 
+    /// Whether its code is x86's (32-bit; C names decorated with a
+    /// leading underscore, SafeSEH, no function table).
+    pub fn is_x86(self) -> bool {
+        self == Machine::X86
+    }
+
+    /// The symbol a C name `name` is on this machine: x86's with a leading
+    /// underscore (`main` is `_main`, `__ImageBase` `___ImageBase`), every
+    /// other machine's as it is.
+    pub fn symbol(self, name: &[u8]) -> Vec<u8> {
+        if self.is_x86() {
+            [b"_", name].concat()
+        } else {
+            name.to_vec()
+        }
+    }
+
+    /// The delay-load helper's symbol (delayimp.lib's
+    /// `__delayLoadHelper2`; x86's, a `__stdcall` function,
+    /// `___delayLoadHelper2@8`).
+    pub fn delay_load_helper(self) -> &'static [u8] {
+        if self.is_x86() {
+            b"___delayLoadHelper2@8"
+        } else {
+            b"__delayLoadHelper2"
+        }
+    }
+
     /// The relocation types of its objects' relocations.
     pub fn relocation_types(self) -> turbonop_coff::relocation::Types {
         use turbonop_coff::relocation::Types;
@@ -212,6 +240,16 @@ pub struct Export {
     /// `EXPORTAS`, the name it is exported as (ARM64EC, and since 17.x
     /// any machine).
     pub export_as: Option<String>,
+    /// The symbol it was found as, once the symbols are resolved, where
+    /// that isn't the name given (x86's `_f` for `f`; an undecorated
+    /// name's match, `_f@4`, `?f@@YAXXZ`: see
+    /// [`crate::exports::target`]).
+    pub symbol: Option<String>,
+    /// Whether its names are symbols' (an x86 object's directive's, as the
+    /// compiler writes them, `/EXPORT:_f`, `/EXPORT:_g@4`): looked up as
+    /// they are, with no undecorated match, and imported as named (an
+    /// undecorated C name, `_f`, by no prefix: exported as `f`).
+    pub as_symbol: bool,
 }
 
 impl Export {
@@ -263,6 +301,8 @@ impl Export {
             data: false,
             private: false,
             export_as: None,
+            symbol: None,
+            as_symbol: false,
         };
         // How far along the order the words given so far are: 1 after
         // `@ordinal`, 2 `NONAME`, 3 `DATA`, 4 `PRIVATE` or `EXPORTAS`.
@@ -929,6 +969,11 @@ impl Config {
     /// resolution sets), else x64.
     pub fn target_machine(&self) -> Machine {
         self.machine.unwrap_or(Machine::X64)
+    }
+
+    /// The symbol C name `name` is in this image ([`Machine::symbol`]).
+    pub fn symbol(&self, name: &[u8]) -> Vec<u8> {
+        self.target_machine().symbol(name)
     }
 
     /// The incremental layout's state file for the image at `out`:

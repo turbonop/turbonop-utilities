@@ -60,7 +60,7 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
         ));
         walk.push(CVTRES_COMP_ID);
     }
-    if !r.config.exports.is_empty() {
+    if !r.config.exports.is_empty() || r.config.def.is_some() {
         walk.push(EXPORT_COMP_ID);
     }
     // The command line's objects, the last first, then the libraries as

@@ -60,7 +60,7 @@ const GUARD_INPUTS: &[&[u8]] = &[b".gfids$y", b".giats$y", b".gljmp$y", b".gehco
 
 /// One line of the publics or the statics.
 struct Entry {
-    /// The address (VA), what the lines are sorted by.
+    /// The address (VA), what the lines are sorted by (after the section).
     va: u64,
     /// "section:offset" (section 0 for an absolute symbol).
     section: u16,
@@ -157,7 +157,13 @@ impl Image<'_> {
         line(&mut out, b"");
         line(
             &mut out,
-            format!(" Preferred load address is {:016x}", self.base).as_bytes(),
+            // (A 32-bit image's in 8 digits.)
+            if r.config.target_machine().is_64() {
+                format!(" Preferred load address is {:016x}", self.base)
+            } else {
+                format!(" Preferred load address is {:08x}", self.base)
+            }
+            .as_bytes(),
         );
         line(&mut out, b"");
         line(
@@ -269,7 +275,21 @@ impl Image<'_> {
             FileKind::Object { object, .. } => object.feat_00.is_some(),
             FileKind::Import { .. } => false,
         });
-        for &name in ABSOLUTES {
+        let machine = r.config.target_machine();
+        // (x86's decorated, but for the SafeSEH table's names, which are
+        // the same on every machine.)
+        let absolutes: Vec<Vec<u8>> = ABSOLUTES
+            .iter()
+            .map(|&name| {
+                if name.starts_with(b"___safe_se") {
+                    name.to_vec()
+                } else {
+                    machine.symbol(name)
+                }
+            })
+            .collect();
+        for name in &absolutes {
+            let name = &name[..];
             let target = r.names.get(name).map(|&g| self.global(g));
             if let Some(super::Target::Rva(rva)) = target {
                 // (A /GUARD table: where it is.)
@@ -292,7 +312,7 @@ impl Image<'_> {
             let value = match target {
                 Some(super::Target::Absolute(0)) | None
                     if unreferenced
-                        && name == b"__guard_flags"
+                        && name == machine.symbol(b"__guard_flags")
                         && !r.config.guard_cf
                         && has_feat =>
                 {
@@ -313,15 +333,16 @@ impl Image<'_> {
         }
         // With /GUARD:CF and no load configuration (LNK4266), link.exe
         // lists `_load_config_used` at the image base, its own.
+        let load_config = machine.symbol(b"_load_config_used");
         if r.config.guard_cf
-            && let Some(&g) = r.names.get(&b"_load_config_used"[..])
+            && let Some(&g) = r.names.get(&load_config[..])
             && r.globals[g as usize].def == Def::Undefined
         {
             publics.push(Entry {
                 va: self.base,
                 section: 0,
                 offset: 0,
-                name: b"_load_config_used".to_vec(),
+                name: load_config,
                 function: false,
                 inline: false,
                 origin: "<linker-defined>".into(),
@@ -375,7 +396,7 @@ impl Image<'_> {
             for &g in run {
                 let global = &r.globals[g as usize];
                 let name = global.name;
-                if ABSOLUTES.contains(&name) {
+                if absolutes.iter().any(|a| a == name) {
                     continue;
                 }
                 match global.def {
@@ -529,7 +550,7 @@ impl Image<'_> {
                     Def::Synthetic(Synthetic::ImageBase) => {
                         // (Only __ImageBase itself: not a function override's
                         // name, `f_$fo$`, which link.exe doesn't list.)
-                        if global.referenced_by != NONE && name == b"__ImageBase" {
+                        if global.referenced_by != NONE && name == machine.symbol(b"__ImageBase") {
                             publics.push(Entry {
                                 va: self.base,
                                 section: 0,
@@ -597,7 +618,7 @@ impl Image<'_> {
             let lower = underscored.to_ascii_lowercase();
             let stem = crate::resolve::dll_stem(dll.name);
             let named = |prefix: &[u8], rest: &[u8]| [prefix, rest].concat();
-            let n = 8 * crate::n32(dll.imports.len());
+            let n = l.pointer * crate::n32(dll.imports.len());
             let mut put = |kind: ChunkKind, plus: u32, name: Vec<u8>| {
                 if let Some(rva) = self.delay_rva(kind) {
                     publics.push(at(rva + plus, name, false, false, from.clone()));
@@ -625,35 +646,35 @@ impl Image<'_> {
             let thunk = |suffix: &[u8]| [b"\x7f", stem, b"_NULL_THUNK_DATA_", suffix].concat();
             put(ChunkKind::DelayNames(d), n, thunk(b"DLN"));
             let mark = l.delay_bound_mark.get(d as usize).copied().unwrap_or(1);
-            put(ChunkKind::DelayBound(d), 8 * mark, thunk(b"DLB"));
+            put(ChunkKind::DelayBound(d), l.pointer * mark, thunk(b"DLB"));
             put(ChunkKind::DelayAddresses(d), n, thunk(b"DLA"));
             put(ChunkKind::DelayUnload(d), n, thunk(b"DLU"));
         }
         // (link.exe lists __volatile_metadata whenever it writes it.)
-        if !r.names.contains_key(&b"__volatile_metadata"[..])
+        let volatile = machine.symbol(b"__volatile_metadata");
+        if !r.names.contains_key(&volatile[..])
             && let Some(c) = l
                 .chunks
                 .iter()
                 .find(|c| c.kind == ChunkKind::VolatileMetadata)
         {
-            publics.push(at(
-                c.rva,
-                b"__volatile_metadata".to_vec(),
-                false,
-                false,
-                "<linker-defined>".into(),
-            ));
+            publics.push(at(c.rva, volatile, false, false, "<linker-defined>".into()));
         }
         lap("publics");
         sort(&mut publics);
         lap("publics sorted");
         line(&mut out, b"");
+        let wide = r.config.target_machine().is_64();
         line(
             &mut out,
-            b"  Address         Publics by Value              Rva+Base               Lib:Object",
+            if wide {
+                b"  Address         Publics by Value              Rva+Base               Lib:Object"
+            } else {
+                b"  Address         Publics by Value              Rva+Base       Lib:Object"
+            },
         );
         line(&mut out, b"");
-        write_entries(&mut out, &publics);
+        write_entries(&mut out, &publics, wide);
         lap("publics written");
 
         // The entry point.
@@ -914,7 +935,7 @@ impl Image<'_> {
         let statics: Vec<Entry> = statics.into_iter().map(|(_, e)| e).collect();
         line(&mut out, b" Static symbols");
         line(&mut out, b"");
-        write_entries(&mut out, &statics);
+        write_entries(&mut out, &statics, wide);
         lap("statics written");
 
         // The exports, with /MAPINFO:EXPORTS.
@@ -945,13 +966,25 @@ impl Image<'_> {
     }
 }
 
-/// Publics and statics in link.exe's order: by address, then name.
+/// Publics and statics in link.exe's order: by section and address, then
+/// name; in section 0, the absolute symbols by value, then the linker's
+/// at the image base (`___ImageBase`), whatever the values (x86's
+/// `___guard_flags`, 0x10017500, before an image base of 0x400000).
 fn sort(v: &mut Vec<Entry>) {
-    turbonop_par::sort_by(v, |a, b| (a.va, &a.name).cmp(&(b.va, &b.name)));
+    let key = |e: &Entry| {
+        let at = if e.section == 0 && e.origin != "<absolute>" {
+            u64::MAX
+        } else {
+            e.va
+        };
+        (e.section, at)
+    };
+    turbonop_par::sort_by(v, |a, b| (key(a), &a.name).cmp(&(key(b), &b.name)));
 }
 
-/// The lines of `entries`: " 0001:00000000       name  0000000140001000 f i origin".
-fn write_entries(out: &mut Vec<u8>, entries: &[Entry]) {
+/// The lines of `entries`: " 0001:00000000       name  0000000140001000 f i origin"
+/// (a 32-bit image's addresses, not `wide`, in 8 digits).
+fn write_entries(out: &mut Vec<u8>, entries: &[Entry], wide: bool) {
     // (Formatted on every core: an LLVM link's map has a million lines.)
     let parts = turbonop_par::map_chunks(entries, 4096, |part| {
         let mut text = Vec::new();
@@ -968,9 +1001,10 @@ fn write_entries(out: &mut Vec<u8>, entries: &[Entry]) {
                 b' ',
                 26usize.saturating_sub(name.len()),
             ));
+            let width = if wide { 16 } else { 8 };
             let _ = write!(
                 Bytes(&mut text),
-                " {:016x} {} {} {}\r\n",
+                " {:0width$x} {} {} {}\r\n",
                 e.va,
                 if e.function { 'f' } else { ' ' },
                 if e.inline { 'i' } else { ' ' },
@@ -1107,7 +1141,7 @@ impl Image<'_> {
             IdataPiece::NullThunk(stem) => {
                 let d = self.dll_by_stem(stem)?;
                 let iat = chunk(ChunkKind::ImportAddresses(crate::n32(d)))?;
-                Some(iat.rva + 8 * crate::n32(self.l.dlls[d].imports.len()))
+                Some(iat.rva + self.l.pointer * crate::n32(self.l.dlls[d].imports.len()))
             }
             IdataPiece::Descriptor(_) => None,
         }

@@ -344,9 +344,19 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         return out;
     }
     // The image's base, as link.exe checks it: below 4 GB for a 64-bit
-    // image that can be above it, LNK4281; not on 64 KB, LNK1224.
+    // image that can be above it, LNK4281; not on 64 KB, LNK1224. (And
+    // before it, x86's `/HIGHENTROPYVA`, or `:NO`: LNK1246.)
     {
         let c = &resolved.config;
+        if c.target_machine().is_x86() && c.high_entropy_va.is_some() {
+            out.diagnostics.push(LinkError {
+                code: 1246,
+                message: "'/HIGHENTROPYVA' not compatible with 'x86' target machine; link without '/HIGHENTROPYVA'".to_owned(),
+                warning: false,
+                source: None,
+            });
+            return out;
+        }
         let base = crate::write::image_base(c);
         let x64 = c.machine.is_none_or(|m| m == crate::config::Machine::X64);
         if x64 && c.large_address_aware.unwrap_or(true) && base < 1 << 32 {
@@ -375,6 +385,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     }
 
     let mut roots: Vec<u32> = resolved.entry.into_iter().collect();
+    let machine = resolved.config.target_machine();
+    let own = [
+        machine.symbol(b"_load_config_used"),
+        machine.symbol(b"_tls_used"),
+        machine.delay_load_helper().to_vec(),
+    ];
     for name in resolved
         .config
         .includes
@@ -382,18 +398,14 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .map(String::as_bytes)
         // (The delay-load helper: only the tail merges turbonop-link writes
         // call it.)
-        .chain([
-            &b"_load_config_used"[..],
-            b"_tls_used",
-            b"__delayLoadHelper2",
-        ])
+        .chain(own.iter().map(Vec::as_slice))
     {
         if let Some(&g) = resolved.names.get(name) {
             roots.push(g);
         }
     }
     for e in &resolved.config.exports {
-        let name = e.internal.as_deref().unwrap_or(&e.name);
+        let name = exports::target(e);
         if let Some(&g) = resolved.names.get(name.as_bytes()) {
             roots.push(g);
         }
@@ -411,6 +423,63 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 return out;
             }
         };
+    // /SAFESEH (x86): an object not compatible with it, LNK2026 each (in
+    // the order they were loaded), then LNK1281, as link.exe says them.
+    if resolved.config.safe_seh == Some(true) && resolved.config.target_machine().is_x86() {
+        let unsafe_objects: Vec<LinkError> = resolved
+            .files
+            .iter()
+            .filter(|f| f.idata.is_none())
+            .filter(|f| match &f.kind {
+                resolve::FileKind::Object { object, .. } => !layout::safe_seh_compatible(object),
+                resolve::FileKind::Import { .. } => false,
+            })
+            .map(|f| {
+                LinkError::error(2026, "module unsafe for SAFESEH image.".to_owned()).about(&f.name)
+            })
+            .collect();
+        if !unsafe_objects.is_empty() {
+            out.diagnostics.extend(unsafe_objects);
+            let mut e = LinkError::error(1281, "Unable to generate SAFESEH image.".to_owned());
+            e.source = output_path(&resolved.config).map(|p| p.display().to_string());
+            out.diagnostics.push(e);
+            return out;
+        }
+    }
+    // An x86 DLL's entry point that isn't `__stdcall` of three arguments
+    // (`_f@12`): LNK4086, about the image, as link.exe warns.
+    if resolved.config.dll
+        && resolved.config.target_machine().is_x86()
+        && let Some(g) = resolved.entry
+    {
+        let name = resolved.globals[g as usize].name;
+        if !name.ends_with(b"@12") {
+            let mut w = LinkError::warning(
+                4086,
+                format!(
+                    "entrypoint '{}' is not __stdcall with 12 bytes of arguments; image may not run",
+                    String::from_utf8_lossy(name)
+                ),
+            );
+            w.source = output_path(&resolved.config).map(|p| p.display().to_string());
+            out.diagnostics.push(w);
+        }
+    }
+    // `/GUARD:CF` without a load configuration: LNK4266, as link.exe
+    // warns (the image is made, its tables unreachable).
+    if resolved.config.guard_cf {
+        let name = resolved.config.symbol(b"_load_config_used");
+        let defined = resolved
+            .names
+            .get(&name[..])
+            .is_some_and(|&g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+        if !defined {
+            out.diagnostics.push(LinkError::warning(
+                4266,
+                "missing load config symbol for image built with /GUARD".to_owned(),
+            ));
+        }
+    }
     let mut all = Vec::new();
     for (source, (name, data)) in resolved.resources.iter().enumerate() {
         match crate::resources::parse_res(data) {
@@ -1354,7 +1423,7 @@ pub(crate) fn export_table(
     globals: &[resolve::Global],
     path: &std::path::Path,
 ) -> Result<Option<exports::ExportTable>, String> {
-    if config.exports.is_empty() {
+    if config.exports.is_empty() && config.def.is_none() {
         return Ok(None);
     }
     let list = exports::finish(&config.exports, &config.def_dropped_ordinals)?;
@@ -1367,7 +1436,7 @@ pub(crate) fn export_table(
     let mut targets = Vec::with_capacity(list.len());
     for e in &list {
         let f = exports::forwarder(e, defined).map(str::to_owned);
-        let target = e.internal.as_deref().unwrap_or(&e.name);
+        let target = exports::target(e);
         targets.push(if f.is_some() {
             u32::MAX
         } else {

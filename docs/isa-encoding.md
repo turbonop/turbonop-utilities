@@ -829,6 +829,112 @@ the `Isa` interface first.
   picks. Tokens are references (`Referent::Token`). `switch` holds its
   targets.
 
+#### As built (step 6, 2026-12-09)
+
+- **WebAssembly on `Isa`.** `EncodedInstruction` is 36 bytes: the bytes
+  (up to `MAX_LENGTH`, 29), how many it holds, a 16-bit `Opcode` (an
+  index into the table of 611; `Opcode::new(prefix, code)` by a
+  one-byte table, else a binary search) and the length. A `br_table`,
+  typed `select` or `try_table` longer than 29 bytes holds its head (the
+  opcode, block type and count); its bytes are the function's `Context`'s,
+  which `context()` (one scan of the body after its locals) also fills
+  with where each branch goes: a block's label to its `end`, a loop's to
+  the `loop`, the function's to its last `end` (which returns); `if` when
+  false past its `else` or to its `end`; `else` and a legacy `catch` to
+  their block's `end`. Keyed by address, like T32's. Immediates are read
+  on demand (`immediates()`, its vectors lazy iterators); decoding only
+  validates and skips them. `Wasm` implements `Isa` (flow, `br_table`'s
+  table targets, attributes: `nop`, the fences as barriers, the other
+  atomics), `Format` and `Encode`. Fixed in the decoder: an `i64.const`'s
+  10th byte's unused bits are checked (as an `i32.const`'s 5th's were);
+  `br_on_cast` flags above 3 are rejected. The size crate's listing and
+  xrefs match opcodes, not names.
+- **WebAssembly `MachineInstruction`** (88 bytes, asserted) holds its
+  bytes as it encodes (the `EncodedInstruction`, or for a long one a
+  boxed copy) and any reference the bytes can't say: a relocation's
+  symbol, an address, an index with an addend, its field written 0 at its
+  width. One is inline; more (`call_indirect`'s type and table both
+  relocated, `try_table`'s tags) and a long instruction's bytes are in a
+  box, the only allocation. An index that is its own number
+  (`Reference::index(Referent::Function(..))`: `Referent::number`,
+  `Reference::own_value`, new in turbonop-isa) lives in the bytes: no
+  resolver needed. Operands (`MachineOperand`: `Depth`, `Reference`,
+  `Immediate`, `Offset`, `Alignment`, `Lane`, `Float32`, `Float64`,
+  `Vector`, `Lanes`, `Block`, `Heap`, `Value`, `Catch`) are read from the
+  bytes on demand; a memory access's are its alignment, its memory (a
+  `Referent::Memory`, 0 included) and its offset. Indices are typed by
+  space: function, type, table, memory, global, local, tag, data and
+  element segment, field; one of another space is `InvalidOperands`.
+  `Encoding` holds each LEB128's width where it isn't canonical (the
+  prefixed opcode's number, each operand's, a `catch`'s depth, the
+  vector's count; 4 operands inline). Canonical is the fewest bytes; a
+  held reference's field is padded as relocatable objects pad: 5 bytes
+  (10 for `i64.const`; a memory offset 5, as a 32-bit memory's: a 64-bit
+  memory's relocation needs its width chosen). `Field` (2 bytes) is
+  `Unsigned32`, `Unsigned64`, `Signed32` or `Signed64`, each with its
+  width: the fields of `R_WASM_*_LEB`/`_SLEB` relocations. `padding` is
+  `nop`s; `lengths` exact. A long instruction decoded without its
+  function's context holds only its head and doesn't encode
+  (`InvalidOperands`).
+- **CIL `MachineInstruction`** (72 bytes: the 16-byte `EncodedInstruction`
+  with the operand's bytes as it encodes, `Option<Reference>`, and a
+  `switch`'s boxed targets). Tokens, arguments and locals are references
+  (`Referent::Token`, `Argument`, `Local`, by opcode: an argument's opcode
+  refuses a local); a token `symbols.number` names otherwise is held, its
+  bytes 0. A branch's target is `symbols.address`'s. `br.s` and `br` are
+  distinct opcodes, kept as decoded; a short branch whose target is out
+  of a byte's reach encodes as its long form (`Opcode::long_form`,
+  `short_form`), so `lengths` is 2 to 5 and isa-code's relaxation settles
+  it; a long one stays long (build the short form to let relaxation pick).
+  Unresolved, a short branch's fixup is its byte. A `switch` holds its
+  targets (`MachineInstruction::switch`); decoded without its method's
+  context it knows none and doesn't encode. `Field` is `Branch8{next}`,
+  `Branch32{next}` (from the next instruction; a `switch`'s targets from
+  its end), `Token`, `Variable8`, `Variable16`. `padding` is `nop`s.
+- **turbonop-isa**: the round-trip checks make room for an instruction's
+  longest `lengths` (a long `br_table`, a `switch`).
+- **Round trips.** WebAssembly (`tests/it/encode.rs`): 611 opcodes with
+  representative immediates (every block, heap and value type form,
+  memory arguments with and without a memory index, LEB128s minimal and
+  padded, the prefixed opcode's number padded), 6,287 instructions, all
+  decode; each exact, moved, exact with every number a relocation
+  (held, fixups patched back), built again canonically (no longer, its
+  encoding default), canonical and fixups checked, its encoding chosen
+  again giving its bytes. Every LEB128 width of an index, `i32.const`,
+  `i64.const` and memory offset. testdata/wasm's 11 modules and objects:
+  2,406 instructions exact, sample.o's and data.o's 26 code relocations
+  held as symbols and resolved back. CIL (`tests/it/encode.rs`): 219
+  opcodes, 455 instructions with representative operands (exact,
+  canonical, moved, fixups); widening for every short branch; every
+  method body of testdata/clr and System.Private.CoreLib (10.0.15):
+  40,184 bodies, 649,070 instructions (49,153 branches) exact and built
+  again the same. isa-code: every function body of testdata/wasm and
+  every method body of testdata/clr disassembled and assembled to their
+  bytes; `br.s` relaxed to `br` when a target is out of reach.
+- **Oracle**: wabt 1.0.36's `wat2wasm` (`examples/wat2wasm_check.rs`, by
+  hand in WSL; `--enable-all --no-check`), one module per canonical
+  instruction: of 2,990 distinct canonical encodings, wat2wasm assembles
+  2,568: 2,544 the same; 24 differ, all wabt's: a table index written as
+  a signed LEB128 (`table.get 127` as `ff 00`; 18), a reference-typed
+  block or `select` result without GC support (5), a tag index of
+  u32::MAX (1). The 422 it can't assemble are what its parser lacks (82
+  mnemonics: GC's types and instructions, f16, wide arithmetic,
+  `throw_ref`, ...); LLVM's encodings of every instruction it knows
+  already match (`tests/it/objdump.rs`, testdata/wasm/ops.wasm).
+- **Throughput** (decode, alternating before and after, 3 runs each, ns
+  per instruction): WebAssembly (testdata/wasm, 2,406
+  instructions) 43.9–44.3 → 17.8–20.0, 27.6–33.5 with every immediate
+  read (the old decoder parsed them eagerly and allocated for vectors);
+  an earlier quiet pair 30.5–31.6 → 12.7–13.5. CIL (testdata/clr and
+  CoreLib, 649,070 instructions; its decoder unchanged) 20.0–25.9 before,
+  21.6–24.6 after, 6 runs each: within the machine's noise.
+- **Fuzz targets** `wasm-encode` and `cil-encode` (the input as code:
+  every instruction exact, encoded elsewhere and unresolved, built again)
+  exist; seeds replayed, not run on the laptop.
+- **Not done**: a block type's type index stays a number
+  (`BlockType::Index`), not a reference (no relocation names one);
+  WebAssembly and CIL in turbonop-isa-any (step 7).
+
 ### LLVM IR
 
 No bytes: not an `Encode` implementor.
@@ -868,7 +974,7 @@ agent time.
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
 | 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` (built: see [As built](#as-built-step-4-2026-12-08); the full 2³² runs are the ThreadRipper's) | 1–2 days | exhaustive runs |
 | 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` (built: see [As built](#as-built-step-5-2026-12-09); the full 2³² A32 run is the ThreadRipper's) | 1–2 days | IT-block context |
-| 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
+| 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` (built: see [As built](#as-built-step-6-2026-12-09)) | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
 | 8 | Raising and the program model | its own design doc | 0–2 |
 

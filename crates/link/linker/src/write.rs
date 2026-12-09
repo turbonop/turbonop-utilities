@@ -1218,7 +1218,7 @@ impl<'a> Image<'a> {
     }
 
     pub fn base_relocation_sites(&self) -> Vec<(u32, u16)> {
-        if self.r.config.fixed {
+        if self.r.config.fixed() {
             return Vec::new();
         }
         // (The input chunks' sites found on every core, a run of chunks
@@ -2152,7 +2152,7 @@ impl<'a> Image<'a> {
         w.u32(0);
         w.u16(if is64 { 240 } else { 224 });
         let mut chars = 0x0002; // executable
-        if c.fixed {
+        if c.fixed() {
             chars |= 0x0001; // relocations stripped
         }
         if c.large_address_aware.unwrap_or(is64) {
@@ -2232,11 +2232,12 @@ impl<'a> Image<'a> {
         });
         w.u16(subsystem.number());
         let mut dll = 0u16;
-        if c.dynamic_base && !c.fixed {
+        if c.dynamic_base() {
             dll |= 0x0040;
-            if is64 && c.high_entropy_va.unwrap_or(true) {
-                dll |= 0x0020;
-            }
+        }
+        // (As link.exe: with /DYNAMICBASE:NO or /FIXED too.)
+        if is64 && c.high_entropy_va.unwrap_or(true) {
+            dll |= 0x0020;
         }
         if c.integrity_check {
             dll |= 0x0080;

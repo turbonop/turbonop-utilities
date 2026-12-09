@@ -223,6 +223,13 @@ logical diff of images and PDBs (`hexcavator`, in progress).
 What `link.exe` does, learned from its images (its `coffgrp` debug entry
 lists every COFF group with its address and size) and by experiment:
 
+- **`/FIXED`, `/DYNAMICBASE`, `/HIGHENTROPYVA`:** an x64 image's
+  `HIGH_ENTROPY_VA` is on unless `/HIGHENTROPYVA:NO`, even with
+  `/DYNAMICBASE:NO` or `/FIXED`. An EXE's `/DYNAMICBASE:NO` is `/FIXED`
+  (no relocations) unless `/FIXED:NO`; a DLL's isn't. `/FIXED` and
+  `/DYNAMICBASE` both given, as they last are, is LNK1295, even with
+  `/PROFILE`. Otherwise `/PROFILE` keeps the relocations, with LNK4075
+  if `/FIXED` was given.
 - **Libraries:** the command line's first, in order, then the default
   libraries in the order objects name them; each searched for what is
   undefined, passes repeated. A library's members load in the order

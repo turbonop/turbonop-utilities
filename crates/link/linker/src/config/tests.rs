@@ -29,7 +29,7 @@ fn numbers_read_as_strtoul_does() {
 fn defaults() {
     let c = clean("a.obj");
     assert_eq!(c.inputs, ["a.obj"]);
-    assert!(c.dynamic_base && c.nx_compat && c.allow_bind && c.allow_isolation);
+    assert!(c.dynamic_base() && c.nx_compat && c.allow_bind && c.allow_isolation);
     assert_eq!(c.stack, (0x10_0000, None));
     assert_eq!(c.debug, Debug::None);
     // Without /DEBUG: REF and ICF; with it: neither, unless asked.
@@ -68,7 +68,7 @@ fn common_options() {
     assert_eq!(c.stack, (0x20_0000, Some(0x1000)));
     assert_eq!(c.heap, (65536, None));
     assert_eq!(c.base, Some(0x1_4000_0000));
-    assert!(!c.dynamic_base);
+    assert_eq!(c.dynamic_base, Some(false));
     assert_eq!(c.high_entropy_va, Some(false));
     assert_eq!(c.large_address_aware, Some(true));
     assert_eq!(c.version, (2, 5));

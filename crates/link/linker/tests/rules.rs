@@ -6489,3 +6489,231 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `/FIXED`, `/DYNAMICBASE` and `/HIGHENTROPYVA`, as link.exe 14.52 takes
+/// them (each given, given `:NO`, or not; an EXE and a DLL): the image's
+/// DllCharacteristics and Characteristics, or `None` for LNK1295.
+/// - x64's `HIGH_ENTROPY_VA` is on unless `/HIGHENTROPYVA:NO`, with
+///   `/DYNAMICBASE:NO` or `/FIXED` too.
+/// - An EXE's `/DYNAMICBASE:NO` is `/FIXED`, unless `/FIXED:NO`.
+/// - `/FIXED` and `/DYNAMICBASE`, both given, are LNK1295.
+#[test]
+fn fixed_and_dynamic_base_are_link_exes() {
+    let dir = scratch("fixed");
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    // (What parsing the command line says: link.exe's LNK1295 and LNK4075
+    // come before the link.)
+    let said = |words: &[&str]| {
+        let words = args::command_line(words.iter().map(|w| (*w).to_owned()), None, None, &|p| {
+            std::fs::read(p)
+        })
+        .unwrap();
+        let mut diags = Vec::new();
+        config::parse(&words, &mut diags);
+        diags
+    };
+    let lnk1295 = config::Diagnostic::Fatal(
+        1295,
+        "'/FIXED' not compatible with '/DYNAMICBASE' specification; link without '/FIXED'".into(),
+    );
+    // (The options; the DllCharacteristics and Characteristics, or None.)
+    type Case = (&'static [&'static str], Option<(u16, u16)>);
+    let cases: &[Case] = &[
+        (&[], Some((0x8160, 0x0022))),
+        (&["/HIGHENTROPYVA"], Some((0x8160, 0x0022))),
+        (&["/HIGHENTROPYVA:NO"], Some((0x8140, 0x0022))),
+        (&["/DYNAMICBASE"], Some((0x8160, 0x0022))),
+        (&["/DYNAMICBASE", "/HIGHENTROPYVA"], Some((0x8160, 0x0022))),
+        (
+            &["/DYNAMICBASE", "/HIGHENTROPYVA:NO"],
+            Some((0x8140, 0x0022)),
+        ),
+        (&["/DYNAMICBASE:NO"], Some((0x8120, 0x0023))),
+        (
+            &["/DYNAMICBASE:NO", "/HIGHENTROPYVA"],
+            Some((0x8120, 0x0023)),
+        ),
+        (
+            &["/DYNAMICBASE:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x8100, 0x0023)),
+        ),
+        (&["/FIXED"], Some((0x8120, 0x0023))),
+        (&["/FIXED", "/HIGHENTROPYVA"], Some((0x8120, 0x0023))),
+        (&["/FIXED", "/HIGHENTROPYVA:NO"], Some((0x8100, 0x0023))),
+        (&["/FIXED", "/DYNAMICBASE"], None),
+        (&["/FIXED", "/DYNAMICBASE", "/HIGHENTROPYVA"], None),
+        (&["/FIXED", "/DYNAMICBASE", "/HIGHENTROPYVA:NO"], None),
+        (&["/FIXED", "/DYNAMICBASE:NO"], Some((0x8120, 0x0023))),
+        (
+            &["/FIXED", "/DYNAMICBASE:NO", "/HIGHENTROPYVA"],
+            Some((0x8120, 0x0023)),
+        ),
+        (
+            &["/FIXED", "/DYNAMICBASE:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x8100, 0x0023)),
+        ),
+        (&["/FIXED:NO"], Some((0x8160, 0x0022))),
+        (&["/FIXED:NO", "/HIGHENTROPYVA"], Some((0x8160, 0x0022))),
+        (&["/FIXED:NO", "/HIGHENTROPYVA:NO"], Some((0x8140, 0x0022))),
+        (&["/FIXED:NO", "/DYNAMICBASE"], Some((0x8160, 0x0022))),
+        (
+            &["/FIXED:NO", "/DYNAMICBASE", "/HIGHENTROPYVA"],
+            Some((0x8160, 0x0022)),
+        ),
+        (
+            &["/FIXED:NO", "/DYNAMICBASE", "/HIGHENTROPYVA:NO"],
+            Some((0x8140, 0x0022)),
+        ),
+        (&["/FIXED:NO", "/DYNAMICBASE:NO"], Some((0x8120, 0x0022))),
+        (
+            &["/FIXED:NO", "/DYNAMICBASE:NO", "/HIGHENTROPYVA"],
+            Some((0x8120, 0x0022)),
+        ),
+        (
+            &["/FIXED:NO", "/DYNAMICBASE:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x8100, 0x0022)),
+        ),
+        (&["/DLL"], Some((0x0160, 0x2022))),
+        (&["/DLL", "/HIGHENTROPYVA"], Some((0x0160, 0x2022))),
+        (&["/DLL", "/HIGHENTROPYVA:NO"], Some((0x0140, 0x2022))),
+        (&["/DLL", "/DYNAMICBASE"], Some((0x0160, 0x2022))),
+        (
+            &["/DLL", "/DYNAMICBASE", "/HIGHENTROPYVA"],
+            Some((0x0160, 0x2022)),
+        ),
+        (
+            &["/DLL", "/DYNAMICBASE", "/HIGHENTROPYVA:NO"],
+            Some((0x0140, 0x2022)),
+        ),
+        (&["/DLL", "/DYNAMICBASE:NO"], Some((0x0120, 0x2022))),
+        (
+            &["/DLL", "/DYNAMICBASE:NO", "/HIGHENTROPYVA"],
+            Some((0x0120, 0x2022)),
+        ),
+        (
+            &["/DLL", "/DYNAMICBASE:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x0100, 0x2022)),
+        ),
+        (&["/DLL", "/FIXED"], Some((0x0120, 0x2023))),
+        (
+            &["/DLL", "/FIXED", "/HIGHENTROPYVA"],
+            Some((0x0120, 0x2023)),
+        ),
+        (
+            &["/DLL", "/FIXED", "/HIGHENTROPYVA:NO"],
+            Some((0x0100, 0x2023)),
+        ),
+        (&["/DLL", "/FIXED", "/DYNAMICBASE"], None),
+        (&["/DLL", "/FIXED", "/DYNAMICBASE", "/HIGHENTROPYVA"], None),
+        (
+            &["/DLL", "/FIXED", "/DYNAMICBASE", "/HIGHENTROPYVA:NO"],
+            None,
+        ),
+        (
+            &["/DLL", "/FIXED", "/DYNAMICBASE:NO"],
+            Some((0x0120, 0x2023)),
+        ),
+        (
+            &["/DLL", "/FIXED", "/DYNAMICBASE:NO", "/HIGHENTROPYVA"],
+            Some((0x0120, 0x2023)),
+        ),
+        (
+            &["/DLL", "/FIXED", "/DYNAMICBASE:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x0100, 0x2023)),
+        ),
+        (&["/DLL", "/FIXED:NO"], Some((0x0160, 0x2022))),
+        (
+            &["/DLL", "/FIXED:NO", "/HIGHENTROPYVA"],
+            Some((0x0160, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x0140, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/DYNAMICBASE"],
+            Some((0x0160, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/DYNAMICBASE", "/HIGHENTROPYVA"],
+            Some((0x0160, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/DYNAMICBASE", "/HIGHENTROPYVA:NO"],
+            Some((0x0140, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/DYNAMICBASE:NO"],
+            Some((0x0120, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/DYNAMICBASE:NO", "/HIGHENTROPYVA"],
+            Some((0x0120, 0x2022)),
+        ),
+        (
+            &["/DLL", "/FIXED:NO", "/DYNAMICBASE:NO", "/HIGHENTROPYVA:NO"],
+            Some((0x0100, 0x2022)),
+        ),
+    ];
+    for (options, want) in cases {
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "main.obj",
+        ];
+        words.extend_from_slice(options);
+        let got = run(&dir, &words).map(|image| {
+            let pe = u32_at(&image, 0x3C) as usize;
+            (
+                u16_at(&image, optional_header(&image) + 70),
+                u16_at(&image, pe + 22),
+            )
+        });
+        match want {
+            Some(want) => assert_eq!(got, Ok(*want), "{options:?}"),
+            None => assert_eq!(said(&words), std::slice::from_ref(&lnk1295), "{options:?}"),
+        }
+    }
+    // `/PROFILE` keeps the relocations, `/FIXED` or not (LNK4075).
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "main.obj",
+        "/DEBUG:NONE",
+    ];
+    let with = |more: &[&'static str]| {
+        base.iter()
+            .copied()
+            .chain(more.iter().copied())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        said(&with(&["/FIXED", "/PROFILE"])),
+        [config::Diagnostic::Warning(
+            4075,
+            "ignoring '/FIXED' due to '/PROFILE' specification".into()
+        )]
+    );
+    for (more, want) in [
+        (&["/FIXED", "/PROFILE"][..], (0x8160, 0x0022)),
+        (&["/DYNAMICBASE:NO", "/PROFILE"][..], (0x8120, 0x0022)),
+    ] {
+        let image = run(&dir, &with(more)).expect("links");
+        let pe = u32_at(&image, 0x3C) as usize;
+        assert_eq!(
+            (
+                u16_at(&image, optional_header(&image) + 70),
+                u16_at(&image, pe + 22)
+            ),
+            want,
+            "{more:?}"
+        );
+    }
+    assert_eq!(
+        said(&with(&["/DYNAMICBASE", "/PROFILE", "/FIXED"])),
+        [lnk1295]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

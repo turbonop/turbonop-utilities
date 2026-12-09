@@ -2,8 +2,6 @@
 //! (testdata/clr/opcodes.txt, which tools/clr/ClrDump.cs writes): every
 //! opcode's value, name, and operand type.
 
-use turbonop_global_alloc as _;
-
 use turbonop_cil::Opcode;
 
 #[test]

@@ -61,7 +61,8 @@ impl fmt::Display for Mismatch {
 }
 
 /// How many bytes to encode into: room for any instruction's head, and
-/// for one as long as `len`.
+/// for one as long as `len` (a long one's: its [`lengths`](Encode::lengths)'
+/// longest, or the bytes it was decoded from).
 fn room<I: Encode>(len: usize) -> Vec<u8> {
     vec![0; len.max(I::MAX_LENGTH)]
 }
@@ -78,7 +79,7 @@ fn encode<I: Encode, R: Resolver + ?Sized>(
     resolver: &R,
     room_for: usize,
 ) -> Result<Encoding<I::Field>, Mismatch> {
-    let mut out = room::<I>(room_for);
+    let mut out = room::<I>(room_for.max(isa.lengths(cx, op).longest as usize));
     let mut fixups = Vec::new();
     let i = isa
         .encode(cx, op, place, resolver, &mut out, |f| fixups.push(f))

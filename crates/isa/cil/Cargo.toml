@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-cil"
-description = "CIL, .NET's instruction set (ECMA-335 III): every opcode and its operand, a decoder of method bodies' code on turbonop-isa's interface, with text output, metadata tokens named by the caller"
+description = "CIL, .NET's instruction set (ECMA-335 III): every opcode and its operand, a decoder of method bodies' code on turbonop-isa's interface, with text output, metadata tokens named by the caller, and an encoder of machine instructions back to bytes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,3 +22,5 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
+turbonop-clr.workspace = true
+turbonop-isa = { workspace = true, features = ["testing"] }

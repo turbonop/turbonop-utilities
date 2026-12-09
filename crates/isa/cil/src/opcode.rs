@@ -175,6 +175,8 @@ const TABLE: &[(u16, &str, OperandKind)] = table![
 pub const OPCODE_COUNT: usize = TABLE.len();
 
 const _: () = assert!(OPCODE_COUNT <= u8::MAX as usize);
+const _: () = assert!((index_of(0x00) as usize) < OPCODE_COUNT);
+const _: () = assert!((index_of(0x45) as usize) < OPCODE_COUNT);
 
 #[allow(clippy::cast_possible_truncation)]
 const fn by_second_byte(two_byte: bool) -> [u8; 256] {
@@ -193,7 +195,25 @@ const fn by_second_byte(two_byte: bool) -> [u8; 256] {
 static ONE_BYTE: [u8; 256] = by_second_byte(false);
 static TWO_BYTE: [u8; 256] = by_second_byte(true);
 
+/// The index of the opcode of value `value` (`u8::MAX` if none).
+#[allow(clippy::cast_possible_truncation)]
+const fn index_of(value: u16) -> u8 {
+    let mut i = 0;
+    while i < TABLE.len() {
+        if TABLE[i].0 == value {
+            return i as u8;
+        }
+        i += 1;
+    }
+    u8::MAX
+}
+
 impl Opcode {
+    /// `nop`.
+    pub const NOP: Opcode = Opcode(index_of(0x00));
+    /// `switch`.
+    pub const SWITCH: Opcode = Opcode(index_of(0x45));
+
     /// The opcode with value `value` (a byte, or `0xFE00` and the second).
     pub fn from_value(value: u16) -> Option<Opcode> {
         let i = match value >> 8 {
@@ -228,6 +248,30 @@ impl Opcode {
     /// How many bytes encode it (1, or 2 after the `0xFE` prefix).
     pub fn encoded_len(self) -> usize {
         if self.value() >> 8 == 0xFE { 2 } else { 1 }
+    }
+
+    /// A short branch's long form (`br.s`'s `br`, `leave.s`'s `leave`):
+    /// what it becomes when its target is out of a byte's reach.
+    pub fn long_form(self) -> Option<Opcode> {
+        let long = match self.value() {
+            // br.s .. blt.un.s, to br .. blt.un.
+            v @ 0x2B..=0x37 => v + 0x0D,
+            // leave.s
+            0xDE => 0xDD,
+            _ => return None,
+        };
+        Opcode::from_value(long)
+    }
+
+    /// A long branch's short form (`br`'s `br.s`): the canonical one when
+    /// its target is in a byte's reach.
+    pub fn short_form(self) -> Option<Opcode> {
+        let short = match self.value() {
+            v @ 0x38..=0x44 => v - 0x0D,
+            0xDD => 0xDE,
+            _ => return None,
+        };
+        Opcode::from_value(short)
     }
 
     /// Whether it is a prefix of the instruction after it (`unaligned.`,

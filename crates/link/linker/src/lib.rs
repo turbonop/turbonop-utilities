@@ -29,6 +29,7 @@ pub mod object;
 pub mod output;
 pub mod patch;
 pub mod pdb;
+pub mod repro;
 pub mod resolve;
 pub mod resources;
 pub mod rich;

@@ -1081,6 +1081,12 @@ impl Linker {
         }
         match self.find_library(name) {
             Some(path) => {
+                if let Some(reads) = &self.config.reads {
+                    reads.note(crate::repro::Read::DefaultLib {
+                        given: name.to_owned(),
+                        path: path.clone(),
+                    });
+                }
                 self.add_library(path, true);
             }
             None => self
@@ -2172,7 +2178,8 @@ pub fn resolve_with(
         }
         let data = map(&p)
             .map_err(|_| LinkError::error(1181, format!("cannot open input file '{path}'")))?;
-        Ok(match identify(data) {
+        let opened = p.clone();
+        let input = match identify(data) {
             InputKind::Library => Input::Library(p),
             InputKind::Resources => Input::Resources(data),
             _ => {
@@ -2192,14 +2199,15 @@ pub fn resolve_with(
                     shown,
                 )
             }
-        })
+        };
+        Ok((opened, input))
     });
     // (Room for the objects' names at once, rather than growing to it: a
     // bound, from their external symbols, that touches no memory.)
     let externals: usize = read
         .iter()
         .map(|r| match r {
-            Ok(Input::Loaded(LoadedKind::Object(o), _)) => o.hashes.len(),
+            Ok((_, Input::Loaded(LoadedKind::Object(o), _))) => o.hashes.len(),
             _ => 0,
         })
         .sum();
@@ -2209,6 +2217,13 @@ pub fn resolve_with(
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
     for (path, r) in inputs.iter().zip(read) {
+        // (Noted for a repro case, in the command line's order, as found.)
+        let r = r.map(|(opened, input)| {
+            if let Some(reads) = &l.config.reads {
+                reads.note(crate::repro::Read::Input { path: opened });
+            }
+            input
+        });
         match r {
             Ok(Input::Loaded(kind, shown)) => {
                 if !objects_seen.insert(shown.to_ascii_lowercase()) {
@@ -2244,6 +2259,12 @@ pub fn resolve_with(
         }
         match l.find_library(&w) {
             Some(p) => {
+                if let Some(reads) = &l.config.reads {
+                    reads.note(crate::repro::Read::WholeArchive {
+                        given: w.clone(),
+                        path: p.clone(),
+                    });
+                }
                 if let Some(lib) = l.add_library(p, false) {
                     l.load_whole(lib);
                 }

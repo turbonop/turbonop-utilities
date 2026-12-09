@@ -3476,6 +3476,7 @@ pub fn relink(
         &ilk,
         removed_object.as_deref(),
         removed_member,
+        &config.pdb_maps,
     )?;
     lap("PDB made");
     // (What moved, for the state and the symbol table: the patcher done.)

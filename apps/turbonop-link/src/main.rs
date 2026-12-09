@@ -73,7 +73,7 @@ fn run(argv: Vec<String>) -> i32 {
     }
     let link = std::env::var("LINK").ok();
     let link_after = std::env::var("_LINK_").ok();
-    let words = match args::command_line(argv, link.as_deref(), link_after.as_deref(), &|p| {
+    let written = match args::command_words(argv, link.as_deref(), link_after.as_deref(), &|p| {
         std::fs::read(p)
     }) {
         Ok(w) => w,
@@ -82,8 +82,16 @@ fn run(argv: Vec<String>) -> i32 {
             return 1;
         }
     };
+    let words: Vec<args::Arg> = written.iter().map(|w| args::Arg::parse(w)).collect();
     let mut diags = Vec::new();
-    let config = config::parse(&words, &mut diags);
+    let mut config = config::parse(&words, &mut diags);
+    config.words = written;
+    // (link.exe's own variable for `/LINKREPRO`, which the option outranks.)
+    if config.link_repro.is_none()
+        && let Some(dir) = std::env::var_os("LINK_REPRO").filter(|d| !d.is_empty())
+    {
+        config.link_repro = Some(dir.into());
+    }
     turbonop_linker::start(&config);
     // (The exit code of the first fatal one, as link.exe's: its number.)
     let mut failed = None;
@@ -121,6 +129,11 @@ fn run(argv: Vec<String>) -> i32 {
                 ));
                 failed.get_or_insert(1146);
             }
+            // (link.exe stops at it.)
+            config::Diagnostic::Fatal(code, m) => {
+                say(&error(*code, false, m.clone()));
+                return i32::try_from(*code).unwrap_or(1);
+            }
         }
     }
     if let Some(code) = failed {
@@ -128,9 +141,18 @@ fn run(argv: Vec<String>) -> i32 {
     }
     let time = config.time;
     let outcome = turbonop_linker::link::link(config);
+    // (A repro case's lines, as link.exe writes them as it goes: before the
+    // link's messages.)
+    for line in &outcome.messages {
+        say(line);
+    }
     // On the output, as link.exe writes them (`a.obj : error LNK2019: ...`).
     for d in &outcome.diagnostics {
         say(&d.line());
+    }
+    // (A failed link's repro case, `/ONFAILREPRO`'s: after them.)
+    for line in &outcome.messages_after {
+        say(line);
     }
     if time {
         for (name, t) in &outcome.times {

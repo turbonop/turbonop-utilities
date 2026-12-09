@@ -716,6 +716,15 @@ lists every COFF group with its address and size) and by experiment:
   Computed on every core, as the contributions are listed; a patch relink
   works out its changed sections' afresh (an incremental link folds
   nothing).
+- **The PDB's types** are those the objects' symbols and inlinee lines
+  name, and what those name (the merge's walk from them), as link.exe's.
+  `/OPT:REF` and `/OPT:ICF` don't change them: link.exe 14.52 keeps the
+  types of a COMDAT that won its selection but isn't in the image (an
+  unreferenced function, a folded one), though its symbols aren't in its
+  module, so a Rust program (rustc passes `/OPT:REF,ICF` with `/DEBUG`)
+  has the 19,202 types it has with `/OPT:NOREF`. Such a COMDAT's
+  `.debug$S` is read for its index fields alone, unrelocated. (An
+  incremental link keeps every type, pruning none.)
 - **Exports** (`crates/link/linker/src/exports.rs`), as link.exe 14.52
   takes them:
   - One per name, the first given: the `.def` file's, then the command

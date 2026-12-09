@@ -7814,3 +7814,112 @@ fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
     assert_eq!(u16_at(&image, pe + 24 + 70) & 0x8000, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An object of `main` and `dropped` (COMDATs, `dropped` unreferenced),
+/// each with its symbols (`.debug$S`, associative: an `S_GPROC32` naming
+/// its type) and the types (`.debug$T`: an empty argument list, then
+/// `int ()` and `float ()`).
+fn procedures_with_types() -> Vec<u8> {
+    let symbols = |name: &str, ty: u32| {
+        let mut body = Vec::new();
+        for v in [0u32, 0, 0, 1, 0, 1, ty, 0] {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        body.extend_from_slice(&[0, 0, 0]);
+        body.extend_from_slice(name.as_bytes());
+        body.push(0);
+        let mut records = Vec::new();
+        records.extend_from_slice(&u16::try_from(2 + body.len()).unwrap().to_le_bytes());
+        records.extend_from_slice(&0x1110u16.to_le_bytes()); // S_GPROC32
+        records.extend(body);
+        records.extend_from_slice(&[2, 0, 6, 0]); // S_END
+        let mut d = 4u32.to_le_bytes().to_vec();
+        d.extend_from_slice(&0xF1u32.to_le_bytes());
+        d.extend_from_slice(&n32(records.len()).to_le_bytes());
+        d.extend(records);
+        while !d.len().is_multiple_of(4) {
+            d.push(0);
+        }
+        d
+    };
+    let mut types = 4u32.to_le_bytes().to_vec();
+    types.extend_from_slice(&[6, 0, 0x01, 0x12, 0, 0, 0, 0]); // LF_ARGLIST ()
+    for ret in [0x74u32, 0x40] {
+        types.extend_from_slice(&[14, 0, 0x08, 0x10]); // LF_PROCEDURE
+        types.extend_from_slice(&ret.to_le_bytes());
+        types.extend_from_slice(&[0, 0, 0, 0]);
+        types.extend_from_slice(&0x1000u32.to_le_bytes());
+    }
+    let debug = |data: Vec<u8>, with: u16, symbol: u32| Section {
+        name: ".debug$S",
+        characteristics: 0x4210_0040,
+        data,
+        // (The procedure's offset and section: SECREL, SECTION.)
+        relocations: vec![(44, symbol, 0x0B), (48, symbol, 0x0A)],
+        comdat: Some((5, with)),
+    };
+    let sections = [
+        code(&[0xC3], &[], true),
+        code(&[0x90, 0xC3], &[], true),
+        debug(symbols("main", 0x1001), 1, 10),
+        debug(symbols("dropped", 0x1002), 2, 11),
+        Section {
+            name: ".debug$T",
+            characteristics: 0x4210_0040,
+            data: types,
+            relocations: Vec::new(),
+            comdat: None,
+        },
+    ];
+    coff(
+        &sections,
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("dropped", 0, 2, 0x20, 2),
+        ],
+    )
+}
+
+/// The PDB keeps the types of what /OPT:REF removed, as link.exe 14.52's
+/// does (the same types with /OPT:REF as without), though not its symbols:
+/// `dropped`'s `float ()` is in the TPI, `dropped` in no module.
+#[test]
+fn types_of_what_opt_ref_removed_stay() {
+    let dir = scratch("types-ref");
+    std::fs::write(dir.join("p.obj"), procedures_with_types()).unwrap();
+    for opt in ["/OPT:REF", "/OPT:NOREF"] {
+        run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DEBUG",
+                opt,
+                "p.obj",
+            ],
+        )
+        .expect("links");
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let returns: Vec<u32> = pdb
+            .types()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r.kind == 0x1008)
+            .map(|(_, r)| u32::from_le_bytes(r.data[0..4].try_into().unwrap()))
+            .collect();
+        assert_eq!(returns, [0x74, 0x40], "{opt}: both procedures' types");
+        let dbi = pdb.dbi().unwrap();
+        let named = |name: &[u8]| {
+            dbi.modules().iter().any(|m| {
+                pdb.module_stream(m)
+                    .unwrap()
+                    .is_some_and(|s| s.symbol_bytes().windows(name.len()).any(|w| w == name))
+            })
+        };
+        assert!(named(b"main\0"), "{opt}: main's symbols");
+        assert_eq!(named(b"dropped\0"), opt == "/OPT:NOREF", "{opt}: dropped's");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

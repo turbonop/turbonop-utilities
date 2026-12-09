@@ -185,10 +185,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             )),
             Ok(b) => match exports::parse_def(&crate::args::decode_text(&b)) {
                 Ok(d) => exports::apply_def(&mut config, &d),
-                Err(m) => def_messages.push(LinkError::error(
-                    1118,
-                    format!("{}: {m}", def.display()),
-                )),
+                Err(m) => {
+                    def_messages.push(LinkError::error(1118, format!("{}: {m}", def.display())))
+                }
             },
         }
     }
@@ -399,23 +398,19 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             roots.push(g);
         }
     }
-    let export_table = match export_table(
-        &resolved.config,
-        &resolved.names,
-        &resolved.globals,
-        &path,
-    ) {
-        Ok(t) => t,
-        Err(m) => {
-            out.diagnostics.push(LinkError {
-                code: 1120,
-                message: m,
-                warning: false,
-                source: None,
-            });
-            return out;
-        }
-    };
+    let export_table =
+        match export_table(&resolved.config, &resolved.names, &resolved.globals, &path) {
+            Ok(t) => t,
+            Err(m) => {
+                out.diagnostics.push(LinkError {
+                    code: 1120,
+                    message: m,
+                    warning: false,
+                    source: None,
+                });
+                return out;
+            }
+        };
     let mut all = Vec::new();
     for (source, (name, data)) in resolved.resources.iter().enumerate() {
         match crate::resources::parse_res(data) {

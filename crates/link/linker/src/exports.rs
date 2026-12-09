@@ -351,7 +351,10 @@ pub fn drop_repeated(
 pub fn settle(
     c: &mut Config,
     def: Option<&str>,
-) -> (Vec<crate::resolve::LinkError>, Vec<crate::resolve::LinkError>) {
+) -> (
+    Vec<crate::resolve::LinkError>,
+    Vec<crate::resolve::LinkError>,
+) {
     let options = c.exports.split_off(c.def_exports);
     let mut dropped = Vec::new();
     let def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
@@ -359,12 +362,7 @@ pub fn settle(
     c.def_exports = c.exports.len();
     c.exports.extend(options);
     // (The command line's dropped ordinals count for nothing.)
-    let option_warnings = drop_repeated(
-        &mut c.exports,
-        c.def_exports,
-        None,
-        &mut Vec::new(),
-    );
+    let option_warnings = drop_repeated(&mut c.exports, c.def_exports, None, &mut Vec::new());
     c.option_exports = c.exports.len() - c.def_exports;
     (def_warnings, option_warnings)
 }

@@ -6327,6 +6327,11 @@ fn the_exports_messages_come_after_the_objects() {
             lnk4051("y.obj"),
             lnk4051("z.obj"),
             "LINK : warning LNK4216: Exported entry point e".to_owned(),
+            format!(
+                "   Creating library {} and object {}",
+                input(&dir, "out.lib"),
+                input(&dir, "out.exp")
+            ),
             format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
         ]
     );

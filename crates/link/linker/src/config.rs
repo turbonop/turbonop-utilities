@@ -522,14 +522,15 @@ pub struct Config {
     /// `/BASE:@file,key`: the file of bases (`key address [size]` lines,
     /// `;` comments) and the key, looked up when the link starts.
     pub base_file: Option<(PathBuf, String)>,
-    /// `/FIXED` (no relocations).
-    pub fixed: bool,
-    /// `/DYNAMICBASE` (ASLR).
-    pub dynamic_base: bool,
+    /// `/FIXED` (no relocations), as given; `None`: not given (see
+    /// [`Config::fixed`]).
+    pub fixed: Option<bool>,
+    /// `/DYNAMICBASE` (ASLR), as given; `None`: not given (on).
+    pub dynamic_base: Option<bool>,
     /// `/NXCOMPAT`.
     pub nx_compat: bool,
-    /// `/HIGHENTROPYVA`; `None`: the default (on for 64-bit images with
-    /// `/DYNAMICBASE`).
+    /// `/HIGHENTROPYVA`; `None`: the default (on for 64-bit images, with
+    /// `/DYNAMICBASE` or without).
     pub high_entropy_va: Option<bool>,
     /// `/LARGEADDRESSAWARE`; `None`: the default (on for 64-bit images).
     pub large_address_aware: Option<bool>,
@@ -782,8 +783,8 @@ impl Default for Config {
             os_version: None,
             version: (0, 0),
             base: None,
-            fixed: false,
-            dynamic_base: true,
+            fixed: None,
+            dynamic_base: None,
             base_max: None,
             base_file: None,
             nx_compat: true,
@@ -895,6 +896,21 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether the image has no relocations: `/FIXED`, or an EXE's
+    /// `/DYNAMICBASE:NO`, as link.exe; never with `/PROFILE`.
+    pub fn fixed(&self) -> bool {
+        !self.profile
+            && self
+                .fixed
+                .unwrap_or(!self.dll && self.dynamic_base == Some(false))
+    }
+
+    /// Whether the image may be loaded anywhere (`/DYNAMICBASE`, the
+    /// default), and has relocations to be.
+    pub fn dynamic_base(&self) -> bool {
+        self.dynamic_base.unwrap_or(true) && !self.fixed()
+    }
+
     /// Whether link.exe would link incrementally: `/INCREMENTAL`, or
     /// `/DEBUG`'s default, unless an option rules it out (LNK4075's).
     pub fn link_exe_incremental(&self) -> bool {
@@ -1359,6 +1375,21 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
                 format!("ignoring '/INCREMENTAL' due to '{name}' specification"),
             ));
         }
+    }
+    // `/FIXED` and `/DYNAMICBASE` both given (as they last are): link.exe's
+    // LNK1295, even with `/PROFILE`. Else `/PROFILE` keeps the relocations,
+    // LNK4075 if `/FIXED` was given.
+    if c.fixed == Some(true) && c.dynamic_base == Some(true) {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/FIXED' not compatible with '/DYNAMICBASE' specification; link without '/FIXED'"
+                .to_owned(),
+        ));
+    } else if c.fixed == Some(true) && c.profile {
+        diags.push(Diagnostic::Warning(
+            4075,
+            "ignoring '/FIXED' due to '/PROFILE' specification".to_owned(),
+        ));
     }
     // (`/GUARD:MEMCPY` without `/GUARD:CF`: link.exe's image of instrumented
     // memcpy alone, no tables; not yet.)
@@ -1972,9 +2003,9 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             _ => bad(d),
         },
         "profile" => {
-            // Keeps relocations and a full PDB for profilers: /FIXED:NO,
-            // /DEBUG, /INCREMENTAL:NO (and /OPT:REF stays).
-            c.fixed = false;
+            // Keeps relocations and a full PDB for profilers: /FIXED:NO
+            // (see `Config::fixed`), /DEBUG, /INCREMENTAL:NO (and /OPT:REF
+            // stays).
             if c.debug == Debug::None {
                 c.debug = Debug::Full;
             }

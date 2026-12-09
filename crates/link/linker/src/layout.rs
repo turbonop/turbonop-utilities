@@ -2308,7 +2308,7 @@ pub fn layout(
     // the headers have), then the PE header.
     let rich_entries = crate::rich::entries(r, resources.as_ref());
     let key = crate::rich::key(&crate::write::dos_header(), &rich_entries);
-    let header_sections = sections.len() + usize::from(!config.fixed);
+    let header_sections = sections.len() + usize::from(!config.fixed());
     let mut l = Layout {
         chunks,
         sections,

@@ -90,7 +90,7 @@ mod tables {
 pub use access::{Access, FlagAccess, Flags, OperandAccess, OperandAccesses, RegisterSet};
 pub use cpu::{CpuModel, Feature, Features, IsaSet, UnknownName};
 pub use decode::{DecodeError, MAX_LENGTH, Mode, decode, decode_with};
-pub use instruction::{EncodedInstruction, Encoding, Rounding, prefix};
+pub use instruction::{EncodedInstruction, Encoding, Operands, Rounding, prefix};
 pub use isa::{Syntax, X86};
 pub use operand::{Immediate, Memory, MemorySize, Operand, Relative};
 pub use register::{Register, RegisterClass};

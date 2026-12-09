@@ -7,9 +7,7 @@
 
 use std::path::Path;
 
-use turbonop_wasm_isa::code::{
-    self, BlockType, Catch, EncodedInstruction, Imm, ValType, natural_align,
-};
+use turbonop_wasm_isa::code::{self, BlockType, Catch, EncodedInstruction, Imm, ValType};
 use turbonop_wasm_isa::ops::Kind;
 
 fn root() -> &'static Path {
@@ -65,12 +63,13 @@ const LLVM_NAMES: &[(&str, &str)] = &[
 ];
 
 /// An instruction as llvm-objdump prints it (name and operands).
-fn llvm_text(i: &EncodedInstruction) -> String {
+fn llvm_text(i: &EncodedInstruction, bytes: &[u8]) -> String {
     let name = LLVM_NAMES
         .iter()
-        .find(|(ours, _)| *ours == i.op.name)
-        .map_or(i.op.name, |(_, llvm)| llvm);
-    let ops = match (&i.imm, i.op.kind) {
+        .find(|(ours, _)| *ours == i.op().name)
+        .map_or(i.op().name, |(_, llvm)| llvm);
+    let imm = i.immediates_in(bytes);
+    let ops = match (&imm, i.op().kind) {
         (Imm::None, _) => String::new(),
         (Imm::Block(BlockType::Empty), _) => String::new(),
         (Imm::Block(BlockType::Value(t)), _) => val_type(t),
@@ -80,11 +79,18 @@ fn llvm_text(i: &EncodedInstruction) -> String {
         (Imm::Two(a, b), _) => format!("{a}, {b}"),
         (Imm::BrTable(l), _) => format!(
             "{{{}}}",
-            l.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+            l.clone()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
-        (Imm::SelectT(t), _) => t.iter().map(val_type).collect::<Vec<_>>().join(", "),
+        (Imm::SelectT(t), _) => t
+            .clone()
+            .map(|t| val_type(&t))
+            .collect::<Vec<_>>()
+            .join(", "),
         (Imm::TryTable(_, c), _) => c
-            .iter()
+            .clone()
             .map(|c| match c {
                 Catch::Catch { tag, label } => format!("(catch {tag} {label})"),
                 Catch::CatchRef { tag, label } => format!("(catch_ref {tag} {label})"),
@@ -95,10 +101,10 @@ fn llvm_text(i: &EncodedInstruction) -> String {
             .join(" "),
         (Imm::MemArg(m) | Imm::MemArgLane(m, _), _) => {
             let mut s = m.offset.to_string();
-            if m.align != natural_align(name) {
+            if m.align != i.opcode().natural_alignment() {
                 s += &format!(":p2align={}", m.align);
             }
-            if let Imm::MemArgLane(_, lane) = &i.imm {
+            if let Imm::MemArgLane(_, lane) = &imm {
                 s += &format!(", {lane}");
             }
             s
@@ -157,23 +163,23 @@ fn check(file: &str) -> usize {
         };
         if llvm == "<unknown>" {
             // (LLVM shows the opcode's bytes only, not its immediates.)
-            if ours.len < len {
+            if ours.len() < len {
                 failures.push(format!(
                     "{offset:x}: {} bytes, llvm {len} (unknown)",
-                    ours.len
+                    ours.len()
                 ));
             }
             unknown += 1;
             continue;
         }
-        if ours.len != len {
+        if ours.len() != len {
             failures.push(format!(
                 "{offset:x}: {} bytes, llvm {len} ({llvm})",
-                ours.len
+                ours.len()
             ));
             continue;
         }
-        let mine = normalize(&llvm_text(&ours));
+        let mine = normalize(&llvm_text(&ours, &data[offset..]));
         // LLVM names the untyped select (0x1B) by the type it selects.
         let typed_select = mine == "select" && llvm.ends_with(".select");
         if mine != llvm && !typed_select {

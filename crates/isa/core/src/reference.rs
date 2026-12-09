@@ -188,6 +188,37 @@ pub enum Referent {
     Token(MetadataToken),
 }
 
+impl Referent {
+    /// An index's (or token's) own number: what an instruction encodes for
+    /// it, the container's number; `None` for an id (a label, a symbol,
+    /// ...) and the image, which mean nothing on their own.
+    #[inline]
+    pub const fn number(self) -> Option<u32> {
+        match self {
+            Referent::Function(FunctionIndex(n))
+            | Referent::Type(TypeIndex(n))
+            | Referent::Global(GlobalIndex(n))
+            | Referent::Table(TableIndex(n))
+            | Referent::Memory(MemoryIndex(n))
+            | Referent::Local(LocalIndex(n))
+            | Referent::Argument(ArgumentIndex(n))
+            | Referent::DataSegment(DataSegmentIndex(n))
+            | Referent::ElementSegment(ElementSegmentIndex(n))
+            | Referent::Tag(TagIndex(n))
+            | Referent::Field(FieldIndex(n))
+            | Referent::String(StringIndex(n))
+            | Referent::Constant(ConstantIndex(n))
+            | Referent::Token(MetadataToken(n)) => Some(n),
+            Referent::Image
+            | Referent::Label(_)
+            | Referent::Data(_)
+            | Referent::Section(_)
+            | Referent::Symbol(_)
+            | Referent::Import(_) => None,
+        }
+    }
+}
+
 /// How a thread-local variable is reached (the ELF models; COFF's is
 /// [`Relation::SectionRelative`] in `.tls`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -332,6 +363,19 @@ impl Reference {
     #[inline]
     pub const fn index(referent: Referent) -> Self {
         Self::new(referent, 0, Relation::Index)
+    }
+
+    /// Its value with no resolver: an index's (or token's) own number
+    /// ([`Referent::number`]) plus its addend, for [`Relation::Index`] of
+    /// the whole value; `None` for any other. An encoder encodes such a
+    /// reference whatever its resolver says, failing the resolver.
+    #[inline]
+    #[allow(clippy::cast_lossless)] // (`From` isn't const.)
+    pub const fn own_value(&self) -> Option<i64> {
+        match (self.referent.number(), self.relation, self.part) {
+            (Some(n), Relation::Index, Part::Whole) => Some((n as i64).wrapping_add(self.addend)),
+            _ => None,
+        }
     }
 
     /// The same, of which `part`.

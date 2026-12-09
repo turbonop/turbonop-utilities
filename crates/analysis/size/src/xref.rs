@@ -1234,7 +1234,8 @@ pub fn wasm(
             // A constant or an access's offset that is data's address
             // (wasm-ld resolves them in place: `i32.const`, or a load's
             // offset from a zero base).
-            let memory = match &i.imm {
+            let imm = i.immediates();
+            let memory = match &imm {
                 code::Imm::I32(v) => Some(u64::from(v.cast_unsigned())),
                 code::Imm::I64(v) => Some(v.cast_unsigned()),
                 code::Imm::MemArg(a) | code::Imm::MemArgLane(a, _) => Some(a.offset),
@@ -1253,11 +1254,13 @@ pub fn wasm(
                 }
                 continue;
             }
-            let code::Imm::Index(f) = i.imm else { continue };
-            let kind = match i.op.name {
-                "call" => Edge::Call,
-                "return_call" => Edge::Jump,
-                "ref.func" => Edge::Address,
+            let code::Imm::Index(f) = imm else { continue };
+            let opcode = i.opcode();
+            let kind = match (opcode.prefix(), opcode.code()) {
+                // call, return_call, ref.func
+                (0, 0x10) => Edge::Call,
+                (0, 0x12) => Edge::Jump,
+                (0, 0xD2) => Edge::Address,
                 _ => continue,
             };
             if let Some(&to) = address.get(&f) {

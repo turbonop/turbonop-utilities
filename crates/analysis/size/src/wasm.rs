@@ -398,15 +398,16 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
                 break;
             }
         };
-        let change = code::nesting(i.op);
-        if change < 0 || code::is_continuation(i.op) {
+        let change = code::nesting(i.opcode());
+        if change < 0 || code::is_continuation(i.opcode()) {
             depth = (depth - 1).max(0);
         }
-        let mut text = i.to_string();
-        // Calls: the callee's name.
-        if let (turbonop_wasm_isa::code::Imm::Index(f), "call" | "return_call" | "ref.func") =
-            (&i.imm, i.op.name)
-            && let Some(name) = name_of(*f)
+        let mut text = i.text(&body[locals.code_start + off..]).to_string();
+        // Calls (`call`, `return_call`) and `ref.func`: the callee's name.
+        let opcode = i.opcode();
+        if let (code::Imm::Index(f), (0, 0x10 | 0x12 | 0xD2)) =
+            (i.immediates(), (opcode.prefix(), opcode.code()))
+            && let Some(name) = name_of(f)
         {
             let _ = write!(text, " <{name}>");
         }
@@ -419,7 +420,7 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
             format!("{}[depth {depth_now}] ", "  ".repeat(MAX_INDENT))
         };
         let _ = writeln!(out, " {pc:>16x}  {indent}{text}");
-        if change > 0 || code::is_continuation(i.op) {
+        if change > 0 || code::is_continuation(i.opcode()) {
             depth += 1;
         }
     }

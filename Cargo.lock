@@ -1829,6 +1829,8 @@ version = "0.0.7"
 dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-wasm",
 ]
 
 [[package]]

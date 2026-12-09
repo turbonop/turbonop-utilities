@@ -119,7 +119,8 @@ def norm(s):
 
 
 def ours(iset, ws):
-    exe = os.path.join(ROOT, "target", "release", "examples", "oracle.exe" if os.name == "nt" else "oracle")
+    target = os.environ.get("CARGO_TARGET_DIR") or os.path.join(ROOT, "target")
+    exe = os.path.join(target, "release", "examples", "oracle.exe" if os.name == "nt" else "oracle")
     text = "\n".join(f"{base(iset)} {w:08x} {at:x}" for w, at in zip(ws, layout(iset, ws))) + "\n"
     p = subprocess.run([exe], input=text, capture_output=True, text=True)
     out = {}
@@ -167,6 +168,8 @@ def main():
                 continue
             if name == "-":
                 only_llvm[t.split()[0]] += 1
+                if os.environ.get("ORACLE_EXAMPLES") and only_llvm[t.split()[0]] <= 3:
+                    print(f"  LLVM only {w:08x}: {t}")
                 continue
             total += 1
             e = by[name]
@@ -190,8 +193,8 @@ def main():
             for w, a, b in samples[: (4 if show else 2)]:
                 print(f"    {w:08x}  ours: {a}\n              llvm: {b}")
         if not show:
-            print("  LLVM only:", only_llvm.most_common(8))
-            print("  ours only:", only_ours.most_common(8))
+            print("  LLVM only:", only_llvm.most_common(int(os.environ.get("ORACLE_TOP", "8"))))
+            print("  ours only:", only_ours.most_common(int(os.environ.get("ORACLE_TOP", "8"))))
 
 
     if golden:

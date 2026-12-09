@@ -551,9 +551,9 @@ impl X86 {
         // Each form that takes the operands, by how it ranks: (a
         // reference in an immediate prefers the widest field: an address
         // may not fit a narrower one), then length, then order.
-        let mut ranked = [(0u8, 0u8, 0u16); MAX_FORMS];
+        let mut ranked = [(false, 0u8, 0u8, false, 0u8, 0u16); MAX_FORMS];
         let mut n = 0;
-        for form in forms(m.mnemonic()) {
+        for (order, form) in forms(m.mnemonic()).enumerate() {
             let plan = match self.fit(m, form, values, None) {
                 Ok(p) => p,
                 Err(e) => {
@@ -563,8 +563,24 @@ impl X86 {
             };
             match emit(&plan, m.numbers(), values, place) {
                 Ok(e) => {
+                    // (Of equals, an immediate of a byte, sign-extended:
+                    // `83 /0` before `05` for `add ax, imm`, as LLVM.)
+                    let byte = !specs(&ENTRIES[usize::from(form)])
+                        .iter()
+                        .any(|s| s.loc == Loc::ImmSx8);
+                    // (EVEX only where nothing else takes the operands, as
+                    // LLVM and XED: its AVX-512 or APX features aren't
+                    // the VEX form's, though its disp8*N may be shorter.)
+                    let evex = plan.scheme == Scheme::Evex;
                     if let Some(slot) = ranked.get_mut(n) {
-                        *slot = (u8::MAX - reference_width(&plan, values), e.len, form);
+                        *slot = (
+                            evex,
+                            u8::MAX - reference_width(&plan, values),
+                            e.len,
+                            byte,
+                            order as u8,
+                            form,
+                        );
                         n += 1;
                     }
                 }
@@ -572,9 +588,9 @@ impl X86 {
             }
         }
         let ranked = &mut ranked[..n];
-        // (Of equals, the first: forms are in order of preference.)
+        // (Of equals, the first in order of preference.)
         ranked.sort_unstable();
-        for &(_, _, form) in ranked.iter() {
+        for &(_, _, _, _, _, form) in ranked.iter() {
             // (A later plan of the form, where the first decodes as
             // another.)
             for nth in 0..4 {
@@ -1185,14 +1201,28 @@ impl X86 {
             legacy[n] = b;
             n += 1;
         };
-        if let Some(s) = segment {
-            push([0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65][usize::from(s)]);
+        // In LLVM's order: `xacquire` and `xrelease` first; then the
+        // segment, `rep`, and 67 (a string instruction's or `moffs`'s
+        // segment after them); then 66, `lock`, and the mandatory prefix.
+        let segment_byte = segment.map(|s| [0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65][usize::from(s)]);
+        let hle = m.prefixes & (prefix::XACQUIRE | prefix::XRELEASE) != 0;
+        let late_segment = specs(e)
+            .iter()
+            .any(|s| matches!(s.loc, Loc::StrSrc | Loc::StrDst | Loc::Moffs));
+        if hle && rep != 0 {
+            push(rep);
         }
-        if e.pfx < 3 && rep != 0 {
+        if !late_segment && let Some(b) = segment_byte {
+            push(b);
+        }
+        if e.pfx < 3 && rep != 0 && !hle {
             push(rep);
         }
         if asz != mode_size(self.mode) {
             push(0x67);
+        }
+        if late_segment && let Some(b) = segment_byte {
+            push(b);
         }
         if scheme == Scheme::Legacy {
             if has_66 && e.pfx != 2 {
@@ -2159,6 +2189,11 @@ fn relative(target: i64, next: u64, width: u8, size: u8) -> Option<i64> {
         return None;
     }
     let wrapped = sign_extend(distance, width);
+    // (A 32-bit field for a 16-bit target: the distance itself, where it
+    // fits, as LLVM writes it.)
+    if size > width && fits_signed(distance, size) {
+        return Some(distance);
+    }
     (size >= width || fits_signed(wrapped, size)).then_some(wrapped)
 }
 
@@ -2374,8 +2409,11 @@ fn sizes_by_prefixes(i: &EncodedInstruction) -> bool {
 impl X86 {
     /// `i`'s encoding choices, relative to `plan` (its form's canonical
     /// encoding).
-    fn choices(i: &EncodedInstruction, mut plan: Plan, values: &[Value; 2]) -> EncodingChoices {
-        let _ = values;
+    fn choices(
+        i: &EncodedInstruction,
+        mut plan: Plan,
+        canonical: Option<&Encoded>,
+    ) -> EncodingChoices {
         let bytes = i.bytes();
         let mut c = EncodingChoices::default();
         let end = usize::from(i.layout & layout::PREFIX_END);
@@ -2436,17 +2474,13 @@ impl X86 {
             }
         }
         // A 32-bit branch displacement's high half, where the target is
-        // 16 bits.
-        let (fields, _) = decode::number_fields(i);
-        for p in &plan.immediates[..usize::from(plan.immediate_count)] {
-            if let (Data::Relative { width: 2, .. }, 4, Some((_, k))) = (p.data, p.size, p.field) {
-                let (at, _) = fields[usize::from(k)];
-                let at = usize::from(at);
-                let low = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
-                let high = u16::from_le_bytes([bytes[at + 2], bytes[at + 3]]);
-                let canonical = if low & 0x8000 != 0 { 0xFFFF } else { 0 };
-                c.relative = high ^ canonical;
-            }
+        // 16 bits (the field is the instruction's last).
+        let relative = plan.immediates[..usize::from(plan.immediate_count)]
+            .iter()
+            .any(|p| matches!((p.data, p.size), (Data::Relative { width: 2, .. }, 4)));
+        if relative && let Some(e) = canonical {
+            let high = |b: &[u8]| u16::from_le_bytes([b[b.len() - 2], b[b.len() - 1]]);
+            c.relative = high(bytes) ^ high(&e.bytes[..usize::from(e.len)]);
         }
         if let Some(k) = plan.is4 {
             let (_, at) = decode::number_fields(i);
@@ -2522,7 +2556,8 @@ impl Encode for X86 {
                 Err(_) => return m,
             },
         };
-        let mut choices = X86::choices(i, plan, &values);
+        let encoded = emit(&plan, m.numbers(), &values, place).ok();
+        let mut choices = X86::choices(i, plan, encoded.as_ref());
         if canonical_form != Some(form) {
             choices.form = form + 1;
         }

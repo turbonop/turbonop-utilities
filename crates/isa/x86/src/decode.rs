@@ -812,8 +812,21 @@ impl<'a, const PLAIN: bool> Decoder<'a, PLAIN> {
         let form = start + found as u16;
 
         // dumpbin treats conflicting mandatory prefixes on SIMD instructions
-        // as invalid (it shows the earlier prefix as a lone byte).
-        if entry.pfx != 0 && self.encoding == Encoding::Legacy && self.seen_simd.count_ones() > 1 {
+        // as invalid (it shows the earlier prefix as a lone byte); but 66
+        // with the F3 or F2 of an instruction whose operand size it sets
+        // (`popcnt`, `lzcnt`, `tzcnt`, `crc32` of 16 bits) is that.
+        let operand_size = matches!(entry.pfx, 3 | 4)
+            && self.seen_simd == 1 | if entry.pfx == 3 { 4 } else { 2 }
+            && self.opsize_prefix(entry)
+            && entry
+                .ops
+                .iter()
+                .any(|o| o.size == Size::V || o.msize == Size::V);
+        if entry.pfx != 0
+            && self.encoding == Encoding::Legacy
+            && self.seen_simd.count_ones() > 1
+            && !operand_size
+        {
             return Err(DecodeError::Undefined);
         }
         // EVEX.U (X4) only extends a memory operand's index: it must be

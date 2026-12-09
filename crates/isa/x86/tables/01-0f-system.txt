@@ -149,7 +149,7 @@
 0F 1E /1 reg F3 W0 : rdsspd Rd ; isa:CET
 0F 1E /1 reg F3 W1 : rdsspq Rq ; isa:CET
 0F 1E /r : nop Ev ; isa:PPRO
-0F 1F /r : nop Ev ; isa:FAT_NOP
+0F 1F /r : nop Ev ; pref isa:FAT_NOP
 
 0F 20 reg : mov Rv,Cd ; f64 noos16 isa:I386
 0F 21 reg : mov Rv,Dd ; f64 noos16 isa:I386

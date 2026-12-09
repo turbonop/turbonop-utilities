@@ -486,45 +486,45 @@ VEX.0F3A F0 F2 /r L0 : rorx Gy,Ey,Ib ; isa:BMI2
 
 # AMD FMA4 (VEX.W selects which source is in imm8[7:4]).
 VEX.0F3A 5C 66 /r W0 : vfmaddsubps Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 5C 66 /r W1 : vfmaddsubps Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 5C 66 /r W1 : vfmaddsubps Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 5D 66 /r W0 : vfmaddsubpd Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 5D 66 /r W1 : vfmaddsubpd Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 5D 66 /r W1 : vfmaddsubpd Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 5E 66 /r W0 : vfmsubaddps Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 5E 66 /r W1 : vfmsubaddps Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 5E 66 /r W1 : vfmsubaddps Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 5F 66 /r W0 : vfmsubaddpd Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 5F 66 /r W1 : vfmsubaddpd Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 5F 66 /r W1 : vfmsubaddpd Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 68 66 /r W0 : vfmaddps Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 68 66 /r W1 : vfmaddps Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 68 66 /r W1 : vfmaddps Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 69 66 /r W0 : vfmaddpd Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 69 66 /r W1 : vfmaddpd Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 69 66 /r W1 : vfmaddpd Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 6A 66 /r W0 : vfmaddss Vdq,Hdq,Wdq:d,Ldq ; isa:FMA4
-VEX.0F3A 6A 66 /r W1 : vfmaddss Vdq,Hdq,Ldq,Wdq:d ; isa:FMA4
+VEX.0F3A 6A 66 /r W1 : vfmaddss Vdq,Hdq,Ldq,Wdq:d ; pref isa:FMA4
 VEX.0F3A 6B 66 /r W0 : vfmaddsd Vdq,Hdq,Wdq:q,Ldq ; isa:FMA4
-VEX.0F3A 6B 66 /r W1 : vfmaddsd Vdq,Hdq,Ldq,Wdq:q ; isa:FMA4
+VEX.0F3A 6B 66 /r W1 : vfmaddsd Vdq,Hdq,Ldq,Wdq:q ; pref isa:FMA4
 VEX.0F3A 6C 66 /r W0 : vfmsubps Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 6C 66 /r W1 : vfmsubps Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 6C 66 /r W1 : vfmsubps Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 6D 66 /r W0 : vfmsubpd Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 6D 66 /r W1 : vfmsubpd Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 6D 66 /r W1 : vfmsubpd Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 6E 66 /r W0 : vfmsubss Vdq,Hdq,Wdq:d,Ldq ; isa:FMA4
-VEX.0F3A 6E 66 /r W1 : vfmsubss Vdq,Hdq,Ldq,Wdq:d ; isa:FMA4
+VEX.0F3A 6E 66 /r W1 : vfmsubss Vdq,Hdq,Ldq,Wdq:d ; pref isa:FMA4
 VEX.0F3A 6F 66 /r W0 : vfmsubsd Vdq,Hdq,Wdq:q,Ldq ; isa:FMA4
-VEX.0F3A 6F 66 /r W1 : vfmsubsd Vdq,Hdq,Ldq,Wdq:q ; isa:FMA4
+VEX.0F3A 6F 66 /r W1 : vfmsubsd Vdq,Hdq,Ldq,Wdq:q ; pref isa:FMA4
 VEX.0F3A 78 66 /r W0 : vfnmaddps Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 78 66 /r W1 : vfnmaddps Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 78 66 /r W1 : vfnmaddps Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 79 66 /r W0 : vfnmaddpd Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 79 66 /r W1 : vfnmaddpd Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 79 66 /r W1 : vfnmaddpd Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 7A 66 /r W0 : vfnmaddss Vdq,Hdq,Wdq:d,Ldq ; isa:FMA4
-VEX.0F3A 7A 66 /r W1 : vfnmaddss Vdq,Hdq,Ldq,Wdq:d ; isa:FMA4
+VEX.0F3A 7A 66 /r W1 : vfnmaddss Vdq,Hdq,Ldq,Wdq:d ; pref isa:FMA4
 VEX.0F3A 7B 66 /r W0 : vfnmaddsd Vdq,Hdq,Wdq:q,Ldq ; isa:FMA4
-VEX.0F3A 7B 66 /r W1 : vfnmaddsd Vdq,Hdq,Ldq,Wdq:q ; isa:FMA4
+VEX.0F3A 7B 66 /r W1 : vfnmaddsd Vdq,Hdq,Ldq,Wdq:q ; pref isa:FMA4
 VEX.0F3A 7C 66 /r W0 : vfnmsubps Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 7C 66 /r W1 : vfnmsubps Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 7C 66 /r W1 : vfnmsubps Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 7D 66 /r W0 : vfnmsubpd Vx,Hx,Wx,Lx ; isa:FMA4
-VEX.0F3A 7D 66 /r W1 : vfnmsubpd Vx,Hx,Lx,Wx ; isa:FMA4
+VEX.0F3A 7D 66 /r W1 : vfnmsubpd Vx,Hx,Lx,Wx ; pref isa:FMA4
 VEX.0F3A 7E 66 /r W0 : vfnmsubss Vdq,Hdq,Wdq:d,Ldq ; isa:FMA4
-VEX.0F3A 7E 66 /r W1 : vfnmsubss Vdq,Hdq,Ldq,Wdq:d ; isa:FMA4
+VEX.0F3A 7E 66 /r W1 : vfnmsubss Vdq,Hdq,Ldq,Wdq:d ; pref isa:FMA4
 VEX.0F3A 7F 66 /r W0 : vfnmsubsd Vdq,Hdq,Wdq:q,Ldq ; isa:FMA4
-VEX.0F3A 7F 66 /r W1 : vfnmsubsd Vdq,Hdq,Ldq,Wdq:q ; isa:FMA4
+VEX.0F3A 7F 66 /r W1 : vfnmsubsd Vdq,Hdq,Ldq,Wdq:q ; pref isa:FMA4
 VEX.0F3A 48 66 /r W0 : vpermil2ps Vx,Hx,Wx,Lx,Im2z ; isa:XOP
 VEX.0F3A 48 66 /r W1 : vpermil2ps Vx,Hx,Lx,Wx,Im2z ; isa:XOP
 VEX.0F3A 49 66 /r W0 : vpermil2pd Vx,Hx,Wx,Lx,Im2z ; isa:XOP

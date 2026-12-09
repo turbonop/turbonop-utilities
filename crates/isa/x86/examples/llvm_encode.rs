@@ -269,7 +269,8 @@ fn size_name(size: MemorySize) -> &'static str {
         MemorySize::Byte => "byte ptr ",
         MemorySize::Word => "word ptr ",
         MemorySize::Dword => "dword ptr ",
-        MemorySize::Qword | MemorySize::Mmword => "qword ptr ",
+        MemorySize::Qword => "qword ptr ",
+        MemorySize::Mmword => "mmword ptr ",
         MemorySize::Oword | MemorySize::Xmmword => "xmmword ptr ",
         MemorySize::Ymmword => "ymmword ptr ",
         MemorySize::Zmmword => "zmmword ptr ",
@@ -290,17 +291,16 @@ fn signed(n: i64) -> String {
 
 /// `m` (encoded at `PLACE`, `len` bytes, after label `label`) in LLVM's
 /// Intel syntax: `None` if it can't be written so.
-fn render(m: &MachineInstruction, mode: Mode, label: &str, len: u64) -> Option<String> {
+fn render(m: &MachineInstruction, mode: Mode, vex: bool, label: &str, len: u64) -> Option<String> {
     let p = m.prefixes;
-    if p & (prefix::HINT_TAKEN | prefix::HINT_NOT_TAKEN) != 0
-        || m.operand_size != 0
-        || m.address_size != 0
-    {
+    if p & (prefix::HINT_TAKEN | prefix::HINT_NOT_TAKEN) != 0 {
         return None;
     }
     let mut s = String::new();
+    if vex {
+        s.push_str("{vex} ");
+    }
     for (bit, word) in [
-        (prefix::LOCK, "lock "),
         (prefix::XACQUIRE, "xacquire "),
         (prefix::XRELEASE, "xrelease "),
         (prefix::REP | prefix::REP_OTHER, "rep "),
@@ -312,16 +312,87 @@ fn render(m: &MachineInstruction, mode: Mode, label: &str, len: u64) -> Option<S
             s.push_str(word);
         }
     }
+    // Sizes the operands don't say: as prefixes (LLVM writes them as
+    // bytes, in our order: after `rep`, before `lock`).
+    let natural = match mode {
+        Mode::Bits16 => 2,
+        _ => 4,
+    };
+    match m.operand_size {
+        0 => {}
+        2 if natural != 2 => s.push_str("data16 "),
+        4 if natural != 4 => s.push_str("data32 "),
+        _ => return None,
+    }
+    match (m.address_size, mode) {
+        (0, _) => {}
+        (2, Mode::Bits32) => s.push_str("addr16 "),
+        (4, Mode::Bits16 | Mode::Bits64) => s.push_str("addr32 "),
+        _ => return None,
+    }
+    // (A 32-bit absolute address in 64-bit code: LLVM's default is 64.)
+    let absolute32 = mode != Mode::Bits32
+        && m.operands().iter().any(|o| {
+            matches!(o, MachineOperand::Memory(mo)
+                if mo.address_size == 4 && mo.base.is_none() && mo.index.is_none())
+        });
+    if absolute32 {
+        s.push_str("addr32 ");
+    }
+    if p & prefix::LOCK != 0 {
+        s.push_str("lock ");
+    }
     if m.no_flags {
         s.push_str("{nf} ");
     }
     let ops = m.operands();
     let far = ops.iter().any(|o| matches!(o, MachineOperand::Far { .. }));
     let name = m.mnemonic().name();
+    let far_memory = matches!(name, "jmp" | "call")
+        && matches!(
+            ops.first(),
+            Some(MachineOperand::Memory(mo))
+                if matches!(mo.size, MemorySize::Dword | MemorySize::Fword | MemorySize::Tbyte)
+        );
+    // (A `moffs` address beyond 32 bits, in 64-bit code.)
+    let absolute64 = mode == Mode::Bits64
+        && ops.iter().any(|o| {
+            matches!(o, MachineOperand::Memory(mo)
+                if mo.base.is_none() && mo.index.is_none()
+                    && matches!(mo.displacement, Number::Constant(c) if c != i64::from(c as i32)))
+        });
     match name {
-        "jmp" if far => s.push_str("ljmp"),
-        "call" if far => s.push_str("lcall"),
+        "jmp" if far || far_memory => s.push_str("ljmp"),
+        "call" if far || far_memory => s.push_str("lcall"),
+        "mov" if absolute64 => s.push_str("movabs"),
+        "popf" if mode != Mode::Bits16 => s.push_str("popfw"),
+        "pushf" if mode != Mode::Bits16 => s.push_str("pushfw"),
+        "xlat" => {
+            let natural_address = match mode {
+                Mode::Bits16 => 2,
+                Mode::Bits32 => 4,
+                Mode::Bits64 => 8,
+            };
+            match ops.first() {
+                Some(MachineOperand::Memory(mo))
+                    if mo.segment.is_none() && mo.address_size == natural_address => {}
+                _ => return None,
+            }
+            s.push_str("xlatb");
+            return Some(s);
+        }
         _ => s.push_str(name),
+    }
+    // (LLVM's far jumps through memory in 64-bit code are REX.W's.)
+    if far_memory && mode == Mode::Bits64 {
+        return None;
+    }
+    // (A push of an immediate of another size than the stack's.)
+    if name == "push"
+        && let Some(MachineOperand::Immediate(i)) = ops.first()
+        && i.size != if mode == Mode::Bits64 { 8 } else { natural }
+    {
+        return None;
     }
     s.push(' ');
     if let Some(dfv) = m.default_flags {
@@ -337,8 +408,15 @@ fn render(m: &MachineInstruction, mode: Mode, label: &str, len: u64) -> Option<S
         Number::Reference(r) if r.referent == Referent::Image => Some(r.addend),
         Number::Reference(_) => None,
     };
-    for (k, op) in ops.iter().enumerate() {
-        if k > 0 {
+    // (`mul`, `div`, `idiv`: dumpbin shows the accumulator; LLVM doesn't
+    // take it.)
+    let skip = usize::from(
+        matches!(name, "mul" | "div" | "idiv")
+            && ops.len() == 2
+            && matches!(ops[0], MachineOperand::Register(r) if r.index() == 0),
+    );
+    for (k, op) in ops.iter().enumerate().skip(skip) {
+        if k > skip {
             s.push_str(", ");
         }
         match *op {
@@ -367,7 +445,11 @@ fn render(m: &MachineInstruction, mode: Mode, label: &str, len: u64) -> Option<S
                         if any {
                             s.push_str(" + ");
                         }
-                        let _ = write!(s, "{}*{}", i.name(), mo.scale);
+                        if mo.address_size == 2 {
+                            s.push_str(i.name());
+                        } else {
+                            let _ = write!(s, "{}*{}", i.name(), mo.scale);
+                        }
                         any = true;
                     }
                     if !any {
@@ -573,7 +655,14 @@ fn line(isa: &X86, bytes: &[u8]) -> Option<Line> {
     Some(Line {
         sample: bytes[..X86::len(&i)].to_vec(),
         ours: out[..len].to_vec(),
-        text: match render(&m, isa.mode(), "%L%", len as u64) {
+        text: match render(
+            &m,
+            isa.mode(),
+            isa.decode(&(), &out[..len], PLACE)
+                .is_ok_and(|j| j.prefixes() & prefix::VEX != 0 && out[0] & 0xFE == 0xC4),
+            "%L%",
+            len as u64,
+        ) {
             Some(t) => t,
             None => {
                 if std::env::var("X86_WHY").is_ok() {

@@ -113,6 +113,8 @@ struct Form {
     unless: Option<String>,
     /// The vector lengths the line names (`L0` `L1` `L2`), in order.
     lengths: Vec<u8>,
+    /// The encoder's choice among equals (`pref`).
+    preferred: bool,
     origin: String,
 }
 
@@ -335,6 +337,7 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
         ndd_dest: false,
         isa: Vec::new(),
         unless: None,
+        preferred: false,
         lengths: Vec::new(),
         origin,
     };
@@ -496,6 +499,13 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
             "cmp" => "CMP_PSEUDO",
             "ew" => "ELEM_W",
             "store" => "STORE",
+            // (The encoder's: of the mnemonic's forms that take the same
+            // operands in as many bytes, this one, as LLVM's assembler
+            // picks.)
+            "pref" => {
+                form.preferred = true;
+                continue;
+            }
             _ if attr.starts_with("unless:") => {
                 form.unless = Some(attr[7..].to_string());
                 continue;
@@ -887,8 +897,9 @@ pub fn main(dest: &Path) {
     }
     out.push_str("];\n\n");
 
-    // Each mnemonic's forms, in the encoder's order of preference: the
-    // decoder's (by map, then opcode, then the more specific first).
+    // Each mnemonic's forms, in the encoder's order of preference: those
+    // marked `pref`, then the decoder's order (by map, then opcode, then
+    // the more specific first).
     let mut by_mnemonic: Vec<Vec<usize>> = vec![Vec::new(); mnemonics.len() + 1];
     let mnemonic_index: std::collections::HashMap<&str, usize> = mnemonics
         .iter()
@@ -897,6 +908,10 @@ pub fn main(dest: &Path) {
         .collect();
     for (k, &i) in ordered.iter().enumerate() {
         by_mnemonic[mnemonic_index[forms[i].mnemonic.as_str()]].push(k);
+    }
+    // (Those marked `pref` first.)
+    for list in &mut by_mnemonic {
+        list.sort_by_key(|&k| !forms[ordered[k]].preferred);
     }
     writeln!(
         out,

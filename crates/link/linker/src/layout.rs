@@ -691,6 +691,17 @@ fn mark(
             Some(lib) => (lib + 1, u32::MAX - file, global.name),
         }
     };
+    // (Without /OPT:REF, every common, referenced or not, as link.exe
+    // keeps them.)
+    if !gc {
+        commons.extend(
+            r.globals
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| matches!(g.def, Def::Common { .. }))
+                .map(|(g, _)| crate::n32(g)),
+        );
+    }
     commons.sort_unstable_by(|&a, &b| owner(a).cmp(&owner(b)));
     commons.dedup();
     let sections = turbonop_par::map_range(n, 256, |f| {
@@ -1781,9 +1792,15 @@ pub fn layout(
                 res.size - res.directory_size,
             ),
         ] {
+            // (A native image's, discardable: link.exe's.)
+            let discardable = if config.subsystem == Some(crate::config::Subsystem::Native) {
+                scn::MEM_DISCARDABLE
+            } else {
+                0
+            };
             add(
                 name,
-                scn::CNT_INITIALIZED_DATA | scn::MEM_READ,
+                scn::CNT_INITIALIZED_DATA | scn::MEM_READ | discardable,
                 Chunk {
                     kind,
                     align: 8,
@@ -2203,8 +2220,14 @@ pub fn layout(
         .enumerate()
         .map(|(i, (n, _))| (n.as_slice(), i))
         .collect();
+    // What `/SECTION` and `/DRIVER` make discardable or pageable, by the
+    // section's name.
+    let discardable = |name: &[u8], chars: u32| discardable_section(config, name, chars);
+    let paged = |name: &[u8]| paged_section(config, name);
     // link.exe's order: code, then uninitialized data, then initialized
-    // data (then the resources, then what is discardable); within each,
+    // data (then a driver's pageable sections, then the resources, then
+    // what is discardable, `/SECTION`'s `D` and a driver's `INIT` too);
+    // within each,
     // the sections link.exe makes first (in `ORDER`'s order), then as the
     // link met them, then those the merges made.
     let rank =
@@ -2221,9 +2244,11 @@ pub fn layout(
             let first_own = own
                 .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
                 .unwrap_or(usize::MAX);
-            let order = if chars & scn::MEM_DISCARDABLE != 0 {
-                2
+            let order = if discardable(name, chars) {
+                3
             } else if name == b".rsrc" {
+                2
+            } else if paged(name) {
                 1
             } else {
                 0
@@ -2384,6 +2409,25 @@ pub fn layout(
                 s.characteristics & !ACCESS
             };
             s.characteristics = (kept | a.set) & !a.clear;
+        }
+    }
+    // A driver's sections stay in memory (NOT_PAGED) but for its `PAGE...`
+    // ones and what is discardable (unless `/SECTION` gives them `!P`); its
+    // `INIT` is discardable, whatever `/SECTION` says.
+    if config.driver.is_some() {
+        for s in &mut sections {
+            if s.name == b"INIT" {
+                s.characteristics |= scn::MEM_DISCARDABLE;
+            }
+            let pinned = config
+                .sections
+                .iter()
+                .any(|a| a.not_paged && a.name.as_bytes() == s.name.as_slice());
+            if pinned
+                || !paged_section(config, &s.name) && s.characteristics & scn::MEM_DISCARDABLE == 0
+            {
+                s.characteristics |= scn::MEM_NOT_PAGED;
+            }
         }
     }
 
@@ -3161,6 +3205,36 @@ fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
 
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {
     v.div_ceil(a.max(1)) * a.max(1)
+}
+
+/// Whether section `name` (of characteristics `chars`, as its inputs
+/// have them) is discardable in the image: by its inputs, `/SECTION`'s
+/// `D` (or `!D`), or, a driver's `INIT`.
+fn discardable_section(config: &crate::config::Config, name: &[u8], chars: u32) -> bool {
+    if config.driver.is_some() && name == b"INIT" {
+        return true;
+    }
+    let mut discardable = chars & scn::MEM_DISCARDABLE != 0;
+    for a in config.sections.iter().filter(|a| a.name.as_bytes() == name) {
+        if a.set & scn::MEM_DISCARDABLE != 0 {
+            discardable = true;
+        }
+        if a.clear & scn::MEM_DISCARDABLE != 0 {
+            discardable = false;
+        }
+    }
+    discardable
+}
+
+/// Whether a driver's section `name` is pageable: named `PAGE...` (in
+/// that case), unless `/SECTION` gives it `!P`.
+fn paged_section(config: &crate::config::Config, name: &[u8]) -> bool {
+    config.driver.is_some()
+        && name.starts_with(b"PAGE")
+        && !config
+            .sections
+            .iter()
+            .any(|a| a.not_paged && a.name.as_bytes() == name)
 }
 
 impl Layout {

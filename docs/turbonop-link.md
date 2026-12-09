@@ -595,6 +595,35 @@ lists every COFF group with its address and size) and by experiment:
   - `/LINKREPRO`, `/LINKREPROTARGET` and `/LINKREPROFULLPATHRSP` without a
     value are unknown (LNK4044); empty, `/LINKREPRO` is LNK4046 and
     ignored, `/LINKREPROFULLPATHRSP` LNK1104 (the current directory).
+- **`/DRIVER[:WDM][,UPONLY]`** (values in any case; others LNK1117),
+  as link.exe 14.52 makes an x64 driver:
+  - Every section is `NOT_PAGED` but those whose names start `PAGE` (in
+    capitals), discardable ones and `.reloc`; `INIT` is discardable, even
+    with `/SECTION:INIT,!D`. `/SECTION:x,!P` pins a section (even a
+    discardable one); `P` changes nothing. The sections go non-paged,
+    then paged, then `.rsrc`, then discardable ones, then `.reloc`, each
+    class in input order (code, data, `.bss` within it).
+  - No `TSAWARE` (nor for a native image). `UPONLY` sets
+    `UP_SYSTEM_ONLY`; `WDM` sets `WDM_DRIVER` and makes the OS and
+    subsystem versions 1.10 unless given (the OS version then the
+    subsystem's).
+  - The default output is `.sys`; with no `/SUBSYSTEM`, LNK1221.
+    `/DYNAMICBASE:NO` and `/MANIFEST` are LNK1295 (about the image);
+    `/ALIGN` and `/SECTION`'s `ALIGN=` give no LNK4108. A driver isn't
+    linked incrementally (LNK4075, as `/RELEASE`).
+  - `/NOENTRY` without `/DLL` is LNK1325, driver or not.
+- **The checksum** (CheckSumMappedFile's: 16-bit words summed with their
+  carries, then the file's length) is written for `/RELEASE` and for a
+  native image (a driver's), not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:
+  0). A native image's `.rsrc` is discardable.
+- **`/SUBSYSTEM`'s version** (x64): a console, GUI or native image's at
+  least 5.02, the others' a major version of at least 1; one below is
+  LNK4010 "invalid subsystem version number X; default subsystem version
+  assumed" (X as given, but a native image's of major 1 or more, and any
+  5.x, as `%d.%02d`), the default used. A console, GUI or native image's
+  OS version is the subsystem's unless `/OSVERSION` (default 6.0); EFI's,
+  a boot application's and POSIX's 0.0, their subsystem's default 1.0
+  (POSIX's 19.90).
 - **`/STUB:file`:** the file (at least 64 bytes, "MZ" first, else
   LNK1132; LNK1104 if it can't be read) is the image's DOS header and
   stub, padded to 8 bytes, its `e_lfanew` set; the Rich header follows it,

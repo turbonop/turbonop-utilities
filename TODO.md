@@ -2433,6 +2433,24 @@ same but for the PDB's GUID, age, and name.
     libraries) and `/SECTION:x,R,ALIGN=n` with `/DRIVER` aren't probed.
   - `/VERBOSE` and `/TIME` print turbonop-link's own lines, not
     link.exe's.
+- **Drivers and other subsystems, the rest** (docs/turbonop-link.md,
+  "`/DRIVER`"; the probes are the session's scratch `drv\drv2.py`,
+  `sec.py`, `sec2.py`, `rsrc.py`, `ssv.py`, `ssv2.py`, `efi.py`; all
+  else in them matches link.exe's bytes):
+  - `/DRIVER /DEBUG` and `/DRIVER /SECTION:.text,D` differ in the time
+    stamp, the checksum and a few header bytes; find which.
+  - EFI images (`EFI_APPLICATION`, `EFI_ROM`, `EFI_RUNTIME_DRIVER`,
+    `EFI_BOOT_SERVICE_DRIVER`) are DLLs to link.exe: `IMAGE_FILE_DLL`,
+    base 0x180000000, a checksum, DllCharacteristics 0 (`/GUARD:CF`'s
+    0x4000 alone, no LNK4266), `/LARGEADDRESSAWARE:NO` LNK4075 "due to
+    '/DLL'"; `/DYNAMICBASE`, `/NXCOMPAT` and `/HIGHENTROPYVA` LNK1295
+    "not compatible with '/SUBSYSTEM:EFI_APPLICATION' specification".
+    `BOOT_APPLICATION`: a checksum, DllCharacteristics 0, the same
+    LNK1295s, not a DLL. `POSIX`: no `TSAWARE`. turbonop-link writes them
+    as console images but for the versions.
+  - `/SUBSYSTEM`'s least versions on x86 and ARM64 (x64's are 5.02 and
+    1.0), and `/SUBSYSTEM:WINDOWSCE` (LNK1117 with a version).
+  - `/KERNEL` (not yet).
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
   - When the exports pass ends the link, link.exe leaves the image empty

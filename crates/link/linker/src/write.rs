@@ -2356,6 +2356,9 @@ impl<'a> Image<'a> {
         if c.dll {
             chars |= 0x2000;
         }
+        if c.driver.is_some_and(|d| d.up_only) {
+            chars |= 0x4000; // uniprocessor only
+        }
         if c.swap_run_cd {
             chars |= 0x0400;
         }
@@ -2403,7 +2406,36 @@ impl<'a> Image<'a> {
         w.u32(self.l.file_align);
         // (Windows 8's, 6.2, the first for ARM64; else Vista's, 6.0.)
         let least = if machine.is_arm64() { (6, 2) } else { (6, 0) };
-        let (os_major, os_minor) = c.os_version.unwrap_or(least);
+        // (Resolution infers it without /SUBSYSTEM, as link.exe does.)
+        let subsystem = c.subsystem.unwrap_or(if c.dll {
+            Subsystem::Windows
+        } else {
+            Subsystem::Console
+        });
+        // The OS and subsystem versions, as link.exe 14.52 sets them: a WDM
+        // driver's Windows 98's, 1.10, unless given; a console, GUI or
+        // native image's OS version the subsystem's unless given, both
+        // `least` if neither is; the others' OS version 0.0 unless given,
+        // their subsystem's 1.0 (POSIX's 19.90).
+        let wdm = c.driver.is_some_and(|d| d.wdm);
+        let windows = matches!(
+            subsystem,
+            Subsystem::Console | Subsystem::Windows | Subsystem::Native
+        );
+        let (os_least, least) = if wdm {
+            ((1, 10), (1, 10))
+        } else if windows {
+            (least, least)
+        } else if subsystem == Subsystem::Posix {
+            ((0, 0), (19, 90))
+        } else {
+            ((0, 0), (1, 0))
+        };
+        let (os_major, os_minor) = if windows || wdm {
+            c.os_version.or(c.subsystem_version).unwrap_or(os_least)
+        } else {
+            c.os_version.unwrap_or(os_least)
+        };
         w.u16(os_major);
         w.u16(os_minor);
         w.u16(c.version.0);
@@ -2416,12 +2448,6 @@ impl<'a> Image<'a> {
         w.u32(self.l.headers_size);
         let checksum_at = w.at;
         w.u32(0); // checksum, below
-        // (Resolution infers it without /SUBSYSTEM, as link.exe does.)
-        let subsystem = c.subsystem.unwrap_or(if c.dll {
-            Subsystem::Windows
-        } else {
-            Subsystem::Console
-        });
         w.u16(subsystem.number());
         let mut dll = 0u16;
         if c.dynamic_base() {
@@ -2455,7 +2481,12 @@ impl<'a> Image<'a> {
         if c.guard_cf {
             dll |= 0x4000;
         }
-        if !c.dll && c.ts_aware.unwrap_or(true) {
+        if c.driver.is_some_and(|d| d.wdm) {
+            dll |= 0x2000;
+        }
+        // (Not a DLL's, a driver's, or a native image's by default.)
+        let native = c.subsystem == Some(crate::config::Subsystem::Native);
+        if !c.dll && c.ts_aware.unwrap_or(c.driver.is_none() && !native) {
             dll |= 0x8000;
         }
         w.u16(dll);
@@ -2624,6 +2655,42 @@ impl<'a> Image<'a> {
         }
         None
     }
+}
+
+/// Where the image's CheckSum is (its optional header's, at 64).
+pub fn checksum_offset(image: &[u8]) -> usize {
+    let pe = u32::from_le_bytes([image[0x3C], image[0x3D], image[0x3E], image[0x3F]]);
+    pe as usize + 24 + 64
+}
+
+/// The image's checksum, as `CheckSumMappedFile` computes it: the
+/// one's-complement sum of its 16-bit words (the CheckSum field as zero;
+/// an odd last byte as a word), folded to 16 bits, plus its length. Summed
+/// a megabyte a thread.
+pub fn checksum(image: &[u8]) -> u32 {
+    const BLOCK: usize = 1 << 20;
+    let field = checksum_offset(image);
+    let sums = turbonop_par::map_range(image.len().div_ceil(BLOCK), 1, |i| {
+        let start = i * BLOCK;
+        let part = &image[start..(start + BLOCK).min(image.len())];
+        let (words, rest) = part.as_chunks::<2>();
+        let sum: u64 = words
+            .iter()
+            .map(|&w| u64::from(u16::from_le_bytes(w)))
+            .sum();
+        sum + rest.first().map_or(0, |&b| u64::from(b))
+    });
+    let mut sum: u64 = sums.iter().sum();
+    // (The field's own words, taken out.)
+    for at in [field, field + 2] {
+        sum -= u64::from(u16::from_le_bytes([image[at], image[at + 1]]));
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let sum = sum as u32;
+    sum.wrapping_add(crate::n32(image.len()))
 }
 
 /// The image's DOS header and stub: `/STUB`'s, or link.exe's own

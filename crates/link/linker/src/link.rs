@@ -365,7 +365,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .filter(|p| p.is_file());
     let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
     let resolved_ref = &resolved;
-    let (layout, (bytes, problems), pdb, ilk) = std::thread::scope(|scope| {
+    let (layout, (bytes, problems), pdb, ilk, map_body) = std::thread::scope(|scope| {
         let mut types = (debug && !relink).then(|| {
             scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[], state_ref))
         });
@@ -403,22 +403,29 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         let image = Image::new(&resolved, &layout);
         // (The incremental layout's state for the next link, encoded at
         // once with the image and the PDB; written last, once they are.)
-        let ((written, ilk), pdb) = turbonop_par::join(
-            || {
-                turbonop_par::join(
-                    || {
-                        let started = std::time::Instant::now();
-                        let written = image.write(resolved.entry);
-                        if resolved.config.time_detail {
-                            crate::tell(&format!(
-                                "turbonop-link:   image written (in memory): {:.1} ms",
-                                started.elapsed().as_secs_f64() * 1000.0
-                            ));
-                        }
-                        written
-                    },
-                    || {
-                        incremental_ids.as_ref().map(|ids| {
+        // (The map's body, made meanwhile: it needs only the layout. Its
+        // header waits for the image, whose /Brepro stamp is its hash.)
+        let wants_map = resolved.config.map.is_some();
+        let (map_body, ((written, ilk), pdb)) =
+            turbonop_par::join(
+                || wants_map.then(|| image.map_body(&path)),
+                || {
+                    turbonop_par::join(
+                        || {
+                            turbonop_par::join(
+                                || {
+                                    let started = std::time::Instant::now();
+                                    let written = image.write(resolved.entry);
+                                    if resolved.config.time_detail {
+                                        crate::tell(&format!(
+                                            "turbonop-link:   image written (in memory): {:.1} ms",
+                                            started.elapsed().as_secs_f64() * 1000.0
+                                        ));
+                                    }
+                                    written
+                                },
+                                || {
+                                    incremental_ids.as_ref().map(|ids| {
                             // (Its steps timed, with /TIME+.)
                             let timed = |what: &str, at: std::time::Instant| {
                                 if resolved.config.time_detail {
@@ -509,28 +516,31 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                                 },
                             )
                         })
-                    },
-                )
-            },
-            || {
-                types.map(|t| {
-                    let waited = std::time::Instant::now();
-                    let work = t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                    if resolved.config.time_detail {
-                        crate::tell(&format!(
-                            "pdb: waited for the types: {:.1} ms",
-                            waited.elapsed().as_secs_f64() * 1000.0
-                        ));
-                    }
-                    let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
-                    crate::pdb::build(
-                        &resolved, &layout, &image, &pdb_path, work, ahead, state_ref,
+                                },
+                            )
+                        },
+                        || {
+                            types.map(|t| {
+                                let waited = std::time::Instant::now();
+                                let work =
+                                    t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                                if resolved.config.time_detail {
+                                    crate::tell(&format!(
+                                        "pdb: waited for the types: {:.1} ms",
+                                        waited.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
+                                crate::pdb::build(
+                                    &resolved, &layout, &image, &pdb_path, work, ahead, state_ref,
+                                )
+                            })
+                        },
                     )
-                })
-            },
-        );
+                },
+            );
         drop(image);
-        (layout, written, pdb, ilk)
+        (layout, written, pdb, ilk, map_body)
     });
     let mut bytes = bytes;
     // (A patch relink, checked: the changed objects' sections relocated
@@ -979,7 +989,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     }
     if let Some(map) = &resolved.config.map {
         let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
-        let text = image.map(&bytes, &path);
+        let mut text = image.map_header(&bytes, &path);
+        match &map_body {
+            Some(body) => text.extend_from_slice(body),
+            None => text.extend_from_slice(&image.map_body(&path)),
+        }
         if let Err(e) = std::fs::write(&map_path, text) {
             out.diagnostics.push(LinkError {
                 code: 1104,

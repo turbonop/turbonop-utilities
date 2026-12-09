@@ -85,16 +85,24 @@ pub(crate) fn origin(name: &str, library: bool) -> String {
 }
 
 impl Image<'_> {
-    /// The map of the image written as `bytes`, named `path`.
+    /// The map of the image written as `bytes`, named `path`: its header
+    /// ([`Image::map_header`]) and its body ([`Image::map_body`]).
     pub fn map(&self, bytes: &[u8], path: &std::path::Path) -> Vec<u8> {
+        let mut out = self.map_header(bytes, path);
+        out.extend_from_slice(&self.map_body(path));
+        out
+    }
+
+    /// The map's first lines: the image's name (`path`'s), and its time
+    /// stamp (as written in `bytes`, the image: /Brepro's is known only
+    /// then).
+    pub fn map_header(&self, bytes: &[u8], path: &std::path::Path) -> Vec<u8> {
         let r = self.r;
-        let l = self.l;
         let mut out = Vec::new();
         let line = |out: &mut Vec<u8>, s: &[u8]| {
             out.extend_from_slice(s);
             out.extend_from_slice(b"\r\n");
         };
-        // The header.
         let stem = path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
@@ -116,6 +124,19 @@ impl Image<'_> {
             }
             .as_bytes(),
         );
+        out
+    }
+
+    /// The map after its header: everything the layout says (made while
+    /// the image and the PDB are written).
+    pub fn map_body(&self, path: &std::path::Path) -> Vec<u8> {
+        let r = self.r;
+        let l = self.l;
+        let mut out = Vec::new();
+        let line = |out: &mut Vec<u8>, s: &[u8]| {
+            out.extend_from_slice(s);
+            out.extend_from_slice(b"\r\n");
+        };
         line(&mut out, b"");
         line(
             &mut out,
@@ -205,6 +226,18 @@ impl Image<'_> {
             }
         };
 
+        // (With /TIME+, each step's time.)
+        let mut lap_at = std::time::Instant::now();
+        let mut lap = |what: &str| {
+            if r.config.time_detail {
+                crate::tell(&format!(
+                    "turbonop-link:   map, {what}: {:.3} ms",
+                    lap_at.elapsed().as_secs_f64() * 1e3
+                ));
+            }
+            lap_at = std::time::Instant::now();
+        };
+        lap("groups");
         // The publics.
         let mut publics: Vec<Entry> = Vec::new();
         let has_feat = r.files.iter().any(|f| match &f.kind {
@@ -291,72 +324,53 @@ impl Image<'_> {
         };
         let chunk_of = |f: u32, s: u32| self.chunk_of(f, s);
         let names_rva = self.names_rva();
-        for (g, global) in r.globals.iter().enumerate() {
-            let g = crate::n32(g);
-            let name = global.name;
-            if ABSOLUTES.contains(&name) {
-                continue;
-            }
-            match global.def {
-                Def::Section {
-                    file,
-                    section,
-                    value,
-                } => {
-                    let fi = &r.files[file as usize];
-                    // An import library's own pieces: where turbonop-link's
-                    // tables put them.
-                    if let Some(piece) = &fi.idata {
-                        if let Some(rva) = self.piece_rva(piece, name) {
-                            publics.push(at(rva, name.to_vec(), false, false, file_origin(file)));
-                        }
-                        continue;
-                    }
-                    let Some(c) = chunk_of(file, section) else {
-                        continue;
-                    };
-                    let FileKind::Object {
-                        object, globals, ..
-                    } = &fi.kind
-                    else {
-                        continue;
-                    };
-                    let k = globals.iter().position(|&x| x == g);
-                    let function = k
-                        .and_then(|k| object.symbols.get(k))
-                        .is_some_and(|s| s.ty & 0x30 == 0x20);
-                    let rva = l.chunks[c as usize].rva + value;
-                    publics.push(at(
-                        rva,
-                        name.to_vec(),
-                        function,
-                        function && inline_chunk(c),
-                        symbol_origin(file, k),
-                    ));
+        // (Each global's place, on every core: its symbol in its defining
+        // object found by an index made once, not by a search of the
+        // object's symbols for each one.)
+        let symbol_of = symbols_of_globals(r);
+        let all: Vec<u32> = (0..crate::n32(r.globals.len())).collect();
+        let found = turbonop_par::map_chunks(&all, 4096, |run| {
+            let mut publics = Vec::new();
+            for &g in run {
+                let global = &r.globals[g as usize];
+                let name = global.name;
+                if ABSOLUTES.contains(&name) {
+                    continue;
                 }
-                Def::Alias(_) => {
-                    // An alternate name: listed at what it names, as that.
-                    let mut t = g;
-                    for _ in 0..64 {
-                        match r.globals[t as usize].def {
-                            Def::Alias(to) => t = to,
-                            _ => break,
-                        }
-                    }
-                    if let Def::Section {
+                match global.def {
+                    Def::Section {
                         file,
                         section,
                         value,
-                    } = r.globals[t as usize].def
-                        && r.files[file as usize].idata.is_none()
-                        && let Some(c) = self.chunk_of(file, section)
-                        && let FileKind::Object {
+                    } => {
+                        let fi = &r.files[file as usize];
+                        // An import library's own pieces: where turbonop-link's
+                        // tables put them.
+                        if let Some(piece) = &fi.idata {
+                            if let Some(rva) = self.piece_rva(piece, name) {
+                                publics.push(at(
+                                    rva,
+                                    name.to_vec(),
+                                    false,
+                                    false,
+                                    file_origin(file),
+                                ));
+                            }
+                            continue;
+                        }
+                        let Some(c) = chunk_of(file, section) else {
+                            continue;
+                        };
+                        let FileKind::Object {
                             object, globals, ..
-                        } = &r.files[file as usize].kind
-                    {
-                        let function = globals
-                            .iter()
-                            .position(|&x| x == t)
+                        } = &fi.kind
+                        else {
+                            continue;
+                        };
+                        let k = symbol_of[g as usize];
+                        let k = (k != u32::MAX && globals.get(k as usize) == Some(&g))
+                            .then_some(k as usize);
+                        let function = k
                             .and_then(|k| object.symbols.get(k))
                             .is_some_and(|s| s.ty & 0x30 == 0x20);
                         let rva = l.chunks[c as usize].rva + value;
@@ -365,112 +379,155 @@ impl Image<'_> {
                             name.to_vec(),
                             function,
                             function && inline_chunk(c),
-                            file_origin(file),
+                            symbol_origin(file, k),
                         ));
                     }
-                    // (An alias of an import's thunk or address: as that.)
-                    match r.globals[t as usize].def {
-                        Def::ImportThunk(f) => {
-                            if let Some(&c) = l.thunk_chunks.get(&f) {
-                                publics.push(at(
-                                    l.chunks[c as usize].rva,
-                                    name.to_vec(),
-                                    true,
-                                    false,
-                                    file_origin(f),
-                                ));
+                    Def::Alias(_) => {
+                        // An alternate name: listed at what it names, as that.
+                        let mut t = g;
+                        for _ in 0..64 {
+                            match r.globals[t as usize].def {
+                                Def::Alias(to) => t = to,
+                                _ => break,
                             }
                         }
-                        Def::ImportAddress(f) => {
-                            if let Some(rva) = self.import_slot(f) {
-                                publics.push(at(rva, name.to_vec(), false, false, file_origin(f)));
-                            }
+                        if let Def::Section {
+                            file,
+                            section,
+                            value,
+                        } = r.globals[t as usize].def
+                            && r.files[file as usize].idata.is_none()
+                            && let Some(c) = self.chunk_of(file, section)
+                            && let FileKind::Object {
+                                object, globals, ..
+                            } = &r.files[file as usize].kind
+                        {
+                            let k = symbol_of[t as usize];
+                            let function = (k != u32::MAX && globals.get(k as usize) == Some(&t))
+                                .then_some(k as usize)
+                                .and_then(|k| object.symbols.get(k))
+                                .is_some_and(|s| s.ty & 0x30 == 0x20);
+                            let rva = l.chunks[c as usize].rva + value;
+                            publics.push(at(
+                                rva,
+                                name.to_vec(),
+                                function,
+                                function && inline_chunk(c),
+                                file_origin(file),
+                            ));
                         }
-                        _ => {}
+                        // (An alias of an import's thunk or address: as that.)
+                        match r.globals[t as usize].def {
+                            Def::ImportThunk(f) => {
+                                if let Some(&c) = l.thunk_chunks.get(&f) {
+                                    publics.push(at(
+                                        l.chunks[c as usize].rva,
+                                        name.to_vec(),
+                                        true,
+                                        false,
+                                        file_origin(f),
+                                    ));
+                                }
+                            }
+                            Def::ImportAddress(f) => {
+                                if let Some(rva) = self.import_slot(f) {
+                                    publics.push(at(
+                                        rva,
+                                        name.to_vec(),
+                                        false,
+                                        false,
+                                        file_origin(f),
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
                     }
-                }
-                Def::Common { .. } => {
-                    if let Some(rva) = self.rva_of(g) {
-                        publics.push(at(rva, name.to_vec(), false, false, "<common>".into()));
+                    Def::Common { .. } => {
+                        if let Some(rva) = self.rva_of(g) {
+                            publics.push(at(rva, name.to_vec(), false, false, "<common>".into()));
+                        }
                     }
-                }
-                Def::ImportAddress(f) => {
-                    if let Some(rva) = self.import_slot(f) {
-                        publics.push(at(rva, name.to_vec(), false, false, file_origin(f)));
+                    Def::ImportAddress(f) => {
+                        if let Some(rva) = self.import_slot(f) {
+                            publics.push(at(rva, name.to_vec(), false, false, file_origin(f)));
+                        }
+                        // A delay-loaded import's thunk, `__imp_load_x`.
+                        if l.delay_slots.contains_key(&f)
+                            && let Some(rest) = name.strip_prefix(b"__imp_")
+                            && let Some(rva) = self.delay_rva(ChunkKind::DelayThunk(f))
+                        {
+                            let mut n = b"__imp_load_".to_vec();
+                            n.extend_from_slice(rest);
+                            publics.push(at(rva, n, true, false, file_origin(f)));
+                        }
                     }
-                    // A delay-loaded import's thunk, `__imp_load_x`.
-                    if l.delay_slots.contains_key(&f)
-                        && let Some(rest) = name.strip_prefix(b"__imp_")
-                        && let Some(rva) = self.delay_rva(ChunkKind::DelayThunk(f))
-                    {
-                        let mut n = b"__imp_load_".to_vec();
-                        n.extend_from_slice(rest);
-                        publics.push(at(rva, n, true, false, file_origin(f)));
+                    Def::ImportThunk(f) => {
+                        if let Some(&c) = l.thunk_chunks.get(&f) {
+                            publics.push(at(
+                                l.chunks[c as usize].rva,
+                                name.to_vec(),
+                                true,
+                                false,
+                                file_origin(f),
+                            ));
+                        }
                     }
-                }
-                Def::ImportThunk(f) => {
-                    if let Some(&c) = l.thunk_chunks.get(&f) {
-                        publics.push(at(
-                            l.chunks[c as usize].rva,
-                            name.to_vec(),
-                            true,
-                            false,
-                            file_origin(f),
-                        ));
-                    }
-                }
-                Def::Absolute(v) => {
-                    // An object's absolute symbol.
-                    publics.push(Entry {
-                        va: v,
-                        section: 0,
-                        offset: u32::try_from(v).unwrap_or(0),
-                        name: name.to_vec(),
-                        function: false,
-                        inline: false,
-                        origin: "<absolute>".into(),
-                    });
-                }
-                Def::Synthetic(Synthetic::ImageBase) => {
-                    // (Only __ImageBase itself: not a function override's
-                    // name, `f_$fo$`, which link.exe doesn't list.)
-                    if global.referenced_by != NONE && name == b"__ImageBase" {
+                    Def::Absolute(v) => {
+                        // An object's absolute symbol.
                         publics.push(Entry {
-                            va: self.base,
+                            va: v,
                             section: 0,
-                            offset: 0,
+                            offset: u32::try_from(v).unwrap_or(0),
                             name: name.to_vec(),
                             function: false,
                             inline: false,
-                            origin: "<linker-defined>".into(),
+                            origin: "<absolute>".into(),
                         });
                     }
-                }
-                Def::LocalImport(_) => {
-                    if let Some(rva) = self.rva_of(g) {
-                        publics.push(at(
-                            rva,
-                            name.to_vec(),
-                            false,
-                            false,
-                            "<linker-defined>".into(),
-                        ));
+                    Def::Synthetic(Synthetic::ImageBase) => {
+                        // (Only __ImageBase itself: not a function override's
+                        // name, `f_$fo$`, which link.exe doesn't list.)
+                        if global.referenced_by != NONE && name == b"__ImageBase" {
+                            publics.push(Entry {
+                                va: self.base,
+                                section: 0,
+                                offset: 0,
+                                name: name.to_vec(),
+                                function: false,
+                                inline: false,
+                                origin: "<linker-defined>".into(),
+                            });
+                        }
                     }
-                }
-                Def::Synthetic(Synthetic::VolatileMetadata) => {
-                    if let Some(rva) = self.rva_of(g) {
-                        publics.push(at(
-                            rva,
-                            name.to_vec(),
-                            false,
-                            false,
-                            "<linker-defined>".into(),
-                        ));
+                    Def::LocalImport(_) => {
+                        if let Some(rva) = self.rva_of(g) {
+                            publics.push(at(
+                                rva,
+                                name.to_vec(),
+                                false,
+                                false,
+                                "<linker-defined>".into(),
+                            ));
+                        }
                     }
+                    Def::Synthetic(Synthetic::VolatileMetadata) => {
+                        if let Some(rva) = self.rva_of(g) {
+                            publics.push(at(
+                                rva,
+                                name.to_vec(),
+                                false,
+                                false,
+                                "<linker-defined>".into(),
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
+            publics
+        });
+        publics.extend(found);
         let _ = names_rva;
         // The delay-load tables' symbols, as link.exe names what it builds
         // for each delay-loaded DLL (from its first import's library).
@@ -535,7 +592,9 @@ impl Image<'_> {
                 "<linker-defined>".into(),
             ));
         }
+        lap("publics");
         sort(&mut publics);
+        lap("publics sorted");
         line(&mut out, b"");
         line(
             &mut out,
@@ -543,6 +602,7 @@ impl Image<'_> {
         );
         line(&mut out, b"");
         write_entries(&mut out, &publics);
+        lap("publics written");
 
         // The entry point.
         let (es, eo) = r.entry.and_then(|g| self.rva_of(g)).map_or((0, 0), place);
@@ -787,10 +847,12 @@ impl Image<'_> {
         turbonop_par::sort_by(&mut statics, |(fa, a), (fb, b)| {
             (a.va, key(*fa), &a.name).cmp(&(b.va, key(*fb), &b.name))
         });
+        lap("statics");
         let statics: Vec<Entry> = statics.into_iter().map(|(_, e)| e).collect();
         line(&mut out, b" Static symbols");
         line(&mut out, b"");
         write_entries(&mut out, &statics);
+        lap("statics written");
 
         // The exports, with /MAPINFO:EXPORTS.
         if r.config.map_exports
@@ -996,4 +1058,33 @@ impl Image<'_> {
         let d = self.dll_by_stem(stem)?;
         Some(self.names_rva() + *self.l.dll_name_offsets.get(d)?)
     }
+}
+
+/// Each global's symbol (its index) in the object that defines it, the
+/// first of its name there; `u32::MAX` for one no object's section
+/// defines. Made on every core.
+fn symbols_of_globals(r: &crate::resolve::Resolved) -> Vec<u32> {
+    let files: Vec<u32> = (0..crate::n32(r.files.len())).collect();
+    let found = turbonop_par::map(&files, 16, |&f| {
+        let FileKind::Object { globals, .. } = &r.files[f as usize].kind else {
+            return Vec::new();
+        };
+        globals
+            .iter()
+            .enumerate()
+            .filter(|&(_, &g)| {
+                g != NONE
+                    && matches!(r.globals[g as usize].def, Def::Section { file, .. } if file == f)
+            })
+            .map(|(k, &g)| (g, crate::n32(k)))
+            .collect::<Vec<_>>()
+    });
+    let mut out = vec![u32::MAX; r.globals.len()];
+    for (g, k) in found.into_iter().flatten() {
+        let slot = &mut out[g as usize];
+        if *slot == u32::MAX {
+            *slot = k;
+        }
+    }
+    out
 }

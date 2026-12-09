@@ -94,6 +94,8 @@ pub enum ChunkKind {
     CodeView,
     /// `/DEBUG`'s VC feature counts (how many objects were compiled how).
     VcFeature,
+    /// The CET options' extended DLL characteristics (4 bytes).
+    ExDllCharacteristics,
     /// The volatile metadata the load configuration points to (x64).
     VolatileMetadata,
     /// A group whose every section /OPT:REF discarded: no bytes, but where
@@ -1745,6 +1747,21 @@ pub fn layout(
                 &mut chunks,
             );
         }
+        // (After the others, as link.exe puts it.)
+        if config.ex_dll_characteristics() != 0 {
+            add(
+                b".rdata$zzzdbg",
+                data_ro,
+                Chunk {
+                    kind: ChunkKind::ExDllCharacteristics,
+                    align: 4,
+                    size: 4,
+                    uninitialized: false,
+                    rva: 0,
+                },
+                &mut chunks,
+            );
+        }
     }
     note("chunks: the linker's");
     // The groups only discarded sections were in; and the groups with a
@@ -2967,6 +2984,9 @@ pub fn debug_entries(c: &Config) -> Vec<u32> {
     v.push(13); // IMAGE_DEBUG_TYPE_POGO
     if c.repro {
         v.push(16); // IMAGE_DEBUG_TYPE_REPRO
+    }
+    if c.ex_dll_characteristics() != 0 {
+        v.push(20); // IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS
     }
     v
 }

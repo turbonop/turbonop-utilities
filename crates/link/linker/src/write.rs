@@ -1297,6 +1297,7 @@ impl<'a> Image<'a> {
                         2 => ChunkKind::CodeView,
                         12 => ChunkKind::VcFeature,
                         13 => ChunkKind::CoffGroups,
+                        20 => ChunkKind::ExDllCharacteristics,
                         _ => ChunkKind::Repro,
                     };
                     let Some(d) = self.l.chunks.iter().find(|c| c.kind == data) else {
@@ -1319,6 +1320,9 @@ impl<'a> Image<'a> {
                     e[20..24].copy_from_slice(&d.rva.to_le_bytes());
                     e[24..28].copy_from_slice(&self.file_offset(d.rva).to_le_bytes());
                 }
+            }
+            ChunkKind::ExDllCharacteristics => {
+                out[..4].copy_from_slice(&self.r.config.ex_dll_characteristics().to_le_bytes());
             }
             ChunkKind::CoffGroups => {
                 // Its signature: `LTCG` in an LTCG link (with /LTCG, or /GL

@@ -448,6 +448,12 @@ pub struct Config {
     pub app_container: bool,
     /// `/CETCOMPAT`.
     pub cet_compat: bool,
+    /// `/CETCOMPATSTRICT`.
+    pub cet_compat_strict: bool,
+    /// `/CETDYNAMICAPISINPROC`.
+    pub cet_dynamic_apis_in_proc: bool,
+    /// `/CETIPVALIDATIONRELAXED`.
+    pub cet_ip_validation_relaxed: bool,
     /// `/GUARD:CF`.
     pub guard_cf: bool,
     /// `/GUARD:EHCONT`.
@@ -636,6 +642,9 @@ impl Default for Config {
             ts_aware: None,
             app_container: false,
             cet_compat: false,
+            cet_compat_strict: false,
+            cet_dynamic_apis_in_proc: false,
+            cet_ip_validation_relaxed: false,
             guard_cf: false,
             guard_ehcont: false,
             guard_longjmp: true,
@@ -723,6 +732,17 @@ impl Config {
         self.ilk
             .clone()
             .unwrap_or_else(|| out.with_extension("ilk"))
+    }
+
+    /// The extended DLL characteristics the CET options give (the debug
+    /// directory's `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` entry, if not
+    /// 0): CET compatible (1), strict (2), context IP validation relaxed
+    /// (4), dynamic APIs allowed in process (8).
+    pub fn ex_dll_characteristics(&self) -> u32 {
+        u32::from(self.cet_compat)
+            | u32::from(self.cet_compat_strict) << 1
+            | u32::from(self.cet_ip_validation_relaxed) << 2
+            | u32::from(self.cet_dynamic_apis_in_proc) << 3
     }
 
     /// Whether `/WX` makes warning `code` an error: `/WX` alone, or
@@ -1262,6 +1282,9 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         },
         "appcontainer" => flag!(c.app_container),
         "cetcompat" => flag!(c.cet_compat),
+        "cetcompatstrict" => flag!(c.cet_compat_strict),
+        "cetdynamicapisinproc" => flag!(c.cet_dynamic_apis_in_proc),
+        "cetipvalidationrelaxed" => flag!(c.cet_ip_validation_relaxed),
         "allowbind" => flag!(c.allow_bind),
         "allowisolation" => flag!(c.allow_isolation),
         "integritycheck" => flag!(c.integrity_check),

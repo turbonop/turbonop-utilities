@@ -3614,6 +3614,53 @@ odd 0x180001000
     let (image, warnings) = run_with_warnings(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY"]);
     assert!(image.is_ok());
     assert_eq!(warnings, [4001, 4068]);
+}
+
+/// The CET options, as link.exe 14.52 writes them: a debug directory entry
+/// of type 20 (`EX_DLLCHARACTERISTICS`), last, its 4 bytes after the other
+/// debug data: `/CETCOMPAT` 1, `/CETCOMPATSTRICT` 2,
+/// `/CETIPVALIDATIONRELAXED` 4, `/CETDYNAMICAPISINPROC` 8 (`:NO` clears
+/// one); no entry when none is set.
+#[test]
+fn cet_options_are_extended_dll_characteristics() {
+    let dir = scratch("cet");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    let entries = |more: &[&str]| -> Vec<(u32, u32)> {
+        let mut words = vec!["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/Brepro"];
+        words.extend_from_slice(more);
+        words.push("one.obj");
+        let image = run(&dir, &words).expect("links");
+        let (rva, size) = directory(&image, 6);
+        let d = at_rva(&image, rva, size as usize).to_vec();
+        d.chunks(28)
+            .map(|e| {
+                let (ty, len, at) = (u32_at(e, 12), u32_at(e, 16), u32_at(e, 20));
+                let value = if ty == 20 {
+                    assert_eq!(len, 4);
+                    u32_at(at_rva(&image, at, 4), 0)
+                } else {
+                    0
+                };
+                (ty, value)
+            })
+            .collect()
+    };
+    assert_eq!(entries(&[]), [(13, 0), (16, 0)]);
+    assert_eq!(entries(&["/CETCOMPAT"]), [(13, 0), (16, 0), (20, 1)]);
+    assert_eq!(
+        entries(&[
+            "/CETCOMPAT",
+            "/CETCOMPATSTRICT",
+            "/CETIPVALIDATIONRELAXED",
+            "/CETDYNAMICAPISINPROC",
+        ]),
+        [(13, 0), (16, 0), (20, 0xF)]
+    );
+    assert_eq!(
+        entries(&["/CETCOMPATSTRICT", "/CETCOMPAT:NO"]),
+        [(13, 0), (16, 0), (20, 2)]
+    );
+    assert_eq!(entries(&["/CETDYNAMICAPISINPROC:NO"]), [(13, 0), (16, 0)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -1694,6 +1694,59 @@ fn the_map_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The map's statics: each import member loaded has a `.debug$S` static
+/// (link.exe makes one for the member it expands), listed at the image's
+/// base in section 0 (with /DEBUG at minus the image's size, else at 0);
+/// with /DEBUG or /OPT:NOREF (under /OPT:REF without /DEBUG, none).
+#[test]
+fn the_map_lists_each_imports_debug_s() {
+    let dir = scratch("map-imports");
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4), (8, 2, 4)], // REL32 to __imp_f, __imp_g
+        &[Sym("main", 1), Sym("__imp_f", 0), Sym("__imp_g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let x = archive(&[
+        ("x.dll", import("x.dll", "f", 7), &["f", "__imp_f"]),
+        ("x.dll", import("x.dll", "g", 9), &["g", "__imp_g"]),
+    ]);
+    std::fs::write(dir.join("x.lib"), x).unwrap();
+    // (Listed with /OPT:NOREF or /DEBUG; not under /OPT:REF without it.)
+    let lines = |opt: &str| {
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                opt,
+                &format!("/MAP:{}", input(&dir, "out.map")),
+                "main.obj",
+                "x.lib",
+            ],
+        )
+        .expect("links");
+        let size = u32_at(&image, optional_header(&image) + 56);
+        let text = String::from_utf8(std::fs::read(dir.join("out.map")).unwrap()).unwrap();
+        // (Without /DEBUG, at 0; with it, back from the image's end.)
+        let offset = if opt == "/DEBUG" {
+            0u32.wrapping_sub(size)
+        } else {
+            0
+        };
+        let expected = format!(
+            " 0000:{offset:08x}       .debug$S                   0000000140000000     x:x.dll"
+        );
+        let statics = text.split("Static symbols").nth(1).unwrap().to_owned();
+        statics.lines().filter(|l| *l == expected).count()
+    };
+    assert_eq!(lines("/OPT:NOREF"), 2);
+    assert_eq!(lines("/DEBUG"), 2);
+    assert_eq!(lines("/OPT:REF"), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A DLL's export object (`.exp`, beside its import library) is link.exe's:
 /// an x64 object stamped 0xFFFFFFFF of `.edata` (the export directory, its
 /// addresses left to relocations), `.debug$S` (the object's name, the

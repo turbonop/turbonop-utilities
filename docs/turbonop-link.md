@@ -450,7 +450,13 @@ lists every COFF group with its address and size) and by experiment:
   `/MAPINFO:EXPORTS`, the exports by ordinal (`exported name:` when it
   differs from the internal name). With `/MAPINFO:PDATA`, the function
   table's statics too (`$pdata$...`), those whose function was dropped at
-  the image's base, against `.pdata`'s section. Formatted on every core.
+  the image's base, against `.pdata`'s section; each where the sorted
+  table has its entry. Under `/OPT:NOREF` (`/DEBUG`'s default), every
+  static whose section was left out (a COMDAT dropped as a copy, `.volmd`'s
+  `_volmd`) is listed at its value as an RVA, against the section its group
+  is in (or section 0); and each import member loaded, kept or not, has a
+  `.debug$S` static in section 0 at minus the image's size, as link.exe
+  lists them. Formatted on every core.
   hexcavator reads it (`turbonop-linkmap`).
 - **`/DEBUGTYPE`** takes `CV`, `PDATA` and `FIXUP`, as link.exe 14.52 does
   (it rejects every other value with LNK1117). `PDATA` and `FIXUP` add

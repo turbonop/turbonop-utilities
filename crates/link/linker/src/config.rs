@@ -485,6 +485,9 @@ pub struct Config {
     pub guard_ehcont: bool,
     /// The long-jump table with `/GUARD:CF` (not with `/GUARD:NOLONGJMP`).
     pub guard_longjmp: bool,
+    /// `/GUARD:MEMCPY`: guarded memcpy (with `/GUARD:CF`, `__guard_flags`'
+    /// 0x02000000).
+    pub guard_memcpy: bool,
     /// `/GUARDSYM:name,S` (a directive: the CRT's `__C_specific_handler`):
     /// functions whose guard metadata says "suppressed" (flag 1).
     pub guard_symbols: Vec<String>,
@@ -711,6 +714,7 @@ impl Default for Config {
             guard_cf: false,
             guard_ehcont: false,
             guard_longjmp: true,
+            guard_memcpy: false,
             guard_symbols: Vec::new(),
             allow_bind: true,
             allow_isolation: true,
@@ -1223,6 +1227,13 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         })
         .collect::<String>()
         .as_bytes()]);
+    // (`/GUARD:MEMCPY` without `/GUARD:CF`: link.exe's image of instrumented
+    // memcpy alone, no tables; not yet.)
+    if c.guard_memcpy && !c.guard_cf {
+        diags.push(Diagnostic::NotYet(
+            "/GUARD:MEMCPY without /GUARD:CF".to_owned(),
+        ));
+    }
     // (`/DEBUGTYPE:FIXUP` lists the relocations of an image whose code
     // doesn't move: as link.exe's, not incremental.)
     if c.debug_fixup {
@@ -1419,8 +1430,13 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                     "ehcont-" | "noehcont" => c.guard_ehcont = false,
                     "longjmp" => c.guard_longjmp = true,
                     "nolongjmp" => c.guard_longjmp = false,
-                    // Kernel-mode and XFG variants.
-                    "retpoline" | "xfg" | "delayloadsignret" | "memcpy" => {
+                    "memcpy" => c.guard_memcpy = true,
+                    // (Its image is /GUARD:CF's: link.exe 14.52 changes
+                    // nothing for it, delay loading or not.)
+                    "delayloadsignret" => {}
+                    // Kernel-mode retpoline (a dynamic value relocation
+                    // table) and XFG.
+                    "retpoline" | "xfg" => {
                         d.push(Diagnostic::NotYet(format!("/GUARD:{p}")));
                     }
                     _ => bad(d),

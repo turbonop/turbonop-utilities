@@ -379,5 +379,9 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if r.config.guard_ehcont {
         f |= 0x0040_0000;
     }
+    // (Guarded memcpy present.)
+    if r.config.guard_memcpy {
+        f |= 0x0200_0000;
+    }
     (function_entry_size(t) - 4) << 28 | f
 }

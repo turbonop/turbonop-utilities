@@ -2211,9 +2211,10 @@ same but for the PDB's GUID, age, and name.
 
 - **ARM64, the rest** (docs/turbonop-link.md, "ARM64"; plain ARM64 links
   byte for byte: C, C++, DLLs, `/DEBUG`, delay loading). Left:
-  - Range-extension thunks: a `BRANCH26` past 128 MB is an error today;
-    measure where link.exe puts its thunks (the `/DEBUG` room after each
-    function is one place) on a large image.
+  - Range-extension thunks: islands' `* Linker *` contributions in the
+    PDB (as for the `/DEBUG` room); an island between code sections of
+    different output sections or groups of other alignments isn't
+    measured.
   - The PDB: `* Linker *` contributions for the `/DEBUG` room for thunks;
     the publics of assembler labels in code (flags 0 in link.exe's) and
     the `_$fo_default$` absolutes link.exe doesn't list.

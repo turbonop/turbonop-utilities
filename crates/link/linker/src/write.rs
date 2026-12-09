@@ -37,6 +37,10 @@ pub struct Relocator {
     pub types: Types,
 }
 
+/// An ARM64 branch's offset in its piece of code, relocation type and
+/// target's address.
+pub type BranchSite = (u32, u16, u32);
+
 impl Relocator {
     /// Applies one relocation at `at` in `out` (a chunk at `rva`).
     pub fn relocate(
@@ -968,9 +972,99 @@ impl<'a> Image<'a> {
         }
     }
 
-    /// [`crate::layout::Layout::islands`]: for each input section of code
-    /// with branches (`BRANCH26`) to places outside it, 12 bytes for each
-    /// place (by its address), by chunk.
+    /// Each input section of code's branches (`BRANCH26`, `BRANCH19`,
+    /// `BRANCH14`) to places outside it: their offsets, relocation types
+    /// and targets, in its relocations' order, by chunk.
+    pub fn branches(&self) -> Vec<(u32, Vec<BranchSite>)> {
+        let mut out = Vec::new();
+        for sec in &self.l.sections {
+            if sec.characteristics & scn::CNT_CODE == 0 {
+                continue;
+            }
+            for &c in &sec.chunks {
+                let chunk = &self.l.chunks[c as usize];
+                let ChunkKind::Input(f, s) = chunk.kind else {
+                    continue;
+                };
+                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                    continue;
+                };
+                let inside = chunk.rva..chunk.rva + chunk.size;
+                let mine: Vec<BranchSite> = object.sections[s as usize]
+                    .relocations
+                    .iter()
+                    .filter(|rel| {
+                        matches!(
+                            rel.kind.get(),
+                            arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14
+                        )
+                    })
+                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
+                        Target::Rva(t) if !inside.contains(&t) => {
+                            Some((rel.virtual_address.get(), rel.kind.get(), t))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !mine.is_empty() {
+                    out.push((c, mine));
+                }
+            }
+        }
+        out
+    }
+
+    /// Where branch `kind` at `place` from chunk `c` to `target` goes: to
+    /// its range-extension thunk if it can't reach the target and one is
+    /// laid out for it, else to the target.
+    fn through_thunk(&self, c: u32, kind: u16, place: u32, target: u32) -> u32 {
+        let reach = match kind {
+            arm64::BRANCH26 => 0x0800_0000,
+            arm64::BRANCH19 => 0x0010_0000,
+            arm64::BRANCH14 => 0x8000,
+            _ => return target,
+        };
+        let d = i64::from(target) - i64::from(place);
+        if (-reach..reach).contains(&d) {
+            return target;
+        }
+        let Some(&island) = self.l.thunks_of.get(&c) else {
+            return target;
+        };
+        let room = &self.l.chunks[island as usize];
+        self.l
+            .thunks
+            .get(&island)
+            .and_then(|t| {
+                t.iter()
+                    .position(|&(tc, off)| self.l.chunks[tc as usize].rva + off == target)
+            })
+            .map_or(target, |i| room.rva + room.size + 12 * crate::n32(i))
+    }
+
+    /// The range-extension thunks' bytes (`adrp x16`; `add x16`; `br
+    /// x16`), each with its address.
+    fn range_thunk_words(&self) -> Vec<(u32, [u32; 3])> {
+        let mut out = Vec::new();
+        for (&island, targets) in &self.l.thunks {
+            let room = &self.l.chunks[island as usize];
+            for (i, &(tc, off)) in targets.iter().enumerate() {
+                let at = room.rva + room.size + 12 * crate::n32(i);
+                let to = self.l.chunks[tc as usize].rva + off;
+                let pages = i64::from(to >> 12) - i64::from(at >> 12);
+                let imm = crate::low32(pages.cast_unsigned()) & 0x1F_FFFF;
+                let adrp = 0x9000_0010 | ((imm & 3) << 29) | ((imm >> 2) << 5);
+                let add = 0x9100_0210 | ((to & 0xFFF) << 10);
+                out.push((at, [adrp, add, 0xD61F_0200]));
+            }
+        }
+        out
+    }
+
+    /// [`crate::layout::Layout::islands`] with `/DEBUG`: for each input
+    /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
+    /// to places outside it, 12 bytes for each place (by its address), by
+    /// chunk.
     pub fn branch_islands(&self) -> Map<u32, u32> {
         let mut islands = Map::default();
         for sec in &self.l.sections {
@@ -989,7 +1083,12 @@ impl<'a> Image<'a> {
                 let mut targets: Vec<u32> = object.sections[s as usize]
                     .relocations
                     .iter()
-                    .filter(|rel| rel.kind.get() == arm64::BRANCH26)
+                    .filter(|rel| {
+                        matches!(
+                            rel.kind.get(),
+                            arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14
+                        )
+                    })
                     .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
                         Target::Rva(t) if !inside.contains(&t) => Some(t),
                         _ => None,
@@ -1248,6 +1347,13 @@ impl<'a> Image<'a> {
                     if discardable && target == Target::None {
                         continue;
                     }
+                    // (ARM64: a branch out of reach, to its thunk.)
+                    let target = match target {
+                        Target::Rva(t) if !self.l.thunks_of.is_empty() => {
+                            Target::Rva(self.through_thunk(c, kind, chunk.rva + crate::n32(at), t))
+                        }
+                        t => t,
+                    };
                     if let Err(m) = self.relocate(out, at, kind, target, chunk.rva) {
                         // (Which symbol, from which section.)
                         let symbol = object
@@ -1930,6 +2036,13 @@ impl<'a> Image<'a> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         problems.sort();
         drop(parts);
+        // ARM64's range-extension thunks, in their rooms.
+        for (at, words) in self.range_thunk_words() {
+            let o = self.file_offset(at) as usize;
+            for (k, w) in words.iter().enumerate() {
+                out[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
 
         // `.pdata`, sorted by function (the loader searches it).
         if let Some((i, rva, size)) = self.l.function_table() {

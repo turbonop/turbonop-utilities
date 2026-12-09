@@ -5959,3 +5959,110 @@ fn guard_long_jump_room_and_metadata_are_link_exes() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ARM64 range-extension thunks (`adrp x16`; `add x16`; `br x16`), as
+/// link.exe 14.52 places them, here for test-and-branches (32 KB of reach;
+/// `BRANCH26`'s and `BRANCH19`'s are the same but for their reach): the
+/// branches out of reach wait for an island after the last piece of code
+/// it can follow with its end still in the first one's reach (forward
+/// only), a thunk in it for each target once, the latest piece's first.
+/// With `/DEBUG`, each piece's thunks go in its own room after it (12 bytes
+/// for each place it branches to, the thunks first).
+#[test]
+fn arm64_range_extension_thunks_are_link_exes() {
+    let dir = scratch("arm64-range");
+    let ret = 0xD65F_03C0u32;
+    // A piece of code: `name`, `size` bytes of `ret`s, the test-and-branches
+    // (`tbz w0, #1`) at 0, 4, ... to `targets`.
+    let piece = |file: &str, name: &'static str, size: usize, targets: &[&'static str]| {
+        let mut words = vec![ret; size / 4];
+        let mut symbols = vec![Symbol(name, 0, 1, 0x20, 2)];
+        let mut relocations = Vec::new();
+        for (i, &t) in targets.iter().enumerate() {
+            words[i] = 0x3608_0000;
+            let k = match symbols.iter().position(|s| s.0 == t) {
+                Some(k) => k,
+                None => {
+                    symbols.push(Symbol(t, 0, 0, 0x20, 2));
+                    symbols.len() - 1
+                }
+            };
+            relocations.push((n32(4 * i), n32(2 + k), 0x10));
+        }
+        std::fs::write(
+            dir.join(file),
+            coff_for(0xAA64, &[arm64_code(&words, &relocations)], &symbols),
+        )
+        .unwrap();
+    };
+    // main and bb branch out of reach (x1 at 0x8230); the island goes
+    // after b2 (after b3 it would end past 0x7FFC).
+    piece("main.obj", "main", 0x100, &["x1", "x2", "x1"]);
+    piece("bb.obj", "bb", 0x100, &["x3", "x1"]);
+    piece("b2.obj", "b2", 0x2000, &[]);
+    piece("b3.obj", "b3", 0x6000, &[]);
+    for x in ["x1", "x2", "x3"] {
+        piece(&format!("{x}.obj"), x, 0x10, &[]);
+    }
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "main.obj",
+        "bb.obj",
+        "b2.obj",
+        "b3.obj",
+        "x1.obj",
+        "x2.obj",
+        "x3.obj",
+    ];
+    let thunk_target = |image: &[u8], at: u32| -> u32 {
+        let [adrp, add, br] = words_at(image, at, 3)[..] else {
+            unreachable!()
+        };
+        assert_eq!(
+            (adrp & 0x9F00_001F, add & 0xFFC0_03FF, br),
+            (0x9000_0010, 0x9100_0210, 0xD61F_0200)
+        );
+        let pages = ((adrp >> 29) & 3) | (((adrp >> 5) & 0x7_FFFF) << 2);
+        ((at >> 12) + pages) << 12 | ((add >> 10) & 0xFFF)
+    };
+    let tbz_target = |image: &[u8], at: u32| -> u32 {
+        let imm = (words_at(image, at, 1)[0] >> 5) & 0x3FFF;
+        let imm = if imm & 0x2000 != 0 {
+            imm | !0x3FFF
+        } else {
+            imm
+        };
+        at.wrapping_add(imm << 2)
+    };
+    let text = 0x1000;
+    let image = run(&dir, &words).expect("links");
+    // (main 0, bb 0x100, b2 0x200, the island 0x2200, b3 0x2230, x1 0x8230.)
+    let island = text + 0x2200;
+    let (x1, x2, x3) = (text + 0x8230, text + 0x8240, text + 0x8250);
+    assert_eq!(
+        (0..3)
+            .map(|i| thunk_target(&image, island + 12 * i))
+            .collect::<Vec<_>>(),
+        [x3, x1, x2]
+    );
+    assert_eq!(tbz_target(&image, text), island + 12);
+    assert_eq!(tbz_target(&image, text + 4), island + 24);
+    assert_eq!(tbz_target(&image, text + 0x100), island);
+    // With /DEBUG: main's room (x1, x2) and bb's (x3, x1).
+    let debug: Vec<&str> = words
+        .iter()
+        .copied()
+        .chain(["/DEBUG", "/INCREMENTAL:NO"])
+        .collect();
+    let image = run(&dir, &debug).expect("links");
+    let (x1, x2, x3) = (text + 0x8240, text + 0x8250, text + 0x8260);
+    assert_eq!(thunk_target(&image, text + 0x100), x1);
+    assert_eq!(thunk_target(&image, text + 0x10C), x2);
+    assert_eq!(thunk_target(&image, text + 0x220), x3);
+    assert_eq!(thunk_target(&image, text + 0x22C), x1);
+    assert_eq!(tbz_target(&image, text), text + 0x100);
+    assert_eq!(tbz_target(&image, text + 0x120), text + 0x220);
+    let _ = std::fs::remove_dir_all(&dir);
+}

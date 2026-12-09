@@ -88,7 +88,7 @@ pub struct MachineInstruction {
     operand: u8,
 }
 
-const _: () = assert!(core::mem::size_of::<MachineInstruction>() <= 56);
+const _: () = assert!(core::mem::size_of::<MachineInstruction>() == 56);
 
 impl MachineInstruction {
     /// Its opcode (the target crate's number).

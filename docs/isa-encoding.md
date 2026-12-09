@@ -587,6 +587,17 @@ configuration; llvm-mc on samples.
   decoder does (`dext`/`dins` by the word, microMIPS R6's compact branches
   by their fields). Each query decodes once (flow only for an
   instruction that may transfer control).
+- **Throughput** (`turbonop-isa-any`'s `examples/tablegen_throughput.rs`:
+  random words, the best of 2×9 runs on the laptop, ns per word, before →
+  after). Decoding is faster (it no longer keeps 8 operands, 160 bytes):
+  RV64 47.5 → 42.1, LA64 28.2 → 23.9, PPC64LE 47.6 → 40.0, PPC32BE 50.2 →
+  40.3, MIPS32R2BE 51.9 → 48.8, MIPS64R6 52.8 → 49.1, microMIPS 54.5 →
+  51.6. Decoding then asking flow, operands and registers is slower, each
+  query decoding the operands again (some 20 ns of dependent table loads):
+  RV64 123 → 150, LA64 59 → 68, PPC64LE 127 → 146, PPC32BE 116 → 143,
+  MIPS32R2BE 107 → 135, MIPS64R6 105 → 150, microMIPS 118 → 159. To win it
+  back: a denser per-instruction operand program from the generator, or
+  queries that share one decoding.
 - **The encoder** (`turbonop_tablegen::encode`) inverts each `Decode`
   kind (`invert`), places the value in the operand's fields, and requires
   the word to decode back as the same instruction to the same operands

@@ -314,11 +314,27 @@ impl Cond<'_> {
             format!("!{}", test(&p))
         } else if self.eat("IN") {
             assert!(self.eat("{"));
-            let mut alts = vec![test(&self.pattern())];
+            let mut patterns = vec![self.pattern()];
             while self.eat(",") {
-                alts.push(test(&self.pattern()));
+                patterns.push(self.pattern());
             }
             assert!(self.eat("}"));
+            // Up to 6 bits: one test of a set of the values (the banked
+            // registers' and the data types' lists are long).
+            if width <= 6 && patterns.len() > 1 {
+                let mut set = 0u64;
+                for p in &patterns {
+                    assert_eq!(p.len() as u32, width, "pattern width");
+                    let (m, v) = mask_value(p);
+                    for x in 0..1u64 << width {
+                        if x as u32 & m == v {
+                            set |= 1 << x;
+                        }
+                    }
+                }
+                return format!("(({set:#x}u64 >> {field}) & 1 != 0)");
+            }
+            let alts: Vec<String> = patterns.iter().map(|p| test(p)).collect();
             format!("({})", alts.join(" || "))
         } else {
             panic!("expected a comparison at {}", self.i)
@@ -414,6 +430,9 @@ pub fn main(dest: &std::path::Path) {
         ("T32", |e: &Enc| e.iset == "T32" && e.width == 32),
     ] {
         let list: Vec<&Enc> = encs.iter().filter(|e| keep(e)).collect();
+        // Each encoding's condition's index (`NONE`, u16::MAX: none), for
+        // the buckets.
+        let mut conds_of: Vec<u16> = Vec::new();
         for e in &list {
             let (m, v) = mask_value(&e.bits);
             let (sm, sv) = if e.sb.is_empty() {
@@ -421,20 +440,15 @@ pub fn main(dest: &std::path::Path) {
             } else {
                 mask_value(&e.sb)
             };
-            let cond = match full_condition(e, &rules) {
-                Some(c) => {
-                    let code = compile(&c);
-                    let n = match conds.iter().position(|x| *x == code) {
-                        Some(n) => n,
-                        None => {
-                            conds.push(code);
-                            conds.len() - 1
-                        }
-                    };
-                    n.to_string()
-                }
-                None => "NONE".into(),
-            };
+            let (cond, _) = full_condition(e, &rules);
+            conds_of.push(cond.map_or(u16::MAX, |c| {
+                let code = compile(&c);
+                let n = conds.iter().position(|x| *x == code).unwrap_or_else(|| {
+                    conds.push(code);
+                    conds.len() - 1
+                });
+                n as u16
+            }));
             let aliases: Vec<String> = e.aliases.iter().map(|a| format!("{a:?}")).collect();
             // Operands: their fields' bits (hi, lo), most significant
             // first; those of fields the encoding doesn't have, left out.
@@ -474,7 +488,7 @@ pub fn main(dest: &std::path::Path) {
             let fields = intern(&mut field_lists, format!("&[{}]", fields.join(", ")));
             writeln!(
                 out,
-                "    Encoding {{ name_at: {name_at}, name_len: {}, mask: {m:#x}, value: {v:#x}, sb_mask: {sm:#x}, sb_value: {sv:#x}, cond: {cond}, feature: {feature}, asm_at: {asm_at}, asm_len: {}, aliases: {aliases}, operands: {operands}, fields: {fields} }},",
+                "    Encoding {{ name_at: {name_at}, name_len: {}, mask: {m:#x}, value: {v:#x}, sb_mask: {sm:#x}, sb_value: {sv:#x}, feature: {feature}, asm_at: {asm_at}, asm_len: {}, aliases: {aliases}, operands: {operands}, fields: {fields} }},",
                 e.name.len(),
                 asm_len,
             )
@@ -485,7 +499,7 @@ pub fn main(dest: &std::path::Path) {
         let (hi, lo) = bucket_bits(table);
         let n = 1u32 << (hi - lo + 1);
         let key_mask = (((1u64 << (hi - lo + 1)) - 1) as u32) << lo;
-        let mut buckets: Vec<Vec<u16>> = Vec::new();
+        let mut buckets: Vec<Vec<(u32, u32, u16, u16)>> = Vec::new();
         for k in 0..n {
             let kv = k << lo;
             let mut ids: Vec<(u32, usize)> = list
@@ -498,7 +512,33 @@ pub fn main(dest: &std::path::Path) {
                 .map(|(i, e)| (mask_value(&e.bits).0.count_ones(), i))
                 .collect();
             ids.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            buckets.push(ids.into_iter().map(|(_, i)| (first + i) as u16).collect());
+            // Bit 15: no later encoding in the bucket can match a word
+            // whose fixed bits this one's match, so its condition failing
+            // ends the search (a word that is UNDEFINED, say).
+            let bits: Vec<(u32, u32)> = ids
+                .iter()
+                .map(|&(_, i)| mask_value(&list[i].bits))
+                .collect();
+            let bucket = ids
+                .iter()
+                .enumerate()
+                .map(|(j, &(_, i))| {
+                    let (m, v) = bits[j];
+                    let last = bits[j + 1..].iter().all(|&(m2, v2)| (v ^ v2) & m & m2 != 0);
+                    let id = (first + i) as u16;
+                    assert!(id < 0x8000);
+                    // (The bits the Arm ARM requires besides, a Q
+                    // register's even number: in the candidate's test.)
+                    let (_, (rm, rv)) = full_condition(list[i], &rules);
+                    (
+                        m | rm,
+                        v | rv,
+                        conds_of[i],
+                        if last { id | 0x8000 } else { id },
+                    )
+                })
+                .collect();
+            buckets.push(bucket);
         }
         // All the buckets in one array, and where each starts (the last,
         // the end).
@@ -507,11 +547,23 @@ pub fn main(dest: &std::path::Path) {
             starts.push(starts.last().unwrap() + b.len());
         }
         assert!(*starts.last().unwrap() <= 0xFFFF);
-        let flat: Vec<u16> = buckets.concat();
+        let flat: Vec<String> = buckets
+            .concat()
+            .iter()
+            .map(|&(m, v, cond, id)| {
+                let cond = if cond == u16::MAX {
+                    "NONE".to_string()
+                } else {
+                    cond.to_string()
+                };
+                format!("({m:#x}, {v:#x}, {cond}, {id})")
+            })
+            .collect();
         writeln!(
             buckets_out,
-            "pub(crate) static {table}_BUCKETS: [u16; {}] = {flat:?};",
-            flat.len()
+            "pub(crate) static {table}_BUCKETS: [(u32, u32, u16, u16); {}] = [{}];",
+            flat.len(),
+            flat.join(", ")
         )
         .unwrap();
         writeln!(
@@ -1622,8 +1674,10 @@ fn supplement(src: &str, encs: &mut [Enc], rules: &mut [Rule]) {
 /// When encoding `e` decodes: its condition, and not when the Arm ARM
 /// makes it UNDEFINED (tables/aarch32-decode.txt's, a quadword register's
 /// odd number, an Advanced SIMD data type no alternative of its choice
-/// names) or CONSTRAINED UNPREDICTABLE without syntax.
-fn full_condition(e: &Enc, rules: &[Rule]) -> Option<String> {
+/// names) or CONSTRAINED UNPREDICTABLE without syntax. The single bits
+/// that must not be 1 or 0 come apart, as a mask and value the word must
+/// match (tested without a call); the rest is the condition.
+fn full_condition(e: &Enc, rules: &[Rule]) -> (Option<String>, (u32, u32)) {
     let mut not: Vec<String> = e.undefined.clone();
     // Quadword registers: `if Q == '1' && (Vd<0> == '1' || ...) then
     // UNDEFINED` (the low bit of D:Vd).
@@ -1675,7 +1729,56 @@ fn full_condition(e: &Enc, rules: &[Rule]) -> Option<String> {
             ));
         }
     }
-    let mut parts: Vec<String> = e.cond.iter().cloned().collect();
+    let (mut mask, mut value) = (0u32, 0u32);
+    not.retain(|x| {
+        let bit = x
+            .strip_prefix('[')
+            .and_then(|x| x.split_once(':'))
+            .and_then(|(hi, rest)| {
+                let (lo, rest) = rest.split_once(']')?;
+                let b = match rest {
+                    " == '1'" => 0,
+                    " == '0'" => 1,
+                    _ => return None,
+                };
+                (hi == lo).then(|| (hi.parse::<u32>().ok(), b))
+            });
+        match bit {
+            Some((Some(n), b)) => {
+                // (Both values excluded: it never decodes; left a condition.)
+                if mask >> n & 1 != 0 && value >> n & 1 != b {
+                    return true;
+                }
+                mask |= 1 << n;
+                value |= b << n;
+                false
+            }
+            _ => true,
+        }
+    });
+    // (32-bit T32: `!([28:25] IN {'00xx'})`, the first halfword not a
+    // 16-bit B's, always holds; left out, many need no condition at all.)
+    let mut parts: Vec<String> = e
+        .cond
+        .iter()
+        .filter_map(|c| {
+            const NOT_B: &str = "!(([28:25] IN {'00xx'}))";
+            if e.iset != "T32" || e.width != 32 {
+                return Some(c.clone());
+            }
+            match c.strip_prefix(NOT_B) {
+                Some("") => None,
+                Some(rest) => rest
+                    .strip_prefix(" && ")
+                    .map(str::to_string)
+                    .or(Some(c.clone())),
+                None => Some(c.clone()),
+            }
+        })
+        .collect();
     parts.extend(not.iter().map(|x| format!("!({x})")));
-    (!parts.is_empty()).then(|| parts.join(" && "))
+    (
+        (!parts.is_empty()).then(|| parts.join(" && ")),
+        (mask, value),
+    )
 }

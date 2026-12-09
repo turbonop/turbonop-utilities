@@ -1694,6 +1694,50 @@ fn the_map_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The map's statics: each import member loaded has a `.debug$S` static
+/// (link.exe makes one for the member it expands), listed at the image's
+/// base in section 0, at minus the image's size.
+#[test]
+fn the_map_lists_each_imports_debug_s() {
+    let dir = scratch("map-imports");
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4), (8, 2, 4)], // REL32 to __imp_f, __imp_g
+        &[Sym("main", 1), Sym("__imp_f", 0), Sym("__imp_g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let x = archive(&[
+        ("x.dll", import("x.dll", "f", 7), &["f", "__imp_f"]),
+        ("x.dll", import("x.dll", "g", 9), &["g", "__imp_g"]),
+    ]);
+    std::fs::write(dir.join("x.lib"), x).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            &format!("/MAP:{}", input(&dir, "out.map")),
+            "main.obj",
+            "x.lib",
+        ],
+    )
+    .expect("links");
+    let size = u32_at(&image, optional_header(&image) + 56);
+    let text = String::from_utf8(std::fs::read(dir.join("out.map")).unwrap()).unwrap();
+    let expected = format!(
+        " 0000:{:08x}       .debug$S                   0000000140000000     x:x.dll",
+        0u32.wrapping_sub(size)
+    );
+    let statics = text.split("Static symbols").nth(1).expect("the statics");
+    assert_eq!(
+        statics.lines().filter(|l| *l == expected).count(),
+        2,
+        "{statics}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A DLL's export object (`.exp`, beside its import library) is link.exe's:
 /// an x64 object stamped 0xFFFFFFFF of `.edata` (the export directory, its
 /// addresses left to relocations), `.debug$S` (the object's name, the

@@ -3717,7 +3717,6 @@ fn cet_options_are_extended_dll_characteristics() {
 
 /// Links `words` (options as given; other words inputs, named as [`input`]
 /// names them): the outcome, with a repro case's lines.
-#[cfg(windows)]
 fn link_outcome(dir: &Path, words: &[String]) -> link::Outcome {
     let argv = words.iter().map(|w| {
         if w.starts_with('/') {

@@ -5,7 +5,7 @@
 //! precision, wide arithmetic, multiple memories).
 
 /// What follows an opcode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// Nothing.
     None,
@@ -98,6 +98,9 @@ pub struct Op {
     pub name: &'static str,
     /// Its immediates' kind.
     pub kind: Kind,
+    /// A memory instruction's natural alignment (log2 bytes: its access's
+    /// size); 0 for others.
+    pub alignment: u8,
 }
 
 const fn op(prefix: u8, code: u32, name: &'static str, kind: Kind) -> Op {
@@ -106,13 +109,27 @@ const fn op(prefix: u8, code: u32, name: &'static str, kind: Kind) -> Op {
         code,
         name,
         kind,
+        alignment: 0,
+    }
+}
+
+/// A memory instruction, its natural alignment `alignment`.
+const fn memory(prefix: u8, code: u32, name: &'static str, kind: Kind, alignment: u8) -> Op {
+    Op {
+        prefix,
+        code,
+        name,
+        kind,
+        alignment,
     }
 }
 
 use Kind::*;
 
 /// Every instruction, by prefix and opcode.
-pub static OPS: &[Op] = &[
+pub static OPS: &[Op] = TABLE;
+
+const TABLE: &[Op] = &[
     op(0x00, 0x000, "unreachable", None),
     op(0x00, 0x001, "nop", None),
     op(0x00, 0x002, "block", Block),
@@ -148,29 +165,29 @@ pub static OPS: &[Op] = &[
     op(0x00, 0x024, "global.set", Global),
     op(0x00, 0x025, "table.get", Table),
     op(0x00, 0x026, "table.set", Table),
-    op(0x00, 0x028, "i32.load", MemArg),
-    op(0x00, 0x029, "i64.load", MemArg),
-    op(0x00, 0x02A, "f32.load", MemArg),
-    op(0x00, 0x02B, "f64.load", MemArg),
-    op(0x00, 0x02C, "i32.load8_s", MemArg),
-    op(0x00, 0x02D, "i32.load8_u", MemArg),
-    op(0x00, 0x02E, "i32.load16_s", MemArg),
-    op(0x00, 0x02F, "i32.load16_u", MemArg),
-    op(0x00, 0x030, "i64.load8_s", MemArg),
-    op(0x00, 0x031, "i64.load8_u", MemArg),
-    op(0x00, 0x032, "i64.load16_s", MemArg),
-    op(0x00, 0x033, "i64.load16_u", MemArg),
-    op(0x00, 0x034, "i64.load32_s", MemArg),
-    op(0x00, 0x035, "i64.load32_u", MemArg),
-    op(0x00, 0x036, "i32.store", MemArg),
-    op(0x00, 0x037, "i64.store", MemArg),
-    op(0x00, 0x038, "f32.store", MemArg),
-    op(0x00, 0x039, "f64.store", MemArg),
-    op(0x00, 0x03A, "i32.store8", MemArg),
-    op(0x00, 0x03B, "i32.store16", MemArg),
-    op(0x00, 0x03C, "i64.store8", MemArg),
-    op(0x00, 0x03D, "i64.store16", MemArg),
-    op(0x00, 0x03E, "i64.store32", MemArg),
+    memory(0x00, 0x028, "i32.load", MemArg, 2),
+    memory(0x00, 0x029, "i64.load", MemArg, 3),
+    memory(0x00, 0x02A, "f32.load", MemArg, 2),
+    memory(0x00, 0x02B, "f64.load", MemArg, 3),
+    memory(0x00, 0x02C, "i32.load8_s", MemArg, 0),
+    memory(0x00, 0x02D, "i32.load8_u", MemArg, 0),
+    memory(0x00, 0x02E, "i32.load16_s", MemArg, 1),
+    memory(0x00, 0x02F, "i32.load16_u", MemArg, 1),
+    memory(0x00, 0x030, "i64.load8_s", MemArg, 0),
+    memory(0x00, 0x031, "i64.load8_u", MemArg, 0),
+    memory(0x00, 0x032, "i64.load16_s", MemArg, 1),
+    memory(0x00, 0x033, "i64.load16_u", MemArg, 1),
+    memory(0x00, 0x034, "i64.load32_s", MemArg, 2),
+    memory(0x00, 0x035, "i64.load32_u", MemArg, 2),
+    memory(0x00, 0x036, "i32.store", MemArg, 2),
+    memory(0x00, 0x037, "i64.store", MemArg, 3),
+    memory(0x00, 0x038, "f32.store", MemArg, 2),
+    memory(0x00, 0x039, "f64.store", MemArg, 3),
+    memory(0x00, 0x03A, "i32.store8", MemArg, 0),
+    memory(0x00, 0x03B, "i32.store16", MemArg, 1),
+    memory(0x00, 0x03C, "i64.store8", MemArg, 0),
+    memory(0x00, 0x03D, "i64.store16", MemArg, 1),
+    memory(0x00, 0x03E, "i64.store32", MemArg, 2),
     op(0x00, 0x03F, "memory.size", Memory),
     op(0x00, 0x040, "memory.grow", Memory),
     op(0x00, 0x041, "i32.const", I32),
@@ -312,9 +329,6 @@ pub static OPS: &[Op] = &[
     op(0x00, 0x0D4, "ref.as_non_null", None),
     op(0x00, 0x0D5, "br_on_null", Label),
     op(0x00, 0x0D6, "br_on_non_null", Label),
-    op(0xD0, 0x069, "ref.null_exn", None),
-    op(0xD0, 0x06F, "ref.null_extern", None),
-    op(0xD0, 0x070, "ref.null_func", None),
     op(0xFB, 0x000, "struct.new", Type),
     op(0xFB, 0x001, "struct.new_default", Type),
     op(0xFB, 0x002, "struct.get", TypeField),
@@ -368,20 +382,20 @@ pub static OPS: &[Op] = &[
     op(0xFC, 0x014, "i64.sub128", None),
     op(0xFC, 0x015, "i64.mul_wide_s", None),
     op(0xFC, 0x016, "i64.mul_wide_u", None),
-    op(0xFC, 0x030, "f32.load_f16", MemArg),
-    op(0xFC, 0x031, "f32.store_f16", MemArg),
-    op(0xFD, 0x000, "v128.load", MemArg),
-    op(0xFD, 0x001, "v128.load8x8_s", MemArg),
-    op(0xFD, 0x002, "v128.load8x8_u", MemArg),
-    op(0xFD, 0x003, "v128.load16x4_s", MemArg),
-    op(0xFD, 0x004, "v128.load16x4_u", MemArg),
-    op(0xFD, 0x005, "v128.load32x2_s", MemArg),
-    op(0xFD, 0x006, "v128.load32x2_u", MemArg),
-    op(0xFD, 0x007, "v128.load8_splat", MemArg),
-    op(0xFD, 0x008, "v128.load16_splat", MemArg),
-    op(0xFD, 0x009, "v128.load32_splat", MemArg),
-    op(0xFD, 0x00A, "v128.load64_splat", MemArg),
-    op(0xFD, 0x00B, "v128.store", MemArg),
+    memory(0xFC, 0x030, "f32.load_f16", MemArg, 1),
+    memory(0xFC, 0x031, "f32.store_f16", MemArg, 1),
+    memory(0xFD, 0x000, "v128.load", MemArg, 4),
+    memory(0xFD, 0x001, "v128.load8x8_s", MemArg, 3),
+    memory(0xFD, 0x002, "v128.load8x8_u", MemArg, 3),
+    memory(0xFD, 0x003, "v128.load16x4_s", MemArg, 3),
+    memory(0xFD, 0x004, "v128.load16x4_u", MemArg, 3),
+    memory(0xFD, 0x005, "v128.load32x2_s", MemArg, 3),
+    memory(0xFD, 0x006, "v128.load32x2_u", MemArg, 3),
+    memory(0xFD, 0x007, "v128.load8_splat", MemArg, 0),
+    memory(0xFD, 0x008, "v128.load16_splat", MemArg, 1),
+    memory(0xFD, 0x009, "v128.load32_splat", MemArg, 2),
+    memory(0xFD, 0x00A, "v128.load64_splat", MemArg, 3),
+    memory(0xFD, 0x00B, "v128.store", MemArg, 4),
     op(0xFD, 0x00C, "v128.const", V128),
     op(0xFD, 0x00D, "i8x16.shuffle", Shuffle),
     op(0xFD, 0x00E, "i8x16.swizzle", None),
@@ -454,16 +468,16 @@ pub static OPS: &[Op] = &[
     op(0xFD, 0x051, "v128.xor", None),
     op(0xFD, 0x052, "v128.bitselect", None),
     op(0xFD, 0x053, "v128.any_true", None),
-    op(0xFD, 0x054, "v128.load8_lane", MemArgLane),
-    op(0xFD, 0x055, "v128.load16_lane", MemArgLane),
-    op(0xFD, 0x056, "v128.load32_lane", MemArgLane),
-    op(0xFD, 0x057, "v128.load64_lane", MemArgLane),
-    op(0xFD, 0x058, "v128.store8_lane", MemArgLane),
-    op(0xFD, 0x059, "v128.store16_lane", MemArgLane),
-    op(0xFD, 0x05A, "v128.store32_lane", MemArgLane),
-    op(0xFD, 0x05B, "v128.store64_lane", MemArgLane),
-    op(0xFD, 0x05C, "v128.load32_zero", MemArg),
-    op(0xFD, 0x05D, "v128.load64_zero", MemArg),
+    memory(0xFD, 0x054, "v128.load8_lane", MemArgLane, 0),
+    memory(0xFD, 0x055, "v128.load16_lane", MemArgLane, 1),
+    memory(0xFD, 0x056, "v128.load32_lane", MemArgLane, 2),
+    memory(0xFD, 0x057, "v128.load64_lane", MemArgLane, 3),
+    memory(0xFD, 0x058, "v128.store8_lane", MemArgLane, 0),
+    memory(0xFD, 0x059, "v128.store16_lane", MemArgLane, 1),
+    memory(0xFD, 0x05A, "v128.store32_lane", MemArgLane, 2),
+    memory(0xFD, 0x05B, "v128.store64_lane", MemArgLane, 3),
+    memory(0xFD, 0x05C, "v128.load32_zero", MemArg, 2),
+    memory(0xFD, 0x05D, "v128.load64_zero", MemArg, 3),
     op(0xFD, 0x05E, "f32x4.demote_f64x2_zero", None),
     op(0xFD, 0x05F, "f64x2.promote_low_f32x4", None),
     op(0xFD, 0x060, "i8x16.abs", None),
@@ -659,81 +673,192 @@ pub static OPS: &[Op] = &[
     op(0xFD, 0x14B, "f32x4.promote_low_f16x8", None),
     op(0xFD, 0x14E, "f16x8.madd", None),
     op(0xFD, 0x14F, "f16x8.nmadd", None),
-    op(0xFE, 0x000, "memory.atomic.notify", MemArg),
-    op(0xFE, 0x001, "memory.atomic.wait32", MemArg),
-    op(0xFE, 0x002, "memory.atomic.wait64", MemArg),
+    memory(0xFE, 0x000, "memory.atomic.notify", MemArg, 2),
+    memory(0xFE, 0x001, "memory.atomic.wait32", MemArg, 2),
+    memory(0xFE, 0x002, "memory.atomic.wait64", MemArg, 3),
     op(0xFE, 0x003, "atomic.fence", Fence),
-    op(0xFE, 0x010, "i32.atomic.load", MemArg),
-    op(0xFE, 0x011, "i64.atomic.load", MemArg),
-    op(0xFE, 0x012, "i32.atomic.load8_u", MemArg),
-    op(0xFE, 0x013, "i32.atomic.load16_u", MemArg),
-    op(0xFE, 0x014, "i64.atomic.load8_u", MemArg),
-    op(0xFE, 0x015, "i64.atomic.load16_u", MemArg),
-    op(0xFE, 0x016, "i64.atomic.load32_u", MemArg),
-    op(0xFE, 0x017, "i32.atomic.store", MemArg),
-    op(0xFE, 0x018, "i64.atomic.store", MemArg),
-    op(0xFE, 0x019, "i32.atomic.store8", MemArg),
-    op(0xFE, 0x01A, "i32.atomic.store16", MemArg),
-    op(0xFE, 0x01B, "i64.atomic.store8", MemArg),
-    op(0xFE, 0x01C, "i64.atomic.store16", MemArg),
-    op(0xFE, 0x01D, "i64.atomic.store32", MemArg),
-    op(0xFE, 0x01E, "i32.atomic.rmw.add", MemArg),
-    op(0xFE, 0x01F, "i64.atomic.rmw.add", MemArg),
-    op(0xFE, 0x020, "i32.atomic.rmw8.add_u", MemArg),
-    op(0xFE, 0x021, "i32.atomic.rmw16.add_u", MemArg),
-    op(0xFE, 0x022, "i64.atomic.rmw8.add_u", MemArg),
-    op(0xFE, 0x023, "i64.atomic.rmw16.add_u", MemArg),
-    op(0xFE, 0x024, "i64.atomic.rmw32.add_u", MemArg),
-    op(0xFE, 0x025, "i32.atomic.rmw.sub", MemArg),
-    op(0xFE, 0x026, "i64.atomic.rmw.sub", MemArg),
-    op(0xFE, 0x027, "i32.atomic.rmw8.sub_u", MemArg),
-    op(0xFE, 0x028, "i32.atomic.rmw16.sub_u", MemArg),
-    op(0xFE, 0x029, "i64.atomic.rmw8.sub_u", MemArg),
-    op(0xFE, 0x02A, "i64.atomic.rmw16.sub_u", MemArg),
-    op(0xFE, 0x02B, "i64.atomic.rmw32.sub_u", MemArg),
-    op(0xFE, 0x02C, "i32.atomic.rmw.and", MemArg),
-    op(0xFE, 0x02D, "i64.atomic.rmw.and", MemArg),
-    op(0xFE, 0x02E, "i32.atomic.rmw8.and_u", MemArg),
-    op(0xFE, 0x02F, "i32.atomic.rmw16.and_u", MemArg),
-    op(0xFE, 0x030, "i64.atomic.rmw8.and_u", MemArg),
-    op(0xFE, 0x031, "i64.atomic.rmw16.and_u", MemArg),
-    op(0xFE, 0x032, "i64.atomic.rmw32.and_u", MemArg),
-    op(0xFE, 0x033, "i32.atomic.rmw.or", MemArg),
-    op(0xFE, 0x034, "i64.atomic.rmw.or", MemArg),
-    op(0xFE, 0x035, "i32.atomic.rmw8.or_u", MemArg),
-    op(0xFE, 0x036, "i32.atomic.rmw16.or_u", MemArg),
-    op(0xFE, 0x037, "i64.atomic.rmw8.or_u", MemArg),
-    op(0xFE, 0x038, "i64.atomic.rmw16.or_u", MemArg),
-    op(0xFE, 0x039, "i64.atomic.rmw32.or_u", MemArg),
-    op(0xFE, 0x03A, "i32.atomic.rmw.xor", MemArg),
-    op(0xFE, 0x03B, "i64.atomic.rmw.xor", MemArg),
-    op(0xFE, 0x03C, "i32.atomic.rmw8.xor_u", MemArg),
-    op(0xFE, 0x03D, "i32.atomic.rmw16.xor_u", MemArg),
-    op(0xFE, 0x03E, "i64.atomic.rmw8.xor_u", MemArg),
-    op(0xFE, 0x03F, "i64.atomic.rmw16.xor_u", MemArg),
-    op(0xFE, 0x040, "i64.atomic.rmw32.xor_u", MemArg),
-    op(0xFE, 0x041, "i32.atomic.rmw.xchg", MemArg),
-    op(0xFE, 0x042, "i64.atomic.rmw.xchg", MemArg),
-    op(0xFE, 0x043, "i32.atomic.rmw8.xchg_u", MemArg),
-    op(0xFE, 0x044, "i32.atomic.rmw16.xchg_u", MemArg),
-    op(0xFE, 0x045, "i64.atomic.rmw8.xchg_u", MemArg),
-    op(0xFE, 0x046, "i64.atomic.rmw16.xchg_u", MemArg),
-    op(0xFE, 0x047, "i64.atomic.rmw32.xchg_u", MemArg),
-    op(0xFE, 0x048, "i32.atomic.rmw.cmpxchg", MemArg),
-    op(0xFE, 0x049, "i64.atomic.rmw.cmpxchg", MemArg),
-    op(0xFE, 0x04A, "i32.atomic.rmw8.cmpxchg_u", MemArg),
-    op(0xFE, 0x04B, "i32.atomic.rmw16.cmpxchg_u", MemArg),
-    op(0xFE, 0x04C, "i64.atomic.rmw8.cmpxchg_u", MemArg),
-    op(0xFE, 0x04D, "i64.atomic.rmw16.cmpxchg_u", MemArg),
-    op(0xFE, 0x04E, "i64.atomic.rmw32.cmpxchg_u", MemArg),
+    memory(0xFE, 0x010, "i32.atomic.load", MemArg, 2),
+    memory(0xFE, 0x011, "i64.atomic.load", MemArg, 3),
+    memory(0xFE, 0x012, "i32.atomic.load8_u", MemArg, 0),
+    memory(0xFE, 0x013, "i32.atomic.load16_u", MemArg, 1),
+    memory(0xFE, 0x014, "i64.atomic.load8_u", MemArg, 0),
+    memory(0xFE, 0x015, "i64.atomic.load16_u", MemArg, 1),
+    memory(0xFE, 0x016, "i64.atomic.load32_u", MemArg, 2),
+    memory(0xFE, 0x017, "i32.atomic.store", MemArg, 2),
+    memory(0xFE, 0x018, "i64.atomic.store", MemArg, 3),
+    memory(0xFE, 0x019, "i32.atomic.store8", MemArg, 0),
+    memory(0xFE, 0x01A, "i32.atomic.store16", MemArg, 1),
+    memory(0xFE, 0x01B, "i64.atomic.store8", MemArg, 0),
+    memory(0xFE, 0x01C, "i64.atomic.store16", MemArg, 1),
+    memory(0xFE, 0x01D, "i64.atomic.store32", MemArg, 2),
+    memory(0xFE, 0x01E, "i32.atomic.rmw.add", MemArg, 2),
+    memory(0xFE, 0x01F, "i64.atomic.rmw.add", MemArg, 3),
+    memory(0xFE, 0x020, "i32.atomic.rmw8.add_u", MemArg, 0),
+    memory(0xFE, 0x021, "i32.atomic.rmw16.add_u", MemArg, 1),
+    memory(0xFE, 0x022, "i64.atomic.rmw8.add_u", MemArg, 0),
+    memory(0xFE, 0x023, "i64.atomic.rmw16.add_u", MemArg, 1),
+    memory(0xFE, 0x024, "i64.atomic.rmw32.add_u", MemArg, 2),
+    memory(0xFE, 0x025, "i32.atomic.rmw.sub", MemArg, 2),
+    memory(0xFE, 0x026, "i64.atomic.rmw.sub", MemArg, 3),
+    memory(0xFE, 0x027, "i32.atomic.rmw8.sub_u", MemArg, 0),
+    memory(0xFE, 0x028, "i32.atomic.rmw16.sub_u", MemArg, 1),
+    memory(0xFE, 0x029, "i64.atomic.rmw8.sub_u", MemArg, 0),
+    memory(0xFE, 0x02A, "i64.atomic.rmw16.sub_u", MemArg, 1),
+    memory(0xFE, 0x02B, "i64.atomic.rmw32.sub_u", MemArg, 2),
+    memory(0xFE, 0x02C, "i32.atomic.rmw.and", MemArg, 2),
+    memory(0xFE, 0x02D, "i64.atomic.rmw.and", MemArg, 3),
+    memory(0xFE, 0x02E, "i32.atomic.rmw8.and_u", MemArg, 0),
+    memory(0xFE, 0x02F, "i32.atomic.rmw16.and_u", MemArg, 1),
+    memory(0xFE, 0x030, "i64.atomic.rmw8.and_u", MemArg, 0),
+    memory(0xFE, 0x031, "i64.atomic.rmw16.and_u", MemArg, 1),
+    memory(0xFE, 0x032, "i64.atomic.rmw32.and_u", MemArg, 2),
+    memory(0xFE, 0x033, "i32.atomic.rmw.or", MemArg, 2),
+    memory(0xFE, 0x034, "i64.atomic.rmw.or", MemArg, 3),
+    memory(0xFE, 0x035, "i32.atomic.rmw8.or_u", MemArg, 0),
+    memory(0xFE, 0x036, "i32.atomic.rmw16.or_u", MemArg, 1),
+    memory(0xFE, 0x037, "i64.atomic.rmw8.or_u", MemArg, 0),
+    memory(0xFE, 0x038, "i64.atomic.rmw16.or_u", MemArg, 1),
+    memory(0xFE, 0x039, "i64.atomic.rmw32.or_u", MemArg, 2),
+    memory(0xFE, 0x03A, "i32.atomic.rmw.xor", MemArg, 2),
+    memory(0xFE, 0x03B, "i64.atomic.rmw.xor", MemArg, 3),
+    memory(0xFE, 0x03C, "i32.atomic.rmw8.xor_u", MemArg, 0),
+    memory(0xFE, 0x03D, "i32.atomic.rmw16.xor_u", MemArg, 1),
+    memory(0xFE, 0x03E, "i64.atomic.rmw8.xor_u", MemArg, 0),
+    memory(0xFE, 0x03F, "i64.atomic.rmw16.xor_u", MemArg, 1),
+    memory(0xFE, 0x040, "i64.atomic.rmw32.xor_u", MemArg, 2),
+    memory(0xFE, 0x041, "i32.atomic.rmw.xchg", MemArg, 2),
+    memory(0xFE, 0x042, "i64.atomic.rmw.xchg", MemArg, 3),
+    memory(0xFE, 0x043, "i32.atomic.rmw8.xchg_u", MemArg, 0),
+    memory(0xFE, 0x044, "i32.atomic.rmw16.xchg_u", MemArg, 1),
+    memory(0xFE, 0x045, "i64.atomic.rmw8.xchg_u", MemArg, 0),
+    memory(0xFE, 0x046, "i64.atomic.rmw16.xchg_u", MemArg, 1),
+    memory(0xFE, 0x047, "i64.atomic.rmw32.xchg_u", MemArg, 2),
+    memory(0xFE, 0x048, "i32.atomic.rmw.cmpxchg", MemArg, 2),
+    memory(0xFE, 0x049, "i64.atomic.rmw.cmpxchg", MemArg, 3),
+    memory(0xFE, 0x04A, "i32.atomic.rmw8.cmpxchg_u", MemArg, 0),
+    memory(0xFE, 0x04B, "i32.atomic.rmw16.cmpxchg_u", MemArg, 1),
+    memory(0xFE, 0x04C, "i64.atomic.rmw8.cmpxchg_u", MemArg, 0),
+    memory(0xFE, 0x04D, "i64.atomic.rmw16.cmpxchg_u", MemArg, 1),
+    memory(0xFE, 0x04E, "i64.atomic.rmw32.cmpxchg_u", MemArg, 2),
     op(0xFE, 0x0FF, "compiler_fence", None),
 ];
 
+/// The number of opcodes.
+pub const OPCODE_COUNT: usize = TABLE.len();
+
+const _: () = assert!(OPCODE_COUNT <= u16::MAX as usize);
+
+/// An opcode: which instruction an instruction is. A number, dense from 0
+/// in the order of [`OPS`] (by prefix, then opcode).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Opcode(u16);
+
+impl core::fmt::Debug for Opcode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The index in [`OPS`] of each one-byte opcode (`u16::MAX`: none).
+static ONE_BYTE: [u16; 256] = one_byte();
+
+#[allow(clippy::cast_possible_truncation)] // (OPCODE_COUNT fits: asserted.)
+const fn one_byte() -> [u16; 256] {
+    let mut t = [u16::MAX; 256];
+    let mut i = 0;
+    while i < TABLE.len() {
+        if TABLE[i].prefix == 0 {
+            t[TABLE[i].code as usize] = i as u16;
+        }
+        i += 1;
+    }
+    t
+}
+
+impl Opcode {
+    /// The instruction with this prefix (0 for none) and opcode.
+    #[inline]
+    pub fn new(prefix: u8, code: u32) -> Option<Opcode> {
+        if prefix == 0 {
+            let i = *ONE_BYTE.get(usize::try_from(code).ok()?)?;
+            return (i != u16::MAX).then_some(Opcode(i));
+        }
+        let i = OPS
+            .binary_search_by(|o| (o.prefix, o.code).cmp(&(prefix, code)))
+            .ok()?;
+        // (Below OPCODE_COUNT, which fits: asserted.)
+        u16::try_from(i).ok().map(Opcode)
+    }
+
+    /// The opcode numbered `index` ([`index`](turbonop_isa::Opcode::index)).
+    #[inline]
+    pub fn from_index(index: u32) -> Option<Opcode> {
+        let i = u16::try_from(index).ok()?;
+        (usize::from(i) < OPCODE_COUNT).then_some(Opcode(i))
+    }
+
+    /// Every opcode, in order.
+    pub fn all() -> impl Iterator<Item = Opcode> {
+        (0..OPCODE_COUNT).filter_map(|i| u16::try_from(i).ok().map(Opcode))
+    }
+
+    /// Its entry in [`OPS`].
+    #[inline]
+    pub fn op(self) -> &'static Op {
+        // (Every opcode is an index into OPS: made only so.)
+        &OPS[usize::from(self.0)]
+    }
+
+    /// Its prefix byte (0 for none).
+    #[inline]
+    pub fn prefix(self) -> u8 {
+        self.op().prefix
+    }
+
+    /// Its opcode (after the prefix).
+    #[inline]
+    pub fn code(self) -> u32 {
+        self.op().code
+    }
+
+    /// Its name, as the text format writes it.
+    #[inline]
+    pub fn name(self) -> &'static str {
+        self.op().name
+    }
+
+    /// What follows it.
+    #[inline]
+    pub fn kind(self) -> Kind {
+        self.op().kind
+    }
+
+    /// A memory instruction's natural alignment (log2 bytes); 0 for
+    /// others.
+    #[inline]
+    pub fn natural_alignment(self) -> u32 {
+        u32::from(self.op().alignment)
+    }
+}
+
+impl turbonop_isa::Opcode for Opcode {
+    #[allow(clippy::cast_possible_truncation)]
+    const COUNT: u32 = OPCODE_COUNT as u32;
+
+    #[inline]
+    fn index(self) -> u32 {
+        u32::from(self.0)
+    }
+
+    #[inline]
+    fn mnemonic(self) -> &'static str {
+        self.name()
+    }
+}
+
 /// The instruction with this prefix (0 for none) and opcode.
 pub fn lookup(prefix: u8, code: u32) -> Option<&'static Op> {
-    OPS.binary_search_by(|o| (o.prefix, o.code).cmp(&(prefix, code)))
-        .ok()
-        .map(|i| &OPS[i])
+    Opcode::new(prefix, code).map(Opcode::op)
 }
 
 /// The prefixes of multi-byte opcodes.

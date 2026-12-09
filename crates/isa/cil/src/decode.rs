@@ -157,6 +157,24 @@ pub fn decode(bytes: &[u8]) -> Result<EncodedInstruction, DecodeFailure> {
 }
 
 impl EncodedInstruction {
+    /// `opcode`'s instruction of these head bytes (its opcode's and
+    /// operand's: at most [`MAX_HEAD`]) and whole length.
+    pub(crate) fn from_head(opcode: Opcode, head: &[u8], len: u32) -> Self {
+        let mut i = EncodedInstruction {
+            head: [0; MAX_HEAD],
+            head_len: 0,
+            opcode,
+            len,
+        };
+        let n = head.len().min(MAX_HEAD);
+        i.head[..n].copy_from_slice(&head[..n]);
+        #[allow(clippy::cast_possible_truncation)] // (At most `MAX_HEAD`.)
+        {
+            i.head_len = n as u8;
+        }
+        i
+    }
+
     /// Its opcode.
     #[inline]
     pub fn opcode(&self) -> Opcode {

@@ -22,3 +22,7 @@ workspace = true
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
 turbonop-arm32.workspace = true
+turbonop-cil.workspace = true
+turbonop-clr.workspace = true
+turbonop-wasm.workspace = true
+turbonop-wasm-isa.workspace = true

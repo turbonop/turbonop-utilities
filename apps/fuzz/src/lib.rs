@@ -1103,6 +1103,118 @@ fn round_trip<I: turbonop_isa::Encode<Context = ()>>(isa: &I, bytes: &[u8], at: 
     let _ = isa.encode(&(), &m, at, &turbonop_isa::Unresolved, &mut out, |_| {});
 }
 
+/// Code's instructions, each with its place: decoded from the start of
+/// `data` (at most 64 KiB of it) as far as they decode.
+fn walk<I: turbonop_isa::Isa>(
+    isa: &I,
+    cx: &I::Context,
+    data: &[u8],
+    base: u64,
+    mut f: impl FnMut(&I::EncodedInstruction, &[u8], u64),
+) {
+    let data = &data[..data.len().min(64 << 10)];
+    let mut at = 0;
+    while at < data.len() {
+        let place = base.wrapping_add(at as u64);
+        let Ok(i) = isa.decode(cx, &data[at..], place) else {
+            at += 1;
+            continue;
+        };
+        let len = I::len(&i).max(1);
+        f(&i, &data[at..at + len.min(data.len() - at)], place);
+        at += len;
+    }
+}
+
+/// WebAssembly's encoder: every instruction of the bytes as a function's
+/// code encodes back to its bytes (its LEB128s at their widths), elsewhere
+/// and unresolved too; built again from its operands, it encodes
+/// canonically and decodes back to them.
+fn wasm_encode(data: &[u8], _: &Scratch) {
+    use turbonop_isa::{Encode, Isa, Numeric, Unresolved};
+    use turbonop_wasm_isa::{MachineInstruction, Wasm};
+    let base = 0x1000;
+    let cx = Wasm.context(&data[..data.len().min(64 << 10)], base);
+    let mut out = Vec::new();
+    walk(&Wasm, &cx, data, base, |i, bytes, place| {
+        if cx.bytes(i, place).is_none() {
+            // A long instruction the scan didn't reach (past the end, or
+            // a byte that didn't decode): its head only, which doesn't
+            // encode.
+            return;
+        }
+        let m = Wasm.machine_instruction(&cx, i, place, &Numeric);
+        out.clear();
+        out.resize(m.len().max(Wasm::MAX_LENGTH), 0);
+        let e = Wasm
+            .encode(&cx, &m, place, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(&out[..e.len()], bytes, "{m:?} encodes to other bytes");
+        let _ = Wasm.encode(
+            &cx,
+            &m,
+            place.wrapping_add(0x10_0000),
+            &Numeric,
+            &mut out,
+            |_| {},
+        );
+        let _ = Wasm.encode(&cx, &m, place, &Unresolved, &mut out, |_| {});
+        let operands = m.operands();
+        let c = MachineInstruction::new(m.opcode(), &operands)
+            .unwrap_or_else(|e| panic!("{m:?} doesn't build again: {e}"));
+        assert_eq!(c.operands(), operands, "{m:?}");
+        assert!(c.len() <= m.len(), "{m:?}: canonical {c:?} longer");
+        let mut back = c.clone();
+        back.set_encoding(&m.encoding());
+        assert_eq!(back.bytes(), m.bytes(), "{m:?}: its encoding chosen again");
+    });
+}
+
+/// CIL's encoder: every instruction of the bytes as a method's code
+/// encodes back to its bytes (a `switch` its targets too), elsewhere and
+/// unresolved too; built again from its operand, it is the same.
+fn cil_encode(data: &[u8], _: &Scratch) {
+    use turbonop_cil::{Cil, MachineInstruction, OperandKind};
+    use turbonop_isa::{Encode, Isa, Numeric, Unresolved};
+    let base = 0x1000;
+    let cx = Cil.context(&data[..data.len().min(64 << 10)], base);
+    let mut out = Vec::new();
+    walk(&Cil, &cx, data, base, |i, bytes, place| {
+        if i.opcode().operand() == OperandKind::Switch && cx.switch_targets(place).is_none() {
+            // A switch the scan didn't find (out of its step): its targets
+            // unknown, it doesn't encode.
+            return;
+        }
+        let m = Cil.machine_instruction(&cx, i, place, &Numeric);
+        out.clear();
+        out.resize(bytes.len().max(Cil::MAX_LENGTH), 0);
+        let e = Cil
+            .encode(&cx, &m, place, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(
+            &out[..e.len() as usize],
+            bytes,
+            "{m:?} encodes to other bytes"
+        );
+        let _ = Cil.encode(
+            &cx,
+            &m,
+            place.wrapping_add(0x10_0000),
+            &Numeric,
+            &mut out,
+            |_| {},
+        );
+        let _ = Cil.encode(&cx, &m, place, &Unresolved, &mut out, |_| {});
+        let c = if m.opcode().operand() == OperandKind::Switch {
+            MachineInstruction::switch(m.targets())
+        } else {
+            MachineInstruction::new(m.opcode(), m.operand())
+                .unwrap_or_else(|e| panic!("{m:?} doesn't build again: {e}"))
+        };
+        assert_eq!(c, m, "built again");
+    });
+}
+
 /// The TableGen family's encoders: every instruction that decodes (in each
 /// configuration, at every offset) encodes back to its bytes; and machine
 /// instructions built from the bytes (an opcode, then operands) don't panic
@@ -1437,6 +1549,18 @@ pub const TARGETS: &[Target] = &[
         about: "the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: exact round trips, and machine instructions from bytes",
         seeds: is_code,
         run: tablegen_encode,
+    },
+    Target {
+        name: "wasm-encode",
+        about: "the WebAssembly encoder: exact round trips, canonical encodings, encoding choices",
+        seeds: is_code,
+        run: wasm_encode,
+    },
+    Target {
+        name: "cil-encode",
+        about: "the CIL encoder: exact round trips (switch tables too), machine instructions built again",
+        seeds: is_code,
+        run: cil_encode,
     },
     Target {
         name: "arm64",

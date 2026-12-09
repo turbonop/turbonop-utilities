@@ -3,4 +3,6 @@
 use turbonop_global_alloc as _;
 
 mod code;
+mod encode;
 mod objdump;
+mod representative;

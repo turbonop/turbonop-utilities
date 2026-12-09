@@ -8,7 +8,7 @@ use turbonop_wasm_isa::ops;
 
 fn text(bytes: &[u8]) -> String {
     let i = decode(bytes).unwrap();
-    assert_eq!(i.len, bytes.len(), "{bytes:02x?}: length");
+    assert_eq!(i.len(), bytes.len(), "{bytes:02x?}: length");
     i.to_string()
 }
 
@@ -212,7 +212,7 @@ fn locals_and_listing() {
 
 #[test]
 fn nesting_for_indentation() {
-    let op = |b: &[u8]| decode(b).unwrap().op;
+    let op = |b: &[u8]| decode(b).unwrap().opcode();
     assert_eq!(nesting(op(&[0x02, 0x40])), 1);
     assert_eq!(nesting(op(&[0x0B])), -1);
     assert_eq!(nesting(op(&[0x01])), 0);
@@ -239,7 +239,8 @@ fn natural_alignments() {
         ("i32.atomic.store", 2),
         ("memory.atomic.wait64", 3),
     ] {
-        assert_eq!(natural_align(name), align, "{name}");
+        let op = ops::Opcode::all().find(|o| o.name() == name).unwrap();
+        assert_eq!(op.natural_alignment(), align, "{name}");
     }
 }
 
@@ -296,7 +297,7 @@ fn random_bytes_never_panic() {
         }
         let n = 1 + (round % buf.len());
         if let Ok(i) = decode(&buf[..n]) {
-            assert!(i.len <= n);
+            assert!(i.len() <= n);
             let _ = i.to_string();
             decoded += 1;
         }

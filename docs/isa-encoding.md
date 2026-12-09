@@ -603,10 +603,13 @@ Where it differs from the plan above, and why:
   (`Operands`: up to five by value, a slice by `Deref`); decoding runs the
   same operand code without building them, only checking them and
   finding the immediates. `flow` and `branch_target` read the target from
-  the last bytes. Decoding is ~15% faster than before step 3 (edgehtml.dll's
-  `.text`, alternated processes: laptop 51.9 vs 61.4 ns best, ThreadRipper
-  under load 204.6 vs 240.9); asking each instruction's operands costs
-  what reading them from the bytes does (~25 ns on the laptop).
+  the last bytes. Decoding is 16–19% faster than before step 3
+  (edgehtml.dll's `.text`, 5.8 million instructions, alternated
+  processes, best of 60 sweeps: laptop 48.5 vs 59.6 ns, ThreadRipper
+  under other jobs' load 202.6 vs 241.3), and asking each one's flow 11%;
+  asking each one's operands costs reading them from the bytes, which
+  decoding then building them cost less: 29% more than before (313.9 vs
+  243.2 on the ThreadRipper).
 - **`MachineInstruction` is 128 bytes**, not 64: its numbers (at most two:
   a displacement and an immediate, two immediates, a far pointer's parts)
   are packed (20 bytes each, not a `Reference`'s 40: every referent and

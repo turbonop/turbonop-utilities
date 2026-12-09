@@ -587,17 +587,35 @@ configuration; llvm-mc on samples.
   decoder does (`dext`/`dins` by the word, microMIPS R6's compact branches
   by their fields). Each query decodes once (flow only for an
   instruction that may transfer control).
-- **Throughput** (`turbonop-isa-any`'s `examples/tablegen_throughput.rs`:
-  random words, the best of 2×9 runs on the laptop, ns per word, before →
-  after). Decoding is faster (it no longer keeps 8 operands, 160 bytes):
-  RV64 47.5 → 42.1, LA64 28.2 → 23.9, PPC64LE 47.6 → 40.0, PPC32BE 50.2 →
-  40.3, MIPS32R2BE 51.9 → 48.8, MIPS64R6 52.8 → 49.1, microMIPS 54.5 →
-  51.6. Decoding then asking flow, operands and registers is slower, each
-  query decoding the operands again (some 20 ns of dependent table loads):
-  RV64 123 → 150, LA64 59 → 68, PPC64LE 127 → 146, PPC32BE 116 → 143,
-  MIPS32R2BE 107 → 135, MIPS64R6 105 → 150, microMIPS 118 → 159. To win it
-  back: a denser per-instruction operand program from the generator, or
-  queries that share one decoding.
+- **Throughput**, measured against main before the change
+  (`turbonop-isa-any`'s `examples/tablegen_throughput.rs`: 500,000 random
+  words, each decoded, then asked one query; the best of 3×3 runs (5×3
+  for MIPS32 and microMIPS) on the
+  laptop, before and after alternating; ns per word): every query is as
+  fast or faster on every ISA. Decoding keeps only the instruction (its
+  operands checked into a local array, not kept), so it is 8–21% faster.
+  A query decodes the operands again, but cheaply: without the checks
+  decoding made (`redecode_into`: each kind's value straight from its
+  fields), in place (`decoded_into`, `Instruction::empty`: no copy of the
+  152-byte view, whose `memcpy` after narrow stores cost more than the
+  decoding), and only where the query needs operands (memory only for
+  loads and stores, assignments only where the tables have some; flow only
+  for what may transfer control; MIPS's by-hand decodings by a bitmap
+  first). That the fast path gives what the checked one does is tested
+  on every sampled word.
+
+  | | decode | +flow | +operands | +registers | +sets | +memory | +assign | +format |
+  |---|---|---|---|---|---|---|---|---|
+  | RV64 | 46.8 → 38.6 | 53.7 → 46.5 | 80.5 → 71.2 | 74.0 → 68.1 | 67.2 → 60.4 | 53.7 → 47.3 | 101.9 → 90.4 | 204.7 → 198.6 |
+  | LA64 | 26.1 → 21.3 | 31.4 → 25.5 | 41.7 → 34.9 | 40.4 → 34.9 | 34.0 → 30.0 | 29.4 → 23.9 | 39.8 → 31.5 | 83.7 → 83.5 |
+  | PPC64LE | 42.8 → 33.7 | 50.5 → 35.7 | 81.8 → 71.6 | 72.0 → 66.5 | 61.7 → 58.2 | 54.6 → 46.7 | 73.7 → 62.5 | 256.3 → 253.4 |
+  | PPC32BE | 42.1 → 35.1 | 49.6 → 37.0 | 80.2 → 72.2 | 71.7 → 66.8 | 59.4 → 58.3 | 52.1 → 47.4 | 72.7 → 62.4 | 254.8 → 251.8 |
+  | MIPS32R2BE | 50.3 → 43.4 | 60.4 → 51.2 | 77.1 → 69.3 | 71.4 → 67.9 | 62.1 → 57.3 | 60.2 → 53.8 | 75.0 → 63.9 | 184.0 → 180.7 |
+  | MIPS64R6 | 53.0 → 44.9 | 62.5 → 53.8 | 80.1 → 70.1 | 75.8 → 69.9 | 63.9 → 60.2 | 60.4 → 53.6 | 78.4 → 65.9 | 190.9 → 188.5 |
+  | microMIPS | 52.5 → 44.5 | 63.7 → 51.6 | 84.1 → 74.3 | 75.9 → 74.7 | 65.1 → 61.5 | 61.3 → 53.2 | 80.0 → 69.3 | 194.0 → 182.7 |
+
+  The laptop's runs vary by some 5%; the smallest margins (text, and
+  microMIPS's registers) are within it, every other well outside.
 - **The encoder** (`turbonop_tablegen::encode`) inverts each `Decode`
   kind (`invert`), places the value in the operand's fields, and requires
   the word to decode back as the same instruction to the same operands

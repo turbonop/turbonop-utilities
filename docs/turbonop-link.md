@@ -585,6 +585,24 @@ lists every COFF group with its address and size) and by experiment:
     only `:NO`. A `/WHOLEARCHIVE` library not found is LNK1356.
   - `/DEPENDENTLOADFLAG`: written to the load configuration's
     DependentLoadFlags; with none, LNK4266.
+  - Checked against each other, after the options are read: a DLL
+    ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each, after
+    `/ALIGN`'s LNK4108; an x64 DLL stays large-address aware), and
+    `/ALLOWISOLATION` in any form ends the link (LNK1295); `/DELAYSIGN`
+    without `/KEYFILE` or `/KEYCONTAINER` is LNK1220; `/SAFESEH` on x64,
+    LNK1246. `/ENTRY` with `/NOENTRY` is still looked up (LNK2001), as an
+    `/INCLUDE`.
+  - `/LINKREPRO`, `/LINKREPROTARGET` and `/LINKREPROFULLPATHRSP` without a
+    value are unknown (LNK4044); empty, `/LINKREPRO` is LNK4046 and
+    ignored, `/LINKREPROFULLPATHRSP` LNK1104 (the current directory).
+- **`/STUB:file`:** the file (at least 64 bytes, "MZ" first, else
+  LNK1132; LNK1104 if it can't be read) is the image's DOS header and
+  stub, padded to 8 bytes, its `e_lfanew` set; the Rich header follows it,
+  its checksum starting from the padded length and taking the stub's
+  bytes as given (its own `e_lfanew` too). Relocations starting before
+  0x40 are LNK4060 ("missing full MS-DOS header"). Each message is about
+  the file as given. An incremental relink of an image with another stub
+  is a full one.
 - **The manifest.** None by default (an EXE's or a DLL's, `/DEBUG` or
   not); but a `/MANIFESTDEPENDENCY` (an object's directive too) without
   `/MANIFEST` writes one beside the image, unless `/MANIFEST:NO`.

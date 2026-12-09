@@ -718,6 +718,9 @@ pub struct Config {
     pub safe_seh: Option<bool>,
     /// `/STUB`.
     pub stub: Option<PathBuf>,
+    /// `/STUB`'s file, read (by the link) and padded to 8 bytes: the
+    /// image's DOS header and stub, as given.
+    pub stub_image: Option<Vec<u8>>,
     /// `/SWAPRUN:CD`, `/SWAPRUN:NET`.
     pub swap_run_cd: bool,
     /// `/SWAPRUN:NET`.
@@ -902,6 +905,7 @@ impl Default for Config {
             pdb_inject_map: false,
             safe_seh: None,
             stub: None,
+            stub_image: None,
             swap_run_cd: false,
             swap_run_net: false,
             release: false,
@@ -1325,6 +1329,7 @@ const YES_OR_NO: &[&str] = &[
     "safeseh",
     "time",
     "tsaware",
+    "winmddelaysign",
 ];
 
 /// The options whose value `link.exe` 14.52 reads as a number (one it
@@ -1645,6 +1650,7 @@ const IGNORED: &[&str] = &[
     "iltcgwarningoff",
     "keycontainer",
     "keyfile",
+    "lowmemory",
     "midl",
     "noassembly",
     "novcfeature",
@@ -1764,6 +1770,48 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         diags.push(Diagnostic::Warning(
             4108,
             "/ALIGN specified without /DRIVER; image may not run".to_owned(),
+        ));
+    }
+    // Options a DLL ignores (LNK4075) or rules out (LNK1295, the link
+    // ends), and `/DELAYSIGN` with no key (LNK1220): link.exe's, after the
+    // options are read.
+    let given = |option: &str| {
+        args.iter().any(|a| {
+            matches!(a, Arg::Option { name, value }
+                if name == option && value.as_deref().is_none_or(|v| !v.eq_ignore_ascii_case("no")))
+        })
+    };
+    let given_at_all = |option: &str| {
+        args.iter()
+            .any(|a| matches!(a, Arg::Option { name, .. } if name == option))
+    };
+    if c.dll {
+        if c.ts_aware == Some(true) {
+            c.ts_aware = None;
+            diags.push(Diagnostic::Warning(
+                4075,
+                "ignoring '/TSAWARE' due to '/DLL' specification".to_owned(),
+            ));
+        }
+        if c.large_address_aware == Some(false) {
+            c.large_address_aware = None;
+            diags.push(Diagnostic::Warning(
+                4075,
+                "ignoring '/LARGEADDRESSAWARE:NO' due to '/DLL' specification".to_owned(),
+            ));
+        }
+        if given_at_all("allowisolation") {
+            diags.push(Diagnostic::Fatal(
+                1295,
+                "'/ALLOWISOLATION' not compatible with '/DLL' specification; link without '/ALLOWISOLATION'"
+                    .to_owned(),
+            ));
+        }
+    }
+    if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
+        diags.push(Diagnostic::Fatal(
+            1220,
+            "'/DELAYSIGN' requires '/KEYFILE' or '/KEYCONTAINER' specification".to_owned(),
         ));
     }
     c
@@ -2250,12 +2298,13 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some("nobind") => c.delay_nobind = true,
             _ => bad(d),
         },
-        "dependentloadflag" => match value
-            .and_then(parse_number)
-            .and_then(|n| u16::try_from(n).ok())
-        {
-            Some(n) => c.dependent_load_flag = Some(n),
-            None => bad(d),
+        // (A list: LNK1117; a number not 16 bits, LNK1147.)
+        "dependentloadflag" => match value {
+            Some(v) if v.contains(',') => bad(d),
+            v => match v.and_then(parse_number).and_then(|n| u16::try_from(n).ok()) {
+                Some(n) => c.dependent_load_flag = Some(n),
+                None => bad_number(d),
+            },
         },
         // (A number wrapping to 32 bits, `-1` taken; after a `,`, the
         // rest ignored: LNK4056.)
@@ -2350,11 +2399,12 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             }
         }
         "manifestfile" => c.manifest_file = need(d).map(PathBuf::from),
-        "manifestinput" => {
-            if let Some(v) = need(d) {
-                c.manifest_inputs.push(v.into());
-            }
-        }
+        // (A list: LNK1117.)
+        "manifestinput" => match need(d) {
+            Some(v) if v.contains(',') => bad(d),
+            Some(v) => c.manifest_inputs.push(v.into()),
+            None => {}
+        },
         "failifmismatch" => match value.and_then(pair) {
             Some(p) => c.fail_if_mismatch.push(p),
             None => bad(d),
@@ -2454,6 +2504,25 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             bad(d);
         }
         "throwingnew" => c.throwing_new = true,
+        // (No value: an option link.exe doesn't know, LNK4044. An empty
+        // one: `/LINKREPRO`'s LNK4046, the option ignored;
+        // `/LINKREPROTARGET`'s, nothing; `/LINKREPROFULLPATHRSP`'s, the
+        // current directory to write to, LNK1104.)
+        "linkrepro" | "linkreprotarget" | "linkreprofullpathrsp" if value.is_none() => {
+            d.push(Diagnostic::Unknown(arg.to_string()));
+        }
+        "linkrepro" if value == Some("") => d.push(Diagnostic::Warning(
+            4046,
+            "LINK_REPRO is set to current directory ''; ignored".into(),
+        )),
+        "linkreprotarget" if value == Some("") => {}
+        "linkreprofullpathrsp" if value == Some("") => {
+            let here = std::env::current_dir().unwrap_or_default();
+            d.push(Diagnostic::Fatal(
+                1104,
+                format!("cannot open file '{}'", here.display()),
+            ));
+        }
         "linkrepro" => c.link_repro = need(d).map(PathBuf::from),
         "linkreprotarget" => c.link_repro_target = need(d),
         "linkreprofullpathrsp" => c.link_repro_full_path_rsp = need(d).map(PathBuf::from),
@@ -2494,8 +2563,10 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             }
         }
         // (`name,S`: link.exe takes no other letter, LNK1117.)
-        "guardsym" => match need(d).as_deref().and_then(|v| v.rsplit_once(',')) {
-            Some((symbol, "S")) if !symbol.is_empty() => c.guard_symbols.push(symbol.to_owned()),
+        "guardsym" => match value.map(|v| v.rsplit_once(',')) {
+            Some(Some((symbol, "S"))) if !symbol.is_empty() => {
+                c.guard_symbols.push(symbol.to_owned());
+            }
             Some(_) => d.push(Diagnostic::Bad(format!(
                 "syntax error in option '{}'",
                 arg.to_string().trim_start_matches(['/', '-'])
@@ -2503,8 +2574,12 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             None => {}
         },
         "inferasanlibs" => {}
+        // (`:NO`, the default: nothing to do. `/WINMD` and `/WINMD:ONLY`
+        // aren't done; another value, LNK1117.)
+        "winmd" | "winmddelaysign" if value.is_some_and(|v| v.eq_ignore_ascii_case("no")) => {}
+        "winmd" if value.is_some_and(|v| !v.eq_ignore_ascii_case("only")) => bad(d),
         // (Options otherwise ignored whose values link.exe checks.)
-        "tlbid" | "cgthreads" | "pdbpagesize" => {
+        "tlbid" | "cgthreads" | "pdbpagesize" | "pdbthreads" => {
             let v = value.unwrap_or_default();
             let (first, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
             let Some(n) = parse_number(first) else {

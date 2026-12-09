@@ -2323,11 +2323,11 @@ impl<'a> Image<'a> {
         let machine = c.machine.unwrap_or(Machine::X64);
         let is64 = machine.is_64();
         // The DOS header and its stub, the Rich header, the PE header.
-        let dos = dos_header();
-        out[..0x80].copy_from_slice(&dos);
+        let dos = stub(c);
+        out[..dos.len()].copy_from_slice(&dos);
         // The Rich header, then the PE header after it.
         let (entries, key, pe) = &self.l.rich;
-        crate::rich::write(&mut out[0x80..], entries, *key);
+        crate::rich::write(&mut out[dos.len()..], entries, *key);
         out[0x3C..0x40].copy_from_slice(&pe.to_le_bytes());
         let mut w = Writer {
             out,
@@ -2623,6 +2623,15 @@ impl<'a> Image<'a> {
             }
         }
         None
+    }
+}
+
+/// The image's DOS header and stub: `/STUB`'s, or link.exe's own
+/// ([`dos_header`]).
+pub fn stub(c: &Config) -> std::borrow::Cow<'_, [u8]> {
+    match &c.stub_image {
+        Some(b) => std::borrow::Cow::Borrowed(b),
+        None => std::borrow::Cow::Owned(dos_header().to_vec()),
     }
 }
 

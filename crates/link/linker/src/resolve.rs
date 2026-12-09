@@ -2644,6 +2644,19 @@ pub fn resolve_with(
 
     // The entry point, the /INCLUDEs, and what the image needs if a
     // library has it, are wanted before the libraries are searched.
+    // `/ENTRY` with `/NOENTRY`: the image has no entry point, but link.exe
+    // still looks the symbol up (LNK2001 if nothing defines it), as an
+    // `/INCLUDE` (x86's decorated, as its entry point's: `_main`).
+    if l.config.no_entry
+        && let Some(e) = &l.config.entry
+    {
+        let name = if l.config.target_machine().is_x86() {
+            format!("_{e}")
+        } else {
+            e.clone()
+        };
+        l.config.includes.push(name);
+    }
     let entry_name = entry_point(&l);
     let mut entry = entry_name
         .clone()

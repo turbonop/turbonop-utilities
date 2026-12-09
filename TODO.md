@@ -2452,14 +2452,10 @@ same but for the PDB's GUID, age, and name.
     `.text` (first, if `.text` is D too). turbonop-link keeps their
     places and merges. With `/DEBUG` (incremental) `.idata` and `.00cfg`
     stay out of `.rdata` as well.
-  - Checks against other options: `/TSAWARE` or `/LARGEADDRESSAWARE:NO`
-    with `/DLL` (LNK4075), `/SAFESEH` on x64 (LNK1246),
-    `/ALLOWISOLATION` with `/DLL` (LNK1295), `/DELAYSIGN` without a key
-    (LNK1220), `/INFERASANLIBS` (LNK1394), `/STUB` not found (LNK1104),
-    `/ENTRY` resolved even with `/NOENTRY`.
-  - `/LINKREPRO` without a value (LNK4044) and with `""`;
-    `/MANIFESTINPUT:a,b` (LNK1117); `/SECTION:x,R,ALIGN=n` with
-    `/DRIVER` not probed.
+  - `/INFERASANLIBS` (link.exe's LNK1394 when it can't find the ASAN
+    libraries) and `/SECTION:x,R,ALIGN=n` with `/DRIVER` aren't probed.
+  - `/VERBOSE` and `/TIME` print turbonop-link's own lines, not
+    link.exe's.
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
   - When the exports pass ends the link, link.exe leaves the image empty

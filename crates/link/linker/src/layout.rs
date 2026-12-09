@@ -374,6 +374,8 @@ pub struct Layout {
     /// The Rich header: its entries, its checksum, and the PE header's
     /// offset after it.
     pub rich: (Vec<(u32, u32)>, u32, u32),
+    /// The DOS header and stub's size: where the Rich header starts.
+    pub stub_size: u32,
     /// `/DEBUG`: the PDB's name as the CodeView record gives it.
     pub codeview_name: Vec<u8>,
 }
@@ -2399,7 +2401,7 @@ pub fn layout(
     // The Rich header (its size depends on its checksum and on the room
     // the headers have), then the PE header.
     let rich_entries = crate::rich::entries(r, resources.as_ref());
-    let key = crate::rich::key(&crate::write::dos_header(), &rich_entries);
+    let key = crate::rich::key(&crate::write::stub(config), &rich_entries);
     let header_sections = sections.len() + usize::from(!config.fixed());
     let page_crossers = page_crossers(r, &chunks);
     let mut l = Layout {
@@ -2454,6 +2456,7 @@ pub fn layout(
         exports,
         resources,
         rich: (rich_entries, key, 0),
+        stub_size: crate::n32(crate::write::stub(config).len()),
         codeview_name: Vec::new(),
     };
     note("sections");
@@ -3168,12 +3171,13 @@ impl Layout {
         let (entries, key, _) = &self.rich;
         let padding = crate::rich::padding(
             *key,
+            self.stub_size,
             entries.len(),
             header_sections,
             self.optional_size == 240,
             self.file_align,
         );
-        let pe = crate::rich::pe_offset(entries.len(), padding);
+        let pe = crate::rich::pe_offset(self.stub_size, entries.len(), padding);
         self.rich.2 = pe;
         let headers = pe
             + 4

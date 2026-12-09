@@ -117,9 +117,11 @@ fn run(argv: Vec<String>) -> i32 {
                 failed.get_or_insert(1);
             }
             config::Diagnostic::Ignored(_) => {}
+            // (A value link.exe can't read, on the command line: its
+            // LNK1117, and it stops.)
             config::Diagnostic::Bad(m) => {
-                say(&error(0, false, m.clone()));
-                failed.get_or_insert(1);
+                say(&error(1117, false, m.clone()));
+                return 1117;
             }
             config::Diagnostic::Missing(o) => {
                 say(&error(

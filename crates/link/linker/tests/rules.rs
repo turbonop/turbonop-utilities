@@ -7690,3 +7690,127 @@ fn an_empty_def_file_makes_an_empty_export_table() {
     assert!(dir.join("out.lib").exists() && dir.join("out.exp").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `/STUB`: the file's bytes (padded to 8) before the Rich header, its
+/// `e_lfanew` set; at least 64 bytes and "MZ" (else LNK1132); relocations
+/// starting before 0x40 are LNK4060's "missing full MS-DOS header"; each
+/// about the file as given. (As link.exe 14.52's, byte for byte.)
+#[test]
+fn a_stub_is_link_exes() {
+    let dir = scratch("stub");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    let stub = |size: usize, relocations: u16| {
+        let mut b = vec![0u8; size];
+        b[..2].copy_from_slice(b"MZ");
+        if size >= 0x1A {
+            b[0x18..0x1A].copy_from_slice(&relocations.to_le_bytes());
+        }
+        for (i, x) in b.iter_mut().enumerate().skip(0x40) {
+            *x = u8::try_from(i & 0xFF).unwrap();
+        }
+        b
+    };
+    std::fs::write(dir.join("odd.bin"), stub(0x45, 0x40)).unwrap();
+    std::fs::write(dir.join("short.bin"), stub(0x3F, 0x40)).unwrap();
+    std::fs::write(dir.join("old.bin"), stub(0x80, 0)).unwrap();
+    let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/Brepro", "e.obj"];
+    let with = |file: &str| {
+        let word = format!("/STUB:{}", input(&dir, file));
+        let mut words: Vec<&str> = base.to_vec();
+        words.push(&word);
+        (output_lines(&dir, &words), input(&dir, file))
+    };
+    // The image: the stub, padded; the Rich header after it.
+    let (lines, _) = with("odd.bin");
+    assert_eq!(lines, Vec::<String>::new());
+    let image = std::fs::read(dir.join("out.dll")).unwrap();
+    let mut given = stub(0x45, 0x40);
+    given.resize(0x48, 0);
+    let pe = u32_at(&image, 0x3C) as usize;
+    assert_eq!(image[..0x3C], given[..0x3C]);
+    assert_eq!(image[0x40..0x48], given[0x40..]);
+    let key = u32_at(&image, 0x4C);
+    assert_eq!(u32_at(&image, 0x48) ^ key, 0x536E_6144); // "DanS"
+    assert_eq!(&image[pe..pe + 4], b"PE\0\0");
+    // The checksum: the padded stub's length and bytes (as given), and
+    // each entry's ID rotated by its count.
+    let rich = (0x48..pe)
+        .step_by(4)
+        .find(|&at| &image[at..at + 4] == b"Rich")
+        .unwrap();
+    let mut sum = 0x48u32;
+    for (i, &b) in given.iter().enumerate() {
+        sum = sum.wrapping_add(u32::from(b).rotate_left(n32(i)));
+    }
+    for at in (0x48 + 16..rich).step_by(8) {
+        let (id, count) = (u32_at(&image, at) ^ key, u32_at(&image, at + 4) ^ key);
+        sum = sum.wrapping_add(id.rotate_left(count & 0xFF));
+    }
+    assert_eq!(sum, key);
+    let (lines, shown) = with("short.bin");
+    assert_eq!(
+        lines,
+        [format!(
+            "{shown} : fatal error LNK1132: invalid format for MS-DOS stub file '{shown}'"
+        )]
+    );
+    let (lines, shown) = with("old.bin");
+    assert_eq!(
+        lines,
+        [format!(
+            "{shown} : warning LNK4060: stub file missing full MS-DOS header; rebuild stub with /KNOWEAS 16-bit LINK option"
+        )]
+    );
+    let (lines, shown) = with("none.bin");
+    assert_eq!(
+        lines,
+        [format!(
+            "{shown} : fatal error LNK1104: cannot open file '{shown}'"
+        )]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A DLL ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each,
+/// after `/ALIGN`'s LNK4108): an x64 DLL stays large-address aware. (As
+/// link.exe 14.52's.)
+#[test]
+fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
+    let dir = scratch("dll-ignores");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/DLL",
+        "/NOENTRY",
+        "/LARGEADDRESSAWARE:NO",
+        "/TSAWARE",
+        "e.obj",
+    ];
+    let argv = words.iter().map(|w| (*w).to_owned());
+    let mut diags = Vec::new();
+    config::parse(
+        &args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap(),
+        &mut diags,
+    );
+    assert_eq!(
+        diags,
+        [
+            config::Diagnostic::Warning(
+                4075,
+                "ignoring '/TSAWARE' due to '/DLL' specification".into()
+            ),
+            config::Diagnostic::Warning(
+                4075,
+                "ignoring '/LARGEADDRESSAWARE:NO' due to '/DLL' specification".into()
+            ),
+        ]
+    );
+    assert_eq!(output_lines(&dir, &words), Vec::<String>::new());
+    let image = std::fs::read(dir.join("out.dll")).unwrap();
+    let pe = u32_at(&image, 0x3C) as usize;
+    // (Characteristics: LARGE_ADDRESS_AWARE; DllCharacteristics: no
+    // TERMINAL_SERVER_AWARE.)
+    assert_eq!(u16_at(&image, pe + 22) & 0x20, 0x20);
+    assert_eq!(u16_at(&image, pe + 24 + 70) & 0x8000, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

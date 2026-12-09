@@ -383,74 +383,94 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     || {
                         incremental_ids.as_ref().map(|ids| {
                             // (Its steps timed, with /TIME+.)
-                            let mut arm_at = std::time::Instant::now();
-                            let mut arm = |what: &str| {
+                            let timed = |what: &str, at: std::time::Instant| {
                                 if resolved.config.time_detail {
                                     crate::tell(&format!(
                                         "turbonop-link:   incremental, {what}: {:.1} ms",
-                                        arm_at.elapsed().as_secs_f64() * 1000.0
+                                        at.elapsed().as_secs_f64() * 1000.0
                                     ));
                                 }
-                                arm_at = std::time::Instant::now();
                             };
-                            let mut state = crate::incremental::state(
-                                &resolved,
-                                &layout,
-                                &ids.0,
-                                ids.1.clone(),
-                                started,
-                            );
-                            state.link = link_id;
-                            arm("the state made");
-                            // (And every global's place, for a patch.)
-                            let places: Vec<(&'static [u8], crate::incremental::SymbolPlace)> =
-                                turbonop_par::map_range(resolved.globals.len(), 4096, |g| {
-                                    let (target, stub) = image.global_place(crate::n32(g));
-                                    (
-                                        resolved.globals[g].name,
-                                        crate::incremental::SymbolPlace { target, stub },
-                                    )
-                                });
-                            let (relocator, stubs) = image.relocator();
-                            arm("the globals' places");
-                            // (And what each object refers to, for a patch
-                            // whose references change.)
-                            let refs = crate::incremental::References::of(&resolved, link_id);
-                            arm("the references made");
-                            // (The symbol table and the references written
-                            // now, while the PDB is made: into the `.ilk`'s
-                            // fresh pages, committed with the rest at the
-                            // end; until then the last link's are read.)
-                            // (The two at once.)
-                            let saved = state_ref.map_or(Ok(()), |f| {
-                                let (syms, refs) = turbonop_par::join(
-                                    || {
-                                        crate::incremental::save_syms(
-                                            &f.side(kind::SYMBOLS),
-                                            link_id,
-                                            relocator.base,
-                                            relocator.tls,
-                                            stubs,
-                                            &places,
-                                        )
-                                        .map_err(|e| {
-                                            format!("turbonop-link: the symbol table: {e}")
-                                        })
-                                    },
-                                    || {
-                                        crate::incremental::save_references(
-                                            &f.side(kind::REFERENCES),
-                                            &refs,
-                                        )
-                                        .map_err(|e| format!("turbonop-link: the references: {e}"))
-                                    },
-                                );
-                                syms.and(refs)
-                            });
-                            arm("the symbol table and references saved");
-                            let encoded = crate::incremental::encode(&state);
-                            arm("the state encoded");
-                            (encoded, saved)
+                            // (Two at once: the state, made and encoded; and
+                            // the symbol table and the references, made and
+                            // written.)
+                            turbonop_par::join(
+                                || {
+                                    let at = std::time::Instant::now();
+                                    let mut state = crate::incremental::state(
+                                        &resolved,
+                                        &layout,
+                                        &ids.0,
+                                        ids.1.clone(),
+                                        started,
+                                    );
+                                    state.link = link_id;
+                                    timed("the state made", at);
+                                    let at = std::time::Instant::now();
+                                    let encoded = crate::incremental::encode(&state);
+                                    timed("the state encoded", at);
+                                    encoded
+                                },
+                                || {
+                                    let at = std::time::Instant::now();
+                                    // (Every global's place, for a patch.)
+                                    let places: Vec<(
+                                        &'static [u8],
+                                        crate::incremental::SymbolPlace,
+                                    )> = turbonop_par::map_range(
+                                        resolved.globals.len(),
+                                        4096,
+                                        |g| {
+                                            let (target, stub) = image.global_place(crate::n32(g));
+                                            (
+                                                resolved.globals[g].name,
+                                                crate::incremental::SymbolPlace { target, stub },
+                                            )
+                                        },
+                                    );
+                                    let (relocator, stubs) = image.relocator();
+                                    // (What each object refers to, for a
+                                    // patch whose references change.)
+                                    let refs =
+                                        crate::incremental::References::of(&resolved, link_id);
+                                    timed("the globals' places and the references made", at);
+                                    let at = std::time::Instant::now();
+                                    // (Written now, while the PDB is made:
+                                    // into the `.ilk`'s fresh pages, committed
+                                    // with the rest at the end; until then
+                                    // the last link's are read. The two at
+                                    // once.)
+                                    let saved = state_ref.map_or(Ok(()), |f| {
+                                        let (syms, refs) = turbonop_par::join(
+                                            || {
+                                                crate::incremental::save_syms(
+                                                    &f.side(kind::SYMBOLS),
+                                                    link_id,
+                                                    relocator.base,
+                                                    relocator.tls,
+                                                    stubs,
+                                                    &places,
+                                                )
+                                                .map_err(|e| {
+                                                    format!("turbonop-link: the symbol table: {e}")
+                                                })
+                                            },
+                                            || {
+                                                crate::incremental::save_references(
+                                                    &f.side(kind::REFERENCES),
+                                                    &refs,
+                                                )
+                                                .map_err(|e| {
+                                                    format!("turbonop-link: the references: {e}")
+                                                })
+                                            },
+                                        );
+                                        syms.and(refs)
+                                    });
+                                    timed("the symbol table and references saved", at);
+                                    saved
+                                },
+                            )
                         })
                     },
                 )

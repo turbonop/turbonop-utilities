@@ -345,7 +345,7 @@ const BLANK_MEMORY: MemorySlot = MemorySlot {
 pub struct MachineInstruction {
     /// The numbers its operands hold (a displacement, an immediate, a
     /// target), in operand order; unused ones `Constant(0)`.
-    numbers: [Number; 2],
+    numbers: [PackedNumber; 2],
     memories: [MemorySlot; 2],
     slots: [Slot; MAX_OPERANDS],
     count: u8,
@@ -376,8 +376,8 @@ pub struct MachineInstruction {
     pub encoding: EncodingChoices,
 }
 
-// (Two numbers of 40 bytes: a `Reference` is 40.)
-const _: () = assert!(size_of::<MachineInstruction>() <= 176);
+// (Two numbers of 20 bytes, packed: a `Reference` is 40.)
+const _: () = assert!(size_of::<MachineInstruction>() == 128);
 
 /// Up to [`MAX_OPERANDS`] machine operands, by value: a slice, by
 /// `Deref`.
@@ -437,7 +437,7 @@ impl MachineInstruction {
     /// `mnemonic` without operands.
     pub(crate) fn empty(mnemonic: Mnemonic) -> Self {
         MachineInstruction {
-            numbers: [Number::Constant(0); 2],
+            numbers: [PackedNumber::ZERO; 2],
             memories: [BLANK_MEMORY; 2],
             slots: [Slot::Register(Register::RAX); MAX_OPERANDS],
             count: 0,
@@ -476,13 +476,13 @@ impl MachineInstruction {
         if operands.len() > MAX_OPERANDS {
             return Err(EncodeError::InvalidOperands);
         }
-        let mut numbers = [Number::Constant(0); 2];
+        let mut numbers = [PackedNumber::ZERO; 2];
         let mut memories = [BLANK_MEMORY; 2];
         let mut slots = [Slot::Register(Register::RAX); MAX_OPERANDS];
         let (mut n, mut k) = (0usize, 0usize);
         let mut number = |value: Number| -> Result<u8, EncodeError> {
             let slot = numbers.get_mut(n).ok_or(EncodeError::InvalidOperands)?;
-            *slot = value;
+            *slot = PackedNumber::pack(value).ok_or(EncodeError::InvalidOperands)?;
             n += 1;
             Ok((n - 1) as u8)
         };
@@ -552,7 +552,7 @@ impl MachineInstruction {
         let number = |n: u8| {
             self.numbers
                 .get(usize::from(n))
-                .copied()
+                .map(PackedNumber::unpack)
                 .unwrap_or_default()
         };
         Some(match *slot {
@@ -632,13 +632,189 @@ impl MachineInstruction {
 
     /// Its numbers, in operand order (unused ones `Constant(0)`).
     #[inline]
-    pub(crate) fn numbers(&self) -> &[Number; 2] {
-        &self.numbers
+    pub(crate) fn numbers(&self) -> [Number; 2] {
+        [self.numbers[0].unpack(), self.numbers[1].unpack()]
+    }
+}
+
+/// A [`Number`] as a machine instruction holds it: 20 bytes, not a
+/// `Reference`'s 40. It holds every referent and relation; of parts, only
+/// `Whole` (x86's fields hold whole values).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PackedNumber {
+    /// The constant, or the addend, as two halves (low first: 4-byte
+    /// alignment keeps the instruction small).
+    value: [u32; 2],
+    /// The referent's number (0 for `Image`), and a difference's other's.
+    id: u32,
+    other_id: u32,
+    /// The referent's kind (0: a constant), a difference's other's.
+    kind: u8,
+    other_kind: u8,
+    /// The relation (`relation_code`).
+    relation: u8,
+    /// Inferred, not certain.
+    inferred: bool,
+}
+
+impl PackedNumber {
+    const ZERO: Self = PackedNumber {
+        value: [0; 2],
+        id: 0,
+        other_id: 0,
+        kind: 0,
+        other_kind: 0,
+        relation: 0,
+        inferred: false,
+    };
+
+    /// `n`, if it can be held so.
+    fn pack(n: Number) -> Option<Self> {
+        use turbonop_isa::{Certainty, Part, Relation, TlsAccess};
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)] // Bits.
+        let halves = |v: i64| [v as u32, (v as u64 >> 32) as u32];
+        let r = match n {
+            Number::Constant(c) => {
+                return Some(PackedNumber {
+                    value: halves(c),
+                    ..Self::ZERO
+                });
+            }
+            Number::Reference(r) => r,
+        };
+        if r.part != Part::Whole {
+            return None;
+        }
+        let (kind, id) = pack_referent(r.referent)?;
+        let (relation, other_kind, other_id) = match r.relation {
+            Relation::Address => (1, 0, 0),
+            Relation::ImageRelative => (2, 0, 0),
+            Relation::SectionRelative => (3, 0, 0),
+            Relation::SectionIndex => (4, 0, 0),
+            Relation::Difference(other) => {
+                let (k, i) = pack_referent(other)?;
+                (5, k, i)
+            }
+            Relation::GotEntry => (6, 0, 0),
+            Relation::GotRelative => (7, 0, 0),
+            Relation::ProcedureLinkage => (8, 0, 0),
+            Relation::TocRelative => (9, 0, 0),
+            Relation::GlobalPointerRelative => (10, 0, 0),
+            Relation::Size => (11, 0, 0),
+            Relation::Index => (12, 0, 0),
+            Relation::Tls(t) => (
+                match t {
+                    TlsAccess::LocalExec => 13,
+                    TlsAccess::InitialExec => 14,
+                    TlsAccess::GeneralDynamic => 15,
+                    TlsAccess::LocalDynamic => 16,
+                    TlsAccess::ModuleOffset => 17,
+                    TlsAccess::Descriptor => 18,
+                },
+                0,
+                0,
+            ),
+            _ => return None,
+        };
+        Some(PackedNumber {
+            value: halves(r.addend),
+            id,
+            other_id,
+            kind,
+            other_kind,
+            relation,
+            inferred: r.certainty == Certainty::Inferred,
+        })
     }
 
-    /// Replaces its numbers (in operand order).
-    #[inline]
-    pub(crate) fn set_numbers(&mut self, numbers: [Number; 2]) {
-        self.numbers = numbers;
+    /// The number it holds.
+    fn unpack(&self) -> Number {
+        use turbonop_isa::{Certainty, Relation, TlsAccess};
+        let value = i64::from(self.value[1]) << 32 | i64::from(self.value[0]);
+        if self.kind == 0 {
+            return Number::Constant(value);
+        }
+        let referent = unpack_referent(self.kind, self.id);
+        let relation = match self.relation {
+            2 => Relation::ImageRelative,
+            3 => Relation::SectionRelative,
+            4 => Relation::SectionIndex,
+            5 => Relation::Difference(unpack_referent(self.other_kind, self.other_id)),
+            6 => Relation::GotEntry,
+            7 => Relation::GotRelative,
+            8 => Relation::ProcedureLinkage,
+            9 => Relation::TocRelative,
+            10 => Relation::GlobalPointerRelative,
+            11 => Relation::Size,
+            12 => Relation::Index,
+            13 => Relation::Tls(TlsAccess::LocalExec),
+            14 => Relation::Tls(TlsAccess::InitialExec),
+            15 => Relation::Tls(TlsAccess::GeneralDynamic),
+            16 => Relation::Tls(TlsAccess::LocalDynamic),
+            17 => Relation::Tls(TlsAccess::ModuleOffset),
+            18 => Relation::Tls(TlsAccess::Descriptor),
+            _ => Relation::Address,
+        };
+        let mut r = Reference::new(referent, value, relation);
+        if self.inferred {
+            r.certainty = Certainty::Inferred;
+        }
+        Number::Reference(r)
+    }
+}
+
+/// A referent as a kind (1 and up) and its handle's number.
+fn pack_referent(r: turbonop_isa::Referent) -> Option<(u8, u32)> {
+    use turbonop_isa::Referent as R;
+    Some(match r {
+        R::Image => (1, 0),
+        R::Label(h) => (2, h.0),
+        R::Data(h) => (3, h.0),
+        R::Section(h) => (4, h.0),
+        R::Symbol(h) => (5, h.0),
+        R::Import(h) => (6, h.0),
+        R::Function(h) => (7, h.0),
+        R::Type(h) => (8, h.0),
+        R::Global(h) => (9, h.0),
+        R::Table(h) => (10, h.0),
+        R::Memory(h) => (11, h.0),
+        R::Local(h) => (12, h.0),
+        R::Argument(h) => (13, h.0),
+        R::DataSegment(h) => (14, h.0),
+        R::ElementSegment(h) => (15, h.0),
+        R::Tag(h) => (16, h.0),
+        R::Field(h) => (17, h.0),
+        R::String(h) => (18, h.0),
+        R::Constant(h) => (19, h.0),
+        R::Token(h) => (20, h.0),
+        _ => return None,
+    })
+}
+
+/// The referent `pack_referent` made `(kind, id)`.
+fn unpack_referent(kind: u8, id: u32) -> turbonop_isa::Referent {
+    use turbonop_isa as i;
+    use turbonop_isa::Referent as R;
+    match kind {
+        2 => R::Label(i::Label(id)),
+        3 => R::Data(i::DataId(id)),
+        4 => R::Section(i::SectionId(id)),
+        5 => R::Symbol(i::SymbolId(id)),
+        6 => R::Import(i::ImportId(id)),
+        7 => R::Function(i::FunctionIndex(id)),
+        8 => R::Type(i::TypeIndex(id)),
+        9 => R::Global(i::GlobalIndex(id)),
+        10 => R::Table(i::TableIndex(id)),
+        11 => R::Memory(i::MemoryIndex(id)),
+        12 => R::Local(i::LocalIndex(id)),
+        13 => R::Argument(i::ArgumentIndex(id)),
+        14 => R::DataSegment(i::DataSegmentIndex(id)),
+        15 => R::ElementSegment(i::ElementSegmentIndex(id)),
+        16 => R::Tag(i::TagIndex(id)),
+        17 => R::Field(i::FieldIndex(id)),
+        18 => R::String(i::StringIndex(id)),
+        19 => R::Constant(i::ConstantIndex(id)),
+        20 => R::Token(i::MetadataToken(id)),
+        _ => R::Image,
     }
 }

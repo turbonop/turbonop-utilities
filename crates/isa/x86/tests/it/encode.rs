@@ -873,7 +873,7 @@ fn errors() {
     // A part of a reference x86's fields don't hold.
     let page = image(0x1000).part(Part::Page);
     assert_eq!(
-        encode(&x64(), &m(N::Jmp, &[page.into()])),
+        MachineInstruction::new(N::Jmp, &[page.into()]),
         Err(EncodeError::InvalidOperands)
     );
     // Not on this CPU: AVX-512 on x86-64-v3, APX on the default.
@@ -1147,4 +1147,50 @@ fn arbitrary_machine_instructions_dont_panic() {
         }
     }
     assert!(encoded > 10_000, "{encoded}");
+}
+
+/// A machine instruction holds every referent and relation as given (in
+/// 20 bytes), and refuses parts x86's fields don't hold.
+#[test]
+fn references_are_held() {
+    use turbonop_isa::{
+        DataId, ImportId, MetadataToken, Relation, SectionId, TlsAccess, TypeIndex,
+    };
+    let referents = [
+        Referent::Image,
+        Referent::Label(Label(7)),
+        Referent::Data(DataId(u32::MAX)),
+        Referent::Section(SectionId(3)),
+        Referent::Symbol(SymbolId(9)),
+        Referent::Import(ImportId(11)),
+        Referent::Type(TypeIndex(2)),
+        Referent::Token(MetadataToken(0x0600_0001)),
+    ];
+    let relations = [
+        Relation::Address,
+        Relation::ImageRelative,
+        Relation::SectionRelative,
+        Relation::SectionIndex,
+        Relation::Difference(Referent::Label(Label(1))),
+        Relation::GotEntry,
+        Relation::GotRelative,
+        Relation::ProcedureLinkage,
+        Relation::Size,
+        Relation::Tls(TlsAccess::InitialExec),
+        Relation::Tls(TlsAccess::Descriptor),
+    ];
+    for referent in referents {
+        for relation in relations {
+            for addend in [0, -1, i64::MIN, i64::MAX, 0x1234_5678_9abc] {
+                let mut r = Reference::new(referent, addend, relation);
+                for inferred in [false, true] {
+                    if inferred {
+                        r = r.inferred();
+                    }
+                    let i = m(Mnemonic::Call, &[r.into()]);
+                    assert_eq!(i.operand(0), Some(M::Target(r)));
+                }
+            }
+        }
+    }
 }

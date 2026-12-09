@@ -479,7 +479,7 @@ impl X86 {
     ) -> Result<[Value; 2], EncodeError> {
         let mut values = [Value::default(); 2];
         for (v, n) in values.iter_mut().zip(m.numbers()) {
-            *v = match *n {
+            *v = match n {
                 Number::Constant(c) => Value::constant(c),
                 Number::Reference(r) => {
                     if r.part != Part::Whole {
@@ -505,7 +505,7 @@ impl X86 {
 
     /// `m` (its numbers' values `values`) encoded at `place`: canonically,
     /// or as its choices say where they still hold.
-    pub(crate) fn encode_machine(
+    fn encode_machine(
         &self,
         m: &MachineInstruction,
         values: &[Value; 2],
@@ -530,7 +530,7 @@ impl X86 {
         };
         if let Ok(plan) = plan
             && let Some(plan) = apply(plan, &m.encoding, values, place)
-            && let Ok(e) = emit(&plan, m.numbers(), values, place)
+            && let Ok(e) = emit(&plan, &m.numbers(), values, place)
             && self.verify(m, &plan, &e, place)
         {
             return Ok((e, plan));
@@ -561,7 +561,7 @@ impl X86 {
                     continue;
                 }
             };
-            match emit(&plan, m.numbers(), values, place) {
+            match emit(&plan, &m.numbers(), values, place) {
                 Ok(e) => {
                     // (Of equals, an immediate of a byte, sign-extended:
                     // `83 /0` before `05` for `add ax, imm`, as LLVM.)
@@ -597,7 +597,7 @@ impl X86 {
                 let Ok(plan) = self.fit_nth(m, form, values, None, nth) else {
                     break;
                 };
-                if let Ok(e) = emit(&plan, m.numbers(), values, place)
+                if let Ok(e) = emit(&plan, &m.numbers(), values, place)
                     && self.verify(m, &plan, &e, place)
                 {
                     return Ok((e, plan));
@@ -2519,7 +2519,7 @@ impl Encode for X86 {
         for ((v, n), r) in values.iter_mut().zip(numeric.numbers()).zip(m.numbers()) {
             *v = Value {
                 value: match n {
-                    Number::Constant(c) => *c,
+                    Number::Constant(c) => c,
                     Number::Reference(r) => r.addend,
                 },
                 reference: matches!(r, Number::Reference(_)),
@@ -2556,7 +2556,7 @@ impl Encode for X86 {
                 Err(_) => return m,
             },
         };
-        let encoded = emit(&plan, m.numbers(), &values, place).ok();
+        let encoded = emit(&plan, &m.numbers(), &values, place).ok();
         let mut choices = X86::choices(i, plan, encoded.as_ref());
         if canonical_form != Some(form) {
             choices.form = form + 1;

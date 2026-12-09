@@ -619,6 +619,27 @@ lists every COFF group with its address and size) and by experiment:
   - `FIXUP` makes the image non-incremental, as link.exe's (no
     `/TURBONOP:incremental`). A patch relink doesn't make `PDATA`'s
     copies yet, so with `PDATA` a relink links in full.
+- **The PDB's section contributions' data CRCs** (`pdb::data_crcs`), as
+  link.exe 14.52 writes them, found by matching its values against the
+  inputs (C objects, and a Rust program's LLVM objects, which have no
+  `.chks64`). The relocations' CRC is always 0, and so is the data CRC of
+  what the linker makes (import tables, thunks, `* Linker *`'s pieces).
+  - Without `/OPT:ICF`: the PDB's CRC-32 (`SigForPbCb`: the reflected
+    IEEE polynomial from 0, no inversion; `turbonop_core::crc32::update(0,
+    ...)`) of the input section's bytes as its object has them, before
+    relocation (uninitialized data's is 0); but 0 for every section of
+    an assembler's object (MASM's `@comp.id`: chkstk.obj, amdsecgs.obj).
+  - With `/OPT:ICF` (which `/OPT:REF` implies), what ICF hashed: the low
+    half of the section's `.chks64` entry, if its object has one (MSVC
+    writes the first 8 bytes of each section's SHA-256 there), for every
+    section; else, for a section ICF may fold (`icf::is_candidate`) that is
+    code or unwind data, the first 4 bytes of its bytes' SHA-256; else 0
+    (LLVM's constants and a function's exception table in `.rdata` among
+    them).
+
+  Computed on every core, as the contributions are listed; a patch relink
+  works out its changed sections' afresh (an incremental link folds
+  nothing).
 - **Exports** (`crates/link/linker/src/exports.rs`): one per name, the
   first given (the command line's, then the `.def` file's, then the
   objects' directives; by its name, not what `EXPORTAS` exports it as);

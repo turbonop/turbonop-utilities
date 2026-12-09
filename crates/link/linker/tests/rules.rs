@@ -4622,3 +4622,239 @@ fn a_crt_section_of_its_own_is_warned_of() {
     assert_eq!(output_lines(&dir, &merged), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The PDB's section contributions as (size, data CRC), by the sizes of the
+/// image's input sections (each made a size of its own).
+fn contribution_crcs(pdb: &Path) -> Vec<(u32, u32)> {
+    let data = std::fs::read(pdb).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let dbi = pdb.dbi().unwrap();
+    let mut out: Vec<(u32, u32)> = dbi
+        .section_contribs()
+        .unwrap()
+        .iter()
+        .map(|c| (u32::try_from(c.size.get()).unwrap(), c.data_crc.get()))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Section contributions' data CRCs, as link.exe 14.52 writes them.
+/// Without /OPT:ICF: the PDB's CRC-32 (from 0, no inversion) of each input
+/// section's bytes as its object has them, but 0 for an assembler's object
+/// (`@comp.id` MASM's). With /OPT:ICF, what ICF hashed: the object's own
+/// `.chks64` entry's low half if it has one, else for code and unwind data
+/// that may fold the first four bytes of their SHA-256, and 0 for the rest
+/// (a function's exception table among them).
+#[test]
+fn contribution_crcs_are_link_exes() {
+    let dir = scratch("crcs");
+    let section = |name: &'static str, characteristics: u32, len: usize, seed: u8| Section {
+        name,
+        characteristics,
+        data: (0..len)
+            .map(|i| seed.wrapping_add(u8::try_from(i % 251).unwrap()))
+            .collect(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let rdata = 0x4030_0040;
+    // main (a COMDAT), its unwind data and exception table, and a constant.
+    let mut text = code(&[0xC3; 16], &[], true);
+    text.data[0] = 0x90;
+    let mut unwind = section(".xdata", rdata, 12, 1);
+    unwind.comdat = Some((5, 1));
+    let mut table = section(".rdata", rdata, 28, 2);
+    table.comdat = Some((5, 1));
+    let constant = section(".rdata", rdata, 20, 3);
+    let main = [text, unwind, table, constant];
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+    )
+    .unwrap();
+    // A compiler's object with its checksums (.chks64: each section's 8
+    // bytes, its own last).
+    let mut checked = vec![
+        code(&[0xCC; 24], &[], true),
+        section(".rdata", rdata, 36, 4),
+        section(".chks64", 0x0000_0A00, 24, 0),
+    ];
+    checked[2].data = [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888, 0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    std::fs::write(
+        dir.join("checked.obj"),
+        coff(&checked, &[Symbol("helper", 0, 1, 0x20, 2)]),
+    )
+    .unwrap();
+    // An assembler's (MASM 14's @comp.id).
+    let masm = [section(".text$mn", 0x6050_0020, 40, 5)];
+    std::fs::write(
+        dir.join("masm.obj"),
+        coff(
+            &masm,
+            &[
+                Symbol("@comp.id", 0x0103_0000, -1, 0, 3),
+                Symbol("asm", 0, 1, 0x20, 2),
+            ],
+        ),
+    )
+    .unwrap();
+    let crc = |s: &Section| turbonop_core::crc32::update(0, &s.data);
+    let sha = |s: &Section| {
+        use sha2::Digest;
+        let h = sha2::Sha256::digest(&s.data);
+        u32::from_le_bytes([h[0], h[1], h[2], h[3]])
+    };
+    let link = |icf: &str| {
+        run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DEBUG",
+                "/OPT:NOREF",
+                icf,
+                "main.obj",
+                "checked.obj",
+                "masm.obj",
+            ],
+        )
+        .expect("links");
+        contribution_crcs(&dir.join("out.pdb"))
+    };
+    let mut want = vec![
+        (16, crc(&main[0])),
+        (12, crc(&main[1])),
+        (28, crc(&main[2])),
+        (20, crc(&main[3])),
+        (24, crc(&checked[0])),
+        (36, crc(&checked[1])),
+        (40, 0),
+    ];
+    want.sort_unstable();
+    let plain = link("/OPT:NOICF");
+    for w in &want {
+        assert!(plain.contains(w), "{w:x?} in {plain:x?}");
+    }
+    let mut want = vec![
+        (16, sha(&main[0])),
+        (12, sha(&main[1])),
+        (28, 0),
+        (20, 0),
+        (24, 0x3333_4444),
+        (36, 0x7777_8888),
+        (40, 0),
+    ];
+    want.sort_unstable();
+    let folded = link("/OPT:ICF");
+    for w in &want {
+        assert!(folded.contains(w), "{w:x?} in {folded:x?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Links `words` (a command line) in `dir` into `out.img`: whether a patch
+/// relink did it (`/TURBONOP:incremental`'s), and the errors' codes.
+fn run_patching(dir: &Path, words: &[&str]) -> (bool, Vec<u32>) {
+    let argv = words.iter().map(|w| {
+        if w.starts_with('/') {
+            (*w).to_owned()
+        } else {
+            input(dir, w)
+        }
+    });
+    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+    let mut diags = Vec::new();
+    let mut config = config::parse(&words, &mut diags);
+    config.out = Some(dir.join("out.img"));
+    let outcome = link::link(config);
+    let errors = outcome
+        .diagnostics
+        .iter()
+        .filter(|d| !d.warning)
+        .map(|d| d.code)
+        .collect();
+    (outcome.times.iter().any(|t| t.0 == "patch"), errors)
+}
+
+/// A link of the command line `TURBONOP_RULES_WORDS` (one word a line) in
+/// `TURBONOP_RULES_DIR`, for a test that needs it done in a process of its
+/// own: what [`run_patching`] says, printed.
+#[test]
+#[ignore = "a test's link in a process of its own (a_patch_relinks_contribution_crcs')"]
+fn link_in_a_process_of_its_own() {
+    let (Ok(dir), Ok(words)) = (
+        std::env::var("TURBONOP_RULES_DIR"),
+        std::env::var("TURBONOP_RULES_WORDS"),
+    ) else {
+        return;
+    };
+    let words: Vec<&str> = words.lines().collect();
+    let (patch, errors) = run_patching(Path::new(&dir), &words);
+    println!("patch={patch} errors={errors:?}");
+}
+
+/// An incremental link's contributions carry their sections' CRCs as a
+/// full link's do (an incremental link folds nothing: the CRC-32 of each
+/// one's bytes), and a patch relink works out a changed section's afresh.
+#[test]
+fn a_patch_relinks_contribution_crcs() {
+    let dir = scratch("crcs-patch");
+    let data = |seed: u8| Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: (0..44u8).map(|i| i.wrapping_mul(7) ^ seed).collect(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let main = [code(&[0x90, 0xC3], &[], false)];
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+    )
+    .unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "main.obj",
+        "data.obj",
+    ];
+    for (seed, patched) in [(1u8, false), (2, true)] {
+        let d = [data(seed)];
+        std::fs::write(
+            dir.join("data.obj"),
+            coff(&d, &[Symbol("table", 0, 1, 0, 2)]),
+        )
+        .unwrap();
+        // (Each link in a process of its own: a link's inputs stay mapped
+        // until its process ends, and the next link's is rewritten.)
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "link_in_a_process_of_its_own",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TURBONOP_RULES_DIR", &dir)
+            .env("TURBONOP_RULES_WORDS", words.join("\n"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(said.contains("errors=[]"), "{said}");
+        assert!(
+            said.contains(&format!("patch={patched}")),
+            "a patch relink: {said}"
+        );
+        let crcs = contribution_crcs(&dir.join("out.pdb"));
+        let want = (44, turbonop_core::crc32::update(0, &d[0].data));
+        assert!(crcs.contains(&want), "{want:x?} in {crcs:x?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

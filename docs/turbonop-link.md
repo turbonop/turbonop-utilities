@@ -442,8 +442,35 @@ lists every COFF group with its address and size) and by experiment:
   `<out>.exp`; resources' `$R` and where cvtres put the data (six hex
   digits) from their `.res`; each tail merge's unwind data `xdata`. With
   `/MAPINFO:EXPORTS`, the exports by ordinal (`exported name:` when it
-  differs from the internal name). Formatted on every core. hexcavator
-  reads it (`turbonop-linkmap`).
+  differs from the internal name). With `/MAPINFO:PDATA`, the function
+  table's statics too (`$pdata$...`), those whose function was dropped at
+  the image's base, against `.pdata`'s section. Formatted on every core.
+  hexcavator reads it (`turbonop-linkmap`).
+- **`/DEBUGTYPE`** takes `CV`, `PDATA` and `FIXUP`, as link.exe 14.52 does
+  (it rejects every other value with LNK1117). `PDATA` and `FIXUP` add
+  streams to the PDB (the DBI's optional debug streams), not entries to
+  the image's debug directory:
+  - `PDATA`: a copy of the function table (slot 8: `.pdata`, sorted) and
+    of the unwind data (slot 7: the `.xdata` group), each after a 32-byte
+    header: version 1, the header's size, the bytes' size and RVA, the
+    image base (u64), and 0 (u64). Both are byte-identical to link.exe's.
+  - `FIXUP` (slot 2): each relocation the image applied, 12 bytes:
+    - its type (u16);
+    - flags (u16): 0x8000 if the symbol is a function (its definition's
+      type), 0x4000 if a label, else 0;
+    - the site's RVA (in `.pdata`, the sorted entry's) and the symbol's
+      RVA (u32 each, without the addend).
+
+    The list covers the objects' sections that aren't discardable, and
+    the tables turbonop-link builds where link.exe relocates import
+    library pieces: the import and delay-load tables, thunks, tail merges
+    and descriptors. It also holds the debug directory's CodeView entry.
+    The function table's entries come last, by address. The set of
+    records is link.exe's; the order of the objects is ours (link.exe
+    follows its own module order).
+  - `FIXUP` makes the image non-incremental, as link.exe's (no
+    `/TURBONOP:incremental`). A patch relink doesn't make `PDATA`'s
+    copies yet, so with `PDATA` a relink links in full.
 - **Exports** (`crates/link/linker/src/exports.rs`): one per name, the
   first given (the command line's, then the `.def` file's, then the
   objects' directives; by its name, not what `EXPORTAS` exports it as);

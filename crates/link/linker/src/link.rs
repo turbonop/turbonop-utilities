@@ -171,9 +171,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     };
     // (A patch relink, if it can: the changed objects alone linked into the
     // last image and PDB, in place.)
+    // (Not with `/DEBUGTYPE:PDATA`: a patch doesn't make the PDB's copies
+    // of the function table and unwind information again.)
     if config.turbonop.incremental
         && config.turbonop.patches()
         && config.debug != crate::config::Debug::None
+        && !config.debug_pdata
     {
         let pdb = config
             .pdb

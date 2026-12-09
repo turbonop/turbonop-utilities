@@ -508,6 +508,7 @@ fn an_updated_pdb_is_a_full_links() {
         names: turbonop_pdb_write::StringTable::default(),
         ec_names: turbonop_pdb_write::StringTable::default(),
         new_fpo: Vec::new(),
+        debug_streams: Vec::new(),
         gsi_update: None,
         file_info: None,
     };
@@ -586,6 +587,7 @@ fn a_pdb_updated_with_appended_types_is_as_written_whole() {
         names: turbonop_pdb_write::StringTable::default(),
         ec_names: turbonop_pdb_write::StringTable::default(),
         new_fpo: Vec::new(),
+        debug_streams: Vec::new(),
         gsi_update: None,
         file_info: None,
     };

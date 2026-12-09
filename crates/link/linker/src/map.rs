@@ -566,16 +566,15 @@ impl Image<'_> {
                 let SymbolKind::Local { section, value } = sym.kind else {
                     continue;
                 };
-                // (Not a section's, a label, or .pdata's: link.exe lists none
-                // of those.)
+                // (Not a section's, a label, or .pdata's (unless
+                // `/MAPINFO:PDATA`): link.exe lists none of those.)
                 // (Nor one in an empty section: MASM's `$xdatasym` in the
                 // empty `.xdata` it starts with.)
                 if sym.class != turbonop_coff::StorageClass::STATIC
                     || sym.aux != 0
-                    || object
-                        .sections
-                        .get(section as usize)
-                        .is_some_and(|x| x.name == b".pdata" || x.size == 0)
+                    || object.sections.get(section as usize).is_some_and(|x| {
+                        (x.name == b".pdata" && !r.config.map_pdata) || x.size == 0
+                    })
                 {
                     continue;
                 }
@@ -583,9 +582,13 @@ impl Image<'_> {
                     .sections
                     .get(section as usize)
                     .map_or(&[][..], |x| x.name);
-                if r.config.guard_cf
-                    && chunk_of(f, section).is_none()
-                    && GUARD_INPUTS.contains(&sec_name)
+                // (A guard table's static, or with `/MAPINFO:PDATA` a
+                // function table entry's, whose section isn't in the image
+                // (its function dropped): link.exe lists it anyway, at the
+                // image's base, by the section the table is in.)
+                if chunk_of(f, section).is_none()
+                    && ((r.config.guard_cf && GUARD_INPUTS.contains(&sec_name))
+                        || (r.config.map_pdata && sec_name == b".pdata"))
                     && let Some((i, s)) = l
                         .sections
                         .iter()

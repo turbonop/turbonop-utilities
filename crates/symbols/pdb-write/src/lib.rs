@@ -51,6 +51,10 @@ pub struct Input {
     pub ec_names: StringTable,
     /// `FRAMEDATA` records (x86's new FPO), if any.
     pub new_fpo: Vec<u8>,
+    /// More of the DBI's optional debug streams: each one's slot
+    /// ([`dbi::debug_stream`]'s `FIXUP`, `XDATA`, `PDATA`...) and bytes;
+    /// numbered after the modules' streams.
+    pub debug_streams: Vec<(usize, Vec<u8>)>,
     /// For an update ([`update`]): the globals and publics as changes to
     /// the last PDB's, made by the linker, rather than from `publics` and
     /// `globals` (which are then empty).
@@ -104,6 +108,7 @@ struct Parts {
     section_headers: Vec<u8>,
     new_fpo: Vec<u8>,
     module_streams: Vec<Vec<u8>>,
+    debug_streams: Vec<Vec<u8>>,
 }
 
 impl Parts {
@@ -132,6 +137,7 @@ impl Parts {
                 vec![&self.new_fpo],
             ];
         list.extend(self.module_streams.iter().map(|s| vec![s.as_slice()]));
+        list.extend(self.debug_streams.iter().map(|s| vec![s.as_slice()]));
         list
     }
 }
@@ -462,6 +468,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         names,
         ec_names,
         new_fpo,
+        debug_streams,
         gsi_update: _,
         file_info,
     } = input;
@@ -515,6 +522,15 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     if !new_fpo.is_empty() {
         debug[dbi::debug_stream::NEW_FPO] = n16(stream::NEW_FPO);
     }
+    let first_debug = stream::FIRST_MODULE + module_streams.len();
+    let debug_streams: Vec<Vec<u8>> = debug_streams
+        .into_iter()
+        .enumerate()
+        .map(|(k, (slot, bytes))| {
+            debug[slot] = n16(first_debug + k);
+            bytes
+        })
+        .collect();
     let dbi = dbi::dbi_stream(
         dbi::Header {
             age,
@@ -550,6 +566,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         section_headers,
         new_fpo,
         module_streams,
+        debug_streams,
     }
 }
 

@@ -2266,6 +2266,16 @@ same but for the PDB's GUID, age, and name.
   records' module 0 in one, 1 in the other) came only from the two links'
   different output names (a.pdb, b.pdb): with the same names, the PDBs
   are byte-identical.
+- **The map's statics under `/OPT:NOREF`** (`/DEBUG`'s default): link.exe
+  also lists, at the image's base, the statics of COMDATs dropped as
+  duplicates (`$unwind$...`, `__guard_fids__`), the `_volmd` statics, and
+  the import descriptor members' `.debug$S` statics; turbonop-link
+  doesn't (652 lines of the CRT's test program; 87 `.debug$S` lines
+  with `/OPT:REF`).
+- **`/DEBUGTYPE:PDATA` in a patch relink:** the patch would remake the
+  PDB's copies of the function table and unwind data (a relink now links
+  in full). Also `/DEBUGTYPE:FIXUP`'s order of objects, if anything
+  needs link.exe's.
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), the "Creating

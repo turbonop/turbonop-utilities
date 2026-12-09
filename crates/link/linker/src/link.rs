@@ -329,7 +329,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .config
         .turbonop
         .incremental
-        .then(|| Arc::new(Ilk::open(&path.with_extension("ilk"))));
+        .then(|| Arc::new(Ilk::open(&resolved.config.ilk_path(&path))));
     let state_ref = state_file.as_ref();
     // (The incremental layout's last GSI state, read while the image is
     // laid out.)
@@ -1059,7 +1059,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         if let Err(e) = f.commit() {
             crate::tell(&format!(
                 "turbonop-link: {}: {e}",
-                path.with_extension("ilk").display()
+                resolved.config.ilk_path(&path).display()
             ));
         }
         lap(".ilk committed", &mut out);

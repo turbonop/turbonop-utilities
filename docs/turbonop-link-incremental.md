@@ -61,7 +61,7 @@ Scope:
   table works this way. The full design checks whether direct references
   plus a reference index are cheaper.)
 
-**The state file** (`<output>.ilk`, turbonop-link's own format) holds what a
+**The state file** (`<output>.ilk`, or the file `/ILK` names; turbonop-link's own format) holds what a
 relink needs without rereading every input:
 
 - each input's identity (path, size, time, a content hash) and the symbols

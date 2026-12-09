@@ -589,6 +589,86 @@ without `apx-f-nci-ndd-nf`). Encodings that differ by generation (`ud0`
 with or without a ModRM byte, `0F 05`) follow from the CPU's forms, as
 decoding does.
 
+#### As built (steps 3a and 3b, 2026-12-09)
+
+Where it differs from the plan above, and why:
+
+- **`EncodedInstruction` is 28 bytes**: its bytes, its length, its
+  mnemonic and form, the operand and address sizes, where the opcode is
+  and whether a ModRM, a SIB, and how wide a displacement follow, where
+  the prefixes end, the mode and encoding, the legacy prefixes' meaning
+  (segment, `lock`, the last of F2/F3, 66, 67), REX/VEX/EVEX's extension
+  bits, vvvv, L, the opmask, the vector length, and APX's flags (it was
+  ~250 bytes of decoded operands). `operands()` builds them from the bytes
+  (`Operands`: up to five by value, a slice by `Deref`); decoding runs the
+  same operand code without building them, only checking them and
+  finding the immediates. `flow` and `branch_target` read the target from
+  the last bytes. Decoding is ~15% faster than before step 3 (edgehtml.dll's
+  `.text`, alternated processes: laptop 51.9 vs 61.4 ns best, ThreadRipper
+  under load 204.6 vs 240.9); asking each instruction's operands costs
+  what reading them from the bytes does (~25 ns on the laptop).
+- **`MachineInstruction` is 128 bytes**, not 64: its numbers (at most two:
+  a displacement and an immediate, two immediates, a far pointer's parts)
+  are packed (20 bytes each, not a `Reference`'s 40: every referent and
+  relation, `Part::Whole` only, which is all x86's fields hold), its
+  operands are slots into them; `EncodingChoices` (28 bytes) must hold up
+  to 14 legacy prefix bytes for the exact round trip of what decodes.
+  Operands are read and set by value (`operands`, `set_operand`).
+- **Sizes where the operands don't say them** are the machine
+  instruction's (`operand_size`, `address_size`: `66 C3` is a 16-bit
+  `ret`, `67 E2` a `loop` with `cx`), only where the form's meaning
+  depends on them (an operand of the operand size, an implicit push or
+  pop, a branch's width, an implicit address); elsewhere 66 and 67 are
+  encoding choices. A 64-bit-mode branch with 66 (its target truncated to
+  16 bits) has operand size 2.
+- **`EncodingChoices` is what the bytes have that the form's canonical
+  encoding doesn't**: the form (when not the canonical one), the legacy
+  prefix bytes in order (with REX bytes they cancel), the REX byte or
+  REX2's payload, a three-byte VEX, the VEX/EVEX/XOP payload's bits that
+  differ, the displacement's width, a SIB byte without an index, ModRM and
+  SIB bits that differ, an `is4`'s unread bits, and a 16-bit target's
+  rel32 high half. They are applied where they can be and kept if the
+  result decodes to the same form, sizes, and operands; else the
+  canonical encoding is used (no strict mode yet).
+- **Selection**: every form of the mnemonic (the generator's reverse
+  index, `pref` forms first, then the decoder's order) that takes the
+  operands for some L, W, and 66, laid out; ranked: VEX/legacy before
+  EVEX, a reference in an immediate in the widest field, the shortest, a
+  sign-extended imm8 among equals, then order; the first whose bytes
+  decode back to it wins (a later plan of the same form where the first
+  decodes as another: `rep` and 66 before `90`).
+- **Fields**: `Relative8/16/32`, `RipRelative { after }` (COFF's
+  REL32_n), `Displacement { size }`, `Immediate { size, signed }`,
+  `MemoryOffset { size }`, `FarOffset { size }`, `FarSegment`. A
+  reference's displacement is always 32 bits (16 in 16-bit addressing);
+  an unresolved branch is near. `machine_instruction` asks `number` at a
+  field's place first, then `address` (branches, RIP-relative data), for
+  fields of two bytes or more.
+- **`padding`**: Intel's NOPs of 1 to 9 bytes (16-bit code's with 66 and
+  67), only those the CPU decodes as one `nop`.
+
+Evidence: the decoder's test data (22,530 instructions) and 300,000
+random instructions (100,000 in each mode) round-trip exactly, moved, and
+canonically (`tests/it/encode.rs`); hand-built instructions of every
+operand kind and encoding, references and fixups, errors, and arbitrary
+machine instructions (no panics). The fuzz target checks the exact round
+trip. LLVM (clang 21's integrated assembler in WSL,
+`examples/llvm_encode.rs`) on the test data and 50,000 random
+instructions per mode: 109,468 agree, 1,624 differ, 1,881 rejected (forms
+it lacks or that the text can't say). Every difference is classified: its
+Intel-syntax parser picks another operand size (16-bit `ret`, `retf`,
+`call` as 32-bit; `push`/`pop fs` as 16-bit; `mov sreg` with 66: about
+1,180); `sal` (ours is `/6`, dumpbin's name; LLVM's is `shl`: 346); it
+drops a default segment (`ds:` on string instructions) or commutes
+`xchg`'s and VEX sources for a shorter form; we keep sizes it doesn't
+(`qword` vs `mmword`, a register W widens, `st` vs `st(0)`); its
+`data32` on 16-bit branches is ignored; LLVM 21's `urdmsr` operands are
+reversed (XED agrees with ours); ours is shorter (`moffs` with `addr32`).
+What it found, and fixed: the decoder rejected 66 with `popcnt`'s,
+`lzcnt`'s, `tzcnt`'s, and `crc32`'s F3/F2; LLVM's choices among equals
+(`0F 1F` for `nop`, the MR forms of APX `movbe` and `cfcmov`, FMA4's W1
+forms, imm8 forms, VEX over EVEX, its prefix order).
+
 ### TableGen family (RISC-V, LoongArch, PowerPC, MIPS)
 
 One encoder in `turbonop-tablegen` covers all four. Each `Op` lists its
@@ -864,8 +944,8 @@ agent time.
 | 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check (built: see [As built](#as-built-step-1-2026-12-08); the full 2³² run is the ThreadRipper's) | 1–2 days | the exhaustive run; llvm-mc disagreements |
 | 2 | `turbonop-isa-code`: code, `disassemble`, `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
 | 3 | x86 CPUs: a CPU level (8086 → x86-64 v4) and feature set on the decoder, from XED's ISA sets and chip models; generation-dependent encodings (8086's `pop cs`, 286/386 `loadall`, `umov`); missing opcodes (`ud1`, `ud0`, `int1`, `salc`, `mcommit`, AMX-TRANSPOSE, what else XED has); vendor sets (PadLock, Cyrix) | 1–2 days | XED as the oracle |
-| 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
-| 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
+| 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes (built: see [As built](#as-built-steps-3a-and-3b-2026-12-09)) | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
+| 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED (built, as 3a) | 2–3 days | oracle disagreements, one by one |
 | 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` (built: see [As built](#as-built-step-4-2026-12-08); the full 2³² runs are the ThreadRipper's) | 1–2 days | exhaustive runs |
 | 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` (built: see [As built](#as-built-step-5-2026-12-09); the full 2³² A32 run is the ThreadRipper's) | 1–2 days | IT-block context |
 | 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |

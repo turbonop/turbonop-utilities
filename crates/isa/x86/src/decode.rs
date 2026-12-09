@@ -1205,6 +1205,7 @@ impl Reader<'_> {
 
 /// A ModRM byte (and its SIB and displacement), at the reader's place:
 /// `x` and `b` extend the index and base.
+#[inline(always)]
 fn read_modrm(
     r: &mut Reader<'_>,
     address_size: u8,
@@ -1401,6 +1402,7 @@ impl Context {
 
     /// An instruction's (of form `e`), from what decoding it found: its
     /// context, and where its immediates start.
+    #[inline(always)]
     pub(crate) fn of(i: &EncodedInstruction, e: &Entry) -> (Self, usize) {
         let encoding = i.encoding();
         let is64 = i.mode() == Mode::Bits64;
@@ -1899,6 +1901,7 @@ fn operands<const BUILD: bool>(
 }
 
 /// An instruction's operands, from its bytes and what decoding found.
+#[inline]
 pub(crate) fn operands_of(i: &EncodedInstruction) -> Operands {
     let e = i.entry();
     let (c, mut at) = Context::of(i, e);

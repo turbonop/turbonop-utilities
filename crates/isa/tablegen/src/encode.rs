@@ -78,7 +78,7 @@ const NO_REFERENCE: u8 = u8::MAX;
 /// An instruction as a value: its opcode (the target crate's number), its
 /// word (its operands' fields, and its encoding choices: the bits no
 /// operand reads), and the one operand that is a reference, if any (its
-/// field 0 in the word). Built by [`new`](MachineInstruction::new) in a
+/// field 0 in the word). Built by [`new`](fn@new) in a
 /// target's crate, or from a decoded instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MachineInstruction {

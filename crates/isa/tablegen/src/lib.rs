@@ -13,6 +13,11 @@
 //! features are on, and whose operands decode. [`write`] writes an
 //! instruction's syntax, or an alias's that applies, each operand as the
 //! target says. Neither panics.
+//!
+//! [`encode`] encodes by the same tables: each operand's kind inverted,
+//! placed in its fields, the word checked to decode back as the same
+//! instruction; machine instructions (operands and references), fixups
+//! and patching, for each target's crate's [`turbonop_isa::Encode`].
 
 #![no_std]
 

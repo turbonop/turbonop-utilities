@@ -10,6 +10,14 @@
 //! [`format`] writes it as llvm-objdump does (aliases: `li`, `mr`, `blr`,
 //! `bt`, `mflr`, ...; and those LLVM's printer writes by hand: `slwi`,
 //! `srwi`, `sldi`, `dcbt`, `dcbf`). Neither panics.
+//!
+//! It encodes too ([`turbonop_isa::Encode`]): a [`MachineInstruction`]
+//! (an opcode, its operands, a branch's target or a prefixed PC-relative
+//! instruction's address a [`turbonop_isa::Reference`]) encodes to its
+//! bytes in either byte order, canonically (as llvm-mc does) or, from a
+//! decoded one, exactly. An [`EncodedInstruction`] is its bytes, its
+//! instruction, and its byte order (12 bytes); its operands are decoded
+//! when asked.
 
 #![no_std]
 

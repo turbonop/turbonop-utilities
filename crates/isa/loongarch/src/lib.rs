@@ -10,6 +10,13 @@
 //! (LLVM decodes the others' with none of their features on).
 //! [`format`] writes it as LLVM's disassembler does (aliases: `nop`,
 //! `move`, `ret`, `jr`, `bltz`, ...). Neither panics.
+//!
+//! It encodes too ([`turbonop_isa::Encode`]): a [`MachineInstruction`]
+//! (an opcode, its operands, a branch's target or a PC-relative
+//! instruction's address a [`turbonop_isa::Reference`]) encodes to its
+//! word, canonically (as llvm-mc does) or, from a decoded one, exactly. An
+//! [`EncodedInstruction`] is its bytes and its instruction (6 bytes); its
+//! operands are decoded when asked.
 
 #![no_std]
 

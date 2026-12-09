@@ -11,6 +11,14 @@
 //! first whose operands decode. [`format`] writes it as LLVM's
 //! disassembler does (compressed instructions as their full forms, and
 //! aliases: `li`, `mv`, `ret`, `j`, ...). Neither panics.
+//!
+//! It encodes too ([`turbonop_isa::Encode`]): a [`MachineInstruction`]
+//! (an opcode, its operands, a branch's target or `auipc`'s address a
+//! [`turbonop_isa::Reference`]) encodes to its bytes, canonically (as
+//! llvm-mc does) or, from a decoded one, exactly; [`RiscV::compress`] gives
+//! a full instruction's compressed form. An [`EncodedInstruction`] is its
+//! bytes and its instruction (8 bytes); its operands are decoded when
+//! asked.
 
 #![no_std]
 

@@ -13,6 +13,15 @@
 //! `dext` and `dins` by their sizes. With `micromips` on, it decodes
 //! microMIPS code ([`decode_micromips`]). [`format`] writes it as LLVM does
 //! (aliases: `nop`, `move`, `b`, `beqz`, `jr`, `not`, ...). Neither panics.
+//!
+//! It encodes too ([`turbonop_isa::Encode`]): a [`MachineInstruction`]
+//! (an opcode, its operands, a branch's or jump's target a
+//! [`turbonop_isa::Reference`]; a delay slot is the next machine
+//! instruction) encodes to its bytes, canonically (as llvm-mc does) or,
+//! from a decoded one, exactly; `dext`, `dins`, and microMIPS R6's compact
+//! branches by hand, as they decode. An [`EncodedInstruction`] is its
+//! bytes, its instruction, and its byte order (8 bytes); its operands are
+//! decoded when asked.
 
 #![no_std]
 

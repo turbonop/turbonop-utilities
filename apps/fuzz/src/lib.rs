@@ -834,12 +834,15 @@ fn arm64(data: &[u8], _: &Scratch) {
                 encoded.is_ok() && out == *w,
                 "{word:08x}: encoded {encoded:?} {out:02x?}"
             );
-            if let (Some(o), Some(n)) =
-                (m.operands_mut().first_mut(), data.get(4 * i + 4..4 * i + 8))
+            if let Some(n) = data.get(4 * i + 4..4 * i + 8)
+                && m.set_operand(
+                    0,
+                    turbonop_arm64::MachineOperand::Immediate(i64::from(i32::from_le_bytes([
+                        n[0], n[1], n[2], n[3],
+                    ]))),
+                )
+                .is_ok()
             {
-                *o = turbonop_arm64::MachineOperand::Immediate(i64::from(i32::from_le_bytes([
-                    n[0], n[1], n[2], n[3],
-                ])));
                 let _ = arm64.encode(&(), &m, at, &turbonop_isa::Numeric, &mut out, |_| {});
             }
         }

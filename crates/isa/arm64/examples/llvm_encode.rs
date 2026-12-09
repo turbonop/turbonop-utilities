@@ -217,7 +217,7 @@ fn check(asm: &Assembler, scratch: &Path, mut lines: Vec<Line>, tally: &mut Tall
 fn line(word: u32) -> Option<Line> {
     let i = turbonop_arm64::decode(word).ok()?;
     let mut m = Arm64.machine_instruction(&(), &i, 0, &Numeric);
-    m.encoding = Encoding::default();
+    m.set_encoding(Encoding::default());
     let mut out = [0u8; 4];
     Arm64.encode(&(), &m, 0, &Numeric, &mut out, |_| {}).ok()?;
     let ours = u32::from_le_bytes(out);

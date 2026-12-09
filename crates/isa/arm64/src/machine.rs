@@ -10,6 +10,7 @@
 
 use turbonop_isa::{EncodeError, Reference};
 
+use crate::EncodedInstruction;
 use crate::access::Register;
 use crate::operand::{
     Arrangement, Condition, MAX_OPERANDS, MemoryOperand, OperandKind, Predication, RegisterList,
@@ -282,74 +283,256 @@ pub struct Encoding {
 
 /// An ARM64 instruction as a value: its opcode, operands, and encoding
 /// choices. See [`turbonop_isa::Encode`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// It holds its word, not its operands: the word as it encodes (its
+/// encoding choices in it) with the field of its reference, if it has one,
+/// holding the reference's unresolved value (0: a distance of 0, an
+/// immediate of 0); the encoding of the tables it is; its reference; and
+/// which operand that is. Operands are read from the word when asked
+/// ([`operands`](Self::operands)), and setting one encodes the operands
+/// again ([`set_operand`](Self::set_operand)), so every machine instruction
+/// encodes but for its reference's value (in reach, aligned).
+///
+/// An ARM64 instruction has at most one field that holds an address or a
+/// relocated value (a label, `add`'s and loads' and stores' `:lo12:`, a
+/// wide move's group: their bits overlap in every encoding), so at most
+/// one operand is a reference ([`MachineOperand::Address`],
+/// [`MachineOperand::Reference`], [`MachineOperand::MemoryReference`]); a
+/// second is [`EncodeError::InvalidOperands`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MachineInstruction {
-    opcode: Opcode,
-    len: u8,
-    operands: [MachineOperand; MAX_OPERANDS],
-    /// How it's encoded where there is a choice.
-    pub encoding: Encoding,
+    pub(crate) reference: Option<Reference>,
+    /// The word (its reference's field 0) and its encoding.
+    pub(crate) instruction: EncodedInstruction,
+    /// How many of the word's operands are its operands ([`ALL`]: every
+    /// one; fewer where a hand-built instruction left optional ones out).
+    pub(crate) len: u8,
+    /// The reference's operand (low 4 bits) and its spec in the encoding
+    /// (high 4).
+    pub(crate) referring: u8,
 }
 
-// (8 operands of 64 bytes: a `Reference` is 40.)
-const _: () = assert!(size_of::<MachineInstruction>() == 520);
+const _: () = assert!(size_of::<MachineInstruction>() == 48);
 
-/// What fills unused operand slots (so that equal instructions compare
-/// equal).
-const BLANK: MachineOperand = MachineOperand::Immediate(0);
+/// [`MachineInstruction::len`]: every operand the word has.
+pub(crate) const ALL: u8 = u8::MAX;
 
 impl MachineInstruction {
-    /// `opcode` with `operands`, checked against the opcode's templates:
-    /// that some encoding of it takes operands of these kinds, in this
-    /// order (operands an encoding leaves optional may be left out, from
-    /// the end).
+    /// `opcode` with `operands`, checked against the opcode's templates
+    /// (some encoding of it takes operands of these kinds, in this order;
+    /// operands an encoding leaves optional may be left out, from the end)
+    /// and encoded: a reference with its field 0 (as unresolved).
     ///
     /// # Errors
     ///
     /// [`EncodeError::InvalidOperands`]: no encoding of the opcode takes
-    /// such operands (or more than [`MAX_OPERANDS`]).
+    /// such operands (or more than [`MAX_OPERANDS`], or more than one
+    /// reference); [`EncodeError::OutOfRange`] and
+    /// [`EncodeError::Misaligned`]: an operand that doesn't fit its field.
     pub fn new(opcode: Opcode, operands: &[MachineOperand]) -> Result<Self, EncodeError> {
         if operands.len() > MAX_OPERANDS || !accepts(opcode, operands) {
             return Err(EncodeError::InvalidOperands);
         }
-        Ok(Self::unchecked(opcode, operands, Encoding::default()))
-    }
-
-    /// The same, not checked (`encode` checks).
-    pub(crate) fn unchecked(
-        opcode: Opcode,
-        operands: &[MachineOperand],
-        encoding: Encoding,
-    ) -> Self {
-        let mut ops = [BLANK; MAX_OPERANDS];
-        let len = operands.len().min(MAX_OPERANDS);
-        ops[..len].copy_from_slice(&operands[..len]);
-        MachineInstruction {
-            opcode,
-            len: len as u8,
-            operands: ops,
-            encoding,
-        }
+        crate::encode::build(opcode, operands, 0)
     }
 
     /// Its opcode.
     #[inline]
     pub fn opcode(&self) -> Opcode {
-        self.opcode
+        self.instruction.opcode()
     }
 
-    /// Its operands.
+    /// Its operands, read from its word.
+    pub fn operands(&self) -> MachineOperands {
+        let numbers = self.instruction.at(0).machine_operands();
+        let len = if self.len == ALL {
+            numbers.len
+        } else {
+            usize::from(self.len).min(numbers.len)
+        };
+        let mut out = MachineOperands {
+            operands: [BLANK; MAX_OPERANDS],
+            len: len as u8,
+        };
+        for (o, kind) in out.operands.iter_mut().zip(&numbers.kinds[..len]) {
+            *o = MachineOperand::of(kind);
+        }
+        if let Some(r) = self.reference
+            && let Some(o) = out.operands[..len].get_mut(usize::from(self.referring & 0xF))
+        {
+            *o = match *o {
+                MachineOperand::Address(_) => MachineOperand::Address(r),
+                MachineOperand::Memory(m) => MachineOperand::MemoryReference(m, r),
+                _ => MachineOperand::Reference(r),
+            };
+        }
+        out
+    }
+
+    /// Operand `index`, read from its word.
     #[inline]
-    pub fn operands(&self) -> &[MachineOperand] {
+    pub fn operand(&self, index: usize) -> Option<MachineOperand> {
+        self.operands().get(index).copied()
+    }
+
+    /// Operand `index` set to `operand`: the operands encoded again, with
+    /// its encoding choices where they still hold. Unchanged if they don't
+    /// encode.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new)'s; [`EncodeError::InvalidOperands`] if it has
+    /// no operand `index`.
+    pub fn set_operand(
+        &mut self,
+        index: usize,
+        operand: MachineOperand,
+    ) -> Result<(), EncodeError> {
+        let mut operands = self.operands();
+        *operands
+            .as_mut_slice()
+            .get_mut(index)
+            .ok_or(EncodeError::InvalidOperands)? = operand;
+        self.set_operands(&operands)
+    }
+
+    /// Its operands replaced by `operands` (of the same opcode), as
+    /// [`set_operand`](Self::set_operand).
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new)'s.
+    pub fn set_operands(&mut self, operands: &[MachineOperand]) -> Result<(), EncodeError> {
+        let toggled = self.encoding().toggled;
+        *self = crate::encode::build(self.opcode(), operands, toggled)?;
+        Ok(())
+    }
+
+    /// Its reference, if it has one, and which operand that is.
+    #[inline]
+    pub fn reference(&self) -> Option<(usize, Reference)> {
+        self.reference
+            .map(|r| (usize::from(self.referring & 0xF), r))
+    }
+
+    /// How it's encoded where there is a choice: the bits its word differs
+    /// from the canonical encoding of its operands in. (Found by encoding
+    /// them: not free.)
+    pub fn encoding(&self) -> Encoding {
+        Encoding {
+            toggled: crate::encode::canonical(self)
+                .map_or(0, |word| self.instruction.word() ^ word),
+        }
+    }
+
+    /// The same operands encoded with these choices, where they hold (the
+    /// canonical encoding where they don't: [`Encoding::default`] makes it
+    /// canonical).
+    pub fn set_encoding(&mut self, encoding: Encoding) {
+        let operands = self.operands();
+        if let Ok(m) = crate::encode::build(self.opcode(), &operands, encoding.toggled) {
+            *self = m;
+        }
+    }
+}
+
+impl core::fmt::Debug for MachineInstruction {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MachineInstruction")
+            .field("opcode", &self.opcode().name())
+            .field("operands", &&*self.operands())
+            .field("word", &format_args!("{:#010x}", self.instruction.word()))
+            .finish()
+    }
+}
+
+/// A [`MachineInstruction`]'s operands, as read from its word: a slice
+/// (`Deref`), and a value of its own.
+#[derive(Clone, Copy)]
+pub struct MachineOperands {
+    operands: [MachineOperand; MAX_OPERANDS],
+    len: u8,
+}
+
+impl MachineOperands {
+    /// The operands.
+    #[inline]
+    pub fn as_slice(&self) -> &[MachineOperand] {
         &self.operands[..usize::from(self.len)]
     }
 
-    /// Its operands, to change (`encode` checks them).
+    /// The operands, to change (and give to
+    /// [`MachineInstruction::set_operands`]).
     #[inline]
-    pub fn operands_mut(&mut self) -> &mut [MachineOperand] {
+    pub fn as_mut_slice(&mut self) -> &mut [MachineOperand] {
         &mut self.operands[..usize::from(self.len)]
     }
 }
+
+impl core::ops::Deref for MachineOperands {
+    type Target = [MachineOperand];
+
+    #[inline]
+    fn deref(&self) -> &[MachineOperand] {
+        self.as_slice()
+    }
+}
+
+impl core::ops::DerefMut for MachineOperands {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [MachineOperand] {
+        self.as_mut_slice()
+    }
+}
+
+impl core::fmt::Debug for MachineOperands {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl PartialEq for MachineOperands {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for MachineOperands {}
+
+impl PartialEq<[MachineOperand]> for MachineOperands {
+    #[inline]
+    fn eq(&self, other: &[MachineOperand]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<const N: usize> PartialEq<[MachineOperand; N]> for MachineOperands {
+    #[inline]
+    fn eq(&self, other: &[MachineOperand; N]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<const N: usize> PartialEq<&[MachineOperand; N]> for MachineOperands {
+    #[inline]
+    fn eq(&self, other: &&[MachineOperand; N]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl<'a> IntoIterator for &'a MachineOperands {
+    type Item = &'a MachineOperand;
+    type IntoIter = core::slice::Iter<'a, MachineOperand>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+/// What fills unused operand slots.
+const BLANK: MachineOperand = MachineOperand::Immediate(0);
 
 /// Whether an operand of this kind can be the operand `spec` describes.
 pub(crate) fn fits(spec: &OpSpec, o: &MachineOperand) -> bool {

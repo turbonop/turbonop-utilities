@@ -94,6 +94,11 @@ fn encode(i: &MachineInstruction) -> Result<u32, EncodeError> {
     encode_with(i, &Numeric).map(|e| e.0)
 }
 
+/// Built and encoded: what can't be says why, as it is built or encoded.
+fn built(opcode: Opcode, operands: &[M]) -> Result<u32, EncodeError> {
+    encode(&MachineInstruction::new(opcode, operands)?)
+}
+
 /// An address in the image (as [`Numeric`] symbolizes and resolves them).
 #[allow(clippy::cast_possible_wrap, reason = "addresses' bits")]
 fn image(address: u64) -> Reference {
@@ -500,7 +505,8 @@ fn symbolized() {
         machine(0xf940_0420, PLACE).operands(),
         &[
             x(0),
-            M::MemoryReference(MemoryOperand::offset(Register::X(1), 8), sym(8))
+            // (The offset is the reference's: the operand's reads as 0.)
+            M::MemoryReference(MemoryOperand::offset(Register::X(1), 0), sym(8))
         ]
     );
     // Not a relocatable field: a number.
@@ -516,41 +522,41 @@ fn errors_say_why() {
     use ShiftKind::Lsl;
     let far = image(PLACE + 0x1000_0000);
     assert_eq!(
-        encode(&m(opcodes::B_ONLY_BRANCH_IMM, &[far.into()])),
+        built(opcodes::B_ONLY_BRANCH_IMM, &[far.into()]),
         Err(EncodeError::OutOfRange { operand: 0 })
     );
     assert_eq!(
-        encode(&m(opcodes::B_ONLY_BRANCH_IMM, &[image(PLACE + 2).into()])),
+        built(opcodes::B_ONLY_BRANCH_IMM, &[image(PLACE + 2).into()]),
         Err(EncodeError::Misaligned { operand: 0 })
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::ADD_64_ADDSUB_IMM,
             &[x(0), x(1), M::Immediate(0x1000), M::Shift(Lsl, 0)]
-        )),
+        ),
         Err(EncodeError::OutOfRange { operand: 2 })
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::LDR_64_LDST_POS,
             &[x(0), MemoryOperand::offset(Register::X(1), 3).into()]
-        )),
+        ),
         Err(EncodeError::Misaligned { operand: 1 })
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::LDR_64_LDST_POS,
             &[
                 x(0),
                 MemoryOperand::offset(Register::X(1), 0x10_0000).into()
             ]
-        )),
+        ),
         Err(EncodeError::OutOfRange { operand: 1 })
     );
     // The zero register where only SP can be, a register of the wrong
     // file, a shift the form doesn't have.
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::ADD_64_ADDSUB_IMM,
             &[
                 Register::Xzr.into(),
@@ -558,26 +564,26 @@ fn errors_say_why() {
                 M::Immediate(1),
                 M::Shift(Lsl, 0)
             ]
-        )),
+        ),
         Err(EncodeError::InvalidOperands)
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::ADD_64_ADDSUB_SHIFT,
             &[Register::W(0).into(), x(1), x(2), M::Shift(Lsl, 0)]
-        )),
+        ),
         Err(EncodeError::InvalidOperands)
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::ADD_64_ADDSUB_SHIFT,
             &[x(0), x(1), x(2), M::Shift(ShiftKind::Ror, 0)]
-        )),
+        ),
         Err(EncodeError::InvalidOperands)
     );
     // Not a logical immediate.
     assert_eq!(
-        encode(&m(opcodes::AND_64_LOG_IMM, &[x(0), x(1), M::Immediate(0)])),
+        built(opcodes::AND_64_LOG_IMM, &[x(0), x(1), M::Immediate(0)]),
         Err(EncodeError::OutOfRange { operand: 2 })
     );
     // Kinds no encoding of the opcode takes.
@@ -592,24 +598,30 @@ fn errors_say_why() {
     // A reference whose part the field can't hold: adrp's is a page, a
     // branch's whole.
     assert_eq!(
-        encode(&m(
-            opcodes::ADRP_ONLY_PCRELADDR,
-            &[x(0), image(PLACE).into()]
-        )),
+        built(opcodes::ADRP_ONLY_PCRELADDR, &[x(0), image(PLACE).into()]),
         Err(EncodeError::InvalidOperands)
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::B_ONLY_BRANCH_IMM,
             &[image(PLACE).part(Part::Page).into()]
-        )),
+        ),
         Err(EncodeError::InvalidOperands)
     );
     assert_eq!(
-        encode(&m(
+        built(
             opcodes::B_ONLY_BRANCH_IMM,
             &[Reference::index(Referent::Symbol(SymbolId(1))).into()]
-        )),
+        ),
+        Err(EncodeError::InvalidOperands)
+    );
+    // A second reference.
+    let symbol = Reference::address(Referent::Symbol(SymbolId(1)), 0);
+    assert_eq!(
+        MachineInstruction::new(
+            opcodes::UBFM_64M_BITFIELD,
+            &[x(0), x(1), M::Reference(symbol), M::Reference(symbol)]
+        ),
         Err(EncodeError::InvalidOperands)
     );
     // Too little room.
@@ -676,7 +688,13 @@ fn edits_never_panic() {
         for k in 0..original.operands().len() {
             for edit in &edits {
                 let mut e = original;
-                edit(&mut e.operands_mut()[k]);
+                let mut o = original.operands()[k];
+                edit(&mut o);
+                if e.set_operand(k, o).is_err() {
+                    // (Unchanged.)
+                    assert_eq!(e, original);
+                    continue;
+                }
                 if let Ok(word) = encode(&e) {
                     encoded += 1;
                     let back = Arm64.decode(&(), &word.to_le_bytes(), PLACE).unwrap();
@@ -733,5 +751,5 @@ fn every_opcode_never_panics() {
 #[test]
 fn sizes() {
     assert_eq!(size_of::<M>(), 64);
-    assert_eq!(size_of::<MachineInstruction>(), 520);
+    assert_eq!(size_of::<MachineInstruction>(), 48);
 }

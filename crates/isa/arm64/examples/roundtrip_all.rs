@@ -84,7 +84,7 @@ fn check(word: u32, counts: &Counts, failures: &mut Failures) {
         Err(_) => fail("exact: other error", failures),
     }
     // Canonical: the choices dropped.
-    if m.encoding != Encoding::default() {
+    if m.encoding() != Encoding::default() {
         counts.choices.fetch_add(1, Ordering::Relaxed);
         // (Which: should-be bits that don't hold, or others.)
         let kind = if i.should_bits_hold() {
@@ -99,10 +99,10 @@ fn check(word: u32, counts: &Counts, failures: &mut Failures) {
         }
     }
     let mut plain = m;
-    plain.encoding = Encoding::default();
+    plain.set_encoding(Encoding::default());
     match encode(&plain, PLACE).ok().and_then(|w| machine(w, PLACE)) {
         Some(back) if back.opcode() == m.opcode() && back.operands() == m.operands() => {
-            if back.encoding == Encoding::default() {
+            if back.encoding() == Encoding::default() {
                 counts.canonical.fetch_add(1, Ordering::Relaxed);
             } else {
                 fail("canonical: not canonical", failures);

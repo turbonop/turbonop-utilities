@@ -2246,7 +2246,10 @@ impl<'a> Image<'a> {
         // `/DEPENDENTLOADFLAG`: the load configuration's
         // DependentLoadFlags, if its Size takes them in.
         if let Some(flags) = self.r.config.dependent_load_flag
-            && let Some(g) = self.r.names.get(&b"_load_config_used"[..])
+            && let Some(g) = self
+                .r
+                .names
+                .get(&self.r.config.symbol(b"_load_config_used")[..])
             && let Some(rva) = self.rva_of(*g)
         {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);

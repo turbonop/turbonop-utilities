@@ -887,7 +887,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if resolved.config.dependent_load_flag.is_some_and(|f| f != 0)
         && !resolved
             .names
-            .get(&b"_load_config_used"[..])
+            .get(&resolved.config.symbol(b"_load_config_used")[..])
             .is_some_and(|&g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
     {
         out.diagnostics.push(LinkError {

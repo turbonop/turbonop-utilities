@@ -85,34 +85,40 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         })
         .collect();
     // Symbol indices: 0 @comp.id, 1 @feat.00, 2 .edata, 3 .debug$S, then
-    // szName, rgpv, rgszName, rgwOrd, the names, then the externals.
-    let local_names = ["szName", "rgpv", "rgszName", "rgwOrd"];
+    // szName, rgpv, rgszName, rgwOrd (those there are: no export by name,
+    // no rgszName or rgwOrd), the names, then the externals.
+    let local_names: Vec<&str> = ["szName", "rgpv", "rgszName", "rgwOrd"]
+        .into_iter()
+        .filter(|n| statics.iter().any(|(s, _)| s == n))
+        .collect();
+    // (`statics`: .edata, the tables, then the names.)
+    let tables = 1 + local_names.len();
     let local_index =
         |n: &str| 4 + crate::n32(local_names.iter().position(|&x| x == n).unwrap_or(0));
     let name_symbol = |ordinal: u16| {
         let n = format!("$N{ordinal:05}");
-        4 + 4
+        4 + crate::n32(local_names.len())
             + crate::n32(
                 statics
                     .iter()
-                    .skip(5)
+                    .skip(tables)
                     .position(|(s, _)| *s == n)
                     .unwrap_or(0),
             )
     };
-    let first_external = 8 + crate::n32(statics.len() - 5);
+    let first_external = 4 + crate::n32(local_names.len() + statics.len() - tables);
     let external_index = |i: usize| {
         first_external + crate::n32(by_own_name.iter().position(|&j| j == i).unwrap_or(0))
     };
 
     // .edata's relocations: the directory's four addresses, then each export
     // (by name): its address, then its name's.
-    let mut relocations: Vec<(u32, u32)> = vec![
-        (12, local_index("szName")),
-        (28, local_index("rgpv")),
-        (32, local_index("rgszName")),
-        (36, local_index("rgwOrd")),
-    ];
+    let mut relocations: Vec<(u32, u32)> =
+        vec![(12, local_index("szName")), (28, local_index("rgpv"))];
+    if !dir.names.is_empty() {
+        relocations.push((32, local_index("rgszName")));
+        relocations.push((36, local_index("rgwOrd")));
+    }
     // (As link.exe orders them: by export, by the exports' names, its slot
     // to its symbol, and if it has a name, the next name pointer (by the
     // table's order, sorted by exported name) to its string's symbol.)
@@ -176,11 +182,11 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     symbol(&mut symbols, name8("@feat.00"), 0x810, -1, 3);
     symbol(&mut symbols, name8(".edata"), 0, 1, 3);
     symbol(&mut symbols, name8(".debug$S"), 0, 2, 3);
-    for n in local_names {
+    for &n in &local_names {
         let offset = statics.iter().find(|(s, _)| s == n).map_or(0, |&(_, o)| o);
         symbol(&mut symbols, name8(n), offset, 1, 3);
     }
-    for (n, offset) in statics.iter().skip(5) {
+    for (n, offset) in statics.iter().skip(tables) {
         symbol(&mut symbols, name8(n), *offset, 1, 3);
     }
     for (n, forwarder) in &externals {

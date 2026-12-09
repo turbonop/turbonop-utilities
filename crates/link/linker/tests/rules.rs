@@ -5014,3 +5014,124 @@ fn a_patch_relinks_contribution_crcs() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// link.exe 14.52's exports, line for line:
+/// - The `.def` file's exports come first, then the command line's, then
+///   the objects' directives'; the first of a name is kept. A repeat is
+///   LNK4197 if it says otherwise: a `.def`'s or the command line's if it
+///   differs at all; a directive's (about its object, in order among its
+///   other messages) if it gives another ordinal, adds `NONAME` or
+///   `PRIVATE`, differs in `DATA`, or names another symbol as written, and
+///   for `EXPORTAS` only against a `.def`'s or the command line's.
+/// - A forwarder (`x=dll.g`) needs `g` defined (one by ordinal,
+///   `dll.#5`, its own name): LNK2001 for each export of the `.def` or the
+///   command line whose symbol nothing defines, by export name, about the
+///   `.def` or the link, even with `/FORCE:UNRESOLVED`.
+/// - An object's first bad export (LNK1161, LNK1119) ends the link.
+#[test]
+fn exports_are_link_exes() {
+    let dir = scratch("export-repeats");
+    std::fs::write(dir.join("f.obj"), defining("f")).unwrap();
+    let dll = ["/NODEFAULTLIB", "/DLL", "/NOENTRY"];
+    let with = |more: &[&str]| -> Vec<String> {
+        let words: Vec<&str> = dll.iter().chain(more).copied().collect();
+        let mut lines = output_lines(&dir, &words);
+        lines.retain(|l| !l.starts_with("   Creating library"));
+        lines
+    };
+    let repeated = |about: &str, name: &str| {
+        format!(
+            "{about} : warning LNK4197: export '{name}' specified multiple times; using first specification"
+        )
+    };
+    // Directives, against the command line's `gg,@7`: `gg` (no ordinal)
+    // agrees; PRIVATE added, EXPORTAS (against the command line's), DATA
+    // don't; `gg,` agrees but has an extra delimiter.
+    std::fs::write(
+        dir.join("g.obj"),
+        with_directives(
+            "gg",
+            "/EXPORT:gg /EXPORT:gg,PRIVATE /EXPORT:gg,EXPORTAS,zz /EXPORT:gg,DATA /EXPORT:gg,",
+        ),
+    )
+    .unwrap();
+    let g = "g.obj";
+    assert_eq!(
+        with(&["/EXPORT:gg,@7", "f.obj", "g.obj"]),
+        [
+            repeated(g, "gg"),
+            repeated(g, "gg"),
+            repeated(g, "gg"),
+            format!("{g} : warning LNK4051: extra delimiter in /EXPORT specification"),
+        ]
+    );
+    // Among directives: EXPORTAS never; against the first, not the last.
+    std::fs::write(
+        dir.join("h.obj"),
+        with_directives(
+            "hh",
+            "/EXPORT:hh,@3 /EXPORT:hh,EXPORTAS,zz /EXPORT:hh,@4 /EXPORT:hh,@3 /EXPORT:hh",
+        ),
+    )
+    .unwrap();
+    assert_eq!(with(&["f.obj", "h.obj"]), [repeated("h.obj", "hh")]);
+    // The .def's first, then the command line's (each against the .def's
+    // `f @3`; the command line's about the link). The .def's dropped
+    // `f @5` still counts in the ordinals' range: three slots, 3 to 5.
+    std::fs::write(dir.join("o.def"), "EXPORTS\n  f @3\n  f @3\n  f @5\n").unwrap();
+    let def = format!("/DEF:{}", input(&dir, "o.def"));
+    let words = ["/EXPORT:f,@4", &def, "/EXPORT:f,@4", "f.obj"];
+    assert_eq!(
+        with(&words),
+        [
+            repeated("o.def", "f"),
+            repeated("LINK", "f"),
+            repeated("LINK", "f")
+        ]
+    );
+    let all: Vec<&str> = dll.iter().chain(&words).copied().collect();
+    let image = run(&dir, &all).expect("links");
+    let header = at_rva(&image, directory(&image, 0).0, 40);
+    assert_eq!((u32_at(header, 16), u32_at(header, 20)), (3, 3));
+    // Exports whose symbols nothing defines, by export name.
+    std::fs::write(dir.join("mix.def"), "EXPORTS\n  m=other.k\n  c=zz1\n").unwrap();
+    let def = format!("/DEF:{}", input(&dir, "mix.def"));
+    let lib = input(&dir, "out.lib");
+    let unresolved = |about: &str, name: &str| {
+        format!("{about} : error LNK2001: unresolved external symbol {name}")
+    };
+    assert_eq!(
+        with(&[
+            &def,
+            "/EXPORT:d=other.h",
+            "/EXPORT:a=yy",
+            "/EXPORT:x=other.f",
+            "f.obj"
+        ]),
+        [
+            unresolved("LINK", "yy"),
+            unresolved("mix.def", "zz1"),
+            unresolved("LINK", "h"),
+            unresolved("mix.def", "k"),
+            format!("{lib} : fatal error LNK1120: 4 unresolved externals"),
+        ]
+    );
+    assert_eq!(
+        with(&["/EXPORT:x=other.#5", "/FORCE:UNRESOLVED", "f.obj"]),
+        [
+            unresolved("LINK", "x"),
+            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+        ]
+    );
+    // An object's first bad export ends the link.
+    std::fs::write(
+        dir.join("bad.obj"),
+        with_directives("bad", "/EXPORT:bad,BAD /EXPORT:bad,@0"),
+    )
+    .unwrap();
+    assert_eq!(
+        with(&["f.obj", "bad.obj"]),
+        ["bad.obj : fatal error LNK1161: invalid export specification"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

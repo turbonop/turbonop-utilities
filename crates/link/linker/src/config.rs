@@ -189,19 +189,45 @@ pub struct Export {
 }
 
 impl Export {
-    /// Parses `/EXPORT`'s value:
-    /// `name[=internal][,@ordinal[,NONAME]][,DATA][,PRIVATE][,EXPORTAS,name]`.
+    /// Parses `/EXPORT`'s value; see [`Export::parse_spec`].
     pub fn parse(v: &str) -> Result<Export, String> {
-        let mut parts = v.split(',');
-        let head = parts.next().unwrap_or_default();
+        Export::parse_spec(v).map_err(|(_, m)| format!("/EXPORT:{v}: {m}"))
+    }
+
+    /// Whether link.exe warns LNK4051 "extra delimiter in /EXPORT
+    /// specification" for `/EXPORT`'s value `v` (before any error in it).
+    /// Inferred from probes of link.exe 14.52: one or two trailing empty
+    /// fields and no empty field before them (`f,`, `f,DATA,,`; not
+    /// `f,,,`, `f,,DATA,`), or a value ending in `=`.
+    pub fn extra_delimiter(v: &str) -> bool {
+        let fields: Vec<&str> = v.split(',').skip(1).collect();
+        let trailing = fields.iter().rev().take_while(|f| f.is_empty()).count();
+        let inner_empty = fields[..fields.len() - trailing]
+            .iter()
+            .any(|f| f.is_empty());
+        v.ends_with('=') || ((1..=2).contains(&trailing) && !inner_empty)
+    }
+
+    /// Parses `/EXPORT`'s value as link.exe 14.52 does:
+    /// `name[=internal][,@ordinal[,NONAME]][,DATA][,PRIVATE | ,EXPORTAS,name]`,
+    /// the words in that order (any case), each at most once, nothing after
+    /// `PRIVATE` or `EXPORTAS`'s name; empty fields are skipped. Or
+    /// link.exe's fatal error: LNK1161 "invalid export specification", or
+    /// LNK1119 for an ordinal outside
+    /// 1..=65535 (read as decimal digits, as many as there are, in 32 bits
+    /// that wrap: `@3x` is 3, `@4294967299` is 3).
+    pub fn parse_spec(v: &str) -> Result<Export, (u32, String)> {
+        let invalid = || (1161, "invalid export specification".to_owned());
+        let mut fields = v.split(',');
+        let head = fields.next().unwrap_or_default();
         let (name, internal) = match head.split_once('=') {
             // `=` inside a quoted C++ name never occurs; `name==x` names
             // `name` exported as `=x`, which link.exe also reads so.
             Some((n, i)) => (n, Some(i.to_owned())),
             None => (head, None),
         };
-        if name.is_empty() {
-            return Err(format!("/EXPORT:{v}: no name"));
+        if head.is_empty() {
+            return Err(invalid());
         }
         let mut e = Export {
             name: name.to_owned(),
@@ -212,32 +238,46 @@ impl Export {
             private: false,
             export_as: None,
         };
-        while let Some(p) = parts.next() {
-            if let Some(o) = p.strip_prefix('@') {
+        // How far along the order the words given so far are: 1 after
+        // `@ordinal`, 2 `NONAME`, 3 `DATA`, 4 `PRIVATE` or `EXPORTAS`.
+        let mut at = 0;
+        let mut words = fields.filter(|f| !f.is_empty());
+        while let Some(w) = words.next() {
+            if let Some(o) = w.strip_prefix('@') {
+                if at >= 1 {
+                    return Err(invalid());
+                }
+                let n = o.bytes().take_while(u8::is_ascii_digit).fold(0u32, |n, d| {
+                    n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
+                });
                 e.ordinal = Some(
-                    parse_number(o)
-                        .and_then(|n| u16::try_from(n).ok())
+                    u16::try_from(n)
+                        .ok()
                         .filter(|&n| n != 0)
-                        .ok_or_else(|| format!("/EXPORT:{v}: bad ordinal '{o}'"))?,
+                        .ok_or_else(|| (1119, format!("invalid ordinal number '{o}'")))?,
                 );
+                at = 1;
                 continue;
             }
-            match p.to_ascii_lowercase().as_str() {
-                "noname" => e.noname = true,
-                "data" => e.data = true,
-                "private" => e.private = true,
-                "constant" => e.data = true,
-                "exportas" => {
-                    e.export_as = Some(
-                        parts
-                            .next()
-                            .filter(|s| !s.is_empty())
-                            .ok_or_else(|| format!("/EXPORT:{v}: EXPORTAS needs a name"))?
-                            .to_owned(),
-                    );
+            at = match (w.to_ascii_lowercase().as_str(), at) {
+                ("noname", 1) => {
+                    e.noname = true;
+                    2
                 }
-                _ => return Err(format!("/EXPORT:{v}: unknown '{p}'")),
-            }
+                ("data", 0..=2) => {
+                    e.data = true;
+                    3
+                }
+                ("private", 0..=3) => {
+                    e.private = true;
+                    4
+                }
+                ("exportas", 0..=3) => {
+                    e.export_as = Some(words.next().ok_or_else(invalid)?.to_owned());
+                    4
+                }
+                _ => return Err(invalid()),
+            };
         }
         Ok(e)
     }
@@ -609,11 +649,16 @@ pub struct Config {
     /// `/PROFILE`.
     pub profile: bool,
     /// How many of `exports` the options gave (the command line's, `LINK`'s,
-    /// a response file's); then `def_exports` the `.def` file's; the rest
-    /// the objects' directives'.
+    /// a response file's), after the `.def` file's `def_exports` (as
+    /// link.exe takes them: see `exports::settle`); the rest the objects'
+    /// directives'.
     pub option_exports: usize,
-    /// How many of `exports` the `.def` file gave (after the options').
+    /// How many of `exports` the `.def` file gave (first).
     pub def_exports: usize,
+    /// The ordinals of the `.def` file's exports dropped as repeats: link.exe
+    /// still counts them in the ordinals' range (the directory's base and
+    /// size, where numbering starts), though no export has them.
+    pub def_dropped_ordinals: Vec<u16>,
     /// `/Brepro`: no time stamps; reproducible output.
     pub repro: bool,
     /// `/WHOLEARCHIVE` (all) or `/WHOLEARCHIVE:lib`.
@@ -780,6 +825,7 @@ impl Default for Config {
             profile: false,
             option_exports: 0,
             def_exports: 0,
+            def_dropped_ordinals: Vec::new(),
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
@@ -1293,7 +1339,17 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
 
 /// Applies `.drectve` options (an object's) to `c`: only those a
 /// directive may give (others are reported as `link.exe` does, LNK4229).
-pub fn apply_directives(c: &mut Config, args: &[Arg], diags: &mut Vec<Diagnostic>) {
+///
+/// An export whose name an earlier one exports (by `names`) is dropped as
+/// it is read, LNK4197 if it says otherwise
+/// ([`crate::exports::directive_differs`]), among its object's other
+/// messages in order, as link.exe's.
+pub fn apply_directives(
+    c: &mut Config,
+    args: &[Arg],
+    diags: &mut Vec<Diagnostic>,
+    names: &mut crate::exports::ExportNames,
+) {
     const ALLOWED: &[&str] = &[
         "alternatename",
         "defaultlib",
@@ -1321,7 +1377,20 @@ pub fn apply_directives(c: &mut Config, args: &[Arg], diags: &mut Vec<Diagnostic
     for a in args {
         match a {
             Arg::Option { name, value } if ALLOWED.contains(&name.as_str()) => {
+                let before = c.exports.len();
                 apply(c, name, value.as_deref(), a, diags);
+                if c.exports.len() > before
+                    && let Some(first) = names.first(&c.exports[..before], &c.exports[before].name)
+                {
+                    let later = c.exports.pop().unwrap_or_else(|| unreachable!());
+                    let given = first < c.def_exports + c.option_exports;
+                    if crate::exports::directive_differs(&c.exports[first], &later, given) {
+                        diags.push(Diagnostic::Warning(
+                            4197,
+                            crate::exports::repeated_message(&later.name),
+                        ));
+                    }
+                }
             }
             other => diags.push(Diagnostic::Bad(format!(
                 "directive '{other}' in an object is not allowed (LNK4229); ignored"
@@ -1560,11 +1629,22 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some(Ok(s)) => c.sections.push(s),
             Some(Err(_)) | None => bad(d),
         },
-        "export" => match value.map(Export::parse) {
-            Some(Ok(e)) => c.exports.push(e),
-            Some(Err(e)) => d.push(Diagnostic::Bad(e)),
-            None => bad(d),
-        },
+        // (link.exe's LNK1161 and LNK1119 are fatal; LNK4051 for each
+        // value with an extra delimiter.)
+        "export" => {
+            if let Some(v) = need(d) {
+                if Export::extra_delimiter(&v) {
+                    d.push(Diagnostic::Warning(
+                        4051,
+                        "extra delimiter in /EXPORT specification".to_owned(),
+                    ));
+                }
+                match Export::parse_spec(&v) {
+                    Ok(e) => c.exports.push(e),
+                    Err((code, m)) => d.push(Diagnostic::Fatal(code, m)),
+                }
+            }
+        }
         "def" => c.def = need(d).map(PathBuf::from),
         "implib" => c.implib = need(d).map(PathBuf::from),
         "noimplib" => c.no_implib = true,

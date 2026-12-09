@@ -185,15 +185,17 @@ fn export_grammar_is_link_exes() {
         assert_eq!(Export::extra_delimiter(v), want, "{v}");
     }
     // On the command line: LNK4051 for each, LNK1161 and LNK1119 fatal,
-    // LNK1146 for none.
-    let lnk4051 = Diagnostic::Warning(4051, "extra delimiter in /EXPORT specification".into());
+    // kept for the exports pass; LNK1146 for none, at once.
+    use crate::resolve::LinkError;
+    let lnk4051 = LinkError::warning(4051, "extra delimiter in /EXPORT specification".into());
+    let (c, d) = config("/EXPORT:f, /EXPORT:g,,");
+    assert!(d.is_empty());
+    assert_eq!(c.export_messages, [lnk4051.clone(), lnk4051]);
+    let (c, d) = config("/EXPORT:f,NONAME");
+    assert!(d.is_empty());
     assert_eq!(
-        config("/EXPORT:f, /EXPORT:g,,").1,
-        [lnk4051.clone(), lnk4051]
-    );
-    assert_eq!(
-        config("/EXPORT:f,NONAME").1,
-        [Diagnostic::Fatal(
+        c.export_messages,
+        [LinkError::error(
             1161,
             "invalid export specification".into()
         )]

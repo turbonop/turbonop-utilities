@@ -2395,12 +2395,9 @@ same but for the PDB's GUID, age, and name.
     Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
-  - The messages' order around an object: link.exe reads an object's
-    symbols before its directives (its LNK2005 before its directives'
-    LNK4197, LNK4051, LNK4229 and fatal errors), and the command line's
-    `/EXPORT`s after the objects (their LNK4051 after the objects'
-    messages); turbonop-link says directives' first and the command
-    line's at once.
+  - On LNK1169 (multiply defined symbols) link.exe still writes the
+    import library and export object ("Creating library", then LNK1169);
+    turbonop-link stops before them.
   - On LNK1120 for an export, and its fatal export errors, link.exe leaves
     an empty image (and with `/DEBUG` an `.ilk` and a `.pdb`); turbonop-link
     leaves nothing, as link.exe does for other LNK1120s.

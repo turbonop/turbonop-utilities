@@ -685,6 +685,11 @@ pub struct Config {
     /// still counts them in the ordinals' range (the directory's base and
     /// size, where numbering starts), though no export has them.
     pub def_dropped_ordinals: Vec<u16>,
+    /// The exports' messages (LNK4051, LNK4197, LNK1161, LNK1119), said in
+    /// link.exe's exports pass, after the inputs are loaded: the command
+    /// line's, then each object's directives' (about the object) in the
+    /// objects' order; the link ends at the first fatal one.
+    pub export_messages: Vec<crate::resolve::LinkError>,
     /// `/Brepro`: no time stamps; reproducible output.
     pub repro: bool,
     /// `/WHOLEARCHIVE` (all) or `/WHOLEARCHIVE:lib`.
@@ -852,6 +857,7 @@ impl Default for Config {
             option_exports: 0,
             def_exports: 0,
             def_dropped_ordinals: Vec::new(),
+            export_messages: Vec::new(),
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
@@ -1374,8 +1380,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
 ///
 /// An export whose name an earlier one exports (by `names`) is dropped as
 /// it is read, LNK4197 if it says otherwise
-/// ([`crate::exports::directive_differs`]), among its object's other
-/// messages in order, as link.exe's.
+/// ([`crate::exports::directive_differs`]), in `export_messages` in order
+/// with the exports' other messages, as link.exe's.
 pub fn apply_directives(
     c: &mut Config,
     args: &[Arg],
@@ -1417,7 +1423,7 @@ pub fn apply_directives(
                     let later = c.exports.pop().unwrap_or_else(|| unreachable!());
                     let given = first < c.def_exports + c.option_exports;
                     if crate::exports::directive_differs(&c.exports[first], &later, given) {
-                        diags.push(Diagnostic::Warning(
+                        c.export_messages.push(crate::resolve::LinkError::warning(
                             4197,
                             crate::exports::repeated_message(&later.name),
                         ));
@@ -1425,7 +1431,7 @@ pub fn apply_directives(
                 }
             }
             other => diags.push(Diagnostic::Bad(format!(
-                "directive '{other}' in an object is not allowed (LNK4229); ignored"
+                "invalid directive '{other}' encountered; ignored"
             ))),
         }
     }
@@ -1662,18 +1668,20 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some(Err(_)) | None => bad(d),
         },
         // (link.exe's LNK1161 and LNK1119 are fatal; LNK4051 for each
-        // value with an extra delimiter.)
+        // value with an extra delimiter; said in the exports pass.)
         "export" => {
             if let Some(v) = need(d) {
                 if Export::extra_delimiter(&v) {
-                    d.push(Diagnostic::Warning(
+                    c.export_messages.push(crate::resolve::LinkError::warning(
                         4051,
                         "extra delimiter in /EXPORT specification".to_owned(),
                     ));
                 }
                 match Export::parse_spec(&v) {
                     Ok(e) => c.exports.push(e),
-                    Err((code, m)) => d.push(Diagnostic::Fatal(code, m)),
+                    Err((code, m)) => c
+                        .export_messages
+                        .push(crate::resolve::LinkError::error(code, m)),
                 }
             }
         }

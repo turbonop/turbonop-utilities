@@ -712,12 +712,17 @@ impl Linker {
                 let includes_before = self.config.includes.len();
                 let mismatch_before = self.config.fail_if_mismatch.len();
                 let disallow_before = self.config.disallow_libs.len();
+                let export_messages_before = self.config.export_messages.len();
                 crate::config::apply_directives(
                     &mut self.config,
                     &object.directives,
                     &mut diags,
                     &mut self.export_names,
                 );
+                // (Its exports' messages are about it.)
+                for e in &mut self.config.export_messages[export_messages_before..] {
+                    *e = std::mem::take(e).about(&name);
+                }
                 // /DISALLOWLIB: a default library the link uses anyway is
                 // LNK4098 (named for this file if the library comes later).
                 for lib in &self.config.disallow_libs[disallow_before..] {
@@ -2418,7 +2423,9 @@ pub fn resolve_with(
     // The entry point, the /INCLUDEs, and what the image needs if a
     // library has it, are wanted before the libraries are searched.
     let entry_name = entry_point(&l);
-    let entry = entry_name.map(|n| l.intern(Box::leak(n.into_bytes().into_boxed_slice())));
+    let entry = entry_name
+        .clone()
+        .map(|n| l.intern(Box::leak(n.into_bytes().into_boxed_slice())));
     l.want_named(entry);
 
     times.push(("  libraries' indexes", lap.elapsed()));
@@ -2570,6 +2577,26 @@ pub fn resolve_with(
     if l.errors.iter().any(|e| e.code == 1112) {
         errors.append(&mut l.errors);
         return None;
+    }
+    // link.exe's exports pass, after the inputs are loaded: the command
+    // line's exports' messages, then each object's directives', to the
+    // first fatal one (which ends the link); then LNK4216 for an export
+    // named for the entry point.
+    for e in std::mem::take(&mut l.config.export_messages) {
+        let fatal = !e.warning && (1000..2000).contains(&e.code);
+        l.errors.push(e);
+        if fatal {
+            errors.append(&mut l.errors);
+            return None;
+        }
+    }
+    if let Some(entry) = &entry_name
+        && l.config.exports.iter().any(|e| e.name == *entry)
+    {
+        l.errors.push(LinkError::warning(
+            4216,
+            format!("Exported entry point {entry}"),
+        ));
     }
     // Without /SUBSYSTEM, link.exe's inference: what the image defines
     // (main or wmain: the console; WinMain or wWinMain: Windows), then a

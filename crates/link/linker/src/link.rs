@@ -197,8 +197,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .def
         .as_ref()
         .map(|d| crate::resolve::shown_name(&d.display().to_string()));
-    out.diagnostics
-        .extend(exports::settle(&mut config, def_name.as_deref()));
+    // (Said in the exports pass, after the command line's /EXPORTs' own.)
+    let repeated = exports::settle(&mut config, def_name.as_deref());
+    config.export_messages.extend(repeated);
     let mut phase = Instant::now();
     let mut lap = |name: &'static str, out: &mut Outcome| {
         let now = Instant::now();

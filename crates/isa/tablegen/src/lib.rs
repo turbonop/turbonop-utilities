@@ -21,6 +21,7 @@ use turbonop_global_alloc as _;
 
 extern crate alloc;
 
+pub mod encode;
 pub mod isa;
 
 use alloc::string::String;
@@ -405,7 +406,7 @@ pub enum TermSpec {
 /// An instruction's operand that it computes an address from: the
 /// address is `(pc & !(2^align - 1)) + (value << shift)`, the shifted
 /// value first sign-extended from 32 bits if `sign_extend_32`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PcRelative {
     /// Its index among the instruction's operands.
     pub operand: u8,
@@ -978,6 +979,19 @@ pub fn decode_as(
 /// did: never).
 #[inline]
 pub fn redecode(t: &'static Target, index: u16, w: u64, size: u8) -> Instruction {
+    redecode_skipping(t, index, w, size, None)
+}
+
+/// [`redecode`], operand `skip` (if any) left out (0): a machine
+/// instruction's whose value is a reference, its field 0.
+#[inline]
+pub fn redecode_skipping(
+    t: &'static Target,
+    index: u16,
+    w: u64,
+    size: u8,
+    skip: Option<usize>,
+) -> Instruction {
     let index = if usize::from(index) < t.instructions.len() {
         index
     } else {
@@ -992,7 +1006,7 @@ pub fn redecode(t: &'static Target, index: u16, w: u64, size: u8) -> Instruction
         count: 0,
     };
     if let Some(inst) = t.instructions.get(usize::from(index))
-        && decode_operands_into(t, inst, w, true, false, &mut i.ops)
+        && decode_operands_into(t, inst, w, true, false, &mut i.ops, skip)
     {
         i.count = u8::try_from(inst.ops.len()).unwrap_or(0);
     }
@@ -1068,7 +1082,7 @@ fn decode_operands(
         ops: [Operand::Imm(0); MAX_OPERANDS],
         count: u8::try_from(inst.ops.len()).ok()?,
     };
-    decode_operands_into(t, inst, w, rv64, rve, &mut i.ops).then_some(i)
+    decode_operands_into(t, inst, w, rv64, rve, &mut i.ops, None).then_some(i)
 }
 
 /// `inst`'s operands decoded from `w` into `ops`: whether they decode.
@@ -1080,11 +1094,17 @@ fn decode_operands_into(
     rv64: bool,
     rve: bool,
     ops: &mut [Operand; MAX_OPERANDS],
+    skip: Option<usize>,
 ) -> bool {
     if inst.ops.len() > MAX_OPERANDS {
         return false;
     }
     for (i, op) in inst.ops.iter().enumerate() {
+        // (An operand left out: a reference's, its field not yet known.)
+        if skip == Some(i) {
+            ops[i] = Operand::Imm(0);
+            continue;
+        }
         let Some(kind) = t.kinds.get(usize::from(op.kind)) else {
             return false;
         };

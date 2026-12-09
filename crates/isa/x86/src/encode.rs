@@ -1258,7 +1258,7 @@ impl X86 {
                 return invalid;
             }
             if broadcast {
-                if elem == 0 || mo.broadcast as u16 * elem != vl {
+                if elem == 0 || u16::from(mo.broadcast) * elem != vl {
                     return invalid;
                 }
             } else if mo.broadcast != 0 {
@@ -1323,14 +1323,14 @@ impl X86 {
 
         // The opcode and its escapes.
         let mut op = opcode;
-        if let Some(reg) = f.opcode_reg {
-            if reg & 7 != opcode & 7 {
-                // `xchg r8, rax` is 90 with REX.B (the 91 form's).
-                if !(opcode == 0x91 && map == map::LEGACY && reg & 0x0F == 8) {
-                    return invalid;
-                }
-                op = 0x90;
+        if let Some(reg) = f.opcode_reg
+            && reg & 7 != opcode & 7
+        {
+            // `xchg r8, rax` is 90 with REX.B (the 91 form's).
+            if !(opcode == 0x91 && map == map::LEGACY && reg & 0x0F == 8) {
+                return invalid;
             }
+            op = 0x90;
         }
         let (escape, escape_len): ([u8; 2], u8) = match map {
             map::M0F | map::ALT0F => ([0x0F, 0], 1),
@@ -1788,7 +1788,7 @@ fn memory(
         set_displacement(&mut enc, width, n, field(2));
         return Ok(enc);
     }
-    if v.known && !fits(value, if asz == 8 { 4 } else { 4 }) && !rip {
+    if v.known && !fits(value, 4) && !rip {
         return out;
     }
     let value = if rip { value } else { sign_extend(value, 4) };
@@ -2459,12 +2459,13 @@ impl X86 {
             }
             let at = usize::from(i.opcode_at) + 1;
             let has_sib = i.layout & layout::SIB != 0;
-            if has_sib && plan.sib.is_none() {
-                if let Some(base) = plan.memory.sib_base {
-                    c.flags |= choice::SIB;
-                    plan.sib = Some(4 << 3 | base);
-                    plan.modrm = plan.modrm.map(|m| m & !7 | 4);
-                }
+            if has_sib
+                && plan.sib.is_none()
+                && let Some(base) = plan.memory.sib_base
+            {
+                c.flags |= choice::SIB;
+                plan.sib = Some(4 << 3 | base);
+                plan.modrm = plan.modrm.map(|m| m & !7 | 4);
             }
             if let (true, Some(sib)) = (has_sib, plan.sib) {
                 c.sib = bytes[at + 1] ^ sib;
@@ -2700,9 +2701,8 @@ impl Encode for X86 {
     /// The shortest: with every target near (a short branch where there
     /// is one); the longest: with none known.
     fn lengths(&self, _: &(), m: &MachineInstruction) -> Lengths {
-        let unknown = match X86::values(m, &turbonop_isa::Unresolved) {
-            Ok(v) => v,
-            Err(_) => return Lengths::exactly(0),
+        let Ok(unknown) = X86::values(m, &turbonop_isa::Unresolved) else {
+            return Lengths::exactly(0);
         };
         let longest = self
             .encode_machine(m, &unknown, 0)

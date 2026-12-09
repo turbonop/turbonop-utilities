@@ -4,6 +4,13 @@
 //! (each kind of operand, each encoding), references and their fixups,
 //! padding, lengths, and errors.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::type_complexity,
+    reason = "random bits narrowed; tables of cases"
+)]
+
 use std::collections::BTreeMap;
 
 use turbonop_isa::testing::{self, Mismatch};

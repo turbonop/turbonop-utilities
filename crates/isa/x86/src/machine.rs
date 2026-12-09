@@ -472,6 +472,7 @@ impl MachineInstruction {
     /// [`EncodeError::InvalidOperands`]: more than [`MAX_OPERANDS`], more
     /// than two memory operands, or more than two numbers (`encode`
     /// checks the rest). It is then unchanged.
+    #[allow(clippy::cast_possible_truncation)] // At most 5.
     pub fn set_operands(&mut self, operands: &[MachineOperand]) -> Result<(), EncodeError> {
         if operands.len() > MAX_OPERANDS {
             return Err(EncodeError::InvalidOperands);

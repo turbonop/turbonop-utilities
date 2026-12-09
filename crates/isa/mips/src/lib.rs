@@ -53,10 +53,13 @@ const _: () = {
     }
 };
 
+mod encode;
 pub mod format;
 mod isa;
 
+pub use encode::{Field, MachineInstruction};
 pub use isa::{Mips, Register, Syntax};
+pub use turbonop_tablegen::encode::{MachineOperand, MachineOperands};
 pub use micromips::{groups, operand_names};
 pub use tables::feature_ids;
 pub use turbonop_isa::DecodeError;
@@ -77,7 +80,7 @@ pub mod opcodes {
 }
 
 /// What microMIPS's opcodes are numbered from (MIPS's below).
-const MICROMIPS: u16 = 0x8000;
+pub(crate) const MICROMIPS: u16 = 0x8000;
 
 /// A decoded instruction: its bytes (4, or a 16-bit microMIPS
 /// instruction's 2), which instruction they are, and their byte order;
@@ -171,35 +174,7 @@ impl EncodedInstruction {
     /// It decoded: its operands (as LLVM's decoder computes those it
     /// computes by hand), and the tables' description.
     pub fn decoded(&self) -> turbonop_tablegen::Instruction {
-        let w = self.word();
-        let index = self.index & !MICROMIPS;
-        if self.is_micromips() {
-            let t = &micromips::TARGET;
-            let i = turbonop_tablegen::redecode(t, index, u64::from(w), self.size);
-            match micromips_by_hand(&i, u64::from(w)) {
-                Some(Some(j)) => j,
-                _ => i,
-            }
-        } else {
-            let t = &tables::TARGET;
-            // (`dext` and `dins` are each three instructions: which, the
-            // word says.)
-            let table = DEXT_DINS
-                .iter()
-                .find(|(o, _)| o.0 == index)
-                .and_then(|(_, forms)| {
-                    forms.iter().find(|f| {
-                        let inst = f.inst();
-                        u64::from(w) & inst.mask == inst.value
-                    })
-                })
-                .map_or(index, |f| f.0);
-            let i = turbonop_tablegen::redecode(t, table, u64::from(w), 4);
-            match by_hand(&i, w) {
-                Some(Some(j)) => j,
-                _ => i,
-            }
-        }
+        decode_word(self.index, self.word(), self.size, None)
     }
 
     /// Its operand named `name`, if it has one.
@@ -216,8 +191,48 @@ impl EncodedInstruction {
     }
 }
 
+/// Opcode `opcode` (a microMIPS one's from 0x8000) encoded `w` (of
+/// `size` bytes), decoded as it decodes (operand `skip`, if any, left
+/// out): its operands as LLVM's decoder computes those it computes by
+/// hand.
+pub(crate) fn decode_word(
+    opcode: u16,
+    w: u32,
+    size: u8,
+    skip: Option<usize>,
+) -> turbonop_tablegen::Instruction {
+    let index = opcode & !MICROMIPS;
+    if opcode & MICROMIPS != 0 {
+        let t = &micromips::TARGET;
+        let i = turbonop_tablegen::redecode_skipping(t, index, u64::from(w), size, skip);
+        match micromips_by_hand(&i, u64::from(w)) {
+            Some(Some(j)) => j,
+            _ => i,
+        }
+    } else {
+        let t = &tables::TARGET;
+        // (`dext` and `dins` are each three instructions: which, the word
+        // says.)
+        let table = DEXT_DINS
+            .iter()
+            .find(|(o, _)| o.0 == index)
+            .and_then(|(_, forms)| {
+                forms.iter().find(|f| {
+                    let inst = f.inst();
+                    u64::from(w) & inst.mask == inst.value
+                })
+            })
+            .map_or(index, |f| f.0);
+        let i = turbonop_tablegen::redecode_skipping(t, table, u64::from(w), 4, skip);
+        match by_hand(&i, w) {
+            Some(Some(j)) => j,
+            _ => i,
+        }
+    }
+}
+
 /// `dext` and `dins`, and the instructions each is decoded from.
-const DEXT_DINS: [(Opcode, [Opcode; 3]); 2] = [
+pub(crate) const DEXT_DINS: [(Opcode, [Opcode; 3]); 2] = [
     (
         opcodes::DEXT,
         [opcodes::DEXT, opcodes::DEXTM, opcodes::DEXTU],

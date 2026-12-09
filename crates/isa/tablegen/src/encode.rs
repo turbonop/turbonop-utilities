@@ -230,16 +230,10 @@ impl Address {
                         }
                     }
                 }
-                if pc.sign_extend_32 {
-                    if i32::try_from(offset).is_err() {
-                        return Err(out);
-                    }
-                    // (Its upper bits: as many as the shift leaves of 32.)
-                    let bits = 32 - u32::from(pc.shift).min(31);
-                    Ok((offset >> pc.shift) & mask(bits).cast_signed())
-                } else {
-                    Ok(offset >> pc.shift)
+                if pc.sign_extend_32 && i32::try_from(offset).is_err() {
+                    return Err(out);
                 }
+                Ok(offset >> pc.shift)
             }
             _ => Err(EncodeError::InvalidOperands),
         }
@@ -270,6 +264,21 @@ fn fits_signed(v: i64, bits: u32) -> bool {
 #[inline]
 fn fits_unsigned(v: i64, bits: u32) -> bool {
     v >= 0 && (bits >= 63 || v >> bits == 0)
+}
+
+/// An address's value `v` for an operand of `kind`: a 32-bit
+/// sign-extended computation's upper bits are its field's unsigned bits
+/// where the field is unsigned (RISC-V's `auipc`), as they are where it's
+/// signed (MIPS's).
+#[must_use]
+pub fn computed_value(a: Address, v: i64, kind: &Kind) -> i64 {
+    match a {
+        Address::Computed(pc) if pc.sign_extend_32 && signed_bits(kind).is_none() => {
+            let bits = 32 - u32::from(pc.shift).min(31);
+            v & mask(bits).cast_signed()
+        }
+        _ => v,
+    }
 }
 
 /// The bits a field's pieces cover, in the word.
@@ -741,6 +750,13 @@ pub trait Rules {
         encode_operands(t, index, ops, skip)
     }
 
+    /// Whether the crate decodes `opcode`'s operands by hand (its fields
+    /// patched by encoding its operands again).
+    fn by_hand(&self, opcode: u16) -> bool {
+        let _ = opcode;
+        false
+    }
+
     /// The instruction `word` (of `size` bytes) decodes to in this
     /// configuration: its opcode and operands.
     fn decode(&self, word: u64, size: u8) -> Option<(u16, Instruction)>;
@@ -1100,6 +1116,7 @@ fn reference_value<R: Rules + ?Sized, V: Resolver + ?Sized>(
     #[allow(clippy::cast_possible_truncation)] // < 8.
     let operand = k as u8;
     if let Some(a) = address {
+        let kind = kind_of(rules, opcode, k).ok_or(EncodeError::InvalidOperands)?;
         if !matches!(
             r.relation,
             Relation::Address | Relation::GotEntry | Relation::ProcedureLinkage | Relation::Tls(_)
@@ -1107,7 +1124,9 @@ fn reference_value<R: Rules + ?Sized, V: Resolver + ?Sized>(
             return Err(EncodeError::InvalidOperands);
         }
         return match resolver.value(r) {
-            Some(v) => a.value(place, v.cast_unsigned(), r.part, operand).map(Some),
+            Some(v) => a
+                .value(place, v.cast_unsigned(), r.part, operand)
+                .map(|v| Some(computed_value(a, v, kind))),
             None => {
                 // (Checked now: the part must suit the field.)
                 a.value(place, place, r.part, operand)?;
@@ -1184,14 +1203,25 @@ pub fn patch<R: Rules + ?Sized>(
         .ok_or(EncodeError::InvalidOperands)?;
     let r = &fixup.reference;
     let v = match rules.address(opcode, k) {
-        Some(a) => a.value(place, value.cast_unsigned(), r.part, operand)?,
+        Some(a) => computed_value(a, a.value(place, value.cast_unsigned(), r.part, operand)?, kind),
         None => match r.part {
             Part::PcRelativeLow(_) => pc_relative_low(value, kind),
             part => part_value(part, value, kind, operand)?,
         },
     };
-    let f = invert(t, kind, Operand::Imm(v), &[], operand)?;
     let word = rules.read(opcode, bytes);
+    if rules.by_hand(opcode) {
+        // (Its operands as the crate decodes them, this one replaced.)
+        let i = rules.operands(opcode, word, Some(k));
+        let mut ops = [Operand::Imm(0); MAX_OPERANDS];
+        let n = i.operands().len();
+        ops[..n].copy_from_slice(i.operands());
+        *ops.get_mut(k).ok_or(EncodeError::InvalidOperands)? = Operand::Imm(v);
+        let word = rules.encode_operands(opcode, &ops[..n], None)?;
+        rules.write(opcode, word, bytes);
+        return Ok(());
+    }
+    let f = invert(t, kind, Operand::Imm(v), &[], operand)?;
     let word = self::place(word, op.fields, f, operand)?;
     rules.write(opcode, word, bytes);
     Ok(())

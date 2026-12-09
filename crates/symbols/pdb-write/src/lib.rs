@@ -55,8 +55,10 @@ pub struct Input {
     /// ([`dbi::debug_stream`]'s `FIXUP`, `XDATA`, `PDATA`...) and bytes;
     /// numbered after the modules' streams.
     pub debug_streams: Vec<(usize, Vec<u8>)>,
-    /// Named streams (the info stream's map names them: `/CompressedMapFile`
-    /// ...), numbered after the debug streams.
+    /// Named streams (name, bytes), in the info stream's map beside
+    /// `/names`: injected sources' (`/src/headerblock`, `/src/files/...`:
+    /// see [`streams::source_header_block`]), `/CompressedMapFile`.
+    /// Numbered after the debug streams.
     pub named_streams: Vec<(String, Vec<u8>)>,
     /// For an update ([`update`]): the globals and publics as changes to
     /// the last PDB's, made by the linker, rather than from `publics` and

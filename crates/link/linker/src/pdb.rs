@@ -740,6 +740,9 @@ pub struct TypeWork {
     /// they were given, fixed (see [`crate::incremental::save_pch_indices`]).
     pch_users: Vec<(usize, crate::incremental::Id, usize)>,
     pch_fixed: turbonop_hash::Map<crate::incremental::Id, Vec<u32>>,
+    /// The `/NATVIS` files ([`read_natvis`]), set by the caller (read
+    /// first, so that one that can't be read stops the link).
+    pub natvis: Vec<Natvis>,
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
@@ -1248,6 +1251,7 @@ pub fn types_of(
         servers: servers_now,
         pch_users,
         pch_fixed,
+        natvis: Vec::new(),
     }
 }
 
@@ -1313,6 +1317,94 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         }
         0
     })
+}
+
+/// A `/NATVIS` file, read: its name as given, its full path, its bytes.
+pub struct Natvis {
+    pub given: String,
+    pub full: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The `/NATVIS` files `paths`, read (on every core); link.exe's LNK1104
+/// message if one can't be.
+pub fn read_natvis(paths: &[PathBuf]) -> Result<Vec<Natvis>, String> {
+    turbonop_par::map(paths, 1, |p| {
+        let given = p.to_string_lossy().into_owned();
+        let bytes = std::fs::read(p).map_err(|_| format!("cannot open file '{}'", p.display()))?;
+        Ok(Natvis {
+            full: full_path(&given),
+            given,
+            bytes,
+        })
+    })
+    .into_iter()
+    .collect()
+}
+
+/// The `/NATVIS` files in the PDB, as link.exe 14.52 puts them there:
+///
+/// - `* Linker *` names each one (a `/NATVIS` given twice, twice) as a
+///   source file by its full path, with its SHA-256 among its file
+///   checksums (`linker`'s subsection; the names into `names`);
+/// - each is an injected source (`/src/headerblock`'s entry: its name as
+///   given, no object, its virtual name the name in lower case; its
+///   contents in `/src/files/<virtual name>`, the last one given of a
+///   virtual name kept). The header's time is the image's time stamp's.
+///
+/// What [`natvis_sources`] makes: `* Linker *`'s source files, and the
+/// named streams (name, bytes).
+#[derive(Default)]
+struct NatvisSources {
+    files: Vec<Vec<u8>>,
+    streams: Vec<(String, Vec<u8>)>,
+}
+
+fn natvis_sources(
+    natvis: &[Natvis],
+    linker: &mut ModuleStream,
+    names: &mut StringTable,
+    time_stamp: u32,
+) -> NatvisSources {
+    if natvis.is_empty() {
+        return NatvisSources::default();
+    }
+    let mut checksums = Vec::new();
+    let mut files = Vec::new();
+    for n in natvis {
+        use sha2::Digest;
+        let hash = sha2::Sha256::digest(&n.bytes);
+        checksums.extend_from_slice(&names.insert(n.full.as_bytes()).to_le_bytes());
+        checksums.extend_from_slice(&[32, 3]); // SHA-256's size and kind
+        checksums.extend_from_slice(&hash);
+        while !checksums.len().is_multiple_of(4) {
+            checksums.push(0);
+        }
+        files.push(n.full.clone().into_bytes());
+    }
+    linker.add_subsection(sub::CHECKSUMS, &checksums);
+    let mut sources = Vec::new();
+    let mut streams: Vec<(String, Vec<u8>)> = Vec::new();
+    for n in natvis {
+        let virtual_name = n.given.to_lowercase();
+        sources.push(turbonop_pdb_write::streams::SourceFile {
+            file: names.insert(n.given.as_bytes()),
+            object: names.insert(b""),
+            virtual_name: names.insert(virtual_name.as_bytes()),
+            sig: turbonop_core::crc32::update(0, &n.bytes),
+            size: crate::n32(n.bytes.len()),
+        });
+        let name = format!("/src/files/{virtual_name}");
+        match streams.iter_mut().find(|s| s.0 == name) {
+            Some(s) => s.1.clone_from(&n.bytes),
+            None => streams.push((name, n.bytes.clone())),
+        }
+    }
+    // (A FILETIME: 100 ns since 1601.)
+    let filetime = (u64::from(time_stamp) + 11_644_473_600) * 10_000_000;
+    let block = turbonop_pdb_write::streams::source_header_block(1, filetime, &sources);
+    streams.insert(0, ("/src/headerblock".to_owned(), block));
+    NatvisSources { files, streams }
 }
 
 /// A file's module's name and object name, as its PDB names them: a
@@ -1419,6 +1511,7 @@ pub fn build(
         servers: _,
         pch_users: _,
         pch_fixed: _,
+        natvis,
     } = work;
     // (The last PDB's modules, by key, for those copied.)
     let last_parsed = last_pdb
@@ -2088,6 +2181,12 @@ pub fn build(
             }
         }
     }
+    // The `/NATVIS` files: `* Linker *`'s source files (each one's SHA-256),
+    // and the PDB's injected sources.
+    let NatvisSources {
+        files: linker_files,
+        streams: named_streams,
+    } = natvis_sources(&natvis, &mut linker, &mut names, image.time_stamp());
     let mut ec_names = StringTable::default();
     let pdb_abs = std::path::absolute(pdb_path).unwrap_or_else(|_| pdb_path.to_path_buf());
     let linker_info = ModuleInfo {
@@ -2095,6 +2194,7 @@ pub fn build(
         obj: Vec::new(),
         sym_bytes: linker.sym_bytes(),
         c13_bytes: linker.c13_bytes(),
+        files: linker_files,
         first: Contrib {
             section: 0xFFFF,
             module: 0xFFFF,
@@ -2307,13 +2407,13 @@ pub fn build(
         debug_streams.extend(pdata.map(|p| (debug_stream::PDATA, p)));
     }
     // (`/PDBINJECT:MAPFILE`: the map, as `/MAP` writes it, compressed.)
-    let named_streams = if r.config.pdb_inject_map {
+    // (After the `/NATVIS` files' injected sources.)
+    let mut named_streams = named_streams;
+    if r.config.pdb_inject_map {
         let path = crate::link::output_path(&r.config).unwrap_or_default();
         let text = image.map_stamped(image.time_stamp(), &path);
-        vec![("/CompressedMapFile".to_owned(), compressed_map(&text))]
-    } else {
-        Vec::new()
-    };
+        named_streams.push(("/CompressedMapFile".to_owned(), compressed_map(&text)));
+    }
     lap("the debug streams");
     // A PDB written whole over one already there is that one's next age,
     // as link.exe writes it: its age and one, and its GUID (but with
@@ -2775,6 +2875,7 @@ pub fn build_patch(
     removed: Option<&str>,
     removed_member: Option<crate::incremental::Id>,
     pdb_maps: &[(String, PathBuf)],
+    natvis: &[PathBuf],
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -2846,6 +2947,24 @@ pub fn build_patch(
     let record_hashes = merged.hashes.clone();
     let last_known = merged.known;
     let last = turbonop_pdb::Pdb::parse(&old).map_err(|e| e.to_string())?;
+    // The injected sources (`/NATVIS`'s): the last PDB's, kept, if the files
+    // are as they were (their list is the command line's, the same); else
+    // a full link makes them (and `* Linker *`'s checksums) again.
+    let mut named_streams: Vec<(String, Vec<u8>)> = Vec::new();
+    for &(name, s) in last.info().named_streams() {
+        if name.starts_with(b"/src/") {
+            let bytes = last.msf().stream(s).map_err(|e| e.to_string())?;
+            named_streams.push((String::from_utf8_lossy(name).into_owned(), bytes.to_vec()));
+        }
+    }
+    for n in read_natvis(natvis)? {
+        let name = format!("/src/files/{}", n.given.to_lowercase());
+        if !named_streams.iter().any(|s| s.0 == name && s.1 == n.bytes) {
+            return Err(format!("a /NATVIS file changed: {}", n.given));
+        }
+    }
+    // (In the order the last PDB numbered them: the header block first.)
+    named_streams.sort_by_key(|s| s.0 != "/src/headerblock");
     let last_key = crate::incremental::PdbKey {
         guid: last.info().guid(),
         age: last.info().age(),
@@ -3465,9 +3584,9 @@ pub fn build_patch(
             ec_names,
             new_fpo,
             debug_streams: Vec::new(),
-            named_streams: Vec::new(),
             gsi_update: None,
             file_info: kept_files,
+            named_streams,
         };
         let updated = turbonop_pdb_write::update(&old, input, &kept)?;
         lap("the update made, the GSI afresh");
@@ -3544,9 +3663,9 @@ pub fn build_patch(
         ec_names,
         new_fpo,
         debug_streams: Vec::new(),
-        named_streams: Vec::new(),
         gsi_update: Some(gsi_update),
         file_info: kept_files,
+        named_streams,
     };
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
     lap("the update made");

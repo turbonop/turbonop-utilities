@@ -162,6 +162,113 @@ pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u3
     out
 }
 
+/// An injected source file of the PDB (`/NATVIS`'s): its names (offsets in
+/// `/names`) and its contents' size and CRC, as `/src/headerblock` lists
+/// it (`SrcHeaderOut`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceFile {
+    /// Its name, as given.
+    pub file: u32,
+    /// Its object's (empty for `/NATVIS`'s).
+    pub object: u32,
+    /// Its virtual name: the name in lower case, its stream's name after
+    /// `/src/files/` (and its key: one entry per virtual name).
+    pub virtual_name: u32,
+    /// The PDB's CRC-32 of its contents (`SigForPbCb`, from 0).
+    pub sig: u32,
+    /// Its size.
+    pub size: u32,
+}
+
+/// `/src/headerblock`, as link.exe 14.52 writes it: a `SrcHeaderBlock`
+/// (version 19980827, its size, `filetime`, the PDB's age, 44 bytes of
+/// zeros), then a map of each file's 40-byte `SrcHeaderOut` by its virtual
+/// name: the reference implementation's `Map<NI, SHO>` (its size, its
+/// capacity, the present and deleted bits, then each present bucket's key
+/// and value). The map starts with one bucket and, once its count reaches
+/// two thirds of them and one, grows to twice that, as the reference
+/// implementation's does; a key's bucket is its low 16 bits modulo the
+/// capacity, probing on. A later file of a virtual name replaces the
+/// earlier's.
+pub fn source_header_block(age: u32, filetime: u64, files: &[SourceFile]) -> Vec<u8> {
+    let load_max = |capacity: usize| capacity * 2 / 3 + 1;
+    let mut buckets: Vec<Option<SourceFile>> = vec![None; 1];
+    let mut count = 0usize;
+    let place = |buckets: &mut Vec<Option<SourceFile>>, f: SourceFile| -> bool {
+        let n = buckets.len();
+        let mut i = (f.virtual_name & 0xFFFF) as usize % n;
+        loop {
+            match &mut buckets[i] {
+                Some(e) if e.virtual_name == f.virtual_name => {
+                    *e = f;
+                    return false;
+                }
+                Some(_) => i = (i + 1) % n,
+                slot @ None => {
+                    *slot = Some(f);
+                    return true;
+                }
+            }
+        }
+    };
+    for &f in files {
+        if !place(&mut buckets, f) {
+            continue;
+        }
+        count += 1;
+        if count >= load_max(buckets.len()) {
+            // (Rehashed in bucket order.)
+            let size = 2 * load_max(buckets.len());
+            let old = std::mem::replace(&mut buckets, vec![None; size]);
+            for e in old.into_iter().flatten() {
+                place(&mut buckets, e);
+            }
+        }
+    }
+    let mut map = Vec::new();
+    map.extend_from_slice(&u32::try_from(count).expect("small").to_le_bytes());
+    map.extend_from_slice(&u32::try_from(buckets.len()).expect("small").to_le_bytes());
+    let words = buckets.len().div_ceil(32);
+    map.extend_from_slice(&u32::try_from(words).expect("small").to_le_bytes());
+    for w in 0..words {
+        let mut v = 0u32;
+        for b in 0..32 {
+            if buckets.get(w * 32 + b).is_some_and(Option::is_some) {
+                v |= 1 << b;
+            }
+        }
+        map.extend_from_slice(&v.to_le_bytes());
+    }
+    map.extend_from_slice(&0u32.to_le_bytes()); // no deleted bits
+    for f in buckets.iter().flatten() {
+        map.extend_from_slice(&f.virtual_name.to_le_bytes());
+        for v in [
+            40,
+            SOURCE_VERSION,
+            f.sig,
+            f.size,
+            f.file,
+            f.object,
+            f.virtual_name,
+        ] {
+            map.extend_from_slice(&v.to_le_bytes());
+        }
+        // (Compression none, flags none, padding, a reserved pointer.)
+        map.extend_from_slice(&[0; 12]);
+    }
+    let mut out = Vec::with_capacity(64 + map.len());
+    out.extend_from_slice(&SOURCE_VERSION.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(64 + map.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(&filetime.to_le_bytes());
+    out.extend_from_slice(&age.to_le_bytes());
+    out.extend_from_slice(&[0; 44]);
+    out.extend(map);
+    out
+}
+
+/// The injected sources' version (`srcverOne`).
+const SOURCE_VERSION: u32 = 19_980_827;
+
 /// The type records' hash buckets (`NumHashBuckets`).
 pub const TPI_BUCKETS: u32 = 0x3FFFF;
 

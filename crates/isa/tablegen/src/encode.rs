@@ -193,8 +193,11 @@ impl Address {
                 #[allow(clippy::cast_possible_truncation)] // (Its low 32 bits.)
                 Ok(if wrap32 { i64::from(v as i32) } else { v })
             }
+            // (Wrapping at 32 bits, sign-extended from them: the field's
+            // high addresses are its negative values.)
+            #[allow(clippy::cast_possible_truncation)] // (Its low 32 bits.)
             (Address::Absolute { wrap32 }, Part::Whole) => Ok(if wrap32 {
-                (target & 0xFFFF_FFFF).cast_signed()
+                i64::from(target as i32)
             } else {
                 target.cast_signed()
             }),
@@ -1022,15 +1025,57 @@ pub fn encode<R: Rules + ?Sized, V: Resolver + ?Sized, F: FnMut(Fixup<R::Field>)
         }
     }
     // (In this configuration it decodes to itself: not to an instruction
-    // before it in the decoder's tables.)
+    // before it in the decoder's tables. Where it doesn't, bits no operand
+    // reads may make it: `mbar 0` is `eieio`, but with them, `mbar`.)
     if skip.is_none() && !decodes_as(rules, opcode, word, size, ops) {
-        return Err(EncodeError::InvalidOperands);
+        word = free_bits(rules, opcode, size)
+            .and_then(|free| {
+                choose(free).find(|&bits| decodes_as(rules, opcode, word | bits, size, ops))
+            })
+            .map(|bits| word | bits)
+            .ok_or(EncodeError::InvalidOperands)?;
     }
     rules.write(opcode, word, out);
     if let Some(f) = fixup {
         fixups(f);
     }
     Ok((word, size))
+}
+
+/// Bits no operand reads are searched (for a word that decodes as
+/// itself) if there are at most this many.
+const FREE_SEARCH_BITS: u32 = 12;
+
+/// The bits of `opcode`'s words no operand reads and its fixed bits don't
+/// fix, if few enough to search.
+fn free_bits<R: Rules + ?Sized>(rules: &R, opcode: u16, size: u8) -> Option<u64> {
+    let (t, index) = rules.tables(opcode)?;
+    let inst = t.instructions.get(usize::from(index))?;
+    let used = inst
+        .ops
+        .iter()
+        .fold(inst.mask, |m, op| m | word_mask(op.fields));
+    let free = !used & mask(u32::from(size) * 8);
+    (free != 0 && free.count_ones() <= FREE_SEARCH_BITS).then_some(free)
+}
+
+/// Every nonzero subset of `free`'s bits, the fewest and lowest first (by
+/// their value, counting up).
+fn choose(free: u64) -> impl Iterator<Item = u64> {
+    let n = free.count_ones();
+    (1u64..1 << n).map(move |k| {
+        // (Count `k`'s bits out into `free`'s.)
+        let mut bits = 0;
+        let mut rest = free;
+        for j in 0..n {
+            let low = rest & rest.wrapping_neg();
+            if k >> j & 1 != 0 {
+                bits |= low;
+            }
+            rest &= rest - 1;
+        }
+        bits
+    })
 }
 
 /// Whether `word` decodes, in the rules' configuration, as `opcode` with

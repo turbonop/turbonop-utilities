@@ -18,10 +18,13 @@ extern crate alloc;
 #[path = "generated/tables.rs"]
 mod tables;
 
+mod encode;
 pub mod format;
 mod isa;
 
+pub use encode::{Field, MachineInstruction};
 pub use isa::{LoongArch, Register, Syntax};
+pub use turbonop_tablegen::encode::{MachineOperand, MachineOperands};
 pub use tables::{feature_ids, opcodes, operand_names};
 pub use turbonop_isa::DecodeError;
 pub use turbonop_tablegen::{Inst, Op, Operand, Reg};

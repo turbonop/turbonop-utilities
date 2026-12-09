@@ -26,6 +26,26 @@ fn rv(rv64: bool) -> RiscV {
     }
 }
 
+/// `m` without its choices encodes, and decodes back to it (but for
+/// choices the encoder had to make: bits no operand reads that keep it from
+/// decoding as another instruction).
+fn canonical(isa: &RiscV, m: &MachineInstruction) -> Result<(), Mismatch> {
+    let m = m.canonical();
+    let mut out = [0u8; 8];
+    let e = isa
+        .encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
+        .map_err(Mismatch::Encode)?;
+    let back = isa.machine_instruction(&(), &e, PLACE, &Numeric).canonical();
+    if back == m {
+        Ok(())
+    } else {
+        Err(Mismatch::MachineInstruction {
+            expected: format!("{m:?}"),
+            actual: format!("{back:?}"),
+        })
+    }
+}
+
 /// Round trips of `words` (each little-endian, its size by its low bits):
 /// how many decoded, and the failures by kind and opcode (a few words of
 /// each).
@@ -44,9 +64,7 @@ fn round_trips(isa: &RiscV, words: impl Iterator<Item = u32>) -> (u64, BTreeMap<
             Err(e) => Some(("moved", e)),
         };
         let m = isa.machine_instruction(&(), &i, PLACE, &Numeric);
-        let canonical = testing::canonical(isa, &(), &m.canonical(), PLACE)
-            .err()
-            .map(|e| ("canonical", e));
+        let canonical = canonical(isa, &m).err().map(|e| ("canonical", e));
         for (kind, e) in exact.into_iter().chain(moved).chain(canonical) {
             let key = format!("{kind} {} ({})", i.opcode().name(), short(&e));
             let v = failures.entry(key).or_default();

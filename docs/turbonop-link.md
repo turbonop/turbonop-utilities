@@ -1001,21 +1001,21 @@ libraries (kernel32.lib twice), `/defaultlib:msvcrt`, `/NXCOMPAT`,
 | procupine.exe (opt-level 0) | 1,346,560 | 1,346,560 | yes | 0.37 s | 0.25 s |
 | c2.dll, a cdylib (opt-level 0) | 884,736 | 884,736 | yes | 0.30 s | 0.22 s |
 | serde_derive, a proc-macro DLL | 2,202,112 | 2,202,112 | yes | 0.28 s | 0.18 s |
-| hexcavator.exe (release: opt-level 3, debug info) | 18,560,512 | 18,520,064 | no (ICF) | 2.39 s | 1.00 s |
-| turbonop_link.exe (release) | 5,505,536 | 5,477,376 | no (ICF) | 1.06 s | 0.51 s |
-| rules test (release) | 6,255,616 | 6,236,672 | no (ICF) | 1.10 s | 0.52 s |
-| procupine.exe (release) | 674,304 | 671,232 | no (ICF) | 0.28 s | 0.22 s |
-| c2.dll (release) | 445,952 | 445,952 | no (ICF) | 0.24 s | 0.20 s |
-| hexcavator.exe (dev: opt-level 3, line tables) | 21,356,544 | 21,331,968 | no (ICF) | 2.03 s | 0.75 s |
+| hexcavator.exe (release: opt-level 3, debug info) | 18,560,512 | 18,560,512 | yes | 2.39 s | 1.00 s |
+| turbonop_link.exe (release) | 5,505,536 | 5,505,536 | yes | 1.06 s | 0.51 s |
+| rules test (release) | 6,255,616 | 6,255,616 | yes | 1.10 s | 0.52 s |
+| procupine.exe (release) | 674,304 | 674,304 | yes | 0.28 s | 0.22 s |
+| c2.dll (release) | 445,952 | 445,952 | yes | 0.24 s | 0.20 s |
+| hexcavator.exe (dev: opt-level 3, line tables) | 21,356,544 | 21,356,544 | yes | 2.03 s | 0.75 s |
 
 - **Every link at opt-level 0** (programs, tests, the cdylib, the
   proc-macro, their import libraries) is byte-identical to link.exe's, with
   #295 (rustc's raw-dylib null descriptors in link.exe's `.idata$3` order)
   and, for links over an earlier PDB, #296 (its age continued).
-- **Every optimized link differs only by ICF**: with `/OPT:NOICF` added to
-  both, all 18 optimized images (dev and release) are byte-identical.
-  turbonop-link folds more than link.exe (331 classes in hexcavator's
-  release link that link.exe keeps apart); see TODO.md.
+- **Every optimized link** (dev and release, `/OPT:ICF` included) is
+  byte-identical to link.exe's since #300 (link.exe's ICF rules for
+  symbol types, associative data and debug sections; replayed
+  2026-12-09).
 - **The PDBs are not yet logically link.exe's** (images identical): see
   TODO.md (natvis files, import libraries' modules, types under
   `/OPT:REF`, contributions' CRCs).

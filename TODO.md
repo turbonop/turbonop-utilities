@@ -2285,29 +2285,6 @@ same but for the PDB's GUID, age, and name.
   turbonop-link would need link.exe's own value to choose as it does.
   The repro tools (carving objects, moving sections and symbols): on the
   ThreadRipper in `X:\cl` (`vtreal.cmd`, `carve.py`, `cyc.py`).
-- **Rust: `/OPT:ICF` folds more than link.exe** (found 2026-12-09; see
-  docs/turbonop-link.md, "Rust programs"). Every optimized Rust link of this
-  repository differs from link.exe's only by ICF (identical with
-  `/OPT:NOICF`): turbonop-link folds classes link.exe keeps apart (14 in
-  procupine's release link, 331 in hexcavator's), never the reverse. What
-  is known: link.exe folds transitively at any depth, and its
-  `/OPT:ICF=n` changes nothing here. In one class (std's copy of
-  `drop_glue<ThreadInit>` and procupine's), with only the three objects
-  linked (`/OPT:NOREF,ICF /FORCE:UNRESOLVED /DLL /NOENTRY`), std's copy is
-  kept apart by its call to `Arc<Inner>::drop_slow`, a symbol its own
-  object defines (procupine's calls it undefined): retargeting that call
-  in both copies to the same undefined symbol folds them, and retargeting
-  it to any other function std's object defines keeps them apart; but
-  small objects made to the same pattern (a local definition against an
-  undefined one, static or external leaders, nodup COMDATs, callees with
-  unwind data or calls of their own, 70,000 symbols) fold. Another class
-  (two one-byte `ret`s: the allocator shim's and std's `provide`) folds in
-  a link of the two objects alone but not in the program's link, so
-  link.exe's choice depends on more than the two objects. Not debug
-  information (`.debug$S` removed: the same), not object order. The
-  tools are on the ThreadRipper in `Z:\jm\tmp\rust-link` (`coffedit.py`
-  edits objects, `mkobj.py` makes them, `icfx.cmd` and `mut*.cmd` link
-  them).
 - **Rust: the PDB isn't link.exe's yet** (the images identical; found
   2026-12-09 with hexcavator's PDB diff on procupine's opt-level 0 link):
   - `/NATVIS`: link.exe puts each file in the PDB (`/src/files/<path, in

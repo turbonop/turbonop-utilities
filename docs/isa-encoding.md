@@ -497,8 +497,10 @@ Where it differs from the plan above, and why:
   reference's field patched), reading every operand 18 to 74 ns (decoded
   from the word, where it was a copy).
 
-Evidence so far: every 17th word (252,645,136 words, 102,132,787 that
-decode) round-trips exactly, canonically, and moved, on the laptop; the
+Evidence so far: every 17th word (252,645,136 words, 102,133,751 that
+decode, 964 more than before SYSP's Rt 31) round-trips exactly,
+canonically, and moved (13,369,828 out of reach there), on the laptop,
+with the 48-byte machine instruction; the
 full 2³² is for the ThreadRipper (`examples/roundtrip_all.rs`, about 45
 minutes on 8 cores). LLVM: no llvm-mc on the laptop; clang 21's
 integrated assembler in WSL (`clang -cc1as`, the same MC layer) agrees on

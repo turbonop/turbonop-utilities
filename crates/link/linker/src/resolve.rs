@@ -501,6 +501,9 @@ struct Linker {
     config: Config,
     /// The exports' names, as objects' directives add exports.
     export_names: crate::exports::ExportNames,
+    /// What the command line wants: the `/INCLUDE`s, in order, then the
+    /// entry point (link.exe reports these first when unresolved).
+    command_line_wants: Vec<u32>,
     files: Vec<File>,
     globals: Vec<Global>,
     names: turbonop_hash::Names<'static, u32>,
@@ -1320,11 +1323,20 @@ impl Linker {
         {
             self.globals[g as usize].referenced_by = 0;
         }
+        self.command_line_wants.clear();
         for name in self.config.includes.clone() {
             let g = self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
             if self.globals[g as usize].referenced_by == NONE {
                 self.globals[g as usize].referenced_by = 0;
             }
+            if !self.command_line_wants.contains(&g) {
+                self.command_line_wants.push(g);
+            }
+        }
+        if let Some(g) = entry
+            && !self.command_line_wants.contains(&g)
+        {
+            self.command_line_wants.push(g);
         }
         // What is exported is wanted (a forwarder, `f=other.g`, names no
         // symbol: it is optional; but link.exe wants `g` defined).
@@ -2214,6 +2226,7 @@ pub fn resolve_with(
     let mut l = Linker {
         config,
         export_names: crate::exports::ExportNames::default(),
+        command_line_wants: Vec::new(),
         files: Vec::new(),
         globals: Vec::new(),
         names: turbonop_hash::Names::default(),
@@ -2668,15 +2681,51 @@ pub fn resolve_with(
         .as_ref()
         .and_then(|o| o.file_stem())
         .map(|s| format!("{}.exp", s.to_string_lossy()));
-    for (i, g) in l.globals.iter().enumerate() {
-        if g.alias_only && !alias_targets.contains(&crate::n32(i)) {
-            continue;
-        }
-        if g.def == Def::Undefined
+    let reported = |i: usize, g: &Global| {
+        !(g.alias_only && !alias_targets.contains(&crate::n32(i)))
+            && g.def == Def::Undefined
             && g.referenced_by != NONE
             && !g.optional
             && !forwarded.contains(g.name)
-        {
+    };
+    // (Each other object that refers to an unresolved symbol, in the
+    // objects' order: LNK2001 about it, after the symbol's first line, as
+    // link.exe's. Found in one pass, only when something is unresolved.)
+    // (What the command line wants first, in its order: each object that
+    // refers to it LNK2001, or the link if none does; then the rest.)
+    let wanted: Set<u32> = l.command_line_wants.iter().copied().collect();
+    let order: Vec<usize> = l
+        .command_line_wants
+        .iter()
+        .map(|&g| g as usize)
+        .chain((0..l.globals.len()).filter(|&i| !wanted.contains(&crate::n32(i))))
+        .collect();
+    let mut also: Map<u32, Vec<u32>> = Map::default();
+    // (Those lines: LNK1120 counts symbols.)
+    let mut also_lines = 0;
+    if l.globals.iter().enumerate().any(|(i, g)| reported(i, g)) {
+        for (k, f) in l.files.iter().enumerate() {
+            if let FileKind::Object { globals, .. } = &f.kind {
+                for &i in globals {
+                    if i != NONE
+                        && l.globals
+                            .get(i as usize)
+                            .is_some_and(|g| reported(i as usize, g))
+                        && (wanted.contains(&i)
+                            || l.globals[i as usize].referenced_by != crate::n32(k))
+                    {
+                        let files = also.entry(i).or_default();
+                        if files.last() != Some(&crate::n32(k)) {
+                            files.push(crate::n32(k));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in order {
+        let g = &l.globals[i];
+        if reported(i, g) {
             let symbol = shown_symbol(&String::from_utf8_lossy(g.name));
             // LNK2019 if a function refers to it (named as link.exe names
             // it), LNK2001 if not; about the file that refers to it, or
@@ -2708,9 +2757,31 @@ pub fn resolve_with(
                 }
                 _ => {}
             }
+            let i = crate::n32(i);
+            let lnk2001 = || {
+                let message = format!("unresolved external symbol {symbol}");
+                if l.config.force_unresolved {
+                    LinkError::warning(2001, message)
+                } else {
+                    LinkError::error(2001, message)
+                }
+            };
+            let referrers = also.get(&i).map_or(&[][..], Vec::as_slice);
+            if wanted.contains(&i) {
+                // (What the command line wants: each object's line, or the
+                // link's if none refers to it.)
+                if referrers.is_empty() {
+                    unresolved.push(lnk2001());
+                } else {
+                    for &k in referrers {
+                        unresolved.push(lnk2001().about(&l.files[k as usize].name));
+                    }
+                    also_lines += referrers.len() - 1;
+                }
+                continue;
+            }
             // (File 0 stands for the command line too: only a file that
             // refers to it names it.)
-            let i = crate::n32(i);
             if let Some(f) = l.files.get(g.referenced_by as usize)
                 && match &f.kind {
                     FileKind::Object { globals, .. } => globals.contains(&i),
@@ -2720,6 +2791,10 @@ pub fn resolve_with(
                 e = e.about(&f.name);
             }
             unresolved.push(e);
+            for &k in referrers {
+                unresolved.push(lnk2001().about(&l.files[k as usize].name));
+                also_lines += 1;
+            }
         }
     }
     // (The exports' first, alone: the link ends there.)
@@ -2737,7 +2812,7 @@ pub fn resolve_with(
         errors.push(e);
         return None;
     }
-    let unresolved_count = unresolved.len();
+    let unresolved_count = unresolved.len() - also_lines;
     l.errors.append(&mut unresolved);
     // A default library disallowed after it was named: LNK4098, the link's.
     for d in &mut l.disallowed {

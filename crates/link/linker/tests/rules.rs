@@ -6826,3 +6826,121 @@ fn an_import_librarys_descriptor_objects_are_one_module() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// LNK1223, as link.exe's on ARM64 and x64: an object's `.pdata` entries
+/// whose functions are not in strictly increasing order (a function given
+/// twice too) are a fatal error; separate `.pdata` sections are each
+/// checked alone.
+#[test]
+fn unordered_function_tables_are_link_exes_lnk1223() {
+    let dir = scratch("lnk1223");
+    // `main` and `f1` at 0, `f2` at 0x10; one `.pdata` section per order
+    // given, its entries for those functions (symbols main, f1, f2, xd).
+    let object = |machine: u16, orders: &[&[u32]]| -> Vec<u8> {
+        let arm64 = machine == 0xAA64;
+        let (code, xdata) = if arm64 {
+            let words = [0xD65F_03C0u32, 0, 0, 0, 0xD65F_03C0, 0, 0, 0];
+            (arm64_code(&words, &[]), None)
+        } else {
+            let mut data = vec![0u8; 0x20];
+            data[0] = 0xC3;
+            data[0x10] = 0xC3;
+            let xdata = Section {
+                name: ".xdata",
+                characteristics: 0x4030_0040,
+                data: vec![1, 0, 0, 0],
+                relocations: Vec::new(),
+                comdat: None,
+            };
+            (code(&data, &[], false), Some(xdata))
+        };
+        let mut sections = vec![code];
+        sections.extend(xdata);
+        let first = n32(2 * (sections.len() + orders.len()));
+        for order in orders {
+            let mut data = Vec::new();
+            let mut relocations = Vec::new();
+            for &f in *order {
+                let at = n32(data.len());
+                if arm64 {
+                    // Begin (ADDR32NB), packed unwind data (one instruction).
+                    data.extend_from_slice(&0u32.to_le_bytes());
+                    data.extend_from_slice(&0x0020_0005u32.to_le_bytes());
+                    relocations.push((at, first + f, 2));
+                } else {
+                    // Begin, end, unwind data (ADDR32NB).
+                    data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+                    relocations.push((at, first + f, 3));
+                    relocations.push((at + 4, first + f, 3));
+                    relocations.push((at + 8, first + 3, 3));
+                }
+            }
+            sections.push(Section {
+                name: ".pdata",
+                characteristics: 0x4030_0040,
+                data,
+                relocations,
+                comdat: None,
+            });
+        }
+        let symbols = [
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("f1", 0, 1, 0x20, 2),
+            Symbol("f2", 0x10, 1, 0x20, 2),
+            Symbol("xd", 0, 2, 0, 3),
+        ];
+        coff_for(machine, &sections, &symbols)
+    };
+    for machine in [0xAA64u16, 0x8664] {
+        for (k, (orders, fails)) in [
+            (&[&[1u32, 2][..]][..], false),
+            (&[&[2, 1][..]][..], true),
+            (&[&[1, 1][..]][..], true),
+            (&[&[2][..], &[1][..]][..], false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("p{machine:x}_{k}.obj");
+            std::fs::write(dir.join(&name), object(machine, orders)).unwrap();
+            let words: Vec<String> = [
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                &format!(
+                    "/OUT:{}",
+                    dir.join(format!("p{machine:x}_{k}.exe")).display()
+                ),
+                &name,
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            let outcome = link_outcome(&dir, &words);
+            let found: Vec<_> = outcome
+                .diagnostics
+                .iter()
+                .filter(|d| !d.warning)
+                .map(|d| {
+                    let source = d.source.as_deref().map(|s| Path::new(s).file_name());
+                    (d.code, d.message.as_str(), source.flatten())
+                })
+                .collect();
+            if fails {
+                assert_eq!(
+                    found,
+                    [(
+                        1223,
+                        "invalid or corrupt file: file contains invalid .pdata contributions",
+                        Some(std::ffi::OsStr::new(&name))
+                    )],
+                    "{machine:x} {orders:?}"
+                );
+                assert!(!outcome.written);
+            } else {
+                assert_eq!(found, [], "{machine:x} {orders:?}");
+                assert!(outcome.written);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

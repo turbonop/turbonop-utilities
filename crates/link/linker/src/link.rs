@@ -1217,9 +1217,17 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }),
         }
     }
+    // An object's `.pdata` entries out of order: LNK1223 (fatal, once the
+    // map is written; under /Brepro its time stamp is then all ones, as
+    // link.exe's, the image's hash never taken).
+    let unordered = image.unordered_function_table();
     if let Some(map) = &resolved.config.map {
         let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
-        let mut text = image.map_header(&bytes, &path);
+        let mut text = if unordered.is_some() && resolved.config.repro {
+            image.map_header_stamped(u32::MAX, &path)
+        } else {
+            image.map_header(&bytes, &path)
+        };
         match &map_body {
             Some(body) => text.extend_from_slice(body),
             None => text.extend_from_slice(&image.map_body(&path)),
@@ -1240,6 +1248,15 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             message: p,
             warning: false,
             source: None,
+        });
+    }
+    if let Some(f) = unordered {
+        out.diagnostics.push(LinkError {
+            code: 1223,
+            message: "invalid or corrupt file: file contains invalid .pdata contributions"
+                .to_owned(),
+            warning: false,
+            source: Some(resolved.files[f as usize].name.clone()),
         });
     }
     // The import library's objects (three, and one per export) number at

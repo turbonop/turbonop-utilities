@@ -1061,6 +1061,43 @@ impl<'a> Image<'a> {
         out
     }
 
+    /// The first object (in the image's order) with a `.pdata` section
+    /// whose entries' functions aren't in ascending order in the image
+    /// (each after the last; the same one twice isn't): link.exe's
+    /// LNK1223, on x64 and ARM64. (Each section on its own: one object's
+    /// sections needn't be in order among them.)
+    pub fn unordered_function_table(&self) -> Option<u32> {
+        let entry = self.function_entry();
+        for sec in &self.l.sections {
+            for &c in &sec.chunks {
+                let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
+                    continue;
+                };
+                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                    continue;
+                };
+                let input = &object.sections[s as usize];
+                if input.name != b".pdata" {
+                    continue;
+                }
+                let mut begins: Vec<(u32, u32)> = input
+                    .relocations
+                    .iter()
+                    .filter(|rel| rel.virtual_address.get() % entry == 0)
+                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
+                        Target::Rva(t) => Some((rel.virtual_address.get(), t)),
+                        _ => None,
+                    })
+                    .collect();
+                begins.sort_unstable_by_key(|&(at, _)| at);
+                if begins.windows(2).any(|w| w[1].1 <= w[0].1) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+
     /// [`crate::layout::Layout::islands`] with `/DEBUG`: for each input
     /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
     /// to places outside it, 12 bytes for each place (by its address), by

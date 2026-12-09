@@ -29,9 +29,10 @@ checked in, no panics, an oracle for everything).
    as they were, gives the same bytes: redundant prefixes, padded
    LEB128s, non-preferred forms and should-be bits included. Tested
    exhaustively where the space allows.
-4. **Canonical encoding.** An operation built by hand encodes the way the
-   reference assembler (llvm-mc) encodes it: the shortest form, LLVM's
-   choice among equals.
+4. **Canonical encoding.** An operation built by hand encodes the way
+   llvm-mc encodes it, to start with: the shortest form, LLVM's choice
+   among equals. A starting point, not a rule: where we find a better
+   encoding for an instruction, we take it (and record why).
 5. **Labels.** Code is assembled with labels: forward references,
    relaxation, references between instructions (RISC-V's `%pcrel_lo`).
 6. **One interface.** The same trait, the same verbs, the same error and
@@ -50,8 +51,10 @@ words:
 | instruction | a small `Copy` value holding its bytes (exists) |
 | operation | an instruction set's own typed value: opcode, operands, encoding choices; no bytes, no address |
 | `operation` | `Instruction` → `Operation`, its numbers made references by a symbolizer |
-| encode | `Operation` → bytes and fixups, at a place, references resolved by a resolver |
-| assemble | many operations, with labels, into a section's bytes and relocations |
+| encode | `Operation` → `Instruction` (its bytes) and fixups, at a place, references resolved by a resolver |
+| code | a run of operations, labels bound between them, and data: what is disassembled and assembled |
+| disassemble | bytes of a section or function → code |
+| assemble | code → a section's bytes, its labels' offsets, and relocations |
 | reference | what an operand names (a referent) and which value of it |
 
 `Operation` is a working name; if it stays, `BinaryOperation` (in
@@ -63,12 +66,67 @@ words:
 |---|---|---|
 | `Encode`, `EncodeError`, `Reference`, `Referent`, handles, `Label` | `crates/isa/core` (`turbonop-isa`) | `Isa`, `DecodeError` |
 | each instruction set's encoder (`encode.rs`) and `Operation` | its crate, `crates/isa/<isa>` | its `decode.rs` |
-| dispatch over every instruction set | `crates/isa/any` | (the same crate) |
-| the assembler: labels, sections, relaxation, relocations out | `crates/isa/assembler` (`turbonop-assembler`) | `crates/analysis/code`'s sweeps |
+| dispatch over every instruction set, both directions | `crates/isa/any` | (the same crate) |
+| code, `disassemble` and `assemble` (labels, relaxation, padding, relocations out) | `crates/isa/code` (`turbonop-isa-code`), proposed | (the same crate) |
+| control-flow graphs and blocks | `crates/analysis/code`, renamed `crates/analysis/flow` (`turbonop-flow`), proposed | |
 | raising: a format's relocations and symbols to references; the program model | analysis layer (its own design doc, to come) | `crates/analysis/program` |
 
-The assembler needs no container format, only `Encode` and references,
-so it is in the ISA layer. Raising needs the formats, so it isn't.
+Every layer has both directions in one place:
+
+- **One instruction**: an instruction set's crate decodes and encodes.
+- **Any instruction set**: `turbonop-isa-any` is dispatch, not a
+  direction: it picks the instruction set once per buffer, for decoding
+  and encoding alike (`Capabilities` gains `Encode`).
+- **Many instructions**: `turbonop-isa-code` disassembles bytes into
+  code and assembles code into bytes; the two share the code type, and
+  `assemble(disassemble(section))` giving the section back is its test.
+  The linear and recursive sweeps move here from `crates/analysis/code`
+  (with its own per-architecture special cases replaced by
+  `turbonop-isa-any`); what stays there is control flow (blocks, graphs),
+  so it is renamed for it.
+
+Code needs no container format, only the traits and references, so it is
+in the ISA layer. Raising needs the formats, so it isn't.
+
+## Instruction and operation: why two types
+
+They are the two sides of encoding, and they differ in what they can
+hold, where they are, and what they cost:
+
+| | `Instruction` | `Operation` |
+|---|---|---|
+| is | encoded: its bytes | meaning: opcode, operands, choices |
+| an address operand | a number (bytes hold nothing else) | a reference (resolved or not) |
+| place | depends on it (a branch's bytes mean its target only at an address) | has none: the same operation encodes anywhere |
+| validity | always (it decoded) | checked when encoded (an edit may make it invalid) |
+| cost | a few bytes, `Copy`; operands read lazily | larger (references), built only when asked |
+| for | sweeps, flow, cross-references, fingerprints, listings: billions of instructions | raising, transforming, lowering |
+
+One type would have to be both: either every decode builds the owned,
+symbolic form (a symbolizer per instruction, for a sweep that wants a
+length and a flow), or operands are numbers and nothing unresolved can
+be built. Decoding gives an `Instruction`, and so does encoding; an
+`Operation` is made from one (`Encode::operation`) and encodes to one
+(`Encode::encode`).
+
+### The same `Instruction` everywhere
+
+Today each family's `Instruction` is a different shape: ARM64's is its
+word and encoding (6 bytes); x86's holds its decoded operands, prefixes
+and decorations; the TableGen family's a target pointer, its word, and
+eight decoded operands; WebAssembly's a `&'static Op` and its immediate;
+32-bit ARM's a `&'static Encoding`. x86's was built so for speed: its
+length needs the whole parse, so the parse's results were kept.
+
+Every `Instruction` becomes the same shape: its bytes, its opcode (or
+the table entry it decoded as), and what the parse found that reading
+its operands would otherwise repeat, packed in a few bytes (x86: where
+its prefixes end, its opcode map, its ModRM, SIB, displacement and
+immediate offsets, its operand and address sizes); `Copy`, a `size_of`
+assertion, operands read lazily. The rich, owned form is the
+`Operation`, everywhere. Each family moves when its encoder is built,
+with sweep and query throughput measured before and after: no
+regression.
 
 ## References
 
@@ -174,14 +232,15 @@ pub trait Encode: Isa {
         &self, cx: &Self::Context, i: &Self::Instruction, place: u64, symbols: &S,
     ) -> Self::Operation;
 
-    /// Writes `op`, at `place`, to the start of `out`: its length and its
+    /// `op` encoded at `place`: the instruction (holding its bytes; all
+    /// of them are written to `out`, CIL's `switch` table too) and its
     /// fixups. A reference `resolve` knows is encoded; one it doesn't is
     /// written as zero and returned as a fixup (an absolute one is
     /// returned even when known: an image needs its base relocation).
     fn encode<R: Resolve + ?Sized>(
         &self, cx: &Self::Context, op: &Self::Operation, place: u64, resolve: &R,
         out: &mut [u8],
-    ) -> Result<Encoded, EncodeError>;
+    ) -> Result<Encoded<Self::Instruction>, EncodeError>;
 
     /// Writes `value` into `field` of an encoded instruction (for a
     /// writer's implicit addends, a linker applying relocations).
@@ -238,7 +297,7 @@ pub enum EncodeError {
 }
 ```
 
-`Encoded` is the length and the fixups: each the byte offset, the
+`Encoded` is the instruction and the fixups: each the byte offset, the
 `Field` (its kind: PC-relative from where, page, absolute of so many
 bits, scaled low bits, padded LEB128; its bit layout is the instruction
 set's), and the reference. The format crates map fixups to their
@@ -281,11 +340,23 @@ pub struct Operation {
   encoder chooses the form by the operands; the decoded form is a choice
   in `Encoding`).
 
-## The assembler
+## Code: disassembling and assembling
 
-`turbonop-assembler`, generic over `Encode`:
+`turbonop-isa-code`, generic over the traits. Code is a run of items:
+operations, labels bound between them, data (literal pools, jump
+tables, with references), and alignment. Both directions make and take
+the same type:
 
 ```rust
+// Disassemble: a function's or section's bytes, at `place`, into code;
+// branch targets inside it become labels, the rest references.
+let code: Code<Arm64> = disassemble(&isa, &cx, bytes, place, &symbolizer)?;
+
+// Assemble: code into bytes.
+let section = assemble(&isa, &code, &resolve)?;
+assert_eq!(section.bytes, bytes); // with the same references resolved as they were
+
+// Or built by hand, with labels:
 let mut asm = Assembler::new(&isa);
 let top = asm.label();
 let done = asm.label();
@@ -461,12 +532,12 @@ agent time.
 |---|---|---|---|
 | 0 | `turbonop-isa`: `Encode`, `EncodeError`, `Encoded`, `Field`, references and handles (today's `Reference` and `IndexSpace` folded in, formatters and callers updated); test support; isa.md's rules extended | ½–1 day | the fold's callers |
 | 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check | 1–2 days | the exhaustive run; llvm-mc disagreements |
-| 2 | `turbonop-assembler`: labels, relaxation, padding, relocations out; first on ARM64 | 1 day | 1 |
-| 3a | x86: `Operation` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
+| 2 | `turbonop-isa-code`: code, `disassemble` (the sweeps moved from `crates/analysis/code`, which becomes `crates/analysis/flow`), `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
+| 3a | x86: `Instruction` to the common shape (measured: no regression); `Operation` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
-| 4 | TableGen engine encoder: RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1 day | exhaustive runs |
-| 5 | 32-bit ARM on `Isa`, then `Encode` | 1–2 days | IT-block context |
-| 6 | WebAssembly on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
+| 4 | TableGen family: `Instruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1–2 days | exhaustive runs |
+| 5 | 32-bit ARM: `Instruction` to the common shape, on `Isa`, then `Encode` | 1–2 days | IT-block context |
+| 6 | WebAssembly: `Instruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
 | 8 | Raising and the program model | its own design doc | 0–2 |
 
@@ -483,18 +554,19 @@ choice to record) and CI's queue, not code volume.
 - Referents are strongly typed: one newtype handle per kind, no generic
   parameter on `Operation`.
 - Today's `Reference` and `IndexSpace` fold into `Referent`.
-- The assembler lives in `crates/isa`, beside the decoders.
+- No asymmetry: each layer holds both directions.
+- Canonical starts as llvm-mc's choices; not a rule: a better encoding
+  found for an instruction replaces it.
+- Encoding choices are preferences: widened silently after an edit,
+  with a strict mode for tests.
+- Every instruction set's `Instruction` has the same shape (bytes,
+  opcode, packed parse facts; operands lazy; size asserted), measured
+  for no regression.
 
 ## Questions
 
 1. **The name `Operation`** (and `BinaryOperation` → `BinaryOperator`)?
    Others considered: `MachineInstruction`, `Draft`, `Form` (x86 uses
    *form* for its table entries).
-2. **Canonical means llvm-mc's choices** for every set? Microsoft's tools'
-   choices could be an option later.
-3. **Choices are preferences** that widen silently after an edit, with a
-   strict mode for tests?
-4. **x86's `Instruction`** is a fully decoded object (five operands
-   inline; no `size_of` assertion, against isa.md's rule); ARM64's is 6
-   bytes. With `Operation` the owned, rich form, x86's instruction could
-   become a raw view. Measure after 3a and decide then?
+2. **`turbonop-isa-code`** for disassembling and assembling code, and
+   `crates/analysis/code` renamed `crates/analysis/flow`?

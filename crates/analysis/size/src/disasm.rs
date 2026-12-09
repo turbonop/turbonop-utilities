@@ -309,14 +309,14 @@ fn loongarch_features(isa: Arch) -> turbonop_loongarch::Features {
 /// the rest is kept as bytes.
 pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
     enum Inst {
-        X86(turbonop_x86::Instruction),
-        Arm64(turbonop_arm64::Instruction),
+        X86(turbonop_x86::EncodedInstruction),
+        Arm64(turbonop_arm64::EncodedInstruction),
         /// With the condition an IT block gives it.
-        Arm32(turbonop_arm32::Instruction, Option<u32>),
-        RiscV(turbonop_riscv::Instruction),
-        LoongArch(turbonop_loongarch::Instruction),
-        PowerPc(turbonop_powerpc::Instruction),
-        Mips(turbonop_mips::Instruction),
+        Arm32(turbonop_arm32::EncodedInstruction, Option<u32>),
+        RiscV(turbonop_riscv::EncodedInstruction),
+        LoongArch(turbonop_loongarch::EncodedInstruction),
+        PowerPc(turbonop_powerpc::EncodedInstruction),
+        Mips(turbonop_mips::EncodedInstruction),
     }
     struct Decoded {
         pc: u64,

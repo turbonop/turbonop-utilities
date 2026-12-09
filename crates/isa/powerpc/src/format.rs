@@ -11,7 +11,7 @@ use core::fmt::Write as _;
 
 use turbonop_tablegen::Print;
 
-use crate::{Features, Instruction, Operand, Reg, files};
+use crate::{EncodedInstruction, Features, Operand, Reg, files};
 
 /// The register classes whose operands number Altivec's registers 32 to
 /// 63 (VSX's view), not 0 to 31.
@@ -33,7 +33,7 @@ pub fn reg_name(r: Reg, class: &str) -> String {
 }
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
     let mut out = String::new();
     if by_hand(&mut out, i, features) {
         return out;
@@ -46,7 +46,7 @@ pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
 
 /// An operand as LLVM writes it: a register as its number (for its
 /// operand's class), an immediate in decimal.
-fn operand(out: &mut String, i: &Instruction, k: usize) {
+fn operand(out: &mut String, i: &EncodedInstruction, k: usize) {
     match i.operands().get(k) {
         Some(Operand::Reg(r)) => out.push_str(&reg_name(*r, crate::class_of(i, k))),
         Some(Operand::Imm(v)) => {
@@ -57,7 +57,7 @@ fn operand(out: &mut String, i: &Instruction, k: usize) {
 }
 
 /// A base register as LLVM writes it: `r0` as 0 (which it reads as).
-fn base(out: &mut String, i: &Instruction, k: usize) {
+fn base(out: &mut String, i: &EncodedInstruction, k: usize) {
     match i.operands().get(k) {
         Some(Operand::Reg(r)) if r.file == files::R && (r.n == 0 || r.n == crate::ZERO) => {
             out.push('0');
@@ -68,7 +68,7 @@ fn base(out: &mut String, i: &Instruction, k: usize) {
 
 fn print_operand(
     out: &mut String,
-    i: &Instruction,
+    i: &EncodedInstruction,
     op: usize,
     print: Print,
     address: u64,
@@ -102,7 +102,7 @@ fn print_operand(
 
 /// The instructions LLVM's printer writes by hand: `slwi`, `srwi`,
 /// `sldi`, and the cache hints `dcbt`, `dcbtst`, `dcbf`.
-fn by_hand(out: &mut String, i: &Instruction, features: &Features) -> bool {
+fn by_hand(out: &mut String, i: &EncodedInstruction, features: &Features) -> bool {
     let imm = |k: usize| i.operands().get(k).and_then(|o| o.imm()).unwrap_or(0);
     let reg = |out: &mut String, k: usize| {
         if let Some(Operand::Reg(r)) = i.operands().get(k) {

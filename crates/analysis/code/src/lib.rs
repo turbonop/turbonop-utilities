@@ -253,7 +253,7 @@ pub fn decode_arm32(bytes: &[u8], address: u64, thumb: bool) -> Option<Insn> {
 /// instruction that writes the PC is a branch; T32's conditions come from
 /// IT blocks, which aren't followed: such an instruction is taken as
 /// unconditional.)
-pub fn arm32_flow(i: &turbonop_arm32::Instruction) -> Flow {
+pub fn arm32_flow(i: &turbonop_arm32::EncodedInstruction) -> Flow {
     let n = i.encoding.name();
     let w = i.word;
     let field = |name: &str| {

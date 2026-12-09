@@ -33,7 +33,7 @@ use turbonop_code::{Block, Edge, Flow, Insn};
 use turbonop_core::Arch;
 use turbonop_frames::{FrameRegisters, RegState};
 use turbonop_target::AddressSpace;
-use turbonop_x86::{Instruction, Mode, Operand};
+use turbonop_x86::{EncodedInstruction, Mode, Operand};
 
 use crate::x64::{FlagSetter, Writes};
 
@@ -151,7 +151,7 @@ pub fn analyze(
     let mut code = vec![0u8; usize::try_from(avail).map_err(|_| Unanalyzable::NoCode)?];
     space.read(start, &mut code).ok_or(Unanalyzable::NoCode)?;
     let (insns, _) = turbonop_code::sweep(arch, &code, start);
-    let decoded: Vec<Option<Instruction>> = insns
+    let decoded: Vec<Option<EncodedInstruction>> = insns
         .iter()
         .map(|i| {
             let off = usize::try_from(i.address - start).ok()?;
@@ -358,7 +358,7 @@ fn by_values(
     space: &AddressSpace<'_>,
     abi: Abi,
     insns: &[Insn],
-    decoded: &[Option<Instruction>],
+    decoded: &[Option<EncodedInstruction>],
     blocks: &[Block],
     bi: usize,
     pc: u64,

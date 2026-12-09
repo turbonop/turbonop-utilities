@@ -11,7 +11,7 @@ use alloc::{format, string::String, string::ToString, vec::Vec};
 use core::fmt::Write as _;
 
 use crate::tables::{Kind, NONE, Symbol, Tok, attr, ms_mnemonic, rule, symbol, value};
-use crate::{Inst, Instruction};
+use crate::{EncodedInstruction, Inst};
 
 use turbonop_isa::{Names, Unnamed};
 
@@ -698,13 +698,13 @@ pub(crate) fn explain_encoding(inst: &Inst) -> alloc::string::String {
 }
 
 /// Formats an instruction (at `address`): mnemonic, padding, operands.
-pub fn format(inst: &Instruction, address: u64) -> String {
+pub fn format(inst: &EncodedInstruction, address: u64) -> String {
     format_with(inst, address, &Unnamed)
 }
 
 /// Formats an instruction (at `address`), naming addresses through
 /// `symbols` (what it doesn't name is written as a number).
-pub fn format_with(inst: &Instruction, address: u64, symbols: &dyn Names) -> String {
+pub fn format_with(inst: &EncodedInstruction, address: u64, symbols: &dyn Names) -> String {
     let mut s = String::with_capacity(48);
     format_into(inst, address, symbols, &mut s);
     s
@@ -713,7 +713,7 @@ pub fn format_with(inst: &Instruction, address: u64, symbols: &dyn Names) -> Str
 /// Formats an instruction (at `address`) into `out` (appended), naming
 /// addresses through `symbols`: [`format_with`] without allocating a
 /// string.
-pub fn format_into(inst: &Instruction, address: u64, symbols: &dyn Names, out: &mut String) {
+pub fn format_into(inst: &EncodedInstruction, address: u64, symbols: &dyn Names, out: &mut String) {
     let _ = render_all(&inst.at(address), symbols, out);
 }
 /// Operands whose values the ISA description leaves to the reader: the

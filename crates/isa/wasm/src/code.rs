@@ -176,7 +176,7 @@ pub enum Imm {
 /// A decoded instruction: what it is, its immediates, and its length in
 /// bytes.
 #[derive(Clone, Debug)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     /// The instruction.
     pub op: &'static Op,
     /// Its immediates.
@@ -381,7 +381,7 @@ pub fn locals(body: &[u8]) -> Result<Locals> {
 }
 
 /// Decodes the instruction at the start of `code`.
-pub fn decode(code: &[u8]) -> Result<Instruction> {
+pub fn decode(code: &[u8]) -> Result<EncodedInstruction> {
     let mut r = Reader { data: code, pos: 0 };
     let first = r.u8()?;
     let (prefix, opcode) = if ops::is_prefix(first) {
@@ -489,7 +489,7 @@ pub fn decode(code: &[u8]) -> Result<Instruction> {
             Imm::BrOnCast { label, from, to }
         }
     };
-    Ok(Instruction {
+    Ok(EncodedInstruction {
         op,
         imm,
         len: r.pos,
@@ -498,7 +498,7 @@ pub fn decode(code: &[u8]) -> Result<Instruction> {
 
 /// The instructions of `code` (from a body's `code_start`), each with its
 /// offset in `code`; an error ends them.
-pub fn instructions(code: &[u8]) -> impl Iterator<Item = (usize, Result<Instruction>)> + '_ {
+pub fn instructions(code: &[u8]) -> impl Iterator<Item = (usize, Result<EncodedInstruction>)> + '_ {
     let mut pos = 0;
     let mut failed = false;
     core::iter::from_fn(move || {
@@ -710,7 +710,7 @@ fn mem_arg(f: &mut fmt::Formatter<'_>, name: &str, m: &MemArg) -> fmt::Result {
     Ok(())
 }
 
-impl fmt::Display for Instruction {
+impl fmt::Display for EncodedInstruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = self.op.name;
         f.write_str(name)?;

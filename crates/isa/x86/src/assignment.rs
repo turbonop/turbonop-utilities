@@ -9,12 +9,12 @@
 use turbonop_isa::{Access, Assignment, BinaryOperator, Destination, MemoryAccess, Term, Value};
 
 use crate::isa::memory_access;
-use crate::{Instruction, Mnemonic, Operand, Register};
+use crate::{EncodedInstruction, Mnemonic, Operand, Register};
 
 /// The most assignments one instruction has.
 const MAX: usize = 2;
 
-impl Instruction {
+impl EncodedInstruction {
     /// What it computes, at `address` (see the module's documentation).
     pub fn assignments(&self, address: u64) -> impl Iterator<Item = Assignment<Register>> + use<> {
         use Mnemonic as M;

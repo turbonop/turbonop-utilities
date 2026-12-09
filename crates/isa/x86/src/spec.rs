@@ -188,7 +188,7 @@ pub(crate) enum Tuple {
     Dup,
 }
 
-/// Instruction attributes.
+/// EncodedInstruction attributes.
 pub(crate) mod attr {
     pub const LOCK: u32 = 1 << 0;
     /// F3 is shown as `rep`.

@@ -9,8 +9,8 @@ use turbonop_isa::{
 };
 
 use crate::{
-    Encoding, Instruction, Memory, Mnemonic, Mode, Operand, Register, RegisterClass, RegisterSet,
-    prefix,
+    EncodedInstruction, Encoding, Memory, Mnemonic, Mode, Operand, Register, RegisterClass,
+    RegisterSet, prefix,
 };
 
 /// The x86 decoder, in a mode (16-, 32-, or 64-bit code).
@@ -52,7 +52,7 @@ impl turbonop_isa::Opcode for Mnemonic {
 /// register, for a system call), and the flags.
 const MAX_REGISTER_ACCESSES: usize = 128;
 
-impl Instruction {
+impl EncodedInstruction {
     /// What a write of `r` does to the rest of its storage: a 32-bit
     /// general-purpose register's in 64-bit mode, and a VEX or EVEX
     /// vector register's (or a mask register's), zero it; the rest keep
@@ -357,7 +357,7 @@ pub(crate) fn memory_access(
 }
 
 impl Isa for X86 {
-    type Instruction = Instruction;
+    type EncodedInstruction = EncodedInstruction;
     type Opcode = Mnemonic;
     type Context = ();
 
@@ -369,32 +369,32 @@ impl Isa for X86 {
     fn context(&self, _: &[u8], _: u64) {}
 
     #[inline]
-    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<Instruction, DecodeError> {
+    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
         crate::decode(bytes, self.mode)
     }
 
     #[inline]
-    fn bytes(i: &Instruction) -> &[u8] {
+    fn bytes(i: &EncodedInstruction) -> &[u8] {
         i.bytes()
     }
 
     #[inline]
-    fn len(i: &Instruction) -> usize {
+    fn len(i: &EncodedInstruction) -> usize {
         i.len()
     }
 
     #[inline]
-    fn opcode(i: &Instruction) -> Mnemonic {
+    fn opcode(i: &EncodedInstruction) -> Mnemonic {
         i.mnemonic()
     }
 
     #[inline]
-    fn flow(&self, _: &(), i: &Instruction, address: u64) -> ControlFlow {
+    fn flow(&self, _: &(), i: &EncodedInstruction, address: u64) -> ControlFlow {
         i.flow(address)
     }
 
     #[inline]
-    fn attributes(&self, i: &Instruction) -> Attributes {
+    fn attributes(&self, i: &EncodedInstruction) -> Attributes {
         i.attributes()
     }
 }
@@ -407,18 +407,18 @@ impl Registers for X86 {
     fn register_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
     }
 
     /// The registers it may read and those it may write: as
-    /// [`Instruction::read_registers`] and
-    /// [`Instruction::written_registers`] have them (the x87 and MMX
+    /// [`EncodedInstruction::read_registers`] and
+    /// [`EncodedInstruction::written_registers`] have them (the x87 and MMX
     /// registers alias), with the flags.
     #[inline]
-    fn register_sets(&self, _: &(), i: &Instruction, _: u64) -> (RegisterSet, RegisterSet) {
+    fn register_sets(&self, _: &(), i: &EncodedInstruction, _: u64) -> (RegisterSet, RegisterSet) {
         i.register_sets()
     }
 }
@@ -428,7 +428,7 @@ impl turbonop_isa::Memory for X86 {
     fn memory_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> {
         i.memory_accesses(address)
@@ -440,7 +440,7 @@ impl Operands for X86 {
     fn operands(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address)
@@ -452,7 +452,7 @@ impl turbonop_isa::Assignments for X86 {
     fn assignments(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = turbonop_isa::Assignment<Register>> {
         i.assignments(address)
@@ -465,7 +465,7 @@ impl Format for X86 {
     fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
         syntax: Syntax,
         names: &N,

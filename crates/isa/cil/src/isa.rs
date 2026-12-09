@@ -9,7 +9,7 @@ use turbonop_isa::{
     Referent, Target, TokenKind, TokenSink,
 };
 
-use crate::decode::{self, DecodeFailure, Instruction, MAX_HEAD, Operand, instructions};
+use crate::decode::{self, DecodeFailure, EncodedInstruction, MAX_HEAD, Operand, instructions};
 use crate::opcode::{Opcode, OperandKind};
 
 /// CIL's decoder. (It has no configuration: every CLI runs the same
@@ -19,7 +19,7 @@ pub struct Cil;
 
 /// What a scan of a method's code finds that its instructions' queries
 /// need: each `switch`'s targets (its table follows its head, which is all
-/// an [`Instruction`] holds).
+/// an [`EncodedInstruction`] holds).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// Each switch's address and its targets' (sorted by address).
@@ -58,7 +58,7 @@ fn offset_of(address: u64) -> i64 {
 }
 
 impl Isa for Cil {
-    type Instruction = Instruction;
+    type EncodedInstruction = EncodedInstruction;
     type Opcode = Opcode;
     type Context = Context;
 
@@ -85,7 +85,7 @@ impl Isa for Cil {
         Context { switches }
     }
 
-    fn decode(&self, _: &Context, bytes: &[u8], _: u64) -> Result<Instruction, DecodeError> {
+    fn decode(&self, _: &Context, bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
         decode::decode(bytes).map_err(|e| match e {
             DecodeFailure::Unknown(_) => DecodeError::Undefined,
             DecodeFailure::Truncated { needed, .. } => DecodeError::Truncated {
@@ -95,17 +95,17 @@ impl Isa for Cil {
     }
 
     #[inline]
-    fn bytes(i: &Instruction) -> &[u8] {
+    fn bytes(i: &EncodedInstruction) -> &[u8] {
         i.bytes()
     }
 
     #[inline]
-    fn len(i: &Instruction) -> usize {
+    fn len(i: &EncodedInstruction) -> usize {
         i.len() as usize
     }
 
     #[inline]
-    fn opcode(i: &Instruction) -> Opcode {
+    fn opcode(i: &EncodedInstruction) -> Opcode {
         i.opcode()
     }
 
@@ -116,7 +116,7 @@ impl Isa for Cil {
     /// one computed; `jmp` leaves for the method its token names; `ret`
     /// returns, as `endfinally` and `endfilter` return from a handler;
     /// `throw`, `rethrow`, and `break` trap.
-    fn flow(&self, _: &Context, i: &Instruction, address: u64) -> ControlFlow {
+    fn flow(&self, _: &Context, i: &EncodedInstruction, address: u64) -> ControlFlow {
         let direct = || {
             let target = i.branch_target(offset_of(address)).unwrap_or(0);
             ControlFlow::new(FlowKind::Jump, Target::Direct(address_of(target)))
@@ -141,7 +141,13 @@ impl Isa for Cil {
         }
     }
 
-    fn table_targets(&self, cx: &Context, i: &Instruction, address: u64, f: &mut dyn FnMut(u64)) {
+    fn table_targets(
+        &self,
+        cx: &Context,
+        i: &EncodedInstruction,
+        address: u64,
+        f: &mut dyn FnMut(u64),
+    ) {
         if i.opcode().operand() == OperandKind::Switch {
             for &t in cx.switch_targets(address).unwrap_or_default() {
                 f(t);
@@ -149,7 +155,7 @@ impl Isa for Cil {
         }
     }
 
-    fn attributes(&self, i: &Instruction) -> Attributes {
+    fn attributes(&self, i: &EncodedInstruction) -> Attributes {
         match i.opcode().value() {
             0x00 => Attributes::NOP,
             _ => Attributes::NONE,
@@ -223,7 +229,7 @@ impl Format for Cil {
     fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         cx: &Context,
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
         _: Syntax,
         names: &N,

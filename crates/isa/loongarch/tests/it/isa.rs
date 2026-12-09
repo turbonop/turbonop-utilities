@@ -7,7 +7,7 @@ use turbonop_isa::{
     Destination, FlowKind, Isa, Memory, MemoryAccess, Operand, Operands, Register as _, Registers,
     Target, Term, Value,
 };
-use turbonop_loongarch::{Features, Instruction, LoongArch, Register, opcodes};
+use turbonop_loongarch::{EncodedInstruction, Features, LoongArch, Register, opcodes};
 
 const AT: u64 = 0x1000;
 
@@ -17,7 +17,7 @@ fn la64() -> LoongArch {
     }
 }
 
-fn insn(w: u32) -> Instruction {
+fn insn(w: u32) -> EncodedInstruction {
     la64()
         .decode(&(), &w.to_le_bytes(), AT)
         .unwrap_or_else(|e| panic!("{w:08x}: {e}"))

@@ -32,12 +32,12 @@ turbonop_tablegen::numbers!();
 /// they decode to (the engine's [`turbonop_tablegen::Instruction`], whose
 /// methods it has).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     inner: turbonop_tablegen::Instruction,
     bytes: [u8; 8],
 }
 
-impl core::ops::Deref for Instruction {
+impl core::ops::Deref for EncodedInstruction {
     type Target = turbonop_tablegen::Instruction;
 
     #[inline]
@@ -46,14 +46,14 @@ impl core::ops::Deref for Instruction {
     }
 }
 
-impl core::hash::Hash for Instruction {
+impl core::hash::Hash for EncodedInstruction {
     fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
         self.inner.index().hash(h);
         self.bytes.hash(h);
     }
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// Which instruction it is.
     #[inline]
     pub fn opcode(&self) -> Opcode {
@@ -209,7 +209,11 @@ impl Features {
 /// [`DecodeError::Truncated`]: `bytes` is shorter than a word (or a
 /// prefix's two); [`DecodeError::Undefined`]: no instruction (with
 /// `features` on) is encoded so.
-pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Result<Instruction, DecodeError> {
+pub fn decode(
+    bytes: &[u8],
+    big: bool,
+    features: &Features,
+) -> Result<EncodedInstruction, DecodeError> {
     let word = |at: usize| -> Option<u64> {
         let b: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
         Some(u64::from(if big {
@@ -224,7 +228,7 @@ pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Result<Instructio
         let mut b = [0; 8];
         let n = usize::from(inner.size);
         b[..n].copy_from_slice(&bytes[..n]);
-        Instruction { inner, bytes: b }
+        EncodedInstruction { inner, bytes: b }
     };
     // (A prefix's primary opcode is 1.)
     if first >> 26 == 1 && features.has(feature_ids::PREFIX_INSTRS) {
@@ -243,7 +247,7 @@ pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Result<Instructio
 /// Where a branch goes, if `i` is one with a target (`b`, `bl`, `bc`,
 /// `bdnz`, ...; not `blr` or `bctr`): its address plus its offset, or its
 /// absolute target (`ba`, `bla`, `bca`).
-pub fn branch_target(i: &Instruction, address: u64, features: &Features) -> Option<u64> {
+pub fn branch_target(i: &EncodedInstruction, address: u64, features: &Features) -> Option<u64> {
     let t = i.target();
     i.inst().ops.iter().enumerate().find_map(|(k, op)| {
         let kind = t.kinds.get(usize::from(op.kind))?;
@@ -263,7 +267,7 @@ pub fn branch_target(i: &Instruction, address: u64, features: &Features) -> Opti
 
 /// A displacement memory operand's displacement and base register (`8(1)`:
 /// 8 and r1; a load's, a store's, a prefixed one's), if `i` has one.
-pub fn memory(i: &Instruction) -> Option<(i64, Reg)> {
+pub fn memory(i: &EncodedInstruction) -> Option<(i64, Reg)> {
     let t = i.target();
     let k = i.inst().ops.iter().position(|op| {
         t.kinds
@@ -276,7 +280,7 @@ pub fn memory(i: &Instruction) -> Option<(i64, Reg)> {
 
 /// The register class of `i`'s operand `k`, by name (`GPRC`, `VSRC`, ...;
 /// empty for an immediate).
-pub fn class_of(i: &Instruction, k: usize) -> &'static str {
+pub fn class_of(i: &EncodedInstruction, k: usize) -> &'static str {
     let t = i.target();
     i.inst()
         .ops

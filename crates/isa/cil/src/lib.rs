@@ -5,7 +5,7 @@
 //!   its mnemonic and its operand's kind ([`OperandKind`], as
 //!   System.Reflection.Emit names them).
 //! - [`decode`] and [`instructions`]: an instruction from bytes, and a
-//!   method body's code instruction by instruction; an [`Instruction`] is
+//!   method body's code instruction by instruction; an [`EncodedInstruction`] is
 //!   a small `Copy` value, its [`Operand`] read from its bytes when asked.
 //! - [`Cil`]: the decoder on turbonop-isa's interface: [`Isa`] (decoding,
 //!   control flow, a `switch`'s table) and [`Format`] (IL text,
@@ -14,7 +14,7 @@
 //!   feature, [`MetadataNames`]: from a .NET assembly's metadata).
 //!
 //! A `switch` is longer than any other instruction (its table of targets
-//! follows it): an `Instruction` holds its head, and the targets are in
+//! follows it): an `EncodedInstruction` holds its head, and the targets are in
 //! the method's [`Context`] (the scan of its code, [`Isa::context`]).
 //!
 //! Finding method bodies (their headers, exception clauses) and what
@@ -66,8 +66,8 @@ mod metadata;
 mod opcode;
 
 pub use decode::{
-    DecodeFailure, Error, Instruction, Instructions, MAX_HEAD, Operand, decode, instructions,
-    label, switch_targets,
+    DecodeFailure, EncodedInstruction, Error, Instructions, MAX_HEAD, Operand, decode,
+    instructions, label, switch_targets,
 };
 pub use isa::{Cil, Context, Syntax};
 #[cfg(feature = "metadata")]

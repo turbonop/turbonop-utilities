@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use turbonop_arm64::{Element, Instruction, OperandKind, Register};
+use turbonop_arm64::{Element, EncodedInstruction, OperandKind, Register};
 
 /// Microsoft's name for a register (as format.rs's `gpr_name`).
 fn name(r: Register) -> String {
@@ -140,7 +140,11 @@ fn registers(k: &OperandKind) -> Vec<Register> {
     }
 }
 
-fn check(inst: &Instruction, address: u64, failures: &mut BTreeMap<String, (usize, String)>) {
+fn check(
+    inst: &EncodedInstruction,
+    address: u64,
+    failures: &mut BTreeMap<String, (usize, String)>,
+) {
     let text = turbonop_arm64::format(inst, address);
     let ops = inst.detailed_operands(address);
     let mut fail = |what: String| {

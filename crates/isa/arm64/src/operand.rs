@@ -7,7 +7,7 @@
 //! order; an alias's, for an alias), each classified when the tables are
 //! built (tools/isa-gen's `operand_specs`) and evaluated here from the word.
 //! Each says how the instruction uses it ([`Access`], from LLVM's
-//! records); [`Instruction::written_registers`] has the complete write
+//! records); [`EncodedInstruction::written_registers`] has the complete write
 //! set, implicit registers included.
 
 use crate::access::{Element, Register};
@@ -15,7 +15,7 @@ use crate::format::{Special, bitmask, fp_imm8, is_fp_imm8, number, raw, raw_valu
 use crate::tables::{
     Kind, NONE, OpSpec, REG_CLASSES, Symbol, attr, file, opk, role, symbol, value,
 };
-use crate::{Inst, Instruction};
+use crate::{EncodedInstruction, Inst};
 
 pub use turbonop_isa::Access;
 
@@ -665,7 +665,7 @@ fn shift(inst: &Inst, sym: u16, lit: &'static str) -> Option<(ShiftKind, u8)> {
     Some((ShiftKind::parse(name)?, amount as u8))
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// The instruction's operands (at `address`: a label's target is from
     /// it), in the order the formatter shows them (an alias's, for an
     /// alias), with the condition Microsoft folds into the mnemonic
@@ -676,7 +676,7 @@ impl Instruction {
     }
 
     /// For tests: how many operands the template has (some may be left
-    /// out of [`Instruction::operands`], where the word has no value for
+    /// out of [`EncodedInstruction::operands`], where the word has no value for
     /// them).
     #[doc(hidden)]
     pub fn template_operand_count(&self) -> usize {

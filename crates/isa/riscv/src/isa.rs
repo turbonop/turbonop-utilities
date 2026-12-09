@@ -17,8 +17,8 @@ use turbonop_isa::{
 };
 
 use crate::{
-    Features, Instruction, Opcode, Operand, Reg, gpr_of, opcodes as op, operand_names as name,
-    tables,
+    EncodedInstruction, Features, Opcode, Operand, Reg, gpr_of, opcodes as op,
+    operand_names as name, tables,
 };
 
 /// The RISC-V decoder, with features on (RV32 or RV64, and extensions).
@@ -164,7 +164,7 @@ fn csr_registers(n: i64) -> &'static [Register] {
 
 /// Which CSR a CSR instruction names, and whether it writes it (`csrrw`
 /// always; `csrrs` and `csrrc` only with a source other than `x0` or 0).
-fn csr_access(i: &Instruction) -> Option<(i64, Access)> {
+fn csr_access(i: &EncodedInstruction) -> Option<(i64, Access)> {
     let csr = i.operand(name::IMM12).and_then(Operand::imm)?;
     let writes = match i.opcode() {
         op::CSRRW | op::CSRRWI => true,
@@ -182,7 +182,7 @@ fn csr_access(i: &Instruction) -> Option<(i64, Access)> {
     ))
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// How control leaves it, at `address` (a compressed one's by its full
     /// form): `jal` to `zero` jumps, to another register calls; `jalr` to
     /// `zero` through `ra` or `t0` with no offset returns (as the return
@@ -269,7 +269,7 @@ impl Instruction {
     /// ones (LLVM's), floating-point arithmetic's FFLAGS (written) and,
     /// with a dynamic rounding mode, FRM (read), and a CSR instruction's
     /// CSR.
-    /// The accesses its tables don't list (see [`Instruction::register_accesses`]).
+    /// The accesses its tables don't list (see [`EncodedInstruction::register_accesses`]).
     fn more_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let implicit = |register, access| RegisterAccess {
             register,
@@ -304,7 +304,7 @@ impl Instruction {
     }
 
     /// The registers it reads, and those it writes (as
-    /// [`Instruction::register_accesses`]'s, built directly).
+    /// [`EncodedInstruction::register_accesses`]'s, built directly).
     pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
         let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
             turbonop_tablegen::isa::register_sets(self, |r| {
@@ -419,7 +419,7 @@ impl turbonop_isa::Opcode for Opcode {
 }
 
 impl Isa for RiscV {
-    type Instruction = Instruction;
+    type EncodedInstruction = EncodedInstruction;
     type Opcode = Opcode;
     type Context = ();
 
@@ -431,27 +431,27 @@ impl Isa for RiscV {
     fn context(&self, _: &[u8], _: u64) {}
 
     #[inline]
-    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<Instruction, DecodeError> {
+    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
         crate::decode(bytes, &self.features)
     }
 
     #[inline]
-    fn bytes(i: &Instruction) -> &[u8] {
+    fn bytes(i: &EncodedInstruction) -> &[u8] {
         i.bytes()
     }
 
     #[inline]
-    fn opcode(i: &Instruction) -> Opcode {
+    fn opcode(i: &EncodedInstruction) -> Opcode {
         i.opcode()
     }
 
     #[inline]
-    fn flow(&self, _: &(), i: &Instruction, address: u64) -> ControlFlow {
+    fn flow(&self, _: &(), i: &EncodedInstruction, address: u64) -> ControlFlow {
         i.flow(address, &self.features)
     }
 
     #[inline]
-    fn attributes(&self, i: &Instruction) -> Attributes {
+    fn attributes(&self, i: &EncodedInstruction) -> Attributes {
         i.attributes()
     }
 }
@@ -464,7 +464,7 @@ impl Registers for RiscV {
     fn register_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
@@ -474,7 +474,7 @@ impl Registers for RiscV {
     fn register_sets(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> (Self::RegisterSet, Self::RegisterSet) {
         i.register_sets()
@@ -486,7 +486,7 @@ impl Memory for RiscV {
     fn memory_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> {
         i.memory_accesses(address)
@@ -498,7 +498,7 @@ impl Operands for RiscV {
     fn operands(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address, &self.features)
@@ -510,7 +510,7 @@ impl Assignments for RiscV {
     fn assignments(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = Assignment<Register>> {
         i.assignments(address, &self.features)
@@ -526,7 +526,7 @@ impl Format for RiscV {
     fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
         _: Syntax,
         _: &N,

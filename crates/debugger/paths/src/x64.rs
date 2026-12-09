@@ -5,7 +5,7 @@
 //! condition is.
 
 use turbonop_abi::{Abi, Preserved, regs};
-use turbonop_x86::{Instruction, Mnemonic, Register, RegisterClass};
+use turbonop_x86::{EncodedInstruction, Mnemonic, Register, RegisterClass};
 
 /// A set of the 16 general registers (by DWARF number's bit), or all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,7 +40,7 @@ fn bit(n: u16) -> u32 {
 /// registers and memory, explicit and implicit, checked against XED). A
 /// call writes, besides, what the convention lets a callee write: the
 /// volatile registers.
-pub fn writes(i: &Instruction, abi: Abi) -> Writes {
+pub fn writes(i: &EncodedInstruction, abi: Abi) -> Writes {
     let mut w = Writes {
         memory: i.writes_memory(),
         ..Writes::default()
@@ -171,7 +171,7 @@ pub enum FlagSetter {
 
 /// Whether `i` sets the flags, and how; None if it doesn't touch them.
 /// (`Some(None)`: it changes them in a way this doesn't describe.)
-pub fn flags(i: &Instruction) -> Option<Option<FlagSetter>> {
+pub fn flags(i: &EncodedInstruction) -> Option<Option<FlagSetter>> {
     use Mnemonic as M;
     match i.mnemonic() {
         M::Cmp => Some(Some(FlagSetter::Compare)),

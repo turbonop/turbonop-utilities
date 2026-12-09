@@ -8,9 +8,9 @@
 //! disassembler's syntax (`dumpbin /disasm`).
 //!
 //! Each instruction also has its operands, typed
-//! ([`Instruction::detailed_operands`]), what it reads and writes
-//! ([`Instruction::register_accesses`], [`Instruction::memory_accesses`]),
-//! and how control leaves it ([`Instruction::flow`]): from LLVM's records
+//! ([`EncodedInstruction::detailed_operands`]), what it reads and writes
+//! ([`EncodedInstruction::register_accesses`], [`EncodedInstruction::memory_accesses`]),
+//! and how control leaves it ([`EncodedInstruction::flow`]): from LLVM's records
 //! for each encoding (`tables/a64-access.txt`, from
 //! `tools/arm64/access.py`), checked against llvm-mc. [`Arm64`] is the
 //! decoder as [`turbonop_isa`]'s traits see it.
@@ -79,31 +79,31 @@ use tables::{BUCKETS, Encoding, NONE, encoding, ms};
 /// is isn't part of it: what depends on that (a branch's target, an
 /// `adrp`'s page) is asked with the address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     bytes: [u8; 4],
     encoding: u16,
 }
 
-const _: () = assert!(size_of::<Instruction>() == 6);
+const _: () = assert!(size_of::<EncodedInstruction>() == 6);
 
 /// An instruction at an address: what formatting and operands work on.
 #[derive(Clone, Copy)]
 pub(crate) struct Inst {
-    pub(crate) inst: Instruction,
+    pub(crate) inst: EncodedInstruction,
     pub(crate) word: u32,
     pub(crate) address: u64,
 }
 
 impl core::ops::Deref for Inst {
-    type Target = Instruction;
+    type Target = EncodedInstruction;
 
     #[inline]
-    fn deref(&self) -> &Instruction {
+    fn deref(&self) -> &EncodedInstruction {
         &self.inst
     }
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// The instruction's word.
     #[inline]
     pub fn word(&self) -> u32 {
@@ -191,7 +191,7 @@ fn matches(e: &Encoding, w: u32) -> bool {
 /// # Errors
 ///
 /// [`DecodeError::Undefined`]: it isn't an allocated, defined encoding.
-pub fn decode(word: u32) -> Result<Instruction, DecodeError> {
+pub fn decode(word: u32) -> Result<EncodedInstruction, DecodeError> {
     let candidates = BUCKETS[(word >> 21) as usize];
     // The base encoding: the most specific match that is not an alias,
     // among those whose should-be bits hold, else (CONSTRAINED
@@ -247,7 +247,7 @@ pub fn decode(word: u32) -> Result<Instruction, DecodeError> {
             break;
         }
     }
-    let inst = Instruction {
+    let inst = EncodedInstruction {
         bytes: word.to_le_bytes(),
         encoding: chosen,
     };
@@ -256,7 +256,7 @@ pub fn decode(word: u32) -> Result<Instruction, DecodeError> {
     }
     // An alias whose operands do not render (such as a TLBI operation
     // with no name) falls back to the instruction it stands for.
-    let inst = Instruction {
+    let inst = EncodedInstruction {
         encoding: base,
         ..inst
     };
@@ -290,7 +290,7 @@ pub fn explain(word: u32) -> alloc::string::String {
         });
         out.push_str(if e.alias_of == NONE { "" } else { " alias" });
         out.push('\n');
-        let inst = Instruction {
+        let inst = EncodedInstruction {
             bytes: word.to_le_bytes(),
             encoding: i,
         };
@@ -309,7 +309,7 @@ pub fn validity_disagrees(word: u32) -> Option<&'static str> {
         if word & e.mask != e.value {
             continue;
         }
-        let inst = Instruction {
+        let inst = EncodedInstruction {
             bytes: word.to_le_bytes(),
             encoding: i,
         }

@@ -6,7 +6,7 @@ use turbonop_x86::{
     prefix,
 };
 
-fn dec(bytes: &[u8]) -> turbonop_x86::Instruction {
+fn dec(bytes: &[u8]) -> turbonop_x86::EncodedInstruction {
     decode(bytes, Mode::Bits64).unwrap()
 }
 

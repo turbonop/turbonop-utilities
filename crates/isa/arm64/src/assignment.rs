@@ -9,7 +9,7 @@
 use turbonop_isa::{Assignment, BinaryOperator, Destination, Term, Value};
 
 use crate::access::Register;
-use crate::{Instruction, opcodes as op};
+use crate::{EncodedInstruction, opcodes as op};
 
 /// The most assignments one instruction has.
 const MAX: usize = 2;
@@ -53,7 +53,7 @@ fn to(r: Register, value: Value<Register>) -> Option<Assignment<Register>> {
     (!is_zero(r)).then(|| Assignment::new(Destination::Register(r), value))
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// What it computes, at `address` (see the module's documentation).
     pub fn assignments(&self, address: u64) -> impl Iterator<Item = Assignment<Register>> + use<> {
         let w = self.word();

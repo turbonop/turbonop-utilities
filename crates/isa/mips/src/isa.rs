@@ -18,7 +18,7 @@ use turbonop_isa::{
     OtherBits, RegisterAccess, Registers, Target, TokenKind, TokenSink,
 };
 
-use crate::{Features, Instruction, Opcode, Reg, files, groups as g, tables};
+use crate::{EncodedInstruction, Features, Opcode, Reg, files, groups as g, tables};
 
 /// The MIPS decoder: its features (MIPS's or microMIPS's), and its byte
 /// order.
@@ -221,7 +221,7 @@ impl turbonop_isa::Register for Register {
     }
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// How control leaves it, at `address`: by its group and its
     /// registers (as `turbonop-code` had it), its delay slot if it has one
     /// (a branch-likely's only if it's taken).
@@ -275,7 +275,7 @@ impl Instruction {
     /// Every register it reads or writes: its operands' and its implicit
     /// ones (LLVM's: HI and LO, DSPControl's fields, ...), and floating-point
     /// arithmetic's FCSR.
-    /// The accesses its tables don't list (see [`Instruction::register_accesses`]).
+    /// The accesses its tables don't list (see [`EncodedInstruction::register_accesses`]).
     fn more_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let fp = self
             .inst()
@@ -300,7 +300,7 @@ impl Instruction {
     }
 
     /// The registers it reads, and those it writes (as
-    /// [`Instruction::register_accesses`]'s, built directly).
+    /// [`EncodedInstruction::register_accesses`]'s, built directly).
     pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
         let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
             turbonop_tablegen::isa::register_sets(self, |r| {
@@ -394,7 +394,7 @@ impl turbonop_isa::Opcode for Opcode {
 }
 
 impl Isa for Mips {
-    type Instruction = Instruction;
+    type EncodedInstruction = EncodedInstruction;
     type Opcode = Opcode;
     type Context = ();
 
@@ -406,27 +406,27 @@ impl Isa for Mips {
     fn context(&self, _: &[u8], _: u64) {}
 
     #[inline]
-    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<Instruction, DecodeError> {
+    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
         crate::decode(bytes, self.big_endian, &self.features)
     }
 
     #[inline]
-    fn bytes(i: &Instruction) -> &[u8] {
+    fn bytes(i: &EncodedInstruction) -> &[u8] {
         i.bytes()
     }
 
     #[inline]
-    fn opcode(i: &Instruction) -> Opcode {
+    fn opcode(i: &EncodedInstruction) -> Opcode {
         i.opcode()
     }
 
     #[inline]
-    fn flow(&self, _: &(), i: &Instruction, address: u64) -> ControlFlow {
+    fn flow(&self, _: &(), i: &EncodedInstruction, address: u64) -> ControlFlow {
         i.flow(address)
     }
 
     #[inline]
-    fn attributes(&self, i: &Instruction) -> Attributes {
+    fn attributes(&self, i: &EncodedInstruction) -> Attributes {
         i.attributes()
     }
 }
@@ -439,7 +439,7 @@ impl Registers for Mips {
     fn register_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
@@ -449,7 +449,7 @@ impl Registers for Mips {
     fn register_sets(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> (Self::RegisterSet, Self::RegisterSet) {
         i.register_sets()
@@ -461,7 +461,7 @@ impl Memory for Mips {
     fn memory_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> {
         i.memory_accesses(address)
@@ -473,7 +473,7 @@ impl Operands for Mips {
     fn operands(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address)
@@ -485,7 +485,7 @@ impl Assignments for Mips {
     fn assignments(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = Assignment<Register>> {
         i.assignments(address)
@@ -501,7 +501,7 @@ impl Format for Mips {
     fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
         _: Syntax,
         _: &N,

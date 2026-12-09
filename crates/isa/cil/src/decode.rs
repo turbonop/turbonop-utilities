@@ -14,7 +14,7 @@ pub const MAX_HEAD: usize = 9;
 /// and operand; a `switch`'s count, its targets after it), and its whole
 /// length. Its operand is read from its bytes when asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     head: [u8; MAX_HEAD],
     head_len: u8,
     opcode: Opcode,
@@ -108,7 +108,7 @@ fn le(b: &[u8]) -> u64 {
 ///
 /// [`DecodeFailure`]: no opcode has the value there, or the bytes end
 /// before the instruction (a switch's targets included) does.
-pub fn decode(bytes: &[u8]) -> Result<Instruction, DecodeFailure> {
+pub fn decode(bytes: &[u8]) -> Result<EncodedInstruction, DecodeFailure> {
     let Some(&first) = bytes.first() else {
         return Err(DecodeFailure::Truncated {
             needed: 1,
@@ -145,7 +145,7 @@ pub fn decode(bytes: &[u8]) -> Result<Instruction, DecodeFailure> {
             None => return Err(truncated(usize::MAX)),
         };
     }
-    let mut i = Instruction {
+    let mut i = EncodedInstruction {
         head: [0; MAX_HEAD],
         #[allow(clippy::cast_possible_truncation)]
         head_len: head_len as u8,
@@ -156,7 +156,7 @@ pub fn decode(bytes: &[u8]) -> Result<Instruction, DecodeFailure> {
     Ok(i)
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// Its opcode.
     #[inline]
     pub fn opcode(&self) -> Opcode {
@@ -260,7 +260,7 @@ pub struct Instructions<'c> {
 }
 
 impl Iterator for Instructions<'_> {
-    type Item = Result<(u32, Instruction), Error>;
+    type Item = Result<(u32, EncodedInstruction), Error>;
 
     #[allow(clippy::cast_possible_truncation)]
     fn next(&mut self) -> Option<Self::Item> {
@@ -315,7 +315,7 @@ mod tests {
             0x28, 1, 0, 0, 0x0A, // call 0x0A000001
             0xFE, 0x12, 0x04, // unaligned. 4
         ];
-        let ins: Vec<(u32, Instruction)> = instructions(&code).map(Result::unwrap).collect();
+        let ins: Vec<(u32, EncodedInstruction)> = instructions(&code).map(Result::unwrap).collect();
         let ops: Vec<(u32, &str, Operand)> = ins
             .iter()
             .map(|(at, i)| (*at, i.opcode().mnemonic(), i.operand()))

@@ -153,7 +153,7 @@ fn targets_by(
 /// width, a narrow form's, times their count): `None` if it has no
 /// memory operand, or registers whose width it doesn't say (vector
 /// lists: a byte, then).
-fn arm64_access(i: &turbonop_arm64::Instruction) -> Option<(u64, u64)> {
+fn arm64_access(i: &turbonop_arm64::EncodedInstruction) -> Option<(u64, u64)> {
     use turbonop_arm64::{OperandKind as K, Register};
     // (Operands' kinds and registers alone: where it is doesn't matter.)
     let ops = i.detailed_operands(0);
@@ -368,8 +368,8 @@ pub(super) fn compare(
 fn x64_alike(
     a: &Side<'_>,
     b: &Side<'_>,
-    (ix, ax): (&turbonop_x86::Instruction, u64),
-    (iy, ay): (&turbonop_x86::Instruction, u64),
+    (ix, ax): (&turbonop_x86::EncodedInstruction, u64),
+    (iy, ay): (&turbonop_x86::EncodedInstruction, u64),
     bx: &[u8],
     by: &[u8],
     rx: Option<&Vec<u64>>,
@@ -484,8 +484,8 @@ enum Arm64 {
 fn arm64_alike(
     a: &Side<'_>,
     b: &Side<'_>,
-    (ix, ax): (&turbonop_arm64::Instruction, u64),
-    (iy, ay): (&turbonop_arm64::Instruction, u64),
+    (ix, ax): (&turbonop_arm64::EncodedInstruction, u64),
+    (iy, ay): (&turbonop_arm64::EncodedInstruction, u64),
     rx: Option<&Vec<u64>>,
     ry: Option<&Vec<u64>>,
 ) -> Arm64 {
@@ -549,7 +549,7 @@ fn arm64_alike(
 /// What an ARM64 instruction refers to at `targets`: all it accesses
 /// (an `LDP`'s two registers' worth), or a place (`ADD`'s address, a
 /// branch's target).
-fn arm64_extents(i: &turbonop_arm64::Instruction, targets: &[u64]) -> Vec<Extent> {
+fn arm64_extents(i: &turbonop_arm64::EncodedInstruction, targets: &[u64]) -> Vec<Extent> {
     let name = i.encoding_name();
     let place = ["B", "CB", "TB", "ADR"].iter().any(|p| name.starts_with(p));
     targets
@@ -563,7 +563,7 @@ fn arm64_extents(i: &turbonop_arm64::Instruction, targets: &[u64]) -> Vec<Extent
 
 /// Whether `i` reads `reg` as an address's base (a memory operand's, or
 /// `ADD`'s source): what completes an `ADRP` that wrote it.
-fn arm64_uses(i: &turbonop_arm64::Instruction, reg: turbonop_arm64::Register) -> bool {
+fn arm64_uses(i: &turbonop_arm64::EncodedInstruction, reg: turbonop_arm64::Register) -> bool {
     use turbonop_arm64::OperandKind as K;
     // (Its registers alone: where it is doesn't matter.)
     i.detailed_operands(0)

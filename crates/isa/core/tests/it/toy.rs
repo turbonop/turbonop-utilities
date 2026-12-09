@@ -95,7 +95,7 @@ impl Toy {
 }
 
 impl Isa for Toy {
-    type Instruction = Insn;
+    type EncodedInstruction = Insn;
     type Opcode = Op;
     type Context = ();
 
@@ -312,7 +312,7 @@ impl Format for Toy {
 
 /// Every instruction of `code`, in order, to the first that doesn't
 /// decode.
-fn sweep<I: Isa>(isa: &I, code: &[u8], address: u64) -> Vec<(u64, I::Instruction)> {
+fn sweep<I: Isa>(isa: &I, code: &[u8], address: u64) -> Vec<(u64, I::EncodedInstruction)> {
     let cx = isa.context(code, address);
     let mut out = Vec::new();
     let mut at = 0;

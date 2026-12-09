@@ -196,7 +196,7 @@ pub fn code(
 
 /// 32-bit ARM Thumb-2 code's instructions, with their offsets, to the
 /// first that doesn't decode.
-fn thumb(code: &[u8]) -> impl Iterator<Item = (usize, turbonop_arm32::Instruction)> + '_ {
+fn thumb(code: &[u8]) -> impl Iterator<Item = (usize, turbonop_arm32::EncodedInstruction)> + '_ {
     let half = |at: usize| {
         code.get(at..at + 2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
@@ -218,7 +218,7 @@ fn thumb(code: &[u8]) -> impl Iterator<Item = (usize, turbonop_arm32::Instructio
 
 /// Whether a 32-bit ARM instruction holds (part of) an address: a
 /// branch's or literal's offset, `ADR`'s, or `MOVW`'s and `MOVT`'s halves.
-fn addresses(i: &turbonop_arm32::Instruction) -> bool {
+fn addresses(i: &turbonop_arm32::EncodedInstruction) -> bool {
     let n = i.encoding.name();
     n.starts_with("B_")
         || n.starts_with("BL_i")
@@ -232,7 +232,7 @@ fn addresses(i: &turbonop_arm32::Instruction) -> bool {
 
 /// A 32-bit ARM instruction's registers (its `Rd`, `Rn`, `Rt`, and `Rm`
 /// fields), into `h`.
-fn arm32_registers(h: &mut FxHasher, i: &turbonop_arm32::Instruction) {
+fn arm32_registers(h: &mut FxHasher, i: &turbonop_arm32::EncodedInstruction) {
     for name in ["Rd", "Rdn", "Rn", "Rt", "Rm"] {
         h.write_u32(i.field(name).unwrap_or(u32::MAX));
     }

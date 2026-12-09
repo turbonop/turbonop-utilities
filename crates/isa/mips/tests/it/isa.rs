@@ -6,7 +6,7 @@ use turbonop_isa::{
     Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
     Delay, Destination, FlowKind, Isa, Memory, Operand, Operands, Registers, Target, Term, Value,
 };
-use turbonop_mips::{Features, Instruction, Mips, Register};
+use turbonop_mips::{EncodedInstruction, Features, Mips, Register};
 
 const AT: u64 = 0x1000;
 
@@ -21,7 +21,7 @@ fn r2() -> Mips {
     mips(&["mips32", "mips32r2"])
 }
 
-fn insn(m: &Mips, w: u32) -> Instruction {
+fn insn(m: &Mips, w: u32) -> EncodedInstruction {
     m.decode(&(), &w.to_be_bytes(), AT)
         .unwrap_or_else(|e| panic!("{w:08x}: {e}"))
 }

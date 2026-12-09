@@ -32,12 +32,12 @@ turbonop_tablegen::numbers!();
 /// A decoded instruction: its bytes (2 or 4) and what they decode to (the
 /// engine's [`turbonop_tablegen::Instruction`], whose methods it has).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     inner: turbonop_tablegen::Instruction,
     bytes: [u8; 4],
 }
 
-impl core::ops::Deref for Instruction {
+impl core::ops::Deref for EncodedInstruction {
     type Target = turbonop_tablegen::Instruction;
 
     #[inline]
@@ -46,18 +46,18 @@ impl core::ops::Deref for Instruction {
     }
 }
 
-impl core::hash::Hash for Instruction {
+impl core::hash::Hash for EncodedInstruction {
     fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
         self.inner.index().hash(h);
         self.bytes.hash(h);
     }
 }
 
-impl Instruction {
+impl EncodedInstruction {
     fn new(inner: turbonop_tablegen::Instruction) -> Self {
         #[allow(clippy::cast_possible_truncation)] // 2 or 4 bytes.
         let bytes = (inner.word as u32).to_le_bytes();
-        Instruction { inner, bytes }
+        EncodedInstruction { inner, bytes }
     }
 
     /// Which instruction it is.
@@ -342,7 +342,7 @@ impl Features {
 /// [`DecodeError::Truncated`]: `bytes` ends before it does;
 /// [`DecodeError::Undefined`]: no instruction (with `features` on) is
 /// encoded so, or a longer one (48 bits and up, not decoded) is.
-pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeError> {
+pub fn decode(bytes: &[u8], features: &Features) -> Result<EncodedInstruction, DecodeError> {
     let b0 = *bytes.first().ok_or(DecodeError::Truncated { needed: 1 })?;
     let size: u8 = match length(b0, bytes.get(1).copied().unwrap_or(0)) {
         Some(2) => 2,
@@ -366,7 +366,7 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeEr
         features.is_64_bit(),
         features.rve(),
     )
-    .map(Instruction::new)
+    .map(EncodedInstruction::new)
     .ok_or(DecodeError::Undefined)
 }
 
@@ -392,8 +392,8 @@ pub fn length(b0: u8, b1: u8) -> Option<usize> {
 /// A compressed instruction's full form, as LLVM prints it (and as it
 /// runs): `c.addi a0, 1` is `addi a0, a0, 1`. `None` for an instruction
 /// that isn't compressed (or has no full form).
-pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
-    turbonop_tablegen::uncompress(i, &features.0).map(|inner| Instruction {
+pub fn uncompress(i: &EncodedInstruction, features: &Features) -> Option<EncodedInstruction> {
+    turbonop_tablegen::uncompress(i, &features.0).map(|inner| EncodedInstruction {
         inner,
         bytes: i.bytes,
     })

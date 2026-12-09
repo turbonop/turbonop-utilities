@@ -6,7 +6,7 @@
 use alloc::string::String;
 use core::fmt::Write as _;
 
-use crate::{Instruction, Rule, rule};
+use crate::{EncodedInstruction, Rule, rule};
 
 /// How branch and literal targets are written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum Targets {
 }
 
 /// `i` (at `addr`) as text: its mnemonic, then a space and its operands.
-pub fn format(i: &Instruction, addr: u64, targets: Targets) -> String {
+pub fn format(i: &EncodedInstruction, addr: u64, targets: Targets) -> String {
     let mut out = String::new();
     format_into(i, addr, targets, &mut out);
     out
@@ -28,7 +28,7 @@ pub fn format(i: &Instruction, addr: u64, targets: Targets) -> String {
 
 /// Where a direct branch or call (B, BL, BLX, CBZ, CBNZ) at `addr` goes;
 /// `None` for anything else.
-pub fn branch_target(i: &Instruction, addr: u64) -> Option<u64> {
+pub fn branch_target(i: &EncodedInstruction, addr: u64) -> Option<u64> {
     let n = i.encoding.name();
     let branch = n.starts_with("B_")
         || n.starts_with("BL_i")
@@ -51,7 +51,7 @@ pub fn branch_target(i: &Instruction, addr: u64) -> Option<u64> {
 }
 
 /// [`format`], into `out`.
-pub fn format_into(i: &Instruction, addr: u64, targets: Targets, out: &mut String) {
+pub fn format_into(i: &EncodedInstruction, addr: u64, targets: Targets, out: &mut String) {
     format_in_it(i, addr, targets, None, out);
 }
 
@@ -73,7 +73,7 @@ pub fn it_conditions(firstcond: u32, mask: u32) -> impl Iterator<Item = u32> {
 /// condition `it` (see [`it_conditions`]); outside one (`None`), a T16
 /// instruction with an S form sets the flags, as LLVM takes it.
 pub fn format_in_it(
-    i: &Instruction,
+    i: &EncodedInstruction,
     addr: u64,
     targets: Targets,
     it: Option<u32>,
@@ -387,7 +387,7 @@ pub fn t32_expand_imm(imm12: u32) -> u32 {
 }
 
 struct Ctx<'a> {
-    i: &'a Instruction,
+    i: &'a EncodedInstruction,
     addr: u64,
     targets: Targets,
     /// The condition from an IT block.

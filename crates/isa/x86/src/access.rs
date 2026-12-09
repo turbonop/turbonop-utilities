@@ -11,7 +11,7 @@
 //! write costs precision; a missing one gives wrong answers).
 //!
 //! What it doesn't track: the instruction pointer (every instruction
-//! writes it; see [`Instruction::flow`]), the x87 instruction and data
+//! writes it; see [`EncodedInstruction::flow`]), the x87 instruction and data
 //! pointers and opcode, MXCSR's sticky exception flags, the hidden parts
 //! of segment registers apart from the segment registers themselves (a
 //! write of the FS base is a write of `fs`), and the CET shadow stack's
@@ -24,7 +24,7 @@
 //! it covers, and `enter`'s pushes (as many as its nesting level asks for)
 //! have no size.
 
-use crate::instruction::Instruction;
+use crate::instruction::EncodedInstruction;
 use crate::spec::{AccessSpec, Imp, ImpKind};
 use crate::tables::{ACCESS, FLAG_SETS, IMPLICIT};
 use crate::{Memory, MemorySize, Mode, Operand, Register, RegisterClass};
@@ -281,15 +281,15 @@ pub struct OperandAccess {
     pub operand: Operand,
     /// How.
     pub access: Access,
-    /// Whether it is implicit rather than one of [`Instruction::operands`].
+    /// Whether it is implicit rather than one of [`EncodedInstruction::operands`].
     pub implicit: bool,
 }
 
 /// The accesses of an instruction: its operands, then its implicit
-/// operands. See [`Instruction::accesses`].
+/// operands. See [`EncodedInstruction::accesses`].
 #[derive(Clone)]
 pub struct OperandAccesses<'a> {
-    inst: &'a Instruction,
+    inst: &'a EncodedInstruction,
     implicit: &'static [Imp],
     /// Explicit operands, then implicit ones, then the opmask.
     next: usize,
@@ -298,7 +298,7 @@ pub struct OperandAccesses<'a> {
     mask_done: bool,
 }
 
-impl Instruction {
+impl EncodedInstruction {
     #[inline]
     fn access_spec(&self) -> AccessSpec {
         ACCESS
@@ -340,7 +340,7 @@ impl Instruction {
     }
 
     /// Everything it reads and writes, register or memory: its operands
-    /// (with [`Instruction::operand_access`]), then its implicit operands
+    /// (with [`EncodedInstruction::operand_access`]), then its implicit operands
     /// (`rdx` for `mul`, the stack for `push`, the EVEX opmask).
     pub fn accesses(&self) -> OperandAccesses<'_> {
         let spec = self.access_spec();
@@ -425,8 +425,8 @@ impl Instruction {
     }
 
     /// The registers it may read and those it may write, with the flags,
-    /// in one pass of its accesses: [`Instruction::read_registers`]'s and
-    /// [`Instruction::written_registers`]'s (the x87 and MMX registers
+    /// in one pass of its accesses: [`EncodedInstruction::read_registers`]'s and
+    /// [`EncodedInstruction::written_registers`]'s (the x87 and MMX registers
     /// aliased), and the flags its flag mask says.
     pub(crate) fn register_sets(&self) -> (RegisterSet, RegisterSet) {
         let (mut reads, mut writes) = (RegisterSet::EMPTY, RegisterSet::EMPTY);

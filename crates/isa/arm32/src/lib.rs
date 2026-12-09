@@ -189,7 +189,7 @@ mod tables {
 
 /// A decoded instruction.
 #[derive(Clone, Copy, Debug)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     /// The word, or for a 16-bit Thumb instruction, its halfword (and for
     /// a 32-bit one, the first halfword in the top half).
     pub word: u32,
@@ -200,7 +200,7 @@ pub struct Instruction {
     pub encoding: &'static Encoding,
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// Whether its "should be" bits are other than they should be
     /// (CONSTRAINED UNPREDICTABLE).
     pub fn breaks_should_be(&self) -> bool {
@@ -237,14 +237,14 @@ fn find(
 }
 
 /// Decodes an A32 (ARM) word.
-pub fn decode_a32(word: u32) -> Option<Instruction> {
+pub fn decode_a32(word: u32) -> Option<EncodedInstruction> {
     let encoding = find(
         &tables::A32,
         (&tables::A32_BUCKETS, &tables::A32_STARTS),
         tables::A32_KEY,
         word,
     )?;
-    Some(Instruction {
+    Some(EncodedInstruction {
         word,
         size: 4,
         thumb: false,
@@ -259,7 +259,7 @@ pub fn is_t32_wide(first: u16) -> bool {
 
 /// Decodes a T32 (Thumb) instruction from its first halfword and, for a
 /// 32-bit one, its second (`None` if it is missing).
-pub fn decode_t32(first: u16, second: Option<u16>) -> Option<Instruction> {
+pub fn decode_t32(first: u16, second: Option<u16>) -> Option<EncodedInstruction> {
     if is_t32_wide(first) {
         let word = u32::from(first) << 16 | u32::from(second?);
         let encoding = find(
@@ -268,7 +268,7 @@ pub fn decode_t32(first: u16, second: Option<u16>) -> Option<Instruction> {
             tables::T32_KEY,
             word,
         )?;
-        Some(Instruction {
+        Some(EncodedInstruction {
             word,
             size: 4,
             thumb: true,
@@ -282,7 +282,7 @@ pub fn decode_t32(first: u16, second: Option<u16>) -> Option<Instruction> {
             tables::T16_KEY,
             word,
         )?;
-        Some(Instruction {
+        Some(EncodedInstruction {
             word,
             size: 2,
             thumb: true,

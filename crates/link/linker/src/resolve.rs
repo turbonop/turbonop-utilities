@@ -499,6 +499,8 @@ pub fn identify(data: &[u8]) -> InputKind {
 
 struct Linker {
     config: Config,
+    /// The exports' names, as objects' directives add exports.
+    export_names: crate::exports::ExportNames,
     files: Vec<File>,
     globals: Vec<Global>,
     names: turbonop_hash::Names<'static, u32>,
@@ -707,7 +709,12 @@ impl Linker {
                 let includes_before = self.config.includes.len();
                 let mismatch_before = self.config.fail_if_mismatch.len();
                 let disallow_before = self.config.disallow_libs.len();
-                crate::config::apply_directives(&mut self.config, &object.directives, &mut diags);
+                crate::config::apply_directives(
+                    &mut self.config,
+                    &object.directives,
+                    &mut diags,
+                    &mut self.export_names,
+                );
                 // /DISALLOWLIB: a default library the link uses anyway is
                 // LNK4098 (named for this file if the library comes later).
                 for lib in &self.config.disallow_libs[disallow_before..] {
@@ -744,8 +751,10 @@ impl Linker {
                 }
                 let new_includes = self.config.includes.split_off(includes_before);
                 // (A directive's: about its object; link.exe's fatal ones
-                // fatal, LNK1117 a value it can't read.)
+                // fatal, LNK1117 a value it can't read; link.exe stops at
+                // the first of those.)
                 for d in diags {
+                    let fatal = matches!(d, crate::config::Diagnostic::Fatal(..));
                     let e = match d {
                         crate::config::Diagnostic::Bad(m) => LinkError::warning(4229, m),
                         crate::config::Diagnostic::Missing(o) => LinkError::warning(
@@ -757,6 +766,9 @@ impl Linker {
                         _ => continue,
                     };
                     self.errors.push(e.about(&name));
+                    if fatal {
+                        break;
+                    }
                 }
                 let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
                 for lib in new_libs {
@@ -1315,16 +1327,20 @@ impl Linker {
             }
         }
         // What is exported is wanted (a forwarder, `f=other.g`, names no
-        // symbol: it is optional).
+        // symbol: it is optional; but link.exe wants `g` defined).
         for e in self.config.exports.clone() {
             let target = e.internal.clone().unwrap_or_else(|| e.name.clone());
-            let forwarder = target.contains('.');
+            let forwarded = crate::exports::forwarded_symbol(&e).map(str::to_owned);
             let g = self.intern(Box::leak(target.into_bytes().into_boxed_slice()));
             if self.globals[g as usize].referenced_by == NONE {
                 self.globals[g as usize].referenced_by = 0;
             }
-            if forwarder {
+            if let Some(w) = forwarded {
                 self.globals[g as usize].optional = true;
+                let w = self.intern(Box::leak(w.into_bytes().into_boxed_slice()));
+                if self.globals[w as usize].referenced_by == NONE {
+                    self.globals[w as usize].referenced_by = 0;
+                }
             }
         }
     }
@@ -2197,6 +2213,7 @@ pub fn resolve_with(
         .unwrap_or_default();
     let mut l = Linker {
         config,
+        export_names: crate::exports::ExportNames::default(),
         files: Vec::new(),
         globals: Vec::new(),
         names: turbonop_hash::Names::default(),
@@ -2596,34 +2613,70 @@ pub fn resolve_with(
         Def,
         Directive,
     }
-    let mut export_from: Map<&[u8], ExportFrom> = Map::default();
-    for (k, e) in l.config.exports.iter().enumerate() {
-        let target = e.internal.as_deref().unwrap_or(&e.name).as_bytes();
-        let from = if k < l.config.option_exports {
-            ExportFrom::Options
-        } else if k < l.config.option_exports + l.config.def_exports {
-            ExportFrom::Def
-        } else {
-            ExportFrom::Directive
-        };
-        export_from.entry(target).or_insert(from);
-    }
     let output = crate::link::output_path(&l.config);
     let def_name = l
         .config
         .def
         .as_ref()
         .map(|d| shown_name(&d.display().to_string()));
+    // (The .def file's and the options' exports said first, one line for
+    // each export whose symbol is undefined, by the exports' names, as
+    // link.exe; a forwarder's (`other.g`: `g`) even with /FORCE.)
+    let mut export_from: Map<&[u8], ExportFrom> = Map::default();
+    let mut forwarded: Set<&[u8]> = Set::default();
+    let mut early: Vec<(&str, LinkError)> = Vec::new();
+    let options_end = l.config.def_exports + l.config.option_exports;
+    for (k, e) in l.config.exports.iter().enumerate() {
+        let target = e.internal.as_deref().unwrap_or(&e.name);
+        let from = if k < l.config.def_exports {
+            ExportFrom::Def
+        } else if k < options_end {
+            ExportFrom::Options
+        } else {
+            ExportFrom::Directive
+        };
+        export_from.entry(target.as_bytes()).or_insert(from);
+        if from == ExportFrom::Directive {
+            continue;
+        }
+        let needed = crate::exports::forwarded_symbol(e);
+        if let Some(n) = needed {
+            forwarded.insert(n.as_bytes());
+        }
+        let symbol = needed.unwrap_or(target);
+        let undefined = l
+            .names
+            .get(symbol.as_bytes())
+            .is_none_or(|&g| l.globals[g as usize].def == Def::Undefined);
+        if undefined && (needed.is_some() || !l.config.force_unresolved) {
+            let error = LinkError::error(
+                2001,
+                format!("unresolved external symbol {}", shown_symbol(symbol)),
+            );
+            early.push((
+                &e.name,
+                match (&def_name, from) {
+                    (Some(d), ExportFrom::Def) => error.about(d),
+                    _ => error,
+                },
+            ));
+        }
+    }
+    early.sort_by(|a, b| a.0.cmp(b.0));
+    let mut early: Vec<LinkError> = early.into_iter().map(|(_, e)| e).collect();
     let exp_name = output
         .as_ref()
         .and_then(|o| o.file_stem())
         .map(|s| format!("{}.exp", s.to_string_lossy()));
-    let mut early = Vec::new();
     for (i, g) in l.globals.iter().enumerate() {
         if g.alias_only && !alias_targets.contains(&crate::n32(i)) {
             continue;
         }
-        if g.def == Def::Undefined && g.referenced_by != NONE && !g.optional {
+        if g.def == Def::Undefined
+            && g.referenced_by != NONE
+            && !g.optional
+            && !forwarded.contains(g.name)
+        {
             let symbol = shown_symbol(&String::from_utf8_lossy(g.name));
             // LNK2019 if a function refers to it (named as link.exe names
             // it), LNK2001 if not; about the file that refers to it, or
@@ -2644,15 +2697,8 @@ pub fn resolve_with(
                 LinkError::error(code, message)
             };
             match export_from.get(g.name).copied() {
-                Some(ExportFrom::Options) if !l.config.force_unresolved => {
-                    early.push(e);
-                    continue;
-                }
-                Some(ExportFrom::Def) if !l.config.force_unresolved => {
-                    early.push(match &def_name {
-                        Some(d) => e.about(d),
-                        None => e,
-                    });
+                // (Said above.)
+                Some(ExportFrom::Options | ExportFrom::Def) if !l.config.force_unresolved => {
                     continue;
                 }
                 Some(ExportFrom::Directive) => {

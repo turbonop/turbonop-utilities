@@ -192,6 +192,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }
         }
     }
+    // (Each export's name once: LNK4197 for one given again otherwise.)
+    let def_name = config
+        .def
+        .as_ref()
+        .map(|d| crate::resolve::shown_name(&d.display().to_string()));
+    out.diagnostics
+        .extend(exports::settle(&mut config, def_name.as_deref()));
     let mut phase = Instant::now();
     let mut lap = |name: &'static str, out: &mut Outcome| {
         let now = Instant::now();
@@ -1414,7 +1421,7 @@ fn export_table(
     if r.config.exports.is_empty() {
         return Ok(None);
     }
-    let list = exports::finish(&r.config.exports)?;
+    let list = exports::finish(&r.config.exports, &r.config.def_dropped_ordinals)?;
     let defined = |n: &str| {
         r.names
             .get(n.as_bytes())
@@ -1439,7 +1446,7 @@ fn export_table(
         path.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     });
-    let directory = exports::plan(list, &dll_name, &forwarders);
+    let directory = exports::plan(list, &dll_name, &forwarders, &r.config.def_dropped_ordinals);
     Ok(Some(exports::ExportTable {
         directory,
         forwarders,

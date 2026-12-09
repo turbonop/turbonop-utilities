@@ -231,8 +231,13 @@ impl<'a> Image<'a> {
             }
         }
         let mut tls: Option<(u32, u32)> = None;
+        // (Only an image with a TLS directory has a template: without one,
+        // link.exe's SECREL to a .tls variable is from its section's start
+        // as any.)
+        let templated = r.names.contains_key(&b"_tls_used"[..]);
         let mut add_tls = |c: &crate::layout::Chunk| {
-            if let ChunkKind::Input(f, s) = c.kind
+            if templated
+                && let ChunkKind::Input(f, s) = c.kind
                 && let FileKind::Object { object, .. } = &r.files[f as usize].kind
                 && object.sections[s as usize].name.starts_with(b".tls")
             {
@@ -463,7 +468,7 @@ impl<'a> Image<'a> {
         for g in defined_functions.into_iter().flatten() {
             functions[g as usize] = true;
         }
-        let table = self.l.sections.iter().find(|s| s.name == b".pdata");
+        let table = self.l.function_table();
         let site = self.function_table_moves();
         // (Each file's, in the files' order, as link.exe lists them: an
         // object's by its sections' order; an import's for its address
@@ -631,7 +636,7 @@ impl<'a> Image<'a> {
         // directory's CodeView entry's.)
         let in_table = |e: &[u8; 12]| {
             let at = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
-            table.is_some_and(|p| (p.rva..p.rva + p.virtual_size).contains(&at))
+            table.is_some_and(|(_, rva, size)| (rva..rva + size).contains(&at))
         };
         let (mut list, mut entries): (Vec<[u8; 12]>, Vec<[u8; 12]>) =
             list.into_iter().partition(|e| !in_table(e));
@@ -799,20 +804,20 @@ impl<'a> Image<'a> {
     /// table is sorted (its entries are, once relocated): the address in
     /// the same entry, wherever the entry goes. Others are as they are.
     pub(crate) fn function_table_moves(&self) -> impl Fn(u32) -> u32 + Sync + '_ {
-        let table = self.l.sections.iter().find(|s| s.name == b".pdata");
-        let moved: Vec<u32> = table.map_or_else(Vec::new, |p| {
-            let bytes = self.section_bytes(p, p.rva, p.rva + p.virtual_size);
+        let table = self.l.function_table();
+        let moved: Vec<u32> = table.map_or_else(Vec::new, |(i, rva, size)| {
+            let bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
             function_table_order(&bytes)
         });
-        move |rva: u32| -> u32 {
+        move |at: u32| -> u32 {
             match table {
-                Some(p) if (p.rva..p.rva + p.virtual_size).contains(&rva) => {
-                    let (e, within) = ((rva - p.rva) / 12, (rva - p.rva) % 12);
+                Some((_, rva, size)) if (rva..rva + size).contains(&at) => {
+                    let (e, within) = ((at - rva) / 12, (at - rva) % 12);
                     moved
                         .get(e as usize)
-                        .map_or(rva, |&to| p.rva + 12 * to + within)
+                        .map_or(at, |&to| rva + 12 * to + within)
                 }
-                _ => rva,
+                _ => at,
             }
         }
     }
@@ -868,16 +873,11 @@ impl<'a> Image<'a> {
     /// image's `.pdata`, sorted), and of the unwind information (the
     /// `.xdata` sections' place); each `None` if the image has none.
     pub fn debug_pdata(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-        let pdata = self
-            .l
-            .sections
-            .iter()
-            .find(|s| s.name == b".pdata")
-            .map(|p| {
-                let mut bytes = self.section_bytes(p, p.rva, p.rva + p.virtual_size);
-                sort_function_table(&mut bytes);
-                self.debug_copy(p.rva, &bytes)
-            });
+        let pdata = self.l.function_table().map(|(i, rva, size)| {
+            let mut bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
+            sort_function_table(&mut bytes);
+            self.debug_copy(rva, &bytes)
+        });
         let xdata = self.l.sections.iter().find_map(|sec| {
             let (_, chunks) = sec.groups.iter().find(|(g, _)| g == b".xdata")?;
             let placed = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
@@ -1590,10 +1590,22 @@ impl<'a> Image<'a> {
             let code = sec.characteristics & scn::CNT_CODE != 0;
             for &c in &sec.chunks {
                 let chunk = &self.l.chunks[c as usize];
-                if chunk.uninitialized || chunk.size == 0 {
+                if chunk.size == 0 {
                     continue;
                 }
                 let start = chunk.rva - sec.rva;
+                if chunk.uninitialized {
+                    // (Uninitialized data among initialized: zeros in the
+                    // file, and the padding before it.)
+                    let end = (start + chunk.size - offset) as usize;
+                    if end > mine.len() {
+                        continue;
+                    }
+                    let (_, tail) = std::mem::take(&mut mine).split_at_mut(end);
+                    mine = tail;
+                    offset = start + chunk.size;
+                    continue;
+                }
                 let (gap, tail) = mine.split_at_mut((start - offset) as usize);
                 if code {
                     gap.fill(0xCC);
@@ -1624,9 +1636,10 @@ impl<'a> Image<'a> {
         drop(parts);
 
         // `.pdata`, sorted by function (the loader searches it).
-        if let Some(p) = self.l.sections.iter().find(|s| s.name == b".pdata") {
-            let start = p.file_offset as usize;
-            sort_function_table(&mut out[start..start + p.virtual_size as usize]);
+        if let Some((i, rva, size)) = self.l.function_table() {
+            let p = &self.l.sections[i];
+            let start = (p.file_offset + rva - p.rva) as usize;
+            sort_function_table(&mut out[start..start + size as usize]);
         }
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.
@@ -1762,8 +1775,11 @@ impl<'a> Image<'a> {
         let bss = sum(&|ch| ch & scn::CNT_UNINITIALIZED_DATA != 0);
         let base_of_code = sections
             .iter()
-            .find(|s| s.characteristics & scn::CNT_CODE != 0)
-            .map_or(0x1000, |s| s.rva); // (link.exe's, with no code)
+            .find(|s| {
+                s.characteristics & scn::CNT_CODE != 0
+                    && s.characteristics & scn::MEM_DISCARDABLE == 0
+            })
+            .map_or(0x1000, |s| s.rva); // (link.exe's, with no code but discardable code)
         w.u16(if is64 { 0x20B } else { 0x10B });
         w.bytes(&[14, 52]); // linker version (link.exe 14.52's, whose output this is)
         w.u32(code);
@@ -1914,8 +1930,8 @@ impl<'a> Image<'a> {
             // Resources from objects (cvtres's `.rsrc`$01` and ``).
             dirs[2] = (r.rva, r.virtual_size);
         }
-        if let Some(p) = sections.iter().find(|s| s.name == b".pdata") {
-            dirs[3] = (p.rva, p.virtual_size);
+        if let Some((_, rva, size)) = self.l.function_table() {
+            dirs[3] = (rva, size);
         }
         if let Some(r) = sections.iter().find(|s| s.name == b".reloc") {
             dirs[5] = (r.rva, r.virtual_size);

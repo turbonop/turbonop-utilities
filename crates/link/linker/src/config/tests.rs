@@ -390,3 +390,31 @@ fn option_values_as_link_exe_reports_them() {
     let c = clean(r"x x. sub\y a.lib b.obj");
     assert_eq!(c.inputs, ["x.obj", "x.", r"sub\y.obj", "a.lib", "b.obj"]);
 }
+
+/// `/INCREMENTAL` given with an option that rules it out is link.exe's
+/// LNK4075, naming one (/LTCG, /PROFILE, /FORCE, /OPT:ICF, /OPT:REF,
+/// /ORDER, /RELEASE, in that order); /DEBUG's implied one says nothing.
+#[test]
+fn incremental_ruled_out() {
+    let warn = |o: &str| {
+        vec![Diagnostic::Warning(
+            4075,
+            format!("ignoring '/INCREMENTAL' due to '{o}' specification"),
+        )]
+    };
+    assert_eq!(config("/INCREMENTAL /OPT:REF").1, warn("/OPT:REF"));
+    assert_eq!(config("/OPT:REF,ICF /INCREMENTAL").1, warn("/OPT:ICF"));
+    assert_eq!(
+        config("/INCREMENTAL /FORCE:MULTIPLE /OPT:ICF").1,
+        warn("/FORCE")
+    );
+    assert_eq!(
+        config("/INCREMENTAL /RELEASE /ORDER:@o.txt").1,
+        warn("/ORDER")
+    );
+    assert_eq!(config("/INCREMENTAL /PROFILE /RELEASE").1, warn("/PROFILE"));
+    assert_eq!(config("/INCREMENTAL /PROFILE /LTCG").1, warn("/LTCG"));
+    assert!(config("/DEBUG /OPT:REF").1.is_empty());
+    assert!(config("/INCREMENTAL /INCREMENTAL:NO /OPT:REF").1.is_empty());
+    assert!(config("/INCREMENTAL /OPT:LBR /FIXED").1.is_empty());
+}

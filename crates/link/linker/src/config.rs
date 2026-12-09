@@ -606,6 +606,8 @@ pub struct Config {
     pub swap_run_net: bool,
     /// `/RELEASE` (a checksum in the header).
     pub release: bool,
+    /// `/PROFILE`.
+    pub profile: bool,
     /// `/Brepro`: no time stamps; reproducible output.
     pub repro: bool,
     /// `/WHOLEARCHIVE` (all) or `/WHOLEARCHIVE:lib`.
@@ -769,6 +771,7 @@ impl Default for Config {
             swap_run_cd: false,
             swap_run_net: false,
             release: false,
+            profile: false,
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
@@ -1227,6 +1230,29 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         })
         .collect::<String>()
         .as_bytes()]);
+    // `/INCREMENTAL` given, and an option that rules it out: link.exe's
+    // LNK4075, naming one (in this order: /LTCG, /PROFILE, /FORCE,
+    // /OPT:ICF, /OPT:REF, /ORDER, /RELEASE). (/DEBUG's implied
+    // /INCREMENTAL goes without a word.)
+    if c.incremental == Some(true) {
+        let reason = [
+            (c.ltcg, "/LTCG"),
+            (c.profile, "/PROFILE"),
+            (c.force_multiple || c.force_unresolved, "/FORCE"),
+            (c.opt_icf == Some(true), "/OPT:ICF"),
+            (c.opt_ref == Some(true), "/OPT:REF"),
+            (c.order.is_some(), "/ORDER"),
+            (c.release, "/RELEASE"),
+        ]
+        .into_iter()
+        .find_map(|(given, name)| given.then_some(name));
+        if let Some(name) = reason {
+            diags.push(Diagnostic::Warning(
+                4075,
+                format!("ignoring '/INCREMENTAL' due to '{name}' specification"),
+            ));
+        }
+    }
     // (`/GUARD:MEMCPY` without `/GUARD:CF`: link.exe's image of instrumented
     // memcpy alone, no tables; not yet.)
     if c.guard_memcpy && !c.guard_cf {
@@ -1809,7 +1835,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             if c.debug == Debug::None {
                 c.debug = Debug::Full;
             }
-            c.incremental = Some(false);
+            c.profile = true;
         }
         // Directives that only check or note (handled by the link: kept
         // for it to see).

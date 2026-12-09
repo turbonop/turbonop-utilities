@@ -4132,3 +4132,91 @@ fn a_file_of_another_machine() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `/PDBINJECT:MAPFILE`: the map (as `/MAP` writes it) in the PDB, its
+/// `/CompressedMapFile` stream: a 32-byte header (`SLPM`, 1, 1 (zstd), 32,
+/// the frame's size and the map's, u64 each), then a zstd frame; with
+/// `/MAP` or without (link.exe 14.52's).
+#[test]
+fn the_map_is_injected_into_the_pdb() {
+    let dir = scratch("pdbinject");
+    delay_inputs(&dir);
+    let link = |more: &[&str]| {
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DELAYLOAD:X.DLL",
+            "/DEBUG",
+        ];
+        words.extend_from_slice(more);
+        words.extend(["main.obj", "x.lib", "delay.lib"]);
+        let (image, _) = run_with_warnings(&dir, &words);
+        image.expect("links");
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        pdb.info()
+            .named_stream("/CompressedMapFile")
+            .map(|i| pdb.msf().stream(i).unwrap().to_vec())
+    };
+    assert!(link(&[]).is_none());
+    let map = format!("/MAP:{}", input(&dir, "out.map"));
+    let stream = link(&["/PDBINJECT:MAPFILE", &map]).expect("the stream");
+    assert_eq!(&stream[..4], b"SLPM");
+    let word = |o: usize| u32_at(&stream, o);
+    assert_eq!((word(4), word(8), word(12)), (1, 1, 32));
+    let size = |o: usize| u64::from_le_bytes(stream[o..o + 8].try_into().unwrap());
+    assert_eq!(size(16), (stream.len() - 32) as u64);
+    let mut text = Vec::new();
+    std::io::Read::read_to_end(
+        &mut ruzstd::decoding::StreamingDecoder::new(&stream[32..]).unwrap(),
+        &mut text,
+    )
+    .unwrap();
+    assert_eq!(size(24), text.len() as u64);
+    assert_eq!(text, std::fs::read(dir.join("out.map")).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/EXPORTPADMIN[:n]`: padding (int3) before each exported function's code
+/// (6 bytes on x64 without a number, as `/FUNCTIONPADMIN`'s; the larger
+/// of the two with both), then its alignment. `/EMITVOLATILEMETADATA:NO`:
+/// no volatile metadata (the map lists no `__volatile_metadata`).
+/// (link.exe 14.52's.)
+#[test]
+fn export_padding_and_volatile_metadata() {
+    let dir = scratch("exportpad");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/EXPORT:f"];
+    let start = |more: &[&str]| -> u32 {
+        let words: Vec<&str> = base
+            .iter()
+            .chain(more)
+            .chain(&["one.obj"])
+            .copied()
+            .collect();
+        let image = run(&dir, &words).expect("links");
+        let (edata, _) = directory(&image, 0);
+        let functions = u32_at(at_rva(&image, edata, 40), 28);
+        u32_at(at_rva(&image, functions, 4), 0) - sections(&image)[0].2
+    };
+    assert_eq!(start(&[]), 0);
+    // (6, then the object's 16-byte alignment.)
+    assert_eq!(start(&["/EXPORTPADMIN"]), 16);
+    assert_eq!(start(&["/EXPORTPADMIN:32"]), 32);
+    assert_eq!(start(&["/EXPORTPADMIN:32", "/FUNCTIONPADMIN:48"]), 48);
+    let map_of = |more: &[&str]| -> String {
+        let map = format!("/MAP:{}", input(&dir, "out.map"));
+        let words: Vec<&str> = base
+            .iter()
+            .chain(more)
+            .chain(&[map.as_str(), "one.obj"])
+            .copied()
+            .collect();
+        run(&dir, &words).expect("links");
+        String::from_utf8(std::fs::read(dir.join("out.map")).unwrap()).unwrap()
+    };
+    assert!(map_of(&[]).contains(" __volatile_metadata "));
+    assert!(!map_of(&["/EMITVOLATILEMETADATA:NO"]).contains(" __volatile_metadata "));
+    let _ = std::fs::remove_dir_all(&dir);
+}

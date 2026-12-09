@@ -93,10 +93,29 @@ impl Image<'_> {
         out
     }
 
+    /// The map of the image named `path`, its time stamp `stamp` (for one
+    /// made before the image is written: `/PDBINJECT:MAPFILE`'s).
+    pub fn map_stamped(&self, stamp: u32, path: &std::path::Path) -> Vec<u8> {
+        let mut out = self.map_header_stamped(stamp, path);
+        out.extend_from_slice(&self.map_body(path));
+        out
+    }
+
     /// The map's first lines: the image's name (`path`'s), and its time
     /// stamp (as written in `bytes`, the image: /Brepro's is known only
     /// then).
     pub fn map_header(&self, bytes: &[u8], path: &std::path::Path) -> Vec<u8> {
+        let pe = bytes
+            .get(0x3C..0x40)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
+        let stamp = bytes
+            .get(pe + 8..pe + 12)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        self.map_header_stamped(stamp, path)
+    }
+
+    /// [`Image::map_header`] for the time stamp `stamp`.
+    fn map_header_stamped(&self, stamp: u32, path: &std::path::Path) -> Vec<u8> {
         let r = self.r;
         let mut out = Vec::new();
         let line = |out: &mut Vec<u8>, s: &[u8]| {
@@ -106,12 +125,6 @@ impl Image<'_> {
         let stem = path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        let pe = bytes
-            .get(0x3C..0x40)
-            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
-        let stamp = bytes
-            .get(pe + 8..pe + 12)
-            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         line(&mut out, format!(" {stem}").as_bytes());
         line(&mut out, b"");
         line(

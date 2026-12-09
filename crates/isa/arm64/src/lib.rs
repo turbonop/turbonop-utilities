@@ -24,12 +24,16 @@ extern crate alloc;
 mod access;
 mod alias;
 mod assignment;
+mod encode;
 mod format;
+mod machine;
 mod operand;
 mod tables;
 
 pub use access::{Element, Register, RegisterSet};
+pub use encode::{Field, explain_encoding};
 pub use format::{format, format_into, format_with};
+pub use machine::{Encoding, MachineInstruction, MachineOperand};
 pub use operand::{
     Access, AddressingMode, Arrangement, Condition, MAX_OPERANDS, MemoryOperand, Operand,
     OperandKind, Operands, Predication, RegisterList, RegisterOperand, ShiftKind, SystemRegister,
@@ -106,7 +110,7 @@ impl core::fmt::Debug for Name {
     }
 }
 
-use tables::{BUCKETS, Encoding, NONE, encoding, ms};
+use tables::{BUCKETS, Encoding as Entry, NONE, encoding, ms};
 
 /// A decoded instruction: its word (as its four bytes, little-endian, as
 /// A64 code is whatever the data's byte order) and its encoding. Where it
@@ -192,7 +196,7 @@ impl EncodedInstruction {
     pub fn is_unpredictable(&self) -> bool {
         let e = self.encoding();
         let w = self.word();
-        let unpredictable = |e: &Encoding| e.unpred(w) || !should_hold(e, w);
+        let unpredictable = |e: &Entry| e.unpred(w) || !should_hold(e, w);
         unpredictable(e) || (e.alias_of != NONE && unpredictable(encoding(usize::from(e.alias_of))))
     }
 
@@ -206,17 +210,17 @@ impl EncodedInstruction {
             && (e.alias_of == NONE || should_hold(encoding(usize::from(e.alias_of)), w))
     }
 
-    fn encoding(&self) -> &'static Encoding {
+    fn encoding(&self) -> &'static Entry {
         encoding(usize::from(self.encoding))
     }
 }
 
 /// Whether a word's should-be bits are as the encoding would have them.
-fn should_hold(e: &Encoding, w: u32) -> bool {
+fn should_hold(e: &Entry, w: u32) -> bool {
     w & e.should.0 == e.should.1
 }
 
-fn matches(e: &Encoding, w: u32) -> bool {
+fn matches(e: &Entry, w: u32) -> bool {
     w & e.mask == e.value && e.ne().iter().all(|&(m, v)| w & m != v) && !e.undef(w)
 }
 
@@ -227,30 +231,7 @@ fn matches(e: &Encoding, w: u32) -> bool {
 /// [`DecodeError::Undefined`]: it isn't an allocated, defined encoding.
 pub fn decode(word: u32) -> Result<EncodedInstruction, DecodeError> {
     let candidates = BUCKETS[(word >> 21) as usize];
-    // The base encoding: the most specific match that is not an alias,
-    // among those whose should-be bits hold, else (CONSTRAINED
-    // UNPREDICTABLE) among those whose don't.
-    let best = |exact: bool| {
-        let mut base: Option<u16> = None;
-        for &i in candidates {
-            let e = encoding(usize::from(i));
-            if e.alias_of != NONE || !matches(e, word) || should_hold(e, word) != exact {
-                continue;
-            }
-            let better = base.is_none_or(|b| {
-                let b = encoding(usize::from(b));
-                e.mask.count_ones() + e.should.0.count_ones()
-                    > b.mask.count_ones() + b.should.0.count_ones()
-            });
-            if better {
-                base = Some(i);
-            }
-        }
-        base
-    };
-    let base = best(true)
-        .or_else(|| best(false))
-        .ok_or(DecodeError::Undefined)?;
+    let base = base_encoding(word).ok_or(DecodeError::Undefined)?;
     // A preferred alias of it, if any.
     let mut chosen = base;
     for &i in candidates {
@@ -303,7 +284,33 @@ pub fn decode(word: u32) -> Result<EncodedInstruction, DecodeError> {
     }
 }
 
-fn w_matches_alias(e: &Encoding, w: u32) -> bool {
+/// The base encoding of `word` (before any alias of it is preferred): the
+/// most specific match that is not an alias, among those whose should-be
+/// bits hold, else (CONSTRAINED UNPREDICTABLE) among those whose don't.
+pub(crate) fn base_encoding(word: u32) -> Option<u16> {
+    let candidates = BUCKETS[(word >> 21) as usize];
+    let best = |exact: bool| {
+        let mut base: Option<u16> = None;
+        for &i in candidates {
+            let e = encoding(usize::from(i));
+            if e.alias_of != NONE || !matches(e, word) || should_hold(e, word) != exact {
+                continue;
+            }
+            let better = base.is_none_or(|b| {
+                let b = encoding(usize::from(b));
+                e.mask.count_ones() + e.should.0.count_ones()
+                    > b.mask.count_ones() + b.should.0.count_ones()
+            });
+            if better {
+                base = Some(i);
+            }
+        }
+        base
+    };
+    best(true).or_else(|| best(false))
+}
+
+fn w_matches_alias(e: &Entry, w: u32) -> bool {
     w & e.mask == e.value && e.ne().iter().all(|&(m, v)| w & m != v)
 }
 

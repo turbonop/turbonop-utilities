@@ -21,3 +21,4 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
+turbonop-isa = { workspace = true, features = ["testing"] }

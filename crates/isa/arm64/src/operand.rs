@@ -314,6 +314,22 @@ pub enum OperandKind {
     Name(Name),
 }
 
+/// A machine instruction's operands, as numbers, and their specs (see
+/// [`Inst::machine_operands`]).
+pub(crate) struct MachineOperands {
+    pub kinds: [OperandKind; MAX_OPERANDS],
+    pub specs: [u8; MAX_OPERANDS],
+    pub len: usize,
+}
+
+impl MachineOperands {
+    /// The operands.
+    #[inline]
+    pub fn kinds(&self) -> &[OperandKind] {
+        &self.kinds[..self.len]
+    }
+}
+
 /// An operand, and how the instruction uses it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Operand {
@@ -464,7 +480,7 @@ pub(crate) fn part_text(inst: &Inst, sym: u16, lit: u16) -> Option<&'static Text
 }
 
 /// A part's text: its literal (whatever it is), or its symbol's text.
-fn part_or_literal(inst: &Inst, sym: u16, lit: u16) -> Option<&'static Text> {
+pub(crate) fn part_or_literal(inst: &Inst, sym: u16, lit: u16) -> Option<&'static Text> {
     if sym == NONE {
         text(lit)
     } else {
@@ -576,18 +592,18 @@ pub(crate) fn register(inst: &Inst, sym: u16, lit: u16, prefix: Option<u8>) -> O
 }
 
 /// A register's prefix letter: `<V>`'s or `<R>`'s value, or a literal.
-fn prefix_letter(inst: &Inst, sym: u16, lit: u16) -> Option<u8> {
+pub(crate) fn prefix_letter(inst: &Inst, sym: u16, lit: u16) -> Option<u8> {
     let t = part_or_literal(inst, sym, lit)?;
     (t.letter != 0).then_some(t.letter)
 }
 
 /// The arrangement a part gives.
-fn arrangement(inst: &Inst, sym: u16, lit: u16) -> Option<Arrangement> {
+pub(crate) fn arrangement(inst: &Inst, sym: u16, lit: u16) -> Option<Arrangement> {
     part_or_literal(inst, sym, lit)?.arrangement
 }
 
 /// A shift or extend from its name part and amount part.
-fn shift(inst: &Inst, sym: u16, lit: u16) -> Option<(ShiftKind, u8)> {
+pub(crate) fn shift(inst: &Inst, sym: u16, lit: u16) -> Option<(ShiftKind, u8)> {
     part_or_literal(inst, sym, lit)?.shift
 }
 
@@ -649,7 +665,13 @@ impl Inst {
         out.into_iter().flatten()
     }
 
-    fn operands(&self) -> Operands {
+    pub(crate) fn operands(&self) -> Operands {
+        self.operands_and_specs().0
+    }
+
+    /// Its operands, and the index of each one's [`OpSpec`] (those the
+    /// word leaves out have none).
+    pub(crate) fn operands_and_specs(&self) -> (Operands, [u8; MAX_OPERANDS]) {
         let blank = Operand {
             kind: OperandKind::Immediate(0),
             access: Access::NONE,
@@ -658,7 +680,12 @@ impl Inst {
             ops: [blank; MAX_OPERANDS],
             len: 0,
         };
-        for spec in crate::tables::semantics(usize::from(self.encoding)).operands {
+        let mut specs = [0u8; MAX_OPERANDS];
+        for (k, spec) in crate::tables::semantics(usize::from(self.encoding))
+            .operands
+            .iter()
+            .enumerate()
+        {
             if usize::from(out.len) == MAX_OPERANDS {
                 break;
             }
@@ -667,13 +694,39 @@ impl Inst {
                     kind,
                     access: access_of_bits(spec.access),
                 };
+                specs[usize::from(out.len)] = k as u8;
+                out.len += 1;
+            }
+        }
+        (out, specs)
+    }
+
+    /// What its machine instruction's operands are, as numbers: its
+    /// operands, then its mnemonic's (`B.<cond>`'s condition); each with
+    /// its spec's index (in [`Semantics::specs`](crate::tables::Semantics::specs)).
+    pub(crate) fn machine_operands(&self) -> MachineOperands {
+        let mut out = MachineOperands {
+            kinds: [OperandKind::Immediate(0); MAX_OPERANDS],
+            specs: [0; MAX_OPERANDS],
+            len: 0,
+        };
+        for (k, spec) in crate::tables::semantics(usize::from(self.encoding))
+            .specs()
+            .enumerate()
+        {
+            if out.len == MAX_OPERANDS {
+                break;
+            }
+            if let Some(kind) = self.operand(spec) {
+                out.kinds[out.len] = kind;
+                out.specs[out.len] = k as u8;
                 out.len += 1;
             }
         }
         out
     }
 
-    fn operand(&self, spec: &OpSpec) -> Option<OperandKind> {
+    pub(crate) fn operand(&self, spec: &OpSpec) -> Option<OperandKind> {
         let parts = spec.parts;
         let find = |r: u8| parts.iter().find(|p| p.0 == r).map(|&(_, s, l)| (s, l));
         Some(match spec.kind {

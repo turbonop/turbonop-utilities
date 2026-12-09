@@ -10,7 +10,9 @@ use alloc::{format, string::String, string::ToString, vec::Vec};
 
 use core::fmt::Write as _;
 
-use crate::tables::{Kind, NONE, Symbol, Text, Tok, attr, ms_mnemonic, rule, special, symbol, value};
+use crate::tables::{
+    Kind, NONE, Symbol, Text, Tok, attr, ms_mnemonic, rule, special, symbol, value,
+};
 use crate::{EncodedInstruction, Inst};
 
 use turbonop_isa::{Names, Unnamed};

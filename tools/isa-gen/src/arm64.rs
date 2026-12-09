@@ -1391,8 +1391,9 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
         // and writes, and its operands.)
         let _ = writeln!(
             semantics_out,
-            "    Semantics {{ record: {}, operands: {operands} }},",
-            access.enc_records[ei].0
+            "    Semantics {{ record: {}, operands: {operands}, mnemonic: {} }},",
+            access.enc_records[ei].0,
+            mnemonic_specs(&asm, &sym_infos, &mut texts)
         );
     }
 
@@ -3342,4 +3343,37 @@ fn encoding_special(name: &str) -> String {
     } else {
         kind.to_string()
     }
+}
+
+/// The symbols of an encoding's mnemonic that are operands of its machine
+/// instructions (src/encode.rs's; decoding's operands leave them out):
+/// `B.<cond>`'s condition, `BFMLAL<bt>`'s B or T. (Not `UMULL{2}`'s 2:
+/// the operands' arrangements say it.) As code for `OpSpec`s.
+fn mnemonic_specs(asm: &str, syms: &[SymInfo], texts: &mut Texts) -> String {
+    let mnemonic = asm.split(' ').next().unwrap_or("");
+    let mut specs = Vec::new();
+    for n in mnemonic
+        .split('%')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|n| n.parse::<usize>().ok())
+    {
+        let s = &syms[n];
+        if s.display == "2" {
+            continue;
+        }
+        let kind = if matches!(s.display.as_str(), "<cond>" | "<invcond>") {
+            opk::COND
+        } else {
+            for t in s.results.iter().flatten() {
+                texts.name(t);
+            }
+            opk::NAME
+        };
+        specs.push(format!(
+            "OpSpec {{ kind: {kind}, access: 0, parts: &[({}, {n}, NONE)] }}",
+            role::VALUE
+        ));
+    }
+    format!("&[{}]", specs.join(", "))
 }

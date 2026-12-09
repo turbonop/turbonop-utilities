@@ -17,7 +17,7 @@ fn main() {
         .max(1);
     let groups: Vec<AtomicU32> = (0..2048).map(|_| AtomicU32::new(0)).collect();
     let next = AtomicU32::new(0);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
@@ -43,7 +43,9 @@ fn main() {
                             let mut h = DefaultHasher::new();
                             w.hash(&mut h);
                             text.hash(&mut h);
-                            digest = digest.wrapping_add(h.finish() as u32);
+                            // (Its low 32 bits.)
+                            let low = u32::try_from(h.finish() & 0xFFFF_FFFF).unwrap_or(0);
+                            digest = digest.wrapping_add(low);
                         }
                         match w.checked_add(stride) {
                             Some(n) => w = n,

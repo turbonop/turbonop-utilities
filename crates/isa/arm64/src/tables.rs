@@ -120,6 +120,31 @@ pub(crate) struct Semantics {
     pub record: u16,
     /// Its operands, as src/operand.rs evaluates them.
     pub operands: &'static [OpSpec],
+    /// Its mnemonic's symbols that are operands of its machine
+    /// instructions (`B.<cond>`'s condition), after `operands`.
+    pub mnemonic: &'static [OpSpec],
+}
+
+impl Semantics {
+    /// Its operands, then its mnemonic's.
+    #[inline]
+    pub fn specs(&self) -> impl Iterator<Item = &'static OpSpec> + Clone + use<> {
+        self.operands.iter().chain(self.mnemonic.iter())
+    }
+
+    /// How many [`Semantics::specs`] it has.
+    #[inline]
+    pub fn spec_count(&self) -> usize {
+        self.operands.len() + self.mnemonic.len()
+    }
+
+    /// The spec at `k` of [`Semantics::specs`].
+    #[inline]
+    pub fn spec(&self, k: usize) -> Option<&'static OpSpec> {
+        self.operands
+            .get(k)
+            .or_else(|| self.mnemonic.get(k.wrapping_sub(self.operands.len())))
+    }
 }
 
 /// An operand of an encoding (tools/isa-gen's `operand_specs`): its kind (an
@@ -753,4 +778,18 @@ pub(crate) const fn record_count() -> usize {
 #[allow(dead_code, reason = "for tests and tools")]
 pub(crate) const fn symbol_count() -> usize {
     SYMBOLS_LEN
+}
+
+/// The encodings of `opcode` (an encoding in parts is one opcode; its
+/// parts are adjacent).
+#[inline]
+pub(crate) fn encoding_range(opcode: crate::Opcode) -> core::ops::Range<usize> {
+    let k = usize::from(opcode.0);
+    let first = OPCODE_FIRST
+        .get(k)
+        .map_or(ENCODINGS_LEN, |&f| usize::from(f));
+    let end = OPCODE_FIRST
+        .get(k + 1)
+        .map_or(ENCODINGS_LEN, |&f| usize::from(f));
+    first..end.max(first)
 }

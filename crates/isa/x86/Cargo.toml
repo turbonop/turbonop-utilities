@@ -18,5 +18,3 @@ workspace = true
 turbonop-isa = { workspace = true, features = ["testing"] }
 turbonop-global-alloc.workspace = true
 
-[features]
-std = []

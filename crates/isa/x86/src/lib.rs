@@ -58,8 +58,6 @@
 use turbonop_global_alloc as _;
 
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 mod access;
 mod assignment;

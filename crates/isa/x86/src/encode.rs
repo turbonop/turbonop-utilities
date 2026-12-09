@@ -276,6 +276,9 @@ pub(crate) struct Encoded {
     fixups: [Option<Fixup<Field>>; 2],
 }
 
+/// The most forms a mnemonic has.
+const MAX_FORMS: usize = 40;
+
 /// Whether some form of `mnemonic` takes operands of these kinds.
 pub(crate) fn takes_kinds(mnemonic: Mnemonic, operands: &[MachineOperand]) -> bool {
     forms(mnemonic).any(|form| {
@@ -542,41 +545,41 @@ impl X86 {
         place: u64,
     ) -> Result<(Encoded, Plan), EncodeError> {
         let mut error = EncodeError::InvalidOperands;
-        let mut best: Option<(Encoded, Plan, (u8, u8))> = None;
+        // Each form that takes the operands, by how it ranks: (a
+        // reference in an immediate prefers the widest field: an address
+        // may not fit a narrower one), then length, then order.
+        let mut ranked = [(0u8, 0u8, 0u16); MAX_FORMS];
+        let mut n = 0;
         for form in forms(m.mnemonic()) {
             let plan = match self.fit(m, form, values, None) {
                 Ok(p) => p,
                 Err(e) => {
-                    #[cfg(feature = "std")]
-                    std::eprintln!("form {form}: {e:?}");
                     error = worse(error, e);
                     continue;
                 }
             };
-            let e = match emit(&plan, m.numbers(), values, place) {
-                Ok(e) => e,
-                Err(e) => {
-                    error = worse(error, e);
-                    continue;
+            match emit(&plan, m.numbers(), values, place) {
+                Ok(e) => {
+                    if let Some(slot) = ranked.get_mut(n) {
+                        *slot = (u8::MAX - reference_width(&plan, values), e.len, form);
+                        n += 1;
+                    }
                 }
-            };
-            // (A reference in an immediate prefers the widest field: an
-            // address may not fit a narrower one.)
-            let key = (u8::MAX - reference_width(&plan, values), e.len);
-            if best.is_some_and(|b| b.2 <= key) {
-                continue;
+                Err(e) => error = worse(error, e),
             }
-            if !self.verify(m, &plan, &e, place) {
-                #[cfg(feature = "std")]
-                std::eprintln!(
-                    "form {form}: verify {:02x?}",
-                    &e.bytes[..usize::from(e.len)]
-                );
-                continue;
-            }
-            best = Some((e, plan, key));
         }
-        best.map(|(e, p, _)| (e, p)).ok_or(error)
+        let ranked = &mut ranked[..n];
+        // (Of equals, the first: forms are in order of preference.)
+        ranked.sort_unstable();
+        for &(_, _, form) in ranked.iter() {
+            if let Ok(plan) = self.fit(m, form, values, None)
+                && let Ok(e) = emit(&plan, m.numbers(), values, place)
+                && self.verify(m, &plan, &e, place)
+            {
+                return Ok((e, plan));
+            }
+        }
+        Err(error)
     }
 
     /// Whether `e`, `plan`'s encoding of `m` at `place`, decodes to the
@@ -614,9 +617,6 @@ impl X86 {
         }
         let mode = self.mode;
         let is64 = mode == Mode::Bits64;
-        if (e.mode == 1 && !is64) || (e.mode == 2 && is64) {
-            return Err(EncodeError::Unsupported);
-        }
         if specs(e).len() != m.operand_count() {
             return Err(EncodeError::InvalidOperands);
         }
@@ -744,11 +744,6 @@ impl X86 {
             2 => 1,
             _ => u8::from(m.no_flags),
         };
-        // The CPU must have the form (in this variant).
-        let nd_or_nf = apx && (e.nd == 2 || (e.attrs & attr::SCC == 0 && nf_bit == 1));
-        if !self.config.allows_form(e, vl, nd_or_nf) {
-            return Err(EncodeError::Unsupported);
-        }
 
         for (k, (spec, op)) in specs(e).iter().zip(ops.iter()).enumerate() {
             use MachineOperand as M;
@@ -1409,6 +1404,14 @@ impl X86 {
             }
         }
 
+        // The mode and the CPU must have the form (in this variant).
+        let nd_or_nf = apx && (e.nd == 2 || (e.attrs & attr::SCC == 0 && nf_bit == 1));
+        if (e.mode == 1 && !is64)
+            || (e.mode == 2 && is64)
+            || !self.config.allows_form(e, vl, nd_or_nf)
+        {
+            return Err(EncodeError::Unsupported);
+        }
         let modrm = has_modrm.then_some(modrm_md << 6 | reg_low << 3 | modrm_rm);
         let suffix = (map == map::AMD3DNOW).then_some(opcode);
         Ok(Plan {

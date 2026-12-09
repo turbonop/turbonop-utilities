@@ -1,6 +1,11 @@
 //! AArch32 instructions: A32 (ARM) and T32 (Thumb, 16- and 32-bit)
 //! encodings, from Arm's Machine Readable Specification (AARCHMRS; see
 //! `tables/aarch32.txt` and `tools/arm32/extract.py`), decoded and encoded.
+//! What the Arm ARM's decode pseudocode says that AARCHMRS doesn't carry
+//! (`tables/aarch32-decode.txt`) is applied too: words that are
+//! UNDEFINED, or CONSTRAINED UNPREDICTABLE with no assembler syntax, don't
+//! decode; UNPREDICTABLE values of bits no operand reads are encoding
+//! choices.
 //!
 //! Decoding identifies each word's encoding (its [`Opcode`]: an encoding
 //! of Arm's specification, by its name there; its features, its assembler

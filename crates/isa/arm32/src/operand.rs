@@ -165,8 +165,9 @@ pub struct RegisterList(pub u16);
 pub struct RegisterRange {
     /// The first.
     pub first: Register,
-    /// How many (as its field says, which may run past the last
-    /// register: UNPREDICTABLE).
+    /// How many: at least one, ending at S31 or D31 at the latest, and
+    /// at most 16 D registers (other counts are UNPREDICTABLE: words with
+    /// them don't decode, nor do machine instructions encode).
     pub count: u8,
 }
 

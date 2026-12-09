@@ -26,6 +26,20 @@ pub(crate) enum Source {
     Zero,
     /// A shift (of this type) by the 16-bit encoding's operand's register.
     RegisterShift(u8, u8),
+    /// Writeback where the 16-bit encoding's register (its first
+    /// operand) isn't in its list (its second): LDM's (T1).
+    WritebackUnlisted(u8, u8),
+}
+
+/// Whether `list` holds `register` (both operands; `None` if they aren't
+/// a list and a general-purpose register).
+fn listed(register: Option<MachineOperand>, list: Option<MachineOperand>) -> Option<bool> {
+    match (register?, list?) {
+        (MachineOperand::Register(Register::R(r)), MachineOperand::List(l)) => {
+            Some(l.0 >> (r & 15) & 1 == 1)
+        }
+        _ => None,
+    }
 }
 
 /// A field a fixup fills.
@@ -86,6 +100,10 @@ pub(crate) fn widened(narrow: &[MachineOperand], map: &[Source]) -> MachineOpera
                 }
                 _ => crate::machine::BLANK,
             },
+            Source::WritebackUnlisted(n, l) => match listed(at(n), at(l)) {
+                Some(listed) => MachineOperand::Writeback(!listed),
+                None => crate::machine::BLANK,
+            },
         });
     }
     out
@@ -116,8 +134,12 @@ fn narrowed(wide: &[MachineOperand], narrow: Opcode, map: &[Source]) -> Option<M
             }
         }
     };
+    let mut unlisted = None;
     for (s, &o) in map.iter().zip(wide) {
         match (*s, o) {
+            (Source::WritebackUnlisted(n, l), MachineOperand::Writeback(w)) => {
+                unlisted = Some((n, l, w));
+            }
             (Source::Narrow(j), o) => set(j, o)?,
             (Source::Register(n), MachineOperand::Register(Register::R(r))) if r == n => {}
             (Source::Writeback, MachineOperand::Writeback(true)) => {}
@@ -129,6 +151,14 @@ fn narrowed(wide: &[MachineOperand], narrow: Opcode, map: &[Source]) -> Option<M
                 set(j, MachineOperand::Register(r))?;
             }
             _ => return None,
+        }
+    }
+    // (The 16-bit form writes back exactly where its register isn't
+    // listed.)
+    if let Some((n, l, w)) = unlisted {
+        let at = |j: u8| out.get(usize::from(j)).copied().flatten();
+        if listed(at(n), at(l))? == w {
+            return None;
         }
     }
     let mut operands = MachineOperands::EMPTY;

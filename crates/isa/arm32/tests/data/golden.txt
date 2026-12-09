@@ -12,6 +12,9 @@ A32 30b17d0b c0	adcslo r7, r1, r11, lsl #26
 A32 50bc3228 770	adcspl r3, r12, r8, lsr #4
 A32 a0bd016b cb4	adcsge r0, sp, r11, ror #2
 A32 80b68be5 d90	adcshi r8, r6, r5, ror #23
+A32 c0b76068 2c8e0	adcsgt r6, r7, r8, rrx
+A32 80b4e06d 54724	adcshi lr, r4, sp, rrx
+A32 c0b3c064 5ff8c	adcsgt r12, r3, r4, rrx
 T32 eb50fc8b 108	adcs.w r12, r0, r11, lsl #30
 T32 eb5fe3c7 24f8	adcs.w r3, pc, r7, lsl #27
 T32 eb58d8d8 3210	adcs.w r8, r8, r8, lsr #23
@@ -35,6 +38,7 @@ A32 80adb24a 914	adchi r11, sp, r10, asr #4
 A32 70ae8985 a3c	adcvc r8, lr, r5, lsl #19
 A32 50a314ea cd0	adcpl r1, r3, r10, ror #9
 A32 30a5746d 12e4	adclo r7, r5, sp, ror #8
+A32 00ae8062 366cc	adceq r8, lr, r2, rrx
 T16 0000416d 364	adcs r5, r5
 T16 00004153 19f26	adcs r3, r2
 T16 00004179 e7c	adcs r1, r7
@@ -78,6 +82,7 @@ A32 20918fa7 32c	addshs r8, r1, r7, lsr #31
 A32 3096c6c8 378	addslo r12, r6, r8, asr #13
 A32 3097bea7 12f8	addslo r11, r7, r7, lsr #29
 A32 909522e4 1f3c	addsls r2, r5, r4, ror #5
+A32 10980061 40af0	addsne r0, r8, r1, rrx
 T32 eb1bad56 12e0	adds.w sp, r11, r6, lsr #9
 T32 eb1c25c0 13b0	adds.w r5, r12, r0, lsl #11
 T32 eb15fb42 1ea0	adds.w r11, r5, r2, lsl #29
@@ -147,6 +152,7 @@ A32 60850d66 b04	addvs r0, r5, r6, ror #26
 A32 2080f2ac b80	addhs pc, r0, r12, lsr #5
 A32 d08c5c0a f20	addle r5, r12, r10, lsl #24
 A32 608b60ea 1ab8	addvs r6, r11, r10, ror #1
+A32 0083f063 3f95c	addeq pc, r3, r3, rrx
 T16 00001989 104f4	adds r1, r1, r6
 T16 000019de b6	adds r6, r3, r7
 T16 000019d0 20ac	adds r0, r2, r7
@@ -184,9 +190,11 @@ T32 f60f0cbb 1dc40	adr.w r12, #2235
 T32 f20f3cac 1f478	adr.w r12, #940
 T32 f60f05af 27698	adr.w r5, #2223
 T32 f60f27eb 382c0	adr.w r7, #2795
+A32 f3f0636a 56200	aesd.8 q11, q13
 T32 ffb0436e 6ab30	aesd.8 q2, q15
 T32 fff02302 c3a8	aese.8 q9, q1
 A32 f3f0a3e8 fbf4	aesimc.8 q13, q12
+A32 f3f0238c 61078	aesmc.8 q9, q6
 A32 421e7a60 2d8	andsmi r7, lr, #96, #20
 A32 7219c1da 460	andsvc r12, r9, #-2147483594
 A32 9211a8d8 7b8	andsls r10, r1, #216, #16
@@ -243,13 +251,13 @@ A32 07df129f 2b07c	bfceq r1, #5, #27
 T32 f36f7adf 630d0	bfc r10, #31, #1
 T32 f36f2ad2 726d0	bfc r10, #11, #8
 A32 87c8d198 1114	bfihi sp, r8, #3, #6
-A32 37d34f10 3890	bfilo r4, r0, #19, #1
-A32 97c8a69b 8750	bfils r10, r11, #8, #1
-A32 27c68617 9864	bfihs r8, r7, #6, #1
+A32 37d02410 4fc	bfilo r2, r0, #8, #9
+A32 77d2519b c10	bfivc r5, r11, #3, #16
+A32 57da431c 3630	bfipl r4, r12, #6, #21
 T32 f3621c46 1678	bfi r12, r2, #5, #2
-T32 f3656316 3368	bfi r3, r5, #22, #1
+T32 f36c5f5b 4810	bfi pc, r12, #21, #7
+T32 f3610156 d308	bfi r1, r1, #1, #22
 T32 f36d125c 10480	bfi r2, sp, #5, #24
-T32 f36a670b 12928	bfi r7, r10, #11, #1
 A32 03d71684 a8	bicseq r1, r7, #132, #12
 A32 33dbeaab 680	bicslo lr, r11, #700416
 A32 73d58e1c 788	bicsvc r8, r5, #28, #28
@@ -262,10 +270,13 @@ A32 e1d7300f 3a0	bics r3, r7, pc
 A32 41d812cd 5d4	bicsmi r1, r8, sp, asr #5
 A32 31d6e349 cdc	bicslo lr, r6, r9, asr #6
 A32 11de664e 1ff8	bicsne r6, lr, lr, asr #12
+A32 d1d90068 3be8	bicsle r0, r9, r8, rrx
 T32 ea324067 968	bics.w r0, r2, r7, asr #17
 T32 ea3ed98f 11f8	bics.w r9, lr, pc, lsl #22
 T32 ea34d439 1a58	bics.w r4, r4, r9, ror #20
 T32 ea327b24 1ee8	bics.w r11, r2, r4, asr #28
+T32 ea378837 153f8	bics.w r8, r7, r7, rrx
+T32 ea360a39 4eb78	bics.w r10, r6, r9, rrx
 A32 b1de5532 f40	bicslt r5, lr, r2, lsr r5
 A32 81df9018 3978	bicshi r9, pc, r8, lsl r0
 A32 31d62733 565c	bicslo r2, r6, r3, lsr r7
@@ -296,6 +307,7 @@ A32 31cd8037 cec	biclo r8, sp, r7, lsr r0
 A32 71c08716 108c	bicvc r8, r0, r6, lsl r7
 A32 71c02d3e 13dc	bicvc r2, r0, lr, lsr sp
 A32 91c73c54 5210	bicls r3, r7, r4, asr r12
+A32 e12c397b 13db8	bkpt #50075
 T16 0000be2d 154	bkpt #45
 T16 0000be77 16310	bkpt #119
 T16 0000be55 1c28c	bkpt #85
@@ -364,6 +376,10 @@ A32 417e16c9 660	cmnmi lr, r9, asr #13
 A32 c17b558b 135c	cmngt r11, r11, lsl #11
 A32 31734cef 1bb4	cmnlo r3, pc, ror #25
 A32 c1745543 2330	cmngt r4, r3, asr #10
+A32 617ea06c 2f4ec	cmnvs lr, r12, rrx
+A32 9174b060 4c968	cmnls r4, r0, rrx
+A32 61757069 53c14	cmnvs r5, r9, rrx
+A32 71799068 59964	cmnvc r9, r8, rrx
 T16 000042e8 127f2	cmn r0, r5
 T16 000042d4 17b46	cmn r4, r2
 T16 000042f8 173c4	cmn r0, r7
@@ -392,6 +408,10 @@ A32 41536363 3cc	cmpmi r3, r3, ror #6
 A32 e1594dc4 6e0	cmp r9, r4, asr #27
 A32 715f8ae1 1240	cmpvc pc, r1, ror #21
 A32 d154354a 21f4	cmple r4, r10, asr #10
+A32 515d206f 2c170	cmppl sp, pc, rrx
+A32 a15a006d 3a810	cmpge r10, sp, rrx
+A32 d156c06c 4d1dc	cmple r6, r12, rrx
+A32 d153a064 57b10	cmple r3, r4, rrx
 T16 00004280 16128	cmp r0, r0
 T16 000042ae 1ce64	cmp r6, r5
 T16 000042b4 17bd6	cmp r4, r6
@@ -414,13 +434,21 @@ T16 0000b676 a582	cpsid ai
 T16 0000b677 360c	cpsid aif
 T16 0000b676 a582	cpsid ai
 T32 f3af8705 3d8f8	cpsid none, #5
+A32 f108cb8e 27c0	cpsie ai
 T16 0000b665 32a6	cpsie af
 T16 0000b660 1600e	cpsie none
 T16 0000b660 1600e	cpsie none
 T16 0000b660 1600e	cpsie none
+A32 f1027789 dca8	cps #9
 A32 e1054049 2214	crc32b r4, r5, r9
+T32 fac9fa8d d418	crc32b r10, r9, sp
+T32 fac3fe86 9d160	crc32b lr, r3, r6
 T32 fadff084 71bc0	crc32cb r0, pc, r4
 A32 e121c744 19b30	crc32ch r12, r1, r4
+A32 e14aef48 20200	crc32cw lr, r10, r8
+T32 fad2fca6 168f8	crc32cw r12, r2, r6
+T32 fadcf9a7 5c788	crc32cw r9, r12, r7
+A32 e1299d4f 1dc88	crc32h r9, r9, pc
 T32 facafd94 6c0f8	crc32h sp, r10, r4
 A32 623d8eb7 25c	eorsvs r8, sp, #2928
 A32 4230d4e8 104c	eorsmi sp, r0, #232, #8
@@ -440,6 +468,9 @@ T32 ea902ec3 14e8	eors.w lr, r0, r3, lsl #11
 T32 ea94a265 19c0	eors.w r2, r4, r5, asr #9
 T32 ea93db96 22d0	eors.w r11, r3, r6, lsr #22
 T32 ea9169a0 2658	eors.w r9, r1, r0, asr #26
+T32 ea96823d 13438	eors.w r2, r6, sp, rrx
+T32 ea9c0532 451f0	eors.w r5, r12, r2, rrx
+T32 ea9e093b b50e8	eors.w r9, lr, r11, rrx
 A32 10304730 2cc0	eorsne r4, r0, r0, lsr r7
 A32 30341358 33bc	eorslo r1, r4, r8, asr r3
 A32 3031571f 57bc	eorslo r5, r1, pc, lsl r7
@@ -465,42 +496,46 @@ T32 ea8f0f9c 1cc8	eor.w pc, pc, r12, lsr #2
 T32 ea8e6308 2858	eor.w r3, lr, r8, lsl #24
 T32 ea8c6837 2948	eor.w r8, r12, r7, ror #24
 T32 ea8f1fd1 2c48	eor.w pc, pc, r1, lsr #7
+T32 ea888b31 5628	eor.w r11, r8, r1, rrx
+T32 ea828230 1ffc0	eor.w r2, r2, r0, rrx
+T32 ea8a023f 22950	eor.w r2, r10, pc, rrx
+T32 ea8e8c36 6b658	eor.w r12, lr, r6, rrx
 A32 602c595b 1040	eorvs r5, r12, r11, asr r9
 A32 20252a7b 2d94	eorhs r2, r5, r11, ror r10
 A32 8028a872 3fd4	eorhi r10, r8, r2, ror r8
 A32 002c9d71 4410	eoreq r9, r12, r1, ror sp
-A32 7d34abdb 6b10	fldmdbxvc r4!, {d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 8d3b2b93 e390	fldmdbxhi r11!, {d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 dd3d2ba7 1462c	fldmdbxle sp!, {d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 7d3a9b6d 21c3c	fldmdbxvc r10!, {d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed3dab73 15790	fldmdbx sp!, {d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed395bfb 1e350	fldmdbx r9!, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed393be7 56570	fldmdbx r9!, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed32eb8f 5c4b0	fldmdbx r2!, {d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 4c9ccb6d 20e8	fldmiaxmi r12, {d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 3cb7eb43 58d0	fldmiaxlo r7!, {d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 5c907b67 7c3c	fldmiaxpl r0, {d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 6c965bd9 bc74	fldmiaxvs r6, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ec9e2b23 e758	fldmiax lr, {d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18}
+A32 5d355b05 10fbc	fldmdbxpl r5!, {d5, d6}
+A32 7d3a5b0d 37f80	fldmdbxvc r10!, {d5, d6, d7, d8, d9, d10}
+A32 3d3ffb21 44498	fldmdbxlo pc!, {d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30}
+A32 4d357b05 59e74	fldmdbxmi r5!, {d7, d8}
+T32 ed39fb05 44d60	fldmdbx r9!, {d15, d16}
+T32 ed370b11 738	fldmdbx r7!, {d0, d1, d2, d3, d4, d5, d6, d7}
+T32 ed3dcb09 4588	fldmdbx sp!, {d12, d13, d14, d15}
+T32 ed385b21 d400	fldmdbx r8!, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20}
+A32 cc98bb07 11e58	fldmiaxgt r8, {d11, d12, d13}
+A32 1c91ab13 21050	fldmiaxne r1, {d10, d11, d12, d13, d14, d15, d16, d17, d18}
+A32 ecb86b0b 6b2c	fldmiax r8!, {d6, d7, d8, d9, d10}
+A32 ec9c9b0b 714c	fldmiax r12, {d9, d10, d11, d12, d13}
+T32 ec9ccb13 6c4d0	fldmiax r12, {d12, d13, d14, d15, d16, d17, d18, d19, d20}
+T32 ec95bb03 a1658	fldmiax r5, {d11}
+T32 ecb06b0d a9c98	fldmiax r0!, {d6, d7, d8, d9, d10, d11}
 T32 ecb60b17 10ad8	fldmiax r6!, {d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10}
-T32 ecb26ba9 12660	fldmiax r2!, {d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ecb22b59 3c178	fldmiax r2!, {d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
 A32 3d24ab07 145b4	fstmdbxlo r4!, {d10, d11, d12}
-A32 bd256bbd 15230	fstmdbxlt r5!, {d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 1d2bdb49 17670	fstmdbxne r11!, {d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 2d268bfb 17cd4	fstmdbxhs r6!, {d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed2d0bf7 26460	fstmdbx sp!, {d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed22db25 2eff0	fstmdbx r2!, {d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30}
-T32 ed2dab59 3fd40	fstmdbx sp!, {d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed2e8b93 44df0	fstmdbx lr!, {d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+A32 8d263b1d 35f34	fstmdbxhi r6!, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16}
+A32 ed258b11 a238	fstmdbx r5!, {d8, d9, d10, d11, d12, d13, d14, d15}
+A32 ed241b0d b7e4	fstmdbx r4!, {d1, d2, d3, d4, d5, d6}
+T32 ed275b05 e1f0	fstmdbx r7!, {d5, d6}
+T32 ed2f3b19 26290	fstmdbx pc!, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14}
+T32 ed201b0f 790	fstmdbx r0!, {d1, d2, d3, d4, d5, d6, d7}
+T32 ed2a9b09 3728	fstmdbx r10!, {d9, d10, d11, d12}
 A32 bca65b1f e1ec	fstmiaxlt r6!, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19}
-A32 5cadebbb 11c58	fstmiaxpl sp!, {d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 eca0cb71 155ec	fstmiax r0!, {d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 0c813bc5 16958	fstmiaxeq r1, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+A32 6caa2b0d 29458	fstmiaxvs r10!, {d2, d3, d4, d5, d6, d7}
+A32 cc896b21 613fc	fstmiaxgt r9, {d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21}
+A32 ec870b0b f24	fstmiax r7, {d0, d1, d2, d3, d4}
 T32 ec8e3b1f 7928	fstmiax lr, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17}
 T32 ec86fb15 8518	fstmiax r6, {d15, d16, d17, d18, d19, d20, d21, d22, d23, d24}
-T32 ec8c0b4f d788	fstmiax r12, {d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ec8dbbef 1ac90	fstmiax sp, {d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+T32 ec8ceb05 12720	fstmiax r12, {d14, d15}
+T32 eca7bb05 9a0e0	fstmiax r7!, {d11, d12}
 A32 e102f173 586c	hlt #12051
 A32 e1044c71 31ec4	hlt #17601
 T16 0000bab8 9428	hlt #56
@@ -517,17 +552,22 @@ T32 f7e38971 37d0	hvc.w #14705
 T32 f7ee8512 11660	hvc.w #58642
 T32 e8d45bff 4d20	ldaexd r5, r11, [r4]
 T32 e8d88eff 46370	ldaexd r8, lr, [r8]
+A32 11930c9f 18378	ldane r0, [r3]
 A32 6d9c5eb9 16d90	ldcvs p14, c5, [r12, #740]
 A32 5d9d5efe 1cddc	ldcpl p14, c5, [sp, #1016]
 A32 5c345e91 a0d0	ldcpl p14, c5, [r4], #-580
 A32 8c3c5ed1 29948	ldchi p14, c5, [r12], #-836
 A32 ac3d5e1a 34ad0	ldcge p14, c5, [sp], #-104
 A32 0d3e5e1c 186d0	ldceq p14, c5, [lr, #-112]!
+T32 ed1b5e95 1bb08	ldc p14, c5, [r11, #-596]
+T32 ed925e6a 6f778	ldc p14, c5, [r2, #424]
+T32 ed965e1e 92ec8	ldc p14, c5, [r6, #120]
 T32 ed3b5eeb 14b90	ldc p14, c5, [r11, #-940]!
 T32 ed355e0c 57918	ldc p14, c5, [r5, #-48]!
 T32 ed345edf 5d758	ldc p14, c5, [r4, #-892]!
 T32 ec9a5e66 35a8	ldc p14, c5, [r10], {102}
 T32 ec925e99 38ed8	ldc p14, c5, [r2], {153}
+T32 ecbf5e11 18fb8	ldc p14, c5, [pc], #68
 A32 18187993 50	ldmdane r8, {r0, r1, r4, r7, r8, r11, r12, sp, lr}
 A32 38363a3c 6ec	ldmdalo r6!, {r2, r3, r4, r5, r9, r11, r12, sp}
 A32 e83f0c55 a94	ldmda pc!, {r0, r2, r4, r6, r10, r11}
@@ -1019,6 +1059,7 @@ T32 ea5f75ff 34e0	rors.w r5, pc, #31
 T32 ea5f6d53 55d0	lsrs.w sp, r3, #25
 T32 ea5f60ac 37aa8	asrs.w r0, r12, #26
 T32 ea5f796f 3a208	asrs.w r9, pc, #29
+T32 ea5f803d 48f28	rrxs r0, sp
 A32 11b05114 8758	lslsne r5, r4, r1
 A32 d1b0a032 22194	lsrsle r10, r2, r0
 A32 61b07e3d 23104	lsrsvs r7, sp, lr
@@ -1105,6 +1146,7 @@ A32 810b950f 6178	mrshi r9, apsr
 A32 214ad409 ba5c	mrshs sp, spsr
 A32 31051005 c420	mrslo r1, apsr
 A32 a14b110e ecf4	mrsge r1, spsr
+A32 012ef20f 330f0	msreq lr_fiq, pc
 A32 c32df923 4d80	msrgt CPSR_fsc, #573440
 A32 5323f20a 5178	msrpl CPSR_xc, #2684354560
 A32 b323f926 633c	msrlt CPSR_xc, #622592
@@ -1121,6 +1163,7 @@ T16 0000434c db4a	muls r4, r1, r4
 T16 0000437e d5b2	muls r6, r7, r6
 T16 00004366 18cc	muls r6, r4, r6
 T16 00004378 176ee	muls r0, r7, r0
+T32 fb05f40a 8f7a8	mul r4, r5, r10
 A32 b3f094fd 1040c	mvnslt r9, #-50331648
 A32 a3f0027c 1186c	mvnsge r0, #124, #4
 A32 13f04b43 13e64	mvnsne r4, #68608
@@ -1154,6 +1197,9 @@ A32 61e09c2f 5a8	mvnvs r9, pc, lsr #24
 A32 31e8ed0d 1580	mvnlo lr, sp, lsl #26
 A32 c1ebc600 1838	mvngt r12, r0, lsl #12
 A32 61e7768e 1b84	mvnvs r7, lr, lsl #13
+A32 11eab06f 9b40	mvnne r11, pc, rrx
+A32 51e5d063 423b0	mvnpl sp, r3, rrx
+A32 c1e1a06f 428fc	mvngt r10, pc, rrx
 T16 000043f3 19f22	mvns r3, r6
 T16 000043cd 1ae0	mvns r5, r1
 T16 000043db 1c226	mvns r3, r3
@@ -1175,6 +1221,7 @@ T32 ea71d950 e0	orns r9, r1, r0, lsr #21
 T32 ea771615 418	orns r6, r7, r5, lsr #4
 T32 ea7cbd85 f48	orns sp, r12, r5, lsl #14
 T32 ea71039d 19f8	orns r3, r1, sp, lsr #2
+T32 ea7c833f 25f58	orns r3, r12, pc, rrx
 T32 f4665653 d00	orn r6, r6, #13504
 T32 f4614a9f 3548	orn r10, r1, #20352
 T32 f062456b 4308	orn r5, r2, #3942645760
@@ -1183,6 +1230,9 @@ T32 ea6a3d31 728	orn sp, r10, r1, ror #12
 T32 ea6c4f20 9f8	orn pc, r12, r0, asr #16
 T32 ea634061 2720	orn r0, r3, r1, asr #17
 T32 ea6beb25 3018	orn r11, r11, r5, asr #24
+T32 ea650b37 df60	orn r11, r5, r7, rrx
+T32 ea6d8e3e 3f2a8	orn lr, sp, lr, rrx
+T32 ea620333 b7b18	orn r3, r2, r3, rrx
 A32 53935c55 92c	orrspl r5, r3, #21760
 A32 e3939895 cfc	orrs r9, r3, #9764864
 A32 03965226 1148	orrseq r5, r6, #1610612738
@@ -1217,6 +1267,9 @@ A32 b1852f27 70	orrlt r2, r5, r7, lsr #30
 A32 21870f0b 250	orrhs r0, r7, r11, lsl #30
 A32 81872b09 19e4	orrhi r2, r7, r9, lsl #22
 A32 41880407 33ac	orrmi r0, r8, r7, lsl #8
+A32 3186b066 1ae0c	orrlo r11, r6, r6, rrx
+A32 218ef06c 2af18	orrhs pc, lr, r12, rrx
+A32 a18f0063 2c004	orrge r0, pc, r3, rrx
 T16 00004318 a22	orrs r0, r3
 T16 00004331 1b0de	orrs r1, r6
 T16 00004308 df8	orrs r0, r1
@@ -1252,6 +1305,7 @@ T32 f8b0fe9d 24698	pldw [r0, #3741]
 T32 f8b1f3b5 25380	pldw [r1, #949]
 T32 f8b5f2c4 30180	pldw [r5, #708]
 A32 f717fba6 339a0	pldw [r7, -r6, lsr #23]
+T32 f833f008 e060	pldw [r3, r8]
 A32 f5d7f462 36180	pld [r7, #1122]
 T32 f896f4bc ed38	pld [r6, #1212]
 T32 f89df450 202d0	pld [sp, #1104]
@@ -1278,6 +1332,7 @@ T32 f99ff472 11320	pli [pc, #1138]
 T32 f91fff8f 346d0	pli [pc, #-3983]
 T32 f91ffc71 4c48	pli [pc, #-3185]
 T32 f99ffa73 332e8	pli [pc, #2675]
+A32 f6dcf2c3 4079c	pli [r12, r3, asr #5]
 T16 0000bd29 28	pop {r0, r3, r5, pc}
 T16 0000bcfc 13604	pop {r2, r3, r4, r5, r6, r7}
 T16 0000bc29 48a	pop {r0, r3, r5}
@@ -1294,10 +1349,13 @@ A32 262e1092 5ff0	qadd8hs r1, lr, r2
 A32 762b7b9d dc20	qadd8vc r7, r11, sp
 A32 16248f96 14220	qadd8ne r8, r4, r6
 A32 862a7298 18654	qadd8hi r7, r10, r8
+T32 fa87fb10 2c80	qadd8 r11, r7, r0
 A32 d1079a57 6174	qaddle r9, r7, r7
 A32 c10dcf5a d8a0	qaddgt r12, r10, sp
 A32 b101445d 102f8	qaddlt r4, sp, r1
 A32 210dc055 120cc	qaddhs r12, r5, sp
+T32 fa84f986 18bd8	qadd r9, r6, r4
+T32 fa87fa8d 751c0	qadd r10, sp, r7
 A32 962e5835 c9c	qasxls r5, lr, r5
 A32 06244c3d 3074	qasxeq r4, r4, sp
 A32 262c8d3b 43dc	qasxhs r8, r12, r11
@@ -1307,6 +1365,7 @@ A32 4142f857 44f0	qdaddmi pc, r7, r2
 A32 31495950 dbd8	qdaddlo r5, r0, r9
 A32 214ec950 e054	qdaddhs r12, r0, lr
 A32 2147f45a 1060c	qdaddhs pc, r10, r7
+T32 fa8dfc91 5a030	qdadd r12, r1, sp
 A32 316d105c 19fc	qdsublo r1, r12, sp
 A32 016eb35a 5aec	qdsubeq r11, r10, lr
 A32 4167ab5d 99a0	qdsubmi r10, sp, r7
@@ -1321,6 +1380,8 @@ A32 562b9e77 4854	qsub16pl r9, r11, r7
 A32 a625227d 4b84	qsub16ge r2, r5, sp
 A32 8622d57b 9b4c	qsub16hi sp, r2, r11
 A32 6622b17c a4b4	qsub16vs r11, r2, r12
+T32 fad7fe10 52a0	qsub16 lr, r7, r0
+T32 fad4f51b 3c1b8	qsub16 r5, r4, r11
 A32 06264bfd 8edc	qsub8eq r4, r6, sp
 A32 3623caf3 10120	qsub8lo r12, r3, r3
 A32 8627aaf4 12a84	qsub8hi r10, r7, r4
@@ -1334,7 +1395,7 @@ T16 0000ba60 1258e	rev16 r0, r4
 T16 0000ba5a 1490	rev16 r2, r3
 T16 0000ba4f 1ad0	rev16 r7, r1
 T16 0000ba4d 12810	rev16 r5, r1
-T32 fa90f69d 3f4a8	rev16.w r6, sp
+T32 fa9df69d 3f4a8	rev16.w r6, sp
 T16 0000bae9 df70	revsh r1, r5
 T16 0000baf0 d996	revsh r0, r6
 T16 0000bacd 4f6	revsh r5, r1
@@ -1376,6 +1437,7 @@ T32 ebdad35f 238	rsbs r3, r10, pc, lsr #21
 T32 ebda7865 430	rsbs r8, r10, r5, asr #29
 T32 ebd2cba2 1728	rsbs r11, r2, r2, asr #18
 T32 ebd7988d 1af0	rsbs r8, r7, sp, lsl #6
+T32 ebd28037 41e98	rsbs r0, r2, r7, rrx
 A32 5079925d 2518	rsbspl r9, r9, sp, asr r2
 A32 b073563a 2c5c	rsbslt r5, r3, r10, lsr r6
 A32 40770538 2d48	rsbsmi r0, r7, r8, lsr r5
@@ -1396,10 +1458,13 @@ A32 106b6a04 724	rsbne r6, r11, r4, lsl #20
 A32 b06670aa a54	rsblt r7, r6, r10, lsr #1
 A32 1066014b 1608	rsbne r0, r6, r11, asr #2
 A32 1064120d 239c	rsbne r1, r4, sp, lsl #4
+A32 00684068 2c69c	rsbeq r4, r8, r8, rrx
+A32 a0660062 57f3c	rsbge r0, r6, r2, rrx
 T32 ebc24cc7 2008	rsb r12, r2, r7, lsl #19
 T32 ebcd8c41 2208	rsb r12, sp, r1, lsl #1
 T32 ebc6b46b 2560	rsb r4, r6, r11, asr #13
 T32 ebce94c1 3678	rsb r4, lr, r1, lsl #7
+T32 ebc90333 8d4b0	rsb r3, r9, r3, rrx
 A32 3062c81e da0	rsblo r12, r2, lr, lsl r8
 A32 9069e679 1ad0	rsbls lr, r9, r9, ror r6
 A32 6065911a 1b4c	rsbvs r9, r5, r10, lsl r1
@@ -1434,6 +1499,8 @@ A32 46183915 1b64	sadd16mi r3, r8, r5
 A32 061fe816 20ec	sadd16eq lr, pc, r6
 A32 c615341b e130	sadd16gt r3, r5, r11
 A32 76165a16 17ba8	sadd16vc r5, r6, r6
+T32 fa97fa04 550e0	sadd16 r10, r7, r4
+T32 fa93fa08 77b10	sadd16 r10, r3, r8
 A32 461d479e 46f4	sadd8mi r4, sp, lr
 A32 9615c495 5e6c	sadd8ls r12, r5, r5
 A32 d619149e 6a8c	sadd8le r1, r9, lr
@@ -1456,6 +1523,7 @@ A32 d0d2d52e b90	sbcsle sp, r2, lr, lsr #10
 A32 c0db84e1 12f0	sbcsgt r8, r11, r1, ror #9
 A32 20dfcf27 199c	sbcshs r12, pc, r7, lsr #30
 A32 70d6586a 20fc	sbcsvc r5, r6, r10, ror #16
+A32 20d25060 24f60	sbcshs r5, r2, r0, rrx
 T32 eb74a5e9 d58	sbcs.w r5, r4, r9, asr #11
 T32 eb70d78b 13a8	sbcs.w r7, r0, r11, lsl #22
 T32 eb7fb9c9 1a78	sbcs.w r9, pc, r9, lsl #15
@@ -1528,11 +1596,22 @@ A32 f22e6ce8 2e54	sha1m.32 q3, q15, q12
 A32 f22c6cc4 11db8	sha1m.32 q3, q14, q2
 A32 f22a6cc4 26528	sha1m.32 q3, q13, q2
 T32 ef668cc8 3a6e0	sha1m.32 q12, q11, q4
+A32 f2168cee 135ac	sha1p.32 q4, q11, q15
+A32 f2168c60 22898	sha1p.32 q4, q3, q8
+A32 f25ccc68 34574	sha1p.32 q14, q6, q12
+A32 f25eccc2 511c4	sha1p.32 q14, q15, q1
+T32 ef5ccc46 d9d8	sha1p.32 q14, q6, q3
+T32 ef10ecc6 22d18	sha1p.32 q7, q8, q3
+T32 ef168cc4 33358	sha1p.32 q4, q11, q2
+T32 ef5a2ccc 7a408	sha1p.32 q9, q13, q6
+A32 f27a8cce 10070	sha1su0.32 q12, q13, q7
+A32 f2762c46 15380	sha1su0.32 q9, q3, q3
 T32 ef3a2c62 21c88	sha1su0.32 q1, q5, q9
 T32 ef324c4a 1ddc0	sha1su0.32 q2, q1, q5
 T32 ef36cce4 5d998	sha1su0.32 q6, q11, q10
 A32 f3fac382 dff0	sha1su1.32 q14, q1
 A32 f3fae382 21a14	sha1su1.32 q15, q1
+A32 f3148cc6 3b73c	sha256h2.32 q4, q10, q3
 T32 ff180cec 746e8	sha256h2.32 q0, q12, q14
 A32 f3468cce 16084	sha256h.32 q12, q11, q7
 A32 f3422ce2 2f120	sha256h.32 q9, q9, q9
@@ -1551,10 +1630,13 @@ A32 e63a7612 219c	shadd16 r7, r10, r2
 A32 c63e2c1b bec4	shadd16gt r2, lr, r11
 A32 b6308e15 17ae8	shadd16lt r8, r0, r5
 A32 86312c18 17bd0	shadd16hi r2, r1, r8
+T32 fa91ff22 5b8f8	shadd16 pc, r1, r2
+T32 fa9dfc2d c1070	shadd16 r12, sp, sp
 A32 363c049f 9960	shadd8lo r0, r12, pc
 A32 663f509d bcec	shadd8vs r5, pc, sp
 A32 663ceb93 15b80	shadd8vs lr, r12, r3
 A32 d632d491 18f04	shadd8le sp, r2, r1
+T32 fa8af72b 65df0	shadd8 r7, r10, r11
 A32 a63e9938 8da8	shasxge r9, lr, r8
 A32 86313134 949c	shasxhi r3, r1, r4
 A32 16309a3a 96e8	shasxne r9, r0, r10
@@ -1572,6 +1654,8 @@ A32 8633abf8 ad8	shsub8hi r10, r3, r8
 A32 963e66fb 9620	shsub8ls r6, lr, r11
 A32 663ec8fd decc	shsub8vs r12, lr, sp
 A32 263840f1 e2d0	shsub8hs r4, r8, r1
+T32 fac4f829 2a058	shsub8 r8, r4, r9
+T32 fac0f82a 84390	shsub8 r8, r0, r10
 T32 f7fe8c20 1a7e0	smc #14
 T32 f7fc8dd4 334b0	smc #12
 T32 f7f68de7 3ae38	smc #6
@@ -1772,9 +1856,14 @@ A32 1751f018 12110	smmulne r1, r8, r0
 A32 a756f910 1548c	smmulge r6, r0, r9
 A32 6751ff13 30880	smmulvs r1, r3, pc
 T32 fb50fd0d 537a0	smmul sp, r0, sp
+A32 1708f73d 1bafc	smuadxne r8, sp, r7
+A32 970ef834 55e08	smuadxls lr, r4, r8
 T32 fb21f91a 4528	smuadx r9, r1, r10
 A32 6708fc1a 312a0	smuadvs r8, r10, r12
 A32 e703f915 37cbc	smuad r3, r5, r9
+T32 fb26fb07 f358	smuad r11, r6, r7
+T32 fb2cf10e 8d260	smuad r1, r12, lr
+T32 fb21fc0d b5610	smuad r12, r1, sp
 A32 11627383 4418	smulbbne r2, r3, r3
 A32 216d0388 b478	smulbbhs sp, r8, r3
 A32 0169d080 b7f8	smulbbeq r9, r0, r0
@@ -1784,6 +1873,7 @@ A32 a1617fc9 2928	smulbtge r1, r9, pc
 A32 116915c5 fcb4	smulbtne r9, r5, r5
 A32 8162f3cd 19608	smulbthi r2, sp, r3
 A32 9163adcd 1a5b0	smulbtls r3, sp, sp
+T32 fb1afe1f bac60	smulbt lr, r10, pc
 A32 30d0b194 240	smullslo r11, r0, r4, r1
 A32 70dee693 9b8	smullsvc lr, lr, r3, r6
 A32 50dd5090 218c	smullspl r5, sp, r0, r0
@@ -1816,7 +1906,12 @@ A32 412e56ed 6360	smulwtmi lr, sp, r6
 A32 2127e7ec 6c74	smulwths r7, r12, r7
 A32 41252ce5 e058	smulwtmi r5, r5, r12
 A32 a12d6fed fa2c	smulwtge sp, sp, pc
+T32 fb33fa10 24e18	smulwt r10, r3, r0
 A32 2707f37d 3a818	smusdxhs r7, sp, r3
+T32 fb4ff719 9bec0	smusdx r7, pc, r9
+A32 6708fa55 26408	smusdvs r8, r5, r10
+A32 d70df759 32350	smusdle sp, r9, r7
+A32 370bfe50 5e94c	smusdlo r11, r0, lr
 T32 fb4dfc06 43c20	smusd r12, sp, r6
 A32 36a12f34 11bf4	ssat16lo r2, #2, r4
 T32 f32e0c01 249a0	ssat16 r12, #2, lr
@@ -1851,6 +1946,8 @@ A32 d61aa2f7 1404	ssub8le r10, r10, r7
 A32 a6126cfa b0f8	ssub8ge r6, r2, r10
 A32 061edefa d788	ssub8eq sp, lr, r10
 A32 c61443fb f1a8	ssub8gt r4, r4, r11
+T32 fac7fa0d 6f8b0	ssub8 r10, r7, sp
+T32 faccf203 7b480	ssub8 r2, r12, r3
 A32 7d055ec2 7660	stcvc p14, c5, [r5, #-776]
 A32 2d865eda 1dc78	stchs p14, c5, [r6, #872]
 A32 dc2c5e40 3c90	stcle p14, c5, [r12], #-256
@@ -1864,13 +1961,20 @@ T32 ed8f5e5a 6ad20	stc p14, c5, [pc, #360]
 T32 ec2b5ec0 700e8	stc p14, c5, [r11], #-768
 T32 ed245ef0 8c88	stc p14, c5, [r4, #-960]!
 T32 edae5e70 1d9d8	stc p14, c5, [lr, #448]!
+T32 ec8f5e20 785d8	stc p14, c5, [pc], {32}
 A32 01ca9e93 11474	stlexbeq r9, r3, [r10]
 T32 e8c77fcf 24308	stlexb pc, r7, [r7]
 T32 e8c3dfc9 5b1b0	stlexb r9, sp, [r3]
+A32 51ab6e98 21fb8	stlexdpl r6, r8, r9, [r11]
 T32 e8c5bef6 1cbe8	stlexd r6, r11, lr, [r5]
 T32 e8c8ccfd 2bc68	stlexd sp, r12, r12, [r8]
 T32 e8cd55ff 34e88	stlexd pc, r5, r5, [sp]
 T32 e8c8aefc 40348	stlexd r12, r10, lr, [r8]
+A32 d1e73e95 1a10c	stlexhle r3, r5, [r7]
+A32 11e51e96 484a8	stlexhne r1, r6, [r5]
+A32 61e69e94 5e3f8	stlexhvs r9, r4, [r6]
+T32 e8c70fd4 d450	stlexh r4, r0, [r7]
+T32 e8c30fdf c0b88	stlexh pc, r0, [r3]
 A32 418abe92 1fc78	stlexmi r11, r2, [r10]
 A32 6822a6b2 11c	stmdavs r2!, {r1, r4, r5, r7, r9, r10, sp, pc}
 A32 482ea760 474	stmdami lr!, {r5, r6, r8, r9, r10, sp, pc}
@@ -2001,12 +2105,15 @@ A32 61a19ef3 282c	strdvs r9, r10, [r1, r3]!
 A32 b12204fb 5240	strdlt r0, r1, [r2, -r11]!
 A32 a1aecff0 5758	strdge r12, sp, [lr, r0]!
 A32 112d43f9 5a1c	strdne r4, r5, [sp, -r9]!
+A32 b1c9cf92 246f8	strexblt r12, r2, [r9]
+A32 21c3bf94 311f0	strexbhs r11, r4, [r3]
 T32 e8cbff4f 51c40	strexb pc, pc, [r11]
 T32 e8cecf4b 5be98	strexb r11, r12, [lr]
 T32 e8c43f7e 11068	strexd lr, r3, pc, [r4]
 T32 e8cb6e73 1b598	strexd r3, r6, lr, [r11]
 T32 e8c0e17c 20c40	strexd r12, lr, r1, [r0]
 T32 e8cb237f 24b48	strexd pc, r2, r3, [r11]
+T32 e8c55f5f a4778	strexh pc, r5, [r5]
 T32 e84cb5a3 b0	strex r5, r11, [r12, #652]
 T32 e841f7be 400	strex r7, pc, [r1, #760]
 T32 e848af17 e90	strex pc, r10, [r8, #92]
@@ -2223,6 +2330,8 @@ A32 6040cbc8 1b10	subvs r12, r0, r8, asr #23
 A32 304bd907 1b44	sublo sp, r11, r7, lsl #18
 A32 1049ed29 2b2c	subne lr, r9, r9, lsr #26
 A32 2041832e 2cb8	subhs r8, r1, lr, lsr #6
+A32 c0432062 15a28	subgt r2, r3, r2, rrx
+A32 3040506c 3e020	sublo r5, r0, r12, rrx
 T16 00001bde b378	subs r6, r3, r7
 T16 00001b6e 84	subs r6, r5, r5
 T16 00001a21 1e0	subs r1, r4, r0
@@ -2266,11 +2375,13 @@ T32 fa01fbb9 2898	sxtah r11, r1, r9, ror #24
 T32 fa0dfee9 2e958	sxtah lr, sp, r9, ror #16
 T32 fa0cf5be 412a8	sxtah r5, r12, lr, ror #24
 T32 fa0efcb5 69880	sxtah r12, lr, r5, ror #24
+A32 c68fd277 4b964	sxtb16gt sp, r7
 A32 26afc37a 16e08	sxtbhs r12, r10
 T16 0000b25c dd6	sxtb r4, r3
 T16 0000b267 1688	sxtb r7, r4
 T16 0000b248 1214c	sxtb r0, r1
 T16 0000b252 131e0	sxtb r2, r2
+T32 fa4ffdeb 82b00	sxtb.w sp, r11, ror #16
 A32 76bf1074 17c54	sxthvc r1, r4
 T16 0000b20e 16fe2	sxth r6, r1
 T16 0000b20e 16fe2	sxth r6, r1
@@ -2328,6 +2439,7 @@ A32 36588d16 32d8	uadd16lo r8, r8, r6
 A32 c65c821b 4b6c	uadd16gt r8, r12, r11
 A32 a653b51a 6014	uadd16ge r11, r3, r10
 A32 765e3b1a 6600	uadd16vc r3, lr, r10
+T32 fa9df04c 30a10	uadd16 r0, sp, r12
 A32 7658d597 6fa8	uadd8vc sp, r8, r7
 A32 06552c92 bc8c	uadd8eq r2, r5, r2
 A32 665d029f cf28	uadd8vs r0, sp, pc
@@ -2355,6 +2467,8 @@ T32 f7fca9f1 92c8	udf.w #51697
 T32 f7fdaf96 e318	udf.w #57238
 T32 f7f7a59a 318c0	udf.w #30106
 T32 f7fcafd6 361a8	udf.w #53206
+A32 573df417 2fb6c	udivpl sp, r7, r4
+A32 7731ff1b 348a4	udivvc r1, r11, pc
 A32 46742e1f 5d10	uhadd16mi r2, r4, pc
 A32 c676341f 7108	uhadd16gt r3, r6, pc
 A32 16787319 be64	uhadd16ne r7, r8, r9
@@ -2372,6 +2486,8 @@ A32 76712750 8ed8	uhsaxvc r2, r1, r0
 A32 2678155c bab8	uhsaxhs r1, r8, r12
 A32 c6716056 c39c	uhsaxgt r6, r1, r6
 A32 567de652 14d78	uhsaxpl lr, sp, r2
+T32 fae4fb63 45030	uhsax r11, r4, r3
+T32 fae6fa6a 5d6f0	uhsax r10, r6, r10
 A32 a6716975 2bd8	uhsub16ge r6, r1, r5
 A32 2677e97c 3fdc	uhsub16hs lr, r7, r12
 A32 767c5676 51fc	uhsub16vc r5, r12, r6
@@ -2431,6 +2547,7 @@ A32 6664ab57 876c	uqsaxvs r10, r4, r7
 A32 1669a25a cc64	uqsaxne r10, r9, r10
 A32 16605350 fff4	uqsaxne r5, r0, r0
 A32 16679e57 11b90	uqsaxne r9, r7, r7
+T32 faedfc58 a75c8	uqsax r12, sp, r8
 A32 d6653c7b 3318	uqsub16le r3, r5, r11
 A32 966a3872 7fa0	uqsub16ls r3, r10, r2
 A32 66679978 916c	uqsub16vs r9, r7, r8
@@ -2440,6 +2557,8 @@ A32 766f4af5 f570	uqsub8vc r4, pc, r5
 A32 766a49fc f758	uqsub8vc r4, r10, r12
 A32 366b24fd fc94	uqsub8lo r2, r11, sp
 A32 178bfa12 11870	usad8ne r11, r2, r10
+T32 fb7ef10e 666b0	usad8 r1, lr, lr
+T32 fb76f302 a6870	usad8 r3, r6, r2
 A32 978f0116 5518	usada8ls pc, r6, r1, r0
 A32 a78edc10 564c	usada8ge lr, r0, r12, sp
 A32 378c521a 11414	usada8lo r12, r10, r2, r5
@@ -2479,6 +2598,8 @@ A32 b659a971 5124	usub16lt r10, r9, r1
 A32 b6503e75 8708	usub16lt r3, r0, r5
 A32 4655c97a 8e78	usub16mi r12, r5, r10
 A32 965c7b7e b2dc	usub16ls r7, r12, lr
+T32 fad6f448 c020	usub16 r4, r6, r8
+T32 fadaf349 3f6f8	usub16 r3, r10, r9
 A32 665a21fc 4b1c	usub8vs r2, r10, r12
 A32 665a02f7 7634	usub8vs r0, r10, r7
 A32 b65746ff 7cb0	usub8lt r4, r7, pc
@@ -2504,12 +2625,21 @@ A32 66fc8f71 3c98	uxtahvs r8, r12, r1, ror #24
 A32 06f5f474 49d4	uxtaheq pc, r5, r4, ror #8
 A32 c6face74 6b50	uxtahgt r12, r10, r4, ror #24
 A32 66f82471 a590	uxtahvs r2, r8, r1, ror #8
+T32 fa13f8a9 67b8	uxtah r8, r3, r9, ror #16
+T32 fa1cf3ed 26428	uxtah r3, r12, sp, ror #16
+T32 fa13f1af 2c720	uxtah r1, r3, pc, ror #16
+T32 fa11f7a9 30540	uxtah r7, r1, r9, ror #16
+A32 66cf3f79 1459c	uxtb16vs r3, r9, ror #24
+A32 16cf0077 2d6a0	uxtb16ne r0, r7
+A32 56cffb77 439ec	uxtb16pl pc, r7, ror #16
+A32 66cf057c 45a28	uxtb16vs r0, r12, ror #8
 T32 fa3ffc82 6b428	uxtb16 r12, r2
 A32 86ef787d 190c4	uxtbhi r7, sp, ror #16
 T16 0000b2e8 bfa	uxtb r0, r5
 T16 0000b2db 15baa	uxtb r3, r3
 T16 0000b2eb 8184	uxtb r3, r5
 T16 0000b2db 15baa	uxtb r3, r3
+T32 fa5ff3f3 ba690	uxtb.w r3, r3, ror #24
 T16 0000b29e 1911e	uxth r6, r3
 T16 0000b288 f3ec	uxth r0, r1
 T16 0000b288 f3ec	uxth r0, r1
@@ -2578,6 +2708,7 @@ T32 ef4ee74e 47b90	vabd.s8 q15, q7, q7
 T32 ef6c47e8 d368	vabd.s32 q10, q14, q12
 T32 ff6467ea 104c8	vabd.u32 q11, q10, q13
 A32 f3f5332f 2b484	vabs.s16 d19, d31
+A32 f3f5436a 3d320	vabs.s16 q10, q13
 A32 eeb0cbc5 f430	vabs.f64 d12, d5
 A32 eeb0cbc9 1329c	vabs.f64 d12, d9
 A32 eeb0fbce 18af4	vabs.f64 d15, d14
@@ -2602,6 +2733,9 @@ A32 f3421e32 23188	vacge.f32 d17, d2, d18
 A32 f3419e14 1538	vacge.f32 d25, d1, d4
 A32 f34b9e94 4008	vacge.f32 d25, d27, d4
 A32 f34b8eb1 5df8	vacge.f32 d24, d27, d17
+A32 f34a4e72 1a0dc	vacge.f32 q10, q5, q9
+A32 f3520e58 41d38	vacge.f16 q8, q1, q4
+A32 f3004ef6 46a84	vacge.f32 q2, q8, q11
 T32 ff080e32 10290	vacge.f32 d0, d8, d18
 T32 ff50fe38 14180	vacge.f16 d31, d0, d24
 T32 ff094eb0 16940	vacge.f32 d4, d25, d16
@@ -2769,6 +2903,7 @@ A32 f36fe1bc 1f18c	vbit d30, d31, d28
 A32 f361811e 221a0	vbit d24, d1, d14
 A32 f32ee1be 25fec	vbit d14, d30, d30
 A32 f3219119 26294	vbit d9, d1, d9
+A32 f326a17c 1dfa4	vbit q5, q3, q14
 T32 ff693190 a0	vbit d19, d25, d0
 T32 ff2de1be 7098	vbit d14, d29, d30
 T32 ff2161be 4be88	vbit d6, d17, d30
@@ -2778,6 +2913,7 @@ A32 f359d13c 22b0	vbsl d29, d9, d28
 A32 f31971b8 5698	vbsl d7, d25, d24
 A32 f3551196 86d0	vbsl d17, d21, d6
 A32 f353d138 c124	vbsl d29, d3, d24
+A32 f3588158 3fb30	vbsl q12, q4, q4
 T32 ff1b7192 a2c8	vbsl d7, d27, d2
 T32 ff1ed111 dde0	vbsl d13, d14, d1
 T32 ff52513f 32310	vbsl d21, d2, d31
@@ -2807,6 +2943,7 @@ A32 f3f5e108 119f4	vceq.i16 d30, d8, #0
 A32 f3b9e540 282e8	vceq.f32 q7, q0, #0
 T32 fff5912b 3d428	vceq.i16 d25, d27, #0
 T32 ffb99527 5a5e0	vceq.f32 d9, d23, #0
+T32 ffb1a14a 95778	vceq.i8 q5, q5, #0
 A32 f325f836 1d9c	vceq.i32 d15, d5, d22
 A32 f367b892 2bf4	vceq.i32 d27, d23, d2
 A32 f35ec81a 3abc	vceq.i16 d28, d14, d10
@@ -2879,6 +3016,7 @@ T32 ff1c2eca 5320	vcge.f16 q1, q14, q5
 A32 f3f58401 b7ec	vcgt.f16 d24, d1, #0
 A32 f3f99007 17ca0	vcgt.s32 d25, d7, #0
 A32 f3b97421 37d44	vcgt.f32 d7, d17, #0
+A32 f3f5246a 5be10	vcgt.f16 q9, q13, #0
 T32 ffb5d404 1f038	vcgt.f16 d13, d4, #0
 T32 fff1300b 28de8	vcgt.s8 d19, d11, #0
 T32 fff57406 33180	vcgt.f16 d23, d6, #0
@@ -2914,6 +3052,7 @@ T32 ff3d3e89 2ac58	vcgt.f16 d3, d29, d9
 T32 ff34cee6 125c0	vcgt.f16 q6, q10, q11
 A32 f3f9b1a0 cfc8	vcle.s32 d27, d16, #0
 A32 f3f92189 2cd6c	vcle.s32 d18, d9, #0
+A32 f3f541ce 1644c	vcle.s16 q10, q7, #0
 T32 ffb101a4 3f9e8	vcle.s8 d0, d20, #0
 T32 fff5f1a7 51b10	vcle.s16 d31, d23, #0
 T32 fff5e5ca 1fb0	vcle.f16 q15, q5, #0
@@ -2921,6 +3060,11 @@ T32 fff901c8 19868	vcle.s32 q8, q4, #0
 A32 f3b40424 28184	vcls.s16 d0, d20
 T32 ffb0942b 10058	vcls.s8 d9, d27
 T32 ffb00422 6fb38	vcls.s8 d0, d18
+T32 ffb8e442 2f978	vcls.s32 q7, q1
+A32 f3f9220f 6368	vclt.s32 d18, d15, #0
+A32 f3f58621 1add0	vclt.f16 d24, d17, #0
+A32 f3b5622b 22fec	vclt.s16 d6, d27, #0
+A32 f3b1022c 48240	vclt.s8 d0, d28, #0
 T32 ffb1e22a 390	vclt.s8 d14, d26, #0
 T32 ffb96621 eb40	vclt.f32 d6, d17, #0
 T32 ffb1a22c 6a6f8	vclt.s8 d10, d28, #0
@@ -2930,6 +3074,7 @@ A32 f3f804aa b584	vclz.i32 d16, d26
 A32 f3b00485 1e5c4	vclz.i8 d0, d5
 A32 f3b0b48f 29050	vclz.i8 d11, d15
 T32 fff8b485 71388	vclz.i32 d27, d5
+T32 fff0e4cc 65070	vclz.i8 q15, q6
 A32 fc701828 c2ec	vcmla.f32 d17, d0, d24, #0
 A32 fcbc3803 f79c	vcmla.f32 d3, d12, d3, #90
 A32 fd6138aa 19388	vcmla.f16 d19, d17, d26, #180
@@ -2984,12 +3129,15 @@ A32 eef43be7 1e358	vcmpe.f64 d19, d23
 A32 eeb46bc6 20580	vcmpe.f64 d6, d6
 A32 eef49ac7 fe10	vcmpe.f32 s19, s14
 A32 eeb4fac2 2830c	vcmpe.f32 s30, s4
+A32 eeb5abc0 1c4dc	vcmpe.f64 d10, #0
+A32 eeb54bc0 3d4dc	vcmpe.f64 d4, #0
 T32 eeb4fbcf 9040	vcmpe.f64 d15, d15
 T32 eef4ebc5 15c00	vcmpe.f64 d30, d5
 T32 eeb41bcf 29f88	vcmpe.f64 d1, d15
 T32 eef4dbe9 2b860	vcmpe.f64 d29, d25
 T32 eef4eae6 107b0	vcmpe.f32 s29, s13
 T32 eef4cace 21b50	vcmpe.f32 s25, s28
+T32 eef5dbc0 91788	vcmpe.f64 d29, #0
 A32 eeb48b48 17bc	vcmp.f64 d8, d8
 A32 eeb40b67 2804	vcmp.f64 d0, d23
 A32 eef41b4a 168e0	vcmp.f64 d17, d10
@@ -3000,16 +3148,27 @@ T32 eef41b6d 60ae8	vcmp.f64 d17, d29
 T32 eef41b40 16dd0	vcmp.f64 d17, d0
 T32 eef42b60 30dc0	vcmp.f64 d18, d16
 T32 eef41b6c 642f8	vcmp.f64 d17, d28
+T32 eef4aa49 32128	vcmp.f32 s21, s18
+T32 eeb47a49 69f90	vcmp.f32 s14, s18
+T32 eef48a46 1b5e0	vcmp.f32 s17, s12
+T32 eeb4ea69 80ca0	vcmp.f32 s28, s19
 A32 f3b04525 285d4	vcnt.8 d4, d21
+T32 ffb0050c 73128	vcnt.8 d0, d12
+A32 f3f7b001 46824	vcvta.s16.f16 d27, d1
 T32 ffbbd0a2 ad88	vcvta.u32.f32 d13, d18
 T32 fff73087 58878	vcvta.u16.f16 d19, d7
 A32 febc9bcf 349c4	vcvta.s32.f64 s18, d15
 A32 febcb96a 11d0c	vcvta.u32.f16 s22, s21
 A32 febcf9ef 1887c	vcvta.s32.f16 s30, s31
 A32 febcc9cc 2e920	vcvta.s32.f16 s24, s24
+A32 fefc6a44 4787c	vcvta.u32.f32 s13, s8
+A32 fefc6ac8 55ed0	vcvta.s32.f32 s13, s16
 T32 fefc0b40 3ccb8	vcvta.u32.f64 s1, d0
 T32 fefc8b64 3be38	vcvta.u32.f64 s17, d20
 T32 febcdbcc 750a0	vcvta.s32.f64 s26, d12
+T32 febca963 edc0	vcvta.u32.f16 s20, s7
+T32 fefcd9e7 b6ac0	vcvta.s32.f16 s27, s15
+T32 fefcb94c b6f38	vcvta.u32.f16 s23, s24
 T32 febcbaee 60860	vcvta.s32.f32 s22, s29
 T32 fefc9ac4 52198	vcvta.s32.f32 s19, s8
 A32 eef2fb65 60	vcvtb.f64.f16 d31, s11
@@ -3025,6 +3184,7 @@ A32 eef28a46 320	vcvtb.f32.f16 s17, s12
 A32 eef27a4f 1627c	vcvtb.f32.f16 s15, s30
 A32 eef26a68 29ae8	vcvtb.f32.f16 s13, s17
 A32 eeb29a42 321d0	vcvtb.f32.f16 s18, s4
+A32 bef3894b 602ec	vcvtblt.bf16.f32 s17, s22
 T32 eef2eb49 3a00	vcvtb.f64.f16 d30, s18
 T32 eef28b49 23e10	vcvtb.f64.f16 d24, s18
 T32 eef2cb46 5c0d8	vcvtb.f64.f16 d28, s12
@@ -3050,7 +3210,14 @@ A32 feffcae5 24b08	vcvtm.s32.f32 s25, s11
 T32 febf0b62 14b50	vcvtm.u32.f64 s0, d18
 T32 febfa9c5 48080	vcvtm.s32.f16 s20, s10
 T32 feff9a60 217c0	vcvtm.u32.f32 s19, s1
+A32 f3f75123 463b8	vcvtn.s16.f16 d21, d19
+T32 ffb7f18e 4d2a0	vcvtn.u16.f16 d15, d14
+T32 fffbd187 71840	vcvtn.u32.f32 d29, d7
+T32 ffb75109 30d78	vcvtn.s16.f16 d5, d9
+T32 ffbbf10b 34e78	vcvtn.s32.f32 d15, d11
 T32 ffbb4146 25ad8	vcvtn.s32.f32 q2, q3
+A32 fefd49ca 53a8	vcvtn.s32.f16 s9, s20
+A32 febd9940 285c0	vcvtn.u32.f16 s18, s0
 A32 febd2a60 41d0	vcvtn.u32.f32 s4, s1
 T32 fefdfbc6 193b8	vcvtn.s32.f64 s31, d6
 T32 febd9bce 586f0	vcvtn.s32.f64 s18, d14
@@ -3058,17 +3225,24 @@ T32 febde9cf 181a0	vcvtn.s32.f16 s28, s30
 T32 febd6963 4a8a0	vcvtn.u32.f16 s12, s7
 T32 febd9ac7 64150	vcvtn.s32.f32 s18, s14
 A32 f3f74282 1027c	vcvtp.u16.f16 d20, d2
+A32 f3b702e8 17950	vcvtp.u16.f16 q0, q12
+A32 f3f7226c 521ac	vcvtp.s16.f16 q9, q14
 T32 ffbb1206 345b8	vcvtp.s32.f32 d1, d6
 T32 fffbe2ac 1c6d8	vcvtp.u32.f32 d30, d28
 T32 fff7b22c 58ac0	vcvtp.s16.f16 d27, d28
+A32 febe4be1 4f284	vcvtp.s32.f64 s8, d17
+A32 febe4b61 2a81c	vcvtp.u32.f64 s8, d17
 A32 febe796b 2a368	vcvtp.u32.f16 s14, s23
+T32 febeeb4b 34ba8	vcvtp.u32.f64 s28, d11
 T32 fefe19c8 38390	vcvtp.s32.f16 s3, s16
 T32 febe896b 3ee08	vcvtp.u32.f16 s16, s23
 T32 febef967 64d08	vcvtp.u32.f16 s30, s15
+T32 fefe5ac6 360a0	vcvtp.s32.f32 s11, s12
 A32 eebd9b67 9bdc	vcvtr.s32.f64 s18, d23
 A32 eebd4b4d a384	vcvtr.s32.f64 s8, d13
 A32 eefdbb45 136d8	vcvtr.s32.f64 s23, d5
 A32 eefd3b44 1d5f4	vcvtr.s32.f64 s7, d4
+A32 7efde96a 38900	vcvtrvc.s32.f16 s29, s21
 A32 eefd3a6e 1ea4	vcvtr.s32.f32 s7, s29
 A32 eefd9a49 6b70	vcvtr.s32.f32 s19, s18
 T32 eefd7b66 8920	vcvtr.s32.f64 s15, d22
@@ -3108,11 +3282,13 @@ A32 eef75aca 2db70	vcvt.f64.f32 d21, s20
 A32 eef72ae7 31044	vcvt.f64.f32 d18, s15
 A32 eef71aea 36b20	vcvt.f64.f32 d17, s21
 T32 eef78ae1 2ab30	vcvt.f64.f32 d24, s3
+A32 f3b6362a 40f54	vcvt.f16.f32 d3, q13
 T32 ffb63606 6f6f0	vcvt.f16.f32 d3, q3
 A32 f3bb170d 1eb20	vcvt.s32.f32 d1, d13
 A32 f3bb77aa 28948	vcvt.u32.f32 d7, d26
 A32 f3f7c6a9 33ee4	vcvt.f16.u16 d28, d25
 A32 f3bb178f 3a2d0	vcvt.u32.f32 d1, d15
+A32 f3b706ce 40260	vcvt.f16.u16 q0, q7
 T32 ffbbf7aa 468b0	vcvt.u32.f32 d15, d26
 T32 fff707aa 468b8	vcvt.u16.f16 d16, d26
 T32 fff7e7a9 527c0	vcvt.u16.f16 d30, d25
@@ -3136,23 +3312,21 @@ T32 eefdcbeb af98	vcvt.s32.f64 s25, d27
 T32 eefd0be3 22aa0	vcvt.s32.f64 s1, d19
 T32 eefd8bc8 59078	vcvt.s32.f64 s17, d8
 T32 eebd3bc1 5d180	vcvt.s32.f64 s6, d1
+T32 eebdaaca d758	vcvt.s32.f32 s20, s20
+T32 eebdfae4 6ed40	vcvt.s32.f32 s30, s9
+T32 eefd9ae3 86320	vcvt.s32.f32 s19, s7
+T32 eebd3ae0 8c688	vcvt.s32.f32 s6, s1
 A32 6eba8bcd 2849c	vcvtvs.f64.s32 d8, d8, #6
 A32 cebabbea 39bc0	vcvtgt.f64.s32 d11, d11, #11
 A32 eefabbc5 a5c	vcvt.f64.s32 d27, d27, #22
-A32 eefa7b49 b8c	vcvt.f64.s16 d23, d23, #-2
 A32 0efa7962 36bf0	vcvteq.f16.s16 s15, s15, #11
 A32 eefa4ac4 321c	vcvt.f32.s32 s9, s9, #24
-A32 eefb1a4d 6d5c	vcvt.f32.u16 s3, s3, #-10
 A32 eebaca42 a244	vcvt.f32.s16 s24, s24, #12
-A32 eebbaa6a ec34	vcvt.f32.u16 s20, s20, #-5
-T32 eefb6b4f 20cc0	vcvt.f64.u16 d22, d22, #-14
 T32 eebb2b48 314d8	vcvt.f64.u16 d2, d2, #0
 T32 eefa9be3 4748	vcvt.f64.s32 d25, d25, #25
 T32 eebbeb47 50a8	vcvt.f64.u16 d14, d14, #2
 T32 eefb3964 59800	vcvt.f16.u16 s7, s7, #7
 T32 eebbba62 318	vcvt.f32.u16 s22, s22, #11
-T32 eefa9a4a 1fc60	vcvt.f32.s16 s19, s19, #-4
-T32 eefbba6e 204d0	vcvt.f32.u16 s23, s23, #-13
 T32 eebb2ae5 25598	vcvt.f32.u32 s4, s4, #21
 A32 defcfbeb 27528	vcvtle.u32.f64 s31, d27
 A32 eebc2bc5 2d88	vcvt.u32.f64 s4, d5
@@ -3173,6 +3347,8 @@ A32 eeb82b64 cd4	vcvt.f64.u32 d2, s9
 A32 eeb88bcb 11b8	vcvt.f64.s32 d8, s22
 A32 eef8ebc6 4428	vcvt.f64.s32 d30, s12
 A32 eef89b4d 4a5c	vcvt.f64.u32 d25, s26
+A32 4ef87962 fa98	vcvtmi.f16.u32 s15, s5
+A32 0eb849c9 51820	vcvteq.f16.s32 s8, s18
 A32 eeb8bacb 1cd8	vcvt.f32.s32 s22, s22
 A32 eeb88a62 e3f4	vcvt.f32.u32 s16, s5
 A32 eeb89acb e5f0	vcvt.f32.s32 s18, s22
@@ -3210,16 +3386,13 @@ A32 eefe6b64 adb8	vcvt.s16.f64 d22, d22, #7
 A32 0ebff948 26f80	vcvteq.u16.f16 s30, s30, #0
 A32 eefeeacf 15960	vcvt.s32.f32 s29, s29, #2
 A32 eebedaee 180	vcvt.s32.f32 s26, s26, #3
-A32 eebe8a4f 46a4	vcvt.s16.f32 s16, s16, #-14
 A32 eebf9a67 8414	vcvt.u16.f32 s18, s18, #1
-T32 eebe9b6d 9960	vcvt.s16.f64 d9, d9, #-11
 T32 eeff1be7 db68	vcvt.u32.f64 d17, d17, #17
 T32 eeff5be3 15ac8	vcvt.u32.f64 d21, d21, #25
 T32 eebeabc7 17078	vcvt.s32.f64 d10, d10, #18
+T32 eebef9e1 55b70	vcvt.s32.f16 s30, s30, #29
 T32 eeff6ac8 73270	vcvt.u32.f32 s13, s13, #16
-T32 eefe8a4e 8090	vcvt.s16.f32 s17, s17, #-12
 T32 eebfeaee 29ea8	vcvt.u32.f32 s28, s28, #3
-T32 eefe9a6d 3ff60	vcvt.s16.f32 s19, s19, #-11
 A32 3e86db84 10b00	vdivlo.f64 d13, d22, d4
 A32 7ecd7b2c 19a74	vdivvc.f64 d23, d13, d28
 A32 8e865ba1 228f0	vdivhi.f64 d5, d22, d17
@@ -3558,6 +3731,8 @@ T32 ff60a24c b0d8	vhsub.u32 q13, q0, q6
 T32 ef1c4240 728c8	vhsub.s16 q2, q6, q0
 T32 ef50e2ce 29f0	vhsub.s16 q15, q8, q7
 T32 ef124248 40f0	vhsub.s16 q2, q1, q4
+A32 fef0eacc 1d9e0	vins.f16 s29, s24
+T32 fef01aef aa728	vins.f16 s3, s31
 A32 eef9abc2 1c6ec	vjcvt.s32.f64 s21, d2
 A32 eef9bbec 1fd0	vjcvt.s32.f64 s23, d28
 A32 eeb9fbed 6cc4	vjcvt.s32.f64 s30, d29
@@ -3566,18 +3741,27 @@ T32 eeb9ebec 34580	vjcvt.s32.f64 s28, d28
 T32 eeb92bee 12f60	vjcvt.s32.f64 s4, d30
 T32 eeb9dbcc 19e60	vjcvt.s32.f64 s26, d12
 T32 eef9cbe7 210a0	vjcvt.s32.f64 s25, d23
+A32 f4e320cf 3b44	vld1.8 {d18[6]}, [r3]
+A32 f4e8006f 4fec	vld1.8 {d16[3]}, [r8]
+A32 f4a040af 4e180	vld1.8 {d4[5]}, [r0]
+A32 f4a410ad 3c100	vld1.8 {d1[5]}, [r4]!
+A32 f4e5308d 3ec68	vld1.8 {d19[4]}, [r5]!
+A32 f4af30cd 44f4c	vld1.8 {d3[6]}, [pc]!
 A32 f4e1d042 3dd4	vld1.8 {d29[2]}, [r1], r2
 A32 f4ec7008 1e86c	vld1.8 {d23[0]}, [r12], r8
 A32 f4e5d08e 22d80	vld1.8 {d29[4]}, [r5], lr
 A32 f4e70023 23a8	vld1.8 {d16[1]}, [r7], r3
 A32 f4a1445f 7920	vld1.16 {d4[1]}, [r1:16]
 A32 f4a6a48f 19604	vld1.16 {d10[2]}, [r6]
+A32 f4a1c4dd 357ac	vld1.16 {d12[3]}, [r1:16]!
+A32 f4efa49d 4aba4	vld1.16 {d26[2]}, [pc:16]!
 A32 f4a58483 348c	vld1.16 {d8[2]}, [r5], r3
 A32 f4aba481 4a18	vld1.16 {d10[2]}, [r11], r1
 A32 f4e6c400 5190	vld1.16 {d28[0]}, [r6], r0
 A32 f4e84407 60b8	vld1.16 {d20[0]}, [r8], r7
 A32 f4e4d8bf 16984	vld1.32 {d29[1]}, [r4:32]
 A32 f4e3a80f 19948	vld1.32 {d26[0]}, [r3]
+A32 f4e0b80d 1080c	vld1.32 {d27[0]}, [r0]!
 A32 f4ea2886 132d8	vld1.32 {d18[1]}, [r10], r6
 A32 f4e378b3 14e8c	vld1.32 {d23[1]}, [r3:32], r3
 A32 f4ae8833 18064	vld1.32 {d8[0]}, [lr:32], r3
@@ -3586,6 +3770,10 @@ T32 f9afd0af 2f770	vld1.8 {d13[5]}, [pc]
 T32 f9ac006f 2aff0	vld1.8 {d0[3]}, [r12]
 T32 f9ea906f 465d0	vld1.8 {d25[3]}, [r10]
 T32 f9e1d0cf 490e0	vld1.8 {d29[6]}, [r1]
+T32 f9ee802d 81a88	vld1.8 {d24[1]}, [lr]!
+T32 f9ee104d 1cf80	vld1.8 {d17[2]}, [lr]!
+T32 f9e410ad 2b148	vld1.8 {d17[5]}, [r4]!
+T32 f9a9d06d 594b8	vld1.8 {d13[3]}, [r9]!
 T32 f9a7706c 2ce0	vld1.8 {d7[3]}, [r7], r12
 T32 f9e720e6 52b8	vld1.8 {d18[7]}, [r7], r6
 T32 f9e510c6 9a80	vld1.8 {d17[6]}, [r5], r6
@@ -3626,6 +3814,10 @@ T32 f9a69c84 267d8	vld1.32 {d9[]}, [r6], r4
 A32 f425579f 16034	vld1.32 {d5}, [r5:64]
 A32 f42e97df 1fda0	vld1.64 {d9}, [lr:64]
 A32 f426d75f 36a30	vld1.16 {d13}, [r6:64]
+A32 f464974d d6a8	vld1.16 {d25}, [r4]!
+A32 f427c79d 36598	vld1.32 {d12}, [r7:64]!
+A32 f46a978d 396c8	vld1.32 {d25}, [r10]!
+A32 f46ad7cd 54254	vld1.64 {d29}, [r10]!
 A32 f423979a 1228	vld1.32 {d9}, [r3:64], r10
 A32 f4696758 2d70	vld1.16 {d22}, [r9:64], r8
 A32 f4297700 4828	vld1.8 {d7}, [r9], r0
@@ -3707,6 +3899,9 @@ A32 f4e50197 14f58	vld2.8 {d16[4], d17[4]}, [r5:16], r7
 A32 f4ab717b 328b0	vld2.8 {d7[3], d8[3]}, [r11:16], r11
 A32 f4efd100 434	vld2.8 {d29[0], d30[0]}, [pc], r0
 A32 f4e2410e 39a0	vld2.8 {d20[0], d21[0]}, [r2], lr
+A32 f4ed85cf 10fbc	vld2.16 {d24[3], d25[3]}, [sp]
+A32 f4edd5cf 3cfe8	vld2.16 {d29[3], d30[3]}, [sp]
+A32 f4ea752f 5fc30	vld2.16 {d23[0], d25[0]}, [r10]
 A32 f4a8f57d cd90	vld2.16 {d15[1], d17[1]}, [r8:32]!
 A32 f4a3255d 1c908	vld2.16 {d2[1], d3[1]}, [r3:32]!
 A32 f4e3557d 1fbf4	vld2.16 {d21[1], d23[1]}, [r3:32]!
@@ -3856,6 +4051,8 @@ T32 f9af86a0 46060	vld3.16 {d8[2], d10[2], d12[2]}, [pc], r0
 T32 f9a086c0 5f0a0	vld3.16 {d8[3], d9[3], d10[3]}, [r0], r0
 T32 f9adba8f 23420	vld3.32 {d11[1], d12[1], d13[1]}, [sp]
 T32 f9a1ea8f 31350	vld3.32 {d14[1], d15[1], d16[1]}, [r1]
+T32 f9a65a4d 32a58	vld3.32 {d5[0], d7[0], d9[0]}, [r6]!
+T32 f9a16acd 90ec0	vld3.32 {d6[1], d8[1], d10[1]}, [r1]!
 T32 f9ab6a00 3a508	vld3.32 {d6[0], d7[0], d8[0]}, [r11], r0
 T32 f9acfa85 48980	vld3.32 {d15[1], d16[1], d17[1]}, [r12], r5
 T32 f9a68a07 5d560	vld3.32 {d8[0], d9[0], d10[0]}, [r6], r7
@@ -3880,17 +4077,21 @@ A32 f46a640f 34bdc	vld3.8 {d22, d23, d24}, [r10]
 A32 f460650d e6fc	vld3.8 {d22, d24, d26}, [r0]!
 A32 f422455d 13bd0	vld3.16 {d4, d6, d8}, [r2:64]!
 A32 f46ac41d 2fa28	vld3.8 {d28, d29, d30}, [r10:64]!
-A32 f46df502 4ac8	vld3.8 {d31, d1, d3}, [sp], r2
+A32 f464244c 3d630	vld3.16 {d18, d19, d20}, [r4], r12
+A32 f46ab49c 4bf24	vld3.32 {d27, d28, d29}, [r10:64], r12
 A32 f467840b 7058	vld3.8 {d24, d25, d26}, [r7], r11
 A32 f4272511 8620	vld3.8 {d2, d4, d6}, [r7:64], r1
-A32 f467e481 9adc	vld3.32 {d30, d31, d0}, [r7], r1
 T32 f962948f 409a0	vld3.32 {d25, d26, d27}, [r2]
 T32 f92e340f 4460	vld3.8 {d3, d4, d5}, [lr]
 T32 f926841f fb28	vld3.8 {d8, d9, d10}, [r6:64]
 T32 f968941f 57298	vld3.8 {d25, d26, d27}, [r8:64]
+T32 f927155d c2328	vld3.16 {d1, d3, d5}, [r7:64]!
+T32 f96bb48d c9a0	vld3.32 {d27, d28, d29}, [r11]!
+T32 f961448d 148e0	vld3.32 {d20, d21, d22}, [r1]!
+T32 f965a51d 211b0	vld3.8 {d26, d28, d30}, [r5:64]!
 T32 f9204417 86a0	vld3.8 {d4, d5, d6}, [r0:64], r7
 T32 f9620493 9af8	vld3.32 {d16, d17, d18}, [r2:64], r3
-T32 f963e50c 11520	vld3.8 {d30, d0, d2}, [r3], r12
+T32 f922c41c 1c80	vld3.8 {d12, d13, d14}, [r2:64], r12
 T32 f9295498 182e0	vld3.32 {d5, d6, d7}, [r9:64], r8
 A32 f4ad139f 328b8	vld4.8 {d1[4], d2[4], d3[4], d4[4]}, [sp:32]
 A32 f4e7839d 24a24	vld4.8 {d24[4], d25[4], d26[4], d27[4]}, [r7:32]!
@@ -3912,6 +4113,11 @@ A32 f4a88795 1874	vld4.16 {d8[2], d9[2], d10[2], d11[2]}, [r8:64], r5
 A32 f4e31791 206a4	vld4.16 {d17[2], d18[2], d19[2], d20[2]}, [r3:64], r1
 A32 f4e77765 1ed0	vld4.16 {d23[1], d25[1], d27[1], d29[1]}, [r7], r5
 A32 f4aba765 336c	vld4.16 {d10[1], d12[1], d14[1], d16[1]}, [r11], r5
+A32 f4ac0b4f 19624	vld4.32 {d0[0], d2[0], d4[0], d6[0]}, [r12]
+A32 f4a64b4f 15e88	vld4.32 {d4[0], d6[0], d8[0], d10[0]}, [r6]
+A32 f4e97b2f 19be0	vld4.32 {d23[0], d24[0], d25[0], d26[0]}, [r9:128]
+A32 f4ed1b0f 42d3c	vld4.32 {d17[0], d18[0], d19[0], d20[0]}, [sp]
+A32 f4a4ab9d 11754	vld4.32 {d10[1], d11[1], d12[1], d13[1]}, [r4:64]!
 A32 f4eeab95 173bc	vld4.32 {d26[1], d27[1], d28[1], d29[1]}, [lr:64], r5
 A32 f4aadbea 2fc44	vld4.32 {d13[1], d15[1], d17[1], d19[1]}, [r10:128], r10
 A32 f4acdb54 1940	vld4.32 {d13[0], d15[0], d17[0], d19[0]}, [r12:64], r4
@@ -3951,15 +4157,15 @@ A32 f4a61f7f 897c	vld4.16 {d1[], d3[], d5[], d7[]}, [r6:64]
 A32 f4e13faf a0a4	vld4.32 {d19[], d21[], d23[], d25[]}, [r1]
 A32 f4e15f5f f6f0	vld4.16 {d21[], d22[], d23[], d24[]}, [r1:64]
 A32 f4a97f3f 38ca0	vld4.8 {d7[], d9[], d11[], d13[]}, [r9:32]
-A32 f4e4ff6d 28404	vld4.16 {d31[], d1[], d3[], d5[]}, [r4]!
+A32 f4addfdd 1a990	vld4.32 {d13[], d14[], d15[], d16[]}, [sp:128]!
+A32 f4a27f0d 21f78	vld4.8 {d7[], d8[], d9[], d10[]}, [r2]!
 A32 f4e23f3d 11e90	vld4.8 {d19[], d21[], d23[], d25[]}, [r2:32]!
-A32 f4e7ef0d 12ea4	vld4.8 {d30[], d31[], d0[], d1[]}, [r7]!
 A32 f4a4ff0d 25a80	vld4.8 {d15[], d16[], d17[], d18[]}, [r4]!
 A32 f4e68f87 1560	vld4.32 {d24[], d25[], d26[], d27[]}, [r6], r7
 A32 f4a36f13 15f8	vld4.8 {d6[], d7[], d8[], d9[]}, [r3:32], r3
 A32 f4e1afd7 53d0	vld4.32 {d26[], d27[], d28[], d29[]}, [r1:128], r7
 A32 f4a1df69 7264	vld4.16 {d13[], d15[], d17[], d19[]}, [r1], r9
-T32 f9ebefbf 1c188	vld4.32 {d30[], d0[], d2[], d4[]}, [r11:64]
+T32 f9e57f4f 31f60	vld4.16 {d23[], d24[], d25[], d26[]}, [r5]
 T32 f9ae6f0d 2b3f8	vld4.8 {d6[], d7[], d8[], d9[]}, [lr]!
 T32 f9ed1f4d 51c10	vld4.16 {d17[], d18[], d19[], d20[]}, [sp]!
 T32 f9ad0f7e 209c8	vld4.16 {d0[], d2[], d4[], d6[]}, [sp:64], lr
@@ -3979,47 +4185,47 @@ A32 f46f802a cf78	vld4.8 {d24, d25, d26, d27}, [pc:128], r10
 A32 f42c0016 1f2b8	vld4.8 {d0, d1, d2, d3}, [r12:64], r6
 A32 f42ef169 30ea4	vld4.16 {d15, d17, d19, d21}, [lr:128], r9
 T32 f96c116f 63570	vld4.16 {d17, d19, d21, d23}, [r12:128]
-T32 f964a11f 8fb8	vld4.8 {d26, d28, d30, d0}, [r4:64]
+T32 f96c218f fe90	vld4.32 {d18, d20, d22, d24}, [r12]
 T32 f92f205f 147f0	vld4.16 {d2, d3, d4, d5}, [pc:64]
 T32 f92251af 3b048	vld4.32 {d5, d7, d9, d11}, [r2:128]
 T32 f960a04d 118	vld4.16 {d26, d27, d28, d29}, [r0]!
 T32 f92ae04d 2118	vld4.16 {d14, d15, d16, d17}, [r10]!
 T32 f96b41ad 43358	vld4.32 {d20, d22, d24, d26}, [r11:128]!
 T32 f92dc06d 64fb8	vld4.16 {d12, d13, d14, d15}, [sp:128]!
-T32 f967d1ac e48	vld4.32 {d29, d31, d1, d3}, [r7:128], r12
+T32 f9624070 3670	vld4.16 {d20, d21, d22, d23}, [r2:256], r0
 T32 f926401a 35b0	vld4.8 {d4, d5, d6, d7}, [r6:64], r10
 T32 f92b0192 4538	vld4.32 {d0, d2, d4, d6}, [r11:64], r2
 T32 f9207021 4928	vld4.8 {d7, d8, d9, d10}, [r0:128], r1
-A32 1d7a3b60 5cf4	vldmdbne r10!, {d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 2d32dbb6 c1a0	vldmdbhs r2!, {d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 1d365bde fb38	vldmdbne r6!, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 ed7afb6c fda0	vldmdb r10!, {d31}
-A32 ed3f6af5 22b0	vldmdb pc!, {s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-A32 cd752aac 30ec	vldmdbgt r5!, {s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-A32 0d75fa99 6efc	vldmdbeq r5!, {s31}
-A32 8d38aad2 76fc	vldmdbhi r8!, {s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed72ab30 49d8	vldmdb r2!, {d26, d27, d28, d29, d30, d31}
-T32 ed3a3be4 17198	vldmdb r10!, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed360bd8 1d950	vldmdb r6!, {d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed7eeb5e 2e510	vldmdb lr!, {d30, d31}
-T32 ed37da82 9ab0	vldmdb r7!, {s26, s27, s28, s29, s30, s31}
-T32 ed3f3a4b 158b8	vldmdb pc!, {s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed340afd 20558	vldmdb r4!, {s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed708ad1 290a8	vldmdb r0!, {s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-A32 5cb58b8e 490	vldmiapl r5!, {d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 0cb09b78 f9c	vldmiaeq r0!, {d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+A32 ed31bb06 1f58	vldmdb r1!, {d11, d12, d13}
+A32 ed3e5b08 297c	vldmdb lr!, {d5, d6, d7, d8}
+A32 ed79bb06 2b74	vldmdb r9!, {d27, d28, d29}
+A32 ed339b14 2e90	vldmdb r3!, {d9, d10, d11, d12, d13, d14, d15, d16, d17, d18}
+A32 7d7c7a0d 1a2c	vldmdbvc r12!, {s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27}
+A32 ad7f8a05 2dd14	vldmdbge pc!, {s17, s18, s19, s20, s21}
+A32 ed7efa01 1a24c	vldmdb lr!, {s31}
+A32 ed37ca01 1cd98	vldmdb r7!, {s24}
+T32 ed794b0c 1d00	vldmdb r9!, {d20, d21, d22, d23, d24, d25}
+T32 ed391b14 3b48	vldmdb r9!, {d1, d2, d3, d4, d5, d6, d7, d8, d9, d10}
+T32 ed3aab0a 151b0	vldmdb r10!, {d10, d11, d12, d13, d14}
+T32 ed3b8b02 16b78	vldmdb r11!, {d8}
+T32 ed7d3a13 6f2f0	vldmdb sp!, {s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25}
+T32 ed312a0f 3210	vldmdb r1!, {s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18}
+T32 ed3d2a01 70e8	vldmdb sp!, {s4}
+T32 ed7c4a06 83d8	vldmdb r12!, {s9, s10, s11, s12, s13, s14}
+A32 6cf76b14 9688	vldmiavs r7!, {d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+A32 dc9b5b12 1b65c	vldmiale r11, {d5, d6, d7, d8, d9, d10, d11, d12, d13}
+A32 2cf57b02 2cc48	vldmiahs r5!, {d23}
 A32 ec9c1b02 18e4	vldmia r12, {d1}
-A32 9cf3cbcc 1c54	vldmials r3!, {d28, d29, d30, d31}
 A32 ecde8a07 bc0	vldmia lr, {s17, s18, s19, s20, s21, s22, s23}
-A32 9cb96a5b 3a28	vldmials r9!, {s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
+A32 bcd33a12 257a4	vldmialt r3, {s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24}
+A32 acfcaa02 32a68	vldmiage r12!, {s21, s22}
 A32 1cfd1a18 3df0	vpopne {s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26}
-A32 ecd30aeb 6974	vldmia r3, {s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ec97fb38 8fa0	vldmia r7, {d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ec98ab32 ca30	vldmia r8, {d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ecdd4b84 133b8	vldmia sp, {d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ecdaeb38 16908	vldmia r10, {d30, d31}
-T32 ecfa9a83 d010	vldmia r10!, {s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ecfbaa28 d138	vldmia r11!, {s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
+T32 ecf9bb02 3f088	vldmia r9!, {d27}
+T32 ecd94b0e 49400	vldmia r9, {d20, d21, d22, d23, d24, d25, d26}
+T32 ecfe9b08 b3320	vldmia lr!, {d25, d26, d27, d28}
+T32 ec9bab0c 68f8	vldmia r11, {d10, d11, d12, d13, d14, d15}
+T32 ecdc0a16 56680	vldmia r12, {s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22}
+T32 ecb64a06 5a630	vldmia r6!, {s8, s9, s10, s11, s12, s13}
 T32 ec9f3a19 10b18	vldmia pc, {s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30}
 T32 ec90aa07 11e50	vldmia r0, {s20, s21, s22, s23, s24, s25, s26}
 A32 2dd96b62 878	vldrhs d22, [r9, #392]
@@ -4372,8 +4578,14 @@ T32 ffd8e4c8 46f10	vmls.i16 q15, q12, d0[1]
 T32 ff9ac4cc 5caa0	vmls.i16 q6, q13, d4[1]
 A32 fc0ccc6a c424	vmmla.bf16 q6, q6, q13
 A32 fc0e8cc2 1b720	vmmla.bf16 q4, q15, q1
+T32 fc0e6c6c 8a700	vmmla.bf16 q3, q7, q14
+T32 fc4e8cc0 8c330	vmmla.bf16 q12, q15, q0
+T32 fc4cccc0 9c608	vmmla.bf16 q14, q14, q0
 A32 f3906a30 2c8dc	vmovl.u16 q3, d16
 T32 ef90ca31 7f68	vmovl.s16 q6, d17
+A32 f3bad208 2612c	vmovn.i64 d13, q4
+A32 f3fa622e 28d94	vmovn.i64 d22, q15
+A32 f3f2822c 3e640	vmovn.i16 d24, q14
 T32 ffb62204 f520	vmovn.i32 d2, q2
 T32 ffbac202 40b50	vmovn.i64 d12, q1
 A32 feb0aa43 b720	vmovx.f16 s20, s6
@@ -4386,6 +4598,7 @@ T32 ec561b37 cba8	vmov r1, r6, d23
 T32 ec538b3a 3f98	vmov r8, r3, d26
 T32 ec59eb39 4118	vmov lr, r9, d25
 T32 ec504b11 5598	vmov r4, r0, d1
+T32 ee101910 7c108	vmov.f16 r1, s0
 A32 f385401f 1bfc	vmov.i32 d4, #0xdf
 A32 f3809010 2518	vmov.i32 d9, #0x80
 A32 f2821210 4bc0	vmov.i32 d1, #0x2000
@@ -4664,12 +4877,15 @@ T32 efc51d31 5218	vmvn.i32 d17, #0x51ffff
 T32 ff85dc3d 42a20	vmvn.i32 d13, #0xddff
 T32 ef86ec73 73b10	vmvn.i32 q7, #0x63ff
 T32 ffc10c7b 1f030	vmvn.i32 q8, #0x9bff
+A32 f3f0a587 3bb78	vmvn d26, d7
+A32 f3f0e5ac 46154	vmvn d30, d28
 T32 fff02584 8c08	vmvn d18, d4
 T32 ffb0b589 240d0	vmvn d11, d9
 A32 f3b523aa 12060	vneg.s16 d2, d26
 A32 f3b903a1 268f0	vneg.s32 d0, d17
 A32 f3f943ae 320c4	vneg.s32 d20, d30
 A32 f3f5d780 3256c	vneg.f16 d29, d0
+A32 f3b903e6 28de0	vneg.s32 q0, q11
 A32 eeb18b40 8cd8	vneg.f64 d8, d0
 A32 eef11b43 9c1c	vneg.f64 d17, d3
 A32 eef17b48 a33c	vneg.f64 d23, d8
@@ -4683,9 +4899,11 @@ T32 fff9a3a3 e9b0	vneg.s32 d26, d19
 T32 fff1938f 2d8c8	vneg.s8 d25, d15
 T32 ffb9c78f 33088	vneg.f32 d12, d15
 T32 fff55786 48ae8	vneg.f16 d21, d6
+T32 fff987e2 422e0	vneg.f32 q12, q9
 T32 eef13b63 1938	vneg.f64 d19, d19
 T32 eeb1eb40 17ca0	vneg.f64 d14, d0
 T32 eef14b69 3b490	vneg.f64 d20, d25
+T32 eef1196b 38a40	vneg.f16 s3, s23
 T32 eeb13a6f 37318	vneg.f32 s6, s31
 T32 eef10a42 5fdd0	vneg.f32 s1, s4
 A32 4e5b3beb 21ec	vnmlami.f64 d19, d27, d27
@@ -4760,6 +4978,8 @@ A32 f239c112 b3b8	vorn d12, d9, d2
 A32 f234013f de98	vorn d0, d4, d31
 A32 f2770191 fe0c	vorn d16, d23, d1
 A32 f27a41b0 1a818	vorn d20, d26, d16
+A32 f23801f6 4ca40	vorn q0, q12, q11
+A32 f27861de 6bc4	vorn q11, q12, q7
 T32 ef3a5135 4db78	vorn d5, d10, d21
 T32 ef7fe11e 57d30	vorn d30, d15, d14
 T32 ef31f13b 5d330	vorn d15, d1, d27
@@ -4812,6 +5032,14 @@ T32 ef6c61fc 3d218	vorr q11, q14, q14
 A32 f3b0e62f 2ac8	vpadal.s8 d14, d31
 A32 f3b85603 27c24	vpadal.s32 d5, d3
 A32 f3b82600 30c30	vpadal.s32 d2, d0
+T32 fff8d6a0 6ca10	vpadal.u32 d29, d16
+T32 fff0862b 22080	vpadal.s8 d24, d27
+T32 fff8a60e 30d20	vpadal.s32 d26, d14
+T32 fff426a5 b6790	vpadal.u16 d18, d21
+T32 ffb4e660 bf8b0	vpadal.s16 q7, q8
+T32 ffb0e6c0 396f8	vpadal.u8 q7, q0
+T32 fff846e4 69670	vpadal.u32 q10, q10
+T32 fff066ea 9d0b8	vpadal.u8 q11, q13
 A32 f3b872af 179b0	vpaddl.u32 d7, d31
 A32 f3b802e4 4354	vpaddl.u32 q0, q10
 A32 f3f8a246 2c494	vpaddl.s32 q13, q3
@@ -4870,6 +5098,8 @@ T32 ff457a90 16b0	vpmin.u8 d23, d21, d0
 T32 ef1fdaba 7b48	vpmin.s16 d13, d31, d26
 T32 ff490a10 c840	vpmin.u8 d16, d9, d0
 T32 ef269a1b 13cd8	vpmin.s32 d9, d6, d11
+A32 f3b4c72d 2da54	vqabs.s16 d12, d29
+A32 f3f0170e 53b98	vqabs.s8 d17, d14
 T32 ffb4c704 190e8	vqabs.s16 d12, d4
 T32 fff00727 488c0	vqabs.s8 d16, d23
 T32 ffb00744 689e0	vqabs.s8 q0, q2
@@ -4976,6 +5206,8 @@ T32 ffb282e8 6b620	vqmovn.u16 d8, q12
 A32 f3fa224c 738	vqmovun.s64 d18, q6
 A32 f3fab24e 28304	vqmovun.s64 d27, q7
 T32 fff2f26a 30538	vqmovun.s16 d31, q13
+A32 f3b8b788 56e08	vqneg.s32 d11, d8
+A32 f3f4e784 5b2e8	vqneg.s16 d30, d4
 T32 fff0e784 122f0	vqneg.s8 d30, d4
 T32 ffb0678a 6dc50	vqneg.s8 d6, d10
 T32 fff887e4 67bd8	vqneg.s32 q12, q10
@@ -5192,9 +5424,13 @@ T32 ffac642e e8a0	vraddhn.i64 d6, q6, q15
 T32 ffca24a4 17538	vraddhn.i16 d18, q13, q10
 A32 f3f76528 10ec	vrecpe.f16 d22, d24
 A32 f3bbb424 26634	vrecpe.u32 d11, d20
+A32 f3f70540 3c44	vrecpe.f16 q8, q0
+A32 f3b7e54e 113fc	vrecpe.f16 q7, q7
+A32 f3fbc560 181f0	vrecpe.f32 q14, q8
 T32 fffb550c 81a0	vrecpe.f32 d21, d12
 T32 ffbb8408 436f8	vrecpe.u32 d8, d8
 T32 fffbd50d 582c8	vrecpe.f32 d29, d13
+T32 ffb74560 57340	vrecpe.f16 q2, q8
 A32 f2481fb2 267c	vrecps.f32 d17, d24, d18
 A32 f2476f33 2884	vrecps.f32 d22, d7, d19
 A32 f201df10 4638	vrecps.f32 d13, d1, d0
@@ -5208,6 +5444,7 @@ T32 ef1dcf3b f7a0	vrecps.f16 d12, d13, d27
 T32 ef100f38 17dd0	vrecps.f16 d0, d0, d24
 T32 ef082f7e 628f8	vrecps.f32 q1, q4, q15
 T32 ef026f54 50910	vrecps.f32 q3, q1, q2
+A32 f3f08104 1b34	vrev16.8 d24, d4
 A32 f3f47081 b8c0	vrev32.16 d23, d1
 A32 f3b4108d 33244	vrev32.16 d1, d13
 A32 f3f4c083 33fb4	vrev32.16 d28, d3
@@ -5238,21 +5475,45 @@ T32 ffb6152e 1e568	vrinta.f16 d1, d30
 T32 ffba650f 5e910	vrinta.f32 d6, d15
 T32 ffb68508 67630	vrinta.f16 d8, d8
 T32 ffba552a 6e128	vrinta.f32 d5, d26
+A32 feb89b68 2f5a0	vrinta.f64 d9, d24
+A32 feb82b62 4ee84	vrinta.f64 d2, d18
+A32 feb89964 57bd4	vrinta.f16 s18, s9
+A32 fef84a49 31b0	vrinta.f32 s9, s18
 T32 feb8fb63 f550	vrinta.f64 d15, d19
+T32 fef8f94c 5d470	vrinta.f16 s31, s24
+T32 feb81a6d 6d188	vrinta.f32 s2, s27
+T32 feb86a69 13998	vrinta.f32 s12, s19
+T32 fef8ea61 ae908	vrinta.f32 s29, s3
 A32 f3fa668b 22528	vrintm.f32 d22, d11
 A32 f3fa1687 32930	vrintm.f32 d17, d7
 T32 fffa0688 bd70	vrintm.f32 d16, d8
+T32 ffba66e4 18f40	vrintm.f32 q3, q10
+A32 fefb9b62 5b1e8	vrintm.f64 d25, d18
 A32 febb0943 34db0	vrintm.f16 s0, s6
 T32 febbab6f 57578	vrintm.f64 d10, d31
 T32 febb494e 51900	vrintm.f16 s8, s28
 T32 fefb8a4a 4c998	vrintm.f32 s17, s20
 T32 febb5a42 27f48	vrintm.f32 s10, s4
 A32 f3f69401 96bc	vrintn.f16 d25, d1
+T32 fffa942b 62038	vrintn.f32 d25, d27
+T32 ffb6f420 823f8	vrintn.f16 d15, d16
+T32 ffb6840a 31cf8	vrintn.f16 d8, d10
 T32 fffaa44a 6fbd8	vrintn.f32 q13, q5
+T32 fef99b6e 578f8	vrintn.f64 d25, d30
+T32 feb92b45 2ed8	vrintn.f64 d2, d5
+T32 feb9b944 220e0	vrintn.f16 s22, s8
 T32 feb98a41 2fb88	vrintn.f32 s16, s2
 T32 fef9fa41 4098	vrintn.f32 s31, s2
 T32 fef98a62 26310	vrintn.f32 s17, s5
+A32 f3f687a2 10324	vrintp.f16 d24, d18
 T32 fff66789 56758	vrintp.f16 d22, d9
+A32 fefa3b4e 24330	vrintp.f64 d19, d14
+A32 feba1b4a 59cb4	vrintp.f64 d1, d10
+A32 fefa096b 42ae8	vrintp.f16 s1, s23
+T32 fefa2b42 49b68	vrintp.f64 d18, d2
+T32 feba7b68 d7e0	vrintp.f64 d7, d24
+T32 fefaba66 12290	vrintp.f32 s23, s13
+T32 fefa5a68 aeec0	vrintp.f32 s11, s17
 A32 eeb6db4f 808	vrintr.f64 d13, d15
 A32 eeb60b46 3d74	vrintr.f64 d0, d6
 A32 eef62b65 106c4	vrintr.f64 d18, d21
@@ -5266,8 +5527,11 @@ T32 eeb64b4b 2e600	vrintr.f64 d4, d11
 T32 eef65940 10a70	vrintr.f16 s11, s0
 T32 eef6b940 35108	vrintr.f16 s23, s0
 T32 eeb6fa63 70560	vrintr.f32 s30, s7
+A32 f3b664a0 1b3c	vrintx.f16 d6, d16
+A32 f3ba6483 8ee4	vrintx.f32 d6, d3
 A32 f3fa64cc ea9c	vrintx.f32 q11, q6
 T32 fff664a1 47000	vrintx.f16 d22, d17
+T32 ffb6a4c6 96130	vrintx.f16 q5, q3
 A32 eeb7db6f 250	vrintx.f64 d13, d31
 A32 eeb7fb43 3fcc	vrintx.f64 d15, d3
 A32 eeb73b4e 4840	vrintx.f64 d3, d14
@@ -5278,9 +5542,11 @@ A32 eef7ba63 304e4	vrintx.f32 s23, s7
 A32 eeb73a60 372b8	vrintx.f32 s6, s1
 T32 eeb71b68 278	vrintx.f64 d1, d24
 T32 eef77b4c 54de0	vrintx.f64 d23, d12
+T32 eeb7094e 31d58	vrintx.f16 s0, s28
 T32 eeb7da6b 23a60	vrintx.f32 s26, s23
 T32 eef75a4e 28a08	vrintx.f32 s11, s28
 A32 f3f64585 1bdc	vrintz.f16 d20, d5
+A32 f3bac5ee 4a524	vrintz.f32 q6, q15
 T32 ffb6c580 39af0	vrintz.f16 d12, d0
 T32 ffba65a5 2e018	vrintz.f32 d6, d21
 T32 ffb6a5a7 3dc90	vrintz.f16 d10, d23
@@ -5341,7 +5607,11 @@ T32 ef9382d4 e9c8	vrshr.s64 q4, q2, #45
 T32 ffc8027a 17118	vrshr.u8 q8, q13, #8
 T32 efea02d0 20550	vrshr.s64 q8, q0, #22
 T32 ffe84256 24a40	vrshr.u32 q10, q3, #24
+A32 f3fb25ac 45b30	vrsqrte.f32 d18, d28
+A32 f3f795a2 4ea84	vrsqrte.f16 d25, d18
 A32 f3bb25ec 12f0c	vrsqrte.f32 q1, q14
+T32 fffb14a8 bb390	vrsqrte.u32 d17, d24
+T32 ffb76587 bea68	vrsqrte.f16 d6, d7
 A32 f2789f16 1934	vrsqrts.f16 d25, d8, d6
 A32 f22cff9a 7570	vrsqrts.f32 d15, d28, d10
 A32 f2644f1e c814	vrsqrts.f32 d20, d4, d14
@@ -5502,6 +5772,7 @@ A32 f3920a1d a40	vshll.u16 q0, d13, #2
 A32 f3b1ca30 27c8	vshll.u32 q6, d16, #17
 A32 f2d80a3c 4bcc	vshll.s16 q8, d28, #8
 A32 f29c4a12 4e14	vshll.s16 q2, d2, #12
+A32 f3fae309 3a878	vshll.i32 q15, d9, #32
 T32 ffd40a31 a0b0	vshll.u16 q8, d17, #4
 T32 ffb88a30 23988	vshll.u32 q4, d16, #24
 T32 efffaa3f 29388	vshll.s32 q13, d31, #31
@@ -5597,6 +5868,8 @@ T32 eef14be4 e050	vsqrt.f64 d20, d20
 T32 eeb19bc9 fd50	vsqrt.f64 d9, d9
 T32 eef11bc3 11700	vsqrt.f64 d17, d3
 T32 eeb10bc3 25130	vsqrt.f64 d0, d3
+T32 eeb169c4 10e60	vsqrt.f16 s12, s8
+T32 eeb109ee 6f7e8	vsqrt.f16 s0, s29
 T32 eeb19aed 15770	vsqrt.f32 s18, s27
 T32 eeb1bac8 15990	vsqrt.f32 s22, s16
 A32 f3ea4196 213b4	vsra.u64 d20, d6, #22
@@ -5649,6 +5922,7 @@ A32 f4c89454 151b4	vst1.16 {d25[1]}, [r8:16], r4
 A32 f48564c4 d4c	vst1.16 {d6[3]}, [r5], r4
 A32 f48e1441 32f0	vst1.16 {d1[1]}, [lr], r1
 A32 f48ce494 4500	vst1.16 {d14[2]}, [r12:16], r4
+A32 f4caf88f 40428	vst1.32 {d31[1]}, [r10]
 A32 f4cf183d d41c	vst1.32 {d17[0]}, [pc:32]!
 A32 f48f888d 26578	vst1.32 {d8[1]}, [pc]!
 A32 f4c5e830 30e34	vst1.32 {d30[0]}, [r5:32], r0
@@ -5766,6 +6040,8 @@ A32 f481a5a9 3a898	vst2.16 {d10[2], d12[2]}, [r1], r9
 A32 f481f511 e70	vst2.16 {d15[0], d16[0]}, [r1:32], r1
 A32 f48e15a1 3f04	vst2.16 {d1[2], d3[2]}, [lr], r1
 A32 f48465bb 4130	vst2.16 {d6[2], d8[2]}, [r4:32], r11
+A32 f488691f 2044	vst2.32 {d6[0], d7[0]}, [r8:64]
+A32 f4cf998f 2c498	vst2.32 {d25[1], d26[1]}, [pc]
 A32 f4c1d90d 5624	vst2.32 {d29[0], d30[0]}, [r1]!
 A32 f487890d 31a8c	vst2.32 {d8[0], d9[0]}, [r7]!
 A32 f48bd912 350c	vst2.32 {d13[0], d14[0]}, [r11:64], r2
@@ -5832,15 +6108,25 @@ T32 f9058372 9898	vst2.16 {d8, d9, d10, d11}, [r5:256], r2
 T32 f948c35c 11128	vst2.16 {d28, d29, d30, d31}, [r8:64], r12
 T32 f94993bb 14048	vst2.32 {d25, d26, d27, d28}, [r9:256], r11
 T32 f903e382 246b0	vst2.32 {d14, d15, d16, d17}, [r3], r2
+A32 f4ce520f 5b4c8	vst3.8 {d21[0], d22[0], d23[0]}, [lr]
 A32 f4c2420d 39fcc	vst3.8 {d20[0], d21[0], d22[0]}, [r2]!
 A32 f483f28a 21568	vst3.8 {d15[4], d16[4], d17[4]}, [r3], r10
 A32 f4c982c2 2bb1c	vst3.8 {d24[6], d25[6], d26[6]}, [r9], r2
 A32 f485422a 2084	vst3.8 {d4[1], d5[1], d6[1]}, [r5], r10
 A32 f4c142e8 2380	vst3.8 {d20[7], d21[7], d22[7]}, [r1], r8
+A32 f48f86ef 29dd0	vst3.16 {d8[3], d10[3], d12[3]}, [pc]
+A32 f48bc60f 3c200	vst3.16 {d12[0], d13[0], d14[0]}, [r11]
+A32 f4c2268d cf94	vst3.16 {d18[2], d19[2], d20[2]}, [r2]!
+A32 f48f060d 1c8f4	vst3.16 {d0[0], d1[0], d2[0]}, [pc]!
+A32 f484462d 35e34	vst3.16 {d4[0], d6[0], d8[0]}, [r4]!
+A32 f48fb66d 4730c	vst3.16 {d11[1], d13[1], d15[1]}, [pc]!
 A32 f4813624 35594	vst3.16 {d3[0], d5[0], d7[0]}, [r1], r4
 A32 f4cca6c3 1a30	vst3.16 {d26[3], d27[3], d28[3]}, [r12], r3
 A32 f4c5a604 1cb8	vst3.16 {d26[0], d27[0], d28[0]}, [r5], r4
 A32 f486262c 2824	vst3.16 {d2[0], d4[0], d6[0]}, [r6], r12
+A32 f48d7acf 3ab20	vst3.32 {d7[1], d9[1], d11[1]}, [sp]
+A32 f4870acd d4c0	vst3.32 {d0[1], d2[1], d4[1]}, [r7]!
+A32 f4cf1a0d dbe0	vst3.32 {d17[0], d18[0], d19[0]}, [pc]!
 A32 f480ea02 f7c	vst3.32 {d14[0], d15[0], d16[0]}, [r0], r2
 A32 f4c42a06 b7e8	vst3.32 {d18[0], d19[0], d20[0]}, [r4], r6
 A32 f4c86ac3 bfd8	vst3.32 {d22[1], d24[1], d26[1]}, [r8], r3
@@ -5890,6 +6176,10 @@ T32 f94a1481 2ab0	vst3.32 {d17, d18, d19}, [r10], r1
 T32 f9059492 26488	vst3.32 {d9, d10, d11}, [r5:64], r2
 T32 f90e0414 3b090	vst3.8 {d0, d1, d2}, [lr:64], r4
 T32 f9489412 3d1f0	vst3.8 {d25, d26, d27}, [r8:64], r2
+A32 f4c0b34f 1df0	vst4.8 {d27[2], d28[2], d29[2], d30[2]}, [r0]
+A32 f48293cf 1c678	vst4.8 {d9[6], d10[6], d11[6], d12[6]}, [r2]
+A32 f48e33df 1fd30	vst4.8 {d3[6], d4[6], d5[6], d6[6]}, [lr:32]
+A32 f48e133f 2bef4	vst4.8 {d1[1], d2[1], d3[1], d4[1]}, [lr:32]
 A32 f4c2b3fd 49a8	vst4.8 {d27[7], d28[7], d29[7], d30[7]}, [r2:32]!
 A32 f4c953dd 618c	vst4.8 {d21[6], d22[6], d23[6], d24[6]}, [r9:32]!
 A32 f4c2837d 12134	vst4.8 {d24[3], d25[3], d26[3], d27[3]}, [r2:32]!
@@ -5965,37 +6255,37 @@ T32 f942b077 ca28	vst4.16 {d27, d28, d29, d30}, [r2:256], r7
 T32 f9473132 10a58	vst4.8 {d19, d21, d23, d25}, [r7:256], r2
 T32 f90e2156 195f0	vst4.16 {d2, d4, d6, d8}, [lr:64], r6
 A32 8d2d9b08 2f74	vpushhi {d9, d10, d11, d12}
-A32 0d2e7bca 7564	vstmdbeq lr!, {d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 0d66ebc0 87a4	vstmdbeq r6!, {d30, d31}
-A32 0d256ba2 1031c	vstmdbeq r5!, {d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 1d6d2a93 de4	vpushne {s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-A32 1d617a4c 100c	vstmdbne r1!, {s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-A32 cd607afd 1730	vstmdbgt r0!, {s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-A32 5d2f0ae7 2670	vstmdbpl pc!, {s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed2c7b8e 9210	vstmdb r12!, {d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed2a3bf2 a188	vstmdb r10!, {d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed2a9bea 14218	vstmdb r10!, {d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed668ba0 1f138	vstmdb r6!, {d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ed606a1a 5940	vstmdb r0!, {s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed2baa52 ed68	vstmdb r11!, {s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed627ac8 14090	vstmdb r2!, {s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ed6aeae5 1aa50	vstmdb r10!, {s29, s30, s31}
-A32 7cc95bc2 9d0	vstmiavc r9, {d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-A32 9ce15b4a 2b24	vstmials r1!, {d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+A32 ad295b14 ce40	vstmdbge r9!, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14}
+A32 bd671b0a 1a5a4	vstmdblt r7!, {d17, d18, d19, d20, d21}
+A32 ed27bb12 49c	vstmdb r7!, {d11, d12, d13, d14, d15, d16, d17, d18, d19}
+A32 2d228a0c 20b68	vstmdbhs r2!, {s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27}
+A32 5d66ba09 216bc	vstmdbpl r6!, {s23, s24, s25, s26, s27, s28, s29, s30, s31}
+A32 4d258a07 21e10	vstmdbmi r5!, {s16, s17, s18, s19, s20, s21, s22}
+A32 5d620a06 55014	vstmdbpl r2!, {s1, s2, s3, s4, s5, s6}
+T32 ed205b1c 6f918	vstmdb r0!, {d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18}
+T32 ed289b02 76118	vstmdb r8!, {d9}
+T32 ed688b0a 83bc0	vstmdb r8!, {d24, d25, d26, d27, d28}
+T32 ed2f1b18 bff28	vstmdb pc!, {d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12}
+T32 ed651a15 31c08	vstmdb r5!, {s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23}
+T32 ed6d0a19 10a0	vpush {s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25}
+T32 ed645a0c 59d8	vstmdb r4!, {s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22}
+T32 ed6caa06 fb28	vstmdb r12!, {s21, s22, s23, s24, s25, s26}
+A32 6ca7eb1c 7508	vstmiavs r7!, {d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27}
+A32 2cc67b0e 2951c	vstmiahs r6, {d23, d24, d25, d26, d27, d28, d29}
 A32 7cc68b06 3bd8	vstmiavc r6, {d24, d25, d26}
 A32 0c842b06 9e98	vstmiaeq r4, {d2, d3, d4}
-A32 3ccb5ac2 1ac8	vstmialo r11, {s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
+A32 ece99a05 2743c	vstmia r9!, {s19, s20, s21, s22, s23}
+A32 7cc84a10 2a390	vstmiavc r8, {s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24}
+A32 cca48a01 3a738	vstmiagt r4!, {s16}
 A32 ecadaa04 30c4	vstmia sp!, {s20, s21, s22, s23}
-A32 7ca8cabe 42f0	vstmiavc r8!, {s24, s25, s26, s27, s28, s29, s30, s31}
-A32 8ce73a56 4ff4	vstmiahi r7!, {s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ecaf7bd0 4dc0	vstmia pc!, {d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
+T32 eccc2b06 16d88	vstmia r12, {d18, d19, d20}
+T32 ecaa8b18 89650	vstmia r10!, {d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19}
+T32 ecab0b0a 8cfe8	vstmia r11!, {d0, d1, d2, d3, d4}
 T32 eca6bb20 a8f8	vstmia r6!, {d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26}
-T32 ecae2bd2 ec18	vstmia lr!, {d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ec84cbfe 135c8	vstmia r4, {d12, d13, d14, d15, d16, d17, d18, d19, d20, d21, d22, d23, d24, d25, d26, d27, d28, d29, d30, d31}
-T32 ecc9ea1f 27b0	vstmia r9, {s29, s30, s31}
-T32 ec8a8ac4 3060	vstmia r10, {s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ece03a52 3198	vstmia r0!, {s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
-T32 ec8b3aa1 b260	vstmia r11, {s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25, s26, s27, s28, s29, s30, s31}
+T32 eca61a02 5a788	vstmia r6!, {s2, s3}
+T32 ecee1a0c 7a9b0	vstmia lr!, {s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14}
+T32 ec8a7a04 888a0	vstmia r10, {s14, s15, s16, s17}
+T32 ec820a07 8b08	vstmia r2, {s0, s1, s2, s3, s4, s5, s6}
 A32 dd0c8b94 590	vstrle d8, [r12, #-592]
 A32 ed491ba5 1c0c	vstr d17, [r9, #-660]
 A32 9dc3eb68 32e0	vstrls d30, [r3, #416]
@@ -6113,6 +6403,8 @@ T32 feca8dd1 32918	vsudot.u8 q12, q13, d1[0]
 T32 fe882dfd 6fda8	vsudot.u8 q1, q12, d13[1]
 T32 fe8acdf7 6f8b8	vsudot.u8 q6, q13, d7[1]
 A32 f3f24009 35084	vswp d20, d9
+T32 fff2d025 aa018	vswp d29, d21
+T32 ffb2604e 8e658	vswp q3, q7
 A32 f3b8f98e 4c80	vtbl.8 d15, {d24, d25}, d14
 A32 f3f98a86 1498	vtbl.8 d24, {d25, d26, d27}, d6
 A32 f3fa2a8b 1d78	vtbl.8 d18, {d26, d27, d28}, d11
@@ -6153,6 +6445,10 @@ A32 fc619d9f 671c	vudot.u8 d25, d17, d15
 A32 fc2a8dbc 9b68	vudot.u8 d8, d26, d28
 A32 fc653d3e 9cd8	vudot.u8 d19, d5, d30
 A32 fc6fdd34 1181c	vudot.u8 d29, d15, d20
+A32 fc6e2d5a 5e0f0	vudot.u8 q9, q7, q5
+A32 fc648df4 19ec	vudot.u8 q12, q10, q10
+A32 fc264d54 25f44	vudot.u8 q2, q3, q2
+A32 fc2e6dde 3d658	vudot.u8 q3, q15, q7
 T32 fc284d1a 2d1e0	vudot.u8 d4, d8, d10
 T32 fc67cd1f 6d78	vudot.u8 d28, d7, d15
 T32 fc28ed9b 15258	vudot.u8 d14, d24, d11
@@ -6182,6 +6478,10 @@ A32 fce05d86 d46c	vusdot.s8 d21, d16, d6
 A32 fceefd8e 20c	vusdot.s8 d31, d30, d14
 A32 fca91d8e 624	vusdot.s8 d1, d25, d14
 A32 fca4dd22 2dfc	vusdot.s8 d13, d4, d18
+A32 fca60d64 f640	vusdot.s8 q0, q3, q10
+A32 fcee2dea 1d528	vusdot.s8 q9, q15, q13
+A32 fcac4dea 295b4	vusdot.s8 q2, q14, q13
+A32 fce26dca 45418	vusdot.s8 q11, q9, q5
 T32 fce1cd2a 32a30	vusdot.s8 d28, d1, d26
 T32 fca68d09 4be20	vusdot.s8 d8, d6, d9
 T32 fce91da5 4060	vusdot.s8 d17, d25, d21
@@ -6207,6 +6507,10 @@ T32 fca24c64 3a750	vusmmla.s8 q2, q1, q10
 T32 fcec0c6e 3feb8	vusmmla.s8 q8, q6, q15
 A32 f3f2510b 1900c	vuzp.8 d21, d11
 T32 fff6d124 72a20	vuzp.16 d29, d20
+T32 fff60162 3dd58	vuzp.16 q8, q9
+A32 f3b661a3 ae20	vzip.16 d6, d19
+A32 f3b2b18e df30	vzip.8 d11, d14
+A32 f3f2e186 562cc	vzip.8 d30, d6
 T32 ffb2a18a 4d7b8	vzip.8 d10, d10
 T16 0000bf30 16ca6	wfi
 T16 0000bf30 16ca6	wfi

@@ -5,6 +5,7 @@
 
 use turbonop_global_alloc as _;
 
+mod corrections;
 mod decode;
 mod encode;
 mod golden;

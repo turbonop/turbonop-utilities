@@ -797,7 +797,41 @@ fn x86(data: &[u8], _: &Scratch) {
                         i.register_accesses().count(),
                     );
                     let _ = i.memory_accesses(at as u64).count();
-                    at += i.len().max(1);
+                    // Its machine instruction encodes back to it, exactly;
+                    // edited (its last operand given the next bytes as an
+                    // immediate), it encodes or says why.
+                    use turbonop_isa::Encode as _;
+                    let x86 = turbonop_x86::X86::with_default_features(mode);
+                    let place = at as u64;
+                    let mut m = x86.machine_instruction(&(), &i, place, &turbonop_isa::Numeric);
+                    let mut out = [0u8; 15];
+                    let encoded =
+                        x86.encode(&(), &m, place, &turbonop_isa::Numeric, &mut out, |_| {});
+                    let len = i.len();
+                    assert!(
+                        encoded.is_ok_and(|e| e.len() == len) && out[..len] == data[at..at + len],
+                        "{mode:?} {:02x?}: encoded {encoded:?}",
+                        &data[at..at + len]
+                    );
+                    if let Some(n) = data.get(at + len..at + len + 8)
+                        && let Some(k) = m.operand_count().checked_sub(1)
+                    {
+                        let value =
+                            i64::from_le_bytes([n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]]);
+                        let edited = turbonop_x86::ImmediateOperand::new(value, n[0] & 0x0F);
+                        if m.set_operand(k, edited.into()).is_ok() {
+                            let _ = x86.encode(
+                                &(),
+                                &m,
+                                place,
+                                &turbonop_isa::Unresolved,
+                                &mut out,
+                                |_| {},
+                            );
+                            let _ = x86.lengths(&(), &m);
+                        }
+                    }
+                    at += len.max(1);
                 }
                 Err(_) => at += 1,
             }
@@ -1388,7 +1422,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "x86",
-        about: "the x86 decoder and formatter, in 16-, 32-, and 64-bit modes",
+        about: "the x86 decoder, formatter, and encoder, in 16-, 32-, and 64-bit modes",
         seeds: is_code,
         run: x86,
     },

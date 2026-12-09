@@ -521,11 +521,14 @@ impl X86 {
             Ok((_, p)) => (p.os, p.asz),
             Err(_) => (m.operand_size, m.address_size),
         };
-        if let Some(form) = m
-            .encoding
-            .form()
-            .or_else(|| canonical.as_ref().ok().map(|(_, p)| p.form))
-            && let Ok(plan) = self.fit(m, form, values, Some(sizes))
+        // (The canonical form's own plan, where it is the form chosen.)
+        let plan = match (m.encoding.form(), &canonical) {
+            (None, Ok((_, p))) => Ok(*p),
+            (Some(form), Ok((_, p))) if form == p.form => Ok(*p),
+            (Some(form), _) => self.fit(m, form, values, Some(sizes)),
+            (None, Err(e)) => Err(*e),
+        };
+        if let Ok(plan) = plan
             && let Some(plan) = apply(plan, &m.encoding, values, place)
             && let Ok(e) = emit(&plan, m.numbers(), values, place)
             && self.verify(m, &plan, &e, place)
@@ -572,11 +575,17 @@ impl X86 {
         // (Of equals, the first: forms are in order of preference.)
         ranked.sort_unstable();
         for &(_, _, form) in ranked.iter() {
-            if let Ok(plan) = self.fit(m, form, values, None)
-                && let Ok(e) = emit(&plan, m.numbers(), values, place)
-                && self.verify(m, &plan, &e, place)
-            {
-                return Ok((e, plan));
+            // (A later plan of the form, where the first decodes as
+            // another.)
+            for nth in 0..4 {
+                let Ok(plan) = self.fit_nth(m, form, values, None, nth) else {
+                    break;
+                };
+                if let Ok(e) = emit(&plan, m.numbers(), values, place)
+                    && self.verify(m, &plan, &e, place)
+                {
+                    return Ok((e, plan));
+                }
             }
         }
         Err(error)
@@ -588,10 +597,15 @@ impl X86 {
         let Ok(i) = decode::decode_with(&e.bytes[..usize::from(e.len)], self) else {
             return false;
         };
+        let (os, asz) = sizes_matter(plan.form);
+        let memory = m
+            .operands()
+            .iter()
+            .any(|o| matches!(o, MachineOperand::Memory(_)));
         if i.form != plan.form
             || i.len != e.len
-            || (sizes_by_prefixes(&i) && decoded_size(&i) != plan.os)
-            || i.address_size() != plan.asz
+            || (os && sizes_by_prefixes(&i) && decoded_size(&i) != plan.os)
+            || ((asz || memory) && i.address_size() != plan.asz)
         {
             return false;
         }
@@ -609,6 +623,19 @@ impl X86 {
         values: &[Value; 2],
         sizes: Option<(u8, u8)>,
     ) -> Result<Plan, EncodeError> {
+        self.fit_nth(m, form, values, sizes, 0)
+    }
+
+    /// The same, the `nth` plan that does (where an earlier one decodes as
+    /// another form: F3 and 66 before `90`).
+    fn fit_nth(
+        &self,
+        m: &MachineInstruction,
+        form: u16,
+        values: &[Value; 2],
+        sizes: Option<(u8, u8)>,
+        mut nth: usize,
+    ) -> Result<Plan, EncodeError> {
         let e = ENTRIES
             .get(usize::from(form))
             .ok_or(EncodeError::InvalidOperands)?;
@@ -622,6 +649,9 @@ impl X86 {
         }
         let (map, _) = FORM_OPCODES[usize::from(form)];
         let scheme = scheme(usize::from(map));
+        // The sizes asked for count where the form's meaning depends on
+        // them.
+        let matters = sizes_matter(form);
         // The address size: the memory operands', else as asked, else the
         // mode's.
         let mut asz = m.address_size;
@@ -633,14 +663,28 @@ impl X86 {
                 asz = mo.address_size;
             }
         }
-        if asz == 0 {
-            asz = sizes.map_or(mode_size(mode), |s| s.1);
-        }
-        let asz_ok = match mode {
-            Mode::Bits64 => matches!(asz, 4 | 8),
-            _ => matches!(asz, 2 | 4),
+        let asz_ok = |asz: u8| {
+            e.asz & size_bit(asz) != 0
+                && match mode {
+                    Mode::Bits64 => matches!(asz, 4 | 8),
+                    _ => matches!(asz, 2 | 4),
+                }
         };
-        if !asz_ok || e.asz & size_bit(asz) == 0 {
+        if asz == 0 {
+            // (The form may fix it: `jcxz`'s is 16 bits.)
+            let preferred = match sizes {
+                Some((_, asz)) if matters.1 => asz,
+                _ => mode_size(mode),
+            };
+            let other = match (mode, preferred) {
+                (Mode::Bits64, 8) => 4,
+                (Mode::Bits64, _) => 8,
+                (_, 2) => 4,
+                _ => 2,
+            };
+            asz = if asz_ok(preferred) { preferred } else { other };
+        }
+        if !asz_ok(asz) {
             return Err(EncodeError::InvalidOperands);
         }
         let embedded = m.rounding.is_some() || m.suppress_all_exceptions;
@@ -677,13 +721,14 @@ impl X86 {
                     // (The operand size asked for: VEX's, EVEX's, and
                     // XOP's W is its own.)
                     let wanted = match sizes {
-                        Some((os, _)) if scheme == Scheme::Legacy || apx => os,
+                        Some((os, _)) if matters.0 && (scheme == Scheme::Legacy || apx) => os,
                         _ => m.operand_size,
                     };
                     if (wanted != 0 && wanted != effective) || e.os & size_bit(os) == 0 {
                         continue;
                     }
                     match self.fit_with(m, form, e, os, asz, l, w, has_66, values) {
+                        Ok(_) if nth > 0 => nth -= 1,
                         Ok(mut p) => {
                             p.os = effective;
                             return Ok(p);
@@ -2283,6 +2328,39 @@ fn same_meaning(expected: &MachineInstruction, decoded: &MachineInstruction) -> 
     })
 }
 
+/// Whether form `e`'s meaning depends on its operand size, and on its
+/// address size, where its operands don't say them: an operand or an
+/// implicit one of that size, a branch's target's width; an implicit
+/// address (a memory operand says its own).
+pub(crate) fn sizes_matter(form: u16) -> (bool, bool) {
+    use crate::spec::{ImpKind, Size};
+    let Some(e) = ENTRIES.get(usize::from(form)) else {
+        return (true, true);
+    };
+    let by_size = |s: Size| matches!(s, Size::V | Size::Z4 | Size::P | Size::Pair);
+    let mut os = specs(e).iter().any(|s| {
+        by_size(s.size)
+            || by_size(s.msize)
+            || matches!(s.loc, Loc::Rel | Loc::ImmSx | Loc::ImmSx8 | Loc::FarPtr)
+    });
+    // (A memory operand says its own.)
+    let mut asz = specs(e)
+        .iter()
+        .any(|s| s.size == Size::A || s.msize == Size::A);
+    if let Some(a) = crate::tables::ACCESS.get(usize::from(form)) {
+        let start = usize::from(a.implicit);
+        let end = start + usize::from(a.implicit_len);
+        for imp in crate::tables::IMPLICIT.get(start..end).unwrap_or(&[]) {
+            match imp.kind {
+                ImpKind::GprOs | ImpKind::Push | ImpKind::Pop => os = true,
+                ImpKind::GprAs | ImpKind::MemAt => asz = true,
+                _ => {}
+            }
+        }
+    }
+    (os, asz)
+}
+
 /// Whether an instruction encoded so says its operand size only by
 /// prefixes (66, REX.W, APX's pp): not VEX, EVEX, or XOP's W.
 fn sizes_by_prefixes(i: &EncodedInstruction) -> bool {
@@ -2418,21 +2496,31 @@ impl Encode for X86 {
         // The sizes, where the canonical encoding of the operands has
         // others.
         let (os, asz) = (decoded_size(i), i.address_size());
+        let (os_matters, asz_matters) = sizes_matter(form);
+        let os_matters = os_matters && sizes_by_prefixes(i);
         let canonical = self.select(&m, &values, place).ok().map(|(_, p)| p);
-        let canonical = if canonical.is_none_or(|p| p.os != os || p.asz != asz) {
-            if sizes_by_prefixes(i) && canonical.is_none_or(|p| p.os != os) {
+        let canonical = if canonical
+            .is_none_or(|p| (os_matters && p.os != os) || (asz_matters && p.asz != asz))
+        {
+            if os_matters && canonical.is_none_or(|p| p.os != os) {
                 m.operand_size = os;
             }
-            if canonical.is_none_or(|p| p.asz != asz) {
+            if asz_matters && canonical.is_none_or(|p| p.asz != asz) {
                 m.address_size = asz;
             }
             self.select(&m, &values, place).ok().map(|(_, p)| p)
         } else {
             canonical
         };
+        // The form's plan has the sizes decoded where they matter.
+        let sizes = (os, asz);
         let canonical_form = canonical.map(|p| p.form);
-        let Ok(plan) = self.fit(&m, form, &values, Some((os, asz))) else {
-            return m;
+        let plan = match canonical {
+            Some(p) if p.form == form => p,
+            _ => match self.fit(&m, form, &values, Some(sizes)) {
+                Ok(p) => p,
+                Err(_) => return m,
+            },
         };
         let mut choices = X86::choices(i, plan, &values);
         if canonical_form != Some(form) {

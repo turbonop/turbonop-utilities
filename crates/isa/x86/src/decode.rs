@@ -155,6 +155,15 @@ impl Config {
         config
     }
 
+    /// Whether form `e`'s ISA set, for the variant of it of vector length
+    /// `vector_length` (16 for none) or with ND or NF, is allowed.
+    #[inline]
+    pub(crate) fn allows_form(&self, e: &Entry, vector_length: u16, nd_or_nf: bool) -> bool {
+        self.allows(
+            ISA_ROWS[usize::from(e.isa & spec::ISA_ROW)][isa_variant(e, vector_length, nd_or_nf)],
+        )
+    }
+
     /// Whether ISA set `set` (an index) is allowed.
     #[inline]
     fn allows(&self, set: u16) -> bool {
@@ -202,19 +211,19 @@ fn short(needed: usize) -> DecodeError {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ModRm {
-    md: u8,
-    reg: u8,
-    rm: u8,
+    pub md: u8,
+    pub reg: u8,
+    pub rm: u8,
     // Memory form:
-    base: Option<u8>,
-    index: Option<u8>,
-    scale: u8,
-    displacement: i64,
-    displacement_size: u8,
-    rip: bool,
+    pub base: Option<u8>,
+    pub index: Option<u8>,
+    pub scale: u8,
+    pub displacement: i64,
+    pub displacement_size: u8,
+    pub rip: bool,
     /// The SIB index field (with extensions), even when it means "none":
     /// VSIB uses it unconditionally.
-    sib_index: Option<u8>,
+    pub sib_index: Option<u8>,
 }
 
 /// The decoder, for a configuration with no quirks (`PLAIN`), or any.
@@ -615,41 +624,12 @@ impl<'a, const PLAIN: bool> Decoder<'a, PLAIN> {
         // (In APX's EVEX forms, EVEX.pp = 66 is the operand-size prefix.)
         let has_66 = self.has_66
             || (self.encoding == Encoding::Evex && self.pp == 1 && e.attrs & attr::APX != 0);
-        has_66
-            && (e.pfx != 2 || e.attrs & attr::OS66 != 0)
-            && e.attrs & (attr::NO66 | attr::NO_OS16) == 0
+        operand_size_prefix(e, has_66)
     }
 
     /// The operand size in bytes for this entry.
     fn operand_size(&self, e: &Entry) -> u8 {
-        let os16 = self.opsize_prefix(e);
-        match self.mode {
-            Mode::Bits64 => {
-                if e.attrs & attr::F64 != 0 || self.w {
-                    8
-                } else if os16 {
-                    2
-                } else if e.attrs & attr::D64 != 0 {
-                    8
-                } else {
-                    4
-                }
-            }
-            Mode::Bits32 => {
-                if os16 {
-                    2
-                } else {
-                    4
-                }
-            }
-            Mode::Bits16 => {
-                if os16 {
-                    4
-                } else {
-                    2
-                }
-            }
-        }
+        operand_size(self.mode, e, self.opsize_prefix(e), self.w)
     }
 
     fn matches(&self, e: &Entry) -> bool {
@@ -1297,8 +1277,50 @@ fn read_modrm(
     Ok(m)
 }
 
+/// Whether an operand-size prefix (66, or APX's EVEX.pp of 66: `has_66`)
+/// changes form `e`'s operand size.
+#[inline]
+pub(crate) fn operand_size_prefix(e: &Entry, has_66: bool) -> bool {
+    has_66
+        && (e.pfx != 2 || e.attrs & attr::OS66 != 0)
+        && e.attrs & (attr::NO66 | attr::NO_OS16) == 0
+}
+
+/// Form `e`'s operand size in bytes in `mode`, with the operand-size
+/// prefix applying (`os16`) or not, and with W or not.
+#[inline]
+pub(crate) fn operand_size(mode: Mode, e: &Entry, os16: bool, w: bool) -> u8 {
+    match mode {
+        Mode::Bits64 => {
+            if e.attrs & attr::F64 != 0 || w {
+                8
+            } else if os16 {
+                2
+            } else if e.attrs & attr::D64 != 0 {
+                8
+            } else {
+                4
+            }
+        }
+        Mode::Bits32 => {
+            if os16 {
+                2
+            } else {
+                4
+            }
+        }
+        Mode::Bits16 => {
+            if os16 {
+                4
+            } else {
+                2
+            }
+        }
+    }
+}
+
 /// The width (in bytes) a relative branch's target is truncated to.
-fn relative_width(mode: Mode, opsize_prefix: bool, w: bool, os: u8) -> u8 {
+pub(crate) fn relative_width(mode: Mode, opsize_prefix: bool, w: bool, os: u8) -> u8 {
     // In 64-bit mode an operand-size prefix truncates the target to
     // 16 bits (as AMD processors do, and as dumpbin shows it), though
     // rel32 branches still read four bytes.
@@ -1340,9 +1362,33 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    /// One with these sizes (for the encoder: only its sizes are read).
+    pub(crate) fn of_sizes(os: u8, asz: u8, vl: u16, w64: bool) -> Self {
+        Context {
+            is64: false,
+            is_evex: false,
+            os,
+            asz,
+            vl,
+            elem: 4,
+            w64,
+            rex_byte_regs: false,
+            r: 0,
+            x: 0,
+            b: 0,
+            vvvv: 0,
+            segment: None,
+            broadcast: false,
+            modrm: ModRm::default(),
+            opcode: 0,
+            vex: false,
+            relative_width: 0,
+        }
+    }
+
     /// An instruction's (of form `e`), from what decoding it found: its
     /// context, and where its immediates start.
-    fn of(i: &EncodedInstruction, e: &Entry) -> (Self, usize) {
+    pub(crate) fn of(i: &EncodedInstruction, e: &Entry) -> (Self, usize) {
         let encoding = i.encoding();
         let is64 = i.mode() == Mode::Bits64;
         let ext = i.extension;
@@ -1406,7 +1452,7 @@ impl Context {
 
     /// A general-purpose register's size in bytes, for an operand of `size`.
     #[inline]
-    fn gpr_size(&self, size: Size) -> u8 {
+    pub(crate) fn gpr_size(&self, size: Size) -> u8 {
         match size {
             Size::B => 1,
             Size::W => 2,
@@ -1428,7 +1474,7 @@ impl Context {
 
     /// A vector register's width in bytes, for an operand of `size`.
     #[inline]
-    fn vec_width(&self, size: Size) -> u16 {
+    pub(crate) fn vec_width(&self, size: Size) -> u16 {
         let vl = self.vl;
         match size {
             Size::X => 16,
@@ -1443,7 +1489,7 @@ impl Context {
     }
 
     /// The memory size of an operand of `size`.
-    fn mem_size(&self, size: Size) -> MemorySize {
+    pub(crate) fn mem_size(&self, size: Size) -> MemorySize {
         let vl = self.vl;
         match size {
             Size::None => MemorySize::None,
@@ -1709,7 +1755,7 @@ fn operands<const BUILD: bool>(
                 moffs: false,
             }),
             Loc::Fixed => {
-                let class = fixed_class(spec.fixed >> 8);
+                let class = fixed_register_class(spec.fixed >> 8);
                 Operand::Register(Register::new(class, (spec.fixed & 0xFF) as u8))
             }
             Loc::FixedGpr => {
@@ -1867,6 +1913,48 @@ pub(crate) fn operands_of(i: &EncodedInstruction) -> Operands {
         m.displacement *= i64::from(disp8_scale(e, c.vl, c.elem, c.broadcast));
     }
     Operands::new(ops, count as u8)
+}
+
+/// Where each operand's number is in an instruction's bytes, as (offset,
+/// size) (size 0: it has none; a far pointer's is its offset, its segment
+/// the two bytes after it), and where its `is4` byte is (0: none).
+pub(crate) fn number_fields(i: &EncodedInstruction) -> ([(u8, u8); 5], u8) {
+    let e = i.entry();
+    let (c, mut at) = Context::of(i, e);
+    let mut fields = [(0u8, 0u8); 5];
+    let mut is4 = 0;
+    let modrm_at = usize::from(i.opcode_at) + 1;
+    let displacement_at = modrm_at + 1 + usize::from(i.layout & layout::SIB != 0);
+    for (k, spec) in e.ops.iter().take_while(|s| s.loc != Loc::None).enumerate() {
+        let size = match spec.loc {
+            Loc::GprRm | Loc::Mem | Loc::MmxRm | Loc::VecRm | Loc::KRm | Loc::BndRm | Loc::Vsib
+                if c.modrm.md != 3 =>
+            {
+                fields[k] = (displacement_at as u8, c.modrm.displacement_size);
+                continue;
+            }
+            Loc::Imm | Loc::Rel => c.gpr_size(spec.size),
+            Loc::ImmSx8 | Loc::Imm2 => 1,
+            Loc::ImmSx => c.os.min(4),
+            Loc::Abs64 => 8,
+            Loc::Moffs => c.asz,
+            Loc::FarPtr => {
+                let size = c.os.min(4);
+                fields[k] = (at as u8, size);
+                at += usize::from(size) + 2;
+                continue;
+            }
+            Loc::VecIs4 => {
+                is4 = at as u8;
+                at += 1;
+                continue;
+            }
+            _ => continue,
+        };
+        fields[k] = (at as u8, size);
+        at += usize::from(size);
+    }
+    (fields, is4)
 }
 
 /// The target of a direct branch or call (at `address`), if any: read
@@ -2060,7 +2148,7 @@ struct Apx {
 /// Opcodes that are #UD with a REX2 prefix: those whose operand forms
 /// can't use it (relative branches, `moffs`, string and port I/O
 /// instructions, MSR and XSAVE-family instructions) and the escapes.
-fn rex2_invalid(map: usize, opcode: u8) -> bool {
+pub(crate) fn rex2_invalid(map: usize, opcode: u8) -> bool {
     if map == map::LEGACY {
         // (A1 is JMPABS; its table entry takes only REX2.W = 0.)
         // (And INT1, as LLVM has it.)
@@ -2087,7 +2175,7 @@ pub(crate) fn truncate(value: u64, size: u8) -> u64 {
     }
 }
 
-fn fixed_class(class: u16) -> RegisterClass {
+pub(crate) fn fixed_register_class(class: u16) -> RegisterClass {
     match class {
         0 => RegisterClass::Gpr8,
         1 => RegisterClass::Gpr8High,
@@ -2101,7 +2189,7 @@ fn fixed_class(class: u16) -> RegisterClass {
     }
 }
 
-fn is_jcc(m: Mnemonic) -> bool {
+pub(crate) fn is_jcc(m: Mnemonic) -> bool {
     use Mnemonic as M;
     // Branch hints (2E/3E) apply to relative jumps and loops.
     matches!(

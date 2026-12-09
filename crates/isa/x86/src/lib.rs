@@ -58,14 +58,18 @@
 use turbonop_global_alloc as _;
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 mod access;
 mod assignment;
 mod cpu;
 mod decode;
+mod encode;
 pub mod format;
 mod instruction;
 mod isa;
+mod machine;
 mod operand;
 mod register;
 #[allow(dead_code)]
@@ -90,8 +94,13 @@ mod tables {
 pub use access::{Access, FlagAccess, Flags, OperandAccess, OperandAccesses, RegisterSet};
 pub use cpu::{CpuModel, Feature, Features, IsaSet, UnknownName};
 pub use decode::{DecodeError, MAX_LENGTH, Mode, decode, decode_with};
+pub use encode::Field;
 pub use instruction::{EncodedInstruction, Encoding, Operands, Rounding, prefix};
 pub use isa::{Syntax, X86};
+pub use machine::{
+    EncodingChoices, ImmediateOperand, MAX_OPERANDS, MachineInstruction, MachineOperand,
+    MachineOperands, MemoryOperand, Number,
+};
 pub use operand::{Immediate, Memory, MemorySize, Operand, Relative};
 pub use register::{Register, RegisterClass};
 pub use tables::Mnemonic;

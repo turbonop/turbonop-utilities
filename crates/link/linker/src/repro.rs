@@ -117,11 +117,42 @@ fn key(path: &str) -> String {
 
 /// `path` made full as link.exe makes it (`GetFullPathNameW`: `.` and `..`
 /// resolved, separators made `\`, repeated ones folded).
+#[cfg(windows)]
 fn full_path(path: &Path) -> String {
     std::path::absolute(path)
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
+}
+
+/// `path` made full as link.exe would (elsewhere than Windows: `\` and
+/// `/` both separators, `.` and `..` resolved by their names alone).
+#[cfg(not(windows))]
+fn full_path(path: &Path) -> String {
+    let given = path.to_string_lossy().replace('\\', "/");
+    let whole = if given.starts_with('/') {
+        given
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        format!("{}/{given}", cwd.to_string_lossy())
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in whole.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// The file name at the end of `path`, after its last `\` or `/` (a
+/// link.exe path's, on any system).
+fn file_name_of(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// Whether the output at `output` is `/LINKREPROTARGET`'s `target`: its
@@ -210,9 +241,11 @@ impl Copies {
         if let Some(&i) = self.by_path.get(&path_key) {
             return self.files[i].name.clone();
         }
-        let file = from
-            .file_name()
-            .map_or_else(|| "file".to_owned(), |f| f.to_string_lossy().into_owned());
+        let from_text = from.to_string_lossy();
+        let file = match file_name_of(&from_text) {
+            "" => "file".to_owned(),
+            f => f.to_owned(),
+        };
         let mut name = file.clone();
         let mut n = 2;
         while self.names.contains(&name.to_lowercase()) {
@@ -266,7 +299,8 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
         if file.extension().is_none() {
             file.set_extension("lib");
         }
-        let file_name = file.file_name()?.to_string_lossy().to_lowercase();
+        let file_text = file.to_string_lossy().into_owned();
+        let file_name = file_name_of(&file_text).to_lowercase();
         reads
             .iter()
             .find(|r| match r {
@@ -278,9 +312,7 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
             .or_else(|| {
                 reads.iter().find(|r| {
                     !matches!(r, Read::TypeServer { .. })
-                        && r.path()
-                            .file_name()
-                            .is_some_and(|f| f.to_string_lossy().to_lowercase() == file_name)
+                        && file_name_of(&r.path().to_string_lossy()).to_lowercase() == file_name
                 })
             })
             .map(|r| r.path().to_path_buf())
@@ -296,9 +328,10 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
             Kind::Dropped => {}
             Kind::Kept => rsp.push(word.clone()),
             Kind::Output => {
-                let file = Path::new(v)
-                    .file_name()
-                    .map_or_else(|| v.to_owned(), |f| f.to_string_lossy().into_owned());
+                let file = match file_name_of(v) {
+                    "" => v.to_owned(),
+                    f => f.to_owned(),
+                };
                 rsp.push(format!("/{name}:{}", here(&file)));
             }
             Kind::Input => {

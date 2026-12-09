@@ -2243,6 +2243,24 @@ impl<'a> Image<'a> {
                 f.copy_from_slice(&((old & !0x00F0_0000) | bits).to_le_bytes());
             }
         }
+        // `/DEPENDENTLOADFLAG`: the load configuration's
+        // DependentLoadFlags, if its Size takes them in.
+        if let Some(flags) = self.r.config.dependent_load_flag
+            && let Some(g) = self.r.names.get(&b"_load_config_used"[..])
+            && let Some(rva) = self.rva_of(*g)
+        {
+            let is64 = self.r.config.machine.is_none_or(Machine::is_64);
+            let offset = if is64 { 0x4E } else { 0x36 };
+            let start = self.file_offset(rva) as usize;
+            let size = out
+                .get(start..start + 4)
+                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            if size >= offset + 2
+                && let Some(f) = out.get_mut(start + offset as usize..start + offset as usize + 2)
+            {
+                f.copy_from_slice(&flags.to_le_bytes());
+            }
+        }
         // /Brepro, as link.exe's IMAGE::Normalize does it: the SHA-256 of
         // the image with its time stamps (the file header's, each debug
         // directory entry's, the export directory's) and the PDB's GUID and

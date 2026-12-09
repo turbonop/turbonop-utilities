@@ -209,11 +209,20 @@ fn section_attributes() {
     assert_eq!(s.name, ".shared");
     assert_eq!(s.set, 0x4000_0000 | 0x8000_0000 | 0x1000_0000);
     assert_eq!(s.clear, 0);
-    let s = SectionAttributes::parse(".x,!W,ALIGN=64").unwrap();
-    assert_eq!((s.set, s.clear, s.align), (0, 0x8000_0000, Some(64)));
-    assert!(SectionAttributes::parse(".x,Q").is_err());
-    assert!(SectionAttributes::parse(".x,ALIGN=3").is_err());
-    assert!(SectionAttributes::parse("").is_err());
+    // (Not cached, not paged, `N`: taken, nothing set.)
+    let s = SectionAttributes::parse(".x,!WKPN").unwrap();
+    assert_eq!((s.set, s.clear, s.invalid), (0, 0x8000_0000, false));
+    // (Another letter, or `ALIGN=` in the letters' place or after them:
+    // taken here, LNK1137 if the image has the section.)
+    for v in [".x,Q", ".x,ALIGN=16"] {
+        let s = SectionAttributes::parse(v).unwrap();
+        assert!(s.invalid && !s.align_given, "{v}");
+    }
+    let s = SectionAttributes::parse(".x,R,align=16").unwrap();
+    assert!(s.invalid && s.align_given);
+    assert_eq!(s.given, ".x,R,align=16");
+    // (No name: LNK4039 for '', later.)
+    assert_eq!(SectionAttributes::parse(",R").unwrap().name, "");
 }
 
 #[test]
@@ -379,8 +388,8 @@ fn base_forms() {
     assert_eq!(
         d,
         [Diagnostic::Fatal(
-            1117,
-            "syntax error in option 'BASE:0x180000000,zz'".into()
+            1147,
+            "invalid number specified with option '/BASE:0x180000000,zz'".into()
         )]
     );
 }
@@ -410,13 +419,7 @@ fn repro_options() {
     assert!(clean("/NOLINKREPRO /LINKREPRO:rp").no_link_repro);
     // `/ONFAILREPRO` without a directory: link.exe's LNK1146.
     let (_, d) = config("/ONFAILREPRO a.obj");
-    assert_eq!(
-        d,
-        [Diagnostic::Fatal(
-            1146,
-            "no argument specified with option '/ONFAILREPRO'".into()
-        )]
-    );
+    assert_eq!(d, [Diagnostic::Missing("/ONFAILREPRO".into())]);
     let (c, d) = config("/PDBMAP:a.pdb a.obj");
     assert!(c.pdb_maps.is_empty());
     assert_eq!(
@@ -485,6 +488,99 @@ fn option_values_as_link_exe_reports_them() {
     );
     let c = clean(r"x x. sub\y a.lib b.obj");
     assert_eq!(c.inputs, ["x.obj", "x.", r"sub\y.obj", "a.lib", "b.obj"]);
+}
+
+/// Numbers as link.exe 14.52 reads and checks them, option by option
+/// (probed: each case's diagnostic link.exe's).
+#[test]
+fn option_numbers_as_link_exe_checks_them() {
+    let one = |line: &str| config(line).1;
+    let number = |o: &str| {
+        vec![Diagnostic::Fatal(
+            1147,
+            format!("invalid number specified with option '{o}'"),
+        )]
+    };
+    let extra = |o: &str| {
+        vec![Diagnostic::Warning(
+            4056,
+            format!("extra arguments ignored for option '{o}'"),
+        )]
+    };
+    // /IGNORE and /WX: each from 4000 to 4999, in any base.
+    for o in ["IGNORE", "WX"] {
+        for v in ["0", "3999", "5000", "04000", "4099,1", "4099,", "LNK4099"] {
+            let a = format!("/{o}:{v}");
+            assert_eq!(one(&a), number(&a), "{a}");
+        }
+        for v in ["4000", "4999", "0x1000", "4099,4217", "+4099"] {
+            assert_eq!(one(&format!("/{o}:{v}")), [], "{o}:{v}");
+        }
+        let a = format!("/{o}:,4099");
+        assert_eq!(one(&a), [Diagnostic::Missing(a.clone())]);
+    }
+    assert_eq!(clean("/IGNORE:4099,0x1000").ignore_warnings, [4099, 4096]);
+    assert_eq!(clean("/WX:4217").warnings_as_errors, Some(vec![4217]));
+    // /STACK and /HEAP: each part rounded up to 4; the reserve may be
+    // left out, the commit not.
+    let c = clean("/STACK:0x1001 /HEAP:,8");
+    assert_eq!((c.stack.0, c.heap.1), (0x1004, Some(8)));
+    assert_eq!(one("/STACK:4,"), number("/STACK:4,"));
+    assert_eq!(one("/STACK:08"), number("/STACK:08"));
+    // /VERSION: decimal parts, each at most 65535.
+    assert_eq!(clean("/VERSION:65535").version, (65535, 0));
+    assert_eq!(one("/VERSION:65536"), number("/VERSION:65536"));
+    assert_eq!(
+        one("/VERSION:1.2.3"),
+        [Diagnostic::Fatal(
+            1117,
+            "syntax error in option 'VERSION:1.2.3'".into()
+        )]
+    );
+    // Out of range, a warning and the default.
+    assert_eq!(
+        one("/TLBID:0x10000"),
+        [
+            Diagnostic::Warning(4220, "invalid '/TLBID' value 65536; assumed default".into()),
+            Diagnostic::Ignored("/TLBID:0x10000".into()),
+        ]
+    );
+    assert_eq!(
+        one("/CGTHREADS:65")[0],
+        Diagnostic::Warning(
+            4271,
+            "invalid '/CGTHREADS' value 65; supported thread count is [1-64]; assumed default to use 4 threads".into()
+        )
+    );
+    assert_eq!(
+        one("/PDBPAGESIZE:2048"),
+        [Diagnostic::Fatal(
+            1399,
+            "/PDBPAGESIZE value 0x00000800 must be 4096, 8192, 16384 or 32768".into()
+        )]
+    );
+    assert_eq!(
+        one("/PDBPAGESIZE:4096,1")[0],
+        extra("/PDBPAGESIZE:4096,1")[0]
+    );
+    // /EXPORTPADMIN: wrapping to 32 bits.
+    assert_eq!(clean("/EXPORTPADMIN:-1").export_pad_min, Some(u32::MAX));
+    assert_eq!(one("/EXPORTPADMIN:1,2"), extra("/EXPORTPADMIN:1,2"));
+    // /ALIGN: LNK4108 without /DRIVER; /SECTION's ALIGN=, its own.
+    assert_eq!(
+        one("/ALIGN:16"),
+        [Diagnostic::Warning(
+            4108,
+            "/ALIGN specified without /DRIVER; image may not run".into()
+        )]
+    );
+    assert_eq!(
+        one("/SECTION:.text,R,ALIGN=16"),
+        [Diagnostic::Warning(
+            4108,
+            "/SECTION:,,ALIGN= specified without /DRIVER; image may not run".into()
+        )]
+    );
 }
 
 /// `/INCREMENTAL` given with an option that rules it out is link.exe's

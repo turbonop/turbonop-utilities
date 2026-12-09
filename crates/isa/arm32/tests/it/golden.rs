@@ -1,16 +1,12 @@
 //! Every word in golden.txt (tools/arm32/oracle.py -golden: up to four
 //! words of each encoding, as llvm-objdump writes them) written the same.
 
-#![allow(clippy::cast_possible_truncation)]
-
-use turbonop_global_alloc as _;
-
 use turbonop_arm32::format::{Targets, format};
 use turbonop_arm32::{decode_a32, decode_t32};
 
 #[test]
 fn llvm_text() {
-    let golden = include_str!("golden.txt");
+    let golden = include_str!("../data/golden.txt");
     let mut wrong = Vec::new();
     let mut count = 0;
     for line in golden
@@ -32,7 +28,7 @@ fn llvm_text() {
         let got = got.split_whitespace().collect::<Vec<_>>().join(" ");
         count += 1;
         if got != want {
-            wrong.push(format!("{line}\n    got  {got} ({})", i.encoding.name()));
+            wrong.push(format!("{line}\n    got  {got} ({})", i.encoding().name()));
         }
     }
     assert!(count > 6000, "{count} words");

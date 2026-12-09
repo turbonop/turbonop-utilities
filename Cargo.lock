@@ -846,6 +846,7 @@ name = "turbonop-arm32"
 version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
+ "turbonop-isa",
 ]
 
 [[package]]
@@ -1291,6 +1292,7 @@ dependencies = [
 name = "turbonop-isa-code"
 version = "0.0.7"
 dependencies = [
+ "turbonop-arm32",
  "turbonop-global-alloc",
  "turbonop-isa",
 ]

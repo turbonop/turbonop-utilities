@@ -851,6 +851,74 @@ fn arm64(data: &[u8], _: &Scratch) {
     }
 }
 
+/// The A32 and T32 encoders: every instruction that decodes (A32 at each
+/// word, T32 at each halfword, in the IT blocks the bytes have) encodes
+/// back to its bytes, and canonically to bytes that decode to itself;
+/// moved, unresolved, and edited (its first operand given the next
+/// word's bits as an immediate), it encodes or says why.
+#[allow(clippy::cast_possible_truncation)]
+fn arm32_encode(data: &[u8], _: &Scratch) {
+    use turbonop_arm32::{A32, Encoding, MachineInstruction, MachineOperand, T32};
+    use turbonop_isa::{Encode, Numeric, Unresolved};
+    fn check<I: Encode<MachineInstruction = MachineInstruction>>(
+        isa: &I,
+        cx: &I::Context,
+        bytes: &[u8],
+        at: u64,
+        next: Option<&[u8]>,
+    ) {
+        let Ok(i) = isa.decode(cx, bytes, at) else {
+            return;
+        };
+        let m = isa.machine_instruction(cx, &i, at, &Numeric);
+        let mut out = [0u8; 4];
+        let e = isa
+            .encode(cx, &m, at, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{:02x?} doesn't encode back: {e}", I::bytes(&i)));
+        assert_eq!(I::bytes(&e), I::bytes(&i), "{m:?} encodes to other bytes");
+        let mut plain = m;
+        plain.set_encoding(Encoding::default());
+        let e = isa
+            .encode(cx, &plain, at, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{plain:?} doesn't encode canonically: {e}"));
+        let back = isa
+            .decode(cx, I::bytes(&e), at)
+            .map(|j| isa.machine_instruction(cx, &j, at, &Numeric));
+        assert_eq!(
+            back.ok(),
+            Some(plain),
+            "{plain:?}: canonically, another instruction"
+        );
+        let _ = isa.encode(
+            cx,
+            &m,
+            at.wrapping_add(0x10_0000),
+            &Numeric,
+            &mut out,
+            |_| {},
+        );
+        let _ = isa.encode(cx, &m, at, &Unresolved, &mut out, |_| {});
+        let _ = isa.lengths(cx, &m);
+        let mut edited = m;
+        if let Some(n) = next.and_then(|n| n.first_chunk::<4>()) {
+            let v = i64::from(i32::from_le_bytes(*n));
+            if edited.set_operand(0, MachineOperand::Immediate(v)).is_ok() {
+                let _ = isa.encode(cx, &edited, at, &Numeric, &mut out, |_| {});
+            }
+        }
+    }
+    let data = &data[..data.len().min(1 << 15)];
+    for (k, w) in data.as_chunks::<4>().0.iter().enumerate() {
+        let at = 0x1000_0000 + k as u64 * 4;
+        check(&A32, &(), w, at, data.get(4 * k + 4..));
+    }
+    let cx = turbonop_isa::Isa::context(&T32, data, 0x2000_0000);
+    for k in (0..data.len()).step_by(2) {
+        let at = 0x2000_0000 + k as u64;
+        check(&T32, &cx, &data[k..], at, data.get(k + 4..));
+    }
+}
+
 /// A32 and T32 (and Thumb functions' IT blocks): decoded and written,
 /// with branch targets at the top of the address space.
 #[allow(clippy::cast_possible_truncation)]
@@ -1347,6 +1415,12 @@ pub const TARGETS: &[Target] = &[
         about: "the AArch32 (A32 and T32) decoder and formatter",
         seeds: is_code,
         run: arm32,
+    },
+    Target {
+        name: "arm32-encode",
+        about: "the AArch32 (A32 and T32) encoders: exact and canonical round trips; machine instructions moved, unresolved, and edited",
+        seeds: is_code,
+        run: arm32_encode,
     },
     Target {
         name: "query",

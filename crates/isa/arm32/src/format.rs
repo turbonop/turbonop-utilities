@@ -29,7 +29,7 @@ pub fn format(i: &EncodedInstruction, addr: u64, targets: Targets) -> String {
 /// Where a direct branch or call (B, BL, BLX, CBZ, CBNZ) at `addr` goes;
 /// `None` for anything else.
 pub fn branch_target(i: &EncodedInstruction, addr: u64) -> Option<u64> {
-    let n = i.encoding.name();
+    let n = i.encoding().name();
     let branch = n.starts_with("B_")
         || n.starts_with("BL_i")
         || n.starts_with("CBZ")
@@ -44,7 +44,7 @@ pub fn branch_target(i: &EncodedInstruction, addr: u64) -> Option<u64> {
         it: None,
     };
     let offset = c.label_offset()?;
-    let pc = addr.wrapping_add(if i.thumb { 4 } else { 8 });
+    let pc = addr.wrapping_add(if i.thumb() { 4 } else { 8 });
     // (BLX from T32 lands on a word.)
     let pc = if n == "BL_i_T2" { pc & !3 } else { pc };
     Some(pc.wrapping_add_signed(offset) & 0xffff_ffff)
@@ -88,7 +88,7 @@ pub fn format_in_it(
     if c.alias(out) {
         return;
     }
-    let template = i.encoding.asm();
+    let template = i.encoding().asm();
     let t = template.as_bytes();
     // The mnemonic: its leading letters and digits, lowercased (LLVM's,
     // where it differs).
@@ -96,7 +96,7 @@ pub fn format_in_it(
         .iter()
         .position(|b| !b.is_ascii_alphanumeric())
         .unwrap_or(t.len());
-    match llvm_mnemonic(i.encoding.name()) {
+    match llvm_mnemonic(i.encoding().name()) {
         Some(m) => out.push_str(m),
         None => {
             for &b in &t[..end] {
@@ -104,14 +104,14 @@ pub fn format_in_it(
             }
             // (A T16 instruction outside an IT block, as LLVM takes it,
             // sets the flags where an S form of it is its alias.)
-            if i.thumb && i.size == 2 && it.is_none() && sets_flags_outside_it(i.encoding) {
+            if i.thumb() && i.size() == 2 && it.is_none() && sets_flags_outside_it(i.encoding()) {
                 out.push('s');
             }
         }
     }
     // (LLVM's `.w` goes after the condition: the template's `{<c>}`
     // comes first.)
-    let wide = i.thumb && i.size == 4 && llvm_wide(i.encoding.name());
+    let wide = i.thumb() && i.size() == 4 && llvm_wide(i.encoding().name());
     let mut pos = end;
     let before = out.len();
     if wide {
@@ -135,7 +135,7 @@ pub fn format_in_it(
     }
     c.seq(template, &mut pos, out, 0);
     // (LLVM writes comparisons with zero `#0`.)
-    if i.encoding.name().starts_with("VCMP") && out[before..].ends_with("#0.0") {
+    if i.encoding().name().starts_with("VCMP") && out[before..].ends_with("#0.0") {
         out.truncate(out.len() - 2);
     }
 }
@@ -151,7 +151,7 @@ fn reference_at(t: &str) -> Option<(usize, Option<&'static Rule>)> {
 }
 
 /// Whether a T16 encoding has an S form, preferred outside an IT block.
-fn sets_flags_outside_it(e: &crate::Encoding) -> bool {
+fn sets_flags_outside_it(e: &crate::EncodingDescription) -> bool {
     let base = crate::mnemonic_of(e.asm());
     e.aliases().iter().any(|a| {
         let m = crate::mnemonic_of(a);
@@ -294,7 +294,7 @@ fn llvm_mnemonic(name: &str) -> Option<&'static str> {
 
 /// The rotation LLVM would encode `imm` with (`getSOImmValRotate`): the
 /// smallest even right rotation that leaves it in the low 8 bits.
-fn canonical_rotation(imm: u32) -> u32 {
+pub(crate) fn canonical_rotation(imm: u32) -> u32 {
     if imm & !255 == 0 {
         return 0;
     }
@@ -396,7 +396,7 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn name(&self) -> &'static str {
-        self.i.encoding.name()
+        self.i.encoding().name()
     }
 
     /// The condition suffix (`eq`; none for always).
@@ -417,7 +417,7 @@ impl Ctx<'_> {
     fn alias(&self, out: &mut String) -> bool {
         let n = self.name();
         let f = |x: &str| self.field(x);
-        let wide = if self.i.thumb && self.i.size == 4 {
+        let wide = if self.i.thumb() && self.i.size() == 4 {
             ".w"
         } else {
             ""
@@ -580,7 +580,7 @@ impl Ctx<'_> {
                 }
                 true
             }
-            "UDF_A1" if self.i.word == 0xe7ff_defe => {
+            "UDF_A1" if self.i.word() == 0xe7ff_defe => {
                 out.push_str("trap");
                 true
             }
@@ -661,7 +661,7 @@ impl Ctx<'_> {
                 write_mod_imm(f("imm12").unwrap_or(0), out);
                 true
             }
-            _ if !self.i.thumb && n.contains("_l_A") && f("imm12").is_some()
+            _ if !self.i.thumb() && n.contains("_l_A") && f("imm12").is_some()
                 || n == "LDRD_l_A1"
                 || n == "LDRH_l_A1"
                 || n == "LDRSB_l_A1"
@@ -669,7 +669,7 @@ impl Ctx<'_> {
             {
                 self.literal_a32(out)
             }
-            _ if self.i.thumb && (n.starts_with("LDR") && n.contains("_l_T")) => {
+            _ if self.i.thumb() && (n.starts_with("LDR") && n.contains("_l_T")) => {
                 self.literal_t32(out)
             }
             _ if n.starts_with("PLD_l")
@@ -708,8 +708,8 @@ impl Ctx<'_> {
     fn literal_t32(&self, out: &mut String) -> bool {
         let n = self.name();
         let f = |x: &str| self.field(x);
-        out.push_str(&crate::mnemonic_of(self.i.encoding.asm()).to_ascii_lowercase());
-        if self.i.size == 4 && llvm_wide(n) {
+        out.push_str(&crate::mnemonic_of(self.i.encoding().asm()).to_ascii_lowercase());
+        if self.i.size() == 4 && llvm_wide(n) {
             out.push_str(".w");
         }
         out.push(' ');
@@ -746,7 +746,7 @@ impl Ctx<'_> {
     fn literal_a32(&self, out: &mut String) -> bool {
         let n = self.name();
         let f = |x: &str| self.field(x);
-        let t = self.i.encoding.asm().as_bytes();
+        let t = self.i.encoding().asm().as_bytes();
         let end = t
             .iter()
             .position(|b| !b.is_ascii_alphanumeric())
@@ -790,21 +790,26 @@ impl Ctx<'_> {
     /// Field `name`'s value.
     fn field(&self, name: &str) -> Option<u32> {
         self.i
-            .encoding
+            .encoding()
             .fields()
             .iter()
             .find(|f| f.0 == name)
-            .map(|f| bits(self.i.word, f.1, f.2))
+            .map(|f| bits(self.i.word(), f.1, f.2))
     }
 
     /// Operand `display`'s fields, concatenated: (value, width).
     fn value(&self, display: &str) -> Option<(u32, u32)> {
-        let (_, parts) = self.i.encoding.operands().iter().find(|o| o.0 == display)?;
+        let (_, parts) = self
+            .i
+            .encoding()
+            .operands()
+            .iter()
+            .find(|o| o.0 == display)?;
         let mut v = 0u32;
         let mut width = 0u32;
         for &(hi, lo) in *parts {
             let w = u32::from(hi - lo) + 1;
-            v = v.checked_shl(w).unwrap_or(0) | bits(self.i.word, hi, lo);
+            v = v.checked_shl(w).unwrap_or(0) | bits(self.i.word(), hi, lo);
             width += w;
         }
         Some((v, width))
@@ -898,7 +903,7 @@ impl Ctx<'_> {
     fn repeated_operand(&self, t: &[u8], at: usize) -> bool {
         let n = self.name();
         let simd_imm = n.starts_with("VORR_i") || n.starts_with("VBIC_i");
-        if !(self.i.thumb && self.i.size == 2 || simd_imm) {
+        if !(self.i.thumb() && self.i.size() == 2 || simd_imm) {
             return false;
         }
         let rest = &t[at + 1..];
@@ -1078,7 +1083,7 @@ impl Ctx<'_> {
                 let Some((v, _)) = self.value(d) else {
                     return false;
                 };
-                if self.i.thumb {
+                if self.i.thumb() {
                     let _ = write!(out, "{}", t32_expand_imm(v));
                     return true;
                 }
@@ -1194,7 +1199,7 @@ impl Ctx<'_> {
     fn same_fields(&self, a: &str, b: &str) -> bool {
         let find = |d: &str| {
             self.i
-                .encoding
+                .encoding()
                 .operands()
                 .iter()
                 .find(|o| o.0 == d)
@@ -1309,7 +1314,7 @@ impl Ctx<'_> {
                 let _ = write!(out, "#{offset}");
             }
             Targets::Addresses => {
-                let pc = self.addr.wrapping_add(if self.i.thumb { 4 } else { 8 });
+                let pc = self.addr.wrapping_add(if self.i.thumb() { 4 } else { 8 });
                 // (BLX from T32 lands on a word.)
                 let pc = if self.name() == "BL_i_T2" {
                     pc & !3
@@ -1327,7 +1332,7 @@ impl Ctx<'_> {
     fn register_list(&self, out: &mut String) -> bool {
         let mut mask = self.field("register_list").unwrap_or(0);
         // (T32's lists have LR and PC apart; A32's, all 16.)
-        if self.i.thumb {
+        if self.i.thumb() {
             let n = self.name();
             if self.field("M") == Some(1) && !n.starts_with("POP") {
                 mask |= 1 << 14;
@@ -1392,7 +1397,7 @@ impl Ctx<'_> {
     /// Whether the shift is to the right (its amount `2 * esize - imm6`)
     /// rather than to the left (`imm6 - esize`).
     fn shift_right(&self) -> bool {
-        let m = crate::mnemonic_of(self.i.encoding.asm());
+        let m = crate::mnemonic_of(self.i.encoding().asm());
         matches!(m, "VSHR" | "VSRA" | "VRSHR" | "VRSRA" | "VSRI")
             || m.ends_with("SHRN")
             || m.ends_with("SHRUN")
@@ -1400,7 +1405,7 @@ impl Ctx<'_> {
 
     /// Whether the shift narrows (its size the source's: twice esize).
     fn shift_narrows(&self) -> bool {
-        let m = crate::mnemonic_of(self.i.encoding.asm());
+        let m = crate::mnemonic_of(self.i.encoding().asm());
         m.ends_with("SHRN") || m.ends_with("SHRUN")
     }
 
@@ -1560,7 +1565,7 @@ impl Ctx<'_> {
                 Some(true)
             }
             "<type>" if self.is_simd_shift() => {
-                let m = crate::mnemonic_of(self.i.encoding.asm());
+                let m = crate::mnemonic_of(self.i.encoding().asm());
                 let signed = f("U") == 0 || m == "VQSHLU" || m == "VQSHRUN" || m == "VQRSHRUN";
                 out.push(if signed { 's' } else { 'u' });
                 Some(true)
@@ -1607,7 +1612,7 @@ impl Ctx<'_> {
 
     /// Whether the encoding has the operand `display`.
     fn has_operand(&self, display: &str) -> bool {
-        self.i.encoding.operands().iter().any(|o| o.0 == display)
+        self.i.encoding().operands().iter().any(|o| o.0 == display)
     }
 
     /// VEXT's element size (the largest that divides its byte offset, as

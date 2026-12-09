@@ -51,6 +51,48 @@ pub const TAIL_MERGE_FUNCTION: u32 = 0x77;
 /// bytes (`sub rsp, 68h`).
 pub const TAIL_MERGE_UNWIND: [u8; 8] = [0x01, 0x18, 0x01, 0x00, 0x18, 0xC2, 0x00, 0x00];
 
+/// ARM64's `__tailMerge_<dll>` (link.exe's, 0x6C bytes): saves the
+/// argument registers (x0-x8, q0-q7) in a 0xE0-byte frame, calls
+/// `__delayLoadHelper2` with the DLL's descriptor (`adrp x0`; `add x0`;
+/// `bl`, zeros here, at [`ARM64_TAIL_MERGE_DESCRIPTOR`]) and the slot
+/// (x17, from the import's `__imp_load_`), restores them, and branches to
+/// what the helper returned (`br x16`).
+pub const ARM64_TAIL_MERGE: [u32; 27] = [
+    0xA9B2_7BFD,
+    0x9100_03FD,
+    0xA901_07E0,
+    0xA902_0FE2,
+    0xA903_17E4,
+    0xA904_1FE6,
+    0xF900_2BE8,
+    0xAD03_07E0,
+    0xAD04_0FE2,
+    0xAD05_17E4,
+    0xAD06_1FE6,
+    0xAA11_03E1,
+    0x9000_0000,
+    0x9100_0000,
+    0x9400_0000,
+    0xAA00_03F0,
+    0xAD46_1FE6,
+    0xAD45_17E4,
+    0xAD44_0FE2,
+    0xAD43_07E0,
+    0xF940_2BE8,
+    0xA944_1FE6,
+    0xA943_17E4,
+    0xA942_0FE2,
+    0xA941_07E0,
+    0xA8CE_7BFD,
+    0xD61F_0200,
+];
+/// Where [`ARM64_TAIL_MERGE`]'s `adrp x0` (then `add x0`, `bl`) is.
+pub const ARM64_TAIL_MERGE_DESCRIPTOR: usize = 0x30;
+/// ARM64's tail merge's `.pdata` entry's packed unwind data (link.exe's: a
+/// 0x6C-byte function, a 0xE0-byte frame with fp and lr saved, no
+/// `.xdata`).
+pub const ARM64_TAIL_MERGE_UNWIND: u32 = 0x0760_006D;
+
 /// One piece of an output section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkKind {
@@ -243,6 +285,10 @@ pub struct Layout {
     /// The incremental layout's room after each contribution (by chunk),
     /// for a relink to grow it in place: see [`incremental_slack`].
     pub slack: Room,
+    /// ARM64 `/DEBUG` images of 32 KB of code or more: the room link.exe
+    /// leaves after each piece of code for range-extension thunks to its
+    /// branches' targets (12 bytes each, zeros), by chunk.
+    pub islands: Map<u32, u32>,
     /// The incremental layout's room in the headers for more section
     /// headers (a relink's overflow sections, appended without moving
     /// anything): how many.
@@ -693,6 +739,10 @@ pub fn layout(
         note("mark again");
     }
     let merges = plan.merges.clone();
+    // An import's thunk: x64's `jmp [rip+x]` (6 bytes, packed), ARM64's
+    // `adrp x16; ldr x16, [x16]; br x16` (12 bytes, 4-aligned).
+    let arm64 = config.target_machine().is_arm64();
+    let (thunk_size, thunk_align) = if arm64 { (12, 4) } else { (6, 1) };
 
     note("chunks: folds' leaders");
     let mut chunks: Vec<Chunk> = Vec::new();
@@ -973,8 +1023,8 @@ pub fn layout(
                                     code,
                                     Chunk {
                                         kind: ChunkKind::Thunk(crate::n32(f)),
-                                        align: 1,
-                                        size: 6,
+                                        align: thunk_align,
+                                        size: thunk_size,
                                         uninitialized: false,
                                         rva: 0,
                                     },
@@ -1001,13 +1051,20 @@ pub fn layout(
                                 imports: Vec::new(),
                             });
                             let data = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
+                            // (ARM64's: 4-aligned code, and its unwind data
+                            // packed in its .pdata entry.)
+                            let (tail_size, tail_align, entry) = if arm64 {
+                                (4 * ARM64_TAIL_MERGE.len(), 4, 8)
+                            } else {
+                                (TAIL_MERGE.len(), 1, 12)
+                            };
                             let pieces = [
                                 (
                                     &b".text$mn"[..],
                                     code,
                                     ChunkKind::TailMerge(d),
-                                    1,
-                                    TAIL_MERGE.len(),
+                                    tail_align,
+                                    tail_size,
                                 ),
                                 (
                                     b".rdata",
@@ -1030,9 +1087,16 @@ pub fn layout(
                                     4,
                                     TAIL_MERGE_UNWIND.len(),
                                 ),
-                                (b".pdata", data, ChunkKind::TailMergeFunction(d), 4, 12),
+                                (b".pdata", data, ChunkKind::TailMergeFunction(d), 4, entry),
                             ];
                             for (name, chars, kind, align, size) in pieces {
+                                // (ARM64's tail merge has no unwind data, but
+                                // link.exe still has its .xdata group, empty.)
+                                let size = if arm64 && kind == ChunkKind::TailMergeUnwind(d) {
+                                    0
+                                } else {
+                                    size
+                                };
                                 add(
                                     name,
                                     chars,
@@ -1080,7 +1144,7 @@ pub fn layout(
                         code,
                         Chunk {
                             kind: ChunkKind::DelayThunk(crate::n32(f)),
-                            align: 1,
+                            align: thunk_align,
                             size: 12,
                             uninitialized: false,
                             rva: 0,
@@ -1106,8 +1170,8 @@ pub fn layout(
                         code,
                         Chunk {
                             kind: ChunkKind::Thunk(crate::n32(f)),
-                            align: 1, // (link.exe packs thunks)
-                            size: 6,
+                            align: thunk_align, // (link.exe packs thunks)
+                            size: thunk_size,
                             uninitialized: false,
                             rva: 0,
                         },
@@ -1671,11 +1735,11 @@ pub fn layout(
     // .rdata$zzzdbg.
     let data_ro = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
     let is64 = config.machine.is_none_or(crate::config::Machine::is_64);
-    // (In every 64-bit image, load configuration or not: link.exe writes it
-    // for an object with no CRT and /NODEFAULTLIB too.)
-    // (Not with /EMITVOLATILEMETADATA:NO: the load configuration's pointer
+    // (In every x64 image, load configuration or not: link.exe writes it
+    // for an object with no CRT and /NODEFAULTLIB too. Not ARM64's. Not
+    // with /EMITVOLATILEMETADATA:NO: the load configuration's pointer
     // then 0.)
-    if is64 && config.emit_volatile_metadata {
+    if is64 && config.emit_volatile_metadata && !config.target_machine().is_arm64() {
         add(
             b".rdata$voltmd",
             data_ro,
@@ -2250,6 +2314,7 @@ pub fn layout(
         group_starts: Map::default(),
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
         slack: Room::default(),
+        islands: Map::default(),
         header_room: 0,
         tail_room: 0,
         pins: None,
@@ -2350,9 +2415,31 @@ pub fn layout(
     note("slack");
     l.size_headers(header_sections);
     l.assign_addresses();
+    // ARM64 with /DEBUG: once the code is 32 KB or more (the reach of a
+    // test-and-branch), link.exe leaves room after each piece of code for
+    // a thunk (12 bytes) to each place outside it that it branches to,
+    // and lays the image out again.
+    if config.target_machine().is_arm64() && config.debug != crate::config::Debug::None {
+        let code: u32 = l
+            .sections
+            .iter()
+            .filter(|s| s.characteristics & scn::CNT_CODE != 0)
+            .map(|s| s.virtual_size)
+            .sum();
+        if code >= ISLANDS_FROM {
+            l.islands = crate::write::Image::new(r, &l).branch_islands();
+            if !l.islands.is_empty() {
+                l.assign_addresses();
+            }
+        }
+    }
     note("addresses");
     l
 }
+
+/// How much code (bytes) an ARM64 `/DEBUG` image has before link.exe
+/// leaves room for thunks after its code ([`Layout::islands`]).
+const ISLANDS_FROM: u32 = 0x8000;
 
 /// The incremental layout's room after each chunk (see [`Layout::slack`]),
 /// by chunk: none for one that can't have room (`Room::NONE`), or how much
@@ -2916,8 +3003,12 @@ impl Layout {
                 at = align_up(at, chunk.align.max(group_align));
                 chunk.rva = rva + at;
                 at += chunk.size;
-                // (The incremental layout's room after it.)
+                // (The incremental layout's room after it; ARM64's room for
+                // thunks.)
                 at += self.slack.of(c);
+                if let Some(&room) = self.islands.get(&c) {
+                    at += room;
+                }
                 if !chunk.uninitialized {
                     init_end = at;
                 }
@@ -3067,7 +3158,12 @@ fn delay_tables(
         .rev()
         .find_map(|p| p.1)
         .is_some_and(|f| live[f as usize]);
-    let room = last_live.then(|| 0x100 + 8 * crate::n32(pieces.len()) / 10);
+    // (ARM64's to 4 bytes: link.exe's 0x104 where x64's is 0x101 or 0x102.)
+    let arm64 = r.config.target_machine().is_arm64();
+    let room = last_live.then(|| {
+        let room = 0x100 + 8 * crate::n32(pieces.len()) / 10;
+        if arm64 { align_up(room, 4) } else { room }
+    });
     crate::msqsort::qsort(&mut pieces, |a, b| match a.0.cmp(&b.0) {
         std::cmp::Ordering::Less => -1,
         std::cmp::Ordering::Greater => 1,

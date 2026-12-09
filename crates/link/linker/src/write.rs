@@ -24,7 +24,7 @@ pub enum Target {
     None,
 }
 
-use turbonop_coff::relocation::amd64;
+use turbonop_coff::relocation::{Types, amd64, arm64};
 
 /// Relocations' arithmetic: what a relocation's field becomes, given its
 /// target, with the image's base, its sections (each one's address and
@@ -33,6 +33,8 @@ pub struct Relocator {
     pub base: u64,
     pub sections: Vec<(u32, u32)>,
     pub tls: Option<(u32, u32)>,
+    /// The relocation types the image's objects have (x64's or ARM64's).
+    pub types: Types,
 }
 
 impl Relocator {
@@ -45,6 +47,9 @@ impl Relocator {
         target: Target,
         rva: u32,
     ) -> Result<(), String> {
+        if self.types == Types::Arm64 {
+            return self.relocate_arm64(out, at, kind, target, rva);
+        }
         let place = rva.wrapping_add(crate::n32(at));
         let size = match kind {
             // (A span-dependent value: link.exe leaves it as it is.)
@@ -121,6 +126,157 @@ impl Relocator {
         Ok(())
     }
 
+    /// [`Relocator::relocate`] for ARM64's relocations, as link.exe applies
+    /// them (measured: docs/turbonop-link.md, "ARM64"). A branch's
+    /// displacement is ORed into its instruction (what the field held
+    /// stays); an `adrp`'s, `adr`'s, `add`'s or load's immediate is an
+    /// addend, replaced by the result.
+    fn relocate_arm64(
+        &self,
+        out: &mut [u8],
+        at: usize,
+        kind: u16,
+        target: Target,
+        rva: u32,
+    ) -> Result<(), String> {
+        let place = rva.wrapping_add(crate::n32(at));
+        let size = match kind {
+            arm64::ABSOLUTE => return Ok(()),
+            arm64::ADDR64 => 8,
+            arm64::SECTION => 2,
+            _ => 4,
+        };
+        let field = out
+            .get_mut(at..at + size)
+            .ok_or_else(|| format!("relocation at {at:#x} past its section's end"))?;
+        if target == Target::None {
+            return Err(format!(
+                "relocation (type {kind:#x}) at {place:#x} to a symbol not in the image"
+            ));
+        }
+        let va = match target {
+            Target::Rva(r) => self.base + u64::from(r),
+            Target::Absolute(v) => v,
+            Target::None => 0,
+        };
+        let s = va.wrapping_sub(self.base);
+        let p = u64::from(place);
+        let old = field
+            .get(..4)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0, u32::from_le_bytes);
+        let mut put = |v: u32| field[..4].copy_from_slice(&v.to_le_bytes());
+        // An instruction's 12-bit immediate (bits 10..22) and its 21-bit
+        // one (`adr`'s, `adrp`'s: bits 29..31 and 5..24).
+        let imm12 = |v: u32| (v >> 10) & 0xFFF;
+        let with_imm12 =
+            |v: u32, imm: u64| (v & !(0xFFF << 10)) | ((crate::low32(imm) & 0xFFF) << 10);
+        let imm21 = |v: u32| {
+            let raw = ((v >> 29) & 3) | (((v >> 5) & 0x7_FFFF) << 2);
+            // (Signed.)
+            u64::from(raw).wrapping_sub(if raw & 0x10_0000 != 0 { 0x20_0000 } else { 0 })
+        };
+        let with_imm21 = |v: u32, imm: u64| {
+            let imm = crate::low32(imm) & 0x1F_FFFF;
+            (v & !((3 << 29) | (0x7_FFFF << 5))) | ((imm & 3) << 29) | ((imm >> 2) << 5)
+        };
+        let invalid = || {
+            format!(
+                "relocation {} is invalid for the instruction ({old:08X}) (LNK2040)",
+                arm64_name(kind)
+            )
+        };
+        // A load's or store's scale: its access's size (a 128-bit one's,
+        // a vector register's with opc's high bit, 16).
+        let scale = |v: u32| -> u64 {
+            let size = v >> 30;
+            if v & 0x0480_0000 == 0x0480_0000 && size == 0 {
+                16
+            } else {
+                1 << size
+            }
+        };
+        let low12_load = |offset: u64, put: &mut dyn FnMut(u32)| -> Result<(), String> {
+            let scale = scale(old);
+            let v = offset.wrapping_add(u64::from(imm12(old)) * scale) & 0xFFF;
+            if v % scale != 0 {
+                return Err(format!(
+                    "relocation {} is invalid for the instruction ({old:08X}), due to bad \
+                     alignment of offset to target ({v:X}); expected to be {scale} bytes aligned \
+                     (LNK2048)",
+                    arm64_name(kind)
+                ));
+            }
+            put(with_imm12(old, v / scale));
+            Ok(())
+        };
+        match kind {
+            arm64::ADDR64 => {
+                let old = u64::from_le_bytes(field.try_into().expect("8 bytes"));
+                field.copy_from_slice(&old.wrapping_add(va).to_le_bytes());
+            }
+            arm64::ADDR32 => put(old.wrapping_add(crate::low32(va))),
+            arm64::ADDR32NB => put(old.wrapping_add(crate::low32(s))),
+            arm64::REL32 => put(old.wrapping_add(crate::low32(s.wrapping_sub(p + 4)))),
+            arm64::SECREL => put(old.wrapping_add(crate::low32(self.section_relative(target)))),
+            arm64::SECTION => {
+                let n = match target {
+                    Target::Rva(r) => self.section_number(r),
+                    Target::Absolute(_) => crate::n16(self.sections.len() + 1),
+                    Target::None => 0,
+                };
+                field.copy_from_slice(&n.to_le_bytes());
+            }
+            arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14 => {
+                let (bits, shift) = match kind {
+                    arm64::BRANCH26 => (26, 0),
+                    arm64::BRANCH19 => (19, 5),
+                    _ => (14, 5),
+                };
+                let d = s.wrapping_sub(p).cast_signed();
+                let reach = 1i64 << (bits + 1);
+                if d < -reach || d >= reach {
+                    return Err(format!(
+                        "relocation {} out of range: the target is {d:#x} bytes away",
+                        arm64_name(kind)
+                    ));
+                }
+                let mask = (1u32 << bits) - 1;
+                put(old | ((crate::low32(d.cast_unsigned() >> 2) & mask) << shift));
+            }
+            arm64::PAGEBASE_REL21 => {
+                let pages = (s.wrapping_add(imm21(old)) >> 12).wrapping_sub(p >> 12);
+                put(with_imm21(old, pages));
+            }
+            arm64::REL21 => put(with_imm21(old, s.wrapping_add(imm21(old)).wrapping_sub(p))),
+            arm64::PAGEOFFSET_12A | arm64::SECREL_LOW12A => {
+                if old & (1 << 22) != 0 {
+                    return Err(invalid());
+                }
+                let base = if kind == arm64::PAGEOFFSET_12A {
+                    s
+                } else {
+                    self.section_relative(target)
+                };
+                put(with_imm12(old, base.wrapping_add(u64::from(imm12(old)))));
+            }
+            arm64::SECREL_HIGH12A => {
+                if old & (1 << 22) == 0 {
+                    return Err(invalid());
+                }
+                // (The immediate, signed, is an addend.)
+                let imm = u64::from(imm12(old));
+                let addend = imm.wrapping_sub(if imm & 0x800 != 0 { 0x1000 } else { 0 });
+                let v = self.section_relative(target).wrapping_add(addend) >> 12;
+                put(with_imm12(old, v));
+            }
+            arm64::PAGEOFFSET_12L => low12_load(s, &mut put)?,
+            arm64::SECREL_LOW12L => low12_load(self.section_relative(target), &mut put)?,
+            other => return Err(format!("relocation type {other:#x} is not supported yet")),
+        }
+        Ok(())
+    }
+
     /// `SECREL`'s value for target `s`: its offset in its section (a
     /// thread-local variable's, from the TLS template's start, its .tls
     /// groups wherever they were merged).
@@ -168,20 +324,35 @@ pub struct Image<'a> {
     stamp: u32,
 }
 
-/// A function table (`.pdata`'s bytes) sorted by function, as the loader
-/// searches it: its entries (12 bytes) by their functions' addresses, the
-/// empty ones (zeros) dropped and the room they leave at the end zeros.
-fn sort_function_table(bytes: &mut [u8]) {
-    let mut entries: Vec<[u8; 12]> = bytes
-        .as_chunks::<12>()
+/// ARM64's import thunk, before its two relocations: `adrp x16, 0`,
+/// `ldr x16, [x16]`, `br x16`.
+pub const ARM64_THUNK: [u8; 12] = [
+    0x10, 0x00, 0x00, 0x90, 0x10, 0x02, 0x40, 0xF9, 0x00, 0x02, 0x1F, 0xD6,
+];
+
+/// A function table (`.pdata`'s bytes, entries of `entry` bytes: 12 on
+/// x64, 8 on ARM64) sorted by function, as the loader searches it: its
+/// entries by their functions' addresses, the empty ones (zeros) dropped
+/// and the room they leave at the end zeros.
+fn sort_function_table(bytes: &mut [u8], entry: usize) {
+    if entry == 8 {
+        sort_entries::<8>(bytes);
+    } else {
+        sort_entries::<12>(bytes);
+    }
+}
+
+fn sort_entries<const N: usize>(bytes: &mut [u8]) {
+    let mut entries: Vec<[u8; N]> = bytes
+        .as_chunks::<N>()
         .0
         .iter()
         .copied()
-        .filter(|e| e != &[0u8; 12])
+        .filter(|e| e != &[0u8; N])
         .collect();
     entries.sort_by_key(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
-    let n = entries.len() * 12;
-    for (dst, e) in bytes.as_chunks_mut::<12>().0.iter_mut().zip(&entries) {
+    let n = entries.len() * N;
+    for (dst, e) in bytes.as_chunks_mut::<N>().0.iter_mut().zip(&entries) {
         *dst = *e;
     }
     bytes[n..].fill(0);
@@ -189,10 +360,18 @@ fn sort_function_table(bytes: &mut [u8]) {
 
 /// Where [`sort_function_table`] puts each entry of the table `bytes`
 /// (by its index before; an empty entry, dropped, where it was).
-fn function_table_order(bytes: &[u8]) -> Vec<u32> {
-    let entries = bytes.as_chunks::<12>().0;
+fn function_table_order(bytes: &[u8], entry: usize) -> Vec<u32> {
+    if entry == 8 {
+        entries_order::<8>(bytes)
+    } else {
+        entries_order::<12>(bytes)
+    }
+}
+
+fn entries_order<const N: usize>(bytes: &[u8]) -> Vec<u32> {
+    let entries = bytes.as_chunks::<N>().0;
     let mut kept: Vec<u32> = (0..crate::n32(entries.len()))
-        .filter(|&e| entries[e as usize] != [0u8; 12])
+        .filter(|&e| entries[e as usize] != [0u8; N])
         .collect();
     kept.sort_by_key(|&e| {
         let x = &entries[e as usize];
@@ -268,6 +447,7 @@ impl<'a> Image<'a> {
             base: image_base(&r.config),
             sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
             tls,
+            types: r.config.target_machine().relocation_types(),
         };
         Image {
             r,
@@ -788,6 +968,55 @@ impl<'a> Image<'a> {
         }
     }
 
+    /// [`crate::layout::Layout::islands`]: for each input section of code
+    /// with branches (`BRANCH26`) to places outside it, 12 bytes for each
+    /// place (by its address), by chunk.
+    pub fn branch_islands(&self) -> Map<u32, u32> {
+        let mut islands = Map::default();
+        for sec in &self.l.sections {
+            if sec.characteristics & scn::CNT_CODE == 0 {
+                continue;
+            }
+            for &c in &sec.chunks {
+                let chunk = &self.l.chunks[c as usize];
+                let ChunkKind::Input(f, s) = chunk.kind else {
+                    continue;
+                };
+                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                    continue;
+                };
+                let inside = chunk.rva..chunk.rva + chunk.size;
+                let mut targets: Vec<u32> = object.sections[s as usize]
+                    .relocations
+                    .iter()
+                    .filter(|rel| rel.kind.get() == arm64::BRANCH26)
+                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
+                        Target::Rva(t) if !inside.contains(&t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                targets.sort_unstable();
+                targets.dedup();
+                if !targets.is_empty() {
+                    islands.insert(c, 12 * crate::n32(targets.len()));
+                }
+            }
+        }
+        islands
+    }
+
+    /// Whether the image's code is ARM64's.
+    fn arm64(&self) -> bool {
+        self.relocator.types == Types::Arm64
+    }
+
+    /// The size of a function table (`.pdata`) entry: 12 bytes on x64
+    /// (start, end, unwind data), 8 on ARM64 (start, and the unwind data
+    /// or its packed form).
+    pub(crate) fn function_entry(&self) -> u32 {
+        if self.arm64() { 8 } else { 12 }
+    }
+
     /// Global `g`, through aliases, to the global defined.
     fn unaliased(&self, g: u32) -> u32 {
         let mut g = g;
@@ -805,17 +1034,18 @@ impl<'a> Image<'a> {
     /// the same entry, wherever the entry goes. Others are as they are.
     pub(crate) fn function_table_moves(&self) -> impl Fn(u32) -> u32 + Sync + '_ {
         let table = self.l.function_table();
+        let entry = self.function_entry();
         let moved: Vec<u32> = table.map_or_else(Vec::new, |(i, rva, size)| {
             let bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
-            function_table_order(&bytes)
+            function_table_order(&bytes, entry as usize)
         });
         move |at: u32| -> u32 {
             match table {
                 Some((_, rva, size)) if (rva..rva + size).contains(&at) => {
-                    let (e, within) = ((at - rva) / 12, (at - rva) % 12);
+                    let (e, within) = ((at - rva) / entry, (at - rva) % entry);
                     moved
                         .get(e as usize)
-                        .map_or(at, |&to| rva + 12 * to + within)
+                        .map_or(at, |&to| rva + entry * to + within)
                 }
                 _ => at,
             }
@@ -875,7 +1105,7 @@ impl<'a> Image<'a> {
     pub fn debug_pdata(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         let pdata = self.l.function_table().map(|(i, rva, size)| {
             let mut bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
-            sort_function_table(&mut bytes);
+            sort_function_table(&mut bytes, self.function_entry() as usize);
             self.debug_copy(rva, &bytes)
         });
         let xdata = self.l.sections.iter().find_map(|sec| {
@@ -901,6 +1131,11 @@ impl<'a> Image<'a> {
             .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
             .flat_map(|sec| sec.chunks.iter().copied())
             .collect();
+        let (addr64, addr32) = if self.relocator.types == Types::Arm64 {
+            (arm64::ADDR64, arm64::ADDR32)
+        } else {
+            (amd64::ADDR64, amd64::ADDR32)
+        };
         let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
             let mut sites = Vec::new();
             for &c in run {
@@ -914,8 +1149,8 @@ impl<'a> Image<'a> {
                 for rel in object.sections[s as usize].relocations {
                     let kind = rel.kind.get();
                     let ty = match kind {
-                        amd64::ADDR64 => 10, // DIR64
-                        amd64::ADDR32 => 3,  // HIGHLOW
+                        k if k == addr64 => 10, // DIR64
+                        k if k == addr32 => 3,  // HIGHLOW
                         _ => continue,
                     };
                     if let Target::Rva(_) = self.symbol(f, rel.symbol_table_index.get()) {
@@ -1042,6 +1277,15 @@ impl<'a> Image<'a> {
                     out[at] = 0xE9;
                     out[at + 1..at + 5]
                         .copy_from_slice(&i32::try_from(disp).unwrap_or(0).to_le_bytes());
+                }
+            }
+            ChunkKind::Thunk(f) if self.arm64() => {
+                // adrp x16, slot; ldr x16, [x16, slot's offset]; br x16
+                let slot = self.import_slot(f).unwrap_or(0);
+                out[..12].copy_from_slice(&ARM64_THUNK);
+                let target = Target::Rva(slot);
+                for (at, kind) in [(0, arm64::PAGEBASE_REL21), (4, arm64::PAGEOFFSET_12L)] {
+                    let _ = self.relocate(out, at, kind, target, chunk.rva);
                 }
             }
             ChunkKind::Thunk(f) => {
@@ -1227,8 +1471,33 @@ impl<'a> Image<'a> {
             }
             ChunkKind::TailMerge(d) => {
                 use crate::layout::{TAIL_MERGE, TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
-                out[..TAIL_MERGE.len()].copy_from_slice(&TAIL_MERGE);
                 let descriptor = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0) + 32 * d;
+                if self.arm64() {
+                    use crate::layout::{ARM64_TAIL_MERGE, ARM64_TAIL_MERGE_DESCRIPTOR as AT};
+                    for (k, w) in ARM64_TAIL_MERGE.iter().enumerate() {
+                        out[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+                    }
+                    let helper = self
+                        .r
+                        .names
+                        .get(&b"__delayLoadHelper2"[..])
+                        .map_or(Target::None, |&g| self.global(g));
+                    if helper == Target::None {
+                        problems.push("__delayLoadHelper2 is not defined (delayimp.lib)".into());
+                    }
+                    let to = Target::Rva(descriptor);
+                    for (at, kind, to) in [
+                        (AT, arm64::PAGEBASE_REL21, to),
+                        (AT + 4, arm64::PAGEOFFSET_12A, to),
+                        (AT + 8, arm64::BRANCH26, helper),
+                    ] {
+                        if let Err(m) = self.relocate(out, at, kind, to, chunk.rva) {
+                            problems.push(m);
+                        }
+                    }
+                    return problems;
+                }
+                out[..TAIL_MERGE.len()].copy_from_slice(&TAIL_MERGE);
                 let helper = self
                     .r
                     .names
@@ -1250,8 +1519,14 @@ impl<'a> Image<'a> {
                     out[at..at + 4].copy_from_slice(&disp.to_le_bytes());
                 }
             }
+            ChunkKind::TailMergeUnwind(_) if self.arm64() => {}
             ChunkKind::TailMergeUnwind(_) => {
                 out[..8].copy_from_slice(&crate::layout::TAIL_MERGE_UNWIND);
+            }
+            ChunkKind::TailMergeFunction(d) if self.arm64() => {
+                let start = self.delay_rva(ChunkKind::TailMerge(d)).unwrap_or(0);
+                out[0..4].copy_from_slice(&start.to_le_bytes());
+                out[4..8].copy_from_slice(&crate::layout::ARM64_TAIL_MERGE_UNWIND.to_le_bytes());
             }
             ChunkKind::TailMergeFunction(d) => {
                 let start = self.delay_rva(ChunkKind::TailMerge(d)).unwrap_or(0);
@@ -1260,6 +1535,27 @@ impl<'a> Image<'a> {
                 out[4..8]
                     .copy_from_slice(&(start + crate::layout::TAIL_MERGE_FUNCTION).to_le_bytes());
                 out[8..12].copy_from_slice(&unwind.to_le_bytes());
+            }
+            ChunkKind::DelayThunk(f) if self.arm64() => {
+                // adrp x17, slot; add x17, x17, slot's offset; b tail merge
+                let (d, _) = self.l.delay_slots.get(&f).copied().unwrap_or((0, 0));
+                let slot = Target::Rva(self.import_slot(f).unwrap_or(0));
+                let tail = Target::Rva(self.delay_rva(ChunkKind::TailMerge(d)).unwrap_or(0));
+                for (k, w) in [0x9000_0011u32, 0x9100_0231, 0x1400_0000]
+                    .iter()
+                    .enumerate()
+                {
+                    out[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+                }
+                for (at, kind, to) in [
+                    (0, arm64::PAGEBASE_REL21, slot),
+                    (4, arm64::PAGEOFFSET_12A, slot),
+                    (8, arm64::BRANCH26, tail),
+                ] {
+                    if let Err(m) = self.relocate(out, at, kind, to, chunk.rva) {
+                        problems.push(m);
+                    }
+                }
             }
             ChunkKind::DelayThunk(f) => {
                 // lea rax, [rip + slot]; jmp tail merge
@@ -1471,10 +1767,11 @@ impl<'a> Image<'a> {
         } else {
             Vec::new()
         };
+        let secrel = self.relocator.types.secrel();
         for rel in sec.relocations {
             let at = rel.virtual_address.get() as usize;
             let target = self.symbol(f, rel.symbol_table_index.get());
-            if rel.kind.get() == amd64::SECREL
+            if rel.kind.get() == secrel
                 && !thread.iter().any(|r| r.contains(&at))
                 && let Target::Rva(rva) = target
                 && let Some(field) = out.get_mut(at..at + 4)
@@ -1588,6 +1885,7 @@ impl<'a> Image<'a> {
             // after the last chunk with contents (before an empty group's
             // place at the end), zeros.
             let code = sec.characteristics & scn::CNT_CODE != 0;
+            let arm64 = self.arm64();
             for &c in &sec.chunks {
                 let chunk = &self.l.chunks[c as usize];
                 if chunk.size == 0 {
@@ -1607,7 +1905,8 @@ impl<'a> Image<'a> {
                     continue;
                 }
                 let (gap, tail) = mine.split_at_mut((start - offset) as usize);
-                if code {
+                // (ARM64's: zeros, as link.exe's.)
+                if code && !arm64 {
                     gap.fill(0xCC);
                 }
                 let (part, tail) = tail.split_at_mut(chunk.size as usize);
@@ -1639,7 +1938,8 @@ impl<'a> Image<'a> {
         if let Some((i, rva, size)) = self.l.function_table() {
             let p = &self.l.sections[i];
             let start = (p.file_offset + rva - p.rva) as usize;
-            sort_function_table(&mut out[start..start + size as usize]);
+            let entry = self.function_entry() as usize;
+            sort_function_table(&mut out[start..start + size as usize], entry);
         }
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.
@@ -1799,12 +2099,14 @@ impl<'a> Image<'a> {
         }
         w.u32(self.l.section_align);
         w.u32(self.l.file_align);
-        let (os_major, os_minor) = c.os_version.unwrap_or((6, 0));
+        // (Windows 8's, 6.2, the first for ARM64; else Vista's, 6.0.)
+        let least = if machine.is_arm64() { (6, 2) } else { (6, 0) };
+        let (os_major, os_minor) = c.os_version.unwrap_or(least);
         w.u16(os_major);
         w.u16(os_minor);
         w.u16(c.version.0);
         w.u16(c.version.1);
-        let (sub_major, sub_minor) = c.subsystem_version.unwrap_or((6, 0));
+        let (sub_major, sub_minor) = c.subsystem_version.unwrap_or(least);
         w.u16(sub_major);
         w.u16(sub_minor);
         w.u32(0); // Win32VersionValue
@@ -2127,6 +2429,22 @@ pub(crate) fn vc_feature_counts(comp_id: Option<u32>, feat_00: Option<u32>) -> [
         (None, Some(feat)) if feat & 0x80 == 0 => [0; 5],
         (None, Some(feat)) => c_cpp(feat),
     }
+}
+
+/// An ARM64 relocation type's name, as link.exe's messages give it.
+fn arm64_name(kind: u16) -> String {
+    let name = match kind {
+        arm64::BRANCH26 => "BRANCH26",
+        arm64::BRANCH19 => "BRANCH19",
+        arm64::BRANCH14 => "BRANCH14",
+        arm64::PAGEOFFSET_12A => "PAGEOFFSET_12A",
+        arm64::PAGEOFFSET_12L => "PAGEOFFSET_12L",
+        arm64::SECREL_LOW12A => "SECREL_LOW12A",
+        arm64::SECREL_HIGH12A => "SECREL_HIGH12A",
+        arm64::SECREL_LOW12L => "SECREL_LOW12L",
+        _ => return format!("{kind:#x}"),
+    };
+    name.to_owned()
 }
 
 #[cfg(test)]

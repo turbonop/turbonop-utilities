@@ -2209,6 +2209,27 @@ exports (and its x64 import library, byte for byte, and export object),
 delay loading, resources; with `/DEBUG /INCREMENTAL:NO`, the
 same but for the PDB's GUID, age, and name.
 
+- **ARM64, the rest** (docs/turbonop-link.md, "ARM64"; plain ARM64 links
+  byte for byte: C, C++, DLLs, `/DEBUG`, delay loading). Left:
+  - `/GUARD:CF`: the static-CRT C++ program's image differs (the `.text`
+    by 0x10 bytes and the function table): find what link.exe adds or
+    pads on ARM64 (`e_gcf`/`egcf` in the session's scratch `arm64`).
+  - Range-extension thunks: a `BRANCH26` past 128 MB is an error today;
+    measure where link.exe puts its thunks (the `/DEBUG` room after each
+    function is one place) on a large image.
+  - The PDB: `* Linker *` contributions for the `/DEBUG` room for thunks;
+    the publics of assembler labels in code (flags 0 in link.exe's) and
+    the `_$fo_default$` absolutes link.exe doesn't list.
+  - The map of a `/DEBUG` delay-loading program: link.exe's empty
+    `.edata` group sits 2 bytes before the end of `.didat$7`'s room
+    (0x...ea where turbonop-link has 0x...ec); the image is the same.
+  - `/DEBUGTYPE:FIXUP`'s entries for the delay-load pieces use x64's
+    relocation types; LNK1223 (an object's `.pdata` out of order) isn't
+    reported.
+  - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,
+    replayed through both linkers.
+  - The `.exp`'s relocation table isn't on 2 bytes after an odd-sized
+    `.edata` (x64 too: link.exe's is).
 - **`/TURBONOP:check-patch` reports a difference where the patch is
   equivalent** (found 2026-12-06 by the wide fuzz, seed 34, `/Gy` with
   library units: toggle-import, add-function, change-function; plan in

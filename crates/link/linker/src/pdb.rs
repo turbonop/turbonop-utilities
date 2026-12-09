@@ -2208,6 +2208,19 @@ pub fn build(
                 segment: absolute,
                 offset: u32::try_from(v).unwrap_or(u32::MAX),
             }),
+            // (ARM64 has no volatile metadata: what refers to it, the load
+            // configuration, finds an absolute 0, as link.exe lists it.)
+            Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
+                if global.referenced_by != crate::resolve::NONE
+                    && r.config.target_machine().is_arm64() =>
+            {
+                publics.push(Public {
+                    name: global.name.to_vec(),
+                    flags: 0,
+                    segment: absolute,
+                    offset: 0,
+                });
+            }
             Def::Synthetic(crate::resolve::Synthetic::Zero)
                 if global.referenced_by != crate::resolve::NONE =>
             {

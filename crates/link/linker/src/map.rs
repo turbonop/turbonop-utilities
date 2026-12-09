@@ -541,6 +541,17 @@ impl Image<'_> {
                                 false,
                                 "<linker-defined>".into(),
                             ));
+                        } else if r.config.target_machine().is_arm64() {
+                            // (ARM64's has none: link.exe lists it absolute, 0.)
+                            publics.push(Entry {
+                                va: 0,
+                                section: 0,
+                                offset: 0,
+                                name: name.to_vec(),
+                                function: false,
+                                inline: false,
+                                origin: "<absolute>".into(),
+                            });
                         }
                     }
                     _ => {}
@@ -822,8 +833,10 @@ impl Image<'_> {
                 ));
             }
         }
-        // Each delay-loaded DLL's tail merge's unwind data, `xdata`.
-        for (d, dll) in l.delay_dlls.iter().enumerate() {
+        // Each delay-loaded DLL's tail merge's unwind data, `xdata` (x64's:
+        // ARM64's is packed in its function table entry).
+        let arm64 = r.config.target_machine().is_arm64();
+        for (d, dll) in l.delay_dlls.iter().enumerate().filter(|_| !arm64) {
             if let Some(&first) = dll.imports.first()
                 && let Some(rva) = self.delay_rva(ChunkKind::TailMergeUnwind(crate::n32(d)))
             {

@@ -55,6 +55,8 @@ impl<'a> Patcher<'a> {
                 .map(|s| (s.rva, s.virtual_size))
                 .collect(),
             tls: syms.tls,
+            // (Patches are x64's.)
+            types: turbonop_coff::relocation::Types::Amd64,
         };
         // (Each section's last contribution's start: the places' chunks'
         // on every core, then the greatest.)

@@ -109,11 +109,9 @@ fn arm64_branches() {
 #[test]
 fn arm64_targets_agree_with_the_formatter() {
     struct Record(core::cell::RefCell<Vec<u64>>);
-    impl turbonop_isa::Resolver for Record {
-        fn resolve(&self, r: turbonop_isa::Reference, _: &mut dyn turbonop_isa::TokenSink) -> bool {
-            if let turbonop_isa::Reference::Address(a) = r {
-                self.0.borrow_mut().push(a);
-            }
+    impl turbonop_isa::Names for Record {
+        fn address(&self, a: u64, _: &mut dyn turbonop_isa::TokenSink) -> bool {
+            self.0.borrow_mut().push(a);
             false
         }
     }

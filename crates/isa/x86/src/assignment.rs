@@ -6,7 +6,7 @@
 //! and the indirect jumps' and calls' targets. Flags, and the stack
 //! pointer's updates, aren't listed.
 
-use turbonop_isa::{Access, Assignment, BinaryOperation, Destination, MemoryAccess, Term, Value};
+use turbonop_isa::{Access, Assignment, BinaryOperator, Destination, MemoryAccess, Term, Value};
 
 use crate::isa::memory_access;
 use crate::{Instruction, Mnemonic, Operand, Register};
@@ -83,11 +83,11 @@ impl Instruction {
                     }
                     (m, s) => {
                         let operation = match m {
-                            M::Add => BinaryOperation::Add,
-                            M::Sub => BinaryOperation::Subtract,
-                            M::And => BinaryOperation::And,
-                            M::Or => BinaryOperation::Or,
-                            _ => BinaryOperation::Xor,
+                            M::Add => BinaryOperator::Add,
+                            M::Sub => BinaryOperator::Subtract,
+                            M::And => BinaryOperator::And,
+                            M::Or => BinaryOperator::Or,
+                            _ => BinaryOperator::Xor,
                         };
                         match term(s) {
                             Some(t) => Value::Binary(operation, Term::Register(*d), t),

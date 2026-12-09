@@ -13,7 +13,7 @@ use core::fmt::Write as _;
 use crate::tables::{Kind, NONE, Symbol, Tok, attr, ms_mnemonic, rule, symbol, value};
 use crate::{Inst, Instruction};
 
-use turbonop_isa::{Reference, Resolver, Unresolved};
+use turbonop_isa::{Names, Unnamed};
 
 /// The column operands start at.
 const MNEMONIC_WIDTH: usize = 12;
@@ -111,12 +111,7 @@ fn fix_numbers_into(s: &str, out: &mut String) -> bool {
 /// Renders a symbol into `out`: whether its value is the default an
 /// optional group may leave out, or `None` (nothing written) if it does not
 /// render.
-fn render_symbol(
-    inst: &Inst,
-    sym: &Symbol,
-    symbols: &dyn Resolver,
-    out: &mut String,
-) -> Option<bool> {
+fn render_symbol(inst: &Inst, sym: &Symbol, symbols: &dyn Names, out: &mut String) -> Option<bool> {
     let w = inst.word;
     if let Some((p, v)) = sym.when()
         && value(p, w) != v
@@ -298,7 +293,7 @@ fn render_symbol(
             } else {
                 inst.address.wrapping_add(n as u64)
             };
-            if !symbols.resolve(Reference::Address(target), out) {
+            if !symbols.address(target, out) {
                 push_hex(out, target, 16);
             }
             return Some(false);
@@ -340,7 +335,7 @@ fn render_symbol(
 fn render(
     inst: &Inst,
     toks: &[Tok],
-    symbols: &dyn Resolver,
+    symbols: &dyn Names,
     out: &mut String,
     floor: usize,
 ) -> Option<bool> {
@@ -389,7 +384,7 @@ fn render(
 
 /// Renders the instruction into `out`: mnemonic, padding, operands. If an
 /// operand is reserved, `None`, and `out` is as it was.
-fn render_all(inst: &Inst, symbols: &dyn Resolver, out: &mut String) -> Option<()> {
+fn render_all(inst: &Inst, symbols: &dyn Names, out: &mut String) -> Option<()> {
     let start = out.len();
     let r = render_parts(inst, symbols, out, start);
     if r.is_none() {
@@ -398,7 +393,7 @@ fn render_all(inst: &Inst, symbols: &dyn Resolver, out: &mut String) -> Option<(
     r
 }
 
-fn render_parts(inst: &Inst, symbols: &dyn Resolver, out: &mut String, start: usize) -> Option<()> {
+fn render_parts(inst: &Inst, symbols: &dyn Names, out: &mut String, start: usize) -> Option<()> {
     let e = inst.encoding();
     let w = inst.word;
     match ms_mnemonic(e) {
@@ -585,7 +580,7 @@ fn find(s: &str, pat: &str) -> Option<usize> {
 
 /// Whether [`render_all`] is `Some` (what [`is_valid`] answers quickly).
 pub(crate) fn renders_fully(inst: &Inst) -> bool {
-    render_all(inst, &Unresolved, &mut String::new()).is_some()
+    render_all(inst, &Unnamed, &mut String::new()).is_some()
 }
 
 /// Whether `inst` renders: [`render_all`] is `Some` exactly when this is
@@ -670,7 +665,7 @@ pub(crate) fn explain_encoding(inst: &Inst) -> alloc::string::String {
                 Tok::Sym(i) => {
                     let sym = symbol(usize::from(i));
                     let mut text = String::new();
-                    let r = render_symbol(inst, sym, &Unresolved, &mut text).map(|_| text);
+                    let r = render_symbol(inst, sym, &Unnamed, &mut text).map(|_| text);
                     let _ = writeln!(
                         out,
                         "    {} {:?} attrs {:?} -> {:?}",
@@ -704,12 +699,12 @@ pub(crate) fn explain_encoding(inst: &Inst) -> alloc::string::String {
 
 /// Formats an instruction (at `address`): mnemonic, padding, operands.
 pub fn format(inst: &Instruction, address: u64) -> String {
-    format_with(inst, address, &Unresolved)
+    format_with(inst, address, &Unnamed)
 }
 
 /// Formats an instruction (at `address`), naming addresses through
 /// `symbols` (what it doesn't name is written as a number).
-pub fn format_with(inst: &Instruction, address: u64, symbols: &dyn Resolver) -> String {
+pub fn format_with(inst: &Instruction, address: u64, symbols: &dyn Names) -> String {
     let mut s = String::with_capacity(48);
     format_into(inst, address, symbols, &mut s);
     s
@@ -718,7 +713,7 @@ pub fn format_with(inst: &Instruction, address: u64, symbols: &dyn Resolver) -> 
 /// Formats an instruction (at `address`) into `out` (appended), naming
 /// addresses through `symbols`: [`format_with`] without allocating a
 /// string.
-pub fn format_into(inst: &Instruction, address: u64, symbols: &dyn Resolver, out: &mut String) {
+pub fn format_into(inst: &Instruction, address: u64, symbols: &dyn Names, out: &mut String) {
     let _ = render_all(&inst.at(address), symbols, out);
 }
 /// Operands whose values the ISA description leaves to the reader: the

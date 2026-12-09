@@ -187,11 +187,8 @@ impl Names<'_> {
     }
 }
 
-impl turbonop_isa::Resolver for Names<'_> {
-    fn resolve(&self, r: turbonop_isa::Reference, out: &mut dyn turbonop_isa::TokenSink) -> bool {
-        let turbonop_isa::Reference::Address(a) = r else {
-            return false;
-        };
+impl turbonop_isa::Names for Names<'_> {
+    fn address(&self, a: u64, out: &mut dyn turbonop_isa::TokenSink) -> bool {
         let Some(name) = self.name(a) else {
             return false;
         };
@@ -204,11 +201,9 @@ impl turbonop_isa::Resolver for Names<'_> {
 /// and literal targets.
 struct Targets(std::cell::RefCell<Vec<u64>>);
 
-impl turbonop_isa::Resolver for Targets {
-    fn resolve(&self, r: turbonop_isa::Reference, _: &mut dyn turbonop_isa::TokenSink) -> bool {
-        if let turbonop_isa::Reference::Address(a) = r {
-            self.0.borrow_mut().push(a);
-        }
+impl turbonop_isa::Names for Targets {
+    fn address(&self, a: u64, _: &mut dyn turbonop_isa::TokenSink) -> bool {
+        self.0.borrow_mut().push(a);
         false
     }
 }

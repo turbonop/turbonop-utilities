@@ -1,5 +1,7 @@
 //! Text: classified tokens, and names the caller supplies.
 
+use crate::reference::Referent;
+
 /// What a piece of formatted text is (for coloring, and for tools that
 /// read it back).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,7 +17,7 @@ pub enum TokenKind {
     Number,
     /// An address (a branch's target, memory's).
     Address,
-    /// A name a [`Resolver`] supplied (of an address, an index, a token).
+    /// A name a [`Names`] supplied (of an address, an index, a token).
     Name,
     /// A keyword (`byte ptr`, `lsl`, a condition).
     Keyword,
@@ -50,70 +52,41 @@ impl TokenSink for core::fmt::Formatter<'_> {
     }
 }
 
-/// Which kind of entity an index names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum IndexSpace {
-    /// A function.
-    Function,
-    /// A type (a signature, a class).
-    Type,
-    /// A global.
-    Global,
-    /// A table.
-    Table,
-    /// A memory.
-    Memory,
-    /// A local.
-    Local,
-    /// An argument.
-    Argument,
-    /// A data segment.
-    Data,
-    /// An element segment.
-    Element,
-    /// An exception tag.
-    Tag,
-    /// A field.
-    Field,
-    /// A string.
-    String,
-    /// A constant pool's entry.
-    Constant,
+/// How a referent's name is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Naming {
+    /// Its name.
+    #[default]
+    Plain,
+    /// Its name after what it is, where an instruction takes any kind
+    /// (CIL's `ldtoken`: `method void C::M()`, `field int32 C::f`).
+    WithKind,
 }
 
-/// What an operand names, for a [`Resolver`] to name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Reference {
-    /// An address.
-    Address(u64),
-    /// An index into a space (WebAssembly's, a constant pool's).
-    Index(IndexSpace, u32),
-    /// A metadata token (.NET's: its table in its top byte).
-    Token(u32),
-    /// A metadata token an instruction takes whatever it names (CIL's
-    /// `ldtoken`: a type, a method, or a field), named with what it names
-    /// (`method void C::M()`, `field int32 C::f`).
-    TokenWithKind(u32),
-}
-
-/// Names what operands refer to: symbols for addresses, names for indices
-/// and tokens. What it doesn't name, the formatter writes as a number.
-pub trait Resolver {
-    /// Writes `r`'s name to `out` (as [`TokenKind::Name`] tokens, and
-    /// others if it likes), and returns `true`; or writes nothing and
+/// Names what operands refer to: symbols for addresses, names for
+/// referents (indices, tokens). What it doesn't name, the formatter writes
+/// as a number.
+pub trait Names {
+    /// Writes `address`'s name to `out` (as [`TokenKind::Name`] tokens,
+    /// and others if it likes), and returns `true`; or writes nothing and
     /// returns `false`.
-    fn resolve(&self, r: Reference, out: &mut dyn TokenSink) -> bool;
+    #[inline]
+    fn address(&self, address: u64, out: &mut dyn TokenSink) -> bool {
+        let _ = (address, out);
+        false
+    }
+
+    /// Writes `referent`'s name to `out`, as `naming` says, and returns
+    /// `true`; or writes nothing and returns `false`.
+    #[inline]
+    fn referent(&self, referent: Referent, naming: Naming, out: &mut dyn TokenSink) -> bool {
+        let _ = (referent, naming, out);
+        false
+    }
 }
 
 /// Names nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Unresolved;
+pub struct Unnamed;
 
-impl Resolver for Unresolved {
-    #[inline]
-    fn resolve(&self, _: Reference, _: &mut dyn TokenSink) -> bool {
-        false
-    }
-}
+impl Names for Unnamed {}

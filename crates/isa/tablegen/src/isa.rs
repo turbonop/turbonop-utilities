@@ -5,12 +5,12 @@
 //! register's storage; RISC-V's `jal`, a call by its link register).
 
 use turbonop_isa::{
-    Access, Assignment, Attributes, Base, BinaryOperation, ControlFlow, Destination, FlowKind,
+    Access, Assignment, Attributes, Base, BinaryOperator, ControlFlow, Destination, FlowKind,
     Immediate, Index, MemoryAccess, Operand as IsaOperand, OtherBits, RegisterAccess, RegisterSet,
     Target, Term, Update, Value,
 };
 
-use crate::{Instruction, MAX_OPERANDS, Operand, Operation, Place, Reg, TermSpec, flag};
+use crate::{Instruction, MAX_OPERANDS, Operand, Place, Reg, TermSpec, ValueSpec, flag};
 
 /// The most assignments one instruction has.
 const MAX_ASSIGNMENTS: usize = 4;
@@ -355,10 +355,10 @@ pub fn assignments<R: Copy, M: Fn(Reg) -> Option<R>, Z: Fn(Reg) -> bool>(
             Place::Memory => memory.map(Destination::Memory),
             Place::Pc => Some(Destination::Pc),
         };
-        let value = match spec.operation {
-            Operation::Term => term(spec.a).map(Value::Term),
-            Operation::Load => memory.map(Value::Load),
-            Operation::Binary(op) => match (term(spec.a), term(spec.b)) {
+        let value = match spec.value {
+            ValueSpec::Term => term(spec.a).map(Value::Term),
+            ValueSpec::Load => memory.map(Value::Load),
+            ValueSpec::Binary(op) => match (term(spec.a), term(spec.b)) {
                 (Some(a), Some(b)) => Some(fold(op, a, b)),
                 _ => None,
             },
@@ -379,8 +379,8 @@ pub fn assignments<R: Copy, M: Fn(Reg) -> Option<R>, Z: Fn(Reg) -> bool>(
 /// `a op b`, folded where that loses nothing: two constants (the
 /// operation done in 64 bits: an assignment's width then applies), or
 /// adding, or-ing, or xor-ing 0.
-fn fold<R: Copy>(op: BinaryOperation, a: Term<R>, b: Term<R>) -> Value<R> {
-    use BinaryOperation as B;
+fn fold<R: Copy>(op: BinaryOperator, a: Term<R>, b: Term<R>) -> Value<R> {
+    use BinaryOperator as B;
     match (op, a, b) {
         (B::Add | B::Or | B::Xor | B::Subtract, t, Term::Constant(0))
         | (B::Add | B::Or | B::Xor, Term::Constant(0), t) => Value::Term(t),

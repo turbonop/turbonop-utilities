@@ -17,7 +17,7 @@ editing the tools.
 | Layer | Per instruction set | General |
 |---|---|---|
 | `turbonop-isa` | | the traits; flow, registers, memory, operands, text |
-| each ISA's crate | decode, effects, memory, operands, text; later encode, parse | |
+| each ISA's crate | decode, encode, effects, memory, operands, text; later parse | |
 | `turbonop-isa-any` | | one enum over every ISA: dispatch once per buffer |
 | semantics (later) | each instruction as IR, generated from formal specifications where they exist (Arm's ASL, RISC-V's Sail) | the IR |
 | analysis | ABIs (per platform) | CFG, SSA, data flow, stack machines lifted to registers |
@@ -26,7 +26,9 @@ editing the tools.
 A layer depends only on those above it in this table. A decoder never
 depends on a container format: what an instruction names in its
 container (a .NET token, a WebAssembly index, a symbol) is resolved by a
-[`Resolver`] the format crate implements.
+[`Names`] the format crate implements; what an encoded number refers
+to, by a [`Symbolizer`], and what a reference's value is, by a
+[`Resolver`].
 
 ## The traits
 
@@ -43,13 +45,17 @@ container (a .NET token, a WebAssembly index, a symbol) is resolved by a
 - `Format`: text as classified tokens, in one of the ISA's syntaxes.
 - `Assignments`: what each instruction computes: each write's value as
   an expression over the registers and memory before it (a term, a
-  binary operation of two, a memory operand's address, a load), to a
+  binary operator of two, a memory operand's address, a load), to a
   register, memory, or the PC (an indirect target). Only exact values,
   of writes it always makes; what it doesn't list is unknown. The first
   slice of the semantics layer: enough to follow constants and
   addresses through registers, and to say where a written value comes
   from.
-- Later: stack effects (WebAssembly, CIL, JVM), encoding, parsing.
+- `Encode`: machine instructions, instructions as values that can be
+  built, changed and encoded (see [isa-encoding.md](isa-encoding.md)).
+  Each number that names something is a [`Reference`]: what it names
+  (a typed `Referent`) and which value of it, never an address.
+- Later: stack effects (WebAssembly, CIL, JVM), parsing.
 
 ## Rules
 
@@ -79,6 +85,11 @@ container (a .NET token, a WebAssembly index, a symbol) is resolved by a
   say which generator and which source (and version) made it, and not to
   edit it.
 - **Decoders don't panic** on any bytes, and are fuzzed (`apps/fuzz`).
+- **Encoders round-trip.** Every instruction that decodes encodes back
+  to its bytes exactly, and a machine instruction built by hand encodes
+  canonically and decodes back to itself: `turbonop_isa::testing`'s
+  checks, run exhaustively where the space allows. Encoders don't panic
+  on any machine instruction.
 
 ## Crate conventions
 
@@ -99,4 +110,7 @@ container (a .NET token, a WebAssembly index, a symbol) is resolved by a
   `LICENSE-ARM`, `NOTICE-XED`) at the crate's root, and in its
   `license` field.
 
-[`Resolver`]: ../crates/isa/core/src/format.rs
+[`Names`]: ../crates/isa/core/src/format.rs
+[`Symbolizer`]: ../crates/isa/core/src/encode.rs
+[`Resolver`]: ../crates/isa/core/src/encode.rs
+[`Reference`]: ../crates/isa/core/src/reference.rs

@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use turbonop_isa::{
-    Attributes, ControlFlow, DecodeError, FlowKind, Format, Isa, Reference, Resolver, Target,
-    TokenKind, TokenSink,
+    Attributes, ControlFlow, DecodeError, FlowKind, Format, Isa, MetadataToken, Names, Naming,
+    Referent, Target, TokenKind, TokenSink,
 };
 
 use crate::decode::{self, DecodeFailure, Instruction, MAX_HEAD, Operand, instructions};
@@ -201,7 +201,7 @@ fn label<S: TokenSink + ?Sized>(out: &mut S, target: i64) {
     );
 }
 
-/// A sink of any size, as `dyn TokenSink` (a [`Resolver`] writes to one).
+/// A sink of any size, as `dyn TokenSink` (a [`Names`] writes to one).
 struct Forward<'a, S: ?Sized>(&'a mut S);
 
 impl<S: TokenSink + ?Sized> TokenSink for Forward<'_, S> {
@@ -216,11 +216,11 @@ impl Format for Cil {
 
     /// The instruction as IL: its mnemonic, then its operand: a number, a
     /// label, a float's bits, a switch's labels, or a token as `names`
-    /// names it (`Reference::Token`; `ldtoken`'s
-    /// `Reference::TokenWithKind`): a token it doesn't name is written in
+    /// names it ([`Referent::Token`]; `ldtoken`'s with
+    /// [`Naming::WithKind`]): a token it doesn't name is written in
     /// hex (`0x0a000001`), as is a user string's token where the opcode
     /// takes no string, or another where it takes one.
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         cx: &Context,
         i: &Instruction,
@@ -266,12 +266,12 @@ impl Format for Cil {
                 // only there.
                 let string = op.operand() == OperandKind::String;
                 let named = string == (t >> 24 == 0x70) && {
-                    let r = if op.operand() == OperandKind::Tok {
-                        Reference::TokenWithKind(t)
+                    let naming = if op.operand() == OperandKind::Tok {
+                        Naming::WithKind
                     } else {
-                        Reference::Token(t)
+                        Naming::Plain
                     };
-                    names.resolve(r, &mut Forward(out))
+                    names.referent(Referent::Token(MetadataToken(t)), naming, &mut Forward(out))
                 };
                 if !named {
                     token(out, TokenKind::Number, format_args!("{t:#010x}"));
@@ -286,11 +286,11 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
 
-    use turbonop_isa::Unresolved;
+    use turbonop_isa::Unnamed;
 
     use super::*;
 
-    fn text(code: &[u8], names: &dyn Resolver) -> Vec<String> {
+    fn text(code: &[u8], names: &dyn Names) -> Vec<String> {
         let cx = Cil.context(code, 0x100);
         let mut out = Vec::new();
         let mut at = 0;
@@ -304,14 +304,17 @@ mod tests {
         out
     }
 
-    struct Names;
+    struct Tokens;
 
-    impl Resolver for Names {
-        fn resolve(&self, r: Reference, out: &mut dyn TokenSink) -> bool {
-            match r {
-                Reference::Token(0x0A00_0001) => out.token(TokenKind::Name, "void C::M()"),
-                Reference::Token(0x7000_0001) => out.token(TokenKind::Name, "\"hi\""),
-                Reference::TokenWithKind(0x0400_0001) => {
+    impl Names for Tokens {
+        fn referent(&self, referent: Referent, naming: Naming, out: &mut dyn TokenSink) -> bool {
+            let Referent::Token(MetadataToken(t)) = referent else {
+                return false;
+            };
+            match (t, naming) {
+                (0x0A00_0001, Naming::Plain) => out.token(TokenKind::Name, "void C::M()"),
+                (0x7000_0001, Naming::Plain) => out.token(TokenKind::Name, "\"hi\""),
+                (0x0400_0001, Naming::WithKind) => {
                     out.token(TokenKind::Name, "field int32 C::f");
                 }
                 _ => return false,
@@ -338,7 +341,7 @@ mod tests {
             0xFE, 0x0C, 0x03, 0x01, // ldloc 259
         ];
         assert_eq!(
-            text(&code, &Names),
+            text(&code, &Tokens),
             [
                 "nop",
                 "ldc.r4 0x40200000",
@@ -355,7 +358,7 @@ mod tests {
                 "ldloc 259",
             ]
         );
-        assert_eq!(text(&code, &Unresolved)[5], "call 0x0a000001");
+        assert_eq!(text(&code, &Unnamed)[5], "call 0x0a000001");
     }
 
     #[test]

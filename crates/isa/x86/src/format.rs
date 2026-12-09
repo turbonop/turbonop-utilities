@@ -7,28 +7,26 @@ use alloc::{format, string::String, vec::Vec};
 use crate::instruction::prefix;
 use crate::{Instruction, Memory, Mnemonic, Mode, Operand, Rounding, Syntax};
 
-use turbonop_isa::{Reference, Resolver, Unresolved};
+use turbonop_isa::{Names, Unnamed};
 pub use turbonop_isa::{TokenKind, TokenSink};
 
 /// What formatting knows besides the instruction: names (through a
-/// [`Resolver`]), whether to write numbers as dumpbin does when it has
+/// [`Names`]), whether to write numbers as dumpbin does when it has
 /// symbols (compact, signed displacements and compact addresses), and the
 /// next instruction's address (what branches and RIP-relative operands are
 /// relative to).
-struct Names<'a> {
-    resolver: &'a dyn Resolver,
+struct Context<'a> {
+    names: &'a dyn Names,
     symbolic: bool,
     next: u64,
 }
 
-impl Names<'_> {
+impl Context<'_> {
     /// The name of the symbol that starts exactly at `address`, if the
-    /// resolver has one.
+    /// names have one.
     fn name_at(&self, address: u64) -> Option<String> {
         let mut name = String::new();
-        self.resolver
-            .resolve(Reference::Address(address), &mut name)
-            .then_some(name)
+        self.names.address(address, &mut name).then_some(name)
     }
 }
 
@@ -237,13 +235,13 @@ fn write_mnemonic(inst: &Instruction, s: &mut impl Text) {
 /// Formats an instruction (at `address`): mnemonic, padding, and operands.
 pub fn format(inst: &Instruction, address: u64) -> String {
     let mut s = String::with_capacity(48);
-    format_tokens(inst, address, Syntax::Microsoft, &Unresolved, &mut s);
+    format_tokens(inst, address, Syntax::Microsoft, &Unnamed, &mut s);
     s
 }
 
 /// Formats an instruction (at `address`) as dumpbin does with symbols,
 /// naming addresses through `names`.
-pub fn format_with(inst: &Instruction, address: u64, names: &dyn Resolver) -> String {
+pub fn format_with(inst: &Instruction, address: u64, names: &dyn Names) -> String {
     let mut s = String::with_capacity(48);
     format_tokens(inst, address, Syntax::MicrosoftWithSymbols, names, &mut s);
     s
@@ -255,11 +253,11 @@ pub fn format_tokens(
     inst: &Instruction,
     address: u64,
     syntax: Syntax,
-    names: &dyn Resolver,
+    names: &dyn Names,
     out: &mut dyn TokenSink,
 ) {
-    let names = Names {
-        resolver: names,
+    let names = Context {
+        names,
         symbolic: syntax == Syntax::MicrosoftWithSymbols,
         next: inst.next_address(address),
     };
@@ -341,7 +339,7 @@ fn visible_operands(inst: &Instruction) -> &[Operand] {
     ops
 }
 
-fn operand(inst: &Instruction, op: &Operand, out: &mut dyn TokenSink, names: &Names<'_>) {
+fn operand(inst: &Instruction, op: &Operand, out: &mut dyn TokenSink, names: &Context<'_>) {
     match op {
         Operand::None => {}
         Operand::Register(r) => out.token(TokenKind::Register, r.name()),
@@ -417,7 +415,7 @@ fn scale(out: &mut dyn TokenSink, scale: u8) {
     out.token(TokenKind::Number, b.as_str());
 }
 
-fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, names: &Names<'_>) {
+fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, names: &Context<'_>) {
     if m.size != crate::MemorySize::None {
         out.token(TokenKind::Keyword, m.size.name());
         out.token(
@@ -539,7 +537,7 @@ fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, names: &Names
 /// and the instruction (or nothing, for an undecodable byte), followed by
 /// continuation lines for the remaining bytes. Lines end with `\n`.
 pub fn listing(mode: Mode, address: u64, bytes: &[u8], inst: Option<&Instruction>) -> String {
-    listing_in(mode, address, bytes, inst, Syntax::Microsoft, &Unresolved)
+    listing_in(mode, address, bytes, inst, Syntax::Microsoft, &Unnamed)
 }
 
 /// Like [`listing`], as dumpbin does with symbols, naming addresses
@@ -549,7 +547,7 @@ pub fn listing_with(
     address: u64,
     bytes: &[u8],
     inst: Option<&Instruction>,
-    names: &dyn Resolver,
+    names: &dyn Names,
 ) -> String {
     listing_in(
         mode,
@@ -567,7 +565,7 @@ fn listing_in(
     bytes: &[u8],
     inst: Option<&Instruction>,
     syntax: Syntax,
-    names: &dyn Resolver,
+    names: &dyn Names,
 ) -> String {
     let mut addr = Buf::new();
     push_address(&mut addr, mode, address);

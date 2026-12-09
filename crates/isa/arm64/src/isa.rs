@@ -4,8 +4,8 @@
 
 use turbonop_isa::{
     Access as AccessKind, Attributes, Base, BitSet, ControlFlow, DecodeError, Extend, FlowKind,
-    Format, Immediate, Index, Isa, Memory, MemoryAccess, Offset, Operand as IsaOperand, Operands,
-    RegisterAccess, Registers, Resolver, Target, TokenKind, TokenSink, Update,
+    Format, Immediate, Index, Isa, Memory, MemoryAccess, Names, Offset, Operand as IsaOperand,
+    Operands, RegisterAccess, Registers, Target, TokenKind, TokenSink, Update,
 };
 
 use crate::access::{Effects, Register};
@@ -349,7 +349,7 @@ impl Format for Arm64 {
 
     /// The text as a [`TokenKind::Mnemonic`] token and [`TokenKind::Text`]
     /// (the formatter doesn't yet say what its pieces are).
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
         i: &Instruction,
@@ -358,11 +358,19 @@ impl Format for Arm64 {
         names: &N,
         out: &mut S,
     ) {
-        /// `names` as a `dyn Resolver` (it may be unsized).
+        /// `names` as a `dyn Names` (it may be unsized).
         struct Dyn<'a, N: ?Sized>(&'a N);
-        impl<N: Resolver + ?Sized> Resolver for Dyn<'_, N> {
-            fn resolve(&self, r: turbonop_isa::Reference, out: &mut dyn TokenSink) -> bool {
-                self.0.resolve(r, out)
+        impl<N: Names + ?Sized> Names for Dyn<'_, N> {
+            fn address(&self, address: u64, out: &mut dyn TokenSink) -> bool {
+                self.0.address(address, out)
+            }
+            fn referent(
+                &self,
+                referent: turbonop_isa::Referent,
+                naming: turbonop_isa::Naming,
+                out: &mut dyn TokenSink,
+            ) -> bool {
+                self.0.referent(referent, naming, out)
             }
         }
         let mut text = alloc::string::String::with_capacity(48);

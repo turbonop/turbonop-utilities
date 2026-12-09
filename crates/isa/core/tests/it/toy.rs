@@ -7,7 +7,7 @@ use turbonop_isa::*;
 /// The toy's registers: r0 to r7 (64-bit), their low halves h0 to h7, a
 /// zero register, and a flags register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Reg {
+pub(crate) enum Reg {
     R(u8),
     H(u8),
     Zero,
@@ -43,7 +43,7 @@ impl Register for Reg {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Op {
+pub(crate) enum Op {
     Nop,
     Add,
     Jump,
@@ -66,16 +66,16 @@ impl Opcode for Op {
 
 /// An instruction: its opcode byte and up to two operand bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Insn {
-    bytes: [u8; 3],
-    len: u8,
+pub(crate) struct Insn {
+    pub(crate) bytes: [u8; 3],
+    pub(crate) len: u8,
 }
 
 /// The toy: `00` nop; `01 ab` add ra, rb (sets flags); `02 d` jmp
 /// (relative to the next); `03 d` bz (if flags' zero); `04` ret; `05 ab
 /// d` ld ha, [rb + d].
 #[derive(Clone, Debug)]
-struct Toy;
+pub(crate) struct Toy;
 
 impl Toy {
     fn op(i: &Insn) -> Op {
@@ -258,12 +258,12 @@ impl Operands for Toy {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Plain;
+pub(crate) struct Plain;
 
 impl Format for Toy {
     type Syntax = Plain;
 
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         cx: &(),
         i: &Insn,
@@ -288,7 +288,7 @@ impl Format for Toy {
                 }
                 Operand::Target(a) => {
                     let mut named = String::new();
-                    if names.resolve(Reference::Address(a), &mut named) {
+                    if names.address(a, &mut named) {
                         out.token(TokenKind::Name, &named);
                     } else {
                         let _ = write!(text, "{a:#x}");
@@ -366,7 +366,7 @@ fn bases<I: Memory>(isa: &I, code: &[u8], address: u64) -> Vec<Base<I::Register>
 }
 
 /// The text of each instruction.
-fn listing<I: Format>(isa: &I, code: &[u8], address: u64, names: &dyn Resolver) -> Vec<String> {
+fn listing<I: Format>(isa: &I, code: &[u8], address: u64, names: &dyn Names) -> Vec<String> {
     let cx = isa.context(code, address);
     sweep(isa, code, address)
         .into_iter()
@@ -403,18 +403,18 @@ fn tools_read_the_toy_through_the_traits() {
 }
 
 #[test]
-fn text_names_what_the_resolver_names() {
-    struct Names;
-    impl Resolver for Names {
-        fn resolve(&self, r: Reference, out: &mut dyn TokenSink) -> bool {
-            if r == Reference::Address(0x104) {
+fn text_names_what_names_names() {
+    struct Symbols;
+    impl Names for Symbols {
+        fn address(&self, address: u64, out: &mut dyn TokenSink) -> bool {
+            if address == 0x104 {
                 out.token(TokenKind::Name, "loop");
                 return true;
             }
             false
         }
     }
-    let plain = listing(&Toy, CODE, 0x100, &Unresolved);
+    let plain = listing(&Toy, CODE, 0x100, &Unnamed);
     assert_eq!(
         plain,
         [
@@ -426,7 +426,7 @@ fn text_names_what_the_resolver_names() {
             "ret"
         ]
     );
-    assert_eq!(listing(&Toy, CODE, 0x100, &Names)[4], "jmp loop");
+    assert_eq!(listing(&Toy, CODE, 0x100, &Symbols)[4], "jmp loop");
 }
 
 #[test]

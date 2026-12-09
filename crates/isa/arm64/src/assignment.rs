@@ -6,7 +6,7 @@
 //! zero register as each encoding has it; the zero register read is 0,
 //! and written is no assignment.
 
-use turbonop_isa::{Assignment, BinaryOperation, Destination, Term, Value};
+use turbonop_isa::{Assignment, BinaryOperator, Destination, Term, Value};
 
 use crate::access::Register;
 use crate::{Instruction, opcodes as op};
@@ -97,9 +97,9 @@ impl Instruction {
             | op::SUB_32_ADDSUB_IMM => {
                 let wide = w >> 31 == 1;
                 let operation = if (w >> 30) & 1 == 1 {
-                    BinaryOperation::Subtract
+                    BinaryOperator::Subtract
                 } else {
-                    BinaryOperation::Add
+                    BinaryOperator::Add
                 };
                 let n = Term::Register(rn(wide, Thirty1::StackPointer));
                 // (`mov` to or from SP is a copy; `add x0, x0, #0`, an
@@ -144,7 +144,7 @@ impl Instruction {
                 let (n, m) = (read(rn(wide, Thirty1::Zero)), read(rm(wide)));
                 let value = match (n, m) {
                     (Term::Constant(0), t) | (t, Term::Constant(0)) => Value::Term(t),
-                    (n, m) => Value::Binary(BinaryOperation::Or, n, m),
+                    (n, m) => Value::Binary(BinaryOperator::Or, n, m),
                 };
                 out[0] = to(rd(wide, Thirty1::Zero), value);
             }

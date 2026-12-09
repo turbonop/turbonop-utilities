@@ -9,8 +9,8 @@
 
 use turbonop_isa::{
     Access, Assignment, Assignments, Attributes, BitSet, Bits, ControlFlow, DecodeError, FlowKind,
-    Format, Isa, Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess,
-    Registers, Resolver, Target, TokenKind, TokenSink,
+    Format, Isa, Memory, MemoryAccess, Names, Operand as IsaOperand, Operands, OtherBits,
+    RegisterAccess, Registers, Target, TokenKind, TokenSink,
 };
 
 use crate::{
@@ -388,7 +388,7 @@ impl Format for LoongArch {
     /// The text as a [`TokenKind::Mnemonic`] token and [`TokenKind::Text`]
     /// (the formatter doesn't yet say what its pieces are, nor name
     /// addresses).
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
         i: &Instruction,

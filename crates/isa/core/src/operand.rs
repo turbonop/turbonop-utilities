@@ -1,7 +1,7 @@
 //! Operands, in a form common to every instruction set.
 
-use crate::format::Reference;
 use crate::memory::MemoryAccess;
+use crate::reference::Referent;
 use crate::register::Access;
 
 /// A constant operand.
@@ -32,9 +32,9 @@ pub enum Operand<R> {
     Address(u64),
     /// Memory.
     Memory(MemoryAccess<R>),
-    /// An entity named by an index or token (a function, a type, a
+    /// An entity named by its index or token (a function, a type, a
     /// field, a local): what it is, the caller's tables say.
-    Reference(Reference),
+    Referent(Referent),
     /// Something else (a condition code, a shift's kind, an arrangement,
     /// a system register's encoding): the instruction set's own operand
     /// says.

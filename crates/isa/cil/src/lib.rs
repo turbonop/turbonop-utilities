@@ -10,7 +10,7 @@
 //! - [`Cil`]: the decoder on turbonop-isa's interface: [`Isa`] (decoding,
 //!   control flow, a `switch`'s table) and [`Format`] (IL text,
 //!   `call void C::M()`, `br.s IL_0010`), metadata tokens named by the
-//!   caller's [`Resolver`](turbonop_isa::Resolver) (with the `metadata`
+//!   caller's [`Names`](turbonop_isa::Names) (with the `metadata`
 //!   feature, [`MetadataNames`]: from a .NET assembly's metadata).
 //!
 //! A `switch` is longer than any other instruction (its table of targets

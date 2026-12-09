@@ -108,6 +108,9 @@ struct Form {
     ndd_dest: bool,
     /// The ISA sets, as written (`isa:`).
     isa: Vec<String>,
+    /// An `ALT` map form: the feature whose presence turns it off
+    /// (`unless:`), the one its opcode's other instruction needs.
+    unless: Option<String>,
     /// The vector lengths the line names (`L0` `L1` `L2`), in order.
     lengths: Vec<u8>,
     origin: String,
@@ -331,6 +334,7 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
         scc: 0xFF,
         ndd_dest: false,
         isa: Vec::new(),
+        unless: None,
         lengths: Vec::new(),
         origin,
     };
@@ -492,6 +496,10 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
             "cmp" => "CMP_PSEUDO",
             "ew" => "ELEM_W",
             "store" => "STORE",
+            _ if attr.starts_with("unless:") => {
+                form.unless = Some(attr[7..].to_string());
+                continue;
+            }
             _ if attr.starts_with("isa:") => {
                 form.isa = attr[4..].split(',').map(str::to_string).collect();
                 continue;
@@ -895,6 +903,39 @@ pub fn main(dest: &Path) {
     }
     out.push_str("];\n\n");
     cpu.emit(&mut out);
+
+    // The ALT maps' forms: which opcode each takes, when its ISA set is on
+    // and its `unless:` feature off.
+    let alt: Vec<&Form> = forms.iter().filter(|f| f.map >= 20).collect();
+    writeln!(
+        out,
+        "/// The `ALT` maps' forms: (table: 0 one-byte, 1 `0F`; opcode; ISA set;\n\
+         /// the feature that turns it off, or 0xFF).\n\
+         pub(crate) static ALT_FORMS: [(u8, u8, u16, u8); {}] = [",
+        alt.len()
+    )
+    .unwrap();
+    for f in &alt {
+        let set = isa_row(f, &cpu).map(|r| r[0]).unwrap_or(0);
+        let unless = match &f.unless {
+            Some(name) => match cpu.feature(name) {
+                Some(i) => i as u8,
+                None => {
+                    errors.push(format!("{}: unknown feature '{name}'", f.origin));
+                    0xFF
+                }
+            },
+            None => 0xFF,
+        };
+        writeln!(out, "    ({}, {:#04x}, {set}, {unless}),", f.map - 20, f.opcode).unwrap();
+    }
+    out.push_str("];\n\n");
+    if !errors.is_empty() {
+        for e in &errors {
+            eprintln!("warning: {e}");
+        }
+        panic!("{} error(s) in ALT forms", errors.len());
+    }
 
     let rules = std::fs::read_to_string(dir.join("access.rules")).expect("tables/access.rules");
     let infos: Vec<access::FormInfo> = ordered

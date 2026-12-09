@@ -18,28 +18,29 @@
 # C9 are CA and CB (`retf`), and F1 is F0 (`lock`; the decoder's prefix
 # rule, not a line here). 0F is `pop cs` (NASM: POP reg_cs, 8086; the
 # 80286 made 0F an escape, and the 80186 an invalid opcode). These are
-# read from the ALT map on a CPU with i8086-aliases or pop-cs.
-ALT 0F i64 : pop cs ; isa:I86_POP_CS
-ALT 60 : jo Jb ; f64 isa:I86_ALIAS
-ALT 61 : jno Jb ; f64 isa:I86_ALIAS
-ALT 62 : jb Jb ; f64 isa:I86_ALIAS
-ALT 63 : jae Jb ; f64 isa:I86_ALIAS
-ALT 64 : je Jb ; f64 isa:I86_ALIAS
-ALT 65 : jne Jb ; f64 isa:I86_ALIAS
-ALT 66 : jbe Jb ; f64 isa:I86_ALIAS
-ALT 67 : ja Jb ; f64 isa:I86_ALIAS
-ALT 68 : js Jb ; f64 isa:I86_ALIAS
-ALT 69 : jns Jb ; f64 isa:I86_ALIAS
-ALT 6A : jp Jb ; f64 isa:I86_ALIAS
-ALT 6B : jnp Jb ; f64 isa:I86_ALIAS
-ALT 6C : jl Jb ; f64 isa:I86_ALIAS
-ALT 6D : jge Jb ; f64 isa:I86_ALIAS
-ALT 6E : jle Jb ; f64 isa:I86_ALIAS
-ALT 6F : jg Jb ; f64 isa:I86_ALIAS
-ALT C0 : ret Iw ; f64 isa:I86_ALIAS
-ALT C1 : ret ; f64 isa:I86_ALIAS
-ALT C8 : retf Iw ; isa:I86_ALIAS
-ALT C9 : retf ; isa:I86_ALIAS
+# read from the ALT map on a CPU with i8086-aliases (and not i186) or
+# pop-cs (and not i286).
+ALT 0F i64 : pop cs ; isa:I86_POP_CS unless:i286
+ALT 60 : jo Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 61 : jno Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 62 : jb Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 63 : jae Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 64 : je Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 65 : jne Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 66 : jbe Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 67 : ja Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 68 : js Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 69 : jns Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 6A : jp Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 6B : jnp Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 6C : jl Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 6D : jge Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 6E : jle Jb ; f64 isa:I86_ALIAS unless:i186
+ALT 6F : jg Jb ; f64 isa:I86_ALIAS unless:i186
+ALT C0 : ret Iw ; f64 isa:I86_ALIAS unless:i186
+ALT C1 : ret ; f64 isa:I86_ALIAS unless:i186
+ALT C8 : retf Iw ; isa:I86_ALIAS unless:i186
+ALT C9 : retf ; isa:I86_ALIAS unless:i186
 
 # ---- The 80286 and 80386: LOADALL (loadall286, loadall386) ----
 #
@@ -70,7 +71,7 @@ ALT C9 : retf ; isa:I86_ALIAS
 # XED: PPRO_UD0_SHORT, "older processors (before NHM) did not take a MODRM
 # byte sequence. Atom too." (The default, PPRO_UD0_LONG, is in
 # 01-0f-system.txt.)
-ALT.0F FF : ud0 ; isa:PPRO_UD0_SHORT
+ALT.0F FF : ud0 ; isa:PPRO_UD0_SHORT unless:ud0-modrm
 
 # ---- VIA PadLock (via-padlock-rng, -aes, -sha, -montmul) ----
 #
@@ -98,7 +99,7 @@ ALT.0F FF : ud0 ; isa:PPRO_UD0_SHORT
 # debugging instructions BB0_RESET, BB1_RESET, CPU_WRITE, CPU_READ (0F 3A
 # to 0F 3D; Pentium-class). Where another instruction (VMX's, MMX's,
 # GETSEC, the 0F 38 and 0F 3A escapes) has the opcode, it is read from
-# the ALT.0F map.
+# the ALT.0F map, unless the CPU has that instruction's feature.
 0F 78 NP mem i64 : svdc Mt,Sw ; isa:CYRIX_SMM
 0F 79 NP mem i64 : rsdc Sw,Mt ; isa:CYRIX_SMM
 0F 7A /0 mem i64 : svldt Mt ; isa:CYRIX_SMM
@@ -106,12 +107,12 @@ ALT.0F FF : ud0 ; isa:PPRO_UD0_SHORT
 0F 7C NP /0 mem i64 : svts Mt ; isa:CYRIX_SMM
 0F 7D NP /0 mem i64 : rsts Mt ; isa:CYRIX_SMM
 0F 36 /0 i64 : rdshr Ed ; isa:CYRIX_SMM
-ALT.0F 37 /0 i64 : wrshr Ed ; isa:CYRIX_SMM
-ALT.0F 7E i64 : smint ; isa:CYRIX_SMINT_486
-ALT.0F 38 i64 : smint ; isa:CYRIX_GX
+ALT.0F 37 /0 i64 : wrshr Ed ; isa:CYRIX_SMM unless:smx
+ALT.0F 7E i64 : smint ; isa:CYRIX_SMINT_486 unless:mmx
+ALT.0F 38 i64 : smint ; isa:CYRIX_GX unless:ssse3
 0F 39 i64 : dmint ; isa:CYRIX_GX
-ALT.0F 3A i64 : rdm ; isa:CYRIX_GX
-ALT.0F 3A i64 : bb0_reset ; isa:CYRIX_DEBUG
+ALT.0F 3A i64 : rdm ; isa:CYRIX_GX unless:ssse3
+ALT.0F 3A i64 : bb0_reset ; isa:CYRIX_DEBUG unless:ssse3
 0F 3B i64 : bb1_reset ; isa:CYRIX_DEBUG
 0F 3C i64 : cpu_write ; isa:CYRIX_DEBUG
 0F 3D i64 : cpu_read ; isa:CYRIX_DEBUG

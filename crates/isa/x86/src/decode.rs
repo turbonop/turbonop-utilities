@@ -11,7 +11,9 @@
 use crate::instruction::{EncodedInstruction, Encoding, Rounding, prefix};
 use crate::spec::{Entry, Loc, OpSpec, Size, Tuple, attr, map};
 use crate::cpu::Features;
-use crate::tables::{DEFAULT_ISA_SETS, ENTRIES, Feature, HAS_MODRM, INDEX, ISA_ROWS, ISA_SET_WORDS};
+use crate::tables::{
+    ALT_FORMS, DEFAULT_ISA_SETS, ENTRIES, FEATURES, Feature, HAS_MODRM, INDEX, ISA_ROWS, ISA_SET_WORDS,
+};
 use crate::{Immediate, Memory, MemorySize, Mnemonic, Operand, Register, RegisterClass, Relative};
 
 /// The processor mode, which sets default operand and address sizes.
@@ -112,7 +114,7 @@ impl Config {
         if !has(Feature::I286) {
             quirks |= quirk::NO_0F;
         }
-        if has(Feature::I8086Aliases) {
+        if has(Feature::I8086Aliases) && !has(Feature::I186) {
             quirks |= quirk::LOCK_F1;
         }
         if !has(Feature::ApxF) {
@@ -123,18 +125,16 @@ impl Config {
             quirks,
             reroute: [0; 8],
         };
-        for (i, alt) in [map::ALT, map::ALT0F].into_iter().enumerate() {
-            for opcode in 0..256 {
-                let (start, count) = INDEX[alt][opcode];
-                let entries = &ENTRIES[usize::from(start)..usize::from(start) + usize::from(count)];
-                if entries
-                    .iter()
-                    .any(|e| ISA_ROWS[usize::from(e.isa)].iter().any(|&s| config.allows(s)))
-                {
-                    let bit = i * 256 + opcode;
-                    config.reroute[bit / 64] |= 1 << (bit % 64);
-                    config.quirks |= quirk::REROUTE;
-                }
+        // An ALT map's form takes its opcode when its ISA set is on and the
+        // feature of the opcode's other instruction is off.
+        for &(table, opcode, set, unless) in &ALT_FORMS {
+            let other = FEATURES
+                .get(usize::from(unless))
+                .is_some_and(|&f| features.contains(f));
+            if config.allows(set) && !other {
+                let bit = usize::from(table) * 256 + usize::from(opcode);
+                config.reroute[bit / 64] |= 1 << (bit % 64);
+                config.quirks |= quirk::REROUTE;
             }
         }
         config
@@ -870,11 +870,13 @@ impl<'a> Decoder<'a> {
         // (one that is off by default, or a hint's plain `nop`) may be
         // what the CPU makes of the bytes.
         if !self.allowed(&candidates[found]) {
-            found = candidates[found + 1..]
+            found = match candidates[found + 1..]
                 .iter()
                 .position(|e| self.matches(e) && self.allowed(e))
-                .map(|i| found + 1 + i)
-                .ok_or(DecodeError::Unsupported)?;
+            {
+                Some(i) => found + 1 + i,
+                None => self.without_mandatory_prefix(candidates)?,
+            };
         }
         let entry = &candidates[found];
         let form = start + found as u16;
@@ -963,6 +965,32 @@ impl<'a> Decoder<'a> {
         self.evex_aaa = 0;
         self.evex_z = false;
         Ok(apx)
+    }
+
+    /// A legacy instruction whose F3 or F2 form the CPU doesn't have is
+    /// what CPUs before it make of the bytes: the form without the prefix,
+    /// which they ignore (`lzcnt` is `bsr`, `wbnoinvd` is `wbinvd`), if
+    /// the CPU has that, and it has a ModRM byte just as the other does.
+    fn without_mandatory_prefix(&mut self, candidates: &[Entry]) -> Result<usize, DecodeError> {
+        let mp = self.mandatory_prefix();
+        if !matches!(self.encoding, Encoding::Legacy | Encoding::Rex2)
+            || !matches!(mp, 3 | 4)
+            || self.mp_override != 0
+        {
+            return Err(DecodeError::Unsupported);
+        }
+        let modrm = HAS_MODRM[self.map][usize::from(self.opcode)];
+        if (modrm >> mp & 1) != (modrm >> 1 & 1) {
+            return Err(DecodeError::Unsupported);
+        }
+        self.mp_override = 1;
+        let found = candidates
+            .iter()
+            .position(|e| e.pfx != 0 && self.matches(e) && self.allowed(e));
+        if found.is_none() {
+            self.mp_override = 0;
+        }
+        found.ok_or(DecodeError::Unsupported)
     }
 
     /// Whether `e`'s ISA set (for this instruction's variant of it) is

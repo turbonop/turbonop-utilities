@@ -5020,7 +5020,7 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Syscall, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 1, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 4 },
     // 01-0f-system.txt:93
     Entry { mnemonic: Mnemonic::Syscall, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 39 },
-    // 10-generations.txt:48
+    // 10-generations.txt:49
     Entry { mnemonic: Mnemonic::Loadall286, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 225 },
     // 01-0f-system.txt:94
     Entry { mnemonic: Mnemonic::Clts, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 11 },
@@ -5034,7 +5034,7 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Sysret, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 1, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 39 },
     // 01-0f-system.txt:99
     Entry { mnemonic: Mnemonic::Sysretq, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 4, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 4 },
-    // 10-generations.txt:49
+    // 10-generations.txt:50
     Entry { mnemonic: Mnemonic::Loadall, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 226 },
     // 01-0f-system.txt:100
     Entry { mnemonic: Mnemonic::Invd, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 13 },
@@ -5060,9 +5060,9 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Movss, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::D, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 71 },
     // 03-sse.txt:11
     Entry { mnemonic: Mnemonic::Movsd, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::Mm, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 70 },
-    // 10-generations.txt:56
+    // 10-generations.txt:57
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprRm, size: Size::B, msize: Size::B, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
-    // 10-generations.txt:56
+    // 10-generations.txt:57
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprRm, size: Size::B, msize: Size::B, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: attr::OS66, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
     // 03-sse.txt:12
     Entry { mnemonic: Mnemonic::Movups, ops: [OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 71 },
@@ -5072,9 +5072,9 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Movss, ops: [OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::D, fixed: 0 }, OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 71 },
     // 03-sse.txt:15
     Entry { mnemonic: Mnemonic::Movsd, ops: [OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::Mm, fixed: 0 }, OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 70 },
-    // 10-generations.txt:57
+    // 10-generations.txt:58
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
-    // 10-generations.txt:57
+    // 10-generations.txt:58
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: attr::OS66, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
     // 03-sse.txt:16
     Entry { mnemonic: Mnemonic::Movlps, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::Q, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 1, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 71 },
@@ -5086,17 +5086,17 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Movsldup, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 85 },
     // 03-sse.txt:20
     Entry { mnemonic: Mnemonic::Movddup, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::Mm, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 85 },
-    // 10-generations.txt:58
+    // 10-generations.txt:59
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprReg, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::B, msize: Size::B, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
-    // 10-generations.txt:58
+    // 10-generations.txt:59
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprReg, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::B, msize: Size::B, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: attr::OS66, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
     // 03-sse.txt:21
     Entry { mnemonic: Mnemonic::Movlps, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::Q, fixed: 0 }, OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 1, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 71 },
     // 03-sse.txt:22
     Entry { mnemonic: Mnemonic::Movlpd, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::Q, fixed: 0 }, OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 1, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 70 },
-    // 10-generations.txt:59
+    // 10-generations.txt:60
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
-    // 10-generations.txt:59
+    // 10-generations.txt:60
     Entry { mnemonic: Mnemonic::Umov, ops: [OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: attr::OS66, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 227 },
     // 03-sse.txt:23
     Entry { mnemonic: Mnemonic::Unpcklps, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 71 },
@@ -5254,17 +5254,17 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Sysenter, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 55 },
     // 01-0f-system.txt:159
     Entry { mnemonic: Mnemonic::Sysexit, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 55 },
-    // 10-generations.txt:108
+    // 10-generations.txt:109
     Entry { mnemonic: Mnemonic::Rdshr, ops: [OpSpec { loc: Loc::GprRm, size: Size::D, msize: Size::D, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 01-0f-system.txt:160
     Entry { mnemonic: Mnemonic::Getsec, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 56 },
-    // 10-generations.txt:112
+    // 10-generations.txt:113
     Entry { mnemonic: Mnemonic::Dmint, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 236 },
-    // 10-generations.txt:115
-    Entry { mnemonic: Mnemonic::Bb1Reset, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
     // 10-generations.txt:116
-    Entry { mnemonic: Mnemonic::CpuWrite, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
+    Entry { mnemonic: Mnemonic::Bb1Reset, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
     // 10-generations.txt:117
+    Entry { mnemonic: Mnemonic::CpuWrite, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
+    // 10-generations.txt:118
     Entry { mnemonic: Mnemonic::CpuRead, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
     // 01-0f-system.txt:162
     Entry { mnemonic: Mnemonic::Cmovo, ops: [OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 57 },
@@ -5526,7 +5526,7 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Insertq, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRmReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::Imm, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::Imm, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 86 },
     // 03-sse.txt:171
     Entry { mnemonic: Mnemonic::Vmread, ops: [OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64 | attr::NO_OS16, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 15 },
-    // 10-generations.txt:102
+    // 10-generations.txt:103
     Entry { mnemonic: Mnemonic::Svdc, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec { loc: Loc::SegReg, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 03-sse.txt:175
     Entry { mnemonic: Mnemonic::Extrq, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRmReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 86 },
@@ -5534,23 +5534,23 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Insertq, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRmReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 86 },
     // 03-sse.txt:174
     Entry { mnemonic: Mnemonic::Vmwrite, ops: [OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64 | attr::NO_OS16, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 15 },
-    // 10-generations.txt:103
-    Entry { mnemonic: Mnemonic::Rsdc, ops: [OpSpec { loc: Loc::SegReg, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 10-generations.txt:104
-    Entry { mnemonic: Mnemonic::Svldt, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
+    Entry { mnemonic: Mnemonic::Rsdc, ops: [OpSpec { loc: Loc::SegReg, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 10-generations.txt:105
+    Entry { mnemonic: Mnemonic::Svldt, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
+    // 10-generations.txt:106
     Entry { mnemonic: Mnemonic::Rsldt, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 03-sse.txt:177
     Entry { mnemonic: Mnemonic::Haddpd, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 85 },
     // 03-sse.txt:178
     Entry { mnemonic: Mnemonic::Haddps, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 85 },
-    // 10-generations.txt:106
+    // 10-generations.txt:107
     Entry { mnemonic: Mnemonic::Svts, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 0, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 03-sse.txt:179
     Entry { mnemonic: Mnemonic::Hsubpd, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 85 },
     // 03-sse.txt:180
     Entry { mnemonic: Mnemonic::Hsubps, ops: [OpSpec { loc: Loc::VecReg, size: Size::X, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::VecRm, size: Size::X, msize: Size::X, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 4, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 85 },
-    // 10-generations.txt:107
+    // 10-generations.txt:108
     Entry { mnemonic: Mnemonic::Rsts, ops: [OpSpec { loc: Loc::Mem, size: Size::None, msize: Size::T, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 0, rm: 255, md: 1, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
     // 03-sse.txt:181
     Entry { mnemonic: Mnemonic::Movd, ops: [OpSpec { loc: Loc::GprRm, size: Size::D, msize: Size::D, fixed: 0 }, OpSpec { loc: Loc::MmxReg, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 1, reg: 255, rm: 255, md: 0, w: 1, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 87 },
@@ -5646,29 +5646,29 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Shld, ops: [OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::Fixed, size: Size::None, msize: Size::None, fixed: 1 }, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 2 },
     // 01-0f-system.txt:225
     Entry { mnemonic: Mnemonic::Xbts, ops: [OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 59 },
-    // 10-generations.txt:87
-    Entry { mnemonic: Mnemonic::Montmul, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 0, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 232 },
     // 10-generations.txt:88
-    Entry { mnemonic: Mnemonic::Xsha1, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 1, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 233 },
+    Entry { mnemonic: Mnemonic::Montmul, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 0, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 232 },
     // 10-generations.txt:89
+    Entry { mnemonic: Mnemonic::Xsha1, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 1, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 233 },
+    // 10-generations.txt:90
     Entry { mnemonic: Mnemonic::Xsha256, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 2, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 233 },
-    // 10-generations.txt:65
+    // 10-generations.txt:66
     Entry { mnemonic: Mnemonic::Cmpxchg, ops: [OpSpec { loc: Loc::GprRm, size: Size::B, msize: Size::B, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: attr::LOCK, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 228 },
     // 01-0f-system.txt:226
     Entry { mnemonic: Mnemonic::Ibts, ops: [OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 59 },
-    // 10-generations.txt:82
-    Entry { mnemonic: Mnemonic::Xcryptecb, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 1, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
     // 10-generations.txt:83
-    Entry { mnemonic: Mnemonic::Xcryptcbc, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 2, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
+    Entry { mnemonic: Mnemonic::Xcryptecb, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 1, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
     // 10-generations.txt:84
-    Entry { mnemonic: Mnemonic::Xcryptctr, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 3, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
+    Entry { mnemonic: Mnemonic::Xcryptcbc, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 2, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
     // 10-generations.txt:85
-    Entry { mnemonic: Mnemonic::Xcryptcfb, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 4, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
+    Entry { mnemonic: Mnemonic::Xcryptctr, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 3, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
     // 10-generations.txt:86
+    Entry { mnemonic: Mnemonic::Xcryptcfb, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 4, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
+    // 10-generations.txt:87
     Entry { mnemonic: Mnemonic::Xcryptofb, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 5, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 231 },
-    // 10-generations.txt:81
+    // 10-generations.txt:82
     Entry { mnemonic: Mnemonic::Xstore, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 0, md: 2, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::REP, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 230 },
-    // 10-generations.txt:66
+    // 10-generations.txt:67
     Entry { mnemonic: Mnemonic::Cmpxchg, ops: [OpSpec { loc: Loc::GprRm, size: Size::V, msize: Size::V, fixed: 0 }, OpSpec { loc: Loc::GprReg, size: Size::V, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: attr::LOCK, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 228 },
     // 01-0f-system.txt:219
     Entry { mnemonic: Mnemonic::Push, ops: [OpSpec { loc: Loc::Fixed, size: Size::None, msize: Size::None, fixed: 1285 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::D64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 2 },
@@ -11276,59 +11276,59 @@ pub(crate) static ENTRIES: [Entry; 3753] = [
     Entry { mnemonic: Mnemonic::Tdphbf8ps, ops: [OpSpec { loc: Loc::TmmReg, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::TmmRmReg, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::TmmVvvv, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE], pfx: 3, reg: 255, rm: 255, md: 2, w: 1, l: 1, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 143 },
     // 04-vex.txt:609
     Entry { mnemonic: Mnemonic::Tdphf8ps, ops: [OpSpec { loc: Loc::TmmReg, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::TmmRmReg, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec { loc: Loc::TmmVvvv, size: Size::None, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE], pfx: 2, reg: 255, rm: 255, md: 2, w: 1, l: 1, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 143 },
-    // 10-generations.txt:22
-    Entry { mnemonic: Mnemonic::Pop, ops: [OpSpec { loc: Loc::Fixed, size: Size::None, msize: Size::None, fixed: 1281 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 223 },
     // 10-generations.txt:23
-    Entry { mnemonic: Mnemonic::Jo, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Pop, ops: [OpSpec { loc: Loc::Fixed, size: Size::None, msize: Size::None, fixed: 1281 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 223 },
     // 10-generations.txt:24
-    Entry { mnemonic: Mnemonic::Jno, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jo, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:25
-    Entry { mnemonic: Mnemonic::Jb, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jno, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:26
-    Entry { mnemonic: Mnemonic::Jae, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jb, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:27
-    Entry { mnemonic: Mnemonic::Je, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jae, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:28
-    Entry { mnemonic: Mnemonic::Jne, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Je, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:29
-    Entry { mnemonic: Mnemonic::Jbe, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jne, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:30
-    Entry { mnemonic: Mnemonic::Ja, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jbe, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:31
-    Entry { mnemonic: Mnemonic::Js, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Ja, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:32
-    Entry { mnemonic: Mnemonic::Jns, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Js, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:33
-    Entry { mnemonic: Mnemonic::Jp, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jns, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:34
-    Entry { mnemonic: Mnemonic::Jnp, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jp, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:35
-    Entry { mnemonic: Mnemonic::Jl, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jnp, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:36
-    Entry { mnemonic: Mnemonic::Jge, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jl, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:37
-    Entry { mnemonic: Mnemonic::Jle, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jge, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:38
-    Entry { mnemonic: Mnemonic::Jg, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jle, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:39
-    Entry { mnemonic: Mnemonic::Ret, ops: [OpSpec { loc: Loc::Imm, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Jg, ops: [OpSpec { loc: Loc::Rel, size: Size::B, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:40
-    Entry { mnemonic: Mnemonic::Ret, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Ret, ops: [OpSpec { loc: Loc::Imm, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:41
-    Entry { mnemonic: Mnemonic::Retf, ops: [OpSpec { loc: Loc::Imm, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    Entry { mnemonic: Mnemonic::Ret, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: attr::F64, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
     // 10-generations.txt:42
+    Entry { mnemonic: Mnemonic::Retf, ops: [OpSpec { loc: Loc::Imm, size: Size::W, msize: Size::None, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
+    // 10-generations.txt:43
     Entry { mnemonic: Mnemonic::Retf, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 224 },
-    // 10-generations.txt:109
-    Entry { mnemonic: Mnemonic::Wrshr, ops: [OpSpec { loc: Loc::GprRm, size: Size::D, msize: Size::D, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
-    // 10-generations.txt:111
-    Entry { mnemonic: Mnemonic::Smint, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 236 },
-    // 10-generations.txt:113
-    Entry { mnemonic: Mnemonic::Rdm, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 236 },
-    // 10-generations.txt:114
-    Entry { mnemonic: Mnemonic::Bb0Reset, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
     // 10-generations.txt:110
+    Entry { mnemonic: Mnemonic::Wrshr, ops: [OpSpec { loc: Loc::GprRm, size: Size::D, msize: Size::D, fixed: 0 }, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 0, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 234 },
+    // 10-generations.txt:112
+    Entry { mnemonic: Mnemonic::Smint, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 236 },
+    // 10-generations.txt:114
+    Entry { mnemonic: Mnemonic::Rdm, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 236 },
+    // 10-generations.txt:115
+    Entry { mnemonic: Mnemonic::Bb0Reset, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 237 },
+    // 10-generations.txt:111
     Entry { mnemonic: Mnemonic::Smint, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 2, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 235 },
-    // 10-generations.txt:73
+    // 10-generations.txt:74
     Entry { mnemonic: Mnemonic::Ud0, ops: [OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE, OpSpec::NONE], pfx: 0, reg: 255, rm: 255, md: 0, w: 3, l: 15, mode: 0, os: 7, asz: 7, attrs: 0, tuple: Tuple::None, elem: 0, nd: 0, nf: 0, scc: 255, isa: 229 },
 ];
 
@@ -11931,14 +11931,14 @@ pub(crate) static ORIGINS: [&str; 3753] = [
     "01-0f-system.txt:90 lsl Gv,Ev:w",
     "01-0f-system.txt:91 syscall ",
     "01-0f-system.txt:93 syscall ",
-    "10-generations.txt:48 loadall286 ",
+    "10-generations.txt:49 loadall286 ",
     "01-0f-system.txt:94 clts ",
     "01-0f-system.txt:95 sysret ",
     "01-0f-system.txt:96 sysret ",
     "01-0f-system.txt:97 sysret ",
     "01-0f-system.txt:98 sysret ",
     "01-0f-system.txt:99 sysretq ",
-    "10-generations.txt:49 loadall ",
+    "10-generations.txt:50 loadall ",
     "01-0f-system.txt:100 invd ",
     "01-0f-system.txt:101 wbinvd ",
     "01-0f-system.txt:102 wbnoinvd ",
@@ -11951,25 +11951,25 @@ pub(crate) static ORIGINS: [&str; 3753] = [
     "03-sse.txt:9 movupd Vdq,Wdq",
     "03-sse.txt:10 movss Vdq,Wdq:d",
     "03-sse.txt:11 movsd Vdq,Wdq:mm",
-    "10-generations.txt:56 umov Eb,Gb",
-    "10-generations.txt:56 umov Eb,Gb",
+    "10-generations.txt:57 umov Eb,Gb",
+    "10-generations.txt:57 umov Eb,Gb",
     "03-sse.txt:12 movups Wdq,Vdq",
     "03-sse.txt:13 movupd Wdq,Vdq",
     "03-sse.txt:14 movss Wdq:d,Vdq",
     "03-sse.txt:15 movsd Wdq:mm,Vdq",
-    "10-generations.txt:57 umov Ev,Gv",
-    "10-generations.txt:57 umov Ev,Gv",
+    "10-generations.txt:58 umov Ev,Gv",
+    "10-generations.txt:58 umov Ev,Gv",
     "03-sse.txt:16 movlps Vdq,Mq",
     "03-sse.txt:17 movhlps Vdq,Udq",
     "03-sse.txt:18 movlpd Vdq,Mq",
     "03-sse.txt:19 movsldup Vdq,Wdq",
     "03-sse.txt:20 movddup Vdq,Wdq:mm",
-    "10-generations.txt:58 umov Gb,Eb",
-    "10-generations.txt:58 umov Gb,Eb",
+    "10-generations.txt:59 umov Gb,Eb",
+    "10-generations.txt:59 umov Gb,Eb",
     "03-sse.txt:21 movlps Mq,Vdq",
     "03-sse.txt:22 movlpd Mq,Vdq",
-    "10-generations.txt:59 umov Gv,Ev",
-    "10-generations.txt:59 umov Gv,Ev",
+    "10-generations.txt:60 umov Gv,Ev",
+    "10-generations.txt:60 umov Gv,Ev",
     "03-sse.txt:23 unpcklps Vdq,Wdq",
     "03-sse.txt:24 unpcklpd Vdq,Wdq",
     "03-sse.txt:25 unpckhps Vdq,Wdq",
@@ -12048,12 +12048,12 @@ pub(crate) static ORIGINS: [&str; 3753] = [
     "01-0f-system.txt:157 rdpmc ",
     "01-0f-system.txt:158 sysenter ",
     "01-0f-system.txt:159 sysexit ",
-    "10-generations.txt:108 rdshr Ed",
+    "10-generations.txt:109 rdshr Ed",
     "01-0f-system.txt:160 getsec ",
-    "10-generations.txt:112 dmint ",
-    "10-generations.txt:115 bb1_reset ",
-    "10-generations.txt:116 cpu_write ",
-    "10-generations.txt:117 cpu_read ",
+    "10-generations.txt:113 dmint ",
+    "10-generations.txt:116 bb1_reset ",
+    "10-generations.txt:117 cpu_write ",
+    "10-generations.txt:118 cpu_read ",
     "01-0f-system.txt:162 cmovo Gv,Ev",
     "01-0f-system.txt:163 cmovno Gv,Ev",
     "01-0f-system.txt:164 cmovb Gv,Ev",
@@ -12184,19 +12184,19 @@ pub(crate) static ORIGINS: [&str; 3753] = [
     "03-sse.txt:172 extrq Udq,Ib,Ib",
     "03-sse.txt:173 insertq Vdq,Udq,Ib,Ib",
     "03-sse.txt:171 vmread Ev,Gv",
-    "10-generations.txt:102 svdc Mt,Sw",
+    "10-generations.txt:103 svdc Mt,Sw",
     "03-sse.txt:175 extrq Vdq,Udq",
     "03-sse.txt:176 insertq Vdq,Udq",
     "03-sse.txt:174 vmwrite Gv,Ev",
-    "10-generations.txt:103 rsdc Sw,Mt",
-    "10-generations.txt:104 svldt Mt",
-    "10-generations.txt:105 rsldt Mt",
+    "10-generations.txt:104 rsdc Sw,Mt",
+    "10-generations.txt:105 svldt Mt",
+    "10-generations.txt:106 rsldt Mt",
     "03-sse.txt:177 haddpd Vdq,Wdq",
     "03-sse.txt:178 haddps Vdq,Wdq",
-    "10-generations.txt:106 svts Mt",
+    "10-generations.txt:107 svts Mt",
     "03-sse.txt:179 hsubpd Vdq,Wdq",
     "03-sse.txt:180 hsubps Vdq,Wdq",
-    "10-generations.txt:107 rsts Mt",
+    "10-generations.txt:108 rsts Mt",
     "03-sse.txt:181 movd Ed,P",
     "03-sse.txt:182 movq Eq,P",
     "03-sse.txt:183 movd Ed,Vdq",
@@ -12244,18 +12244,18 @@ pub(crate) static ORIGINS: [&str; 3753] = [
     "01-0f-system.txt:217 shld Ev,Gv,Ib",
     "01-0f-system.txt:218 shld Ev,Gv,cl",
     "01-0f-system.txt:225 xbts Gv,Ev",
-    "10-generations.txt:87 montmul ",
-    "10-generations.txt:88 xsha1 ",
-    "10-generations.txt:89 xsha256 ",
-    "10-generations.txt:65 cmpxchg Eb,Gb",
+    "10-generations.txt:88 montmul ",
+    "10-generations.txt:89 xsha1 ",
+    "10-generations.txt:90 xsha256 ",
+    "10-generations.txt:66 cmpxchg Eb,Gb",
     "01-0f-system.txt:226 ibts Ev,Gv",
-    "10-generations.txt:82 xcryptecb ",
-    "10-generations.txt:83 xcryptcbc ",
-    "10-generations.txt:84 xcryptctr ",
-    "10-generations.txt:85 xcryptcfb ",
-    "10-generations.txt:86 xcryptofb ",
-    "10-generations.txt:81 xstore ",
-    "10-generations.txt:66 cmpxchg Ev,Gv",
+    "10-generations.txt:83 xcryptecb ",
+    "10-generations.txt:84 xcryptcbc ",
+    "10-generations.txt:85 xcryptctr ",
+    "10-generations.txt:86 xcryptcfb ",
+    "10-generations.txt:87 xcryptofb ",
+    "10-generations.txt:82 xstore ",
+    "10-generations.txt:67 cmpxchg Ev,Gv",
     "01-0f-system.txt:219 push gs",
     "01-0f-system.txt:220 pop gs",
     "01-0f-system.txt:221 rsm ",
@@ -15059,33 +15059,33 @@ pub(crate) static ORIGINS: [&str; 3753] = [
     "04-vex.txt:607 tdpbhf8ps TG,TE,TH",
     "04-vex.txt:608 tdphbf8ps TG,TE,TH",
     "04-vex.txt:609 tdphf8ps TG,TE,TH",
-    "10-generations.txt:22 pop cs",
-    "10-generations.txt:23 jo Jb",
-    "10-generations.txt:24 jno Jb",
-    "10-generations.txt:25 jb Jb",
-    "10-generations.txt:26 jae Jb",
-    "10-generations.txt:27 je Jb",
-    "10-generations.txt:28 jne Jb",
-    "10-generations.txt:29 jbe Jb",
-    "10-generations.txt:30 ja Jb",
-    "10-generations.txt:31 js Jb",
-    "10-generations.txt:32 jns Jb",
-    "10-generations.txt:33 jp Jb",
-    "10-generations.txt:34 jnp Jb",
-    "10-generations.txt:35 jl Jb",
-    "10-generations.txt:36 jge Jb",
-    "10-generations.txt:37 jle Jb",
-    "10-generations.txt:38 jg Jb",
-    "10-generations.txt:39 ret Iw",
-    "10-generations.txt:40 ret ",
-    "10-generations.txt:41 retf Iw",
-    "10-generations.txt:42 retf ",
-    "10-generations.txt:109 wrshr Ed",
+    "10-generations.txt:23 pop cs",
+    "10-generations.txt:24 jo Jb",
+    "10-generations.txt:25 jno Jb",
+    "10-generations.txt:26 jb Jb",
+    "10-generations.txt:27 jae Jb",
+    "10-generations.txt:28 je Jb",
+    "10-generations.txt:29 jne Jb",
+    "10-generations.txt:30 jbe Jb",
+    "10-generations.txt:31 ja Jb",
+    "10-generations.txt:32 js Jb",
+    "10-generations.txt:33 jns Jb",
+    "10-generations.txt:34 jp Jb",
+    "10-generations.txt:35 jnp Jb",
+    "10-generations.txt:36 jl Jb",
+    "10-generations.txt:37 jge Jb",
+    "10-generations.txt:38 jle Jb",
+    "10-generations.txt:39 jg Jb",
+    "10-generations.txt:40 ret Iw",
+    "10-generations.txt:41 ret ",
+    "10-generations.txt:42 retf Iw",
+    "10-generations.txt:43 retf ",
+    "10-generations.txt:110 wrshr Ed",
+    "10-generations.txt:112 smint ",
+    "10-generations.txt:114 rdm ",
+    "10-generations.txt:115 bb0_reset ",
     "10-generations.txt:111 smint ",
-    "10-generations.txt:113 rdm ",
-    "10-generations.txt:114 bb0_reset ",
-    "10-generations.txt:110 smint ",
-    "10-generations.txt:73 ud0 ",
+    "10-generations.txt:74 ud0 ",
 ];
 
 /// Each form's ISA sets (`ISA_SETS` indices), by variant: the vector
@@ -17801,6 +17801,38 @@ pub(crate) static CPU_MODEL_FEATURES: [[u64; 3]; 85] = [
     [0x3fffffffffffffff, 0x9ffffdff83ff4000, 0xf5ffffb],
 ];
 
+/// The `ALT` maps' forms: (table: 0 one-byte, 1 `0F`; opcode; ISA set;
+/// the feature that turns it off, or 0xFF).
+pub(crate) static ALT_FORMS: [(u8, u8, u16, u8); 27] = [
+    (0, 0x0f, 201, 1),
+    (0, 0x60, 200, 0),
+    (0, 0x61, 200, 0),
+    (0, 0x62, 200, 0),
+    (0, 0x63, 200, 0),
+    (0, 0x64, 200, 0),
+    (0, 0x65, 200, 0),
+    (0, 0x66, 200, 0),
+    (0, 0x67, 200, 0),
+    (0, 0x68, 200, 0),
+    (0, 0x69, 200, 0),
+    (0, 0x6a, 200, 0),
+    (0, 0x6b, 200, 0),
+    (0, 0x6c, 200, 0),
+    (0, 0x6d, 200, 0),
+    (0, 0x6e, 200, 0),
+    (0, 0x6f, 200, 0),
+    (0, 0xc0, 200, 0),
+    (0, 0xc1, 200, 0),
+    (0, 0xc8, 200, 0),
+    (0, 0xc9, 200, 0),
+    (1, 0xff, 237, 152),
+    (1, 0x37, 180, 23),
+    (1, 0x7e, 179, 16),
+    (1, 0x38, 178, 30),
+    (1, 0x3a, 178, 30),
+    (1, 0x3a, 177, 30),
+];
+
 pub(crate) static ACCESS: [AccessSpec; 3753] = [
     AccessSpec { ops: 0xb, implicit: 0, implicit_len: 0, flags: 1 },
     AccessSpec { ops: 0xb, implicit: 0, implicit_len: 0, flags: 1 },
@@ -18281,7 +18313,7 @@ pub(crate) static ACCESS: [AccessSpec; 3753] = [
     AccessSpec { ops: 0xa, implicit: 0, implicit_len: 0, flags: 0 },
     AccessSpec { ops: 0x9, implicit: 0, implicit_len: 0, flags: 0 },
     AccessSpec { ops: 0x9, implicit: 0, implicit_len: 0, flags: 0 },
-    AccessSpec { ops: 0x0, implicit: 0, implicit_len: 0, flags: 26 },
+    AccessSpec { ops: 0x0, implicit: 0, implicit_len: 0, flags: 0 },
     AccessSpec { ops: 0x0, implicit: 0, implicit_len: 0, flags: 0 },
     AccessSpec { ops: 0x0, implicit: 0, implicit_len: 0, flags: 30 },
     AccessSpec { ops: 0x9, implicit: 0, implicit_len: 0, flags: 2 },
@@ -18347,7 +18379,7 @@ pub(crate) static ACCESS: [AccessSpec; 3753] = [
     AccessSpec { ops: 0x0, implicit: 175, implicit_len: 1, flags: 0 },
     AccessSpec { ops: 0x0, implicit: 175, implicit_len: 1, flags: 0 },
     AccessSpec { ops: 0x0, implicit: 176, implicit_len: 4, flags: 0 },
-    AccessSpec { ops: 0x0, implicit: 0, implicit_len: 0, flags: 1 },
+    AccessSpec { ops: 0x0, implicit: 0, implicit_len: 0, flags: 32 },
     AccessSpec { ops: 0x0, implicit: 180, implicit_len: 3, flags: 1 },
     AccessSpec { ops: 0x9, implicit: 183, implicit_len: 2, flags: 1 },
     AccessSpec { ops: 0x49, implicit: 185, implicit_len: 3, flags: 1 },

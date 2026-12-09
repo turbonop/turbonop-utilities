@@ -154,7 +154,8 @@ iret iretd iretq : pop*5 cs:w ss:w ssp:rw f=/all/
 # The handler (a debugger's) isn't modeled.
 int : r f=/t,i,nt,rf,vm,ac,vif/
 into : f=o/t,i,nt,rf,vm,ac/
-int1 : f=/t,i,nt,rf,vm,ac,vif/
+# (XED has no flags for INT1.)
+int1 :
 # A software interrupt is a system call, whose results the kernel writes:
 # every general-purpose register (an over-approximation).
 int/Ib : r gpr*:w f=/all/
@@ -417,7 +418,7 @@ lwpval : rw,r,r
 # modeled (`Attributes::UNMODELED`).
 
 salc : al:w f=c//
-mcommit : f=/oszapc/
+mcommit : f=/c/
 umov : w,r
 loadall286 loadall : gpr*:w f=/all/
 xstore : eax:w edx:r edi:rw

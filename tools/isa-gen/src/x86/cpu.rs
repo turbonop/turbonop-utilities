@@ -184,6 +184,10 @@ impl CpuData {
         self.set_index.get(name).copied()
     }
 
+    pub fn feature(&self, name: &str) -> Option<usize> {
+        self.feature_index.get(name).copied()
+    }
+
     pub fn emit(&self, out: &mut String) {
         let fw = self.feature_words;
         let sw = self.set_words;

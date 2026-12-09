@@ -97,6 +97,7 @@ Without it, mutation is blind (but much faster per input).
 | `demangle` | the MSVC, Itanium, and Rust demanglers |
 | `x86` | the decoder and formatter in 16-, 32-, and 64-bit modes |
 | `arm64` | the decoder, formatter, and explainer |
+| `arm32-encode` | the A32 and T32 encoders: every instruction that decodes (T32 in the IT blocks the bytes have) encodes back to its bytes, and canonically to bytes that decode to itself; moved, unresolved, and edited machine instructions don't panic |
 | `tablegen-encode` | the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: every instruction that decodes encodes back to its bytes; machine instructions built from the bytes don't panic, and decode back where they encode |
 | `query` | the query language's parser |
 | `sourcemap` | source maps (JSON) |

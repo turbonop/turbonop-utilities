@@ -168,16 +168,16 @@ pub fn code(
         Arch::Arm => {
             let mut at = 0usize;
             for (off, inst) in thumb(code) {
-                at = off + usize::from(inst.size);
+                at = off + usize::from(inst.size());
                 let pc = start + off as u64;
                 let mine = take_refs(&refs, &mut r, pc);
                 // (What holds an address, PC-relative or built, is left
                 // out: its encoding and registers are the instruction.)
                 if addresses(&inst) || !mine.is_empty() {
-                    h.write(inst.encoding.name().as_bytes());
+                    h.write(inst.encoding().name().as_bytes());
                     arm32_registers(&mut h, &inst);
                 } else {
-                    h.write_u32(inst.word);
+                    h.write_u32(inst.word());
                 }
                 for c in mine {
                     target(&mut h, c.to, c.via, &mut item);
@@ -211,7 +211,7 @@ fn thumb(code: &[u8]) -> impl Iterator<Item = (usize, turbonop_arm32::EncodedIns
         };
         let i = turbonop_arm32::decode_t32(first, second)?;
         let off = at;
-        at += usize::from(i.size);
+        at += usize::from(i.size());
         Some((off, i))
     })
 }
@@ -219,7 +219,7 @@ fn thumb(code: &[u8]) -> impl Iterator<Item = (usize, turbonop_arm32::EncodedIns
 /// Whether a 32-bit ARM instruction holds (part of) an address: a
 /// branch's or literal's offset, `ADR`'s, or `MOVW`'s and `MOVT`'s halves.
 fn addresses(i: &turbonop_arm32::EncodedInstruction) -> bool {
-    let n = i.encoding.name();
+    let n = i.encoding().name();
     n.starts_with("B_")
         || n.starts_with("BL_i")
         || n.starts_with("CBZ")
@@ -282,7 +282,7 @@ pub fn shape(arch: Arch, mode: turbonop_flow::Mode, code: &[u8]) -> Option<u64> 
     let mut h = hasher(b's');
     let mut count = 0usize;
     for (_, inst) in thumb(code) {
-        let n = inst.encoding.name();
+        let n = inst.encoding().name();
         // (`ADD_i_T3`: `ADD_i`.)
         let op = n.rsplit_once('_').map_or(n, |(op, _)| op);
         h.write(op.as_bytes());

@@ -1,8 +1,6 @@
 //! Hermetic decoding tests: known words and their encodings.
 
-#![allow(clippy::cast_possible_truncation)]
-
-use crate::{decode_a32, decode_t32};
+use turbonop_arm32::{decode_a32, decode_t32};
 
 #[test]
 fn known_a32() {
@@ -14,8 +12,8 @@ fn known_a32() {
         (0xE8BD_8010, "LDM_A1"),          // pop {r4, pc} (ldm sp!, ...)
     ] {
         let i = decode_a32(word).unwrap_or_else(|| panic!("{word:#x}"));
-        assert_eq!(i.encoding.name(), name, "{word:#x}");
-        assert_eq!(i.size, 4);
+        assert_eq!(i.encoding().name(), name, "{word:#x}");
+        assert_eq!(i.size(), 4);
     }
     assert!(decode_a32(0xFFFF_FFFF).is_none());
 }
@@ -29,8 +27,8 @@ fn known_t32() {
         (0x4770, None, "BX_T1"), // bx lr
     ] {
         let i = decode_t32(first, second).unwrap_or_else(|| panic!("{first:#x}"));
-        assert_eq!(i.encoding.name(), name, "{first:#x}");
-        assert_eq!(usize::from(i.size), if second.is_some() { 4 } else { 2 });
+        assert_eq!(i.encoding().name(), name, "{first:#x}");
+        assert_eq!(usize::from(i.size()), if second.is_some() { 4 } else { 2 });
     }
     // A 32-bit instruction without its second halfword.
     assert!(decode_t32(0xE92D, None).is_none());
@@ -46,8 +44,12 @@ fn every_halfword_and_many_words() {
         for second in [None, Some(0x0000), Some(0xFFFF), Some(hw.rotate_left(5))] {
             if let Some(i) = decode_t32(hw, second) {
                 assert_eq!(
-                    usize::from(i.size),
-                    if crate::is_t32_wide(hw) { 4 } else { 2 }
+                    usize::from(i.size()),
+                    if turbonop_arm32::is_t32_wide(hw) {
+                        4
+                    } else {
+                        2
+                    }
                 );
                 decoded += 1;
             }
@@ -60,18 +62,18 @@ fn every_halfword_and_many_words() {
         x ^= x >> 17;
         x ^= x << 5;
         if let Some(i) = decode_a32(x) {
-            assert_eq!(i.size, 4);
-            assert!(!i.encoding.mnemonic().is_empty(), "{x:#x}");
+            assert_eq!(i.size(), 4);
+            assert!(!i.encoding().mnemonic().is_empty(), "{x:#x}");
         }
         let _ = decode_t32((x >> 16) as u16, Some(x as u16));
     }
-    let (a32, t16, t32) = crate::counts();
+    let (a32, t16, t32) = turbonop_arm32::counts();
     assert!(a32 > 1000 && t16 > 80 && t32 > 1000, "{a32} {t16} {t32}");
 }
 
 #[test]
 fn modified_immediates() {
-    use crate::format::{a32_expand_imm, t32_expand_imm};
+    use turbonop_arm32::format::{a32_expand_imm, t32_expand_imm};
     assert_eq!(a32_expand_imm(0x0ff), 0xff);
     assert_eq!(a32_expand_imm(0x4ff), 0xff00_0000);
     assert_eq!(a32_expand_imm(0x1ff), 0xc000_003f);
@@ -85,7 +87,7 @@ fn modified_immediates() {
 
 #[test]
 fn texts_of_known_words() {
-    use crate::format::{Targets, format};
+    use turbonop_arm32::format::{Targets, format};
     let a = |w| format(&decode_a32(w).unwrap(), 0x1000, Targets::Addresses);
     assert_eq!(a(0xE52D_E004), "str lr, [sp, #-4]!");
     assert_eq!(a(0xE92D_4010), "push {r4, lr}");
@@ -112,7 +114,7 @@ fn texts_of_known_words() {
 
 #[test]
 fn every_word_formats_without_panicking() {
-    use crate::format::{Targets, format};
+    use turbonop_arm32::format::{Targets, format};
     // A sample of each set (all of T16), at an address near the top.
     let mut w = 0x1234_5678u32;
     for _ in 0..200_000 {

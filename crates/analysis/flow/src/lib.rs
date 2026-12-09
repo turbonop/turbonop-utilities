@@ -222,31 +222,23 @@ pub fn delay_slots(insns: &mut [Insn], delayed: &[bool]) {
 
 /// The A32 (or, if `thumb`, T32) instruction at the start of `bytes`,
 /// which is at `address`, or `None` if it doesn't decode. ([`decode`]
-/// can't tell which a 32-bit ARM function is: its symbol says.)
+/// can't tell which a 32-bit ARM function is: its symbol says.) IT blocks
+/// aren't followed: a T32 instruction in one is taken as unconditional.
 pub fn decode_arm32(bytes: &[u8], address: u64, thumb: bool) -> Option<Insn> {
-    let i = if thumb {
-        let first = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
-        let second = if turbonop_arm32::is_t32_wide(first) {
-            Some(u16::from_le_bytes(bytes.get(2..4)?.try_into().ok()?))
-        } else {
-            None
-        };
-        turbonop_arm32::decode_t32(first, second)?
+    use turbonop_isa::Isa;
+    let (i, f) = if thumb {
+        let cx = turbonop_arm32::Context::new();
+        let i = turbonop_arm32::T32.decode(&cx, bytes, address).ok()?;
+        (i, turbonop_arm32::T32.flow(&cx, &i, address))
     } else {
-        turbonop_arm32::decode_a32(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))?
-    };
-    let flow = arm32_flow(&i);
-    let target = match flow {
-        Flow::Call | Flow::Jump | Flow::Branch => {
-            turbonop_arm32::format::branch_target(&i, address)
-        }
-        _ => None,
+        let i = turbonop_arm32::A32.decode(&(), bytes, address).ok()?;
+        (i, turbonop_arm32::A32.flow(&(), &i, address))
     };
     Some(Insn {
         address,
-        len: i.size,
-        flow,
-        target,
+        len: i.size(),
+        flow: Flow::of(f),
+        target: f.direct_target(),
     })
 }
 
@@ -255,78 +247,13 @@ pub fn decode_arm32(bytes: &[u8], address: u64, thumb: bool) -> Option<Insn> {
 /// IT blocks, which aren't followed: such an instruction is taken as
 /// unconditional.)
 pub fn arm32_flow(i: &turbonop_arm32::EncodedInstruction) -> Flow {
-    let n = i.encoding.name();
-    let w = i.word;
-    let field = |name: &str| {
-        i.encoding
-            .fields()
-            .iter()
-            .find(|f| f.0 == name)
-            .map(|f| (w >> f.2) & ((1u32 << (f.1 - f.2 + 1)) - 1))
+    use turbonop_isa::Isa;
+    let f = if i.thumb() {
+        turbonop_arm32::T32.flow(&turbonop_arm32::Context::new(), i, 0)
+    } else {
+        turbonop_arm32::A32.flow(&(), i, 0)
     };
-    let conditional =
-        !i.thumb && field("cond").is_some_and(|c| c < 14) || n == "B_T1" || n == "B_T3";
-    let unless = |f: Flow| if conditional { Flow::Branch } else { f };
-    let list_has_pc = || {
-        let list = field("register_list").unwrap_or(0);
-        let width = i
-            .encoding
-            .fields()
-            .iter()
-            .find(|f| f.0 == "register_list")
-            .map_or(0, |f| f.1 - f.2 + 1);
-        (width == 16 && list >> 15 & 1 == 1) || (i.thumb && field("P") == Some(1))
-    };
-    if n.starts_with("BL_i") || n.starts_with("BLX_r") {
-        return Flow::Call;
-    }
-    if n.starts_with("B_") {
-        return unless(Flow::Jump);
-    }
-    if n.starts_with("CBZ") || n.starts_with("CBNZ") {
-        return Flow::Branch;
-    }
-    if n.starts_with("BX_") {
-        return unless(if field("Rm") == Some(14) {
-            Flow::Return
-        } else {
-            Flow::Jump
-        });
-    }
-    if n.starts_with("TBB") || n.starts_with("TBH") {
-        return Flow::Jump;
-    }
-    if n.starts_with("UDF") || n.starts_with("BKPT") {
-        return Flow::Stop;
-    }
-    // POP, and LDM of the PC: a return.
-    if (n.starts_with("POP") || n.starts_with("LDM")) && list_has_pc() {
-        return unless(Flow::Return);
-    }
-    // LDR pc, [sp], #4 (POP of the PC alone).
-    if n.starts_with("LDR_i") && field("Rt") == Some(15) {
-        return unless(if field("Rn") == Some(13) {
-            Flow::Return
-        } else {
-            Flow::Jump
-        });
-    }
-    // MOV pc, lr.
-    if n.starts_with("MOV_r") && field("Rd") == Some(15) && i.size == 4 {
-        return unless(if field("Rm") == Some(14) {
-            Flow::Return
-        } else {
-            Flow::Jump
-        });
-    }
-    if n == "MOV_r_T1" && (field("D").unwrap_or(0) << 3 | field("Rd").unwrap_or(0)) == 15 {
-        return if field("Rm") == Some(14) {
-            Flow::Return
-        } else {
-            Flow::Jump
-        };
-    }
-    Flow::Next
+    Flow::of(f)
 }
 
 /// The instructions of `code` (at `address`), in order, up to the first

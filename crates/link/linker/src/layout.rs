@@ -1566,12 +1566,8 @@ pub fn layout(
         }
     }
     for (i, group) in crate::guard::GROUPS.into_iter().enumerate() {
-        let n = guard.table(crate::n32(i).try_into().unwrap_or(0)).len();
-        let entry = if i == 0 {
-            crate::guard::function_entry_size(&guard)
-        } else {
-            4
-        };
+        let n = guard.count(u8::try_from(i).unwrap_or(0));
+        let entry = crate::guard::entry_size(&guard);
         if n > 0 {
             add(
                 group,
@@ -1579,7 +1575,7 @@ pub fn layout(
                 Chunk {
                     kind: ChunkKind::GuardTable(u8::try_from(i).unwrap_or(0)),
                     align: 4,
-                    size: entry * crate::n32(n),
+                    size: entry * n,
                     uninitialized: false,
                     rva: 0,
                 },

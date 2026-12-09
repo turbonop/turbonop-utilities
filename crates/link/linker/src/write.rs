@@ -515,7 +515,7 @@ impl<'a> Image<'a> {
                         .find(|c| c.kind == ChunkKind::GuardTable(i))
                         .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
                     crate::guard::Symbol::Count(i) => {
-                        Target::Absolute(self.l.guard.table(i).len() as u64)
+                        Target::Absolute(u64::from(self.l.guard.count(i)))
                     }
                     crate::guard::Symbol::Flags => {
                         Target::Absolute(u64::from(crate::guard::flags(self.r, &self.l.guard)))
@@ -1366,8 +1366,9 @@ impl<'a> Image<'a> {
                 }
             }
             ChunkKind::GuardTable(i) => {
-                // The targets' RVAs, ascending (the functions' each with its
-                // metadata byte, if any has one).
+                // The targets' RVAs, ascending, each once (each with a
+                // metadata byte, if a function has one; the long-jump
+                // table's room after them zeros).
                 let g = &self.l.guard;
                 let mut rvas: Vec<(u32, u8)> = g
                     .table(i)
@@ -1383,11 +1384,7 @@ impl<'a> Image<'a> {
                     })
                     .collect();
                 rvas.sort_unstable();
-                let size = if i == 0 {
-                    crate::guard::function_entry_size(g) as usize
-                } else {
-                    4
-                };
+                let size = crate::guard::entry_size(g) as usize;
                 for (k, (v, flags)) in rvas.into_iter().enumerate() {
                     out[size * k..size * k + 4].copy_from_slice(&v.to_le_bytes());
                     if size == 5 {

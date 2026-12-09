@@ -311,6 +311,22 @@ impl Image<'_> {
                 origin: "<absolute>".into(),
             });
         }
+        // With /GUARD:CF and no load configuration (LNK4266), link.exe
+        // lists `_load_config_used` at the image base, its own.
+        if r.config.guard_cf
+            && let Some(&g) = r.names.get(&b"_load_config_used"[..])
+            && r.globals[g as usize].def == Def::Undefined
+        {
+            publics.push(Entry {
+                va: self.base,
+                section: 0,
+                offset: 0,
+                name: b"_load_config_used".to_vec(),
+                function: false,
+                inline: false,
+                origin: "<linker-defined>".into(),
+            });
+        }
         let file_origin = |f: u32| {
             let file = &r.files[f as usize];
             // (The code generated for /GL objects: as a library's member.)

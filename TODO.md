@@ -2211,15 +2211,19 @@ same but for the PDB's GUID, age, and name.
 
 - **ARM64, the rest** (docs/turbonop-link.md, "ARM64"; plain ARM64 links
   byte for byte: C, C++, DLLs, `/DEBUG`, delay loading). Left:
-  - `/GUARD:CF`: the static-CRT C++ program's image differs (the `.text`
-    by 0x10 bytes and the function table): find what link.exe adds or
-    pads on ARM64 (`e_gcf`/`egcf` in the session's scratch `arm64`).
   - Range-extension thunks: a `BRANCH26` past 128 MB is an error today;
     measure where link.exe puts its thunks (the `/DEBUG` room after each
     function is one place) on a large image.
   - The PDB: `* Linker *` contributions for the `/DEBUG` room for thunks;
     the publics of assembler labels in code (flags 0 in link.exe's) and
     the `_$fo_default$` absolutes link.exe doesn't list.
+  - The map of `/GUARD:CF` `/DEBUG` with the static debug CRT: each
+    import's `.debug$S` line's offset is back from 0x1000 past the
+    image's end in link.exe's (0000:ffeed000 for a 0x112000-byte image;
+    turbonop-link: ffeee000); the image is the same.
+  - x64 (ARM64 not measured): an object of `.gehcont$y` with no relocations
+    and `/GUARD:EHCONT`: link.exe's image has a `.reloc` section and a Rich
+    header that turbonop-link's lacks (the tables are the same).
   - The map of a `/DEBUG` delay-loading program: link.exe's empty
     `.edata` group sits 2 bytes before the end of `.didat$7`'s room
     (0x...ea where turbonop-link has 0x...ec); the image is the same.

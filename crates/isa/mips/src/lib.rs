@@ -83,12 +83,12 @@ const MICROMIPS: u16 = 0x8000;
 /// instruction's 2) and what they decode to (the engine's
 /// [`turbonop_tablegen::Instruction`], whose methods it has).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     inner: turbonop_tablegen::Instruction,
     bytes: [u8; 4],
 }
 
-impl core::ops::Deref for Instruction {
+impl core::ops::Deref for EncodedInstruction {
     type Target = turbonop_tablegen::Instruction;
 
     #[inline]
@@ -97,19 +97,19 @@ impl core::ops::Deref for Instruction {
     }
 }
 
-impl core::hash::Hash for Instruction {
+impl core::hash::Hash for EncodedInstruction {
     fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
         self.opcode().hash(h);
         self.bytes.hash(h);
     }
 }
 
-impl Instruction {
+impl EncodedInstruction {
     fn new(inner: turbonop_tablegen::Instruction, bytes: &[u8]) -> Self {
         let mut b = [0; 4];
         let n = usize::from(inner.size);
         b[..n].copy_from_slice(&bytes[..n]);
-        Instruction { inner, bytes: b }
+        EncodedInstruction { inner, bytes: b }
     }
 
     /// Which instruction it is (a microMIPS one's from 0x8000).
@@ -282,7 +282,11 @@ fn space_of(i: &turbonop_tablegen::Instruction) -> u8 {
 /// [`DecodeError::Truncated`]: `bytes` is shorter than the instruction;
 /// [`DecodeError::Undefined`]: no instruction (with `features` on) is
 /// encoded so; [`DecodeError::Unsupported`]: MIPS16 code (not decoded).
-pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Result<Instruction, DecodeError> {
+pub fn decode(
+    bytes: &[u8],
+    big: bool,
+    features: &Features,
+) -> Result<EncodedInstruction, DecodeError> {
     if features.has(feature_ids::MICROMIPS) {
         return decode_micromips(bytes, big, features);
     }
@@ -304,9 +308,9 @@ pub fn decode(bytes: &[u8], big: bool, features: &Features) -> Result<Instructio
             turbonop_tablegen::decode_from(t, u64::from(w), 4, &features.0, first, false, false)
                 .ok_or(DecodeError::Undefined)?;
         match by_hand(&i, w) {
-            Some(Some(j)) => return Ok(Instruction::new(j, bytes)),
+            Some(Some(j)) => return Ok(EncodedInstruction::new(j, bytes)),
             Some(None) => first = space_of(&i) + 1,
-            None => return Ok(Instruction::new(i, bytes)),
+            None => return Ok(EncodedInstruction::new(i, bytes)),
         }
     }
 }
@@ -442,7 +446,7 @@ pub fn decode_micromips(
     bytes: &[u8],
     big: bool,
     features: &Features,
-) -> Result<Instruction, DecodeError> {
+) -> Result<EncodedInstruction, DecodeError> {
     let half = |k: usize| -> Option<u64> {
         let b: [u8; 2] = bytes.get(k..k + 2)?.try_into().ok()?;
         Some(u64::from(if big {
@@ -454,7 +458,7 @@ pub fn decode_micromips(
     let t = &micromips::TARGET;
     let high = half(0).ok_or(DecodeError::Truncated { needed: 2 })?;
     if let Some(i) = turbonop_tablegen::decode_from(t, high, 2, &features.0, 0, false, false) {
-        return Ok(Instruction::new(i, bytes));
+        return Ok(EncodedInstruction::new(i, bytes));
     }
     let w = high << 16 | half(2).ok_or(DecodeError::Truncated { needed: 4 })?;
     let mut first = 0u8;
@@ -462,9 +466,9 @@ pub fn decode_micromips(
         let i = turbonop_tablegen::decode_from(t, w, 4, &features.0, first, false, false)
             .ok_or(DecodeError::Undefined)?;
         match micromips_by_hand(&i, w) {
-            Some(Some(j)) => return Ok(Instruction::new(j, bytes)),
+            Some(Some(j)) => return Ok(EncodedInstruction::new(j, bytes)),
             Some(None) => first = space_of(&i) + 1,
-            None => return Ok(Instruction::new(i, bytes)),
+            None => return Ok(EncodedInstruction::new(i, bytes)),
         }
     }
 }
@@ -549,13 +553,13 @@ pub fn is_micromips(i: &turbonop_tablegen::Instruction) -> bool {
 }
 
 /// How many bytes `i` is: 4, or a 16-bit microMIPS instruction's 2.
-pub fn size(i: &Instruction) -> usize {
+pub fn size(i: &EncodedInstruction) -> usize {
     usize::from(i.inst().size)
 }
 
 /// Whether `i` has a delay slot: the instruction after it runs before it
 /// takes effect (a branch's or jump's but Release 6's compact ones).
-pub fn has_delay_slot(i: &Instruction) -> bool {
+pub fn has_delay_slot(i: &EncodedInstruction) -> bool {
     let slots = if is_micromips(i) {
         micromips::DELAY_SLOT
     } else {
@@ -568,7 +572,7 @@ pub fn has_delay_slot(i: &Instruction) -> bool {
 /// address plus its offset (from its delay slot, or the instruction after
 /// it), a jump's region (its delay slot's top bits) and its 28 bits (a
 /// microMIPS jump's 27).
-pub fn branch_target(i: &Instruction, address: u64) -> Option<u64> {
+pub fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64> {
     use turbonop_tablegen::Decode;
     let t = i.target();
     let micro = is_micromips(i);

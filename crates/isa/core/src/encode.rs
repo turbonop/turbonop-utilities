@@ -9,7 +9,7 @@ use crate::reference::{Reference, Referent, Relation};
 
 /// Instructions as values that can be built, changed, and encoded.
 ///
-/// An encoded instruction ([`Isa::Instruction`]) is its bytes, at a
+/// An encoded instruction ([`Isa::EncodedInstruction`]) is its bytes, at a
 /// place. A [`MachineInstruction`](Encode::MachineInstruction) is what it
 /// means: its opcode, its operands (the instruction set's own, typed; a
 /// [`Reference`] wherever a number names something), and how it's encoded
@@ -44,7 +44,7 @@ pub trait Encode: Isa {
     fn machine_instruction<S: Symbolizer + ?Sized>(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         place: u64,
         symbols: &S,
     ) -> Self::MachineInstruction;
@@ -69,7 +69,7 @@ pub trait Encode: Isa {
         resolver: &R,
         out: &mut [u8],
         fixups: F,
-    ) -> Result<Self::Instruction, EncodeError>;
+    ) -> Result<Self::EncodedInstruction, EncodeError>;
 
     /// Writes `value` (what its reference's value turned out to be, as a
     /// [`Resolver`] gives it) into `fixup`'s field of the instruction at

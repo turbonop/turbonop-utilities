@@ -215,7 +215,7 @@ impl Found {
 /// writes: its explicit registers (and address registers) should differ
 /// from one another and from the low eight general-purpose registers and
 /// xmm0, which instructions use implicitly.
-fn score(inst: &turbonop_x86::Instruction) -> i32 {
+fn score(inst: &turbonop_x86::EncodedInstruction) -> i32 {
     let mut regs = Vec::new();
     for op in inst.operands() {
         match op {

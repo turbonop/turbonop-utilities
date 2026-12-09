@@ -7,7 +7,7 @@ use turbonop_isa::{
     Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Operand, Operands, Registers, Target,
     Term, Unnamed, Value,
 };
-use turbonop_riscv::{Features, Instruction, Register, RiscV, opcodes};
+use turbonop_riscv::{EncodedInstruction, Features, Register, RiscV, opcodes};
 
 const AT: u64 = 0x1000;
 
@@ -17,7 +17,7 @@ fn rv64() -> RiscV {
     }
 }
 
-fn insn(word: u32) -> Instruction {
+fn insn(word: u32) -> EncodedInstruction {
     let bytes = word.to_le_bytes();
     let n = if word & 3 == 3 { 4 } else { 2 };
     rv64()

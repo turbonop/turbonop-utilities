@@ -65,7 +65,7 @@ pub mod prefix {
 
 /// A decoded instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     pub(crate) mnemonic: Mnemonic,
     pub(crate) len: u8,
     pub(crate) mode: Mode,
@@ -108,7 +108,7 @@ pub(crate) mod apx {
     pub const DFV: u8 = 1 << 2;
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// What it is.
     #[inline]
     pub fn mnemonic(&self) -> Mnemonic {

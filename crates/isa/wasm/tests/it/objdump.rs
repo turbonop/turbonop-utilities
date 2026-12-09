@@ -7,7 +7,9 @@
 
 use std::path::Path;
 
-use turbonop_wasm_isa::code::{self, BlockType, Catch, Imm, Instruction, ValType, natural_align};
+use turbonop_wasm_isa::code::{
+    self, BlockType, Catch, EncodedInstruction, Imm, ValType, natural_align,
+};
 use turbonop_wasm_isa::ops::Kind;
 
 fn root() -> &'static Path {
@@ -63,7 +65,7 @@ const LLVM_NAMES: &[(&str, &str)] = &[
 ];
 
 /// An instruction as llvm-objdump prints it (name and operands).
-fn llvm_text(i: &Instruction) -> String {
+fn llvm_text(i: &EncodedInstruction) -> String {
     let name = LLVM_NAMES
         .iter()
         .find(|(ours, _)| *ours == i.op.name)

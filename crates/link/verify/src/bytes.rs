@@ -1071,7 +1071,7 @@ fn arm64<A: Names + ?Sized, B: Names + ?Sized>(
             i += 1;
             continue;
         }
-        let label = |ins: &turbonop_arm64::Instruction, at: u64| {
+        let label = |ins: &turbonop_arm64::EncodedInstruction, at: u64| {
             ins.detailed_operands(at).iter().find_map(|o| match o.kind {
                 OperandKind::Label(t) => Some(t),
                 _ => None,
@@ -1103,7 +1103,7 @@ fn arm64<A: Names + ?Sized, B: Names + ?Sized>(
             let n = xa.encoding_name();
             let base = (ja >> 5) & 0x1F;
             // (A memory operand's offset doesn't depend on where it is.)
-            let offset = |x: &turbonop_arm64::Instruction| -> Option<i64> {
+            let offset = |x: &turbonop_arm64::EncodedInstruction| -> Option<i64> {
                 x.detailed_operands(0).iter().find_map(|o| match o.kind {
                     OperandKind::Memory(m)
                         if m.mode == AddressingMode::Offset && m.index.is_none() =>

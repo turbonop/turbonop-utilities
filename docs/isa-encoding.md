@@ -48,7 +48,7 @@ words:
 | Term | Meaning |
 |---|---|
 | decode | bytes → encoded instruction |
-| encoded instruction | a small `Copy` value holding its bytes (today's `Instruction`, renamed `EncodedInstruction` in its own step) |
+| encoded instruction | a small `Copy` value holding its bytes (`EncodedInstruction`, `Isa::EncodedInstruction`) |
 | machine instruction | an instruction set's own typed value: opcode, operands, encoding choices; no bytes, no address (LLVM's `MCInst`) |
 | `machine_instruction` | encoded instruction → machine instruction, its numbers made references by a symbolizer |
 | encode | machine instruction → encoded instruction (its bytes) and fixups, at a place, references resolved by a resolver |
@@ -57,8 +57,9 @@ words:
 | assemble | code → a section's bytes, its labels' offsets, and relocations |
 | reference | what an operand names (a referent) and which value of it |
 
-`MachineInstruction` is a working name; if it stays, `BinaryOperator` (in
-`value.rs`) becomes `BinaryOperator`, so that the term means one thing.
+`BinaryOperation` (in `value.rs`) became `BinaryOperator`, and the
+TableGen engine's `Operation` `ValueSpec`, so that nothing else is an
+operation.
 
 ## Where things live
 
@@ -105,20 +106,20 @@ hold, where they are, and what they cost:
 One type would have to be both: either every decode builds the owned,
 symbolic form (a symbolizer per instruction, for a sweep that wants a
 length and a flow), or operands are numbers and nothing unresolved can
-be built. Decoding gives an `Instruction`, and so does encoding; an
+be built. Decoding gives an `EncodedInstruction`, and so does encoding; an
 `MachineInstruction` is made from one (`Encode::machine_instruction`) and encodes to one
 (`Encode::encode`).
 
-### The same `Instruction` everywhere
+### The same `EncodedInstruction` everywhere
 
-Today each family's `Instruction` is a different shape: ARM64's is its
+Today each family's `EncodedInstruction` is a different shape: ARM64's is its
 word and encoding (6 bytes); x86's holds its decoded operands, prefixes
 and decorations; the TableGen family's a target pointer, its word, and
 eight decoded operands; WebAssembly's a `&'static Op` and its immediate;
 32-bit ARM's a `&'static Encoding`. x86's was built so for speed: its
 length needs the whole parse, so the parse's results were kept.
 
-Every `Instruction` becomes the same shape: its bytes, its opcode (or
+Every `EncodedInstruction` becomes the same shape: its bytes, its opcode (or
 the table entry it decoded as), and what the parse found that reading
 its operands would otherwise repeat, packed in a few bytes (x86: where
 its prefixes end, its opcode map, its ModRM, SIB, displacement and
@@ -450,7 +451,7 @@ encoder:
 prefix bytes in order (redundant and ignored ones included), the form,
 REX's presence and ignored bits, VEX2/VEX3, the displacement width, a
 SIB without an index, ignored ModRM and EVEX bits. It is read from the
-instruction's bytes, which `Instruction` keeps.
+instruction's bytes, which `EncodedInstruction` keeps.
 
 References: rel8/rel32 branches, RIP-relative displacements, absolute
 disp32 (x86-32, and x64 jump tables' RVAs), `moffs`, imm32 and imm64,
@@ -530,14 +531,14 @@ agent time.
 | # | Piece | Agent time | What gates it |
 |---|---|---|---|
 | 0 | `turbonop-isa`: `Encode`, `EncodeError`, `Encoded`, `Field`, references and handles (today's `Reference` and `IndexSpace` folded in, formatters and callers updated); test support; isa.md's rules extended | ½–1 day | the fold's callers |
-| 0b | `Instruction` → `EncodedInstruction` in `Isa` and every instruction set's crate and caller | hours | |
+| 0b | `Instruction` → `EncodedInstruction` in `Isa` and every instruction set's crate and caller (done) | hours | |
 | 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check | 1–2 days | the exhaustive run; llvm-mc disagreements |
 | 2 | `turbonop-isa-code`: code, `disassemble` (the sweeps moved from `crates/analysis/code`, which becomes `crates/analysis/flow`), `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
-| 3a | x86: `Instruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
+| 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
-| 4 | TableGen family: `Instruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1–2 days | exhaustive runs |
-| 5 | 32-bit ARM: `Instruction` to the common shape, on `Isa`, then `Encode` | 1–2 days | IT-block context |
-| 6 | WebAssembly: `Instruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
+| 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1–2 days | exhaustive runs |
+| 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` | 1–2 days | IT-block context |
+| 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
 | 8 | Raising and the program model | its own design doc | 0–2 |
 
@@ -559,11 +560,11 @@ choice to record) and CI's queue, not code volume.
   found for an instruction replaces it.
 - Encoding choices are preferences: widened silently after an edit,
   with a strict mode for tests.
-- Every instruction set's `Instruction` has the same shape (bytes,
+- Every instruction set's `EncodedInstruction` has the same shape (bytes,
   opcode, packed parse facts; operands lazy; size asserted), measured
   for no regression.
-- The editable value is `MachineInstruction` (LLVM's `MCInst`); today's
-  `Instruction` becomes `EncodedInstruction` (it is what decoding and
+- The editable value is `MachineInstruction` (LLVM's `MCInst`); what
+  was `Instruction` is `EncodedInstruction` (it is what decoding and
   encoding both give: an encoding), in its own step.
 - `turbonop-isa-code` holds code, `disassemble` and `assemble`;
   `crates/analysis/code` becomes `crates/analysis/flow`.

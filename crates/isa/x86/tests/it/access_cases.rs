@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use turbonop_x86::{
-    Access, Flags, Instruction, Memory, MemorySize, Mnemonic, Mode, Operand, Register,
+    Access, EncodedInstruction, Flags, Memory, MemorySize, Mnemonic, Mode, Operand, Register,
     RegisterClass, RegisterSet, decode, form_origin,
 };
 
@@ -12,11 +12,11 @@ fn bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-fn dec64(hex: &str) -> Instruction {
+fn dec64(hex: &str) -> EncodedInstruction {
     decode(&bytes(hex), Mode::Bits64).unwrap()
 }
 
-fn dec32(hex: &str) -> Instruction {
+fn dec32(hex: &str) -> EncodedInstruction {
     decode(&bytes(hex), Mode::Bits32).unwrap()
 }
 
@@ -55,7 +55,7 @@ fn golden_covers_every_form() {
 }
 
 /// Each form's register and memory samples, in both modes.
-fn samples() -> Vec<Instruction> {
+fn samples() -> Vec<EncodedInstruction> {
     let mut out = Vec::new();
     for mode in [Mode::Bits64, Mode::Bits32] {
         for f in crate::forms::found(mode).values() {
@@ -336,7 +336,7 @@ const RBP: u8 = 5;
 const RSI: u8 = 6;
 const RDI: u8 = 7;
 
-fn implicit_memory(i: &Instruction) -> Vec<(Memory, Access)> {
+fn implicit_memory(i: &EncodedInstruction) -> Vec<(Memory, Access)> {
     i.accesses()
         .filter(|a| a.implicit)
         .filter_map(|a| match a.operand {

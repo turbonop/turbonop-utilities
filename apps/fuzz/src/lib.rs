@@ -853,7 +853,7 @@ fn arm32(data: &[u8], _: &Scratch) {
 fn traits<I: turbonop_isa::Operands + turbonop_isa::Memory>(
     isa: &I,
     cx: &I::Context,
-    i: &I::Instruction,
+    i: &I::EncodedInstruction,
     address: u64,
 ) {
     let _ = (isa.flow(cx, i, address), isa.attributes(i));

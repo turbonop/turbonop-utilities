@@ -137,7 +137,7 @@ pub trait Opcode: Copy + Eq + Ord + Hash + Debug + Send + Sync + 'static {
 /// the core every instruction set implements.
 pub trait Isa: Clone + Send + Sync + 'static {
     /// A decoded instruction: a small `Copy` value holding its bytes.
-    type Instruction: Copy + Eq + Hash + Debug + Send + Sync + 'static;
+    type EncodedInstruction: Copy + Eq + Hash + Debug + Send + Sync + 'static;
 
     /// Which instruction an instruction is.
     type Opcode: Opcode;
@@ -175,24 +175,24 @@ pub trait Isa: Clone + Send + Sync + 'static {
         cx: &Self::Context,
         bytes: &[u8],
         address: u64,
-    ) -> Result<Self::Instruction, DecodeError>;
+    ) -> Result<Self::EncodedInstruction, DecodeError>;
 
     /// The instruction's bytes, as encoded (its head, for one longer than
     /// [`MAX_LENGTH`](Isa::MAX_LENGTH)).
-    fn bytes(i: &Self::Instruction) -> &[u8];
+    fn bytes(i: &Self::EncodedInstruction) -> &[u8];
 
     /// Its length in bytes (all of them, for one longer than
     /// [`MAX_LENGTH`](Isa::MAX_LENGTH)).
     #[inline]
-    fn len(i: &Self::Instruction) -> usize {
+    fn len(i: &Self::EncodedInstruction) -> usize {
         Self::bytes(i).len()
     }
 
     /// Which instruction it is.
-    fn opcode(i: &Self::Instruction) -> Self::Opcode;
+    fn opcode(i: &Self::EncodedInstruction) -> Self::Opcode;
 
     /// How control leaves it, at `address`.
-    fn flow(&self, cx: &Self::Context, i: &Self::Instruction, address: u64) -> ControlFlow;
+    fn flow(&self, cx: &Self::Context, i: &Self::EncodedInstruction, address: u64) -> ControlFlow;
 
     /// The targets of a multi-way jump ([`Target::Table`]: a `switch`, a
     /// `br_table`), each given to `f`; nothing for any other instruction.
@@ -200,14 +200,14 @@ pub trait Isa: Clone + Send + Sync + 'static {
     fn table_targets(
         &self,
         _cx: &Self::Context,
-        _i: &Self::Instruction,
+        _i: &Self::EncodedInstruction,
         _address: u64,
         _f: &mut dyn FnMut(u64),
     ) {
     }
 
     /// What it does beyond its registers, memory, and control flow.
-    fn attributes(&self, i: &Self::Instruction) -> Attributes;
+    fn attributes(&self, i: &Self::EncodedInstruction) -> Attributes;
 }
 
 /// The registers instructions read and write.
@@ -224,7 +224,7 @@ pub trait Registers: Isa {
     fn register_accesses(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = RegisterAccess<Self::Register>>;
 
@@ -233,7 +233,7 @@ pub trait Registers: Isa {
     fn register_sets(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         address: u64,
     ) -> (Self::RegisterSet, Self::RegisterSet) {
         let mut reads = Self::RegisterSet::default();
@@ -257,7 +257,7 @@ pub trait Memory: Registers {
     fn memory_accesses(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Self::Register>>;
 }
@@ -269,7 +269,7 @@ pub trait Operands: Registers {
     fn operands(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = Operand<Self::Register>>;
 }
@@ -285,7 +285,7 @@ pub trait Assignments: Memory {
     fn assignments(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = Assignment<Self::Register>>;
 }
@@ -301,7 +301,7 @@ pub trait Format: Isa {
     fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         cx: &Self::Context,
-        i: &Self::Instruction,
+        i: &Self::EncodedInstruction,
         address: u64,
         syntax: Self::Syntax,
         names: &N,

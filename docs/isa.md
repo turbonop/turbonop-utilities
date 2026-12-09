@@ -65,7 +65,7 @@ to, by a [`Symbolizer`], and what a reference's value is, by a
   boundary (a feature list on a command line, assembly text). Never
   `operand("rs1")`, `field("imm12")`, `contains("64bit")`, or a match
   on a mnemonic.
-- **Instructions are values that hold their bytes.** `Copy`, small (a
+- **Encoded instructions are values that hold their bytes** (`EncodedInstruction`). `Copy`, small (a
   `size_of` assertion says how small), and decoding then re-encoding one
   gives the same bytes. Operands are read from the bytes when asked. An
   instruction doesn't hold its address; queries that need it take it.

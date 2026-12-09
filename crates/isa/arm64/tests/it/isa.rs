@@ -2,7 +2,7 @@
 //! registers, memory, operands, and text, of known words; and over every
 //! encoding, the register accesses agree with the read and write sets.
 
-use turbonop_arm64::{Arm64, Instruction, Register, opcodes};
+use turbonop_arm64::{Arm64, EncodedInstruction, Register, opcodes};
 use turbonop_isa::{
     Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
     Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Names, Offset, Operand, Operands,
@@ -11,7 +11,7 @@ use turbonop_isa::{
 
 const AT: u64 = 0x1000;
 
-fn insn(word: u32) -> Instruction {
+fn insn(word: u32) -> EncodedInstruction {
     Arm64
         .decode(&(), &word.to_le_bytes(), AT)
         .unwrap_or_else(|e| panic!("{word:08x}: {e}"))

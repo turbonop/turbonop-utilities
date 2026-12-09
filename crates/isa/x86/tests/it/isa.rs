@@ -8,7 +8,7 @@ use turbonop_isa::{
     Destination, FlowKind, Format, Index, Isa, Memory, MemoryAccess, Names, Operand, Operands,
     OtherBits, Registers, Target, Term, TokenKind, TokenSink, Unnamed, Value,
 };
-use turbonop_x86::{Instruction, Mnemonic, Mode, Register, RegisterClass, X86};
+use turbonop_x86::{EncodedInstruction, Mnemonic, Mode, Register, RegisterClass, X86};
 
 const AT: u64 = 0x1000;
 const X64: X86 = X86 { mode: Mode::Bits64 };
@@ -19,7 +19,7 @@ fn bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-fn insn(hex: &str) -> Instruction {
+fn insn(hex: &str) -> EncodedInstruction {
     X64.decode(&(), &bytes(hex), AT)
         .unwrap_or_else(|e| panic!("{hex}: {e}"))
 }

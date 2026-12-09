@@ -155,7 +155,7 @@ pub(crate) fn sys_op(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
             (0, 8, 0..=3) | (0, 9, 0..=1) | (4 | 6, 8, 0..=1) | (4, 8, 4..=7) => 1,
             _ => 0,
         },
-        // Instruction cache.
+        // EncodedInstruction cache.
         (7, 1) if op1 == 0 && op2 == 0 => 3,
         (7, 5) if (op1 == 0 && op2 == 0) || (op1 == 3 && op2 == 1) => 3,
         // Data cache.

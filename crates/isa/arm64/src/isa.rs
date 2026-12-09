@@ -10,7 +10,7 @@ use turbonop_isa::{
 
 use crate::access::{Effects, Register};
 use crate::operand::{AddressingMode, MemoryOperand, OperandKind, ShiftKind};
-use crate::{Instruction, Opcode, opcodes};
+use crate::{EncodedInstruction, Opcode, opcodes};
 
 /// The A64 decoder: every encoding of the architecture, whatever the
 /// features (as Microsoft's disassembler, and LLVM's with every feature
@@ -48,7 +48,7 @@ fn system_op1(w: u32) -> Option<u32> {
     matches!(w >> 22, 0x354 | 0x355).then_some(w >> 16 & 7)
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// How control leaves it, at `address`.
     pub fn flow(&self, address: u64) -> ControlFlow {
         let e = self.effects();
@@ -157,7 +157,7 @@ impl Instruction {
     /// [`Target`](IsaOperand::Target), a literal load's memory, or else
     /// (`adr`, `adrp`) an [`Address`](IsaOperand::Address); conditions,
     /// shifts, and the like [`Other`](IsaOperand::Other)
-    /// ([`Instruction::detailed_operands`] has them).
+    /// ([`EncodedInstruction::detailed_operands`] has them).
     fn common_operands(&self, address: u64) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
         let e = self.effects();
         let ops = self.detailed_operands(address);
@@ -195,7 +195,7 @@ impl Instruction {
 }
 
 /// A memory operand as an access (its size not known: see
-/// [`Instruction::memory_accesses`]).
+/// [`EncodedInstruction::memory_accesses`]).
 fn memory(m: &MemoryOperand, a: AccessKind) -> MemoryAccess<Register> {
     let index = |r: Register| Index {
         register: r,
@@ -235,7 +235,7 @@ fn memory(m: &MemoryOperand, a: AccessKind) -> MemoryAccess<Register> {
 }
 
 impl Isa for Arm64 {
-    type Instruction = Instruction;
+    type EncodedInstruction = EncodedInstruction;
     type Opcode = Opcode;
     type Context = ();
 
@@ -247,7 +247,7 @@ impl Isa for Arm64 {
     fn context(&self, _: &[u8], _: u64) {}
 
     #[inline]
-    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<Instruction, DecodeError> {
+    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
         let word = bytes
             .first_chunk::<4>()
             .ok_or(DecodeError::Truncated { needed: 4 })?;
@@ -255,27 +255,27 @@ impl Isa for Arm64 {
     }
 
     #[inline]
-    fn bytes(i: &Instruction) -> &[u8] {
+    fn bytes(i: &EncodedInstruction) -> &[u8] {
         i.bytes()
     }
 
     #[inline]
-    fn len(_: &Instruction) -> usize {
+    fn len(_: &EncodedInstruction) -> usize {
         4
     }
 
     #[inline]
-    fn opcode(i: &Instruction) -> Opcode {
+    fn opcode(i: &EncodedInstruction) -> Opcode {
         i.opcode()
     }
 
     #[inline]
-    fn flow(&self, _: &(), i: &Instruction, address: u64) -> ControlFlow {
+    fn flow(&self, _: &(), i: &EncodedInstruction, address: u64) -> ControlFlow {
         i.flow(address)
     }
 
     #[inline]
-    fn attributes(&self, i: &Instruction) -> Attributes {
+    fn attributes(&self, i: &EncodedInstruction) -> Attributes {
         i.attributes()
     }
 }
@@ -288,20 +288,20 @@ impl Registers for Arm64 {
     fn register_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> impl Iterator<Item = RegisterAccess<Register>> {
         i.register_accesses()
     }
 
-    /// As [`Instruction::read_registers`] and
-    /// [`Instruction::written_registers`] have them: by its tables, built
+    /// As [`EncodedInstruction::read_registers`] and
+    /// [`EncodedInstruction::written_registers`] have them: by its tables, built
     /// directly.
     #[inline]
     fn register_sets(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         _: u64,
     ) -> (Self::RegisterSet, Self::RegisterSet) {
         (i.read_registers(), i.written_registers())
@@ -313,7 +313,7 @@ impl Memory for Arm64 {
     fn memory_accesses(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> {
         i.memory_accesses(address)
@@ -325,7 +325,7 @@ impl Operands for Arm64 {
     fn operands(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = IsaOperand<Register>> {
         i.common_operands(address)
@@ -337,7 +337,7 @@ impl turbonop_isa::Assignments for Arm64 {
     fn assignments(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = turbonop_isa::Assignment<Register>> {
         i.assignments(address)
@@ -352,7 +352,7 @@ impl Format for Arm64 {
     fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
-        i: &Instruction,
+        i: &EncodedInstruction,
         address: u64,
         _: Syntax,
         names: &N,

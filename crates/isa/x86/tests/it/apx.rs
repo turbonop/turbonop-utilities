@@ -40,7 +40,7 @@ fn golden() {
     );
 }
 
-fn one(hex: &str) -> turbonop_x86::Instruction {
+fn one(hex: &str) -> turbonop_x86::EncodedInstruction {
     decode(&bytes(hex), Mode::Bits64).unwrap()
 }
 

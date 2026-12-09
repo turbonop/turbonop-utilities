@@ -1,6 +1,6 @@
 //! An x86 and x86-64 instruction decoder.
 //!
-//! [`decode`] turns bytes into an [`Instruction`]: a compact, `Copy` value
+//! [`decode`] turns bytes into an [`EncodedInstruction`]: a compact, `Copy` value
 //! holding the mnemonic, up to five [`Operand`]s, and the prefixes and
 //! EVEX decorations that matter. Nothing is allocated, and an instruction
 //! refers to nothing outside itself, so callers can decode on demand and
@@ -12,9 +12,9 @@
 //! [`format`] renders instructions in the MASM-style syntax of Microsoft's
 //! `dumpbin /disasm`.
 //!
-//! [`Instruction::accesses`] says what an instruction reads and writes: each
+//! [`EncodedInstruction::accesses`] says what an instruction reads and writes: each
 //! operand's [`Access`], its implicit operands (`rdx` for `mul`, the stack for
-//! `push`), and its [`Flags`]; [`Instruction::written_registers`] is the
+//! `push`), and its [`Flags`]; [`EncodedInstruction::written_registers`] is the
 //! complete set of registers it may write, as a [`RegisterSet`]. The data comes
 //! from `tables/access.rules` and is checked against Intel XED.
 
@@ -55,7 +55,7 @@ mod tables {
 
 pub use access::{Access, FlagAccess, Flags, OperandAccess, OperandAccesses, RegisterSet};
 pub use decode::{DecodeError, MAX_LENGTH, Mode, decode};
-pub use instruction::{Encoding, Instruction, Rounding, prefix};
+pub use instruction::{EncodedInstruction, Encoding, Rounding, prefix};
 pub use isa::{Syntax, X86};
 pub use operand::{Immediate, Memory, MemorySize, Operand, Relative};
 pub use register::{Register, RegisterClass};

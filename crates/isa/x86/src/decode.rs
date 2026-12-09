@@ -8,7 +8,7 @@
 //! REX/REX2/VEX/EVEX, the opcode, ModRM/SIB/displacement, then a match
 //! against the opcode table's candidate forms, then immediates.
 
-use crate::instruction::{Encoding, Instruction, Rounding, prefix};
+use crate::instruction::{EncodedInstruction, Encoding, Rounding, prefix};
 use crate::spec::{Entry, Loc, OpSpec, Size, Tuple, attr, map};
 use crate::tables::{ENTRIES, HAS_MODRM, INDEX};
 use crate::{Immediate, Memory, MemorySize, Mnemonic, Operand, Register, RegisterClass, Relative};
@@ -36,7 +36,7 @@ pub const MAX_LENGTH: usize = 15;
 /// [`DecodeError::Truncated`]: `bytes` ends before the instruction does;
 /// [`DecodeError::Undefined`]: no instruction is encoded so (or one
 /// longer than [`MAX_LENGTH`] would be).
-pub fn decode(bytes: &[u8], mode: Mode) -> Result<Instruction, DecodeError> {
+pub fn decode(bytes: &[u8], mode: Mode) -> Result<EncodedInstruction, DecodeError> {
     let bytes = &bytes[..bytes.len().min(MAX_LENGTH)];
     let mut d = Decoder::new(bytes, mode);
     d.run()
@@ -635,7 +635,7 @@ impl<'a> Decoder<'a> {
         e.asz & as_bit != 0
     }
 
-    fn run(&mut self) -> Result<Instruction, DecodeError> {
+    fn run(&mut self) -> Result<EncodedInstruction, DecodeError> {
         self.prefixes()?;
         self.opcode()?;
         // A 66/F2/F3 prefix on an instruction that has no form for it (MMX,
@@ -828,7 +828,7 @@ impl<'a> Decoder<'a> {
         form: u16,
         opcode: u8,
         apx: Apx,
-    ) -> Result<Instruction, DecodeError> {
+    ) -> Result<EncodedInstruction, DecodeError> {
         let os = self.operand_size(e);
         let asz = self.address_size();
         let vl = self.vector_length(e);
@@ -1353,7 +1353,7 @@ impl<'a> Decoder<'a> {
             apx_flags |= crate::instruction::apx::EVEX;
         }
 
-        Ok(Instruction {
+        Ok(EncodedInstruction {
             mnemonic: e.mnemonic,
             len: len as u8,
             mode: self.mode,

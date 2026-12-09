@@ -5,7 +5,7 @@
 use alloc::{format, string::String, vec::Vec};
 
 use crate::instruction::prefix;
-use crate::{Instruction, Memory, Mnemonic, Mode, Operand, Rounding, Syntax};
+use crate::{EncodedInstruction, Memory, Mnemonic, Mode, Operand, Rounding, Syntax};
 
 use turbonop_isa::{Names, Unnamed};
 pub use turbonop_isa::{TokenKind, TokenSink};
@@ -138,7 +138,7 @@ impl Buf {
 
 /// The instruction's mnemonic as shown, including prefixes such as `lock`
 /// and pseudo-op expansions such as `cmpltps`.
-pub fn mnemonic_text(inst: &Instruction) -> String {
+pub fn mnemonic_text(inst: &EncodedInstruction) -> String {
     let mut s = String::new();
     write_mnemonic(inst, &mut s);
     s
@@ -174,7 +174,7 @@ impl Text for Buf {
 }
 
 /// Writes [`mnemonic_text`] to `s`.
-fn write_mnemonic(inst: &Instruction, s: &mut impl Text) {
+fn write_mnemonic(inst: &EncodedInstruction, s: &mut impl Text) {
     let p = inst.prefixes();
     // In dumpbin's order. A meaningless F3 is shown as `repe` alongside
     // `lock` and as `rep` otherwise.
@@ -233,7 +233,7 @@ fn write_mnemonic(inst: &Instruction, s: &mut impl Text) {
 }
 
 /// Formats an instruction (at `address`): mnemonic, padding, and operands.
-pub fn format(inst: &Instruction, address: u64) -> String {
+pub fn format(inst: &EncodedInstruction, address: u64) -> String {
     let mut s = String::with_capacity(48);
     format_tokens(inst, address, Syntax::Microsoft, &Unnamed, &mut s);
     s
@@ -241,7 +241,7 @@ pub fn format(inst: &Instruction, address: u64) -> String {
 
 /// Formats an instruction (at `address`) as dumpbin does with symbols,
 /// naming addresses through `names`.
-pub fn format_with(inst: &Instruction, address: u64, names: &dyn Names) -> String {
+pub fn format_with(inst: &EncodedInstruction, address: u64, names: &dyn Names) -> String {
     let mut s = String::with_capacity(48);
     format_tokens(inst, address, Syntax::MicrosoftWithSymbols, names, &mut s);
     s
@@ -250,7 +250,7 @@ pub fn format_with(inst: &Instruction, address: u64, names: &dyn Names) -> Strin
 /// Formats an instruction (at `address`) in `syntax`, token by token into
 /// `out`, naming addresses through `names`.
 pub fn format_tokens(
-    inst: &Instruction,
+    inst: &EncodedInstruction,
     address: u64,
     syntax: Syntax,
     names: &dyn Names,
@@ -328,7 +328,7 @@ fn default_flags(dfv: u8) -> String {
     format!("{{dfv={}}}", names.join(","))
 }
 
-fn visible_operands(inst: &Instruction) -> &[Operand] {
+fn visible_operands(inst: &EncodedInstruction) -> &[Operand] {
     let ops = inst.operands();
     // `aam`/`aad` with the default base of 10 omit it.
     if matches!(inst.mnemonic(), Mnemonic::Aam | Mnemonic::Aad)
@@ -339,7 +339,7 @@ fn visible_operands(inst: &Instruction) -> &[Operand] {
     ops
 }
 
-fn operand(inst: &Instruction, op: &Operand, out: &mut dyn TokenSink, names: &Context<'_>) {
+fn operand(inst: &EncodedInstruction, op: &Operand, out: &mut dyn TokenSink, names: &Context<'_>) {
     match op {
         Operand::None => {}
         Operand::Register(r) => out.token(TokenKind::Register, r.name()),
@@ -415,7 +415,7 @@ fn scale(out: &mut dyn TokenSink, scale: u8) {
     out.token(TokenKind::Number, b.as_str());
 }
 
-fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, names: &Context<'_>) {
+fn memory(inst: &EncodedInstruction, m: &Memory, out: &mut dyn TokenSink, names: &Context<'_>) {
     if m.size != crate::MemorySize::None {
         out.token(TokenKind::Keyword, m.size.name());
         out.token(
@@ -536,7 +536,12 @@ fn memory(inst: &Instruction, m: &Memory, out: &mut dyn TokenSink, names: &Conte
 /// Formats a line of a `dumpbin /disasm` listing: address, up to six bytes,
 /// and the instruction (or nothing, for an undecodable byte), followed by
 /// continuation lines for the remaining bytes. Lines end with `\n`.
-pub fn listing(mode: Mode, address: u64, bytes: &[u8], inst: Option<&Instruction>) -> String {
+pub fn listing(
+    mode: Mode,
+    address: u64,
+    bytes: &[u8],
+    inst: Option<&EncodedInstruction>,
+) -> String {
     listing_in(mode, address, bytes, inst, Syntax::Microsoft, &Unnamed)
 }
 
@@ -546,7 +551,7 @@ pub fn listing_with(
     mode: Mode,
     address: u64,
     bytes: &[u8],
-    inst: Option<&Instruction>,
+    inst: Option<&EncodedInstruction>,
     names: &dyn Names,
 ) -> String {
     listing_in(
@@ -563,7 +568,7 @@ fn listing_in(
     mode: Mode,
     address: u64,
     bytes: &[u8],
-    inst: Option<&Instruction>,
+    inst: Option<&EncodedInstruction>,
     syntax: Syntax,
     names: &dyn Names,
 ) -> String {

@@ -6,7 +6,7 @@
 //! `(outs)` written and `(ins)` read, tied operands (writeback) both, and
 //! its `Defs` and `Uses`. Where LLVM leaves something out (FPSR's
 //! cumulative flags, what MSR writes, SMSTART's zeroing), the generator
-//! and [`Instruction::written_registers`] add it: the write set is
+//! and [`EncodedInstruction::written_registers`] add it: the write set is
 //! complete, over-approximated where unsure. What a callee or an
 //! exception handler does is not the instruction's: BL writes LR, not the
 //! registers the callee clobbers (see [`Effects::CALL`] and
@@ -14,7 +14,7 @@
 
 use turbonop_isa::{Access as AccessKind, Bits, OtherBits, RegisterAccess};
 
-use crate::Instruction;
+use crate::EncodedInstruction;
 use crate::tables::{REG_CLASSES, RegClass, file, flag, record, value};
 
 /// An element size: of a vector's lanes, an SVE register's elements, or a
@@ -401,7 +401,7 @@ fn sysreg(key: u32) -> Storages {
     s
 }
 
-impl Instruction {
+impl EncodedInstruction {
     fn record(&self) -> &'static crate::tables::Record {
         record(usize::from(
             crate::tables::semantics(usize::from(self.encoding)).record,
@@ -604,12 +604,12 @@ fn implicit_accesses(
     })
 }
 
-impl Instruction {
+impl EncodedInstruction {
     /// Every register the instruction reads or writes, each once (an
     /// operand's register as the operand names it: `w0`, `d1`; an
     /// implicit one, as its storage: NZCV, LR, FPCR), and how: the same
-    /// registers as [`read_registers`](Instruction::read_registers) and
-    /// [`written_registers`](Instruction::written_registers), each with
+    /// registers as [`read_registers`](EncodedInstruction::read_registers) and
+    /// [`written_registers`](EncodedInstruction::written_registers), each with
     /// its width and what a write does to the rest of it.
     pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let rec = self.record();

@@ -6,7 +6,7 @@ use turbonop_isa::{
     Access, Assignment, Assignments, Attributes, Base, ControlFlow, DecodeError, Destination,
     FlowKind, Index, Isa, Memory, Operand, Operands, Registers, Target, Term, Update, Value,
 };
-use turbonop_powerpc::{Features, Instruction, PowerPc, Register};
+use turbonop_powerpc::{EncodedInstruction, Features, PowerPc, Register};
 
 const AT: u64 = 0x1000;
 
@@ -17,7 +17,7 @@ fn ppc() -> PowerPc {
     }
 }
 
-fn insn(w: u32) -> Instruction {
+fn insn(w: u32) -> EncodedInstruction {
     ppc()
         .decode(&(), &w.to_be_bytes(), AT)
         .unwrap_or_else(|e| panic!("{w:08x}: {e}"))
@@ -222,7 +222,7 @@ fn pc_relative() {
 #[test]
 fn assignments() {
     let p = ppc();
-    let of = |i: &Instruction| p.assignments(&(), i, AT).collect::<Vec<_>>();
+    let of = |i: &EncodedInstruction| p.assignments(&(), i, AT).collect::<Vec<_>>();
     // lwz r3, 8(r1): zero-extended (no sign extension said).
     assert!(matches!(
         of(&insn(0x8061_0008))[..],

@@ -11,7 +11,7 @@ use core::fmt::Write as _;
 use turbonop_tablegen::Print;
 
 use crate::tables;
-use crate::{Csr, F, Features, Instruction, Operand, Reg, V, X};
+use crate::{Csr, EncodedInstruction, F, Features, Operand, Reg, V, X};
 
 const X_NAMES: [&str; 32] = [
     "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
@@ -76,7 +76,7 @@ pub fn reg_name(r: Reg) -> String {
 /// The instruction as LLVM's disassembler writes it, at `address`
 /// (branch targets are addresses), with `features` on (which names CSRs,
 /// and which aliases and full forms apply).
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
     let full = crate::uncompress(i, features);
     let mi = full.as_ref().unwrap_or(i);
     let mut out = String::new();
@@ -88,7 +88,7 @@ pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
 
 fn print_operand(
     out: &mut String,
-    i: &Instruction,
+    i: &EncodedInstruction,
     op: usize,
     print: Print,
     address: u64,

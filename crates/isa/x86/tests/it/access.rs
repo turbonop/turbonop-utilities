@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use turbonop_x86::{
-    Flags, Instruction, Mnemonic, Mode, Register, RegisterClass, decode, form_origin,
+    EncodedInstruction, Flags, Mnemonic, Mode, Register, RegisterClass, decode, form_origin,
 };
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -65,7 +65,7 @@ struct Summary {
     flags_written: u32,
 }
 
-fn ours(inst: &Instruction) -> Summary {
+fn ours(inst: &EncodedInstruction) -> Summary {
     let mut s = Summary::default();
     for r in inst.read_registers().registers() {
         if let Some(n) = xed_name(r) {

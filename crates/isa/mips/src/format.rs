@@ -11,7 +11,7 @@ use core::fmt::Write as _;
 
 use turbonop_tablegen::Print;
 
-use crate::{Features, Instruction, Operand, Reg, files, tables};
+use crate::{EncodedInstruction, Features, Operand, Reg, files, tables};
 
 /// A register's name, as LLVM writes it (without its `$`).
 pub fn reg_name(r: Reg) -> String {
@@ -31,7 +31,7 @@ const FCC: [&str; 16] = [
 ];
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
     let mut out = String::new();
     let rdhwr = matches!(i.name(), "RDHWR" | "RDHWR64");
     if rdhwr {
@@ -51,7 +51,7 @@ pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
 }
 
 /// Whether one of LLVM's TableGen aliases applies to `i`.
-fn has_alias(i: &Instruction, features: &Features) -> bool {
+fn has_alias(i: &EncodedInstruction, features: &Features) -> bool {
     let t = i.target();
     t.aliases.iter().any(|a| {
         usize::from(a.inst) == usize::from(i.index())
@@ -61,7 +61,7 @@ fn has_alias(i: &Instruction, features: &Features) -> bool {
 }
 
 /// The aliases LLVM's printer knows by hand (MipsInstPrinter::printAlias).
-fn by_hand(out: &mut String, i: &Instruction, address: u64, features: &Features) -> bool {
+fn by_hand(out: &mut String, i: &EncodedInstruction, address: u64, features: &Features) -> bool {
     let reg = |k: usize| i.operands().get(k).and_then(|o| o.reg());
     let is = |k: usize, r: Reg| reg(k) == Some(r);
     let zero = crate::r(0);
@@ -119,7 +119,7 @@ fn by_hand(out: &mut String, i: &Instruction, address: u64, features: &Features)
 /// An operand as LLVM's printer writes it.
 fn operand(
     out: &mut String,
-    i: &Instruction,
+    i: &EncodedInstruction,
     op: usize,
     print: Print,
     address: u64,

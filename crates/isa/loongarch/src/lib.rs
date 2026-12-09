@@ -31,12 +31,12 @@ turbonop_tablegen::numbers!();
 /// A decoded instruction: its bytes and what they decode to (the engine's
 /// [`turbonop_tablegen::Instruction`], whose methods it has).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Instruction {
+pub struct EncodedInstruction {
     inner: turbonop_tablegen::Instruction,
     bytes: [u8; 4],
 }
 
-impl core::ops::Deref for Instruction {
+impl core::ops::Deref for EncodedInstruction {
     type Target = turbonop_tablegen::Instruction;
 
     #[inline]
@@ -45,18 +45,18 @@ impl core::ops::Deref for Instruction {
     }
 }
 
-impl core::hash::Hash for Instruction {
+impl core::hash::Hash for EncodedInstruction {
     fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
         self.inner.index().hash(h);
         self.bytes.hash(h);
     }
 }
 
-impl Instruction {
+impl EncodedInstruction {
     fn new(inner: turbonop_tablegen::Instruction) -> Self {
         #[allow(clippy::cast_possible_truncation)] // A word.
         let bytes = (inner.word as u32).to_le_bytes();
-        Instruction { inner, bytes }
+        EncodedInstruction { inner, bytes }
     }
 
     /// Which instruction it is.
@@ -178,7 +178,7 @@ impl Features {
 /// [`DecodeError::Truncated`]: `bytes` is shorter than a word;
 /// [`DecodeError::Undefined`]: no instruction (with `features` on) is
 /// encoded so.
-pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeError> {
+pub fn decode(bytes: &[u8], features: &Features) -> Result<EncodedInstruction, DecodeError> {
     let b = bytes
         .first_chunk::<4>()
         .ok_or(DecodeError::Truncated { needed: 4 })?;
@@ -190,15 +190,15 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<Instruction, DecodeEr
     // (as LLVM's DecodeAMOrUDInstruction decides, whatever the features).
     if i.index() == opcodes::UD.0 && (w >> 5) & 31 != w & 31 {
         return turbonop_tablegen::decode_as(t, opcodes::AMSWAP_W.0, w, false, false)
-            .map(Instruction::new)
+            .map(EncodedInstruction::new)
             .ok_or(DecodeError::Undefined);
     }
-    Ok(Instruction::new(i))
+    Ok(EncodedInstruction::new(i))
 }
 
 /// Where a branch goes, if `i` is one with a target (`b`, `bl`, `beq`,
 /// `beqz`, `bceqz`, ...; not `jirl`): its address plus its offset.
-pub fn branch_target(i: &Instruction, address: u64) -> Option<u64> {
+pub fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64> {
     let inst = i.inst();
     let t = i.target();
     inst.ops.iter().enumerate().find_map(|(k, op)| {

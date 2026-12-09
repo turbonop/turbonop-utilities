@@ -209,3 +209,23 @@ fn the_patch_relink_is_the_default_but_when_checked() {
     assert!(patches(&["incremental", "check-patch", "patch"]));
     assert!(!patches(&["incremental", "patch", "no-patch"]));
 }
+
+/// `/DEBUGTYPE` takes CV, PDATA and FIXUP (link.exe 14.52 rejects every
+/// other value: LNK1117); FIXUP's image isn't incremental, as link.exe's
+/// isn't. `/MAPINFO:PDATA` lists the function table's statics.
+#[test]
+fn debug_types() {
+    let c = clean("/DEBUGTYPE:CV,PDATA,FIXUP /MAPINFO:PDATA");
+    assert!(c.debug_pdata && c.debug_fixup && c.map_pdata);
+    let c = clean("/DEBUGTYPE:cv");
+    assert!(!c.debug_pdata && !c.debug_fixup);
+    let c = clean("/debugtype:pdata /TURBONOP:incremental");
+    assert!(c.debug_pdata && c.turbonop.incremental);
+    let c = clean("/TURBONOP:incremental /DEBUGTYPE:FIXUP");
+    assert!(c.debug_fixup && !c.turbonop.incremental);
+    let (_, d) = config("/DEBUGTYPE:OMAP");
+    assert_eq!(
+        d,
+        [Diagnostic::Bad("invalid option '/DEBUGTYPE:OMAP'".into())]
+    );
+}

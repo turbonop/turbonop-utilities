@@ -129,8 +129,14 @@ pub struct ModuleInfo {
 pub mod debug_stream {
     /// FPO data.
     pub const FPO: usize = 0;
+    /// The image's relocations (`/DEBUGTYPE:FIXUP`'s).
+    pub const FIXUP: usize = 2;
     /// The section headers.
     pub const SECTION_HEADERS: usize = 5;
+    /// A copy of the image's unwind information (`/DEBUGTYPE:PDATA`'s).
+    pub const XDATA: usize = 7;
+    /// A copy of the image's function table (`/DEBUGTYPE:PDATA`'s).
+    pub const PDATA: usize = 8;
     /// New FPO data (`FRAMEDATA`).
     pub const NEW_FPO: usize = 9;
     /// How many slots there are.

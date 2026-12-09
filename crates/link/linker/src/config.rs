@@ -519,6 +519,14 @@ pub struct Config {
     pub map: Option<Option<PathBuf>>,
     /// `/MAPINFO:EXPORTS`.
     pub map_exports: bool,
+    /// `/MAPINFO:PDATA`: the map lists the function table's entries.
+    pub map_pdata: bool,
+    /// `/DEBUGTYPE:PDATA`: the PDB keeps a copy of the image's function
+    /// table (.pdata) and its unwind information (.xdata).
+    pub debug_pdata: bool,
+    /// `/DEBUGTYPE:FIXUP`: the PDB keeps a list of the image's relocations
+    /// (each one's type, site and target); the image isn't incremental.
+    pub debug_fixup: bool,
     /// `/ORDER:@file`.
     pub order: Option<PathBuf>,
     /// `/DELAYLOAD` DLLs.
@@ -652,6 +660,9 @@ impl Default for Config {
             source_link: None,
             map: None,
             map_exports: false,
+            map_pdata: false,
+            debug_pdata: false,
+            debug_fixup: false,
             order: None,
             delay_load: Vec::new(),
             delay_unload: false,
@@ -1072,6 +1083,11 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         })
         .collect::<String>()
         .as_bytes()]);
+    // (`/DEBUGTYPE:FIXUP` lists the relocations of an image whose code
+    // doesn't move: as link.exe's, not incremental.)
+    if c.debug_fixup {
+        c.turbonop.incremental = false;
+    }
     c
 }
 
@@ -1318,7 +1334,8 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             for p in need(d).unwrap_or_default().split(',') {
                 match p.to_ascii_lowercase().as_str() {
                     "cv" => {}
-                    "pdata" | "fixup" => d.push(Diagnostic::NotYet(format!("/DEBUGTYPE:{p}"))),
+                    "pdata" => c.debug_pdata = true,
+                    "fixup" => c.debug_fixup = true,
                     _ => bad(d),
                 }
             }
@@ -1335,6 +1352,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         "map" => c.map = Some(value.filter(|v| !v.is_empty()).map(PathBuf::from)),
         "mapinfo" => match value.map(str::to_ascii_lowercase).as_deref() {
             Some("exports") => c.map_exports = true,
+            Some("pdata") => c.map_pdata = true,
             // Older link.exe's `LINES` and `FIXUPS`.
             Some("lines" | "fixups") => d.push(Diagnostic::Ignored(arg.to_string())),
             _ => bad(d),

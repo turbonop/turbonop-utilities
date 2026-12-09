@@ -9,7 +9,7 @@ use crate::ilk::{Ilk, kind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleInfo, debug_stream};
 use turbonop_pdb_write::gsi::Public;
 use turbonop_pdb_write::merge::{self, IndexMap, Source, SourceOrPrehashed};
 use turbonop_pdb_write::module::ModuleStream;
@@ -2187,6 +2187,18 @@ pub fn build(
         }
         _ => (None, None, publics, globals),
     };
+    // (`/DEBUGTYPE`'s copies of the image's tables: its relocations, its
+    // function table and unwind information.)
+    let mut debug_streams = Vec::new();
+    if r.config.debug_fixup {
+        debug_streams.push((debug_stream::FIXUP, image.fixups()));
+    }
+    if r.config.debug_pdata {
+        let (pdata, xdata) = image.debug_pdata();
+        debug_streams.extend(xdata.map(|x| (debug_stream::XDATA, x)));
+        debug_streams.extend(pdata.map(|p| (debug_stream::PDATA, p)));
+    }
+    lap("the debug streams");
     let input = Input {
         machine: r
             .config
@@ -2206,6 +2218,7 @@ pub fn build(
         names,
         ec_names,
         new_fpo,
+        debug_streams,
         gsi_update,
         file_info: None,
     };
@@ -3292,6 +3305,7 @@ pub fn build_patch(
             names,
             ec_names,
             new_fpo,
+            debug_streams: Vec::new(),
             gsi_update: None,
             file_info: kept_files,
         };
@@ -3369,6 +3383,7 @@ pub fn build_patch(
         names,
         ec_names,
         new_fpo,
+        debug_streams: Vec::new(),
         gsi_update: Some(gsi_update),
         file_info: kept_files,
     };

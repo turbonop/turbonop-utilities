@@ -168,6 +168,43 @@ pub struct Image<'a> {
     stamp: u32,
 }
 
+/// A function table (`.pdata`'s bytes) sorted by function, as the loader
+/// searches it: its entries (12 bytes) by their functions' addresses, the
+/// empty ones (zeros) dropped and the room they leave at the end zeros.
+fn sort_function_table(bytes: &mut [u8]) {
+    let mut entries: Vec<[u8; 12]> = bytes
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .copied()
+        .filter(|e| e != &[0u8; 12])
+        .collect();
+    entries.sort_by_key(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
+    let n = entries.len() * 12;
+    for (dst, e) in bytes.as_chunks_mut::<12>().0.iter_mut().zip(&entries) {
+        *dst = *e;
+    }
+    bytes[n..].fill(0);
+}
+
+/// Where [`sort_function_table`] puts each entry of the table `bytes`
+/// (by its index before; an empty entry, dropped, where it was).
+fn function_table_order(bytes: &[u8]) -> Vec<u32> {
+    let entries = bytes.as_chunks::<12>().0;
+    let mut kept: Vec<u32> = (0..crate::n32(entries.len()))
+        .filter(|&e| entries[e as usize] != [0u8; 12])
+        .collect();
+    kept.sort_by_key(|&e| {
+        let x = &entries[e as usize];
+        u32::from_le_bytes([x[0], x[1], x[2], x[3]])
+    });
+    let mut to: Vec<u32> = (0..crate::n32(entries.len())).collect();
+    for (j, &e) in kept.iter().enumerate() {
+        to[e as usize] = crate::n32(j);
+    }
+    to
+}
+
 impl<'a> Image<'a> {
     /// The image to write.
     pub fn new(r: &'a Resolved, l: &'a Layout) -> Image<'a> {
@@ -396,6 +433,455 @@ impl<'a> Image<'a> {
 
     /// The addresses (relative to the image base) of the locations that
     /// hold absolute addresses: what the loader adds its displacement to.
+    /// `/DEBUGTYPE:FIXUP`'s stream: each relocation of the image's input
+    /// sections (not discardable ones) to a place in it, 12 bytes: its type
+    /// (u16), flags (u16: 0x8000 if the symbol is a function, 0x4000 if a
+    /// label), the address it is at and the address it refers to (u32
+    /// each); in the image's order, as link.exe lists them.
+    pub fn fixups(&self) -> Vec<u8> {
+        // (Which globals are functions: as their definitions' symbols say.)
+        let files: Vec<u32> = (0..crate::n32(self.r.files.len())).collect();
+        let defined_functions = turbonop_par::map(&files, 16, |&f| {
+            let FileKind::Object {
+                object, globals, ..
+            } = &self.r.files[f as usize].kind
+            else {
+                return Vec::new();
+            };
+            globals
+                .iter()
+                .zip(object.symbols.iter())
+                .filter(|&(&g, sym)| {
+                    g != NONE
+                        && sym.ty & 0x30 == 0x20
+                        && matches!(self.r.globals[g as usize].def, Def::Section { file, .. } if file == f)
+                })
+                .map(|(&g, _)| g)
+                .collect::<Vec<u32>>()
+        });
+        let mut functions = vec![false; self.r.globals.len()];
+        for g in defined_functions.into_iter().flatten() {
+            functions[g as usize] = true;
+        }
+        // (The function table's entries are sorted once relocated: where
+        // each one goes, by its place before.)
+        let table = self.l.sections.iter().find(|s| s.name == b".pdata");
+        let moved: Vec<u32> = table.map_or_else(Vec::new, |p| {
+            let bytes = self.section_bytes(p, p.rva, p.rva + p.virtual_size);
+            function_table_order(&bytes)
+        });
+        let site = |rva: u32| -> u32 {
+            match table {
+                Some(p) if (p.rva..p.rva + p.virtual_size).contains(&rva) => {
+                    let (e, within) = ((rva - p.rva) / 12, (rva - p.rva) % 12);
+                    moved
+                        .get(e as usize)
+                        .map_or(rva, |&to| p.rva + 12 * to + within)
+                }
+                _ => rva,
+            }
+        };
+        // (Each file's, in the files' order, as link.exe lists them: an
+        // object's by its sections' order; an import's for its address
+        // table entry, thunk and lookup table entry; a DLL's import
+        // descriptor's for its lookup table, name and address table.)
+        let names = self.names_rva();
+        let directory = self
+            .l
+            .chunks
+            .iter()
+            .find(|c| c.kind == ChunkKind::ImportDirectory)
+            .map(|c| c.rva);
+        let lookup_rva = |d: u32| {
+            self.l
+                .chunks
+                .iter()
+                .find(|c| c.kind == ChunkKind::ImportLookup(d))
+                .map(|c| c.rva)
+        };
+        let lookups: Vec<Option<u32>> =
+            (0..crate::n32(self.l.dlls.len())).map(lookup_rva).collect();
+        let thunks: Map<u32, u32> = self
+            .l
+            .chunks
+            .iter()
+            .filter_map(|c| match c.kind {
+                ChunkKind::Thunk(f) => Some((f, c.rva)),
+                _ => None,
+            })
+            .collect();
+        // (Each delay-loaded DLL's first import, as loaded: with it, the
+        // DLL's descriptor's and tail merge's.)
+        let first_delayed: Vec<u32> = self
+            .l
+            .delay_dlls
+            .iter()
+            .map(|dll| dll.imports.iter().copied().min().unwrap_or(u32::MAX))
+            .collect();
+        let put = |out: &mut Vec<[u8; 12]>, kind: u16, flags: u16, at: u32, to: u32| {
+            let mut e = [0u8; 12];
+            e[0..2].copy_from_slice(&kind.to_le_bytes());
+            e[2..4].copy_from_slice(&flags.to_le_bytes());
+            e[4..8].copy_from_slice(&at.to_le_bytes());
+            e[8..12].copy_from_slice(&to.to_le_bytes());
+            out.push(e);
+        };
+        let list = turbonop_par::map_chunks(&files, 64, |run| {
+            let mut out = Vec::new();
+            for &f in run {
+                let file = &self.r.files[f as usize];
+                match &file.kind {
+                    FileKind::Import { .. } if self.l.delay_slots.contains_key(&f) => {
+                        self.delay_fixups(
+                            f,
+                            &first_delayed,
+                            &thunks,
+                            &mut |kind, flags, at, to| {
+                                put(&mut out, kind, flags, site(at), to);
+                            },
+                        );
+                    }
+                    FileKind::Import { .. } => {
+                        let Some(&(d, k)) = self.l.import_slots.get(&f) else {
+                            continue;
+                        };
+                        let slot = self.import_slot(f);
+                        let name = self.l.name_offsets.get(&f).map(|&o| names + o);
+                        if let (Some(at), Some(to)) = (slot, name) {
+                            put(&mut out, amd64::ADDR32NB, 0, at, to);
+                        }
+                        if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
+                            put(&mut out, amd64::REL32, 0, t + 2, to);
+                        }
+                        if let (Some(at), Some(to)) = (lookups[d as usize], name) {
+                            put(&mut out, amd64::ADDR32NB, 0, at + 8 * k, to);
+                        }
+                    }
+                    FileKind::Object {
+                        object, globals, ..
+                    } => {
+                        if let Some(crate::resolve::IdataPiece::Descriptor(stem)) = &file.idata {
+                            let d = self
+                                .l
+                                .dlls
+                                .iter()
+                                .position(|x| crate::resolve::dll_stem(x.name) == &stem[..]);
+                            let slot = d.and_then(|d| {
+                                self.l.directory_order.iter().position(|&x| x as usize == d)
+                            });
+                            if let (Some(d), Some(slot), Some(dir)) = (d, slot, directory) {
+                                let at = dir + 20 * crate::n32(slot);
+                                let iat = self.l.chunks[self.iat[d] as usize].rva;
+                                put(
+                                    &mut out,
+                                    amd64::ADDR32NB,
+                                    0,
+                                    at + 12,
+                                    names + self.l.dll_name_offsets[d],
+                                );
+                                if let Some(lookup) = lookups[d] {
+                                    put(&mut out, amd64::ADDR32NB, 0, at, lookup);
+                                }
+                                put(&mut out, amd64::ADDR32NB, 0, at + 16, iat);
+                            }
+                            continue;
+                        }
+                        for (s, sec) in object.sections.iter().enumerate() {
+                            if sec.characteristics & scn::MEM_DISCARDABLE != 0 {
+                                continue;
+                            }
+                            let Some(&c) = self
+                                .l
+                                .section_chunks
+                                .get(f as usize)
+                                .and_then(|v| v.get(s))
+                                .filter(|&&c| c != u32::MAX)
+                            else {
+                                continue;
+                            };
+                            let chunk = &self.l.chunks[c as usize];
+                            if chunk.kind != ChunkKind::Input(f, crate::n32(s)) {
+                                continue;
+                            }
+                            for rel in sec.relocations {
+                                let kind = rel.kind.get();
+                                let i = rel.symbol_table_index.get();
+                                let Target::Rva(target) = self.symbol(f, i) else {
+                                    continue;
+                                };
+                                if kind == 0 {
+                                    continue;
+                                }
+                                let function = match globals.get(i as usize) {
+                                    Some(&g) if g != NONE => functions[self.unaliased(g) as usize],
+                                    _ => object
+                                        .symbols
+                                        .get(i as usize)
+                                        .is_some_and(|sym| sym.ty & 0x30 == 0x20),
+                                };
+                                let label = object.symbols.get(i as usize).is_some_and(|sym| {
+                                    sym.class == turbonop_coff::StorageClass::LABEL
+                                });
+                                let flags: u16 = if function {
+                                    0x8000
+                                } else if label {
+                                    0x4000
+                                } else {
+                                    0
+                                };
+                                put(
+                                    &mut out,
+                                    kind,
+                                    flags,
+                                    site(chunk.rva + rel.virtual_address.get()),
+                                    target,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        });
+        // (The function table's last, by address; then the debug
+        // directory's CodeView entry's.)
+        let in_table = |e: &[u8; 12]| {
+            let at = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+            table.is_some_and(|p| (p.rva..p.rva + p.virtual_size).contains(&at))
+        };
+        let (mut list, mut entries): (Vec<[u8; 12]>, Vec<[u8; 12]>) =
+            list.into_iter().partition(|e| !in_table(e));
+        entries.sort_by_key(|e| u32::from_le_bytes([e[4], e[5], e[6], e[7]]));
+        list.extend(entries);
+        // (The locally imported symbols' pointers: `__imp_x`, to `x`.)
+        let mut local: Vec<(u32, u32, bool)> = self
+            .l
+            .local_imports
+            .iter()
+            .filter_map(|(&g, &c)| {
+                let Def::LocalImport(t) = self.r.globals[g as usize].def else {
+                    return None;
+                };
+                let Target::Rva(to) = self.global(t) else {
+                    return None;
+                };
+                Some((
+                    self.l.chunks[c as usize].rva,
+                    to,
+                    functions[self.unaliased(t) as usize],
+                ))
+            })
+            .collect();
+        local.sort_unstable();
+        for (at, to, function) in local {
+            put(
+                &mut list,
+                amd64::ADDR64,
+                if function { 0x8000 } else { 0 },
+                at,
+                to,
+            );
+        }
+        let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);
+        if let (Some(dir), Some(cv)) =
+            (chunk(ChunkKind::DebugDirectory), chunk(ChunkKind::CodeView))
+            && let Some(i) = crate::layout::debug_entries(&self.r.config)
+                .iter()
+                .position(|&ty| ty == 2)
+        {
+            put(
+                &mut list,
+                amd64::ADDR32NB,
+                0,
+                dir.rva + 28 * crate::n32(i) + 20,
+                cv.rva,
+            );
+        }
+        list.concat()
+    }
+
+    /// [`Image::fixups`]' of delay-loaded import `f` (each given to `put`:
+    /// type, flags, where, to what), as link.exe lists them: its address
+    /// table entry, its thunk's (if it has one), and its name table entry;
+    /// then its `__imp_load_` thunk's two. With its DLL's first import
+    /// (`first`), the DLL's tail merge's (after the thunk's) and its
+    /// descriptor's (after the name table entry's).
+    fn delay_fixups(
+        &self,
+        f: u32,
+        first: &[u32],
+        thunks: &Map<u32, u32>,
+        put: &mut dyn FnMut(u16, u16, u32, u32),
+    ) {
+        use crate::layout::{TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
+        let Some(&(d, k)) = self.l.delay_slots.get(&f) else {
+            return;
+        };
+        let rva = |kind| self.delay_rva(kind);
+        let slot = self.import_slot(f);
+        let load = rva(ChunkKind::DelayThunk(f));
+        let tail = rva(ChunkKind::TailMerge(d));
+        let leads = first.get(d as usize) == Some(&f);
+        if let (Some(at), Some(to)) = (slot, load) {
+            put(amd64::ADDR64, 0x8000, at, to);
+        }
+        if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
+            put(amd64::REL32, 0, t + 2, to);
+        }
+        if leads && let Some(tail) = tail {
+            if let Some(dir) = rva(ChunkKind::DelayDirectory) {
+                put(
+                    amd64::REL32,
+                    0,
+                    tail + crate::n32(TAIL_MERGE_DESCRIPTOR),
+                    dir + 32 * d,
+                );
+            }
+            let helper = self
+                .r
+                .names
+                .get(&b"__delayLoadHelper2"[..])
+                .map(|&g| self.global(g));
+            if let Some(Target::Rva(h)) = helper {
+                put(
+                    amd64::REL32,
+                    0x8000,
+                    tail + crate::n32(TAIL_MERGE_HELPER),
+                    h,
+                );
+            }
+        }
+        let names = rva(ChunkKind::DelayHintNames);
+        if let (Some(table), Some(names), Some(&o)) = (
+            rva(ChunkKind::DelayNames(d)),
+            names,
+            self.l.delay_name_offsets.get(&f),
+        ) {
+            put(amd64::ADDR32NB, 0, table + 8 * k, names + o);
+        }
+        if leads && let Some(dir) = rva(ChunkKind::DelayDirectory) {
+            let c = &self.r.config;
+            let at = dir + 32 * d;
+            let fields = [
+                (4, rva(ChunkKind::DelayDllName(d))),
+                (8, rva(ChunkKind::DelayHandle(d))),
+                (12, rva(ChunkKind::DelayAddresses(d))),
+                (16, rva(ChunkKind::DelayNames(d))),
+                (
+                    20,
+                    rva(ChunkKind::DelayBound(d)).filter(|_| !c.delay_nobind),
+                ),
+                (
+                    24,
+                    rva(ChunkKind::DelayUnload(d)).filter(|_| c.delay_unload),
+                ),
+            ];
+            for (o, to) in fields {
+                if let Some(to) = to {
+                    put(amd64::ADDR32NB, 0, at + o, to);
+                }
+            }
+            // (The tail merge's function table entry: its start, its end
+            // (the symbol's address, as the others), its unwind data.)
+            if let (Some(e), Some(tail)) = (rva(ChunkKind::TailMergeFunction(d)), tail) {
+                put(amd64::ADDR32NB, 0, e, tail);
+                put(amd64::ADDR32NB, 0, e + 4, tail);
+                if let Some(u) = rva(ChunkKind::TailMergeUnwind(d)) {
+                    put(amd64::ADDR32NB, 0, e + 8, u);
+                }
+            }
+        }
+        if let (Some(load), Some(slot)) = (load, slot) {
+            put(amd64::REL32, 0, load + 3, slot);
+            if let Some(tail) = tail {
+                put(amd64::REL32, 0, load + 8, tail);
+            }
+        }
+    }
+
+    /// Global `g`, through aliases, to the global defined.
+    fn unaliased(&self, g: u32) -> u32 {
+        let mut g = g;
+        for _ in 0..64 {
+            match self.r.globals[g as usize].def {
+                Def::Alias(t) => g = t,
+                _ => break,
+            }
+        }
+        g
+    }
+
+    /// The bytes of the image's section `sec` from `from` to `to` (RVAs),
+    /// as its chunks fill them (made apart from the image, on every core);
+    /// the gaps between them zeros.
+    fn section_bytes(&self, sec: &crate::layout::OutputSection, from: u32, to: u32) -> Vec<u8> {
+        let mut out = vec![0u8; (to - from) as usize];
+        let mut parts: Vec<(u32, &mut [u8])> = Vec::new();
+        let mut rest = &mut out[..];
+        let mut at = from;
+        for &c in &sec.chunks {
+            let chunk = &self.l.chunks[c as usize];
+            if chunk.uninitialized
+                || chunk.size == 0
+                || chunk.rva < at
+                || chunk.rva + chunk.size > to
+            {
+                continue;
+            }
+            let (_, tail) = rest.split_at_mut((chunk.rva - at) as usize);
+            let (part, tail) = tail.split_at_mut(chunk.size as usize);
+            parts.push((c, part));
+            rest = tail;
+            at = chunk.rva + chunk.size;
+        }
+        turbonop_par::for_each_chunk_mut(&mut parts, 64, |part| {
+            for (c, bytes) in part.iter_mut() {
+                let _ = self.chunk(*c, bytes);
+            }
+        });
+        drop(parts);
+        out
+    }
+
+    /// A copy of the image's bytes `bytes` at `rva`, with the header
+    /// `/DEBUGTYPE:PDATA`'s streams give it: its version (1), the header's
+    /// size (32), the bytes' size and address, the image's base.
+    fn debug_copy(&self, rva: u32, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + bytes.len());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&32u32.to_le_bytes());
+        out.extend_from_slice(&crate::n32(bytes.len()).to_le_bytes());
+        out.extend_from_slice(&rva.to_le_bytes());
+        out.extend_from_slice(&self.base.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    /// `/DEBUGTYPE:PDATA`'s streams: a copy of the function table (the
+    /// image's `.pdata`, sorted), and of the unwind information (the
+    /// `.xdata` sections' place); each `None` if the image has none.
+    pub fn debug_pdata(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let pdata = self
+            .l
+            .sections
+            .iter()
+            .find(|s| s.name == b".pdata")
+            .map(|p| {
+                let mut bytes = self.section_bytes(p, p.rva, p.rva + p.virtual_size);
+                sort_function_table(&mut bytes);
+                self.debug_copy(p.rva, &bytes)
+            });
+        let xdata = self.l.sections.iter().find_map(|sec| {
+            let (_, chunks) = sec.groups.iter().find(|(g, _)| g == b".xdata")?;
+            let placed = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
+            let from = placed.clone().map(|c| c.rva).min()?;
+            let to = placed.map(|c| c.rva + c.size).max()?;
+            Some(self.debug_copy(from, &self.section_bytes(sec, from, to)))
+        });
+        (pdata, xdata)
+    }
+
     pub fn base_relocation_sites(&self) -> Vec<(u32, u16)> {
         if self.r.config.fixed {
             return Vec::new();
@@ -1130,20 +1616,7 @@ impl<'a> Image<'a> {
         // `.pdata`, sorted by function (the loader searches it).
         if let Some(p) = self.l.sections.iter().find(|s| s.name == b".pdata") {
             let start = p.file_offset as usize;
-            let bytes = &mut out[start..start + p.virtual_size as usize];
-            let mut entries: Vec<[u8; 12]> = bytes
-                .as_chunks::<12>()
-                .0
-                .iter()
-                .copied()
-                .filter(|e| e != &[0u8; 12])
-                .collect();
-            entries.sort_by_key(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
-            let n = entries.len() * 12;
-            for (dst, e) in bytes.as_chunks_mut::<12>().0.iter_mut().zip(&entries) {
-                *dst = *e;
-            }
-            bytes[n..].fill(0);
+            sort_function_table(&mut out[start..start + p.virtual_size as usize]);
         }
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.

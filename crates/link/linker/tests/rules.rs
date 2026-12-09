@@ -813,6 +813,134 @@ fn delay_loading_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The DBI's optional debug stream `slot` of the PDB at `path` (2 the
+/// fixups, 7 the unwind data's copy, 8 the function table's).
+fn debug_stream(path: &Path, slot: usize) -> Option<Vec<u8>> {
+    let data = std::fs::read(path).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let index = pdb.dbi().unwrap().debug_stream(slot)?;
+    Some(pdb.msf().stream(index).unwrap().to_vec())
+}
+
+/// `/DEBUGTYPE:PDATA` and `FIXUP`, as link.exe's: the PDB keeps a copy of
+/// the function table (`.pdata`, sorted) and of the unwind data (the
+/// `.xdata` group), each after a header (version 1, its size 32, the
+/// bytes' size and RVA, the image base); and the image's relocations, 12
+/// bytes each (type, flags: 0x8000 for a function; site, target: the
+/// symbol's address), the delay-load tables' and thunks' among them.
+#[test]
+fn debug_types_pdata_and_fixup_are_link_exes() {
+    let dir = scratch("debugtype");
+    delay_inputs(&dir);
+    let (image, warnings) = run_with_warnings(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DELAYLOAD:X.DLL",
+            "/DEBUG",
+            "/DEBUGTYPE:CV,PDATA,FIXUP",
+            "main.obj",
+            "x.lib",
+            "delay.lib",
+        ],
+    );
+    let image = image.expect("links");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let pdb = dir.join("out.pdb");
+    let header = |s: &[u8]| {
+        (
+            u32_at(s, 0),
+            u32_at(s, 4),
+            u32_at(s, 8),
+            u32_at(s, 12),
+            u64::from_le_bytes(s[16..24].try_into().unwrap()),
+            u64::from_le_bytes(s[24..32].try_into().unwrap()),
+        )
+    };
+    let base = 0x1_4000_0000u64;
+    // The function table: the image's .pdata.
+    let pdata = sections(&image)
+        .into_iter()
+        .find(|s| s.0 == ".pdata")
+        .expect(".pdata");
+    let copy = debug_stream(&pdb, 8).expect("the function table's copy");
+    assert_eq!(header(&copy), (1, 32, pdata.1, pdata.2, base, 0));
+    assert_eq!(&copy[32..], at_rva(&image, pdata.2, pdata.1 as usize));
+    // The unwind data: the tail merge's (the .xdata group's).
+    let unwind = u32_at(at_rva(&image, pdata.2, 12), 8);
+    let copy = debug_stream(&pdb, 7).expect("the unwind data's copy");
+    let (_, _, size, rva, _, _) = header(&copy);
+    assert_eq!((rva, size), (unwind, 8));
+    assert_eq!(&copy[32..], at_rva(&image, unwind, 8));
+    // The relocations.
+    let fixups = debug_stream(&pdb, 2).expect("the fixups");
+    assert_eq!(fixups.len() % 12, 0);
+    let list: Vec<(u16, u16, u32, u32)> = fixups
+        .chunks(12)
+        .map(|e| (u16_at(e, 0), u16_at(e, 2), u32_at(e, 4), u32_at(e, 8)))
+        .collect();
+    let (desc, _) = directory(&image, 13);
+    let d = at_rva(&image, desc, 32);
+    let (iat, int) = (u32_at(d, 12), u32_at(d, 16));
+    // main's calls through the slots (f's second, g's first).
+    assert!(list.contains(&(4, 0, 0x1002, iat + 8)), "{list:x?}");
+    assert!(list.contains(&(4, 0, 0x1008, iat)), "{list:x?}");
+    // The descriptor's: the DLL's name, handle, address, name and bound
+    // tables.
+    for (o, field) in [(4, 1), (8, 2), (12, 3), (16, 4), (20, 5)] {
+        let entry = (3, 0, desc + o, u32_at(d, 4 * field));
+        assert!(list.contains(&entry), "descriptor +{o}: {list:x?}");
+    }
+    for k in 0..2u32 {
+        // Each slot to its thunk (a function); the name table's entry to
+        // its hint/name.
+        let slot = iat + 8 * k;
+        let thunk = u64::from_le_bytes(at_rva(&image, slot, 8).try_into().unwrap()) - base;
+        let thunk = u32::try_from(thunk).unwrap();
+        assert!(list.contains(&(1, 0x8000, slot, thunk)), "{list:x?}");
+        let name = u32_at(at_rva(&image, int + 8 * k, 4), 0);
+        assert!(list.contains(&(3, 0, int + 8 * k, name)), "{list:x?}");
+        // The thunk's to its slot and to the tail merge.
+        assert!(list.contains(&(4, 0, thunk + 3, slot)), "{list:x?}");
+        let tail = rel32(at_rva(&image, thunk, 12), thunk, 8);
+        assert!(list.contains(&(4, 0, thunk + 8, tail)), "{list:x?}");
+    }
+    // The function table's entries, by address; then, last, the debug
+    // directory's CodeView entry's.
+    let table: Vec<_> = list
+        .iter()
+        .copied()
+        .filter(|e| (pdata.2..pdata.2 + pdata.1).contains(&e.2))
+        .collect();
+    assert_eq!(table.len(), 3);
+    let (cv, end) = list.split_last().unwrap();
+    assert!(end.ends_with(&table), "{list:x?}");
+    let (debug, _) = directory(&image, 6);
+    let codeview = u32_at(at_rva(&image, debug, 28), 20);
+    assert_eq!(*cv, (3, 0, debug + 20, codeview));
+    // Without /DEBUGTYPE:PDATA and FIXUP, none of them.
+    let (image, _) = run_with_warnings(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DELAYLOAD:X.DLL",
+            "/DEBUG",
+            "main.obj",
+            "x.lib",
+            "delay.lib",
+        ],
+    );
+    image.expect("links");
+    for slot in [2, 7, 8] {
+        assert!(debug_stream(&pdb, slot).is_none(), "slot {slot}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// /DELAY:UNLOAD adds an unload table (a copy of the address table,
 /// relocated); /DELAY:NOBIND drops the bound table and its room.
 #[test]

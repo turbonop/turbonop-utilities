@@ -241,3 +241,18 @@ fn the_state_file_is_ilks() {
     let (_, d) = config("/ILK");
     assert_eq!(d, [Diagnostic::Missing("/ILK".into())]);
 }
+
+/// `/GUARDSYM:name,S` names a suppressed guard target; link.exe takes no
+/// other letter (LNK1117).
+#[test]
+fn guardsym() {
+    let c = clean("/GUARDSYM:__C_specific_handler,S");
+    assert_eq!(c.guard_symbols, ["__C_specific_handler"]);
+    let (_, d) = config("/GUARDSYM:f,E");
+    assert_eq!(
+        d,
+        [Diagnostic::Bad(
+            "syntax error in option 'GUARDSYM:f,E'".into()
+        )]
+    );
+}

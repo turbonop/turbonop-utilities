@@ -448,6 +448,9 @@ pub struct Config {
     pub guard_ehcont: bool,
     /// The long-jump table with `/GUARD:CF` (not with `/GUARD:NOLONGJMP`).
     pub guard_longjmp: bool,
+    /// `/GUARDSYM:name,S` (a directive: the CRT's `__C_specific_handler`):
+    /// functions whose guard metadata says "suppressed" (flag 1).
+    pub guard_symbols: Vec<String>,
     /// `/HIGHENTROPYVA` aside, `/ALLOWBIND`; `false`: `NO_BIND`.
     pub allow_bind: bool,
     /// `/ALLOWISOLATION`; `false`: `NO_ISOLATION`.
@@ -628,6 +631,7 @@ impl Default for Config {
             guard_cf: false,
             guard_ehcont: false,
             guard_longjmp: true,
+            guard_symbols: Vec::new(),
             allow_bind: true,
             allow_isolation: true,
             integrity_check: false,
@@ -1542,7 +1546,16 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                 c.disallow_libs.push(v);
             }
         }
-        "guardsym" | "inferasanlibs" => {}
+        // (`name,S`: link.exe takes no other letter, LNK1117.)
+        "guardsym" => match need(d).as_deref().and_then(|v| v.rsplit_once(',')) {
+            Some((symbol, "S")) if !symbol.is_empty() => c.guard_symbols.push(symbol.to_owned()),
+            Some(_) => d.push(Diagnostic::Bad(format!(
+                "syntax error in option '{}'",
+                arg.to_string().trim_start_matches(['/', '-'])
+            ))),
+            None => {}
+        },
+        "inferasanlibs" => {}
         _ if IGNORED.contains(&name) => d.push(Diagnostic::Ignored(arg.to_string())),
         _ if KNOWN.contains(&name) => d.push(Diagnostic::NotYet(arg.to_string())),
         _ => d.push(Diagnostic::Unknown(arg.to_string())),

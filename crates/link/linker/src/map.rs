@@ -559,7 +559,10 @@ impl Image<'_> {
         let statics = turbonop_par::map(&files, 16, |&f| {
             let file = &r.files[f as usize];
             let mut mine = Vec::new();
-            let FileKind::Object { object, .. } = &file.kind else {
+            let FileKind::Object {
+                object, globals, ..
+            } = &file.kind
+            else {
                 return mine;
             };
             for (k, sym) in object.symbols.iter().enumerate() {
@@ -582,12 +585,27 @@ impl Image<'_> {
                     .sections
                     .get(section as usize)
                     .map_or(&[][..], |x| x.name);
+                // (Not one whose function was a COMDAT another object's
+                // copy of won: its guard section is associated with it.
+                // One whose function /OPT:REF dropped is listed.)
+                let lost = match object.sections.get(section as usize).and_then(|x| x.comdat) {
+                    Some((Selection::Associative(parent), _)) => object
+                        .comdat_leaders
+                        .get(parent as usize)
+                        .and_then(|&k| globals.get(k as usize))
+                        .filter(|&&g| g != NONE)
+                        .is_some_and(|&g| {
+                            matches!(r.globals[g as usize].def,
+                                Def::Section { file, section, .. } if (file, section) != (f, parent))
+                        }),
+                    _ => false,
+                };
                 // (A guard table's static, or with `/MAPINFO:PDATA` a
                 // function table entry's, whose section isn't in the image
                 // (its function dropped): link.exe lists it anyway, at the
                 // image's base, by the section the table is in.)
                 if chunk_of(f, section).is_none()
-                    && ((r.config.guard_cf && GUARD_INPUTS.contains(&sec_name))
+                    && ((r.config.guard_cf && GUARD_INPUTS.contains(&sec_name) && !lost)
                         || (r.config.map_pdata && sec_name == b".pdata"))
                     && let Some((i, s)) = l
                         .sections

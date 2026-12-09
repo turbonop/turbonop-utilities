@@ -2276,6 +2276,12 @@ same but for the PDB's GUID, age, and name.
   PDB's copies of the function table and unwind data (a relink now links
   in full). Also `/DEBUGTYPE:FIXUP`'s order of objects, if anything
   needs link.exe's.
+- **`/GUARD:CF` without the CRT's directives and imports** (an entry of
+  one's own, `/NODEFAULTLIB`, libcmt's guard_support and loadcfg only):
+  link.exe keeps `.00cfg` as its own section after `.pdata`, not at
+  `.rdata`'s start. Its `.data` is 8 bytes larger, and it defines
+  `__guard_memcpy_fptr` as an absolute 0. turbonop-link merges `.00cfg`
+  into `.rdata`. CRT links are byte-identical.
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links

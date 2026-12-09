@@ -515,6 +515,9 @@ struct Linker {
     whole_taken: Vec<Option<usize>>,
     /// `/DEFAULTLIB`s seen so far (lower case), so that each is added once.
     default_libs_seen: Set<String>,
+    /// Each default library's name as it was first named (`MSVCRT`), by
+    /// its stem: LNK4098 names it so.
+    default_lib_names: Map<String, String>,
     errors: Vec<LinkError>,
     /// `LIB`'s directories.
     lib_env: Vec<PathBuf>,
@@ -1048,7 +1051,7 @@ impl Linker {
     }
 
     fn duplicate(&mut self, g: u32, file: &str) {
-        let name = String::from_utf8_lossy(self.globals[g as usize].name).into_owned();
+        let name = shown_symbol(&String::from_utf8_lossy(self.globals[g as usize].name));
         let first = match self.globals[g as usize].def {
             Def::Section { file, .. } | Def::Common { file, .. } => {
                 self.files.get(file as usize).map(|f| shown_name(&f.name))
@@ -1112,6 +1115,8 @@ impl Linker {
         if !self.default_libs_seen.insert(stem.clone()) {
             return;
         }
+        self.default_lib_names
+            .insert(stem.clone(), name.trim_matches('"').to_owned());
         // (A library of its file name given already, by any path, is it:
         // an input, before or after the object that names it, or one
         // added, as link.exe and lld have it.)
@@ -2201,6 +2206,7 @@ pub fn resolve_with(
         next_library_order: 0,
         whole_taken: Vec::new(),
         default_libs_seen: Set::default(),
+        default_lib_names: Map::default(),
         errors: Vec::new(),
         lib_env,
         log: Vec::new(),
@@ -2502,7 +2508,11 @@ pub fn resolve_with(
                 format!("symbol '{x}'{defined} is imported by '{user}'"),
             ),
         };
-        l.errors.push(warning.about(&user_name));
+        // (About the link, as link.exe says it; not in an incremental
+        // link, whose imports go through its table anyway.)
+        if !l.config.link_exe_incremental() {
+            l.errors.push(warning);
+        }
     }
 
     // A /DELAYLOAD DLL nothing imports from: link.exe's warning (by the
@@ -2551,11 +2561,14 @@ pub fn resolve_with(
         } else {
             None
         };
+        // (Fatal: the link goes no further, as link.exe's.)
         if l.config.subsystem.is_none() {
             l.errors.push(LinkError::error(
                 1221,
                 "a subsystem can't be inferred and must be defined".to_owned(),
             ));
+            errors.append(&mut l.errors);
+            return None;
         }
     }
 
@@ -2572,12 +2585,46 @@ pub fn resolve_with(
         .collect();
     let mut forced = l.forced;
     let mut unresolved = Vec::new();
+    // (Where each export came from, by its symbol: an option's or the
+    // .def file's, unresolved, ends the link before the objects' symbols
+    // are said (about the link, or the .def file; LNK1120 about the import
+    // library), as link.exe builds its exports first; a directive's is
+    // about the export object, `<out>.exp`.)
+    #[derive(Clone, Copy, PartialEq)]
+    enum ExportFrom {
+        Options,
+        Def,
+        Directive,
+    }
+    let mut export_from: Map<&[u8], ExportFrom> = Map::default();
+    for (k, e) in l.config.exports.iter().enumerate() {
+        let target = e.internal.as_deref().unwrap_or(&e.name).as_bytes();
+        let from = if k < l.config.option_exports {
+            ExportFrom::Options
+        } else if k < l.config.option_exports + l.config.def_exports {
+            ExportFrom::Def
+        } else {
+            ExportFrom::Directive
+        };
+        export_from.entry(target).or_insert(from);
+    }
+    let output = crate::link::output_path(&l.config);
+    let def_name = l
+        .config
+        .def
+        .as_ref()
+        .map(|d| shown_name(&d.display().to_string()));
+    let exp_name = output
+        .as_ref()
+        .and_then(|o| o.file_stem())
+        .map(|s| format!("{}.exp", s.to_string_lossy()));
+    let mut early = Vec::new();
     for (i, g) in l.globals.iter().enumerate() {
         if g.alias_only && !alias_targets.contains(&crate::n32(i)) {
             continue;
         }
         if g.def == Def::Undefined && g.referenced_by != NONE && !g.optional {
-            let symbol = String::from_utf8_lossy(g.name);
+            let symbol = shown_symbol(&String::from_utf8_lossy(g.name));
             // LNK2019 if a function refers to it (named as link.exe names
             // it), LNK2001 if not; about the file that refers to it, or
             // the link (an /INCLUDE, the entry point).
@@ -2596,6 +2643,25 @@ pub fn resolve_with(
             } else {
                 LinkError::error(code, message)
             };
+            match export_from.get(g.name).copied() {
+                Some(ExportFrom::Options) if !l.config.force_unresolved => {
+                    early.push(e);
+                    continue;
+                }
+                Some(ExportFrom::Def) if !l.config.force_unresolved => {
+                    early.push(match &def_name {
+                        Some(d) => e.about(d),
+                        None => e,
+                    });
+                    continue;
+                }
+                Some(ExportFrom::Directive) => {
+                    e.source.clone_from(&exp_name);
+                    unresolved.push(e);
+                    continue;
+                }
+                _ => {}
+            }
             // (File 0 stands for the command line too: only a file that
             // refers to it names it.)
             let i = crate::n32(i);
@@ -2610,14 +2676,31 @@ pub fn resolve_with(
             unresolved.push(e);
         }
     }
+    // (The exports' first, alone: the link ends there.)
+    if !early.is_empty() {
+        let library = l
+            .config
+            .implib
+            .clone()
+            .or_else(|| output.as_ref().map(|o| o.with_extension("lib")));
+        let n = early.len();
+        errors.append(&mut l.errors);
+        errors.append(&mut early);
+        let mut e = LinkError::error(1120, format!("{n} unresolved externals"));
+        e.source = library.map(|p| p.display().to_string());
+        errors.push(e);
+        return None;
+    }
     let unresolved_count = unresolved.len();
     l.errors.append(&mut unresolved);
     // A default library disallowed after it was named: LNK4098, the link's.
     for d in &mut l.disallowed {
         if !d.3 && l.default_libs_seen.contains(&d.0) {
             d.3 = true;
+            // (The library as the default library was named: 'MSVCRT'.)
+            let named = l.default_lib_names.get(&d.0).unwrap_or(&d.1);
             l.errors
-                .push(LinkError::warning(4098, disallowed(&d.1, None)));
+                .push(LinkError::warning(4098, disallowed(named, None)));
         }
     }
     // A library whose members were of another machine (skipped):
@@ -2658,10 +2741,13 @@ pub fn resolve_with(
             format!("{unresolved_count} unresolved externals"),
         )));
     }
-    if l.errors
-        .iter()
-        .chain(errors.iter())
-        .any(|e| e.code == 2005 && !e.warning)
+    // (Not after LNK1120: link.exe stops at that.)
+    let ended_unresolved = unresolved_count > 0 && !l.config.force_unresolved;
+    if !ended_unresolved
+        && l.errors
+            .iter()
+            .chain(errors.iter())
+            .any(|e| e.code == 2005 && !e.warning)
     {
         l.errors.push(about_output(LinkError::error(
             1169,
@@ -2753,7 +2839,7 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
             // (The first reference decides, in the sections' order: one
             // from data (a table of functions) is LNK2001's, though a
             // function refers to it later.)
-            return f.map(|(_, name)| String::from_utf8_lossy(name).into_owned());
+            return f.map(|(_, name)| shown_symbol(&String::from_utf8_lossy(name)));
         }
     }
     None
@@ -2796,4 +2882,23 @@ fn entry_point(l: &Linker) -> Option<String> {
         }
         .into(),
     )
+}
+
+/// A symbol as link.exe's messages name it: a C++ (Microsoft-decorated)
+/// name as undname shows it (without `__ptr64`), quoted, then as decorated (`"int __cdecl
+/// f(int)" (?f@@YAHH@Z)`); any other as it is.
+pub fn shown_symbol(name: &str) -> String {
+    if name.starts_with('?') {
+        thread_local! {
+            static DEMANGLER: std::cell::RefCell<turbonop_demangle::Demangler> =
+                std::cell::RefCell::new(turbonop_demangle::Demangler::new());
+        }
+        if let Some(d) = DEMANGLER.with(|d| {
+            d.borrow_mut()
+                .demangle(name, turbonop_demangle::msvc::flags::NO_PTR64)
+        }) {
+            return format!("\"{d}\" ({name})");
+        }
+    }
+    name.to_owned()
 }

@@ -4300,3 +4300,59 @@ fn guard_memcpy_and_the_delay_load_section() {
     assert_eq!(link("/GUARD:CF,MEMCPY").1, cf | 0x0200_0000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// More of link.exe 14.52's messages, line for line:
+/// - an export nothing defines: from the command line, about the link,
+///   from the `.def` file, about it; either ends the link there (the
+///   objects' unresolved symbols unsaid), LNK1120 about the import library;
+///   from a directive, about `<out>.exp`, among the others;
+/// - `/SECTION` naming a section the image hasn't: LNK4039;
+/// - a C++ name: as undname shows it (without `__ptr64`), quoted, then as
+///   decorated.
+#[test]
+fn more_of_link_exes_messages() {
+    let dir = scratch("messages2");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    // main: calls `g`, which nothing defines.
+    let main = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("main", 1), Sym("g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    std::fs::write(dir.join("x.def"), "EXPORTS\n  nothere\n").unwrap();
+    let dll = ["/NODEFAULTLIB", "/DLL", "/NOENTRY"];
+    let with = |more: &[&str]| -> Vec<String> {
+        let words: Vec<&str> = dll.iter().chain(more).copied().collect();
+        output_lines(&dir, &words)
+    };
+    let lib = input(&dir, "out.lib");
+    assert_eq!(
+        with(&["/EXPORT:nothere", "main.obj"]),
+        [
+            "LINK : error LNK2001: unresolved external symbol nothere".to_owned(),
+            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+        ]
+    );
+    let def = format!("/DEF:{}", input(&dir, "x.def"));
+    assert_eq!(
+        with(&[&def, "main.obj"]),
+        [
+            "x.def : error LNK2001: unresolved external symbol nothere".to_owned(),
+            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+        ]
+    );
+    let lines = with(&["/SECTION:.nothere,R", "one.obj"]);
+    assert_eq!(
+        lines,
+        [
+            "LINK : warning LNK4039: section '.nothere' specified with /SECTION option does not exist"
+        ]
+    );
+    assert_eq!(
+        turbonop_linker::resolve::shown_symbol("?m@K@ns@@QEBAHN@Z"),
+        "\"public: int __cdecl ns::K::m(double)const \" (?m@K@ns@@QEBAHN@Z)"
+    );
+    assert_eq!(turbonop_linker::resolve::shown_symbol("cfunc"), "cfunc");
+    let _ = std::fs::remove_dir_all(&dir);
+}

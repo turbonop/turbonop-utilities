@@ -21,6 +21,7 @@ turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
 sha2.workspace = true
 ruzstd.workspace = true
+turbonop-demangle.workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true

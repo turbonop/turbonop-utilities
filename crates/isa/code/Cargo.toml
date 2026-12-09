@@ -1,0 +1,23 @@
+[package]
+name = "turbonop-isa-code"
+description = "Code: machine instructions, labels between them, and data; disassembled from bytes and assembled into them (labels, relaxation, padding, relocations), for any instruction set that encodes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-isa.workspace = true
+
+# (No unit tests: their build of the crate would be wasted. The workspace's
+# tests check that a target marked so has none.)
+[lib]
+test = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

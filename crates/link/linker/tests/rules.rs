@@ -6717,3 +6717,112 @@ fn fixed_and_dynamic_base_are_link_exes() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An import library's descriptor objects (its DLL's descriptor, the null
+/// descriptor, the null thunk: three objects of one name in one library)
+/// are one module, as link.exe 14.52 makes them: where the first was
+/// loaded, named for the DLL, its records theirs one after another (C11's
+/// `S_OBJNAME_ST` and `S_COMPILE2_ST` written as `S_OBJNAME` and
+/// `S_COMPILE2`). It has the import tables' pieces those objects made
+/// (the directory entry, the null one, the tables' terminators, the DLL's
+/// name); `Import:` has each import's entries, hint/name and thunk.
+#[test]
+fn an_import_librarys_descriptor_objects_are_one_module() {
+    let root = scratch("descriptors");
+    let (dll, exe) = (root.join("dll"), root.join("exe"));
+    std::fs::create_dir_all(&dll).unwrap();
+    std::fs::create_dir_all(&exe).unwrap();
+    let syms = [Sym("zeta", 1), Sym("alpha", 1)];
+    std::fs::write(dll.join("f.obj"), object(&[0xC3], &[], &syms)).unwrap();
+    run(
+        &dll,
+        &[
+            "/NODEFAULTLIB",
+            "/NOENTRY",
+            "/DLL",
+            "/EXPORT:zeta",
+            "/EXPORT:alpha",
+            "f.obj",
+        ],
+    )
+    .expect("the DLL links");
+    std::fs::copy(dll.join("out.lib"), exe.join("x.lib")).unwrap();
+    std::fs::write(
+        exe.join("main.obj"),
+        calling(&["zeta".to_owned(), "alpha".to_owned()]),
+    )
+    .unwrap();
+    run(
+        &exe,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+            "main.obj",
+            "x.lib",
+        ],
+    )
+    .expect("links");
+    let data = std::fs::read(exe.join("out.pdb")).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let dbi = pdb.dbi().unwrap();
+    let names: Vec<&[u8]> = dbi.modules().iter().map(|m| m.name).collect();
+    let main = std::path::absolute(exe.join("main.obj")).unwrap();
+    assert_eq!(
+        names,
+        [
+            main.display().to_string().as_bytes(),
+            b"out.img",
+            b"Import:out.img",
+            b"* Linker *"
+        ]
+    );
+    let module = &dbi.modules()[1];
+    let s = pdb.module_stream(module).unwrap().expect("its stream");
+    let b = s.symbol_bytes();
+    let mut kinds = Vec::new();
+    let mut at = 0usize;
+    while at + 4 <= b.len() {
+        kinds.push(u16_at(b, at + 2));
+        at += 2 + usize::from(u16_at(b, at));
+    }
+    assert_eq!(kinds, [0x1101, 0x1116, 0x1101, 0x1116, 0x1101, 0x1116]);
+    assert!(b.windows(8).any(|w| w == b"out.img\0"), "S_OBJNAME's name");
+    // (Each module's contributions: size and characteristics.)
+    let of = |m: u16| {
+        let mut v: Vec<(i32, u32)> = dbi
+            .section_contribs()
+            .unwrap()
+            .iter()
+            .filter(|c| c.module_index.get() == m)
+            .map(|c| (c.size.get(), c.characteristics.get()))
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(
+        of(1),
+        [
+            (8, 0xC020_0040),
+            (8, 0xC040_0040),
+            (8, 0xC040_0040),
+            (20, 0xC030_0040),
+            (20, 0xC030_0040)
+        ]
+    );
+    assert_eq!(
+        of(2),
+        [
+            (6, 0x6010_1020),
+            (6, 0x6010_1020),
+            (8, 0xC020_1040),
+            (8, 0xC020_1040),
+            (8, 0xC040_1040),
+            (8, 0xC040_1040),
+            (8, 0xC040_1040),
+            (8, 0xC040_1040)
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

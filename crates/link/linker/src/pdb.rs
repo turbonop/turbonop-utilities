@@ -1453,6 +1453,59 @@ fn natvis_sources(
     NatvisSources { files, streams }
 }
 
+/// The type (`types`) and id (`ids`) indices, as `map` renumbers them, that
+/// a debug subsection (`kind`, `data`) holds: its symbols' and its inlinee
+/// lines'.
+fn index_refs(
+    kind: u32,
+    data: &[u8],
+    map: &IndexMap,
+    refs: &mut Vec<turbonop_codeview::type_refs::Ref>,
+    types: &mut Vec<u32>,
+    ids: &mut Vec<u32>,
+) {
+    match kind {
+        sub::SYMBOLS => {
+            let mut at = 0usize;
+            while at + 4 <= data.len() {
+                let len = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+                let end = (at + 2 + len).min(data.len());
+                if len < 2 {
+                    break;
+                }
+                let k = u16::from_le_bytes([data[at + 2], data[at + 3]]);
+                let body = &data[at + 4..end];
+                refs.clear();
+                let _ = turbonop_codeview::symbol_refs::refs(k, body, refs);
+                for r in refs.iter() {
+                    let o = r.offset as usize;
+                    let Some(b) = body.get(o..o + 4) else {
+                        continue;
+                    };
+                    let ti = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    let g = map.map(ti, r.id);
+                    if r.id { ids.push(g) } else { types.push(g) }
+                }
+                at = end;
+            }
+        }
+        sub::INLINEE_LINES if data.len() >= 4 => {
+            let extra = u32::from_le_bytes(data[0..4].try_into().expect("4")) == 1;
+            let mut at = 4usize;
+            while at + 12 <= data.len() {
+                let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
+                ids.push(map.map(ti, true));
+                at += 12;
+                if extra && at + 4 <= data.len() {
+                    let k = u32::from_le_bytes(data[at..at + 4].try_into().expect("4")) as usize;
+                    at += 4 + 4 * k;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A file's module's name and object name, as its PDB names them: a
 /// library member's, the member and the library; an object's, its path.
 fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
@@ -1730,6 +1783,9 @@ pub fn build(
     // prunes): the indices each object's symbols and inlinee lines hold,
     // found on every core once the sources' maps exist.
     let incremental = r.config.turbonop.incremental;
+    // (And, as link.exe keeps them, the types of what /OPT:REF or /OPT:ICF
+    // left out: the symbols of a COMDAT that won but isn't in the image
+    // name types the PDB keeps, though its symbols aren't in its module.)
     let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
         let none = IndexMap::default();
         turbonop_par::map_balanced(&files, 1, |&f| {
@@ -1744,48 +1800,25 @@ pub fn build(
             };
             let mut refs = Vec::new();
             for (kind, data) in d.subs() {
-                match kind {
-                    sub::SYMBOLS => {
-                        let mut at = 0usize;
-                        while at + 4 <= data.len() {
-                            let len = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-                            let end = (at + 2 + len).min(data.len());
-                            if len < 2 {
-                                break;
-                            }
-                            let k = u16::from_le_bytes([data[at + 2], data[at + 3]]);
-                            let body = &data[at + 4..end];
-                            refs.clear();
-                            let _ = turbonop_codeview::symbol_refs::refs(k, body, &mut refs);
-                            for r in &refs {
-                                let o = r.offset as usize;
-                                let ti = u32::from_le_bytes([
-                                    body[o],
-                                    body[o + 1],
-                                    body[o + 2],
-                                    body[o + 3],
-                                ]);
-                                let g = map.map(ti, r.id);
-                                if r.id { i.push(g) } else { t.push(g) }
-                            }
-                            at = end;
-                        }
+                index_refs(kind, data, map, &mut refs, &mut t, &mut i);
+            }
+            if let FileKind::Object { object, kept, .. } = &r.files[f].kind {
+                let chunks = &l.section_chunks[f];
+                let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
+                for (s, sec) in object.sections.iter().enumerate() {
+                    if sec.name != b".debug$S" || kept_debug(object, &placed, s) {
+                        continue;
                     }
-                    sub::INLINEE_LINES if data.len() >= 4 => {
-                        let extra = u32::from_le_bytes(data[0..4].try_into().expect("4")) == 1;
-                        let mut at = 4usize;
-                        while at + 12 <= data.len() {
-                            let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-                            i.push(map.map(ti, true));
-                            at += 12;
-                            if extra && at + 4 <= data.len() {
-                                let k = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"))
-                                    as usize;
-                                at += 4 + 4 * k;
-                            }
-                        }
+                    let Some((Selection::Associative(parent), _)) = sec.comdat else {
+                        continue;
+                    };
+                    if !kept.get(parent as usize).copied().unwrap_or(false) {
+                        continue;
                     }
-                    _ => {}
+                    // (Not relocated: only their index fields are read.)
+                    for (kind, range) in subsections(sec.data) {
+                        index_refs(kind, &sec.data[range], map, &mut refs, &mut t, &mut i);
+                    }
                 }
             }
             (t, i)

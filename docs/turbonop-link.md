@@ -287,9 +287,33 @@ lists every COFF group with its address and size) and by experiment:
   otherwise.
 - **Sections of one name, other attributes** stay apart (LNK4078: a
   read-only `.CRT` and a writable one are two sections). `/MERGE` moves
-  only the first section of its name; `/SECTION` sets every one. Sections
-  outside the fixed order (`.text`, `.rdata`, `.data`, `.pdata`, `.tls`,
-  `.rsrc`) go in input order. With no code, BaseOfCode is 0x1000.
+  only the first section of its name; `/SECTION` sets every one.
+- **The sections' order** is link.exe's: code first, then uninitialized
+  data, then initialized data (then `.rsrc`, then what is discardable).
+  Within each, link.exe's own sections first (`.bss`; `.rdata`, `.data`,
+  `.pdata`, `.tls`), then the rest as the link meets them (in input
+  order, a discarded section's name too, the linker's own where it makes
+  them), then those a `/MERGE` made. So an object's code section of its
+  own (a driver's `PAGE`) follows `.text`, and a `#pragma bss_seg`
+  section comes before `.rdata`. With no code (or only discardable code),
+  BaseOfCode is 0x1000.
+- **`/MERGE`** is carried out as link.exe does it (`merge.rs`): in the
+  order given, over the sections that exist (the inputs', and those
+  link.exe always has: `.rdata`, `.data`, `.bss`, `.pdata`, `.edata`,
+  `.xdata`, the `/GUARD` tables', `.debug`). A merge into a section no
+  input has makes it, with the source's attributes; the destination
+  keeps its memory attributes and takes the stronger contents (code over
+  initialized data over uninitialized), and with them its place in the
+  order. Diagnostics, as link.exe's: LNK4254 (attributes that differ; not
+  for read-only data into code), LNK4253 (merged already; link.exe's own
+  `.xdata` merge, after the command line's, says it too), LNK1145 (a
+  cycle, about the merge that closes it), LNK1272 (`.idata`, `.didat`,
+  `.rsrc`, `.reloc`), LNK1184 (a `$` in a name). Uninitialized data
+  (`.bss`) goes where `.data` goes, after the inputs' groups, unless
+  either has become code or `.data` went into `.bss`; merged by name, it
+  is a group as any, its zeros in the file. The function table goes
+  wherever `.pdata` went (the exception directory follows it). LNK4210
+  warns of a `.CRT` section in the image, about its first object.
 - **Inputs:** an object named twice is taken once (LNK4042); NULs
   separate directives as spaces do; an external absolute symbol defines
   its name; `/WHOLEARCHIVE[:lib]` loads every member (a `/WHOLEARCHIVE:lib`

@@ -2333,17 +2333,28 @@ same but for the PDB's GUID, age, and name.
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links
   fully),
-  `/WHOLEARCHIVE`, the order link.exe reports unresolved symbols in (by
+  the order link.exe reports unresolved symbols in (by
   name, or the symbol table's?), the rest of its messages' wording
   (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4088,
   "Creating library"),
-  `/MERGE` cycles' error (LNK1145, found so far: `.text=.text` and `.rdata=.text .text=.rdata` are
-  errors, for `.text`; `.text=.rdata .rdata=.x .x=.text` is, for `.x`; `.x=.text .text=.y .y=.x`
-  isn't, `.text` going to `.x`; cycles of absent sections aren't; plus LNK4254 for
-  merges of different attributes; turbonop-link checks none: data in
-  C:\jm\dev-private\turbonop-link\mismatch\m*.cmd), long-form import objects (old `.idata$`
+  long-form import objects (old `.idata$`
   members), `IMAGE_REL_AMD64_TOKEN` (CLR's: link.exe 14.52 crashes on
   it in a native link).
+- **`/MERGE`, the rest** (the matrix of section kinds in the private
+  data, `turbolink/merge/all.py`, is link.exe's for every pair):
+  - A `/MERGE` from `.tls`: link.exe ignores `.tls=.x` silently, and
+    `.tls=.rdata` is LNK4254 then LNK1145 for `.rdata` (its own placing of
+    the template isn't a merge); turbonop-link carries both out.
+  - LNK4210's object when several have `.CRT` groups (the first is
+    assumed), and whether it is said for a library member.
+  - Sections of one name, other attributes (LNK4078) in a merge: only the
+    first section of the name moves, as before; not checked against
+    link.exe's merges.
+- **The map's import `.debug$S` statics with `/DEBUG`:** link.exe's offset
+  back from the end is larger than SizeOfImage by 0 to 0x14000 in Rust
+  links (0x8000 in hexcavator's release link; more with more code):
+  likely its image end before the base relocations' final size.
+  turbonop-link uses SizeOfImage, so those maps differ in those lines.
 - **Exports' diagnostics:** link.exe warns LNK4197 for a name exported
   twice (turbonop-link keeps the first silently, as link.exe does) and reports
   LNK2001 for a forwarder `x = dll.f` when nothing defines `f` (seen on

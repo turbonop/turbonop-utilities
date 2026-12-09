@@ -534,6 +534,7 @@ agent time.
 | 0b | `Instruction` → `EncodedInstruction` in `Isa` and every instruction set's crate and caller (done) | hours | |
 | 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check | 1–2 days | the exhaustive run; llvm-mc disagreements |
 | 2 | `turbonop-isa-code`: code, `disassemble` (the sweeps moved from `crates/analysis/code`, which becomes `crates/analysis/flow`), `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
+| 3 | x86 CPUs: a CPU level (8086 → x86-64 v4) and feature set on the decoder, from XED's ISA sets and chip models; generation-dependent encodings (8086's `pop cs`, 286/386 `loadall`, `umov`); missing opcodes (`ud1`, `ud0`, `int1`, `salc`, `mcommit`, AMX-TRANSPOSE, what else XED has); vendor sets (PadLock, Cyrix) | 1–2 days | XED as the oracle |
 | 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
 | 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1–2 days | exhaustive runs |

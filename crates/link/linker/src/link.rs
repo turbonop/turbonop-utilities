@@ -23,6 +23,12 @@ pub struct Outcome {
     /// The process's exit code, if not the last fatal error's: a warning
     /// `/WX` made an error exits with the warning's number, as link.exe's.
     pub exit_code: Option<i32>,
+    /// Lines to print before the diagnostics (a repro case's, as link.exe
+    /// prints them as it goes: see [`crate::repro`]).
+    pub messages: Vec<String>,
+    /// Lines to print after them (a failed link's repro case,
+    /// `/ONFAILREPRO`'s).
+    pub messages_after: Vec<String>,
 }
 
 /// What `/WX` does with a warning it makes an error (`code`, reported
@@ -97,12 +103,43 @@ fn function_order(
 /// from the last PDB (see `crate::pdb::types`).
 const COPY_MODULES: bool = true;
 
-/// Links. The warnings `/IGNORE` names aren't reported.
-pub fn link(config: Config) -> Outcome {
-    let ignored = config.ignore_warnings.clone();
-    // (`/WX`: kept to apply after; the output's path, to delete it.)
-    let wx = config.clone();
+/// Links. The warnings `/IGNORE` names aren't reported. A repro case
+/// asked for is made, whatever the link's outcome ([`crate::repro`]).
+pub fn link(mut config: Config) -> Outcome {
     let path = output_path(&config);
+    let repro = crate::repro::Plan::of(&mut config, path.as_deref());
+    let mut before = Vec::new();
+    if let Some(plan) = &repro {
+        match plan.begin() {
+            Ok(lines) => before = lines,
+            Err((lines, e)) => {
+                return Outcome {
+                    diagnostics: vec![e],
+                    messages: lines,
+                    ..Outcome::default()
+                };
+            }
+        }
+        // (A full link, which reads every input, not a patch.)
+        config.turbonop.patch = Some(false);
+    }
+    let mut out = link_checked(config, path.as_deref());
+    if let Some(plan) = &repro {
+        let said = plan.finish(!out.written);
+        before.extend(said.before);
+        out.messages = before;
+        out.messages_after = said.after;
+        out.diagnostics.extend(said.diagnostics);
+    }
+    out
+}
+
+/// [`link`] without a repro case: `/IGNORE` and `/WX` applied (`path`: the
+/// output's).
+fn link_checked(config: Config, path: Option<&std::path::Path>) -> Outcome {
+    let ignored = config.ignore_warnings.clone();
+    // (`/WX`: kept to apply after.)
+    let wx = config.clone();
     let mut out = link_reporting_all(config);
     out.diagnostics
         .retain(|d| !(d.warning && ignored.contains(&d.code)));
@@ -114,7 +151,7 @@ pub fn link(config: Config) -> Outcome {
         .find(|d| d.warning && d.code != LinkError::NOTE && wx.treats_as_error(d.code))
         .map(|d| d.code)
     {
-        out.diagnostics.push(warning_as_error(path.as_deref()));
+        out.diagnostics.push(warning_as_error(path));
         out.written = false;
         out.exit_code = Some(i32::try_from(code).unwrap_or(1));
     }
@@ -955,6 +992,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 f,
                 None,
                 None,
+                &resolved.config.pdb_maps,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {

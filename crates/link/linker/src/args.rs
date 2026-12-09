@@ -194,14 +194,25 @@ pub fn command_line(
     link_env_after: Option<&str>,
     read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
 ) -> Result<Vec<Arg>, ArgsError> {
+    Ok(command_words(argv, link_env, link_env_after, read)?
+        .iter()
+        .map(|w| Arg::parse(w))
+        .collect())
+}
+
+/// [`command_line`]'s words as written, before they are classified (a
+/// repro case's `link.rsp` keeps them so).
+pub fn command_words(
+    argv: impl IntoIterator<Item = String>,
+    link_env: Option<&str>,
+    link_env_after: Option<&str>,
+    read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Vec<String>, ArgsError> {
     let mut words = Vec::new();
     words.extend(link_env.map(split_words).unwrap_or_default());
     words.extend(argv);
     words.extend(link_env_after.map(split_words).unwrap_or_default());
-    Ok(expand_response_files(words, read)?
-        .iter()
-        .map(|w| Arg::parse(w))
-        .collect())
+    expand_response_files(words, read)
 }
 
 /// The options of a `.drectve` section's text (an object's directives to

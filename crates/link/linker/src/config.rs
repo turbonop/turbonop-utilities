@@ -616,6 +616,32 @@ pub struct Config {
     /// and `LINK`; its inputs are `inputs`): an incremental relink patches
     /// only an image the same options made.
     pub command: u128,
+    /// The command line's words, as written (`LINK`'s, the command line's
+    /// with response files expanded, `_LINK_`'s): a repro case's
+    /// `link.rsp` is made of them ([`crate::repro`]).
+    pub words: Vec<String>,
+    /// `/LINKREPRO:dir` (or the `LINK_REPRO` variable): a repro case made
+    /// there.
+    pub link_repro: Option<PathBuf>,
+    /// `/LINKREPROTARGET:name`: the repro case made only if the output is
+    /// `name` (its full path ends with it, at a separator).
+    pub link_repro_target: Option<String>,
+    /// `/LINKREPROFULLPATHRSP:file`: the inputs' full paths written there.
+    pub link_repro_full_path_rsp: Option<PathBuf>,
+    /// `/NOLINKREPRO`: no repro case, not even `LINK_REPRO`'s.
+    pub no_link_repro: bool,
+    /// `/ONFAILREPRO:dir`: a failed link's repro case made in
+    /// `dir\<output's name>\{GUID}`.
+    pub on_fail_repro: Option<PathBuf>,
+    /// `/NOONFAILREPRO`: none (link.exe's, in the command line it links
+    /// again with to make one).
+    pub no_on_fail_repro: bool,
+    /// `/PDBMAP:from=to`s: a type server found at `from` (a full path,
+    /// letters' case aside) read from `to` (a repro case's own copy).
+    pub pdb_maps: Vec<(String, PathBuf)>,
+    /// What the link reads, noted for a repro case (only when one is
+    /// asked for: see [`crate::repro::Reads`]).
+    pub reads: Option<crate::repro::Reads>,
 }
 
 impl Default for Config {
@@ -721,6 +747,15 @@ impl Default for Config {
             kernel: false,
             throwing_new: false,
             command: 0,
+            words: Vec::new(),
+            link_repro: None,
+            link_repro_target: None,
+            link_repro_full_path_rsp: None,
+            no_link_repro: false,
+            on_fail_repro: None,
+            no_on_fail_repro: false,
+            pdb_maps: Vec::new(),
+            reads: None,
         }
     }
 }
@@ -792,6 +827,8 @@ pub enum Diagnostic {
     /// An option (as given) that needs a value and has none (`link.exe`
     /// stops: LNK1146).
     Missing(String),
+    /// A fatal error of `link.exe`'s number (`LNKnnnn`) and wording.
+    Fatal(u32, String),
 }
 
 /// `strtoul(s, 0)`: decimal, `0x` hexadecimal, or `0` octal.
@@ -1015,6 +1052,7 @@ pub const KNOWN: &[&str] = &[
     "noimplib",
     "nolinkrepro",
     "nologo",
+    "noonfailrepro",
     "nooptgids",
     "nooptidata",
     "nooptrefbeforeltcg",
@@ -1096,11 +1134,8 @@ const IGNORED: &[&str] = &[
     "iltcgwarningoff",
     "keycontainer",
     "keyfile",
-    "linkrepro",
-    "linkreprotarget",
     "midl",
     "noassembly",
-    "nolinkrepro",
     "novcfeature",
     "nocoffgrpinfo",
     "pdbpagesize",
@@ -1111,7 +1146,10 @@ const IGNORED: &[&str] = &[
 
 /// Reads `args` (and appends to `diags` what to report).
 pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
-    let mut c = Config::default();
+    let mut c = Config {
+        words: args.iter().map(ToString::to_string).collect(),
+        ..Config::default()
+    };
     for a in args {
         match a {
             Arg::Input(path) => c.inputs.push(path.clone()),
@@ -1575,6 +1613,29 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             d.push(Diagnostic::NotYet(arg.to_string()));
         }
         "throwingnew" => c.throwing_new = true,
+        "linkrepro" => c.link_repro = need(d).map(PathBuf::from),
+        "linkreprotarget" => c.link_repro_target = need(d),
+        "linkreprofullpathrsp" => c.link_repro_full_path_rsp = need(d).map(PathBuf::from),
+        "nolinkrepro" => c.no_link_repro = true,
+        // (What link.exe adds to the command line it links again with to
+        // make `/ONFAILREPRO`'s case.)
+        "noonfailrepro" => c.no_on_fail_repro = true,
+        "onfailrepro" => match value {
+            Some(v) if !v.is_empty() => c.on_fail_repro = Some(PathBuf::from(v)),
+            _ => d.push(Diagnostic::Fatal(
+                1146,
+                format!(
+                    "no argument specified with option '/{}'",
+                    name.to_ascii_uppercase()
+                ),
+            )),
+        },
+        "pdbmap" => match value.and_then(|v| v.split_once('=')) {
+            Some((from, to)) if !from.is_empty() && !to.is_empty() => {
+                c.pdb_maps.push((from.to_owned(), PathBuf::from(to)));
+            }
+            _ => bad(d),
+        },
         "profile" => {
             // Keeps relocations and a full PDB for profilers: /FIXED:NO,
             // /DEBUG, /INCREMENTAL:NO (and /OPT:REF stays).

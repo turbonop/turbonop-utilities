@@ -3441,6 +3441,14 @@ fn output_lines(dir: &Path, words: &[&str]) -> Vec<String> {
     let argv = words.iter().map(|w| {
         if w.starts_with('/') {
             (*w).to_owned()
+}
+
+/// Links `words` (options as given; other words inputs, named as [`input`]
+/// names them): the outcome, with a repro case's lines.
+fn link_outcome(dir: &Path, words: &[String]) -> link::Outcome {
+    let argv = words.iter().map(|w| {
+        if w.starts_with('/') {
+            w.clone()
         } else {
             input(dir, w)
         }
@@ -3661,6 +3669,278 @@ fn cet_options_are_extended_dll_characteristics() {
         [(13, 0), (16, 0), (20, 2)]
     );
     assert_eq!(entries(&["/CETDYNAMICAPISINPROC:NO"]), [(13, 0), (16, 0)]);
+    let config = config::parse(&words, &mut diags);
+    assert!(diags.is_empty(), "{diags:?}");
+    link::link(config)
+}
+
+/// `link.rsp`'s lines, from its bytes: UTF-16LE with a byte-order mark,
+/// each argument quoted on a line ending CR LF (link.exe's form, checked
+/// whole).
+fn response_lines(bytes: &[u8]) -> Vec<String> {
+    assert_eq!(bytes[..2], [0xFF, 0xFE], "a byte-order mark");
+    let units: Vec<u16> = bytes[2..]
+        .chunks(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    let text = String::from_utf16(&units).unwrap();
+    let lines: Vec<String> = text
+        .strip_suffix("\r\n")
+        .unwrap()
+        .split("\r\n")
+        .map(|l| {
+            l.strip_prefix('"')
+                .and_then(|l| l.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("quoted: {l}"))
+                .to_owned()
+        })
+        .collect();
+    let mut again = vec![0xFF, 0xFE];
+    for u in lines
+        .iter()
+        .map(|l| format!("\"{l}\"\r\n"))
+        .collect::<String>()
+        .encode_utf16()
+    {
+        again.extend_from_slice(&u.to_le_bytes());
+    }
+    assert_eq!(again, bytes);
+    lines
+}
+
+/// A repro case (`/LINKREPRO`) as link.exe 14.52 makes one: every file the
+/// link read copied into the directory (a second of a name `b.2.obj`),
+/// `link.rsp` (the options as written, those naming a file the case's
+/// copy, `/LINKREPRO` and `/LIBPATH` dropped; then the inputs) and
+/// `env.setting`; its lines said as link.exe says them. Made only for the
+/// output `/LINKREPROTARGET` names; made when the link fails; LNK1144 (and
+/// no link) when the directory doesn't exist.
+#[test]
+fn a_repro_case_is_link_exes() {
+    let dir = scratch("linkrepro");
+    for sub in ["sub", "out", "case", "other", "failed"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::write(dir.join("b.obj"), defining("b")).unwrap();
+    std::fs::write(dir.join("sub").join("b.obj"), defining("c")).unwrap();
+    std::fs::write(
+        dir.join("x.lib"),
+        archive(&[("d.obj", defining("d"), &["d"])]),
+    )
+    .unwrap();
+    std::fs::write(dir.join("x.def"), "EXPORTS\r\n  b\r\n").unwrap();
+    let at = |p: &str| dir.join(p).display().to_string();
+    let words = |case: &str, more: &[&str]| -> Vec<String> {
+        let mut w: Vec<String> = [
+            "/DLL".to_owned(),
+            "/NOENTRY".to_owned(),
+            "/NODEFAULTLIB".to_owned(),
+            format!("/DEF:{}", at("x.def")),
+            format!("/LIBPATH:{}", at("sub")),
+            format!("/MAP:{}", at(r"out\x.map")),
+            format!("/LINKREPRO:{}", at(case)),
+            format!("/OUT:{}", at(r"out\x.dll")),
+        ]
+        .into();
+        w.extend(more.iter().map(|m| (*m).to_owned()));
+        w
+    };
+    let inputs = ["b.obj", r"sub\b.obj", "x.lib"];
+    let outcome = link_outcome(&dir, &words("case", &inputs));
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    let case = dir.join("case");
+    assert_eq!(
+        response_lines(&std::fs::read(case.join("link.rsp")).unwrap()),
+        [
+            "/DLL",
+            "/NOENTRY",
+            "/NODEFAULTLIB",
+            r"/def:.\x.def",
+            r"/map:.\x.map",
+            r"/out:.\x.dll",
+            r".\b.obj",
+            r".\b.2.obj",
+            r".\x.lib",
+        ]
+    );
+    let mut said = vec![
+        format!(
+            "LINK : creating LINK_REPRO test case in dir '{}'",
+            at("case")
+        ),
+        format!("Copying: {}", at("x.def")),
+    ];
+    said.extend(
+        inputs
+            .iter()
+            .map(|i| format!("Copying: {}", input(&dir, i))),
+    );
+    assert_eq!(outcome.messages, said);
+    for (from, to) in [
+        ("x.def", "x.def"),
+        ("b.obj", "b.obj"),
+        (r"sub\b.obj", "b.2.obj"),
+        ("x.lib", "x.lib"),
+    ] {
+        assert_eq!(
+            std::fs::read(dir.join(from)).unwrap(),
+            std::fs::read(case.join(to)).unwrap(),
+            "{to}"
+        );
+    }
+    // (The environment, `NAME=value` lines; not shown: it holds secrets.)
+    let env = std::fs::read(case.join("env.setting")).unwrap();
+    assert!(env.ends_with(b"\r\n") && env.contains(&b'='));
+    assert_eq!(std::fs::read_dir(&case).unwrap().count(), 6);
+
+    // Only for the output /LINKREPROTARGET names: its full path, or its
+    // end after a separator.
+    let other = link_outcome(&dir, &words("other", &["/LINKREPROTARGET:y.dll", "b.obj"]));
+    assert!(other.written && other.messages.is_empty());
+    assert_eq!(std::fs::read_dir(dir.join("other")).unwrap().count(), 0);
+    let named = link_outcome(
+        &dir,
+        &words("other", &[r"/LINKREPROTARGET:OUT\X.DLL", "b.obj"]),
+    );
+    assert!(named.written && !named.messages.is_empty());
+    assert!(dir.join("other").join("link.rsp").is_file());
+
+    // A failed link's case: what it read.
+    std::fs::write(
+        dir.join("main.obj"),
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1, 4)],
+            &[Sym("main", 1), Sym("missing", 0)],
+        ),
+    )
+    .unwrap();
+    let failed = link_outcome(&dir, &words("failed", &["main.obj"]));
+    assert!(!failed.written);
+    assert!(failed.diagnostics.iter().any(|d| d.code == 1120));
+    assert_eq!(
+        response_lines(&std::fs::read(dir.join("failed").join("link.rsp")).unwrap())[6..],
+        [r".\main.obj"]
+    );
+    assert!(dir.join("failed").join("main.obj").is_file());
+
+    // A directory that doesn't exist: LNK1144, and no link.
+    let _ = std::fs::remove_file(dir.join("out").join("x.dll"));
+    let missing = link_outcome(&dir, &words("nowhere", &["b.obj"]));
+    assert!(!missing.written);
+    let codes: Vec<u32> = missing.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [1144]);
+    assert_eq!(
+        missing.diagnostics[0].line(),
+        format!(
+            "LINK : fatal error LNK1144: error with LINK_REPRO var; cannot open '{}'",
+            std::path::absolute(dir.join("nowhere").join("link.rsp"))
+                .unwrap()
+                .display()
+        )
+    );
+    assert!(!dir.join("out").join("x.dll").exists());
+    // (The environments first: the directory may stay, its inputs mapped.)
+    for case in ["case", "other", "failed"] {
+        std::fs::remove_file(dir.join(case).join("env.setting")).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `/Zi` object's type server, in a repro case: copied, and mapped to
+/// its copy by `/PDBMAP:from=to` (`from` where it was found, a full path
+/// in lower case, as link.exe writes it); `/PDBMAP` read: the type server
+/// at `from` read from `to`. `/LINKREPROFULLPATHRSP`: the inputs' full
+/// paths, and (as a case is made too) each type server's map to itself.
+#[test]
+fn a_type_server_is_mapped_to_its_copy() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff");
+    let dir = scratch("pdbmap");
+    for sub in ["orig", "else", "case"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::copy(
+        testdata.join("objects-zi.obj"),
+        dir.join("orig").join("objects-zi.obj"),
+    )
+    .unwrap();
+    // (Its type server elsewhere, of another name: found by the map only.)
+    let server = dir.join("else").join("servers.pdb");
+    std::fs::copy(testdata.join("objects-zi.pdb"), &server).unwrap();
+    // (It names it so, where it was built.)
+    let named = r"R:\testdata\coff\objects-zi.pdb";
+    let base = [
+        "/DLL",
+        "/NOENTRY",
+        "/NODEFAULTLIB",
+        "/FORCE:UNRESOLVED",
+        "/DEBUG",
+    ];
+    let object = r"orig\objects-zi.obj";
+    if !Path::new(named).exists() {
+        let mut w = base.to_vec();
+        w.push(object);
+        let (image, warnings) = run_with_warnings(&dir, &w);
+        assert!(image.is_ok());
+        assert!(warnings.contains(&4099), "{warnings:?}");
+    }
+    let map = format!("/PDBMAP:{named}={}", server.display());
+    let mut w = base.to_vec();
+    w.extend([map.as_str(), object]);
+    let (image, warnings) = run_with_warnings(&dir, &w);
+    assert!(image.is_ok());
+    assert!(!warnings.contains(&4099), "{warnings:?}");
+
+    // A case of a link that finds it beside its object.
+    std::fs::copy(
+        testdata.join("objects-zi.pdb"),
+        dir.join("orig").join("objects-zi.pdb"),
+    )
+    .unwrap();
+    let full_rsp = dir.join("full.rsp");
+    let mut words: Vec<String> = base.iter().map(|w| (*w).to_owned()).collect();
+    words.extend([
+        format!("/LINKREPRO:{}", dir.join("case").display()),
+        format!("/LINKREPROFULLPATHRSP:{}", full_rsp.display()),
+        format!("/OUT:{}", dir.join("x.dll").display()),
+        object.to_owned(),
+    ]);
+    let outcome = link_outcome(&dir, &words);
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    let found = std::path::absolute(dir.join("orig").join("objects-zi.pdb")).unwrap();
+    let found = found.display().to_string().to_lowercase();
+    let case = dir.join("case");
+    assert_eq!(
+        response_lines(&std::fs::read(case.join("link.rsp")).unwrap()),
+        [
+            "/DLL",
+            "/NOENTRY",
+            "/NODEFAULTLIB",
+            "/FORCE:UNRESOLVED",
+            "/DEBUG",
+            r"/out:.\x.dll",
+            r".\objects-zi.obj",
+            &format!(r"/pdbmap:{found}=.\objects-zi.pdb"),
+        ]
+    );
+    assert_eq!(
+        outcome.messages.last().unwrap(),
+        &format!("Copying: {found}")
+    );
+    assert_eq!(
+        std::fs::read(case.join("objects-zi.pdb")).unwrap(),
+        std::fs::read(testdata.join("objects-zi.pdb")).unwrap()
+    );
+    let object_full = std::path::absolute(dir.join("orig").join("objects-zi.obj")).unwrap();
+    assert_eq!(
+        response_lines(&std::fs::read(&full_rsp).unwrap()),
+        [
+            object_full.display().to_string(),
+            format!("/pdbmap:{found}={found}"),
+        ]
+    );
+    // (The environment first: the directory may stay, its inputs mapped.)
+    std::fs::remove_file(case.join("env.setting")).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

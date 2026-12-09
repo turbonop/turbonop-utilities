@@ -45,7 +45,27 @@ pub fn parse_def(text: &str) -> Result<DefFile, String> {
         }
         let words = crate::args::split_words(line);
         let Some(first) = words.first() else { continue };
-        let keyword = first.to_ascii_uppercase();
+        // (In `EXPORTS`, a statement only as written in capitals, and not
+        // `DATA`, `CODE`, `STUB`, `DESCRIPTION` or `EXETYPE`: a line of
+        // those, or of a word in other case, is an export, as link.exe
+        // reads it.)
+        let statement = state != In::Exports
+            || matches!(
+                first.as_str(),
+                "LIBRARY"
+                    | "NAME"
+                    | "EXPORTS"
+                    | "SECTIONS"
+                    | "SEGMENTS"
+                    | "HEAPSIZE"
+                    | "STACKSIZE"
+                    | "VERSION"
+            );
+        let keyword = if statement {
+            first.to_ascii_uppercase()
+        } else {
+            String::new()
+        };
         match keyword.as_str() {
             "LIBRARY" | "NAME" => {
                 state = In::Top;
@@ -220,10 +240,10 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
 
 /// The exports, merged (the first of each name wins, as link.exe keeps
 /// the first and warns, LNK4197: by the name, not what `EXPORTAS` exports
-/// it as) and given ordinals: explicit ones kept, the others, in name
-/// order, the free ones from the smallest given (with `reserved`, the
-/// `.def`'s dropped repeats' ordinals; 1 if none) up, as link.exe numbers
-/// them.
+/// it as) and given ordinals: explicit ones kept, the others, in their
+/// imports' symbols' order ([`import_symbol`]), the free ones from the
+/// smallest given (with `reserved`, the `.def`'s dropped repeats'
+/// ordinals; 1 if none) up, as link.exe numbers them.
 pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, String> {
     let mut seen = turbonop_hash::Set::default();
     let mut out: Vec<Export> = Vec::new();
@@ -256,7 +276,10 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, Strin
         next -= 1;
         free += usize::from(!used.contains(&next));
     }
-    unnumbered.sort_by(|&a, &b| out[a].name.cmp(&out[b].name));
+    // (By their imports' symbols, decorated as found: x86's `@f@8`,
+    // `g@@4`, `_a@8`, `_c` in that order.)
+    let symbols: Vec<String> = out.iter().map(import_symbol).collect();
+    unnumbered.sort_by(|&a, &b| symbols[a].cmp(&symbols[b]));
     for i in unnumbered {
         while used.contains(&next) {
             next = next.checked_add(1).ok_or("more than 65535 exports")?;
@@ -379,9 +402,114 @@ pub fn forwarded_symbol(e: &Export) -> Option<&str> {
     })
 }
 
-/// The name an export is exported by.
+/// The name an export is exported by: `EXPORTAS`'s, or its name (but
+/// for an undecorated match's, the import's name, its name to its first
+/// `@`: `/EXPORT:f@4=g`, `g` found as `_g@4`, exports `f`, as link.exe
+/// exports it; an x86 directive's `_f`, `f`).
 pub fn exported_name(e: &Export) -> &str {
-    e.export_as.as_deref().unwrap_or(&e.name)
+    match &e.export_as {
+        Some(a) => a,
+        None => match name_type(e) {
+            UNDECORATE if !e.as_symbol => e.name.split('@').next().unwrap_or_default(),
+            NO_PREFIX if e.as_symbol => &e.name[1..],
+            _ => &e.name,
+        },
+    }
+}
+
+/// The symbol an export is looked up by: what it exports
+/// (`name=internal`'s `internal`), or its name.
+pub fn given(e: &Export) -> &str {
+    e.internal.as_deref().unwrap_or(&e.name)
+}
+
+/// The symbol an export is: as found ([`Export::symbol`]), else as given.
+pub fn target(e: &Export) -> &str {
+    e.symbol.as_deref().unwrap_or_else(|| given(e))
+}
+
+/// Whether a name given for an export is decorated (has an `@`: `_f@4`,
+/// `@f@4`, `?f@@YAXXZ`, `f@@4`), and so is looked up as it is, on every
+/// machine; an undecorated one (`f`) is x86's `_f`, or else the one
+/// symbol whose undecorated name it is (see
+/// [`crate::resolve::undecorated`]), as link.exe finds it.
+pub fn decorated(name: &str) -> bool {
+    name.contains('@')
+}
+
+/// An import's name types (the import object's): the symbol's name is
+/// the name it imports, ...
+pub const NAME: u16 = 1;
+/// ... without its first character (`_f`: `f`), ...
+pub const NO_PREFIX: u16 = 2;
+/// ... without its first character if `_`, `@` or `?`, and to the first
+/// `@` after it (`_f@4`, `@f@4`, `?f@@YAXXZ`: `f`), ...
+pub const UNDECORATE: u16 = 3;
+/// ... or the name `EXPORTAS` gives.
+pub const EXPORT_AS: u16 = 4;
+
+/// Where the name given is in the symbol found ([`target`]), when that
+/// isn't it: the symbol's prefix's length (`_`, `@`, `?`: 1, or 0) and its
+/// suffix's (from the `@` after the name, `@4`, `@@YAXXZ`).
+fn decoration(e: &Export) -> Option<(usize, usize)> {
+    let (given, target) = (given(e), target(e));
+    if target == given {
+        return None;
+    }
+    let prefix = usize::from(!target.starts_with(given));
+    target
+        .get(prefix..)
+        .filter(|rest| rest.starts_with(given))
+        .map(|rest| (prefix, rest.len() - given.len()))
+}
+
+/// The import library's name type for an export (see [`import_symbol`]).
+pub fn name_type(e: &Export) -> u16 {
+    if e.export_as.is_some() {
+        return EXPORT_AS;
+    }
+    if e.as_symbol {
+        return if e.name.starts_with('_') && !decorated(&e.name) {
+            NO_PREFIX
+        } else {
+            NAME
+        };
+    }
+    match decoration(e) {
+        None => NAME,
+        Some((prefix, suffix)) => {
+            let first = target(e).as_bytes().first().copied();
+            if suffix > 0 || (prefix == 1 && matches!(first, Some(b'@' | b'?'))) {
+                UNDECORATE
+            } else if prefix == 1 {
+                NO_PREFIX
+            } else {
+                NAME
+            }
+        }
+    }
+}
+
+/// The symbol an export's import is (`__imp_` and it): its name, with the
+/// decoration of the symbol it was found as when that isn't the name
+/// given, as link.exe names it (`/EXPORT:f` found as `_f@4`: `_f@4`;
+/// `/EXPORT:g=f`, `_g@4`; `/EXPORT:g=_f@4`, decorated: `g`).
+pub fn import_symbol(e: &Export) -> String {
+    if e.as_symbol {
+        return e.name.clone();
+    }
+    match decoration(e) {
+        None => e.name.clone(),
+        Some((prefix, suffix)) => {
+            let target = target(e);
+            format!(
+                "{}{}{}",
+                &target[..prefix],
+                e.name,
+                &target[target.len() - suffix..]
+            )
+        }
+    }
 }
 
 /// A forwarder's target (`/EXPORT:f=other.g` names `other.g`, a function
@@ -456,15 +584,16 @@ impl Directory {
     /// Where each export's strings are: its name (if it has one) and its
     /// forwarder's (if it is one), offsets in the directory. As link.exe
     /// lays them out: after the DLL's name, by export in the order of
-    /// their names (not what `EXPORTAS` exports them as), each's name
-    /// then its forwarder.
+    /// their names (not what `EXPORTAS` exports them as; decorated as
+    /// their imports' symbols, [`import_symbol`]: x86's `@f@8` before
+    /// `_a@4`), each's name then its forwarder.
     fn strings(&self, dll_name: &str) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
         let names_at = 40 + self.functions * 4;
         let ordinals_at = names_at + crate::n32(self.names.len()) * 4;
         let mut at =
             ordinals_at + crate::n32(self.names.len()) * 2 + crate::n32(dll_name.len()) + 1;
         let mut order: Vec<usize> = (0..self.exports.len()).collect();
-        order.sort_by(|&a, &b| self.exports[a].name.cmp(&self.exports[b].name));
+        order.sort_by_cached_key(|&i| import_symbol(&self.exports[i]));
         let mut name_at = vec![None; self.exports.len()];
         let mut forwarder_at = vec![None; self.exports.len()];
         for i in order {
@@ -497,7 +626,11 @@ impl Directory {
         let names_at = functions_at + self.functions * 4;
         let ordinals_at = names_at + crate::n32(self.names.len()) * 4;
         let strings_at = ordinals_at + crate::n32(self.names.len()) * 2;
-        let mut out = vec![(".edata".to_owned(), 0), ("rgpv".to_owned(), functions_at)];
+        let mut out = vec![(".edata".to_owned(), 0)];
+        // (No exports (a `/DEF` of none): the DLL's name alone.)
+        if self.functions > 0 {
+            out.push(("rgpv".to_owned(), functions_at));
+        }
         if !self.names.is_empty() {
             out.push(("rgszName".to_owned(), names_at));
             out.push(("rgwOrd".to_owned(), ordinals_at));
@@ -537,8 +670,11 @@ impl Directory {
         put32(out, 16, u32::from(self.base));
         put32(out, 20, self.functions);
         put32(out, 24, crate::n32(self.names.len()));
-        put32(out, 28, rva + functions_at);
-        // (No export by name: no tables, both addresses 0, as link.exe's.)
+        // (No exports at all, no function table; no export by name, no
+        // name tables: their addresses 0, as link.exe's.)
+        if self.functions > 0 {
+            put32(out, 28, rva + functions_at);
+        }
         if !self.names.is_empty() {
             put32(out, 32, rva + names_at);
             put32(out, 36, rva + ordinals_at);

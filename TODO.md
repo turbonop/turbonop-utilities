@@ -2236,6 +2236,28 @@ same but for the PDB's GUID, age, and name.
     replayed through both linkers.
   - The `.exp`'s relocation table isn't on 2 bytes after an odd-sized
     `.edata` (x64 too: link.exe's is).
+- **x86, the rest** (docs/turbonop-link.md, "x86"; x86 links byte for
+  byte: C, C++, SEH, TLS, DLLs, `/DEBUG`, delay loading, `/GUARD:CF`,
+  exports, Rust). Left:
+  - LNK4210 (a `.CRT` section of its own): link.exe warns for each object
+    with one in the first such section; turbonop-link names the first
+    object only (x64 too).
+  - An export DLL whose exports are all `NONAME` differs (x64 too).
+  - An unresolved decorated or directive export: link.exe writes the
+    import library and export object ("Creating library") before LNK1120;
+    turbonop-link writes neither.
+  - x64's `/LARGEADDRESSAWARE:NO` with `/DLL` (link.exe: LNK4075, the
+    option ignored) and with `/HIGHENTROPYVA` (LNK1295) aren't checked.
+  - `TOKEN` relocations (CLR's): not supported.
+  - A `.def`'s syntax error's wording: link.exe's `k.def(3) : fatal error
+    LNK1118: syntax error in '1.0' statement`, turbonop-link's names the
+    file only, with its own words (all machines).
+  - The PDB: the same gaps as x64's (import libraries' modules, thunks'
+    contributions' characteristics, IPI's `LF_UDT_MOD_SRC_LINE`, named
+    streams), and the new FPO's string offsets follow turbonop-link's
+    `/names` order (logically the same).
+  - `/TURBONOP:incremental` for x86 (x64's only); modules' frame data
+    would need patching in the DBI.
 - **`/TURBONOP:check-patch` reports a difference where the patch is
   equivalent** (found 2026-12-06 by the wide fuzz, seed 34, `/Gy` with
   library units: toggle-import, add-function, change-function; plan in

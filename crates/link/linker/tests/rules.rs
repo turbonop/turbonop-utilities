@@ -6944,3 +6944,596 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An x86 image's base relocations: (site, type).
+fn base_relocations(d: &[u8], directories_at: usize) -> Vec<(u32, u16)> {
+    let (rva, size) = (
+        u32_at(d, directories_at + 8 * 5),
+        u32_at(d, directories_at + 8 * 5 + 4),
+    );
+    let mut out = Vec::new();
+    if size == 0 {
+        return out;
+    }
+    let blocks = at_rva(d, rva, size as usize);
+    let mut o = 0;
+    while o + 8 <= blocks.len() {
+        let page = u32_at(blocks, o);
+        let n = u32_at(blocks, o + 4) as usize;
+        for k in (8..n).step_by(2) {
+            let e = u16_at(blocks, o + k);
+            if e >> 12 != 0 {
+                out.push((page + u32::from(e & 0xFFF), e >> 12));
+            }
+        }
+        o += n;
+    }
+    out
+}
+
+/// x86 data (`.data`, read-write) of `data`, aligned to `align` (a power
+/// of two).
+fn x86_data(data: &[u8], align: u32, relocations: &[(u32, u32, u16)]) -> Section {
+    Section {
+        name: ".data",
+        characteristics: 0xC000_0040 | ((align.trailing_zeros() + 1) << 20),
+        data: data.to_vec(),
+        relocations: relocations.to_vec(),
+        comdat: None,
+    }
+}
+
+/// `@feat.00` (absolute) of `flags`: 1, compatible with `/SAFESEH`.
+fn feat(flags: u32) -> Symbol {
+    Symbol("@feat.00", flags, -1, 0, 3)
+}
+
+/// An x86 image (its first object's machine, I386) as link.exe 14.52
+/// writes it: PE32 (magic 0x10B, a 0xE0-byte optional header with
+/// `BaseOfData`, the RVA of the section after the code), image base
+/// 0x400000 (a DLL's 0x10000000), `32BIT_MACHINE` and no
+/// `LARGE_ADDRESS_AWARE`, `NO_SEH` for a SafeSEH image with no handlers;
+/// `/ENTRY:main` is `_main` (a C name decorated), LNK4086 for a DLL (not
+/// `__stdcall` with 12 bytes of arguments).
+/// Its relocations: `DIR32` the address (with what the field held added),
+/// a `HIGHLOW` base relocation; `DIR32NB` the RVA; `REL32` from the
+/// field's end; `SECTION` the section's number; `SECREL` the offset in
+/// it.
+#[test]
+fn an_x86_image_is_link_exes_pe32() {
+    let dir = scratch("x86-pe32");
+    let (main, f, d) = (5, 6, 7);
+    let text = code(
+        &[
+            0xA1, 4, 0, 0, 0, // mov eax, [d + 4]
+            0xE8, 0, 0, 0, 0,    // call f
+            0xC3, // ret
+            0xC3, // f: ret
+        ],
+        &[(1, d, 0x06), (6, f, 0x14)],
+        false,
+    );
+    let data = x86_data(
+        &[0; 12],
+        4,
+        &[(0, main, 0x07), (4, main, 0x0A), (8, f, 0x0B)],
+    );
+    let o = coff_for(
+        0x14C,
+        &[text, data],
+        &[
+            feat(1),
+            Symbol("_main", 0, 1, 0x20, 2),
+            Symbol("_f", 0xB, 1, 0x20, 2),
+            Symbol("_d", 0, 2, 0, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    let image = run(
+        &dir,
+        &["/BREPRO", "/ENTRY:main", "/SUBSYSTEM:CONSOLE", "a.obj"],
+    )
+    .expect("links");
+    let pe = u32_at(&image, 0x3C) as usize;
+    assert_eq!(u16_at(&image, pe + 4), 0x14C);
+    assert_eq!(u16_at(&image, pe + 20), 0xE0, "the optional header's size");
+    assert_eq!(u16_at(&image, pe + 22), 0x0102, "executable, 32-bit");
+    let opt = optional_header(&image);
+    assert_eq!(u16_at(&image, opt), 0x10B);
+    let secs = sections(&image);
+    let names: Vec<&str> = secs.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(names, [".text", ".rdata", ".data", ".reloc"]);
+    let (text_rva, rdata_rva, data_rva) = (secs[0].2, secs[1].2, secs[2].2);
+    assert_eq!(u32_at(&image, opt + 16), text_rva, "the entry point: _main");
+    assert_eq!(u32_at(&image, opt + 20), text_rva, "BaseOfCode");
+    assert_eq!(u32_at(&image, opt + 24), rdata_rva, "BaseOfData");
+    assert_eq!(u32_at(&image, opt + 28), 0x40_0000, "ImageBase");
+    // (Dynamic base, NX compatible, no SEH (every object SafeSEH's, with
+    // no handlers), terminal server aware.)
+    assert_eq!(u16_at(&image, opt + 70), 0x8540);
+    let code = at_rva(&image, text_rva, 12);
+    assert_eq!(u32_at(code, 1), 0x40_0000 + data_rva + 4);
+    assert_eq!(rel32(code, text_rva, 6), text_rva + 0xB);
+    let data = at_rva(&image, data_rva, 12);
+    assert_eq!(u32_at(data, 0), text_rva, "DIR32NB");
+    assert_eq!(u16_at(data, 4), 1, "SECTION: .text");
+    assert_eq!(u32_at(data, 8), 0xB, "SECREL");
+    assert_eq!(base_relocations(&image, opt + 96), [(text_rva + 1, 3)]);
+    // A DLL's base.
+    let dll = run(&dir, &["/BREPRO", "/DLL", "/NOENTRY", "a.obj"]).expect("links");
+    let opt = optional_header(&dll);
+    assert_eq!(u32_at(&dll, opt + 28), 0x1000_0000);
+    assert_eq!(u16_at(&dll, u32_at(&dll, 0x3C) as usize + 22), 0x2102);
+    // An entry point not `__stdcall` of 12 bytes of arguments: LNK4086.
+    let (dll, warnings) = run_with_warnings(&dir, &["/BREPRO", "/DLL", "/ENTRY:main", "a.obj"]);
+    assert!(dll.is_ok());
+    assert_eq!(warnings, [4086]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An address a base relocation patches never crosses a page, on any
+/// machine: link.exe moves its section's piece on by its alignment until
+/// it doesn't (x86's `DIR32`, x64's `ADDR64`); not with `/FIXED` (no base
+/// relocations) or `/DYNAMICBASE:NO` (a DLL's base relocations still
+/// cross), and not for a `REL32` or an `ADDR32NB`. Here `pad` fills
+/// a page but for 2 bytes (x86) or 4 (x64), and `p` (1-aligned) holds an
+/// address.
+#[test]
+fn a_relocated_address_never_crosses_a_page() {
+    let dir = scratch("page-crossing");
+    let ret = |relocations: &[(u32, u32, u16)]| code(&[0xC3], relocations, false);
+    for (machine, pad, addr, rel32, addr32nb, width) in [
+        (0x14Cu16, 0xFFEusize, 0x06u16, 0x14u16, 0x07u16, 4u32),
+        (0x8664, 0xFFC, 0x01, 0x04, 0x03, 8),
+    ] {
+        let directories = if machine == 0x14C { 96 } else { 112 };
+        let (main, pad_sym) = (5, 6);
+        let pad_obj = coff_for(
+            machine,
+            &[ret(&[]), x86_data(&vec![0; pad], 1, &[])],
+            &[
+                feat(1),
+                Symbol(
+                    if machine == 0x14C { "_main" } else { "main" },
+                    0,
+                    1,
+                    0x20,
+                    2,
+                ),
+                Symbol("pad", 0, 2, 0, 2),
+            ],
+        );
+        let pad_name = format!("pad{machine:x}.obj");
+        std::fs::write(dir.join(&pad_name), pad_obj).unwrap();
+        for (kind, fixed, moved) in [
+            (addr, false, true),
+            (addr, true, false),
+            (rel32, false, false),
+            (addr32nb, false, false),
+        ] {
+            let fixed_option = if fixed { "/FIXED" } else { "/FIXED:NO" };
+            let p = coff_for(
+                machine,
+                &[
+                    ret(&[]),
+                    x86_data(&vec![0; width as usize], 1, &[(0, 4 + 2, kind)]),
+                ],
+                &[feat(1), Symbol("p", 0, 2, 0, 2), Symbol("pad", 0, 0, 0, 2)],
+            );
+            let _ = pad_sym;
+            let p_name = format!("p{machine:x}-{kind}-{fixed}.obj");
+            std::fs::write(dir.join(&p_name), p).unwrap();
+            let words = [
+                "/BREPRO",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                fixed_option,
+                pad_name.as_str(),
+                p_name.as_str(),
+            ];
+            let image = run(&dir, &words).expect("links");
+            if kind == addr && !fixed {
+                // A DLL without /DYNAMICBASE: not moved.
+                let dll = run(
+                    &dir,
+                    &[&["/DLL", "/NOENTRY", "/DYNAMICBASE:NO"][..], &words].concat(),
+                )
+                .expect("links");
+                let data = sections(&dll).into_iter().find(|s| s.0 == ".data");
+                assert_eq!(data.unwrap().1, n32(pad) + width, "{machine:x} DLL");
+            }
+            let data = sections(&image)
+                .into_iter()
+                .find(|s| s.0 == ".data")
+                .unwrap();
+            let at = if moved { 0x1000 } else { n32(pad) };
+            assert_eq!(data.1, at + width, "{machine:x} {kind} fixed {fixed}");
+            if kind == addr && !fixed {
+                let sites = base_relocations(&image, optional_header(&image) + directories);
+                assert!(
+                    sites.iter().any(|&(s, _)| s == data.2 + at),
+                    "{machine:x}: {sites:x?}"
+                );
+            }
+            let _ = main;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/SAFESEH` (x86): each object not compatible with it (no `@feat.00`
+/// with bit 0) is LNK2026, then LNK1281 ends the link; without it such
+/// objects make an image without a SafeSEH table, as link.exe 14.52 does.
+#[test]
+fn safeseh_wants_every_object_compatible() {
+    let dir = scratch("x86-safeseh");
+    let main = coff_for(
+        0x14C,
+        &[code(&[0xC3], &[], false)],
+        &[feat(1), Symbol("_main", 0, 1, 0x20, 2)],
+    );
+    let old = coff_for(
+        0x14C,
+        &[code(&[0xC3], &[], false)],
+        &[Symbol("_old", 0, 1, 0x20, 2)],
+    );
+    let old2 = coff_for(
+        0x14C,
+        &[code(&[0xC3], &[], false)],
+        &[feat(0), Symbol("_old2", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    std::fs::write(dir.join("old.obj"), old).unwrap();
+    std::fs::write(dir.join("old2.obj"), old2).unwrap();
+    let words = [
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "main.obj",
+        "old.obj",
+        "old2.obj",
+    ];
+    let lines = output_lines(&dir, &[&["/SAFESEH"][..], &words].concat());
+    assert_eq!(
+        lines
+            .iter()
+            .map(|l| l.split_once(" : ").map_or(l.as_str(), |(_, m)| m))
+            .collect::<Vec<_>>(),
+        [
+            "error LNK2026: module unsafe for SAFESEH image.",
+            "error LNK2026: module unsafe for SAFESEH image.",
+            "fatal error LNK1281: Unable to generate SAFESEH image.",
+        ]
+    );
+    // (Each object by its file's name, as link.exe names it.)
+    assert!(lines[0].starts_with("old.obj : "), "{lines:?}");
+    assert!(lines[1].starts_with("old2.obj : "), "{lines:?}");
+    assert!(run(&dir, &words).is_ok());
+    assert!(
+        run(
+            &dir,
+            &["/SAFESEH", "/ENTRY:main", "/SUBSYSTEM:CONSOLE", "main.obj"]
+        )
+        .is_ok()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// x86 exports as link.exe 14.52 resolves them: a name without an `@` is
+/// looked up as a C name (`_g`); not defined, as any symbol whose name
+/// undecorated (one leading `_`, `@` or `?` off, then cut at the next
+/// `@`) it is (`_f@8`, `@h@4`). The import library's symbols are the
+/// definition's, with the name between its prefix and suffix; its name
+/// type `UNDECORATE` (3) with a suffix or a prefix `@` or `?`, `NO_PREFIX`
+/// (2) for a `_` alone; the exported name the name. And their objects
+/// (the import library's and the export object's) are `32BIT_MACHINE`.
+#[test]
+fn x86_exports_find_their_decorated_definitions() {
+    let dir = scratch("x86-exports");
+    let o = coff_for(
+        0x14C,
+        &[code(&[0xC3, 0xC3, 0xC3], &[], false)],
+        &[
+            feat(1),
+            Symbol("_f@8", 0, 1, 0x20, 2),
+            Symbol("_g", 1, 1, 0x20, 2),
+            Symbol("@h@4", 2, 1, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/BREPRO",
+            "/DLL",
+            "/NOENTRY",
+            "/EXPORT:h",
+            "/EXPORT:g",
+            "/EXPORT:f",
+            "a.obj",
+        ],
+    )
+    .expect("links");
+    let opt = optional_header(&image);
+    let (edata, _) = (u32_at(&image, opt + 96), u32_at(&image, opt + 100));
+    let header = at_rva(&image, edata, 40);
+    let (functions, names_at, ordinals_at) =
+        (u32_at(header, 28), u32_at(header, 32), u32_at(header, 36));
+    let text = sections(&image)[0].2;
+    let mut exported = Vec::new();
+    for k in 0..u32_at(header, 24) {
+        let rva = u32_at(at_rva(&image, names_at + 4 * k, 4), 0);
+        let name = at_rva(&image, rva, 2).split(|&b| b == 0).next().unwrap();
+        let ordinal = u32::from(u16_at(at_rva(&image, ordinals_at + 2 * k, 2), 0));
+        let address = u32_at(at_rva(&image, functions + 4 * ordinal, 4), 0);
+        exported.push((String::from_utf8_lossy(name).into_owned(), address - text));
+    }
+    let want: Vec<(String, u32)> = [("f", 0), ("g", 1), ("h", 2)]
+        .iter()
+        .map(|&(n, a)| (n.to_owned(), a))
+        .collect();
+    assert_eq!(exported, want);
+    let lib = std::fs::read(dir.join("out.lib")).expect("the import library");
+    let mut imports = Vec::new();
+    for (h, o) in archive_members(&lib) {
+        if h.starts_with(b"/") {
+            continue;
+        }
+        if u16_at(o, 0) == 0 && u16_at(o, 2) == 0xFFFF {
+            assert_eq!(u16_at(o, 6), 0x14C);
+            let symbol = o[20..].split(|&b| b == 0).next().unwrap();
+            let name_type = (u16_at(o, 18) >> 2) & 7;
+            imports.push((String::from_utf8_lossy(symbol).into_owned(), name_type));
+        } else {
+            assert_eq!(u16_at(o, 0), 0x14C);
+            assert_eq!(u16_at(o, 18), 0x100, "32BIT_MACHINE");
+        }
+    }
+    let want: Vec<(String, u16)> = [("@h@4", 3), ("_f@8", 3), ("_g", 2)]
+        .iter()
+        .map(|&(n, t)| (n.to_owned(), t))
+        .collect();
+    assert_eq!(imports, want);
+    let exp = std::fs::read(dir.join("out.exp")).expect("the export object");
+    assert_eq!((u16_at(&exp, 0), u16_at(&exp, 18)), (0x14C, 0x100));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// x86's `.debug$F` (FPO records, 16 bytes each: the function's start, a
+/// `DIR32NB`, then its size...) go to the PDB's FPO stream (the DBI's
+/// debug stream 0), relocated, by address; a COMDAT's only if it is kept.
+#[test]
+fn x86_fpo_records_go_to_the_pdbs_fpo_stream() {
+    let dir = scratch("x86-fpo");
+    let fpo = |size: u32, flags: u16| {
+        let mut r = vec![0; 16];
+        r[4..8].copy_from_slice(&size.to_le_bytes());
+        r[14..16].copy_from_slice(&flags.to_le_bytes());
+        r
+    };
+    let debug_f = |data: Vec<u8>, relocations: &[(u32, u32, u16)], with: Option<u16>| Section {
+        name: ".debug$F",
+        characteristics: 0x4210_0040,
+        data,
+        relocations: relocations.to_vec(),
+        comdat: with.map(|w| (5, w)),
+    };
+    // main (2 bytes), then g; the records in the other order.
+    let (main, g) = (5, 6);
+    let mut both = fpo(1, 0x800);
+    both.extend(fpo(2, 0));
+    let o = coff_for(
+        0x14C,
+        &[
+            code(&[0x90, 0xC3, 0xC3], &[], false),
+            debug_f(both, &[(0, g, 0x07), (16, main, 0x07)], None),
+        ],
+        &[
+            feat(1),
+            Symbol("_main", 0, 1, 0x20, 2),
+            Symbol("_g", 2, 1, 0x20, 2),
+        ],
+    );
+    // A COMDAT not kept (nothing refers to it), and its record.
+    let dead = coff_for(
+        0x14C,
+        &[
+            code(&[0xC3], &[], true),
+            debug_f(fpo(1, 0), &[(0, 5, 0x07)], Some(1)),
+        ],
+        &[feat(1), Symbol("_dead", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    std::fs::write(dir.join("dead.obj"), dead).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/BREPRO",
+            "/DEBUG",
+            "/OPT:REF",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "a.obj",
+            "dead.obj",
+        ],
+    )
+    .expect("links");
+    let text = sections(&image)[0].2;
+    let stream = debug_stream(&dir.join("out.pdb"), 0).expect("an FPO stream");
+    let mut want = Vec::new();
+    for (start, size, flags) in [(text, 2, 0u16), (text + 2, 1, 0x800)] {
+        let mut r = fpo(size, flags);
+        r[0..4].copy_from_slice(&start.to_le_bytes());
+        want.extend(r);
+    }
+    assert_eq!(stream, want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An executable without `/DYNAMICBASE` is `/FIXED` (no base relocations,
+/// `RELOCS_STRIPPED`) unless `/FIXED:NO`; a DLL keeps its relocations.
+/// x64's `HIGH_ENTROPY_VA` stays with `/FIXED` or without `/DYNAMICBASE`,
+/// not without `/LARGEADDRESSAWARE`, whose EXE is based at 0x400000.
+/// x86's `/HIGHENTROPYVA`, even `:NO`, is LNK1246. (As link.exe 14.52.)
+#[test]
+fn an_executable_without_dynamicbase_is_fixed() {
+    let dir = scratch("dynamicbase-no");
+    for (machine, main) in [(0x14Cu16, "_main"), (0x8664, "main")] {
+        let o = coff_for(
+            machine,
+            &[
+                code(&[0xC3], &[], false),
+                x86_data(&[0; 8], 8, &[(0, 5, if machine == 0x14C { 6 } else { 1 })]),
+            ],
+            &[feat(1), Symbol(main, 0, 1, 0x20, 2)],
+        );
+        let name = format!("a{machine:x}.obj");
+        std::fs::write(dir.join(&name), o).unwrap();
+        let link = |options: &[&str]| -> (u16, u16, u64, bool) {
+            let words = [
+                &["/BREPRO", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"][..],
+                options,
+                &[name.as_str()],
+            ]
+            .concat();
+            let image =
+                run(&dir, &words).unwrap_or_else(|_| panic!("{:?}", output_lines(&dir, &words)));
+            let pe = u32_at(&image, 0x3C) as usize;
+            let opt = optional_header(&image);
+            let base = if machine == 0x14C {
+                u64::from(u32_at(&image, opt + 28))
+            } else {
+                u64::from(u32_at(&image, opt + 24)) | u64::from(u32_at(&image, opt + 28)) << 32
+            };
+            let reloc = sections(&image).iter().any(|s| s.0 == ".reloc");
+            (
+                u16_at(&image, pe + 22),
+                u16_at(&image, opt + 70),
+                base,
+                reloc,
+            )
+        };
+        if machine == 0x14C {
+            assert_eq!(
+                link(&["/DYNAMICBASE:NO"]),
+                (0x103, 0x8500, 0x40_0000, false)
+            );
+            assert_eq!(
+                link(&["/DYNAMICBASE:NO", "/FIXED:NO"]),
+                (0x102, 0x8500, 0x40_0000, true)
+            );
+            assert!(link(&["/DYNAMICBASE:NO", "/DLL"]).3);
+            for heva in ["/HIGHENTROPYVA", "/HIGHENTROPYVA:NO"] {
+                assert_eq!(
+                    run(&dir, &["/ENTRY:main", heva, name.as_str()]),
+                    Err(vec![1246])
+                );
+            }
+        } else {
+            assert_eq!(
+                link(&["/DYNAMICBASE:NO"]),
+                (0x23, 0x8120, 0x1_4000_0000, false)
+            );
+            assert_eq!(link(&["/FIXED"]), (0x23, 0x8120, 0x1_4000_0000, false));
+            assert_eq!(
+                link(&["/FIXED", "/HIGHENTROPYVA:NO"]),
+                (0x23, 0x8100, 0x1_4000_0000, false)
+            );
+            assert_eq!(
+                link(&["/LARGEADDRESSAWARE:NO"]),
+                (0x2, 0x8140, 0x40_0000, true)
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// x86's own code that holds an address moves on as an object's piece
+/// does (see [`a_relocated_address_never_crosses_a_page`]): an import's
+/// thunk (`jmp [slot]`, the address at 2) that would end a page with its
+/// address's first 3 bytes starts a byte later, after `int3`s, as
+/// link.exe places it.
+#[test]
+fn an_x86_import_thunk_never_crosses_a_page() {
+    let dir = scratch("x86-thunk-page");
+    let mut text = vec![0xCC; 0xFFB];
+    text[..5].copy_from_slice(&[0xE8, 0, 0, 0, 0]);
+    let o = coff_for(
+        0x14C,
+        &[code(&text, &[(1, 3, 0x14)], false)],
+        &[
+            feat(1),
+            Symbol("_f", 0, 0, 0x20, 2),
+            Symbol("_main", 0, 1, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), o).unwrap();
+    let mut imp = import("x.dll", "_f", 0);
+    imp[6..8].copy_from_slice(&0x14Cu16.to_le_bytes());
+    std::fs::write(
+        dir.join("x.lib"),
+        archive(&[("x.dll", imp, &["_f", "__imp__f"])]),
+    )
+    .unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/BREPRO",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "main.obj",
+            "x.lib",
+        ],
+    )
+    .expect("links");
+    let text_rva = sections(&image)[0].2;
+    let code = at_rva(&image, text_rva, 0x1004);
+    let thunk = rel32(code, text_rva, 1);
+    assert_eq!(thunk, text_rva + 0xFFE);
+    assert_eq!(&code[0xFFB..0x1000], [0xCC, 0xCC, 0xCC, 0xFF, 0x25]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `/DEF` makes the export directory, the import library and the export
+/// object though it exports nothing (its tables' addresses 0), on every
+/// machine; and in its `EXPORTS`, only a statement written in capitals
+/// (not `DATA`, `CODE`...) ends the list: `Data DATA` exports `Data`. (As
+/// link.exe 14.52.)
+#[test]
+fn a_def_file_makes_exports_even_of_nothing() {
+    let dir = scratch("def-empty");
+    for machine in [0x14Cu16, 0x8664] {
+        let c = |n: &'static str| if machine == 0x14C { n } else { &n[1..] };
+        let o = coff_for(
+            machine,
+            &[code(&[0xC3], &[], false), x86_data(&[0; 4], 4, &[])],
+            &[
+                feat(1),
+                Symbol(c("_Plain"), 0, 1, 0x20, 2),
+                Symbol(c("_Data"), 0, 2, 0, 2),
+            ],
+        );
+        let obj = format!("a{machine:x}.obj");
+        std::fs::write(dir.join(&obj), o).unwrap();
+        std::fs::write(dir.join("empty.def"), "LIBRARY\nEXPORTS\n").unwrap();
+        let def = format!("/DEF:{}", input(&dir, "empty.def"));
+        let image = run(&dir, &["/BREPRO", "/DLL", "/NOENTRY", &def, &obj]).expect("links");
+        let opt = optional_header(&image);
+        let directories = if machine == 0x14C { 96 } else { 112 };
+        let (edata, size) = (
+            u32_at(&image, opt + directories),
+            u32_at(&image, opt + directories + 4),
+        );
+        assert_eq!(size, 0x28 + 8, "{machine:x}: the directory and out.img");
+        let header = at_rva(&image, edata, 40);
+        assert_eq!(&header[20..40], [0; 20], "{machine:x}: no tables");
+        assert!(dir.join("out.lib").exists() && dir.join("out.exp").exists());
+        std::fs::write(dir.join("data.def"), "EXPORTS\n  Data DATA\n  Plain\n").unwrap();
+        let def = format!("/DEF:{}", input(&dir, "data.def"));
+        let image = run(&dir, &["/BREPRO", "/DLL", "/NOENTRY", &def, &obj]).expect("links");
+        let header = at_rva(&image, u32_at(&image, opt + directories), 40);
+        assert_eq!(u32_at(header, 24), 2, "{machine:x}: Data and Plain");
+        let _ = std::fs::remove_file(dir.join("out.lib"));
+        let _ = std::fs::remove_file(dir.join("out.exp"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

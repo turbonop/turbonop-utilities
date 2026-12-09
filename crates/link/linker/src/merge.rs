@@ -127,10 +127,25 @@ fn warning(code: u32, message: String) -> LinkError {
     }
 }
 
+/// An input section's attributes as the image's section has them
+/// (those [`scn::OUTPUT_MASK`] keeps): on x86, a `.CRT` section's as
+/// read-only data's, writable or not, as link.exe 14.52 takes them (one
+/// `.CRT`, read-only, with no LNK4078 for a writable `.CRT$XLB` among
+/// the CRT's read-only ones; x64 keeps them apart).
+pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: bool) -> u32 {
+    let c = characteristics & scn::OUTPUT_MASK;
+    if x86 && (name == b".CRT" || name.starts_with(b".CRT$")) {
+        c & !scn::MEM_WRITE
+    } else {
+        c
+    }
+}
+
 /// The section names the inputs have (`$` suffixes aside), each with its
 /// first section's attributes, in the order the link meets them; on every
 /// core.
 pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
+    let x86 = r.config.target_machine().is_x86();
     let per_file = turbonop_par::map_range(r.files.len(), 16, |f| {
         let mut names: Vec<(&'static [u8], u32)> = Vec::new();
         if let FileKind::Object { object, .. } = &r.files[f].kind {
@@ -141,7 +156,7 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
                     .position(|&b| b == b'$')
                     .map_or(name, |i| &name[..i]);
                 if !names.iter().any(|(n, _)| *n == base) {
-                    names.push((base, s.characteristics & scn::OUTPUT_MASK));
+                    names.push((base, output_characteristics(name, s.characteristics, x86)));
                 }
             }
         }

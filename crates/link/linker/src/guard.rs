@@ -17,7 +17,8 @@
 //! unwind data's, `REL32_1` to `_5`, `SECREL`, `SECTION`) don't make
 //! targets, nor does a symbol typed a function where it's referred to but
 //! not where it's defined. ARM64's that make targets: `PAGEBASE_REL21`,
-//! `REL21`, `PAGEOFFSET_12A` and `ADDR64` (not branches, so not calls).
+//! `REL21`, `PAGEOFFSET_12A` and `ADDR64` (not branches, so not calls);
+//! x86's, `DIR32` (not `REL32`: calls aren't).
 
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
@@ -213,7 +214,11 @@ pub fn tables(
     // The entry point is a valid target too; and with delay loading, its
     // helper (x64's tail merges call it; not ARM64's, whose `bl` it is).
     let helper = (!delay_thunks.is_empty() && !r.config.target_machine().is_arm64())
-        .then(|| r.names.get(&b"__delayLoadHelper2"[..]).copied())
+        .then(|| {
+            r.names
+                .get(r.config.target_machine().delay_load_helper())
+                .copied()
+        })
         .flatten();
     for p in r.entry.into_iter().chain(helper).filter_map(global) {
         if seen[0].insert(p) {
@@ -273,9 +278,11 @@ fn unguarded(
     chunk_of: &(dyn Fn(u32, u32) -> u32 + Sync),
     global: &(dyn Fn(u32) -> Option<Place> + Sync),
 ) -> Vec<Place> {
-    use turbonop_coff::relocation::{amd64, arm64};
+    use turbonop_coff::relocation::{amd64, arm64, i386};
     // (ARM64's: an address made (`adrp`, `adr`, `add`) or stored; not a
-    // branch, a load's offset, `ADDR32`, `REL32`: link.exe 14.52's.)
+    // branch, a load's offset, `ADDR32`, `REL32`: link.exe 14.52's. x86's:
+    // an address, `DIR32`, not a call's `REL32`: the x86 CRT's assembler,
+    // exsup4.obj's `__unwind_handler4`, 87tran.obj's, 87disp.obj's.)
     let takes: &[u16] = if r.config.target_machine().is_arm64() {
         &[
             arm64::PAGEBASE_REL21,
@@ -283,6 +290,8 @@ fn unguarded(
             arm64::PAGEOFFSET_12A,
             arm64::ADDR64,
         ]
+    } else if r.config.target_machine().is_x86() {
+        &[i386::DIR32]
     } else {
         &[amd64::ADDR64, amd64::REL32]
     };

@@ -26,8 +26,8 @@ as the rest of this repository is.
 
 - **Everything `link.exe` does for native user-mode images.** Not kernel
   mode, not `/CLR`, not WinMD.
-- **x64 first, then ARM64** (see "ARM64"). The design keeps x86, ARM64EC,
-  and ARM64X in mind (machine-specific code is relocations, thunks, and
+- **x64 first, then ARM64 and x86** (see "ARM64" and "x86"). The design
+  keeps ARM64EC and ARM64X in mind (machine-specific code is relocations, thunks, and
   unwind data).
 - **No LTCG in the first version, but designed for it.** `c2.dll` takes
   the `/GL` objects and gives back COFF; the link waits on it only for
@@ -1050,6 +1050,141 @@ on these machines). What differs from x64, and how turbonop-link does it:
 - **Not yet:** the `.exp`'s and
   `/DEBUGTYPE:FIXUP`'s ARM64 specifics, `/TURBONOP:incremental` (x64's
   only), Rust's `aarch64-pc-windows-msvc` links, ARM64EC and ARM64X.
+
+## x86
+
+32-bit x86 (`/MACHINE:X86`, `i686-pc-windows-msvc`): PE32 images,
+measured against link.exe 14.52's x86 linker (`Hostx64\x86`) by linking
+cl's objects with every CRT and objects made to measure one rule at a
+time, then comparing bytes. What differs from x64, and how turbonop-link
+does it:
+
+- **The image** is PE32: magic 0x10B, a 0xE0-byte optional header with
+  `BaseOfData` (the RVA of the first section after the code), 4-byte
+  image base and sizes; the file header's `32BIT_MACHINE` (0x100),
+  `LARGE_ADDRESS_AWARE` only with `/LARGEADDRESSAWARE`. The image base is
+  0x400000 (a DLL's 0x10000000). No high entropy addresses:
+  `/HIGHENTROPYVA`, even `:NO`, is LNK1246.
+- **Decorated names.** A C name is `_name` (`__stdcall`'s `_name@n`,
+  `__fastcall`'s `@name@n`): `/ENTRY:main` is `_main`, the linker's own
+  symbols are `___ImageBase`, `___safe_se_handler_table`,
+  `___guard_fids_table`... and an import's are `__imp__f@8` and
+  `_f@8`. The load configuration is `__load_config_used`. A DLL's entry
+  point that isn't `__stdcall` with 12 bytes of arguments is LNK4086.
+- **Exports** (all machines, but x86 is where it matters). A name with an
+  `@` is looked up as given. One without is looked up as a C name (`_f`
+  on x86, `f` elsewhere); if that isn't defined, as any symbol whose name
+  undecorated is the name (one leading `_` off on x86, or a leading `@`
+  or `?`, then cut at the next `@`): `/EXPORT:f` takes `_f@8`, `@f@4` or
+  `?f@@YAXXZ`. More than one is LNK4022 with an LNK4002 for each (sorted),
+  then LNK2001 and LNK1120 about the import library; none is LNK2001 for
+  the name as given. The import library's symbol is the definition's
+  prefix, the export's name and the definition's suffix; its name type
+  `UNDECORATE` (3) with a suffix or a prefix `@` or `?`, `NO_PREFIX` (2)
+  for a `_` alone, else `NAME`; the exported name is the name cut at its
+  first `@` for `UNDECORATE`. Ordinals, the export directory's strings,
+  the export object's externals and the import library's members are in
+  the order of the import symbols. An export a directive gives
+  (`/EXPORT:_f` in `.drectve`, as cl writes `__declspec(dllexport)`) names
+  a symbol: looked up as given, imported by it (`NO_PREFIX` for a `_` and
+  no `@`, exported as the name without it; else `NAME`). The import
+  library's and export object's objects are `32BIT_MACHINE` too.
+- **Relocations** (`IMAGE_REL_I386_*`) add to what the field holds:
+  `DIR32` the address (a `HIGHLOW` base relocation), `DIR32NB` the RVA,
+  `REL32` from the field's end, `SECTION` the section's number, `SECREL`
+  the offset in it, `SECREL7` its low 7 bits. `TOKEN` (CLR's) isn't
+  supported.
+- **Thunks.** An import's is `jmp [slot]` (6 bytes, packed, a `DIR32`
+  base relocation); the import tables' entries are 4 bytes (an ordinal's
+  flag bit 31). Delay loading: each import's `__imp_load_` is `mov eax,
+  slot; jmp __tailMerge_<dll>` (10 bytes), the tail merge `push ecx;
+  push edx; push eax; push descriptor; call ___delayLoadHelper2@8; pop
+  edx; pop ecx; jmp eax` (0x11 bytes), the first `__imp_load_` before its
+  tail merge, the rest after. No unwind data. These hold addresses, so
+  each moves on as an object's piece does rather than let its address
+  cross a page (below): a thunk that would end a page with its address's
+  first bytes starts after `int3`s instead.
+- **SafeSEH.** An image is SafeSEH unless `/SAFESEH:NO` when every
+  object is compatible (its `@feat.00` has bit 0, or it has no code; an
+  import library's pieces aside): its handlers (what the `.sxdata`
+  sections name, each once, those in the image) go in `.rdata$sxdata`,
+  sorted, and the load configuration's `SEHandlerTable` and `Count` point
+  to them; with none, the image is `NO_SEH` (0x400). `/SAFESEH` with an
+  incompatible object is LNK2026 for each (by its file's name), then
+  LNK1281.
+- **No function table** (`.pdata`), no unwind data.
+- **`.CRT`** is read-only on x86 whatever its sections say: a writable
+  and a read-only `.CRT$X*` merge into one section without LNK4078 (x64
+  keeps them apart and warns).
+- **`/GUARD:CF`:** an object not compiled with `/guard:cf` makes a
+  function a target only by a `DIR32` to it (not a `REL32`: calls make
+  none). The rest is x64's.
+- **The map's** addresses are 8 digits.
+- **The PDB:** each module's `FRAMEDATA` subsections (each a relocated
+  base, then 32-byte records relative to it) go to the DBI's new FPO
+  stream, and the objects' `.debug$F` (16-byte `FPO_DATA`, its start a
+  `DIR32NB`) to its FPO stream, each sorted by address; a COMDAT's only
+  if it is kept. Modules are never copied from the last PDB (their frame
+  data is in the DBI). CodeView's machine is 0x03 (80386).
+
+Rules that hold on every machine, found while measuring x86 (each now
+turbonop-link's on x64 and ARM64 too):
+
+- **An address never crosses a page.** In an image that moves
+  (`/DYNAMICBASE`, not `/FIXED`), link.exe places each piece of a section
+  so that no place a base relocation patches (x86's `DIR32`, x64's and
+  ARM64's `ADDR64` and `ADDR32`) crosses a 4 KB page, moving the piece on
+  by its alignment until none does (data too; not for a `REL32` or an
+  `ADDR32NB`; and not without `/DYNAMICBASE`, though a DLL's base
+  relocations then cross).
+- **An executable without `/DYNAMICBASE` is `/FIXED`** (no base
+  relocations, `RELOCS_STRIPPED`) unless `/FIXED:NO`; a DLL keeps its
+  relocations. x64's `HIGH_ENTROPY_VA` doesn't depend on `/DYNAMICBASE`
+  or `/FIXED`, only on `/HIGHENTROPYVA` and large addresses; an x64 EXE
+  with `/LARGEADDRESSAWARE:NO` is based at 0x400000.
+- **A COMDAT's discarded copies** count toward its group's alignment as
+  any discarded section does (a group starts on 64 bytes when a discarded
+  copy wants 64 and the kept one 1).
+- **Code's `int3` padding** goes up to an empty piece of an object's
+  section as to any other (not zeros).
+- **The load configuration** (`_load_config_used`) is looked for only if
+  `__security_cookie` is defined or with `/GUARD:CF`; `/GUARD:CF` without
+  one is LNK4266.
+- **A `/DEF` makes the exports** (the directory, the import library and
+  the export object) though it exports nothing: the directory's tables'
+  addresses are then 0, and the export object has no `rgpv`, `rgszName`
+  or `rgwOrd`. In a `.def`'s `EXPORTS`, only `LIBRARY`, `NAME`,
+  `EXPORTS`, `SECTIONS`, `SEGMENTS`, `HEAPSIZE`, `STACKSIZE` and
+  `VERSION`, in capitals, end the list; `Data DATA` or a line of `CODE`
+  is an export.
+- **The map** lists section 0's entries by value, the linker's own
+  image-base entries after the absolutes.
+
+- **Byte for byte link.exe's** (`/Brepro`, `/INCREMENTAL:NO`; the
+  images and their maps): C with the dynamic and static CRTs, C with SEH
+  (`__try`, both CRTs), C++ with exceptions (both), `/DEBUG` with the
+  debug CRT, delay loading (one DLL and two), a DLL from a `.def` (its
+  import library too; its export object but for the linker's path),
+  thread-locals with TLS callbacks (both CRTs), `/GUARD:CF` (both CRTs,
+  and with `/DEBUG`), 28 `/EXPORT` cases (decorated, undecorated,
+  fuzzy, ambiguous, data, private, ordinals, `EXPORTAS`, directives,
+  `.def` files), and every object made to measure a rule here.
+- **Rust's `i686-pc-windows-msvc`:** this repository's hexcavator (18 MB
+  in the development profile, 15 MB released), turbonop-link, the
+  ltcg-probe's `ltcg-drive.exe` and its `c2.dll` (a `cdylib` of no
+  exports, with its import library; its export object but for the
+  linker's path), each link replayed through both linkers as rustc gave
+  it (`/DEBUG`, `/SAFESEH`, `/LARGEADDRESSAWARE`, `/OPT:REF,ICF`, natvis
+  files): byte for byte, in both profiles (the release links' ICF too,
+  as x64's).
+- **The PDB** is as logically link.exe's as x64's is: the same known
+  differences (import libraries' modules, contributions' CRCs, IPI's
+  source lines, named streams); its FPO and new FPO streams are
+  link.exe's (but for the new FPO's string offsets, `/names` being in
+  another order).
+- **Not yet:** LNK4210 for each object of a `.CRT` section of
+  its own (turbonop-link names the first); `TOKEN`; an export DLL with
+  only `NONAME` exports (x64 too); `/TURBONOP:incremental` (x64's only).
 
 ## Phases
 

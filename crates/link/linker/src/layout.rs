@@ -51,6 +51,29 @@ pub const TAIL_MERGE_FUNCTION: u32 = 0x77;
 /// bytes (`sub rsp, 68h`).
 pub const TAIL_MERGE_UNWIND: [u8; 8] = [0x01, 0x18, 0x01, 0x00, 0x18, 0xC2, 0x00, 0x00];
 
+/// x86's `__tailMerge_<dll>` (link.exe's, 0x11 bytes, packed): saves
+/// `ecx` and `edx`, calls `___delayLoadHelper2@8` with the DLL's
+/// descriptor's address and the slot's (`eax`, from the import's
+/// `__imp_load_`), restores them and jumps to what the helper returned.
+pub const X86_TAIL_MERGE: [u8; 0x11] = [
+    0x51, // push ecx
+    0x52, // push edx
+    0x50, // push eax
+    0x68, 0, 0, 0, 0, // push descriptor
+    0xE8, 0, 0, 0, 0,    // call ___delayLoadHelper2@8
+    0x5A, // pop edx
+    0x59, // pop ecx
+    0xFF, 0xE0, // jmp eax
+];
+/// Adds a chunk to an output section's piece (its name and
+/// characteristics), to the chunks: its index.
+type AddChunk<'a> = dyn FnMut(&'static [u8], u32, Chunk, &mut Vec<Chunk>) -> u32 + 'a;
+
+/// Where `X86_TAIL_MERGE`'s descriptor's address is.
+pub const X86_TAIL_MERGE_DESCRIPTOR: usize = 4;
+/// Where `X86_TAIL_MERGE`'s call displacement is.
+pub const X86_TAIL_MERGE_HELPER: usize = 9;
+
 /// ARM64's `__tailMerge_<dll>` (link.exe's, 0x6C bytes): saves the
 /// argument registers (x0-x8, q0-q7) in a 0xE0-byte frame, calls
 /// `__delayLoadHelper2` with the DLL's descriptor (`adrp x0`; `add x0`;
@@ -140,6 +163,8 @@ pub enum ChunkKind {
     ExDllCharacteristics,
     /// The volatile metadata the load configuration points to (x64).
     VolatileMetadata,
+    /// x86's SafeSEH table (`.rdata$sxdata`): the handlers' RVAs.
+    SafeSehTable,
     /// A group whose every section /OPT:REF discarded: no bytes, but where
     /// it starts is aligned as they were (as link.exe keeps the group:
     /// guard_support.obj's 128-byte `.rdata$CastGuardVftablesA` puts the
@@ -233,6 +258,9 @@ pub struct Dll {
 pub struct Layout {
     /// Every chunk.
     pub chunks: Vec<Chunk>,
+    /// A pointer's size in the image (8 bytes; x86's 4): the import and
+    /// delay-load tables' entries, a module handle.
+    pub pointer: u32,
     /// The output sections, in order.
     pub sections: Vec<OutputSection>,
     /// For each file's sections, its chunk (`u32::MAX`: not in the image).
@@ -276,6 +304,14 @@ pub struct Layout {
     pub folded: Map<(u32, u32), (u32, u32)>,
     /// `/GUARD:CF`'s tables' entries.
     pub guard: crate::guard::Tables,
+    /// x86's SafeSEH handlers (each a chunk and an offset in it, in no
+    /// order), if the image is a SafeSEH image ([`safe_seh`]).
+    pub safe_seh: Option<Vec<(u32, u32)>>,
+    /// The places in each chunk that a base relocation patches and that
+    /// could cross a page where the chunk is placed (each an offset and a
+    /// width): link.exe never lets one cross a page, but moves the chunk
+    /// on by its alignment until none does ([`page_crossers`]).
+    pub page_crossers: Map<u32, Vec<(u32, u32)>>,
     /// The headers' size (file-aligned).
     pub headers_size: u32,
     /// The optional header's size (240 for PE32+, 224 for PE32).
@@ -747,6 +783,12 @@ pub fn layout(
         note("mark again");
     }
     let merges = plan.merges.clone();
+    // A pointer's size: the import and delay-load tables' entries.
+    let pointer: u32 = if config.target_machine().is_64() {
+        8
+    } else {
+        4
+    };
     // An import's thunk: x64's `jmp [rip+x]` (6 bytes, packed), ARM64's
     // `adrp x16; ldr x16, [x16]; br x16` (12 bytes, 4-aligned).
     let arm64 = config.target_machine().is_arm64();
@@ -773,8 +815,9 @@ pub fn layout(
     let hint: std::cell::Cell<Option<u32>> = std::cell::Cell::new(None);
     let mut hashed: turbonop_hash::Names<'static, Vec<(u32, usize)>> =
         turbonop_hash::Names::default();
+    let x86 = config.target_machine().is_x86();
     let mut add = |name: &'static [u8], chars: u32, chunk: Chunk, chunks: &mut Vec<Chunk>| -> u32 {
-        let chars = chars & scn::OUTPUT_MASK;
+        let chars = crate::merge::output_characteristics(name, chars, x86);
         let c = u32::try_from(chunks.len()).expect("fewer than 4 billion chunks");
         chunks.push(chunk);
         let hash = hint.take();
@@ -867,8 +910,11 @@ pub fn layout(
             }
             if !live.sections[f][s] {
                 // /GUARD's tables: no contents, but their group is listed
-                // (as link.exe lists it).
-                if kept_section(r, f, s) && sec.is_image() {
+                // (as link.exe lists it). A COMDAT's other copies count as
+                // any discarded section does (an x86 or x64 group starts on
+                // 64 bytes when a discarded copy of one of its COMDATs
+                // wants 64, the copy kept 1).
+                if (kept_section(r, f, s) || sec.comdat.is_some()) && sec.is_image() {
                     if dropped(sec.name) {
                         fates.push(Fate::EmptyGroup(sec.name, sec.characteristics));
                     } else {
@@ -1045,6 +1091,26 @@ pub fn layout(
                     if thunk_first {
                         thunk!();
                     }
+                    // (x86's `__imp_load_` before its DLL's tail merge, as
+                    // link.exe places the first one.)
+                    let delay_thunk = |chunks: &mut Vec<Chunk>, add: &mut AddChunk<'_>| {
+                        add(
+                            b".text$mn",
+                            code,
+                            Chunk {
+                                kind: ChunkKind::DelayThunk(crate::n32(f)),
+                                align: thunk_align,
+                                // (x86's `mov eax, slot; jmp tail merge`: 10.)
+                                size: if x86 { 10 } else { 12 },
+                                uninitialized: false,
+                                rva: 0,
+                            },
+                            chunks,
+                        );
+                    };
+                    if x86 {
+                        delay_thunk(&mut chunks, &mut add);
+                    }
                     // A delay-loaded DLL's pieces, where its first import
                     // loads (as link.exe places them): the tail merge (code),
                     // its unwind data and .pdata entry, the DLL's name, its
@@ -1063,6 +1129,8 @@ pub fn layout(
                             // packed in its .pdata entry.)
                             let (tail_size, tail_align, entry) = if arm64 {
                                 (4 * ARM64_TAIL_MERGE.len(), 4, 8)
+                            } else if x86 {
+                                (X86_TAIL_MERGE.len(), 1, 0)
                             } else {
                                 (TAIL_MERGE.len(), 1, 12)
                             };
@@ -1085,8 +1153,8 @@ pub fn layout(
                                     b".bss",
                                     scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE,
                                     ChunkKind::DelayHandle(d),
-                                    8,
-                                    8,
+                                    pointer,
+                                    pointer as usize,
                                 ),
                                 (
                                     b".xdata",
@@ -1097,7 +1165,9 @@ pub fn layout(
                                 ),
                                 (b".pdata", data, ChunkKind::TailMergeFunction(d), 4, entry),
                             ];
-                            for (name, chars, kind, align, size) in pieces {
+                            // (x86 has no function table: no unwind data.)
+                            let pieces = if x86 { &pieces[..3] } else { &pieces[..] };
+                            for &(name, chars, kind, align, size) in pieces {
                                 // (ARM64's tail merge has no unwind data, but
                                 // link.exe still has its .xdata group, empty.)
                                 let size = if arm64 && kind == ChunkKind::TailMergeUnwind(d) {
@@ -1147,18 +1217,9 @@ pub fn layout(
                     let slot = &mut delay_dlls[d as usize].imports;
                     delay_slots.insert(crate::n32(f), (d, crate::n32(slot.len())));
                     slot.push(crate::n32(f));
-                    add(
-                        b".text$mn",
-                        code,
-                        Chunk {
-                            kind: ChunkKind::DelayThunk(crate::n32(f)),
-                            align: thunk_align,
-                            size: 12,
-                            uninitialized: false,
-                            rva: 0,
-                        },
-                        &mut chunks,
-                    );
+                    if !x86 {
+                        delay_thunk(&mut chunks, &mut add);
+                    }
                     continue;
                 }
                 let d = *dll_index.entry(import.dll).or_insert_with(|| {
@@ -1414,7 +1475,7 @@ pub fn layout(
         } else {
             0
         };
-        let table = |n: usize| u32::try_from((n + 1 + room) * 8).unwrap_or(u32::MAX);
+        let table = |n: usize| u32::try_from((n + 1 + room) * pointer as usize).unwrap_or(u32::MAX);
         // The DLLs' entries (`.idata$2`, from each import descriptor), and
         // the null entry after them (`.idata$3`, the null import
         // descriptor's): link.exe's groups.
@@ -1466,7 +1527,7 @@ pub fn layout(
                 data,
                 Chunk {
                     kind: ChunkKind::ImportLookup(crate::n32(d)),
-                    align: 8,
+                    align: pointer,
                     size,
                     uninitialized: false,
                     rva: 0,
@@ -1478,7 +1539,7 @@ pub fn layout(
                 data,
                 Chunk {
                     kind: ChunkKind::ImportAddresses(crate::n32(d)),
-                    align: 8,
+                    align: pointer,
                     size,
                     uninitialized: false,
                     rva: 0,
@@ -1609,7 +1670,7 @@ pub fn layout(
     }
     if !delay_dlls.is_empty() {
         let data = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
-        let table = |n: usize| crate::n32((n + 1) * 8);
+        let table = |n: usize| crate::n32((n + 1) * pointer as usize);
         let mut tables: Vec<(&'static [u8], u32, ChunkKind, u32, u32)> = vec![
             (
                 b".didat$2",
@@ -1625,7 +1686,7 @@ pub fn layout(
                 b".didat$4",
                 data,
                 ChunkKind::DelayNames(d),
-                8,
+                pointer,
                 table(delay_dlls[d as usize].imports.len()),
             ));
         }
@@ -1647,7 +1708,7 @@ pub fn layout(
                     b".didat$7",
                     data,
                     ChunkKind::DelayBound(crate::n32(d)),
-                    8,
+                    pointer,
                     table(dll.imports.len()),
                 ));
             }
@@ -1661,7 +1722,7 @@ pub fn layout(
                     b".didat$8",
                     data,
                     ChunkKind::DelayUnload(d),
-                    8,
+                    pointer,
                     table(delay_dlls[d as usize].imports.len()),
                 ));
             }
@@ -1671,7 +1732,7 @@ pub fn layout(
                 b".didat$5",
                 data | scn::MEM_WRITE,
                 ChunkKind::DelayAddresses(d),
-                8,
+                pointer,
                 table(delay_dlls[d as usize].imports.len()),
             ));
         }
@@ -1733,17 +1794,37 @@ pub fn layout(
         }
     }
 
+    // x86's SafeSEH table: the handlers the objects' `.sxdata` sections
+    // name, each once (`.rdata$sxdata`, before `.rdata$voltmd`).
+    let safe_seh = safe_seh(r, &section_chunks);
+    if let Some(handlers) = &safe_seh
+        && !handlers.is_empty()
+    {
+        add(
+            b".rdata$sxdata",
+            scn::CNT_INITIALIZED_DATA | scn::MEM_READ,
+            Chunk {
+                kind: ChunkKind::SafeSehTable,
+                align: 4,
+                size: 4 * crate::n32(handlers.len()),
+                uninitialized: false,
+                rva: 0,
+            },
+            &mut chunks,
+        );
+    }
+
     // What link.exe adds to .rdata: the volatile metadata (x64, for the
     // load configuration), the debug directory (at the end of the .rdata
     // group), and its data (the COFF groups, /Brepro's hash) in
     // .rdata$zzzdbg.
     let data_ro = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
-    let is64 = config.machine.is_none_or(crate::config::Machine::is_64);
     // (In every x64 image, load configuration or not: link.exe writes it
     // for an object with no CRT and /NODEFAULTLIB too. Not ARM64's. Not
     // with /EMITVOLATILEMETADATA:NO: the load configuration's pointer
     // then 0.)
-    if is64 && config.emit_volatile_metadata && !config.target_machine().is_arm64() {
+    // (x86's too.)
+    if config.emit_volatile_metadata && !config.target_machine().is_arm64() {
         add(
             b".rdata$voltmd",
             data_ro,
@@ -1784,8 +1865,8 @@ pub fn layout(
                 data_ro,
                 Chunk {
                     kind: ChunkKind::LocalImport(g),
-                    align: 8,
-                    size: 8,
+                    align: pointer,
+                    size: pointer,
                     uninitialized: false,
                     rva: 0,
                 },
@@ -1865,13 +1946,14 @@ pub fn layout(
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();
     for (name, chars, align) in discarded {
-        match partial_index.get(&(name, chars & scn::OUTPUT_MASK)) {
+        let chars = crate::merge::output_characteristics(name, chars, x86);
+        match partial_index.get(&(name, chars)) {
             Some(&p) => {
                 let a = aligned.entry(p).or_insert(1);
                 *a = (*a).max(align);
             }
             None => {
-                let a = emptied.entry((name, chars & scn::OUTPUT_MASK)).or_insert(1);
+                let a = emptied.entry((name, chars)).or_insert(1);
                 *a = (*a).max(align);
             }
         }
@@ -1917,7 +1999,7 @@ pub fn layout(
         empty_groups.push((b".edata", scn::CNT_INITIALIZED_DATA | scn::MEM_READ));
     }
     for (name, chars) in empty_groups {
-        let chars = chars & scn::OUTPUT_MASK;
+        let chars = crate::merge::output_characteristics(name, chars, x86);
         partial_index.entry((name, chars)).or_insert_with(|| {
             partials.push((
                 (output_name(name, &merges), name.to_vec(), chars),
@@ -2309,8 +2391,12 @@ pub fn layout(
     let rich_entries = crate::rich::entries(r, resources.as_ref());
     let key = crate::rich::key(&crate::write::dos_header(), &rich_entries);
     let header_sections = sections.len() + usize::from(!config.fixed());
+    let page_crossers = page_crossers(r, &chunks);
     let mut l = Layout {
         chunks,
+        pointer,
+        safe_seh,
+        page_crossers,
         sections,
         section_chunks,
         common_chunks,
@@ -2403,7 +2489,7 @@ pub fn layout(
             n => n,
         };
         for e in config.exports.iter().filter(|e| !e.data) {
-            let name = e.internal.as_deref().unwrap_or(&e.name);
+            let name = crate::exports::target(e);
             let Some(&g) = r.names.get(name.as_bytes()) else {
                 continue;
             };
@@ -2965,6 +3051,101 @@ const IMPORT_NAMES_ROOM: u32 = 1024;
 /// a few variables' worth.
 const TLS_ROOM: u32 = 64;
 
+/// Each input chunk's places that a base relocation patches (an address,
+/// `DIR32`/`ADDR32` or `ADDR64`) and that could cross a page, by its
+/// alignment, wherever it is placed: offsets and widths. (None with
+/// `/FIXED`: no base relocations. A place its alignment keeps within an
+/// aligned block can't cross a page, so the 8-aligned addresses of x64's
+/// tables are never here.)
+///
+/// link.exe never lets such a place cross a page, on any machine: it moves
+/// the chunk on by its alignment until none does (measured: x86's
+/// msvcrtd cpu_disp.obj `__isa_available_init`, a `DIR32` at 0x3AF, moved
+/// from RVA 0x3C50 to 0x3C60; crafted `DIR32`s, x64's `ADDR64`s and
+/// `ADDR32`s, ARM64's `ADDR64`s; not a `REL32` or an `ADDR32NB`).
+fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32, u32)>> {
+    let mut out = Map::default();
+    // (Only for an image that moves anywhere: not without `/DYNAMICBASE`,
+    // though a DLL has base relocations then, as link.exe places them.)
+    if !r.config.dynamic_base() {
+        return out;
+    }
+    let (addr64, addr32) = match r.config.target_machine().relocation_types() {
+        turbonop_coff::relocation::Types::Arm64 => {
+            use turbonop_coff::relocation::arm64;
+            (arm64::ADDR64, arm64::ADDR32)
+        }
+        turbonop_coff::relocation::Types::I386 => {
+            (u16::MAX, turbonop_coff::relocation::i386::DIR32)
+        }
+        _ => {
+            use turbonop_coff::relocation::amd64;
+            (amd64::ADDR64, amd64::ADDR32)
+        }
+    };
+    let x86 = r.config.target_machine().is_x86();
+    for (c, chunk) in chunks.iter().enumerate() {
+        // (x86's own code holds addresses too: an import's thunk `jmp
+        // [slot]` at 2, a delay-load thunk's `mov eax, slot` at 1, a tail
+        // merge's `push descriptor` at 4; link.exe moves them on as any
+        // piece.)
+        let own = match chunk.kind {
+            ChunkKind::Thunk(_) if x86 => Some(2),
+            ChunkKind::DelayThunk(_) if x86 => Some(1),
+            ChunkKind::TailMerge(_) if x86 => Some(crate::n32(X86_TAIL_MERGE_DESCRIPTOR)),
+            _ => None,
+        };
+        if let Some(at) = own {
+            out.insert(crate::n32(c), vec![(at, 4)]);
+            continue;
+        }
+        let ChunkKind::Input(f, s) = chunk.kind else {
+            continue;
+        };
+        let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
+            continue;
+        };
+        let Some(section) = object.sections.get(s as usize) else {
+            continue;
+        };
+        let align = chunk.align.max(1);
+        let mut places = Vec::new();
+        for rel in section.relocations {
+            let width = match rel.kind.get() {
+                k if k == addr64 => 8,
+                k if k == addr32 => 4,
+                _ => continue,
+            };
+            let at = rel.virtual_address.get();
+            if align < width || at % align > align - width {
+                places.push((at, width));
+            }
+        }
+        if !places.is_empty() {
+            out.insert(crate::n32(c), places);
+        }
+    }
+    out
+}
+
+/// The first offset from `at`, on `align`, at which none of `places` (in a
+/// chunk at `base + offset`) crosses a page: see [`page_crossers`].
+fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
+    let crosses = |at: u32| {
+        places
+            .iter()
+            .any(|&(o, w)| (base.wrapping_add(at).wrapping_add(o) & 0xFFF) > 0x1000 - w)
+    };
+    // (At most a page's worth of tries: past that, the same pages again.)
+    for _ in 0..=0x1000 / align.max(1) {
+        if !crosses(at) {
+            return at;
+        }
+        at = align_up(at + 1, align.max(1));
+    }
+    at
+}
+
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {
     v.div_ceil(a.max(1)) * a.max(1)
 }
@@ -3112,6 +3293,9 @@ impl Layout {
                     Some(&pinned) if s.name != b".pdata" => chunk.rva = pinned,
                     _ => {
                         at = align_up(at, chunk.align);
+                        if let Some(places) = self.page_crossers.get(&c) {
+                            at = uncrossed(s.rva, at, chunk.align, places);
+                        }
                         chunk.rva = s.rva + at;
                         at += chunk.size + room;
                     }
@@ -3219,7 +3403,11 @@ impl Layout {
                     at += pad;
                 }
                 let chunk = &mut self.chunks[c as usize];
-                at = align_up(at, chunk.align.max(group_align));
+                let align = chunk.align.max(group_align);
+                at = align_up(at, align);
+                if let Some(places) = self.page_crossers.get(&c) {
+                    at = uncrossed(rva, at, align, places);
+                }
                 chunk.rva = rva + at;
                 at += chunk.size;
                 // (The incremental layout's room after it; ARM64's room for
@@ -3320,8 +3508,93 @@ impl Layout {
             .chunks
             .iter()
             .find(|c| c.kind == ChunkKind::ImportAddresses(d))?;
-        Some(iat.rva + 8 * k)
+        Some(iat.rva + self.pointer * k)
     }
+}
+
+/// Whether an object is SafeSEH-compatible, as link.exe judges it: its
+/// `@feat.00` has bit 0, or it has no code (a data-only object without
+/// `@feat.00` is).
+pub fn safe_seh_compatible(object: &crate::object::Object) -> bool {
+    object.feat_00.is_some_and(|v| v & 1 != 0)
+        || !object
+            .sections
+            .iter()
+            .any(|s| s.characteristics & scn::CNT_CODE != 0)
+}
+
+/// x86's SafeSEH handlers, if the image is a SafeSEH image: x86, not
+/// `/SAFESEH:NO`, and every object (an import library's pieces aside)
+/// compatible ([`safe_seh_compatible`]). The handlers are what the
+/// objects' `.sxdata` sections name (each entry a symbol's index in its
+/// object), where they are in the image (a chunk and an offset), each
+/// once: a handler not in the image (its section dropped) isn't listed.
+fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>> {
+    if !r.config.target_machine().is_x86() || r.config.safe_seh == Some(false) {
+        return None;
+    }
+    let objects = || {
+        r.files
+            .iter()
+            .enumerate()
+            .filter_map(|(f, file)| match &file.kind {
+                FileKind::Object {
+                    object, globals, ..
+                } if file.idata.is_none() => Some((f, object, globals)),
+                _ => None,
+            })
+    };
+    if !objects().all(|(_, object, _)| safe_seh_compatible(object)) {
+        return None;
+    }
+    let chunk_of = |f: usize, s: u32| {
+        section_chunks
+            .get(f)
+            .and_then(|c| c.get(s as usize))
+            .copied()
+            .filter(|&c| c != u32::MAX)
+    };
+    let mut handlers: Vec<(u32, u32)> = Vec::new();
+    let mut seen: turbonop_hash::Set<(u32, u32)> = turbonop_hash::Set::default();
+    for (f, object, globals) in objects() {
+        for sec in object.sections.iter().filter(|s| s.name == b".sxdata") {
+            for entry in sec.data.as_chunks::<4>().0 {
+                let i = u32::from_le_bytes(*entry) as usize;
+                let at = match object.symbols.get(i).map(|s| s.kind) {
+                    Some(
+                        SymbolKind::Local { section, value }
+                        | SymbolKind::Defined { section, value },
+                    ) => chunk_of(f, section).map(|c| (c, value)),
+                    Some(SymbolKind::Undefined | SymbolKind::Weak { .. }) => {
+                        let mut g = globals.get(i).copied().unwrap_or(u32::MAX);
+                        let mut found = None;
+                        for _ in 0..64 {
+                            match r.globals.get(g as usize).map(|g| g.def) {
+                                Some(Def::Alias(t)) => g = t,
+                                Some(Def::Section {
+                                    file,
+                                    section,
+                                    value,
+                                }) => {
+                                    found = chunk_of(file as usize, section).map(|c| (c, value));
+                                    break;
+                                }
+                                _ => break,
+                            }
+                        }
+                        found
+                    }
+                    _ => None,
+                };
+                if let Some(h) = at
+                    && seen.insert(h)
+                {
+                    handlers.push(h);
+                }
+            }
+        }
+    }
+    Some(handlers)
 }
 
 /// The order of the delay-loaded DLLs' name, address, and unload tables
@@ -3377,10 +3650,16 @@ fn delay_tables(
         .rev()
         .find_map(|p| p.1)
         .is_some_and(|f| live[f as usize]);
-    // (ARM64's to 4 bytes: link.exe's 0x104 where x64's is 0x101 or 0x102.)
+    // (ARM64's to 4 bytes: link.exe's 0x104 where x64's is 0x101 or 0x102.
+    // x86's pointers are 4 bytes.)
     let arm64 = r.config.target_machine().is_arm64();
+    let pointer = if r.config.target_machine().is_64() {
+        8
+    } else {
+        4
+    };
     let room = last_live.then(|| {
-        let room = 0x100 + 8 * crate::n32(pieces.len()) / 10;
+        let room = 0x100 + pointer * crate::n32(pieces.len()) / 10;
         if arm64 { align_up(room, 4) } else { room }
     });
     crate::msqsort::qsort(&mut pieces, |a, b| match a.0.cmp(&b.0) {

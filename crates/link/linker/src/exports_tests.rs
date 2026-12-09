@@ -45,6 +45,8 @@ fn ordinals() {
         data: false,
         private: false,
         export_as: None,
+        symbol: None,
+        as_symbol: false,
     };
     let done = finish(
         &[

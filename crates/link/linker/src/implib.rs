@@ -109,7 +109,13 @@ impl CoffBuilder {
         out.extend_from_slice(&(crate::n32(symtab)).to_le_bytes());
         out.extend_from_slice(&(crate::n32(self.symbols.len())).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
+        let characteristics: u16 = if self.machine == Machine::I386 {
+            0x100
+        } else {
+            0
+        };
+        out.extend_from_slice(&characteristics.to_le_bytes());
         for ((name, chars, data, relocs), (raw, rel)) in self.sections.iter().zip(&placed) {
             let mut h = [0u8; 8];
             h[..name.len()].copy_from_slice(name);
@@ -279,20 +285,24 @@ fn null_thunk(dll: &str, machine: Machine, is64: bool) -> Member {
 /// A short import object for `e` (exported by `dll` with ordinal
 /// `e.ordinal` and hint `hint`), by ordinal if `by_ordinal`.
 fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: bool) -> Member {
-    // By ordinal (NONAME, or an ordinal given), or by the name as is
-    // (x64's names aren't decorated; x86's are undecorated by link.exe: to
-    // do with x86).
-    let (name_type, ordinal_or_hint) = if e.noname || by_ordinal {
-        (0u16, e.ordinal.unwrap_or(0))
-    } else if e.export_as.is_some() {
-        (4u16, hint)
+    // By ordinal (NONAME, or an ordinal given), or by name: as it is, or
+    // undecorated (x86's `_f`, `_f@4`; an undecorated name's match).
+    let name_type = if e.noname || by_ordinal {
+        0u16
     } else {
-        (1u16, hint)
+        crate::exports::name_type(e)
+    };
+    let ordinal_or_hint = if name_type == 0 {
+        e.ordinal.unwrap_or(0)
+    } else {
+        hint
     };
     let kind: u16 = if e.data { 1 } else { 0 };
+    // The symbol programs refer to: the exported name, decorated as the
+    // symbol it was found as.
+    let symbol = crate::exports::import_symbol(e);
     let mut names = Vec::new();
-    // The symbol programs refer to is the exported name.
-    names.extend_from_slice(e.name.as_bytes());
+    names.extend_from_slice(symbol.as_bytes());
     names.push(0);
     names.extend_from_slice(dll.as_bytes());
     names.push(0);
@@ -310,15 +320,15 @@ fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: 
     data.extend_from_slice(&ordinal_or_hint.to_le_bytes());
     data.extend_from_slice(&(kind | (name_type << 2)).to_le_bytes());
     data.extend_from_slice(&names);
-    let mut symbols = vec![[b"__imp_".as_slice(), e.name.as_bytes()].concat()];
+    let mut symbols = vec![[b"__imp_".as_slice(), symbol.as_bytes()].concat()];
     if !e.data {
-        symbols.push(e.name.as_bytes().to_vec());
+        symbols.push(symbol.as_bytes().to_vec());
     }
     Member {
         name: dll.to_owned(),
         data,
         symbols,
-        key: e.name.as_bytes().to_vec(),
+        key: symbol.into_bytes(),
     }
 }
 

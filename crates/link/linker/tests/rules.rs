@@ -3231,6 +3231,7 @@ fn output_lines(dir: &Path, words: &[&str]) -> Vec<String> {
 
 /// Links `words` (options as given; other words inputs, named as [`input`]
 /// names them): the outcome, with a repro case's lines.
+#[cfg(windows)]
 fn link_outcome(dir: &Path, words: &[String]) -> link::Outcome {
     let argv = words.iter().map(|w| {
         if w.starts_with('/') {
@@ -3463,6 +3464,7 @@ fn cet_options_are_extended_dll_characteristics() {
 /// `link.rsp`'s lines, from its bytes: UTF-16LE with a byte-order mark,
 /// each argument quoted on a line ending CR LF (link.exe's form, checked
 /// whole).
+#[cfg(windows)]
 fn response_lines(bytes: &[u8]) -> Vec<String> {
     assert_eq!(bytes[..2], [0xFF, 0xFE], "a byte-order mark");
     let units: Vec<u16> = bytes[2..]
@@ -3501,6 +3503,8 @@ fn response_lines(bytes: &[u8]) -> Vec<String> {
 /// `env.setting`; its lines said as link.exe says them. Made only for the
 /// output `/LINKREPROTARGET` names; made when the link fails; LNK1144 (and
 /// no link) when the directory doesn't exist.
+// (Windows paths: `link.rsp` names its files `.\x`, as link.exe's.)
+#[cfg(windows)]
 #[test]
 fn a_repro_case_is_link_exes() {
     let dir = scratch("linkrepro");
@@ -3638,6 +3642,8 @@ fn a_repro_case_is_link_exes() {
 /// in lower case, as link.exe writes it); `/PDBMAP` read: the type server
 /// at `from` read from `to`. `/LINKREPROFULLPATHRSP`: the inputs' full
 /// paths, and (as a case is made too) each type server's map to itself.
+// (Windows paths: `link.rsp` names its files `.\x`, as link.exe's.)
+#[cfg(windows)]
 #[test]
 fn a_type_server_is_mapped_to_its_copy() {
     let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff");

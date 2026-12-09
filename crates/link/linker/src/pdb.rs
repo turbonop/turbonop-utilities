@@ -185,9 +185,29 @@ enum Types {
 /// A file's path as link.exe names a module's object or library: absolute,
 /// its separators as the system writes them (`LIB`'s
 /// `...\Windows Kits\10\\lib\...`, as vcvars sets it, and a relative
-/// `libs/x.lib` become what `GetFullPathNameW` makes of them).
+/// `libs/x.lib` become what `GetFullPathNameW` makes of them). Elsewhere
+/// its `.` and `..` are taken away as `GetFullPathNameW` takes them, by
+/// the words alone (`std::path::absolute` keeps them off Windows).
 fn full_path(path: &str) -> String {
-    std::path::absolute(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned())
+    let Ok(p) = std::path::absolute(path) else {
+        return path.to_owned();
+    };
+    #[cfg(not(windows))]
+    let p = {
+        use std::path::Component;
+        let mut r = std::path::PathBuf::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    r.pop();
+                }
+                c => r.push(c),
+            }
+        }
+        r
+    };
+    p.to_string_lossy().into_owned()
 }
 
 /// The library a member's file name (`x.lib(member.obj)`) names: the

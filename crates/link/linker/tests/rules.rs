@@ -3441,15 +3441,6 @@ fn output_lines(dir: &Path, words: &[&str]) -> Vec<String> {
     let argv = words.iter().map(|w| {
         if w.starts_with('/') {
             (*w).to_owned()
-}
-
-/// Links `words` (options as given; other words inputs, named as [`input`]
-/// names them): the outcome, with a repro case's lines.
-#[cfg(windows)]
-fn link_outcome(dir: &Path, words: &[String]) -> link::Outcome {
-    let argv = words.iter().map(|w| {
-        if w.starts_with('/') {
-            w.clone()
         } else {
             input(dir, w)
         }
@@ -3670,6 +3661,22 @@ fn cet_options_are_extended_dll_characteristics() {
         [(13, 0), (16, 0), (20, 2)]
     );
     assert_eq!(entries(&["/CETDYNAMICAPISINPROC:NO"]), [(13, 0), (16, 0)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Links `words` (options as given; other words inputs, named as [`input`]
+/// names them): the outcome, with a repro case's lines.
+#[cfg(windows)]
+fn link_outcome(dir: &Path, words: &[String]) -> link::Outcome {
+    let argv = words.iter().map(|w| {
+        if w.starts_with('/') {
+            w.clone()
+        } else {
+            input(dir, w)
+        }
+    });
+    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+    let mut diags = Vec::new();
     let config = config::parse(&words, &mut diags);
     assert!(diags.is_empty(), "{diags:?}");
     link::link(config)

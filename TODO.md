@@ -2278,12 +2278,12 @@ same but for the PDB's GUID, age, and name.
   needs link.exe's.
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
-  other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), the "Creating
-  library X and object Y" message, `/INCREMENTAL`'s padding (it links
+  other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links
   fully),
   `/WHOLEARCHIVE`, the order link.exe reports unresolved symbols in (by
   name, or the symbol table's?), the rest of its messages' wording
-  (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4044, 4088),
+  (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4088,
+  "Creating library"),
   `/MERGE` cycles' error (LNK1145, found so far: `.text=.text` and `.rdata=.text .text=.rdata` are
   errors, for `.text`; `.text=.rdata .rdata=.x .x=.text` is, for `.x`; `.x=.text .text=.y .y=.x`
   isn't, `.text` going to `.x`; cycles of absent sections aren't; plus LNK4254 for

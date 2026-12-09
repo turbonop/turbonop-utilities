@@ -3092,3 +3092,131 @@ fn a_dll_with_nothing_live_counts_in_the_import_sort() {
     assert_eq!(alone[0].1, ["B1", "B2", "B3", "B4", "B5", "B0"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Links `words` in `dir` (to `dir/out.img`, or `dir/out.dll` with
+/// `/DLL`): its output's lines, as link.exe would write them.
+fn output_lines(dir: &Path, words: &[&str]) -> Vec<String> {
+    let argv = words.iter().map(|w| {
+        if w.starts_with('/') {
+            (*w).to_owned()
+        } else {
+            input(dir, w)
+        }
+    });
+    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+    let mut diags = Vec::new();
+    let mut config = config::parse(&words, &mut diags);
+    let name = if config.dll { "out.dll" } else { "out.img" };
+    config.out = Some(PathBuf::from(input(dir, name)));
+    link::link(config)
+        .diagnostics
+        .iter()
+        .map(turbonop_linker::resolve::LinkError::line)
+        .collect()
+}
+
+/// link.exe's messages, line for line (link.exe 14.52):
+/// - An unresolved symbol is LNK2019 "referenced in function" by its
+///   first reference, in the sections' order, when that is in a function;
+///   otherwise LNK2001, though a function refers to it later (a table of
+///   functions in `.rdata` before the code: cl's order).
+/// - `/FORCE:MULTIPLE`: each symbol defined again is LNK4006, and the image
+///   made says LNK4088, last.
+/// - A DLL's import library and export object: "Creating library x.lib
+///   and object x.exp" (or the one of them made), before LNK4088.
+#[test]
+fn link_exes_messages() {
+    let dir = scratch("messages");
+    // `b` referred to at 0 (before any function) and from main, at 0x11.
+    let mut text = vec![0u8; 0x20];
+    text[0x10] = 0xE8;
+    text[0x15] = 0xC3;
+    let first_from_data = object(
+        &text,
+        &[(0, 1, 1), (0x11, 1, 4)],
+        &[Sym("main", 1), Sym("b", 0)],
+    );
+    // With main at 0, the first reference is in it.
+    let mut text = vec![0u8; 0x20];
+    text[0] = 0xE8;
+    text[5] = 0xC3;
+    let first_from_code = object(
+        &text,
+        &[(1, 1, 4), (0x10, 1, 1)],
+        &[Sym("main", 1), Sym("b", 0)],
+    );
+    // (main at 0x10: a symbol's value.)
+    let first_from_data = {
+        let mut o = first_from_data;
+        let symbols = u32_at(&o, 8) as usize;
+        o[symbols + 8..symbols + 12].copy_from_slice(&0x10u32.to_le_bytes());
+        o
+    };
+    std::fs::write(dir.join("data.obj"), first_from_data).unwrap();
+    std::fs::write(dir.join("code.obj"), first_from_code).unwrap();
+    let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+    let with = |more: &[&str]| -> Vec<String> {
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        output_lines(&dir, &words)
+    };
+    assert_eq!(
+        with(&["data.obj"])[0],
+        "data.obj : error LNK2001: unresolved external symbol b"
+    );
+    assert_eq!(
+        with(&["code.obj"])[0],
+        "code.obj : error LNK2019: unresolved external symbol b referenced in function main"
+    );
+    // /FORCE:MULTIPLE, in a DLL with an export.
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    std::fs::write(dir.join("two.obj"), defining("f")).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/NOENTRY",
+            "/EXPORT:f",
+            "/FORCE:MULTIPLE",
+            "one.obj",
+            "two.obj",
+        ],
+    );
+    let out = input(&dir, "out");
+    assert_eq!(
+        lines,
+        [
+            "two.obj : warning LNK4006: f already defined in one.obj; second definition ignored"
+                .to_owned(),
+            format!("   Creating library {out}.lib and object {out}.exp"),
+            "out.dll : warning LNK4088: image being generated due to /FORCE option; image may not run"
+                .to_owned(),
+        ]
+    );
+    // Without the export object, or the import library.
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/NOENTRY",
+            "/EXPORT:f",
+            "/NOEXP",
+            "one.obj",
+        ],
+    );
+    assert_eq!(lines, [format!("   Creating library {out}.lib")]);
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/NOENTRY",
+            "/EXPORT:f",
+            "/NOIMPLIB",
+            "one.obj",
+        ],
+    );
+    assert_eq!(lines, [format!("   Creating object {out}.exp")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

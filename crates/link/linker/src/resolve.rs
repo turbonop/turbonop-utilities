@@ -60,6 +60,20 @@ impl LinkError {
         }
     }
 
+    /// [`LinkError::code`] of a note: a line of the link's output, not a
+    /// diagnostic (link.exe's "Creating library ..."), written as it is.
+    pub const NOTE: u32 = u32::MAX;
+
+    /// A note ([`LinkError::NOTE`]): `line`, as it is written.
+    pub(crate) fn note(line: String) -> LinkError {
+        LinkError {
+            code: LinkError::NOTE,
+            message: line,
+            warning: true,
+            source: None,
+        }
+    }
+
     pub(crate) fn warning(code: u32, message: String) -> LinkError {
         LinkError {
             code,
@@ -80,6 +94,9 @@ impl LinkError {
     /// the number (1xxx fatal, 4xxx a warning, others errors: `/FORCE`'s
     /// unresolved symbols are still errors; `/WX`'s LNK1218 an error).
     pub fn line(&self) -> String {
+        if self.code == LinkError::NOTE {
+            return self.message.clone();
+        }
         let source = self.source.as_deref().unwrap_or("LINK");
         let kind = match self.code {
             1218 => "error",
@@ -529,6 +546,9 @@ struct Linker {
     mismatch_keys: Map<String, (String, String)>,
     /// How many files' /FAILIFMISMATCH values didn't match (LNK2038).
     mismatches: usize,
+    /// Whether `/FORCE` let a problem through (LNK4088 once the image is
+    /// made): a multiply defined symbol's.
+    forced: bool,
     /// /DISALLOWLIB's libraries: the name's stem (lower case, no `.lib`),
     /// as written, by which file, and whether LNK4098 was said for it.
     disallowed: Vec<(String, String, String, bool)>,
@@ -968,9 +988,6 @@ impl Linker {
     }
 
     fn duplicate(&mut self, g: u32, file: &str) {
-        if self.config.force_multiple {
-            return;
-        }
         let name = String::from_utf8_lossy(self.globals[g as usize].name).into_owned();
         let first = match self.globals[g as usize].def {
             Def::Section { file, .. } | Def::Common { file, .. } => {
@@ -982,6 +999,16 @@ impl Linker {
             Some(f) => format!("{name} already defined in {f}"),
             None => format!("{name} already defined"),
         };
+        // (With /FORCE:MULTIPLE, link.exe's warning; the image is made,
+        // LNK4088 says.)
+        if self.config.force_multiple {
+            self.forced = true;
+            self.errors.push(
+                LinkError::warning(4006, format!("{message}; second definition ignored"))
+                    .about(file),
+            );
+            return;
+        }
         self.errors
             .push(LinkError::error(2005, message).about(file));
     }
@@ -2104,6 +2131,7 @@ pub fn resolve_with(
         mismatch_keys: Map::default(),
         disallowed: Vec::new(),
         mismatches: 0,
+        forced: false,
     };
     // (A PDB's: its objects' type records touched as they load, while
     // resolution leaves most processors idle.)
@@ -2428,7 +2456,7 @@ pub fn resolve_with(
             _ => None,
         })
         .collect();
-    let mut forced = false;
+    let mut forced = l.forced;
     let mut unresolved = Vec::new();
     for (i, g) in l.globals.iter().enumerate() {
         if g.alias_only && !alias_targets.contains(&crate::n32(i)) {
@@ -2592,9 +2620,10 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
                     _ => None,
                 })
                 .max_by_key(|&(v, _)| v);
-            if let Some((_, name)) = f {
-                return Some(String::from_utf8_lossy(name).into_owned());
-            }
+            // (The first reference decides, in the sections' order: one
+            // from data (a table of functions) is LNK2001's, though a
+            // function refers to it later.)
+            return f.map(|(_, name)| String::from_utf8_lossy(name).into_owned());
         }
     }
     None

@@ -1251,6 +1251,70 @@ pub fn types_of(
     }
 }
 
+/// Each input section's contents' CRC, as link.exe gives its section
+/// contribution (`inputs`: (file, section), the file `u32::MAX` for what the
+/// linker makes, whose CRC is 0), on every core.
+///
+/// Without `/OPT:ICF`, the PDB's CRC-32 of the section's bytes as the object
+/// has them (before relocation; [`turbonop_core::crc32::update`] from 0, no
+/// inversion; uninitialized data's 0), but 0 for an assembler's object
+/// (MASM's: libcmt's chkstk.obj). With it, what ICF hashed instead:
+/// the object's own checksum of the section (the low half of its `.chks64`
+/// entry: the first 8 bytes of the contents' SHA-256, which MSVC writes),
+/// else, for a section ICF may fold (but a function's associated data
+/// other than its unwind data: LLVM's exception tables), the first 4 bytes
+/// of the contents' SHA-256, and 0 for the rest (link.exe hashes nothing
+/// else).
+fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
+    let icf = r.config.icf();
+    // (Each object's `.chks64` section, if it has one: found once.)
+    let checksums: Vec<Option<&[u8]>> = if icf {
+        turbonop_par::map_range(r.files.len(), 64, |f| match &r.files[f].kind {
+            FileKind::Object { object, .. } => object
+                .sections
+                .iter()
+                .find(|s| s.name == b".chks64")
+                .map(|s| s.data),
+            FileKind::Import { .. } => None,
+        })
+    } else {
+        Vec::new()
+    };
+    turbonop_par::map_balanced(inputs, 256, |&(f, s)| {
+        let Some(FileKind::Object { object, .. }) = r.files.get(f as usize).map(|x| &x.kind) else {
+            return 0;
+        };
+        let Some(sec) = object.sections.get(s as usize) else {
+            return 0;
+        };
+        if !icf {
+            // (An assembler's object: none.)
+            return if crate::icf::is_compiled(object) {
+                turbonop_core::crc32::update(0, sec.data)
+            } else {
+                0
+            };
+        }
+        if let Some(Some(c)) = checksums.get(f as usize) {
+            let at = 8 * s as usize;
+            return c
+                .get(at..at + 4)
+                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        }
+        // (Not a function's other associated data, its exception tables in
+        // .rdata: only its code and unwind data.)
+        let associated_data = matches!(sec.comdat, Some((Selection::Associative(_), _)))
+            && sec.characteristics & scn::MEM_EXECUTE == 0
+            && !sec.name.starts_with(b".xdata");
+        if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
+            use sha2::Digest;
+            let h = sha2::Sha256::digest(sec.data);
+            return u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
+        }
+        0
+    })
+}
+
 /// A file's module's name and object name, as its PDB names them: a
 /// library member's, the member and the library; an object's, its path.
 fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
@@ -1896,6 +1960,9 @@ pub fn build(
     // 6. Section contributions, by section and offset; each module's
     // first.
     let mut contribs = Vec::new();
+    // (Each input section's, for its contents' CRC: worked out below, on
+    // every core.)
+    let mut inputs: Vec<(u32, u32)> = Vec::new();
     for (i, sec) in l.sections.iter().enumerate() {
         let section = u16::try_from(i + 1).unwrap_or(u16::MAX);
         for &c in &sec.chunks {
@@ -1933,6 +2000,10 @@ pub fn build(
                 }
                 _ => chunk.size,
             };
+            inputs.push(match chunk.kind {
+                ChunkKind::Input(f, s) => (f, s),
+                _ => (u32::MAX, 0),
+            });
             contribs.push(Contrib {
                 section,
                 offset: chunk.rva - sec.rva,
@@ -1943,6 +2014,9 @@ pub fn build(
                 reloc_crc: 0,
             });
         }
+    }
+    for (c, crc) in contribs.iter_mut().zip(data_crcs(r, &inputs)) {
+        c.data_crc = crc;
     }
     for c in &contribs {
         if let Some((info, _)) = modules.get_mut(usize::from(c.module))
@@ -2855,9 +2929,30 @@ pub fn build_patch(
     // changed: where, the size before and now.)
     // (Each changed section's, by where it was: where it is, its size and
     // characteristics now.)
-    let mut sizes: turbonop_hash::Map<u32, (u32, u32, u32)> = turbonop_hash::Map::default();
-    // (Added sections' contributions: RVA, size, characteristics, module.)
-    let mut added_contribs: Vec<(u32, u32, u32, u16)> = Vec::new();
+    // (And each one's contents' CRC: see `data_crcs`; an incremental link
+    // folds nothing.)
+    let mut sizes: turbonop_hash::Map<u32, (u32, u32, u32, u32)> = turbonop_hash::Map::default();
+    // (Added sections' contributions: RVA, size, characteristics, module,
+    // CRC.)
+    let mut added_contribs: Vec<(u32, u32, u32, u16, u32)> = Vec::new();
+    // (The changed objects' sections' CRCs, on every core.)
+    let crcs: Vec<Vec<u32>> = turbonop_par::map_balanced(&files[..changed], 1, |file| {
+        let FileKind::Object { object, .. } = &file.kind else {
+            return Vec::new();
+        };
+        let compiled = crate::icf::is_compiled(object);
+        object
+            .sections
+            .iter()
+            .map(|sec| {
+                if compiled {
+                    turbonop_core::crc32::update(0, sec.data)
+                } else {
+                    0
+                }
+            })
+            .collect()
+    });
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     let mut added_modules = 0usize;
     for (f, file) in files.iter().enumerate().take(changed) {
@@ -2880,13 +2975,14 @@ pub fn build_patch(
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(p) = places[s] {
                 // (Added: a contribution of its own, after.)
+                let crc = crcs[f].get(s).copied().unwrap_or(0);
                 if patcher.last.places.get(&ids[s]).is_none() {
-                    added_contribs.push((p.rva, sec.size, sec.characteristics, m));
+                    added_contribs.push((p.rva, sec.size, sec.characteristics, m, crc));
                     continue;
                 }
                 // (By where it was: a moved one's contribution moves.)
                 let was = patcher.last.places.get(&ids[s]).unwrap_or(p);
-                sizes.insert(was.rva, (p.rva, sec.size, sec.characteristics));
+                sizes.insert(was.rva, (p.rva, sec.size, sec.characteristics, crc));
                 if was.rva == p.rva && p.size != sec.size {
                     resized.push((p.rva, p.size, sec.size));
                 }
@@ -2948,7 +3044,7 @@ pub fn build_patch(
                 .ok_or("an added thunk outside every section")?;
             let at = (crate::n16(k + 1), rva - sec.rva);
             thunk_symbols(&mut s, codeview_cpu(machine), dll, at, 6, thunk, m);
-            added_contribs.push((*rva, 6, sec.characteristics, m));
+            added_contribs.push((*rva, 6, sec.characteristics, m, 0));
         }
         let info = ModuleInfo {
             name,
@@ -3014,14 +3110,15 @@ pub fn build_patch(
             let mut offset = u32::try_from(c.offset.get()).unwrap_or(0);
             let size = u32::try_from(c.size.get()).unwrap_or(0);
             let module = c.module_index.get();
-            let (now, characteristics) = match sizes.get(&(section_rva(section) + offset)) {
-                Some(&(rva, now, chars)) if fresh.contains_key(&usize::from(module)) => {
+            let (now, characteristics, data_crc) = match sizes.get(&(section_rva(section) + offset))
+            {
+                Some(&(rva, now, chars, crc)) if fresh.contains_key(&usize::from(module)) => {
                     if let Some((s, o)) = section_of(rva) {
                         (section, offset) = (s, o);
                     }
-                    (now, chars)
+                    (now, chars, crc)
                 }
-                _ => (size, c.characteristics.get()),
+                _ => (size, c.characteristics.get(), c.data_crc.get()),
             };
             Contrib {
                 section,
@@ -3029,7 +3126,7 @@ pub fn build_patch(
                 size: now,
                 characteristics,
                 module,
-                data_crc: c.data_crc.get(),
+                data_crc,
                 reloc_crc: c.reloc_crc.get(),
             }
         })
@@ -3052,7 +3149,7 @@ pub fn build_patch(
                     .any(|r| r.0 == section_rva(c.section) + c.offset))
         });
     }
-    for &(rva, size, characteristics, module) in &added_contribs {
+    for &(rva, size, characteristics, module, data_crc) in &added_contribs {
         let (section, offset) = section_of(rva).ok_or("an added section outside every section")?;
         contribs.push(Contrib {
             section,
@@ -3060,7 +3157,7 @@ pub fn build_patch(
             size,
             characteristics,
             module,
-            data_crc: 0,
+            data_crc,
             reloc_crc: 0,
         });
     }

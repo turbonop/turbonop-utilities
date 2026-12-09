@@ -80,6 +80,96 @@ pub struct Folds {
     pub leaders: Map<(u32, u32), u32>,
 }
 
+/// Whether an associative section is bookkeeping, not part of what its
+/// COMDAT is: debug information and /GUARD's tables.
+fn is_bookkeeping(name: &[u8]) -> bool {
+    name.starts_with(b".debug")
+        || matches!(
+            name,
+            b".gfids$y" | b".giats$y" | b".gljmp$y" | b".gehcont$y"
+        )
+}
+
+/// Whether an object is a compiler's (C or C++, by its `@comp.id`, or one
+/// that doesn't say: LLVM's), not an assembler's (MASM's).
+pub(crate) fn is_compiled(object: &crate::object::Object) -> bool {
+    object
+        .comp_id
+        .is_none_or(|id| (0x104..=0x109).contains(&(id >> 16)))
+}
+
+/// Whether file `f`'s section `s` is one `/OPT:ICF` may fold (if it is in
+/// the image): a read-only COMDAT of code, unwind data or a vtable, or a
+/// read-only section associated with one. (The PDB's section contributions
+/// carry these sections' hashes: see `pdb::data_crcs`.)
+pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
+    let FileKind::Object { object, .. } = &r.files[f].kind else {
+        return false;
+    };
+    let Some(sec) = object.sections.get(s) else {
+        return false;
+    };
+    let Some((selection, _)) = sec.comdat else {
+        return false;
+    };
+    // Only the C/C++ compiler's code folds (link.exe keeps an assembler's
+    // functions apart, as identical as they are: libvcruntime's
+    // __NLG_Dispatch2 and __NLG_Return2; their unwind data still folds).
+    let c = sec.characteristics;
+    let read_only = c & scn::MEM_WRITE == 0;
+    let code = c & scn::MEM_EXECUTE != 0 && is_compiled(object);
+    // Unwind data folds too (link.exe shares identical .xdata); other data
+    // doesn't (link.exe keeps every constant apart: .00cfg's pointers,
+    // `static const` objects).
+    let unwind = sec.name.starts_with(b".xdata");
+    if let Selection::Associative(_) = selection {
+        // Associative code folds too (C++ EH funclets, .text$x, as link.exe
+        // folds them), and so does a function's other read-only data (its
+        // C++ EH FuncInfo, in .rdata: libucrt's $cppxdata$__acrt_getptd_head
+        // folds into an identical one, though the functions don't), but not
+        // its .pdata entry, debug information or /GUARD's tables.
+        // Of its data, only what defines a C++ EH `FuncInfo` (`$cppxdata$`)
+        // or a vtable (`??_7`) does.
+        let executable = c & scn::MEM_EXECUTE != 0;
+        let labelled = || {
+            object.symbols.iter().any(|sym| {
+                matches!(
+                    sym.kind,
+                    SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }
+                        if section as usize == s
+                ) && (sym.name.starts_with(b"$cppxdata$") || sym.name.starts_with(b"??_7"))
+            })
+        };
+        return read_only
+            && !is_bookkeeping(sec.name)
+            && sec.name != b".pdata"
+            && !(executable && !code)
+            && (executable || unwind || labelled());
+    }
+    // Of other read-only data, only vtables (a COMDAT named `??_7`) and the
+    // generated code's constants (below): link.exe folds identical ones
+    // (LLVM's CheckAllNode's and CheckAnyNode's, whose destructors fold),
+    // and no other constant (not `??_8`, `??_R`, `??_C`, `?x@@3QBHB`,
+    // however identical).
+    let leader = object
+        .comdat_leaders
+        .get(s)
+        .and_then(|&l| object.symbols.get(l as usize))
+        .map_or(&b""[..], |sym| sym.name);
+    let vtable = leader.starts_with(b"??_7");
+    // (Nor a dynamic initializer or atexit destructor, `??__E` and `??__F`,
+    // whatever its group: link.exe folds none of LLVM's two thousand.)
+    let dynamic = leader.starts_with(b"??__E") || leader.starts_with(b"??__F");
+    // But the generated code's constants fold unless the back end says
+    // their address is taken (`CodeGen6`'s second output: a table only read
+    // through folds, one whose address escapes doesn't).
+    let generated = r.files[f].name == crate::resolve::LTCG_FILE;
+    let loose = generated
+        && c & scn::CNT_INITIALIZED_DATA != 0
+        && !r.ltcg_address_taken.get(s).copied().unwrap_or(true);
+    read_only && (code || unwind || vtable || loose) && !dynamic
+}
+
 /// The sections `/OPT:ICF` folds. `live` says which sections are in the
 /// image.
 pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
@@ -113,7 +203,6 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         let compiled = object
             .comp_id
             .is_none_or(|id| (0x104..=0x109).contains(&(id >> 16)));
-        let generated = r.files[f].name == crate::resolve::LTCG_FILE;
         // The sections that define a C++ EH `FuncInfo` (`$cppxdata$`) or a
         // vtable (`??_7`): of associative data, only such sections fold (and
         // let their functions fold). Found when first needed.
@@ -187,29 +276,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 candidates.push(crate::n32(s));
                 continue;
             }
-            // Of other read-only data, only vtables (a COMDAT named `??_7`)
-            // and the generated code's constants (below):
-            // link.exe folds identical ones (LLVM's CheckAllNode's and
-            // CheckAnyNode's, whose destructors fold), and no other constant
-            // (not `??_8`, `??_R`, `??_C`, `?x@@3QBHB`, however identical).
-            let leader = object
-                .comdat_leaders
-                .get(s)
-                .and_then(|&l| object.symbols.get(l as usize))
-                .map_or(&b""[..], |sym| sym.name);
-            let vtable = leader.starts_with(b"??_7");
-            // (Nor a dynamic initializer or atexit destructor, `??__E` and
-            // `??__F`, whatever its group: link.exe folds none of LLVM's
-            // two thousand.)
-            let dynamic = leader.starts_with(b"??__E") || leader.starts_with(b"??__F");
-            // But the generated code's constants fold unless the back end
-            // says their address is taken (`CodeGen6`'s second output: a
-            // table only read through folds, one whose address escapes
-            // doesn't).
-            let loose = generated
-                && c & scn::CNT_INITIALIZED_DATA != 0
-                && !r.ltcg_address_taken.get(s).copied().unwrap_or(true);
-            if read_only && (code || unwind || vtable || loose) && !dynamic {
+            if is_candidate(r, f, s) {
                 candidates.push(crate::n32(s));
             }
         }

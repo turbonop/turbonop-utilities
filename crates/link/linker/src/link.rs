@@ -703,25 +703,24 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         (layout, written, pdb, ilk, map_body)
     });
     // A .CRT section in the image (not merged into .rdata, as the CRT's
-    // directives merge it): LNK4210, about the first object in it.
+    // directives merge it): LNK4210, about each object in it, in the
+    // order of its contributions (its groups by name), as link.exe's.
     if let Some(crt) = layout.sections.iter().find(|s| s.name == b".CRT") {
-        let first = crt
-            .chunks
-            .iter()
-            .find_map(|&c| match layout.chunks[c as usize].kind {
-                crate::layout::ChunkKind::Input(f, _) => {
-                    Some(resolved.files[f as usize].name.clone())
-                }
-                _ => None,
-            });
-        out.diagnostics.push(LinkError {
-            code: 4210,
-            message:
-                ".CRT section exists; there may be unhandled static initializers or terminators"
-                    .to_owned(),
-            warning: true,
-            source: first,
-        });
+        let mut said: Vec<u32> = Vec::new();
+        for &c in &crt.chunks {
+            if let crate::layout::ChunkKind::Input(f, _) = layout.chunks[c as usize].kind
+                && !said.contains(&f)
+            {
+                said.push(f);
+                out.diagnostics.push(LinkError {
+                    code: 4210,
+                    message: ".CRT section exists; there may be unhandled static initializers or terminators"
+                        .to_owned(),
+                    warning: true,
+                    source: Some(resolved.files[f as usize].name.clone()),
+                });
+            }
+        }
     }
     // `/SECTION` naming a section the image hasn't: LNK4039.
     for attributes in &resolved.config.sections {

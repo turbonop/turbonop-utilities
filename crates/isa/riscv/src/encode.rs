@@ -4,7 +4,7 @@
 
 use turbonop_isa::{Encode, EncodeError, Fixup, Lengths, Resolver, Symbolizer};
 use turbonop_tablegen::encode::{self as engine, Address, MachineOperand, Rules};
-use turbonop_tablegen::{Build, Instruction, Operand};
+use turbonop_tablegen::{Build, Instruction, Operand, Reg};
 
 use crate::{EncodedInstruction, Features, Opcode, RiscV, opcodes as op, tables};
 
@@ -270,9 +270,32 @@ impl RiscV {
             if !fits {
                 continue;
             }
+            // (Tied either way: `c.addi`'s destination is its source.)
             for (k, op) in from.ops.iter().enumerate() {
-                if ops[k].is_none() {
-                    ops[k] = op.tied.and_then(|j| ops.get(usize::from(j)).copied().flatten());
+                if let Some(j) = op.tied.map(usize::from) {
+                    match (ops[k], ops.get(j).copied().flatten()) {
+                        (None, Some(o)) => ops[k] = Some(o),
+                        (Some(o), None) if j < ops.len() => ops[j] = Some(o),
+                        _ => {}
+                    }
+                }
+            }
+            // (And those no field holds: their one value.)
+            for (k, op) in from.ops.iter().enumerate() {
+                if ops[k].is_none()
+                    && let Some(kind) = t.kinds.get(usize::from(op.kind))
+                {
+                    let file = kind
+                        .class
+                        .and_then(|c| t.classes.get(usize::from(c)))
+                        .map(|c| c.file);
+                    ops[k] = match (kind.decode, file) {
+                        (turbonop_tablegen::Decode::RegSingle(n), Some(file)) => {
+                            u8::try_from(n).ok().map(|n| MachineOperand::Register(Reg::new(file, n)))
+                        }
+                        (turbonop_tablegen::Decode::Fixed(v), _) => Some(MachineOperand::Immediate(v)),
+                        _ => None,
+                    };
                 }
             }
             let mut operands = [MachineOperand::Immediate(0); turbonop_tablegen::MAX_OPERANDS];

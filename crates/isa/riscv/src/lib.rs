@@ -109,6 +109,12 @@ impl EncodedInstruction {
 }
 
 impl Opcode {
+    /// The opcode numbered `index` (a [`turbonop_isa::Opcode::index`]), if
+    /// one is.
+    pub fn from_index(index: u16) -> Option<Opcode> {
+        (usize::from(index) < tables::TARGET.instructions.len()).then_some(Opcode(index))
+    }
+
     /// Its name in LLVM's records (`ADDI`, `C_ADDI`).
     pub fn name(self) -> &'static str {
         tables::TARGET.instructions[usize::from(self.0)].name()

@@ -244,6 +244,17 @@ pub(crate) const DEXT_DINS: [(Opcode, [Opcode; 3]); 2] = [
 ];
 
 impl Opcode {
+    /// The opcode numbered `index` (MIPS's from 0, microMIPS's from
+    /// 0x8000), if one is.
+    pub fn from_index(index: u16) -> Option<Opcode> {
+        let t = if index & MICROMIPS != 0 {
+            &micromips::TARGET
+        } else {
+            &tables::TARGET
+        };
+        (usize::from(index & !MICROMIPS) < t.instructions.len()).then_some(Opcode(index))
+    }
+
     fn inst(self) -> &'static Inst {
         let t = if self.0 & MICROMIPS != 0 {
             &micromips::TARGET

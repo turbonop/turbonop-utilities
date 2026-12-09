@@ -733,6 +733,33 @@ lists every COFF group with its address and size) and by experiment:
   - A patch relink keeps the last PDB's `/src/` streams if every file's
     bytes are as they were. Otherwise it links in full; a changed list
     is a changed command line.
+- **The PDB's modules** are as link.exe 14.52 makes them: one per
+  module name and object name.
+  - Objects of one name in one library are one module, where the first
+    was loaded. Its records are theirs one after another. This covers an
+    import library's descriptor, null descriptor and null thunk objects,
+    each named for the DLL.
+  - Those objects' `.debug$S` are C11 (signature 2: records with no
+    subsections) with `S_OBJNAME_ST` and `S_COMPILE2_ST`. They are
+    written as `S_OBJNAME` and `S_COMPILE2`, their names NUL-terminated.
+  - Objects whose later members bring more than symbols (lines, file
+    checksums) or other types each keep a module of their own. Such an
+    object is never copied from the last PDB, and a patch relink that
+    changes one links in full.
+  - The import tables' contributions are their pieces, as link.exe
+    lists them:
+    - `Import:<dll>` has each import's lookup and address entries
+      (`0xC0401040`), its hint/name (`0xC0201040`) and its thunk
+      (`0x60101020`).
+    - The DLL's module (its descriptor objects') has its directory
+      entry, its name, and its tables' terminators, with those objects'
+      sections' characteristics.
+    - The null directory entry belongs to the null import descriptor's
+      module.
+  - A DLL with no descriptor object loaded gets a module made for it,
+    after the objects'. The DLL modules made this way and the `Import:`
+    modules follow the import directory's order. A Rust program's
+    `Import:` modules still differ; see TODO.md.
 - **The export object** (`.exp`, `crates/link/linker/src/exp.rs`) is
   link.exe's byte for byte but the linker's own path in `S_ENVBLOCK`
   (and the lengths and offsets it moves): an x64 object stamped

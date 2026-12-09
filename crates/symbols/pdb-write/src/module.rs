@@ -112,6 +112,15 @@ impl ModuleStream {
                 let ti = u32::from_le_bytes([rec[o], rec[o + 1], rec[o + 2], rec[o + 3]]);
                 put32(&mut rec, o, map(ti, r.id));
             }
+            // An old object's records with length-prefixed names (an
+            // import library's descriptor objects': C11's S_OBJNAME_ST and
+            // S_COMPILE2_ST) become those with NUL-terminated ones, as
+            // link.exe writes them.
+            let (kind, rec) = match st_to_sz(kind, &rec) {
+                Some(r) => (u16::from_le_bytes([r[2], r[3]]), r),
+                None => (kind, rec),
+            };
+            let mut rec = rec;
             // A procedure named by its id (S_GPROC32_ID) becomes one named
             // by its type, and S_PROC_ID_END an S_END, as link.exe writes
             // them (DIA reads only those).
@@ -231,6 +240,31 @@ impl ModuleStream {
         out.extend_from_slice(&0u32.to_le_bytes());
         out
     }
+}
+
+/// `rec` (a whole record of `kind`), its length-prefixed name made
+/// NUL-terminated, if it is one link.exe converts: `S_OBJNAME_ST` (its
+/// signature, then its name) as `S_OBJNAME`, `S_COMPILE2_ST` (flags,
+/// machine, six version numbers, then its version string) as
+/// `S_COMPILE2`.
+fn st_to_sz(kind: u16, rec: &[u8]) -> Option<Vec<u8>> {
+    let (fixed, now) = match kind {
+        S_OBJNAME_ST => (4, S_OBJNAME),
+        S_COMPILE2_ST => (18, S_COMPILE2),
+        _ => return None,
+    };
+    let body = rec.get(4..)?;
+    let n = usize::from(*body.get(fixed)?);
+    let name = body.get(fixed + 1..fixed + 1 + n)?;
+    let mut out = Vec::with_capacity(4 + fixed + n + 1);
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&now.to_le_bytes());
+    out.extend_from_slice(&body[..fixed]);
+    out.extend_from_slice(name);
+    out.push(0);
+    let l = u16::try_from(out.len() - 2).ok()?;
+    out[..2].copy_from_slice(&l.to_le_bytes());
+    Some(out)
 }
 
 /// `S_PROCREF` (or `S_LPROCREF`) for a procedure record `rec` at `offset`

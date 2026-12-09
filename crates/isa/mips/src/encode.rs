@@ -356,7 +356,8 @@ impl Rules for Mips {
             && Self::tables_of(opcode).is_some_and(|(t, index)| {
                 engine::available(t, index, &self.features.0)
                     || compact(Opcode(opcode)).is_some()
-                    || COMPACT.contains(&Opcode(opcode))
+                    || (COMPACT.contains(&Opcode(opcode))
+                        && self.features.has(feature_ids::MIPS32R6))
             })
     }
 

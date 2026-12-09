@@ -1044,12 +1044,19 @@ pub fn encode<R: Rules + ?Sized, V: Resolver + ?Sized, F: FnMut(Fixup<R::Field>)
     // before it in the decoder's tables. Where it doesn't, bits no operand
     // reads may make it: `mbar 0` is `eieio`, but with them, `mbar`.)
     if skip.is_none() && !decodes_as(rules, opcode, word, size, ops) {
+        // (A word the configuration doesn't decode at all is one it lacks;
+        // one it decodes as another, operands no encoding takes.)
+        let lacking = rules.decode(word, size).is_none();
         word = free_bits(rules, opcode, size)
             .and_then(|free| {
                 choose(free).find(|&bits| decodes_as(rules, opcode, word | bits, size, ops))
             })
             .map(|bits| word | bits)
-            .ok_or(EncodeError::InvalidOperands)?;
+            .ok_or(if lacking {
+                EncodeError::Unsupported
+            } else {
+                EncodeError::InvalidOperands
+            })?;
     }
     rules.write(opcode, word, out);
     if let Some(f) = fixup {

@@ -6,8 +6,14 @@
 use std::collections::BTreeMap;
 
 use turbonop_isa::testing::{self, Mismatch};
-use turbonop_isa::{Encode, EncodeError, Isa, Numeric};
-use turbonop_loongarch::{Features, LoongArch, MachineInstruction};
+use turbonop_isa::{
+    Encode, EncodeError, Fixup, Isa, Lengths, Numeric, Part, Reference, Referent, Resolver,
+    SymbolId, Unresolved,
+};
+use turbonop_loongarch::{
+    F, FCC, Features, Field, LoongArch, MachineInstruction, MachineOperand as M, Opcode, Reg, VR,
+    opcodes, r,
+};
 
 /// Where words are decoded, and where `moved` moves them (a multiple of
 /// 4 KiB on: `pcalau12i`'s pages stay exact).
@@ -105,4 +111,183 @@ fn sampled_words() {
             10_000,
         );
     }
+}
+
+/// Where hand-built instructions are encoded.
+const AT: u64 = 0x40_1000;
+
+fn m(opcode: Opcode, operands: &[M]) -> MachineInstruction {
+    MachineInstruction::new(opcode, operands).unwrap_or_else(|e| panic!("{}: {e}", opcode.name()))
+}
+
+fn g(n: u8) -> M {
+    M::Register(r(n))
+}
+
+fn image(address: u64) -> Reference {
+    Reference::address(Referent::Image, address.cast_signed())
+}
+
+fn encode_with<R: Resolver>(
+    isa: &LoongArch,
+    i: &MachineInstruction,
+    resolver: &R,
+) -> Result<(u32, Vec<Fixup<Field>>), EncodeError> {
+    let mut out = [0u8; 4];
+    let mut fixups = Vec::new();
+    isa.encode(&(), i, AT, resolver, &mut out, |f| fixups.push(f))?;
+    Ok((u32::from_le_bytes(out), fixups))
+}
+
+/// Built by hand, each kind of operand: encodes as llvm-mc encodes it
+/// (`-mattr=+d,+lsx`), decodes back to itself, and its fixups say where its
+/// references' bits are.
+#[test]
+fn built_by_hand() {
+    let isa = la(true);
+    let page = image((AT & !0xFFF) + 0x3000).part(Part::Page);
+    let cases: Vec<(MachineInstruction, u32)> = vec![
+        (m(opcodes::ADD_D, &[g(4), g(5), g(6)]), 0x0010_98a4),
+        (m(opcodes::ADDI_D, &[g(4), g(5), M::Immediate(-1)]), 0x02ff_fca4),
+        (m(opcodes::LU12I_W, &[g(4), M::Immediate(0x12345)]), 0x1424_68a4),
+        (m(opcodes::ORI, &[g(4), g(5), M::Immediate(0xFFF)]), 0x03bf_fca4),
+        (m(opcodes::LD_D, &[g(4), g(5), M::Immediate(8)]), 0x28c0_20a4),
+        (m(opcodes::BEQ, &[g(4), g(5), M::Reference(image(AT + 16))]), 0x5800_1085),
+        (m(opcodes::BEQZ, &[g(4), M::Reference(image(AT - 8))]), 0x43ff_f89f),
+        (m(opcodes::B, &[M::Reference(image(AT + 0x100))]), 0x5001_0000),
+        (m(opcodes::BL, &[M::Reference(image(AT + 0x100))]), 0x5401_0000),
+        (m(opcodes::PCADDI, &[g(4), M::Reference(image(AT + 16))]), 0x1800_0084),
+        (m(opcodes::PCALAU12I, &[g(4), M::Reference(page)]), 0x1a00_0064),
+        (m(opcodes::PCADDU18I, &[g(1), M::Reference(image(AT + (1 << 18)))]), 0x1e00_0021),
+        (m(opcodes::JIRL, &[g(0), g(1), M::Immediate(0)]), 0x4c00_0020),
+        (m(opcodes::LU32I_D, &[g(4), g(4), M::Immediate(-1)]), 0x17ff_ffe4),
+        (m(opcodes::LU52I_D, &[g(4), g(4), M::Immediate(0x123)]), 0x0304_8c84),
+        (
+            m(opcodes::BCEQZ, &[M::Register(Reg::new(FCC, 1)), M::Reference(image(AT + 8))]),
+            0x4800_0820,
+        ),
+        (
+            m(
+                opcodes::VADD_B,
+                &[M::Register(Reg::new(VR, 0)), M::Register(Reg::new(VR, 1)), M::Register(Reg::new(VR, 2))],
+            ),
+            0x700a_0820,
+        ),
+        (
+            m(
+                opcodes::FADD_D,
+                &[M::Register(Reg::new(F, 0)), M::Register(Reg::new(F, 1)), M::Register(Reg::new(F, 2))],
+            ),
+            0x0101_0820,
+        ),
+    ];
+    for (i, word) in &cases {
+        let (encoded, _) = encode_with(&isa, i, &Numeric).unwrap_or_else(|e| panic!("{i:?}: {e}"));
+        assert_eq!(encoded, *word, "{i:?}: {encoded:08x}");
+        testing::canonical(&isa, &(), i, AT).unwrap_or_else(|e| panic!("{i:?}: {e}"));
+        testing::fixups(&isa, &(), i, AT).unwrap_or_else(|e| panic!("{i:?}: {e}"));
+    }
+}
+
+/// The fields references go to: `%pc_hi20`/`%pc_lo12`, `%abs_hi20`/
+/// `%abs_lo12`, branches'; and what can't hold them.
+#[test]
+fn references() {
+    let isa = la(true);
+    let symbol = Reference::address(Referent::Symbol(SymbolId(3)), 0);
+    let field = |i: MachineInstruction| encode_with(&isa, &i, &Unresolved).unwrap().1[0].field;
+    assert_eq!(field(m(opcodes::PCALAU12I, &[g(4), M::Reference(symbol.part(Part::Page))])), Field::PcPage20);
+    assert_eq!(
+        field(m(opcodes::ADDI_D, &[g(4), g(4), M::Reference(symbol.part(Part::PageOffset))])),
+        Field::Immediate12
+    );
+    let hi20 = Part::Bits { shift: 12, width: 20, adjusted: false, checked: false };
+    assert_eq!(field(m(opcodes::LU12I_W, &[g(4), M::Reference(symbol.part(hi20))])), Field::Immediate20);
+    let lo12 = Part::Bits { shift: 0, width: 12, adjusted: false, checked: false };
+    assert_eq!(field(m(opcodes::ORI, &[g(4), g(4), M::Reference(symbol.part(lo12))])), Field::Unsigned12);
+    assert_eq!(field(m(opcodes::BL, &[M::Reference(symbol)])), Field::Branch26);
+    assert_eq!(field(m(opcodes::BEQZ, &[g(4), M::Reference(symbol)])), Field::Branch21);
+    assert_eq!(field(m(opcodes::BEQ, &[g(4), g(5), M::Reference(symbol)])), Field::Branch16);
+    // `pcalau12i` holds a page, not an address.
+    let whole = m(opcodes::PCALAU12I, &[g(4), M::Reference(image(AT + 0x3000))]);
+    assert_eq!(encode_with(&isa, &whole, &Numeric).map(|e| e.0), Ok(0x1a00_0064));
+    let bad = m(opcodes::PCALAU12I, &[g(4), M::Reference(image(AT + 0x3004))]);
+    assert_eq!(encode_with(&isa, &bad, &Numeric).err(), Some(EncodeError::Misaligned { operand: 1 }));
+    // A page offset, resolved: its low 12 bits, sign-extended for `addi.d`.
+    struct Known;
+    impl Resolver for Known {
+        fn value(&self, r: &Reference) -> Option<i64> {
+            match r.referent {
+                Referent::Symbol(_) => Some(0x1234_5FF8 + r.addend),
+                _ => Some(r.addend),
+            }
+        }
+    }
+    let addi = m(opcodes::ADDI_D, &[g(4), g(4), M::Reference(symbol.part(Part::PageOffset))]);
+    let want = m(opcodes::ADDI_D, &[g(4), g(4), M::Immediate(-8)]);
+    assert_eq!(encode_with(&isa, &addi, &Known).unwrap().0, encode_with(&isa, &want, &Numeric).unwrap().0);
+}
+
+/// What can't be built or encoded, said so.
+#[test]
+fn errors() {
+    let isa = la(true);
+    let la32 = la(false);
+    let new = MachineInstruction::new;
+    assert_eq!(
+        new(opcodes::ADDI_D, &[g(4), g(5), M::Immediate(2048)]).err(),
+        Some(EncodeError::OutOfRange { operand: 2 })
+    );
+    assert_eq!(
+        new(opcodes::BEQ, &[g(4), g(5), M::Immediate(2)]).err(),
+        Some(EncodeError::Misaligned { operand: 2 })
+    );
+    assert_eq!(new(opcodes::ADD_D, &[g(4), g(5)]).err(), Some(EncodeError::InvalidOperands));
+    let far = m(opcodes::BEQ, &[g(4), g(5), M::Reference(image(AT + 0x4_0000))]);
+    assert_eq!(encode_with(&isa, &far, &Numeric).err(), Some(EncodeError::OutOfRange { operand: 2 }));
+    let ld = m(opcodes::LD_D, &[g(4), g(5), M::Immediate(8)]);
+    assert_eq!(encode_with(&la32, &ld, &Numeric).err(), Some(EncodeError::Unsupported));
+    let mut pad = [0u8; 8];
+    isa.padding(&(), &mut pad).unwrap();
+    assert_eq!(pad, [0, 0, 0x40, 0x03, 0, 0, 0x40, 0x03]);
+    assert!(isa.padding(&(), &mut [0u8; 2]).is_err());
+    assert_eq!(isa.lengths(&(), &ld), Lengths::exactly(4));
+}
+
+/// No machine instruction panics the encoder.
+#[test]
+fn no_panic() {
+    let isa = la(true);
+    let kinds = [
+        g(0),
+        g(31),
+        M::Register(Reg::new(F, 3)),
+        M::Register(Reg::new(VR, 3)),
+        M::Register(Reg::NONE),
+        M::Immediate(0),
+        M::Immediate(-1),
+        M::Immediate(i64::MIN),
+        M::Immediate(i64::MAX),
+        M::Reference(image(AT + 4)),
+        M::Reference(image(0).part(Part::Page)),
+    ];
+    let mut built = 0;
+    for opcode in 0..u16::MAX {
+        let Some(o) = Opcode::from_index(opcode) else {
+            break;
+        };
+        for n in 0..=4usize {
+            for seed in 0..kinds.len() {
+                let ops: Vec<M> = (0..n).map(|k| kinds[(seed + k * 3) % kinds.len()]).collect();
+                if let Ok(i) = MachineInstruction::new(o, &ops) {
+                    built += 1;
+                    let mut out = [0u8; 4];
+                    let _ = isa.encode(&(), &i, AT, &Numeric, &mut out, |_| {});
+                    let _ = isa.encode(&(), &i, AT, &Unresolved, &mut out, |_| {});
+                    let _ = i.with_operand(0, M::Immediate(7));
+                }
+            }
+        }
+    }
+    assert!(built > 100);
 }

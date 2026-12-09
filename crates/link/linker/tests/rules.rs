@@ -1949,6 +1949,50 @@ fn the_map_lists_each_imports_debug_s() {
     assert_eq!(lines("/OPT:NOREF"), 2);
     assert_eq!(lines("/DEBUG"), 2);
     assert_eq!(lines("/OPT:REF"), 0);
+    // A DLL's export object has one too, as an object of the command
+    // line's: first at the base. With /NOEXP link.exe's is a temporary file
+    // (`lnk{GUID}.tmp`) whose statics it doesn't list but that one.
+    let statics = |extra: &str| {
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/NOENTRY",
+            "/DLL",
+            "/DEBUG",
+            "/EXPORT:main",
+            "main.obj",
+            "x.lib",
+        ];
+        let map = format!("/MAP:{}", input(&dir, "out.map"));
+        words.push(&map);
+        if !extra.is_empty() {
+            words.push(extra);
+        }
+        let image = run(&dir, &words).expect("links");
+        let size = u32_at(&image, optional_header(&image) + 56);
+        let text = String::from_utf8(std::fs::read(dir.join("out.map")).unwrap()).unwrap();
+        let statics: Vec<String> = text
+            .split("Static symbols")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (statics, 0u32.wrapping_sub(size))
+    };
+    let (lines, offset) = statics("");
+    assert_eq!(
+        lines[0],
+        format!(" 0000:{offset:08x}       .debug$S                   0000000180000000     out.exp")
+    );
+    assert!(lines[1].ends_with("x:x.dll"), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(" rgpv ") && l.ends_with("out.exp"))
+    );
+    let (lines, _) = statics("/NOEXP");
+    assert!(!lines.iter().any(|l| l.ends_with(".exp")), "{lines:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -52,6 +52,10 @@ const ABSOLUTES: &[&[u8]] = &[
 
 /// The sections `/GUARD:CF` reads its tables from (and drops), whose
 /// static symbols link.exe lists at their values.
+/// The export object's place among the files, for the statics' order (no
+/// file's index).
+const EXPORT_OBJECT: u32 = u32::MAX - 1;
+
 const GUARD_INPUTS: &[&[u8]] = &[b".gfids$y", b".giats$y", b".gljmp$y", b".gehcont$y"];
 
 /// One line of the publics or the statics.
@@ -779,27 +783,25 @@ impl Image<'_> {
         // /DEBUG, or /OPT:NOREF:
         // under /OPT:REF without /DEBUG link.exe drops them unlisted.)
         let import_debug = r.config.debug != crate::config::Debug::None || !r.config.gc_sections();
+        // (With /DEBUG, back from the image's end, where the debug sections
+        // would go; else 0.)
+        let debug_s = |origin: String| Entry {
+            va: self.base,
+            section: 0,
+            offset: if r.config.debug == crate::config::Debug::None {
+                0
+            } else {
+                0u32.wrapping_sub(l.image_size)
+            },
+            name: b".debug$S".to_vec(),
+            function: false,
+            inline: false,
+            origin,
+        };
         for (f, file) in r.files.iter().enumerate().filter(|_| import_debug) {
             if let FileKind::Import { .. } = file.kind {
                 let f = crate::n32(f);
-                statics.push((
-                    (f, u32::MAX),
-                    Entry {
-                        va: self.base,
-                        section: 0,
-                        // (With /DEBUG, back from the image's end, where the
-                        // debug sections would go; else 0.)
-                        offset: if r.config.debug == crate::config::Debug::None {
-                            0
-                        } else {
-                            0u32.wrapping_sub(l.image_size)
-                        },
-                        name: b".debug$S".to_vec(),
-                        function: false,
-                        inline: false,
-                        origin: file_origin(f),
-                    },
-                ));
+                statics.push(((f, u32::MAX), debug_s(file_origin(f))));
             }
         }
         // The resources' data, as cvtres names it (`$R000000`), from each
@@ -833,22 +835,30 @@ impl Image<'_> {
                 ));
             }
         }
-        // The export object's (link.exe links its .exp into the image).
+        // The export object's (link.exe links its .exp into the image, as
+        // an object of the command line's), its `.debug$S` as an import
+        // member's. (With /NOEXP link.exe's object is a temporary file,
+        // `lnk{GUID}.tmp`, a new GUID each link, and lists only its
+        // `.debug$S`: not done, its name being no one's to repeat.)
+        let exp = r
+            .config
+            .implib
+            .clone()
+            .unwrap_or_else(|| path.to_path_buf())
+            .with_extension("exp");
+        let exp = origin(&exp.display().to_string(), false);
         if let Some(t) = &l.exports
             && let Some(c) = l.chunks.iter().find(|c| c.kind == ChunkKind::Exports)
+            && !r.config.no_exp
         {
-            let exp = r
-                .config
-                .implib
-                .clone()
-                .unwrap_or_else(|| path.to_path_buf())
-                .with_extension("exp");
-            let exp = origin(&exp.display().to_string(), false);
             for (name, offset) in t.directory.symbols(&t.dll_name) {
                 statics.push((
-                    (u32::MAX, u32::MAX),
+                    (EXPORT_OBJECT, u32::MAX),
                     at(c.rva + offset, name.into_bytes(), false, false, exp.clone()),
                 ));
+            }
+            if import_debug {
+                statics.push(((EXPORT_OBJECT, u32::MAX), debug_s(exp.clone())));
             }
         }
         // (At one address: the command line's objects, then libraries'
@@ -856,6 +866,9 @@ impl Image<'_> {
         // path, then the member's), then by name.)
         // (A generated static: by the /GL object it came from.)
         let key = |(f, k): (u32, u32)| -> (u8, &[u8]) {
+            if f == EXPORT_OBJECT {
+                return (0, exp.as_bytes());
+            }
             r.files.get(f as usize).map_or((2, &[][..]), |file| {
                 if file.name == crate::resolve::LTCG_FILE
                     && let Some(Some((name, library))) = r.ltcg_origins.get(k as usize)

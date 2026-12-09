@@ -248,9 +248,9 @@ lists every COFF group with its address and size) and by experiment:
   `/GUARD`'s tables (`.gfids$y` and the rest)
   are empty groups of `.rdata`.
 - **ICF:** folds code (only the C/C++ compiler's: an assembler's
-  identical functions stay apart), unwind data (`.xdata`), and a
-  function's associative read-only data (its C++ EH `FuncInfo` in
-  `.rdata`, though the functions themselves don't fold), and vtables (a
+  identical functions stay apart), unwind data (`.xdata`), a function's
+  C++ EH `FuncInfo` (associative read-only data that defines a
+  `$cppxdata$` symbol, in `.rdata`), and vtables (a
   COMDAT named `??_7`: LLVM's `CheckAllNode` and `CheckAnyNode`'s, once
   their destructors fold), not other read-only data however identical
   (`??_8` vbtables, `??_R` RTTI, string literals, constants). The copy
@@ -265,7 +265,29 @@ lists every COFF group with its address and size) and by experiment:
   Likewise a reference to another function counts by the kind of symbol
   that names it as well as by what that function folds to: a jump
   through an external symbol and one through a static symbol stay apart
-  even when their targets fold (LLVM's static `get_deleter`s). Dynamic
+  even when their targets fold (LLVM's static `get_deleter`s). And by the
+  type the referring object gives that symbol: a call through a function
+  symbol (type 0x20) and one through a symbol of no type stay apart, the
+  same function as they name (std's drop glue for `ThreadInit` calls
+  its own `Arc<Inner>::drop_slow`, a function; procupine's copy calls it
+  as rustc writes undefined symbols, of no type). A function with an
+  associative section other than code, unwind data (`.xdata`, `.pdata`),
+  debug information and a `FuncInfo` never folds, however identical, nor
+  does that section: link.exe tells associative data by the names of the
+  symbols defined in it, and of read-only data folds only a section that
+  defines a `$cppxdata$` (or `??_7`) symbol, at any offset, of any type
+  (not `$ip2state$`, `$stateUnwindMap$`, `$tryMap$`, `$handlerMap$` or
+  any other name). LLVM's jump tables, an associative `.rdata` with no
+  symbol but its section's, keep std's `decode_error_kind` apart from
+  its copy in another crate; so does any writable associative data.
+  Under `/DEBUG` only, functions fold only with as many associative debug
+  sections (`.debug$S`, `.debug$T`, `.debug$F`; neither their contents
+  nor their places among the other associative sections count): std's
+  `Error::provide`, a `ret` with a `.debug$S`, stays apart from the
+  allocator shim's `ret`, which has none, though without `/DEBUG` they
+  fold. (Found on rustc's links: with these three rules, and #295 for
+  rustc's raw-dylib import descriptors, every optimized Rust link of this
+  repository's crates is byte-identical to link.exe's.) Dynamic
   initializers and atexit destructors (`??__E`, `??__F`) never fold,
   whatever their group; other functions fold across groups (a `.text$di`
   copy with a `.text$mn` one), the copy kept the one first in the image

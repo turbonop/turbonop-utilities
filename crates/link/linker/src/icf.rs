@@ -26,6 +26,8 @@ type Digest = (u64, u64);
 struct Scan {
     candidates: Vec<u32>,
     children: Map<u32, Vec<u32>>,
+    /// Under `/DEBUG`, each section's number of associative debug sections.
+    debug: Map<u32, u32>,
 }
 
 /// How a relocation's target is described, for hashing: a candidate (by
@@ -93,13 +95,16 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         }
     }
     base.push(total);
+    let with_debug = r.config.debug != crate::config::Debug::None;
     let scans: Vec<Scan> = turbonop_par::map_range(r.files.len(), 64, |f| {
         let mut candidates: Vec<u32> = Vec::new();
         let mut children: Map<u32, Vec<u32>> = Map::default();
+        let mut debug: Map<u32, u32> = Map::default();
         let FileKind::Object { object, .. } = &r.files[f].kind else {
             return Scan {
                 candidates,
                 children,
+                debug,
             };
         };
         // Only the C/C++ compiler's code folds (link.exe keeps an assembler's
@@ -109,7 +114,39 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             .comp_id
             .is_none_or(|id| (0x104..=0x109).contains(&(id >> 16)));
         let generated = r.files[f].name == crate::resolve::LTCG_FILE;
+        // The sections that define a C++ EH `FuncInfo` (`$cppxdata$`) or a
+        // vtable (`??_7`): of associative data, only such sections fold (and
+        // let their functions fold). Found when first needed.
+        let mut labelled: Option<Vec<bool>> = None;
+        let mut is_labelled = |s: usize| {
+            labelled.get_or_insert_with(|| {
+                let mut v = vec![false; object.sections.len()];
+                for sym in &object.symbols {
+                    if let SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. } =
+                        sym.kind
+                        && (sym.name.starts_with(b"$cppxdata$") || sym.name.starts_with(b"??_7"))
+                        && let Some(at) = v.get_mut(section as usize)
+                    {
+                        *at = true;
+                    }
+                }
+                v
+            })[s]
+        };
         for (s, sec) in object.sections.iter().enumerate() {
+            // Under `/DEBUG`, link.exe keeps a function with debug information
+            // apart from one without: it counts each COMDAT's associative
+            // debug sections (`.debug$S`, `.debug$T`, `.debug$F`; neither
+            // their contents nor their order among the other associative
+            // sections matter), and folds only COMDATs with as many (std's
+            // `Error::provide`, a `ret` with a `.debug$S`, stays apart from
+            // the allocator shim's `ret`, which has none).
+            if with_debug
+                && sec.name.starts_with(b".debug$")
+                && let Some((Selection::Associative(parent), _)) = sec.comdat
+            {
+                *debug.entry(parent).or_default() += 1;
+            }
             if !live[f][s] {
                 continue;
             }
@@ -134,12 +171,17 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                     children.entry(parent).or_default().push(crate::n32(s));
                 }
                 // Associative code folds too (C++ EH funclets, .text$x,
-                // as link.exe folds them), and so does a function's other
-                // read-only data (its C++ EH FuncInfo, in .rdata: libucrt's
-                // $cppxdata$__acrt_getptd_head folds into an identical one,
-                // though the functions don't), but not its .pdata entry.
+                // as link.exe folds them), and so does a function's C++ EH
+                // FuncInfo (read-only data defining `$cppxdata$`, in .rdata:
+                // libucrt's $cppxdata$__acrt_getptd_head folds into an
+                // identical one), but not its .pdata entry, nor other
+                // associative data (LLVM's jump tables, no symbol but the
+                // section's, never fold).
                 let executable = c & scn::MEM_EXECUTE != 0;
                 if !read_only || bookkeeping || sec.name == b".pdata" || (executable && !code) {
+                    continue;
+                }
+                if !executable && !unwind && !is_labelled(s) {
                     continue;
                 }
                 candidates.push(crate::n32(s));
@@ -171,9 +213,40 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 candidates.push(crate::n32(s));
             }
         }
+        // A COMDAT with an associative section other than code, unwind data
+        // (`.xdata`, `.pdata`), debug information and the read-only data
+        // that folds (a `$cppxdata$` FuncInfo) never folds, however
+        // identical: link.exe keeps apart any two functions with an
+        // associative `.rdata` that defines no such symbol (LLVM's jump
+        // tables, as rustc's `decode_error_kind` has), or with any
+        // writable data.
+        let mut blocked: Vec<u32> = Vec::new();
+        for (&parent, kids) in &children {
+            let mut blocks = |k: u32| {
+                let kid = &object.sections[k as usize];
+                let c = kid.characteristics;
+                !(c & scn::MEM_EXECUTE != 0
+                    || kid.name.starts_with(b".xdata")
+                    || kid.name == b".pdata")
+                    && (c & scn::MEM_WRITE != 0 || !is_labelled(k as usize))
+            };
+            if kids.iter().any(|&k| blocks(k)) {
+                blocked.push(parent);
+            }
+        }
+        if !blocked.is_empty() {
+            let mut keep = vec![true; object.sections.len()];
+            for &b in &blocked {
+                if let Some(k) = keep.get_mut(b as usize) {
+                    *k = false;
+                }
+            }
+            candidates.retain(|&s| keep[s as usize]);
+        }
         Scan {
             candidates,
             children,
+            debug,
         }
     });
     // Each section's candidate (by its number, `base[file] + section`).
@@ -251,6 +324,9 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         h.u64(u64::from(sec.characteristics & scn::OUTPUT_MASK));
         h.u64(u64::from(sec.size));
         h.bytes(sec.data);
+        h.u64(u64::from(
+            scans[f as usize].debug.get(&s).copied().unwrap_or(0),
+        ));
         let mut edges = Vec::new();
         let kids: &[u32] = scans[f as usize]
             .children
@@ -265,6 +341,19 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             for rel in sec.relocations {
                 h.u64(u64::from(rel.virtual_address.get()));
                 h.u64(u64::from(rel.kind.get()));
+                // The symbol's type, as the referring object writes it:
+                // link.exe keeps a call through a function symbol (type
+                // 0x20) apart from one through a symbol of no type, the
+                // same function as they name (std's drop glue calls its own
+                // `Arc<Inner>::drop_slow`, a function; procupine's copy
+                // calls it undefined, of no type, as rustc writes
+                // undefined symbols).
+                h.u64(u64::from(
+                    object
+                        .symbols
+                        .get(rel.symbol_table_index.get() as usize)
+                        .map_or(0, |s| s.ty),
+                ));
                 match target(f, rel.symbol_table_index.get()) {
                     // A reference to the parent itself (a .pdata entry's
                     // function) is the same in every copy, as long as it

@@ -1021,6 +1021,25 @@ impl Stubs {
         }
     }
 
+    /// The stubs of `entries` (each name's stub), encoded as
+    /// [`Stubs::from_map`] encodes them: sorted on every core, and no map
+    /// made (decoded if asked for). A full link's, of a million stubs.
+    pub fn from_entries(mut entries: Vec<(&[u8], u32)>) -> Stubs {
+        turbonop_par::sort_by(&mut entries, std::cmp::Ord::cmp);
+        let mut raw = Vec::with_capacity(entries.iter().map(|e| 8 + e.0.len()).sum());
+        for (name, n) in &entries {
+            raw.extend_from_slice(&crate::n32(name.len()).to_le_bytes());
+            raw.extend_from_slice(name);
+            raw.extend_from_slice(&n.to_le_bytes());
+        }
+        Stubs {
+            count: crate::n32(entries.len()),
+            raw,
+            map: std::sync::OnceLock::new(),
+            unread: false,
+        }
+    }
+
     /// The stubs, decoded (once).
     pub fn map(&self) -> &Map<Vec<u8>, u32> {
         assert!(!self.unread, "a patch's state: its stubs weren't read");
@@ -1258,10 +1277,10 @@ pub fn state(
     }
     let places = Places::new(places);
     lap("places");
-    let stubs = Stubs::from_map(
+    let stubs = Stubs::from_entries(
         l.stubs
             .iter()
-            .map(|(&g, &n)| (r.globals[g as usize].name.to_vec(), n))
+            .map(|(&g, &n)| (r.globals[g as usize].name, n))
             .collect(),
     );
     let stub_room = l

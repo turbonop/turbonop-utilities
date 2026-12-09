@@ -2763,6 +2763,17 @@ fn a_disallowed_default_library_is_a_warning() {
     let (image, warnings) = link(&["/IGNORE:4098", "main.obj", "e.obj"]);
     assert!(image.is_ok());
     assert!(warnings.is_empty(), "ignored: {warnings:?}");
+    // (`/WX`: the warning an error, LNK1218, no image; `/WX:` naming
+    // another, or the warning ignored: linked.)
+    let (image, warnings) = link(&["/WX", "main.obj", "e.obj"]);
+    assert_eq!(image.err(), Some(vec![1218]));
+    assert_eq!(warnings, [4098]);
+    assert!(!dir.join("out.img").exists(), "no image left");
+    assert!(link(&["/WX:4099", "main.obj", "e.obj"]).0.is_ok());
+    assert!(link(&["/WX", "/WX:NO", "main.obj", "e.obj"]).0.is_ok());
+    let (image, warnings) = link(&["/WX", "/IGNORE:4098", "main.obj", "e.obj"]);
+    assert!(image.is_ok());
+    assert!(warnings.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -78,10 +78,11 @@ impl LinkError {
 
     /// As link.exe writes it: `source : kind LNKnnnn: message`, the kind by
     /// the number (1xxx fatal, 4xxx a warning, others errors: `/FORCE`'s
-    /// unresolved symbols are still errors).
+    /// unresolved symbols are still errors; `/WX`'s LNK1218 an error).
     pub fn line(&self) -> String {
         let source = self.source.as_deref().unwrap_or("LINK");
         let kind = match self.code {
+            1218 => "error",
             1000..=1999 => "fatal error",
             4000..=4999 => "warning",
             0 if self.warning => "warning",

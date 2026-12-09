@@ -19,6 +19,13 @@ leave this list when they ship.
     /ERRORREPORT (accepted, never sends); /LINKREPRO and its family;
     /BASE:@file,key and /BASE's size (LNK4013, LNK4198, LNK4281, LNK1224);
     a link of no objects (LNK4001, LNK4068). Also: warnings link.exe gives that we don't (LNK4075,
+    /DEBUGTYPE:PDATA and FIXUP; /GUARD's other values (RETPOLINE, XFG,
+    DELAYLOADSIGNRET, MEMCPY); /BASE:@file,key;
+    /LINKREPRO and /LINKREPROFULLPATHRSP; /ERRORREPORT and /ILK:filename
+    (now ignored); /EMITVOLATILEMETADATA, /EXPORTPADMIN, /FASTFAIL,
+    /PDBINJECT:MAPFILE; ODR checking, done well (link.exe's /ODR is noisy:
+    a design first). Done: /WX (LNK1218, the warning's number the exit
+    code, no image). Also: warnings link.exe gives that we don't (LNK4075,
     /INCREMENTAL ignored for /OPT:REF; others to find).
   - Incremental speed on a large program (the user's: 12,349 modules, 869
     libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there.
@@ -2276,6 +2283,11 @@ same but for the PDB's GUID, age, and name.
   `.rdata`'s start. Its `.data` is 8 bytes larger, and it defines
   `__guard_memcpy_fptr` as an absolute 0. turbonop-link merges `.00cfg`
   into `.rdata`. CRT links are byte-identical.
+- **Machine mismatch:** an x64 object linked with `/MACHINE:X86` is
+  link.exe's LNK1112 ("module machine type 'x64' conflicts with target
+  machine type 'x86'"); turbonop-link says nothing. And a flag given a bad
+  value (`/CETCOMPATSTRICT:FOO`) is LNK1117 "syntax error in option
+  'CETCOMPATSTRICT:FOO'" there, "invalid option" here.
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links

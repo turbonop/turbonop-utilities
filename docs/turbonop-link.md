@@ -239,7 +239,11 @@ lists every COFF group with its address and size) and by experiment:
   assembler's empty `.gssep$x` and `.gsspr$y`: the debug entry's size is
   the list's, the rest zeros), and, with
   `/Brepro`, the `repro` entry (32, then a 32-byte hash whose last 4
-  bytes are the time stamp). The hash, as link.exe's `IMAGE::Normalize`
+  bytes are the time stamp); with the CET options, last, an
+  `EX_DLLCHARACTERISTICS` entry (type 20) of 4 bytes: `/CETCOMPAT` 1,
+  `/CETCOMPATSTRICT` 2, `/CETIPVALIDATIONRELAXED` 4,
+  `/CETDYNAMICAPISINPROC` 8 (each `:NO` clears its bit; no entry if none
+  is set). The hash, as link.exe's `IMAGE::Normalize`
   computes it: SHA-256 of the whole image with every time stamp (the file
   header's, each debug directory entry's, the export directory's) and,
   with a PDB, the CodeView record's GUID and age set to all ones, and the

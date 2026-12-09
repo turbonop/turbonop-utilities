@@ -3,16 +3,18 @@
 //! An opcode's encodings are tried in order; for each, its operands'
 //! symbols are solved for one by one, in the template's order, from the
 //! word's fixed bits: a symbol of few bits by trying each value of the
-//! bits it reads that no earlier symbol settled (the operand code itself
-//! says which matches: what decoding computes is what encoding inverts),
-//! a wide one by inverting its value (an immediate's scaling and offset, a
-//! label's distance, a table's rows, a logical immediate's bitmask, a
-//! wide move's halfword). The word then has to decode to the same opcode
-//! and operands (its `ne` pairs, UNDEFINED conditions, and alias
-//! preferences hold), or the next encoding is tried. Bits no operand
-//! reads are 0 (should-be bits as the architecture has them); where that
-//! doesn't decode back (an alias that constrains bits it has no symbol
-//! for: LSL's imms), those few bits are searched too.
+//! bits it reads (the operand code itself says which matches: what
+//! decoding computes is what encoding inverts), a wide one by inverting
+//! its value (an immediate's scaling and offset, a label's distance, a
+//! table's rows, a logical immediate's bitmask, a wide move's halfword);
+//! each keeping every part solved before that reads the same bits (`<R>`
+//! and `<extend>` share `option`). The word then has to decode to the
+//! same opcode and operands (its `ne` pairs, UNDEFINED conditions, and
+//! alias preferences hold), or the next encoding is tried. Bits no operand
+//! reads are 0 (should-be bits as the architecture has them; Rt 31 where a
+//! SYS alias has no `<Xt>`); where that doesn't decode back (an alias that
+//! constrains bits it has no symbol for: LSL's imms), those few bits are
+//! searched too.
 
 use turbonop_isa::{
     Encode, EncodeError, Fixup, Lengths, Part, Reference, Relation, Resolver, Symbolizer,

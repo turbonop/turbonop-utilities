@@ -476,15 +476,16 @@ decode) round-trips exactly, canonically, and moved, on the laptop; the
 full 2³² is for the ThreadRipper (`examples/roundtrip_all.rs`, about 45
 minutes on 8 cores). LLVM: no llvm-mc on the laptop; clang 21's
 integrated assembler in WSL (`clang -cc1as`, the same MC layer) agrees on
-482,829 canonical encodings (8 random words of each encoding, every
+483,180 canonical encodings (8 random words of each encoding, every
 4099th word); the 9 that differ are table issues (STSHH as LLVM 21
 encodes it; DSB nXS's option table, which tables/a64.txt has wrong), and
-LLVM rejects 5,915 (instructions it lacks, CONSTRAINED UNPREDICTABLE
-operands, forms `format_llvm` doesn't write as LLVM takes them: SVE's
-`#0.5`/`#2.0`, which the decoder gives as their bit). The check found and
-fixed: AUTIASPPC's and RETAASPPC's labels (unsigned, behind the
-instruction, not signed), Rt of SYS aliases without `<Xt>`, and UXTX
-shown as LSL without SP.
+LLVM rejects 5,564 (instructions LLVM 21 lacks, CONSTRAINED UNPREDICTABLE
+operands it refuses, forms `format_llvm` doesn't write as LLVM takes
+them: SVE's `#0.5`/`#2.0`, which the decoder gives as their bit). The
+check found and fixed: AUTIASPPC's and RETAASPPC's labels (unsigned,
+behind the instruction, not signed), Rt of SYS aliases without `<Xt>`,
+and UXTX shown as LSL without SP; and found, not yet fixed: SYSP's and
+TLBIP's `<Xt2>` decodes as `<Xt1>` (it is Xt+1).
 
 ### x86 (16-, 32-, 64-bit; second)
 

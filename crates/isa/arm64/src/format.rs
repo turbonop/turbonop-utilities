@@ -1278,8 +1278,14 @@ pub fn format_llvm(inst: &EncodedInstruction, address: u64) -> Option<String> {
     // (a floating-point comparison with zero); and DSB's nXS options have
     // it in their names and the template's.
     let mut out = out.replace(',', ", ").replace("nxsnxs", "nxs");
-    if out.starts_with('f') && out.ends_with(", #0") {
+    let rotation = out.starts_with("fcmla") || out.starts_with("fcadd");
+    if out.starts_with('f') && !rotation && out.ends_with(", #0") {
         out.push_str(".0");
+    }
+    // (A byte MOVI's `{, LSL #0}`, which Microsoft shows and LLVM doesn't
+    // take.)
+    if out.starts_with("movi") && out.contains("b, #") && out.ends_with(", lsl #0") {
+        out.truncate(out.len() - ", lsl #0".len());
     }
     // ISB takes SY, or a number.
     if out.starts_with("isb ") && out != "isb sy" {

@@ -1230,6 +1230,17 @@ pub fn state(
     contents: Option<Contents>,
     started: std::time::SystemTime,
 ) -> State {
+    // (Its steps timed, with /TIME+.)
+    let mut at = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if r.config.time_detail {
+            crate::tell(&format!(
+                "turbonop-link:     state, {what}: {:.1} ms",
+                at.elapsed().as_secs_f64() * 1000.0
+            ));
+        }
+        at = std::time::Instant::now();
+    };
     let mut places = Vec::with_capacity(l.chunks.len());
     for (c, chunk) in l.chunks.iter().enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
@@ -1246,6 +1257,7 @@ pub fn state(
         ));
     }
     let places = Places::new(places);
+    lap("places");
     let stubs = Stubs::from_map(
         l.stubs
             .iter()
@@ -1257,7 +1269,28 @@ pub fn state(
         .iter()
         .find(|c| c.kind == ChunkKind::Stubs)
         .map_or(0, |c| c.size / 5);
-    State {
+    lap("stubs");
+    let types = object_types(r);
+    lap("objects' types");
+    let inputs = inputs_of(r, started);
+    lap("inputs stamped");
+    let libraries: Vec<(String, Option<Stamp>)> = r
+        .library_paths
+        .iter()
+        .map(|p| (p.to_string_lossy().into_owned(), stamp(p, started)))
+        .chain(
+            r.resources
+                .iter()
+                .map(|(name, _)| (name.clone(), stamp(Path::new(name), started))),
+        )
+        .collect();
+    lap("libraries stamped");
+    let layouts = library_layouts(r);
+    lap("libraries' layouts");
+    let pch = pch_of(r);
+    let contents = contents.unwrap_or_else(|| object_contents(r, None, started));
+    lap("contents");
+    let s = State {
         sections: l
             .sections
             .iter()
@@ -1273,31 +1306,24 @@ pub fn state(
         places,
         stubs,
         stub_room,
-        types: object_types(r),
+        types,
         objects: Vec::new(),
         stamps: Vec::new(),
         shapes: Vec::new(),
         link: 0,
         command: r.config.command,
         command_inputs: r.config.inputs.clone(),
-        inputs: inputs_of(r, started),
-        libraries: r
-            .library_paths
-            .iter()
-            .map(|p| (p.to_string_lossy().into_owned(), stamp(p, started)))
-            .chain(
-                r.resources
-                    .iter()
-                    .map(|(name, _)| (name.clone(), stamp(Path::new(name), started))),
-            )
-            .collect(),
-        layouts: library_layouts(r),
+        inputs,
+        libraries,
+        layouts,
         kept: Vec::new(),
         kept_overlay: Vec::new(),
-        pch: pch_of(r),
+        pch,
         image: None,
     }
-    .with_contents(contents.unwrap_or_else(|| object_contents(r, None, started)))
+    .with_contents(contents);
+    lap("with its contents");
+    s
 }
 
 /// The objects on the command line (not libraries' members, nor import

@@ -24,8 +24,7 @@ leave this list when they ship.
     /LINKREPRO and its family, /PDBMAP, LINK_REPRO
     (docs/turbonop-link.md; left: env.setting in the ANSI code page,
     /PDBSTRIPPED's GUID name, a case of a command line rejected before
-    linking). Also: warnings link.exe gives that we don't (LNK4075,
-    /INCREMENTAL ignored for /OPT:REF; others to find).
+    linking). Also: warnings link.exe gives that we don't (to find; LNK4075 is done).
   - Incremental speed on a large program (the user's: 12,349 modules, 869
     libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there.
     Done (2026-12-08): the references appended (TNREF014), the GSI's

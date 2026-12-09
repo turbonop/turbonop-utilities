@@ -42,6 +42,31 @@ impl Machine {
     }
 
     /// The COFF machine (ARM64's for ARM64X).
+    /// The machine an object of COFF machine `m` makes the target (the
+    /// first file's, without `/MACHINE`).
+    pub fn of_coff(m: turbonop_coff::Machine) -> Option<Machine> {
+        use turbonop_coff::Machine as M;
+        Some(match m {
+            M::AMD64 => Machine::X64,
+            M::I386 => Machine::X86,
+            M::ARM64 => Machine::Arm64,
+            M::ARM64EC => Machine::Arm64Ec,
+            M::ARMNT => Machine::Arm,
+            _ => return None,
+        })
+    }
+
+    /// Whether a file of COFF machine `m` links into an image of this
+    /// machine (ARM64EC and ARM64X images take x64, ARM64 and ARM64EC
+    /// files).
+    pub fn takes(self, m: turbonop_coff::Machine) -> bool {
+        use turbonop_coff::Machine as M;
+        match self {
+            Machine::Arm64Ec | Machine::Arm64X => matches!(m, M::AMD64 | M::ARM64 | M::ARM64EC),
+            _ => self.coff() == m,
+        }
+    }
+
     pub fn coff(self) -> turbonop_coff::Machine {
         use turbonop_coff::Machine as M;
         match self {
@@ -1670,3 +1695,17 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
 
 #[cfg(test)]
 mod tests;
+
+/// A COFF machine as link.exe names it in a message (`x64`, `x86`,
+/// `ARM64`...).
+pub fn machine_name(m: turbonop_coff::Machine) -> String {
+    use turbonop_coff::Machine as M;
+    match m {
+        M::AMD64 => "x64".to_owned(),
+        M::I386 => "x86".to_owned(),
+        M::ARM64 => "ARM64".to_owned(),
+        M::ARM64EC => "ARM64EC".to_owned(),
+        M::ARMNT => "ARM".to_owned(),
+        M(n) => format!("0x{n:X}"),
+    }
+}

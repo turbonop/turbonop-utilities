@@ -3531,8 +3531,10 @@ fn link_exes_messages() {
             "two.obj : warning LNK4006: f already defined in one.obj; second definition ignored"
                 .to_owned(),
             format!("   Creating library {out}.lib and object {out}.exp"),
-            "out.dll : warning LNK4088: image being generated due to /FORCE option; image may not run"
-                .to_owned(),
+            // (The output as the command line names it, its directory too.)
+            format!(
+                "{out}.dll : warning LNK4088: image being generated due to /FORCE option; image may not run"
+            ),
         ]
     );
     // Without the export object, or the import library.
@@ -4061,5 +4063,72 @@ fn raw_dylib_null_descriptors_are_in_load_order() {
     let bytes = at_rva(&image, groups[0].0, 40);
     assert_eq!(&bytes[..20], &[0x11; 20], "the raw-dylib piece first");
     assert_eq!(&bytes[20..], &[0; 20], "the import library's null last");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An object of another machine than the target's, as link.exe 14.52 says
+/// it: `/MACHINE`'s, or the first file's; LNK1112 (fatal: the link goes no
+/// further), about the object as the command line names it. A library
+/// whose members are of another machine isn't searched: its names stay
+/// unresolved, and LNK4272 about it follows them (only if a name was
+/// wanted from it).
+#[test]
+fn a_file_of_another_machine() {
+    let dir = scratch("machine");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    // (An x86 object: the same, its machine 0x14C.)
+    let mut x86 = defining("g");
+    x86[..2].copy_from_slice(&0x014Cu16.to_le_bytes());
+    std::fs::write(dir.join("x86.obj"), &x86).unwrap();
+    let dll = ["/NODEFAULTLIB", "/DLL", "/NOENTRY"];
+    let with = |more: &[&str]| -> Vec<String> {
+        let words: Vec<&str> = dll.iter().chain(more).copied().collect();
+        output_lines(&dir, &words)
+    };
+    let one = input(&dir, "one.obj");
+    let x86_path = input(&dir, "x86.obj");
+    assert_eq!(
+        with(&["/MACHINE:X86", "one.obj"]),
+        [format!(
+            "{one} : fatal error LNK1112: module machine type 'x64' conflicts with target machine type 'x86'"
+        )]
+    );
+    assert_eq!(
+        with(&["one.obj", "x86.obj"]),
+        [format!(
+            "{x86_path} : fatal error LNK1112: module machine type 'x86' conflicts with target machine type 'x64'"
+        )]
+    );
+    // A library of x86 members: not searched for main's `g`.
+    std::fs::write(dir.join("x86.lib"), archive(&[("x86.obj", x86, &["g"])])).unwrap();
+    let main = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("main", 1), Sym("g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "main.obj",
+            "x86.lib",
+        ],
+    );
+    let lib = input(&dir, "x86.lib");
+    let out = input(&dir, "out.img");
+    assert_eq!(
+        lines,
+        [
+            "main.obj : error LNK2019: unresolved external symbol g referenced in function main"
+                .to_owned(),
+            format!(
+                "{lib} : warning LNK4272: library machine type 'x86' conflicts with target machine type 'x64'"
+            ),
+            format!("{out} : fatal error LNK1120: 1 unresolved externals"),
+        ]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

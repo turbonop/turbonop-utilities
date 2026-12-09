@@ -67,7 +67,7 @@ The **existing** pieces:
   files from symbol servers (SSQP keys for PDBs, ELF build IDs, and Mach-O
   UUIDs; debuginfod `debuginfo`).
 - **Code:** decoders for 9 instruction sets, sweeps, basic blocks with
-  Taken and NotTaken edges (`turbonop-code`), and cross-references.
+  Taken and NotTaken edges (`turbonop-flow`), and cross-references.
 - **Front ends:** `serve` (JSON lines over stdio), the VS Code extension
   with its disassembly view (raw, blocks, source, and graph), and the web
   build (wasm with a VS Code API shim).

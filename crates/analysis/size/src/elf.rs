@@ -593,7 +593,7 @@ pub fn function<'d>(
     let be32 = isa == Arch::Arm
         && elf.endian() == turbonop_core::Endian::Big
         && elf.header().flags & EF_ARM_BE8 == 0;
-    if !turbonop_code::decodes(isa) || be32 {
+    if !turbonop_flow::decodes(isa) || be32 {
         return Err(format!(
             "no disassembler for {}{}",
             machine_name(elf.header().machine),

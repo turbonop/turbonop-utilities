@@ -223,7 +223,7 @@ impl turbonop_isa::Register for Register {
 
 impl EncodedInstruction {
     /// How control leaves it, at `address`: by its group and its
-    /// registers (as `turbonop-code` had it), its delay slot if it has one
+    /// registers (as `turbonop-flow` had it), its delay slot if it has one
     /// (a branch-likely's only if it's taken).
     pub fn flow(&self, address: u64) -> ControlFlow {
         let target = crate::branch_target(self, address);

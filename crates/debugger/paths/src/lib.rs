@@ -29,8 +29,8 @@ pub mod x64;
 use std::collections::{BTreeSet, VecDeque};
 
 use turbonop_abi::Abi;
-use turbonop_code::{Block, Edge, Flow, Insn};
 use turbonop_core::Arch;
+use turbonop_flow::{Block, Edge, Flow, Insn};
 use turbonop_frames::{FrameRegisters, RegState};
 use turbonop_target::AddressSpace;
 use turbonop_x86::{EncodedInstruction, Mode, Operand};
@@ -150,7 +150,7 @@ pub fn analyze(
     }
     let mut code = vec![0u8; usize::try_from(avail).map_err(|_| Unanalyzable::NoCode)?];
     space.read(start, &mut code).ok_or(Unanalyzable::NoCode)?;
-    let (insns, _) = turbonop_code::sweep(arch, &code, start);
+    let (insns, _) = turbonop_flow::sweep(arch, &code, start);
     let decoded: Vec<Option<EncodedInstruction>> = insns
         .iter()
         .map(|i| {
@@ -158,7 +158,7 @@ pub fn analyze(
             turbonop_x86::decode(&code[off..], Mode::Bits64).ok()
         })
         .collect();
-    let blocks = turbonop_code::blocks(&insns);
+    let blocks = turbonop_flow::blocks(&insns);
     let block_of = |addr: u64| {
         blocks.iter().position(|b| {
             let first = insns[b.first].address;

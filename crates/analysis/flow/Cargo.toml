@@ -1,6 +1,6 @@
 [package]
-name = "turbonop-code"
-description = "Code independent of the instruction set: instructions' control flow, and functions' basic blocks"
+name = "turbonop-flow"
+description = "Control flow independent of the instruction set: instructions' flow, and functions' basic blocks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

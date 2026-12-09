@@ -25,8 +25,8 @@
 //! left behind. Certainty is of the links, from where it starts.)
 
 use turbonop_abi::{Abi, Os};
-use turbonop_code::{Flow, decode};
 use turbonop_core::Arch;
+use turbonop_flow::{Flow, decode};
 use turbonop_target::{AddressSpace, Target};
 
 use crate::{Confidence, Frame, FrameRegisters, Method, Modules, RegState, Source, Walker};

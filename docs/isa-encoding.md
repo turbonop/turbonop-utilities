@@ -69,7 +69,7 @@ operation.
 | each instruction set's encoder (`encode.rs`) and `MachineInstruction` | its crate, `crates/isa/<isa>` | its `decode.rs` |
 | dispatch over every instruction set, both directions | `crates/isa/any` | (the same crate) |
 | code, `disassemble` and `assemble` (labels, relaxation, padding, relocations out) | `crates/isa/code` (`turbonop-isa-code`), proposed | (the same crate) |
-| control-flow graphs and blocks | `crates/analysis/code`, renamed `crates/analysis/flow` (`turbonop-flow`), proposed | |
+| control-flow graphs and blocks | `crates/analysis/flow` (`turbonop-flow`; was `crates/analysis/code`) | |
 | raising: a format's relocations and symbols to references; the program model | analysis layer (its own design doc, to come) | `crates/analysis/program` |
 
 Every layer has both directions in one place:
@@ -81,7 +81,7 @@ Every layer has both directions in one place:
 - **Many instructions**: `turbonop-isa-code` disassembles bytes into
   code and assembles code into bytes; the two share the code type, and
   `assemble(disassemble(section))` giving the section back is its test.
-  The linear and recursive sweeps move here from `crates/analysis/code`
+  The linear and recursive sweeps move here from `crates/analysis/flow`
   (with its own per-architecture special cases replaced by
   `turbonop-isa-any`); what stays there is control flow (blocks, graphs),
   so it is renamed for it.
@@ -533,7 +533,7 @@ agent time.
 | 0 | `turbonop-isa`: `Encode`, `EncodeError`, `Encoded`, `Field`, references and handles (today's `Reference` and `IndexSpace` folded in, formatters and callers updated); test support; isa.md's rules extended | ½–1 day | the fold's callers |
 | 0b | `Instruction` → `EncodedInstruction` in `Isa` and every instruction set's crate and caller (done) | hours | |
 | 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check | 1–2 days | the exhaustive run; llvm-mc disagreements |
-| 2 | `turbonop-isa-code`: code, `disassemble` (the sweeps moved from `crates/analysis/code`, which becomes `crates/analysis/flow`), `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
+| 2 | `turbonop-isa-code`: code, `disassemble`, `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
 | 3 | x86 CPUs: a CPU level (8086 → x86-64 v4) and feature set on the decoder, from XED's ISA sets and chip models; generation-dependent encodings (8086's `pop cs`, 286/386 `loadall`, `umov`); missing opcodes (`ud1`, `ud0`, `int1`, `salc`, `mcommit`, AMX-TRANSPOSE, what else XED has); vendor sets (PadLock, Cyrix) | 1–2 days | XED as the oracle |
 | 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
@@ -568,4 +568,6 @@ choice to record) and CI's queue, not code volume.
   was `Instruction` is `EncodedInstruction` (it is what decoding and
   encoding both give: an encoding), in its own step.
 - `turbonop-isa-code` holds code, `disassemble` and `assemble`;
-  `crates/analysis/code` becomes `crates/analysis/flow`.
+  `crates/analysis/code` is now `crates/analysis/flow` (done); its
+  `Arch`-dispatched sweeps move into `turbonop-isa-code` once every
+  instruction set encodes (step 7).

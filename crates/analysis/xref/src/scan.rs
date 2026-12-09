@@ -37,11 +37,11 @@
 //! (data in a function's range, such as a literal pool or jump table, can
 //! follow its code).
 
-/// How code is read (its words' byte order, MIPS's image's flags).
-pub use turbonop_code::Mode;
 /// The instruction sets (x86, x64, ARM64, 32-bit ARM, RISC-V, LoongArch,
 /// PowerPC, and MIPS code is scanned; others have no references found).
 pub use turbonop_core::Arch;
+/// How code is read (its words' byte order, MIPS's image's flags).
+pub use turbonop_flow::Mode;
 
 /// How code refers to an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

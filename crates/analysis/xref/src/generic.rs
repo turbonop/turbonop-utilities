@@ -4,8 +4,8 @@
 //! (which a call clobbers); the registers whose values are known at a
 //! function's start; and its base registers.
 
-use turbonop_code::Mode;
 use turbonop_core::Arch;
+use turbonop_flow::Mode;
 use turbonop_isa_any::{AnyIsa, Config};
 
 use crate::scan::{CodeRef, Memory};

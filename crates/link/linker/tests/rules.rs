@@ -1476,7 +1476,7 @@ fn under_debug_functions_fold_only_with_as_many_debug_sections() {
         }
         vec![("o.obj", coff(&sections, &symbols))]
     };
-    let debug = ["/DEBUG", "/PDB:o.pdb"];
+    let debug = ["/DEBUG"];
     assert!(
         !a_and_b_fold("icf-debug-1", &object(1, 0, ".debug$S", 4), &debug),
         "one with debug information, one without: apart"

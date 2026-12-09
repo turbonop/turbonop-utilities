@@ -689,6 +689,46 @@ fn edits_never_panic() {
     assert!(encoded > 0);
 }
 
+/// Every opcode, with operands of every kind it takes (other instructions'
+/// operands, as decoded), encodes or says why: no panic.
+#[allow(clippy::cast_possible_truncation, reason = "words of the 32-bit space")]
+#[test]
+fn every_opcode_never_panics() {
+    // Operands, from a sample of words: two lists of each sequence of
+    // kinds.
+    let mut pool = Vec::new();
+    let mut kinds: std::collections::HashMap<Vec<std::mem::Discriminant<M>>, u32> =
+        std::collections::HashMap::new();
+    let mut w = 0u64;
+    while w < 1 << 32 {
+        if let Ok(i) = Arm64.decode(&(), &(w as u32).to_le_bytes(), PLACE) {
+            let m = Arm64.machine_instruction(&(), &i, PLACE, &Numeric);
+            let n = kinds
+                .entry(m.operands().iter().map(std::mem::discriminant).collect())
+                .or_default();
+            *n += 1;
+            if *n <= 2 {
+                pool.push(m);
+            }
+        }
+        w += 65_537;
+    }
+    let mut tried = 0;
+    for opcode in Opcode::all() {
+        for p in &pool {
+            // (Each operand list in turn, and its first operands.)
+            for n in [p.operands().len(), p.operands().len().saturating_sub(1)] {
+                if let Ok(i) = MachineInstruction::new(opcode, &p.operands()[..n]) {
+                    tried += 1;
+                    let _ = encode(&i);
+                    let _ = encode_with(&i, &Unresolved);
+                }
+            }
+        }
+    }
+    assert!(tried > 1_000, "{tried}");
+}
+
 /// Machine instructions are values of a known size.
 #[test]
 fn sizes() {

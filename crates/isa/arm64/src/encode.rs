@@ -461,7 +461,11 @@ impl Solver<'_> {
             return EncodeError::InvalidOperands;
         }
         match sym.value() {
-            Some(v) if v.mul > 1 && n.wrapping_sub(v.add) % v.mul != 0 && v.modulo == 0 => {
+            Some(v)
+                if v.mul > 1
+                    && n.wrapping_sub(v.add).checked_rem(v.mul) != Some(0)
+                    && v.modulo == 0 =>
+            {
                 EncodeError::Misaligned { operand: j }
             }
             _ => EncodeError::OutOfRange { operand: j },
@@ -488,10 +492,13 @@ impl Solver<'_> {
             }
             if !expr.is_empty() {
                 let Some(n) = target else { continue };
-                if mul == 0 || n.wrapping_sub(add) % mul != 0 {
+                let d = n.wrapping_sub(add);
+                if d.checked_rem(mul) != Some(0) {
                     continue;
                 }
-                let x = n.wrapping_sub(add) / mul;
+                let Some(x) = d.checked_div(mul) else {
+                    continue;
+                };
                 if x < 0 || !put(expr, x as u64, &mut w) {
                     continue;
                 }
@@ -622,10 +629,10 @@ fn invert(sym: &Symbol, n: i64, j: u8) -> Result<u64, EncodeError> {
         return Err(EncodeError::InvalidOperands);
     }
     let x = n.checked_sub(v.add).ok_or(out)?;
-    if x % v.mul != 0 {
+    if x.checked_rem(v.mul).ok_or(out)? != 0 {
         return Err(EncodeError::Misaligned { operand: j });
     }
-    let mut x = x / v.mul;
+    let mut x = x.checked_div(v.mul).ok_or(out)?;
     if v.sub_from != 0 {
         x = v.sub_from.checked_sub(x).ok_or(out)?;
     }

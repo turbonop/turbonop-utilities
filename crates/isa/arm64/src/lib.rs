@@ -1,4 +1,4 @@
-//! AArch64 (ARM64) instruction decoder and formatter.
+//! AArch64 (ARM64) instruction decoder, encoder, and formatter.
 //!
 //! The decode tables are generated from Arm's Machine Readable
 //! Specification (AARCHMRS) and LLVM's AArch64 target (see
@@ -14,6 +14,20 @@
 //! for each encoding (`tables/a64-access.txt`, from
 //! `tools/arm64/access.py`), checked against llvm-mc. [`Arm64`] is the
 //! decoder as [`turbonop_isa`]'s traits see it.
+//!
+//! It encodes too ([`turbonop_isa::Encode`]): a [`MachineInstruction`]
+//! is an [`Opcode`] and its operands ([`MachineOperand`]: the decoder's,
+//! with a [`Reference`](turbonop_isa::Reference) for every address and
+//! every immediate a relocation fills), and its [`Encoding`] (where the
+//! operands leave a choice). Every instruction's operands are inverted
+//! through the same tables, by the operand code itself: what decoding
+//! computes is what encoding solves for. Evidence: every decoding word of
+//! a sample of the 32-bit space (`examples/roundtrip_all.rs`; all 2^32
+//! words on a large machine) encodes back to itself, encodes canonically
+//! to a word that decodes to the same machine instruction, and still
+//! means the same moved; canonical encodings agree with LLVM's assembler
+//! (`examples/llvm_encode.rs`) where LLVM has the instruction. Fields a
+//! relocation can fill are [`Field`]s.
 
 #![no_std]
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]

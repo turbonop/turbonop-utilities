@@ -82,7 +82,7 @@ pub fn form_origin(form: u16) -> Option<&'static str> {
 pub fn form_is_default(form: u16) -> bool {
     let default = Features::default();
     tables::ENTRIES.get(usize::from(form)).is_some_and(|e| {
-        tables::ISA_ROWS[usize::from(e.isa)]
+        tables::ISA_ROWS[usize::from(e.isa & crate::spec::ISA_ROW)]
             .iter()
             .any(|&s| default.supports(IsaSet::from_index(s)))
     })

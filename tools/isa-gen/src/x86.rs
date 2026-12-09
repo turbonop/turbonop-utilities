@@ -865,7 +865,7 @@ pub fn main(dest: &Path) {
             f.nd,
             f.nf,
             f.scc,
-            form_row[i]
+            form_row[i] | if form_off[i] { 0x8000 } else { 0 }
         )
         .unwrap();
     }

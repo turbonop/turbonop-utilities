@@ -299,9 +299,15 @@ pub(crate) struct Entry {
     pub nf: u8,
     /// APX CCMP/CTEST: the source condition this entry is for.
     pub scc: u8,
-    /// Its ISA sets, by variant: an index into `ISA_ROWS`.
+    /// Its ISA sets, by variant: an index into `ISA_ROWS` (`ISA_ROW`), and
+    /// `ISA_OFF` if one of them is off by default.
     pub isa: u16,
 }
+
+/// `Entry::isa`'s index into `ISA_ROWS`.
+pub(crate) const ISA_ROW: u16 = 0x7FFF;
+/// `Entry::isa`: one of the form's ISA sets is off by default.
+pub(crate) const ISA_OFF: u16 = 0x8000;
 
 /// Opcode maps, in table order.
 pub(crate) mod map {

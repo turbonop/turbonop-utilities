@@ -9,7 +9,7 @@
 //! against the opcode table's candidate forms, then immediates.
 
 use crate::instruction::{EncodedInstruction, Encoding, Rounding, prefix};
-use crate::spec::{Entry, Loc, OpSpec, Size, Tuple, attr, map};
+use crate::spec::{self, Entry, Loc, OpSpec, Size, Tuple, attr, map};
 use crate::cpu::Features;
 use crate::tables::{
     ALT_FORMS, DEFAULT_ISA_SETS, ENTRIES, FEATURES, Feature, HAS_MODRM, INDEX, ISA_ROWS, ISA_SET_WORDS,
@@ -43,7 +43,7 @@ pub const MAX_LENGTH: usize = 15;
 /// one is, but its features are off by default.
 pub fn decode(bytes: &[u8], mode: Mode) -> Result<EncodedInstruction, DecodeError> {
     let bytes = &bytes[..bytes.len().min(MAX_LENGTH)];
-    let mut d = Decoder::new(bytes, mode, &DEFAULT_CONFIG);
+    let mut d = Decoder::<true>::new(bytes, mode, &DEFAULT_CONFIG);
     d.run()
 }
 
@@ -57,8 +57,13 @@ pub fn decode(bytes: &[u8], mode: Mode) -> Result<EncodedInstruction, DecodeErro
 /// instruction).
 pub fn decode_with(bytes: &[u8], x86: &crate::X86) -> Result<EncodedInstruction, DecodeError> {
     let bytes = &bytes[..bytes.len().min(MAX_LENGTH)];
-    let mut d = Decoder::new(bytes, x86.mode, &x86.config);
-    d.run()
+    // (Most configurations have no quirks: the default's, and those that
+    // only add features. Theirs is the decoder without the checks.)
+    if x86.config.quirks == 0 {
+        Decoder::<true>::new(bytes, x86.mode, &x86.config).run()
+    } else {
+        Decoder::<false>::new(bytes, x86.mode, &x86.config).run()
+    }
 }
 
 /// What decoding needs of a CPU's features: which ISA sets they allow,
@@ -88,6 +93,8 @@ mod quirk {
     pub const NO_REX2: u8 = 1 << 4;
     /// Some opcodes are read from the `ALT` maps.
     pub const REROUTE: u8 = 1 << 5;
+    /// Some ISA set that is on by default is off.
+    pub const NARROW: u8 = 1 << 6;
 }
 
 /// The default features' configuration (built so by the generator: every
@@ -119,6 +126,13 @@ impl Config {
         }
         if !has(Feature::ApxF) {
             quirks |= quirk::NO_REX2;
+        }
+        if isa_sets
+            .iter()
+            .zip(DEFAULT_ISA_SETS)
+            .any(|(&on, default)| on & default != default)
+        {
+            quirks |= quirk::NARROW;
         }
         let mut config = Config {
             isa_sets,
@@ -152,7 +166,7 @@ impl Config {
     #[inline]
     fn reroutes(&self, table: usize, opcode: u8) -> bool {
         let bit = table * 256 + usize::from(opcode);
-        self.quirks & quirk::REROUTE != 0 && self.reroute[bit / 64] >> (bit % 64) & 1 != 0
+        self.reroute[bit / 64] >> (bit % 64) & 1 != 0
     }
 }
 
@@ -202,7 +216,8 @@ struct ModRm {
     sib_index: Option<u8>,
 }
 
-struct Decoder<'a> {
+/// The decoder, for a configuration with no quirks (`PLAIN`), or any.
+struct Decoder<'a, const PLAIN: bool> {
     bytes: &'a [u8],
     pos: usize,
     mode: Mode,
@@ -244,7 +259,20 @@ struct Decoder<'a> {
     modrm: Option<ModRm>,
 }
 
-impl<'a> Decoder<'a> {
+impl<'a, const PLAIN: bool> Decoder<'a, PLAIN> {
+    /// The configuration's [`quirk`]s (none, known so at compile time, for
+    /// a plain decoder).
+    #[inline(always)]
+    fn quirks(&self) -> u8 {
+        if PLAIN { 0 } else { self.config.quirks }
+    }
+
+    /// Whether `opcode` of `table` is read from its `ALT` map.
+    #[inline(always)]
+    fn reroutes(&self, table: usize, opcode: u8) -> bool {
+        self.quirks() & quirk::REROUTE != 0 && self.config.reroutes(table, opcode)
+    }
+
     fn new(bytes: &'a [u8], mode: Mode, config: &'a Config) -> Self {
         Self {
             bytes,
@@ -326,12 +354,12 @@ impl<'a> Decoder<'a> {
                 0x2E => self.segment = Some(1),
                 0x36 => self.segment = Some(2),
                 0x3E => self.segment = Some(3),
-                0x64..=0x67 if self.config.quirks & quirk::NO_386_PREFIXES != 0 => return Ok(()),
+                0x64..=0x67 if self.quirks() & quirk::NO_386_PREFIXES != 0 => return Ok(()),
                 0x64 => self.segment = Some(4),
                 0x65 => self.segment = Some(5),
                 0x66 => self.has_66 = true,
                 0x67 => self.has_67 = true,
-                0xF1 if self.config.quirks & quirk::LOCK_F1 != 0 => self.lock = true,
+                0xF1 if self.quirks() & quirk::LOCK_F1 != 0 => self.lock = true,
                 0x40..=0x4F if self.is64() => {
                     self.pos += 1;
                     match self.peek()? {
@@ -370,7 +398,7 @@ impl<'a> Decoder<'a> {
     /// Reads the opcode (and any VEX/EVEX/REX2 prefix), setting `map` and `opcode`.
     fn opcode(&mut self) -> Result<(), DecodeError> {
         let b = self.next()?;
-        if self.config.reroutes(0, b) {
+        if self.reroutes(0, b) {
             self.map = map::ALT;
             self.opcode = b;
             return Ok(());
@@ -381,7 +409,7 @@ impl<'a> Decoder<'a> {
                 if self.rex {
                     return Err(DecodeError::Undefined);
                 }
-                if self.config.quirks & quirk::NO_REX2 != 0 {
+                if self.quirks() & quirk::NO_REX2 != 0 {
                     return Err(DecodeError::Unsupported);
                 }
                 let p = self.next()?;
@@ -499,11 +527,11 @@ impl<'a> Decoder<'a> {
                 self.opcode = self.next()?;
             }
             0x0F => {
-                if self.config.quirks & quirk::NO_0F != 0 {
+                if self.quirks() & quirk::NO_0F != 0 {
                     return Err(DecodeError::Unsupported);
                 }
                 let b2 = self.next()?;
-                if self.config.reroutes(1, b2) {
+                if self.reroutes(1, b2) {
                     self.map = map::ALT0F;
                     self.opcode = b2;
                     return Ok(());
@@ -786,7 +814,7 @@ impl<'a> Decoder<'a> {
     }
 
     fn run(&mut self) -> Result<EncodedInstruction, DecodeError> {
-        if self.config.quirks & quirk::NO_MODE != 0 {
+        if self.quirks() & quirk::NO_MODE != 0 {
             return Err(DecodeError::Unsupported);
         }
         self.prefixes()?;
@@ -858,7 +886,7 @@ impl<'a> Decoder<'a> {
         let Some(mut found) = candidates.iter().position(|e| self.matches(e)) else {
             // Before the 80386, 64 to 67 aren't prefixes: instructions with
             // them are the 80386's.
-            if self.config.quirks & quirk::NO_386_PREFIXES != 0
+            if self.quirks() & quirk::NO_386_PREFIXES != 0
                 && self.map == map::LEGACY
                 && (0x64..=0x67).contains(&opcode)
             {
@@ -997,10 +1025,15 @@ impl<'a> Decoder<'a> {
     /// allowed.
     #[inline]
     fn allowed(&self, e: &Entry) -> bool {
+        // With every default ISA set on, every form that is on by default
+        // is allowed (whichever variant it is).
+        if self.quirks() & quirk::NARROW == 0 && e.isa & spec::ISA_OFF == 0 {
+            return true;
+        }
         let p2 = self.evex_p2;
         let nd_or_nf = e.attrs & attr::APX != 0
             && (p2 & 0x10 != 0 || (e.attrs & attr::SCC == 0 && p2 & 0x04 != 0));
-        let set = ISA_ROWS[usize::from(e.isa)][isa_variant(e, self.vector_length(e), nd_or_nf)];
+        let set = ISA_ROWS[usize::from(e.isa & spec::ISA_ROW)][isa_variant(e, self.vector_length(e), nd_or_nf)];
         self.config.allows(set)
     }
 

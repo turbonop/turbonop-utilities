@@ -958,6 +958,7 @@ pub fn decode_from(
 /// `w`'s operands decoded as instruction `index` (an opcode's number),
 /// whatever its fixed bits: for what a target's decoder chooses between by
 /// hand (LoongArch's `ud` and `amswap.w`, one encoding).
+#[inline]
 pub fn decode_as(
     t: &'static Target,
     index: u16,
@@ -969,9 +970,39 @@ pub fn decode_as(
     decode_operands(t, index, inst, w, rv64, rve)
 }
 
+/// `w` (of `size` bytes) decoded as instruction `index`, as it decoded
+/// before: what an encoded instruction that keeps only its bytes and its
+/// instruction gives when its operands are asked for (shift amounts may be
+/// 6 bits, and every integer register is allowed: it decoded under its
+/// own features). Its operands are none if they don't decode so (they
+/// did: never).
+#[inline]
+pub fn redecode(t: &'static Target, index: u16, w: u64, size: u8) -> Instruction {
+    let index = if usize::from(index) < t.instructions.len() {
+        index
+    } else {
+        0
+    };
+    let mut i = Instruction {
+        target: t,
+        index,
+        size,
+        word: w,
+        ops: [Operand::Imm(0); MAX_OPERANDS],
+        count: 0,
+    };
+    if let Some(inst) = t.instructions.get(usize::from(index))
+        && decode_operands_into(t, inst, w, true, false, &mut i.ops)
+    {
+        i.count = u8::try_from(inst.ops.len()).unwrap_or(0);
+    }
+    i
+}
+
 /// Instruction `index` of `t` (an opcode's number), encoded `w` in `size`
 /// bytes, with these operands, as a target's own decoding builds it
 /// (MIPS's `dext`, whose operands LLVM's decoder computes).
+#[inline]
 pub fn build(
     t: &'static Target,
     index: u16,
@@ -996,6 +1027,7 @@ pub fn build(
 }
 
 /// A field's value: its pieces gathered.
+#[inline]
 fn field(w: u64, fields: &[(u8, u8, u8)]) -> u64 {
     let mut v = 0u64;
     for &(at, to, len) in fields {
@@ -1010,6 +1042,7 @@ fn field(w: u64, fields: &[(u8, u8, u8)]) -> u64 {
     v
 }
 
+#[inline]
 fn sext(v: u64, bits: u32) -> i64 {
     if bits == 0 || bits >= 64 {
         return v.cast_signed();
@@ -1018,6 +1051,7 @@ fn sext(v: u64, bits: u32) -> i64 {
     (v << shift).cast_signed() >> shift
 }
 
+#[inline]
 fn decode_operands(
     t: &'static Target,
     index: u16,
@@ -1026,45 +1060,65 @@ fn decode_operands(
     rv64: bool,
     rve: bool,
 ) -> Option<Instruction> {
-    let mut ops = [Operand::Imm(0); MAX_OPERANDS];
+    let mut i = Instruction {
+        target: t,
+        index,
+        size: inst.size,
+        word: w,
+        ops: [Operand::Imm(0); MAX_OPERANDS],
+        count: u8::try_from(inst.ops.len()).ok()?,
+    };
+    decode_operands_into(t, inst, w, rv64, rve, &mut i.ops).then_some(i)
+}
+
+/// `inst`'s operands decoded from `w` into `ops`: whether they decode.
+#[inline]
+fn decode_operands_into(
+    t: &'static Target,
+    inst: &Inst,
+    w: u64,
+    rv64: bool,
+    rve: bool,
+    ops: &mut [Operand; MAX_OPERANDS],
+) -> bool {
     if inst.ops.len() > MAX_OPERANDS {
-        return None;
+        return false;
     }
     for (i, op) in inst.ops.iter().enumerate() {
-        let kind = t.kinds.get(usize::from(op.kind))?;
+        let Some(kind) = t.kinds.get(usize::from(op.kind)) else {
+            return false;
+        };
         // Its value: its fields', its fixed value, or its tied operand's
         // fields'.
         let source = match (op.fields, op.constant, op.tied) {
             (f, _, _) if !f.is_empty() => Some(field(w, f)),
             (_, Some(c), _) => Some(u64::from(c)),
-            (_, None, Some(tie)) => {
-                let other = inst.ops.get(usize::from(tie))?;
-                match (other.fields, other.constant) {
+            (_, None, Some(tie)) => match inst.ops.get(usize::from(tie)) {
+                Some(other) => match (other.fields, other.constant) {
                     (f, _) if !f.is_empty() => Some(field(w, f)),
                     (_, c) => c.map(u64::from),
-                }
-            }
+                },
+                None => return false,
+            },
             _ => None,
         };
-        ops[i] = operand(t, kind, source, &ops[..i], rv64, rve)?;
+        match operand(t, kind, source, &ops[..i], rv64, rve) {
+            Some(o) => ops[i] = o,
+            None => return false,
+        }
     }
-    Some(Instruction {
-        target: t,
-        index,
-        size: inst.size,
-        word: w,
-        ops,
-        count: u8::try_from(inst.ops.len()).ok()?,
-    })
+    true
 }
 
 /// `v`, if it has no more than `bits` bits (as LLVM's decoder methods
 /// check: a field may be wider than its operand).
+#[inline]
 fn fits_in(v: u64, bits: u32) -> Option<u64> {
     (bits == 0 || bits >= 64 || v >> bits == 0).then_some(v)
 }
 
 /// Whether register `r` is in class `c`.
+#[inline]
 pub fn in_class(t: &Target, r: Reg, c: u16) -> bool {
     let Some(class) = t.classes.get(usize::from(c)) else {
         return false;
@@ -1084,6 +1138,7 @@ fn s07(f: u64) -> Option<u8> {
 }
 
 /// An operand of `kind` from its field's value `v` (`None`: it has none).
+#[inline(always)]
 fn operand(
     t: &Target,
     kind: &Kind,
@@ -1353,39 +1408,52 @@ fn fits(v: i64, r: ImmRange) -> bool {
 
 /// A compressed instruction's full form, if it has one.
 pub fn uncompress(i: &Instruction, features: &Features) -> Option<Instruction> {
+    uncompress_by(i, full_form(i, features)?)
+}
+
+/// Which of its target's [`Uncompress`] entries gives a compressed
+/// instruction's full form, if one does (with `features` on).
+pub fn full_form(i: &Instruction, features: &Features) -> Option<u16> {
     // (Only a 16-bit instruction is compressed.)
     if i.size != 2 {
         return None;
     }
     let t = i.target;
     // (The table's in its compressed instructions' order.)
-    for u in t.uncompress.iter().filter(|u| u.from == i.index) {
-        if !features.satisfies(t, u.pred) || !passes(t, i.operands(), u.checks) {
-            continue;
-        }
-        let mut ops = [Operand::Imm(0); MAX_OPERANDS];
-        if u.build.len() > MAX_OPERANDS {
-            return None;
-        }
-        for (k, b) in u.build.iter().enumerate() {
-            ops[k] = match *b {
-                Build::From(s) => *i.operands().get(usize::from(s))?,
-                Build::Reg(r) => Operand::Reg(r),
-                Build::Imm(v) => Operand::Imm(v),
-            };
-        }
-        // (Its size and encoding stay the compressed one's: it's still
-        // those bytes.)
-        return Some(Instruction {
-            target: t,
-            index: u.to,
-            size: i.size,
-            word: i.word,
-            ops,
-            count: u8::try_from(u.build.len()).ok()?,
-        });
+    t.uncompress
+        .iter()
+        .position(|u| {
+            u.from == i.index && features.satisfies(t, u.pred) && passes(t, i.operands(), u.checks)
+        })
+        .and_then(|k| u16::try_from(k).ok())
+}
+
+/// A compressed instruction's full form by its target's [`Uncompress`]
+/// entry `entry` (as [`full_form`] found it), if that entry is its.
+pub fn uncompress_by(i: &Instruction, entry: u16) -> Option<Instruction> {
+    let t = i.target;
+    let u = t.uncompress.get(usize::from(entry))?;
+    if u.from != i.index || u.build.len() > MAX_OPERANDS {
+        return None;
     }
-    None
+    let mut ops = [Operand::Imm(0); MAX_OPERANDS];
+    for (k, b) in u.build.iter().enumerate() {
+        ops[k] = match *b {
+            Build::From(s) => *i.operands().get(usize::from(s))?,
+            Build::Reg(r) => Operand::Reg(r),
+            Build::Imm(v) => Operand::Imm(v),
+        };
+    }
+    // (Its size and encoding stay the compressed one's: it's still those
+    // bytes.)
+    Some(Instruction {
+        target: t,
+        index: u.to,
+        size: i.size,
+        word: i.word,
+        ops,
+        count: u8::try_from(u.build.len()).ok()?,
+    })
 }
 
 /// Writes `i` as LLVM's printer does: as the first alias (by priority)

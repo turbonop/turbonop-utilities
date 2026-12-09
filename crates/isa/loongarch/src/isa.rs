@@ -136,17 +136,21 @@ impl EncodedInstruction {
     /// `syscall` calls the system; `break`, `dbcl`, and `ud` trap; `ertn`
     /// returns.
     pub fn flow(&self, address: u64) -> ControlFlow {
-        let reg = |n| self.operand(n).and_then(gpr_of);
-        let imm = |n| self.operand(n).and_then(Operand::imm);
-        let target = crate::branch_target(self, address).map_or(Target::Indirect, Target::Direct);
+        let target =
+            || crate::branch_target(self, address).map_or(Target::Indirect, Target::Direct);
         match self.opcode() {
-            op::B => ControlFlow::new(FlowKind::Jump, target),
-            op::BL => ControlFlow::new(FlowKind::Call, target),
-            op::JIRL => match (reg(name::RD), reg(name::RJ), imm(name::IMM16)) {
-                (Some(0), Some(1), Some(0)) => ControlFlow::RETURN,
-                (Some(0), _, _) => ControlFlow::new(FlowKind::Jump, Target::Indirect),
-                _ => ControlFlow::new(FlowKind::Call, Target::Indirect),
-            },
+            op::B => ControlFlow::new(FlowKind::Jump, target()),
+            op::BL => ControlFlow::new(FlowKind::Call, target()),
+            op::JIRL => {
+                let i = self.decoded();
+                let reg = |n: crate::OperandName| i.operand(n.0).and_then(gpr_of);
+                let imm = |n: crate::OperandName| i.operand(n.0).and_then(Operand::imm);
+                match (reg(name::RD), reg(name::RJ), imm(name::IMM16)) {
+                    (Some(0), Some(1), Some(0)) => ControlFlow::RETURN,
+                    (Some(0), _, _) => ControlFlow::new(FlowKind::Jump, Target::Indirect),
+                    _ => ControlFlow::new(FlowKind::Call, Target::Indirect),
+                }
+            }
             op::BEQ
             | op::BNE
             | op::BLT
@@ -156,11 +160,11 @@ impl EncodedInstruction {
             | op::BEQZ
             | op::BNEZ
             | op::BCEQZ
-            | op::BCNEZ => ControlFlow::new(FlowKind::Jump, target).when(true),
+            | op::BCNEZ => ControlFlow::new(FlowKind::Jump, target()).when(true),
             op::SYSCALL => ControlFlow::SYSTEM_CALL,
             op::BREAK | op::DBCL | op::UD => ControlFlow::TRAP,
             op::ERTN => ControlFlow::RETURN,
-            _ => turbonop_tablegen::isa::flow(self, None),
+            _ => turbonop_tablegen::isa::flow_of(self.inst(), None),
         }
     }
 
@@ -183,7 +187,7 @@ impl EncodedInstruction {
 
     pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let accessed = |r| Register::of(r).filter(|&r| r != Register::R(0));
-        turbonop_tablegen::isa::register_accesses(self, accessed, other_bits)
+        turbonop_tablegen::isa::register_accesses(&self.decoded(), accessed, other_bits)
             .chain(self.more_accesses())
     }
 
@@ -191,7 +195,7 @@ impl EncodedInstruction {
     /// [`EncodedInstruction::register_accesses`]'s, built directly).
     pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
         let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
-            turbonop_tablegen::isa::register_sets(self, |r| {
+            turbonop_tablegen::isa::register_sets(&self.decoded(), |r| {
                 Register::of(r).filter(|&r| r != Register::R(0))
             });
         for a in self.more_accesses() {
@@ -218,7 +222,15 @@ impl EncodedInstruction {
     /// base `rj`, and its offset or index `rk`), sized where its name
     /// says.
     fn memory_access(&self, address: u64) -> Option<MemoryAccess<Register>> {
-        turbonop_tablegen::isa::memory_access(self, address, Register::of)
+        turbonop_tablegen::isa::memory_access(&self.decoded(), address, Register::of)
+    }
+
+    /// [`EncodedInstruction::memory_access`], it decoded (`d`).
+    fn memory_access_of(
+        d: &turbonop_tablegen::Instruction,
+        address: u64,
+    ) -> Option<MemoryAccess<Register>> {
+        turbonop_tablegen::isa::memory_access(d, address, Register::of)
     }
 
     /// What it does beyond its registers, memory, and control flow (each
@@ -226,9 +238,9 @@ impl EncodedInstruction {
     /// privileged instructions; floating-point exceptions; system state),
     /// and `nop`.
     pub fn attributes(&self) -> Attributes {
-        let mut a = turbonop_tablegen::isa::attributes(self);
+        let mut a = turbonop_tablegen::isa::attributes_of(self.inst());
         // (`nop`: `andi $zero, $zero, 0`.)
-        if self.inner.word == 0x0340_0000 {
+        if self.word() == 0x0340_0000 {
             a |= Attributes::NOP;
         }
         a
@@ -239,27 +251,25 @@ impl EncodedInstruction {
     /// values, and `bl`'s and `jirl`'s links and `jirl`'s target (`$zero`
     /// read is 0, and written is none).
     pub fn assignments(&self, address: u64) -> impl Iterator<Item = Assignment<Register>> + use<> {
-        let next = address.wrapping_add(u64::from(self.size));
+        let next = address.wrapping_add(4);
+        let d = self.decoded();
+        let memory = Self::memory_access_of(&d, address);
         turbonop_tablegen::isa::assignments(
-            self,
+            &d,
             address,
             next,
             Register::of,
             |r| r == Reg::new(crate::R, 0),
-            self.memory_access(address),
+            memory,
         )
     }
 
     /// Its operands (at `address`), in [`turbonop_isa`]'s common form.
     fn common_operands(&self, address: u64) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
-        let target = crate::branch_target(self, address);
-        turbonop_tablegen::isa::operands(
-            self,
-            address,
-            Register::of,
-            target,
-            self.memory_access(address),
-        )
+        let d = self.decoded();
+        let target = crate::branch_target_of(&d, address);
+        let memory = Self::memory_access_of(&d, address);
+        turbonop_tablegen::isa::operands(&d, address, Register::of, target, memory)
     }
 }
 

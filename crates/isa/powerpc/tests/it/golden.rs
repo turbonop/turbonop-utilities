@@ -48,7 +48,7 @@ fn llvm_text() {
             });
         }
         let got = match decode(&bytes, big, f) {
-            Ok(i) if usize::from(i.size) == bytes.len() => format(&i, at, f),
+            Ok(i) if usize::from(i.size()) == bytes.len() => format(&i, at, f),
             // (A word of a pair that isn't a prefixed instruction: LLVM's
             // line for it is the first word's.)
             Ok(i) if size == "8" => format(&i, at, f),

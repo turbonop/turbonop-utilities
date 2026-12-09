@@ -28,41 +28,31 @@ pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
 
 turbonop_tablegen::numbers!();
 
-/// A decoded instruction: its bytes and what they decode to (the engine's
-/// [`turbonop_tablegen::Instruction`], whose methods it has).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A decoded instruction: its bytes and which instruction they are; its
+/// operands are decoded from its bytes when asked
+/// ([`EncodedInstruction::decoded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EncodedInstruction {
-    inner: turbonop_tablegen::Instruction,
     bytes: [u8; 4],
+    index: u16,
 }
 
-impl core::ops::Deref for EncodedInstruction {
-    type Target = turbonop_tablegen::Instruction;
-
-    #[inline]
-    fn deref(&self) -> &turbonop_tablegen::Instruction {
-        &self.inner
-    }
-}
-
-impl core::hash::Hash for EncodedInstruction {
-    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
-        self.inner.index().hash(h);
-        self.bytes.hash(h);
-    }
-}
+const _: () = assert!(core::mem::size_of::<EncodedInstruction>() == 6);
 
 impl EncodedInstruction {
-    fn new(inner: turbonop_tablegen::Instruction) -> Self {
+    fn new(inner: &turbonop_tablegen::Instruction) -> Self {
         #[allow(clippy::cast_possible_truncation)] // A word.
         let bytes = (inner.word as u32).to_le_bytes();
-        EncodedInstruction { inner, bytes }
+        EncodedInstruction {
+            bytes,
+            index: inner.index(),
+        }
     }
 
     /// Which instruction it is.
     #[inline]
     pub fn opcode(&self) -> Opcode {
-        Opcode(self.inner.index())
+        Opcode(self.index)
     }
 
     /// Its bytes, as encoded.
@@ -71,10 +61,34 @@ impl EncodedInstruction {
         &self.bytes
     }
 
+    /// How many bytes it is: 4.
+    #[inline]
+    pub fn size(&self) -> u8 {
+        4
+    }
+
+    /// Its word.
+    #[inline]
+    pub fn word(&self) -> u32 {
+        u32::from_le_bytes(self.bytes)
+    }
+
+    /// Its description in the tables.
+    #[inline]
+    pub fn inst(&self) -> &'static Inst {
+        &tables::TARGET.instructions[usize::from(self.index)]
+    }
+
+    /// It decoded: its operands, and the tables' description.
+    #[inline]
+    pub fn decoded(&self) -> turbonop_tablegen::Instruction {
+        turbonop_tablegen::redecode(&tables::TARGET, self.index, u64::from(self.word()), 4)
+    }
+
     /// Its operand named `name`, if it has one.
     #[inline]
     pub fn operand(&self, name: OperandName) -> Option<Operand> {
-        self.inner.operand(name.0)
+        self.decoded().operand(name.0)
     }
 }
 
@@ -190,18 +204,29 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<EncodedInstruction, D
     // (as LLVM's DecodeAMOrUDInstruction decides, whatever the features).
     if i.index() == opcodes::UD.0 && (w >> 5) & 31 != w & 31 {
         return turbonop_tablegen::decode_as(t, opcodes::AMSWAP_W.0, w, false, false)
-            .map(EncodedInstruction::new)
+            .map(|i| EncodedInstruction::new(&i))
             .ok_or(DecodeError::Undefined);
     }
-    Ok(EncodedInstruction::new(i))
+    Ok(EncodedInstruction::new(&i))
 }
 
 /// Where a branch goes, if `i` is one with a target (`b`, `bl`, `beq`,
 /// `beqz`, `bceqz`, ...; not `jirl`): its address plus its offset.
 pub fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64> {
-    let inst = i.inst();
+    let t = &tables::TARGET;
+    let k = i.inst().ops.iter().position(|op| {
+        t.kinds
+            .get(usize::from(op.kind))
+            .is_some_and(|kind| kind.print == turbonop_tablegen::Print::Branch)
+    })?;
+    let off = i.decoded().operands().get(k)?.imm()?;
+    Some(address.wrapping_add_signed(off))
+}
+
+/// [`branch_target`] of an instruction decoded.
+pub(crate) fn branch_target_of(i: &turbonop_tablegen::Instruction, address: u64) -> Option<u64> {
     let t = i.target();
-    inst.ops.iter().enumerate().find_map(|(k, op)| {
+    i.inst().ops.iter().enumerate().find_map(|(k, op)| {
         let kind = t.kinds.get(usize::from(op.kind))?;
         if kind.print != turbonop_tablegen::Print::Branch {
             return None;

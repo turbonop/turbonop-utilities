@@ -119,9 +119,9 @@ fn prefixed() {
         .flat_map(|w| w.to_be_bytes())
         .collect();
     let i = decode(&bytes, true, &old);
-    assert!(i.is_err() || i.is_ok_and(|i| i.size == 4));
+    assert!(i.is_err() || i.is_ok_and(|i| i.size() == 4));
     old = Features::standard(true);
-    assert_eq!(decode(&bytes, true, &old).map(|i| i.size).ok(), Some(8));
+    assert_eq!(decode(&bytes, true, &old).map(|i| i.size()).ok(), Some(8));
 }
 
 #[test]

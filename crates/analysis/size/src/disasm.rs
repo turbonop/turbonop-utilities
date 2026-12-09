@@ -454,14 +454,14 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
-                    len: usize::from(i.size),
+                    len: usize::from(i.size()),
                     inst: Inst::RiscV(i),
                     flow,
                     target,
                     named: target.into_iter().collect(),
                     delayed: false,
                 });
-                rest += usize::from(i.size);
+                rest += usize::from(i.size());
             }
         }
         Arch::LoongArch32 | Arch::LoongArch64 => {
@@ -497,14 +497,14 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
-                    len: usize::from(i.size),
+                    len: usize::from(i.size()),
                     inst: Inst::PowerPc(i),
                     flow,
                     target,
                     named: target.into_iter().collect(),
                     delayed: false,
                 });
-                rest += usize::from(i.size);
+                rest += usize::from(i.size());
             }
         }
         Arch::Mips | Arch::Mips64 => {

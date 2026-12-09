@@ -28,54 +28,90 @@ pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
 
 turbonop_tablegen::numbers!();
 
-/// A decoded instruction: its bytes (4, or a prefixed one's 8) and what
-/// they decode to (the engine's [`turbonop_tablegen::Instruction`], whose
-/// methods it has).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A decoded instruction: its bytes (4, or a prefixed one's 8), which
+/// instruction they are, and their byte order; its operands are decoded
+/// from its bytes when asked ([`EncodedInstruction::decoded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EncodedInstruction {
-    inner: turbonop_tablegen::Instruction,
     bytes: [u8; 8],
+    index: u16,
+    size: u8,
+    big: bool,
 }
 
-impl core::ops::Deref for EncodedInstruction {
-    type Target = turbonop_tablegen::Instruction;
-
-    #[inline]
-    fn deref(&self) -> &turbonop_tablegen::Instruction {
-        &self.inner
-    }
-}
-
-impl core::hash::Hash for EncodedInstruction {
-    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
-        self.inner.index().hash(h);
-        self.bytes.hash(h);
-    }
-}
+const _: () = assert!(core::mem::size_of::<EncodedInstruction>() == 12);
 
 impl EncodedInstruction {
     /// Which instruction it is.
     #[inline]
     pub fn opcode(&self) -> Opcode {
-        Opcode(self.inner.index())
+        Opcode(self.index)
     }
 
     /// Its bytes, as encoded (in the code's byte order).
     #[inline]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.inner.size)]
+        &self.bytes[..usize::from(self.size)]
+    }
+
+    /// How many bytes it is: 4, or a prefixed one's 8.
+    #[inline]
+    pub fn size(&self) -> u8 {
+        self.size
+    }
+
+    /// Whether its words are big-endian.
+    #[inline]
+    pub fn is_big_endian(&self) -> bool {
+        self.big
+    }
+
+    /// Its encoding: its word, or a prefixed one's prefix (the high word)
+    /// and suffix.
+    #[inline]
+    pub fn word(&self) -> u64 {
+        let word = |at: usize| {
+            let b = [
+                self.bytes[at],
+                self.bytes[at + 1],
+                self.bytes[at + 2],
+                self.bytes[at + 3],
+            ];
+            u64::from(if self.big {
+                u32::from_be_bytes(b)
+            } else {
+                u32::from_le_bytes(b)
+            })
+        };
+        if self.size == 8 {
+            word(0) << 32 | word(4)
+        } else {
+            word(0)
+        }
+    }
+
+    /// Its description in the tables.
+    #[inline]
+    pub fn inst(&self) -> &'static Inst {
+        &tables::TARGET.instructions[usize::from(self.index)]
+    }
+
+    /// It decoded: its operands, and the tables' description.
+    #[inline]
+    pub fn decoded(&self) -> turbonop_tablegen::Instruction {
+        turbonop_tablegen::redecode(&tables::TARGET, self.index, self.word(), self.size)
     }
 
     /// Its operand named `name`, if it has one.
     #[inline]
     pub fn operand(&self, name: OperandName) -> Option<Operand> {
-        self.inner.operand(name.0)
+        self.decoded().operand(name.0)
     }
 
     /// Its group (how control leaves it), if it's in one.
     #[inline]
     pub fn group(&self) -> Option<Group> {
-        let g = self.inner.inst().group;
+        let g = self.inst().group;
         (g != 0).then_some(Group(g))
     }
 }
@@ -228,7 +264,12 @@ pub fn decode(
         let mut b = [0; 8];
         let n = usize::from(inner.size);
         b[..n].copy_from_slice(&bytes[..n]);
-        EncodedInstruction { inner, bytes: b }
+        EncodedInstruction {
+            bytes: b,
+            index: inner.index(),
+            size: inner.size,
+            big,
+        }
     };
     // (A prefix's primary opcode is 1.)
     if first >> 26 == 1 && features.has(feature_ids::PREFIX_INSTRS) {
@@ -248,13 +289,35 @@ pub fn decode(
 /// `bdnz`, ...; not `blr` or `bctr`): its address plus its offset, or its
 /// absolute target (`ba`, `bla`, `bca`).
 pub fn branch_target(i: &EncodedInstruction, address: u64, features: &Features) -> Option<u64> {
+    let t = &tables::TARGET;
+    // (Only an instruction with a target operand: decoded only then.)
+    if !i.inst().ops.iter().any(|op| {
+        t.kinds.get(usize::from(op.kind)).is_some_and(|kind| {
+            matches!(
+                kind.print,
+                turbonop_tablegen::Print::Branch | turbonop_tablegen::Print::AbsBranch
+            )
+        })
+    }) {
+        return None;
+    }
+    branch_target_of(&i.decoded(), address, features)
+}
+
+/// [`branch_target`] of an instruction decoded.
+pub(crate) fn branch_target_of(
+    i: &turbonop_tablegen::Instruction,
+    address: u64,
+    features: &Features,
+) -> Option<u64> {
     let t = i.target();
     i.inst().ops.iter().enumerate().find_map(|(k, op)| {
         let kind = t.kinds.get(usize::from(op.kind))?;
-        let v = i.operands().get(k)?.imm()?;
         let to = match kind.print {
-            turbonop_tablegen::Print::Branch => address.wrapping_add_signed(v),
-            turbonop_tablegen::Print::AbsBranch => v.cast_unsigned(),
+            turbonop_tablegen::Print::Branch => {
+                address.wrapping_add_signed(i.operands().get(k)?.imm()?)
+            }
+            turbonop_tablegen::Print::AbsBranch => i.operands().get(k)?.imm()?.cast_unsigned(),
             _ => return None,
         };
         Some(if features.is_64_bit() {
@@ -268,12 +331,13 @@ pub fn branch_target(i: &EncodedInstruction, address: u64, features: &Features) 
 /// A displacement memory operand's displacement and base register (`8(1)`:
 /// 8 and r1; a load's, a store's, a prefixed one's), if `i` has one.
 pub fn memory(i: &EncodedInstruction) -> Option<(i64, Reg)> {
-    let t = i.target();
+    let t = &tables::TARGET;
     let k = i.inst().ops.iter().position(|op| {
         t.kinds
             .get(usize::from(op.kind))
             .is_some_and(|kind| kind.print == turbonop_tablegen::Print::MemRegImm)
     })?;
+    let i = i.decoded();
     let ops = i.operands();
     Some((ops.get(k)?.imm()?, ops.get(k + 1)?.reg()?))
 }
@@ -281,9 +345,17 @@ pub fn memory(i: &EncodedInstruction) -> Option<(i64, Reg)> {
 /// The register class of `i`'s operand `k`, by name (`GPRC`, `VSRC`, ...;
 /// empty for an immediate).
 pub fn class_of(i: &EncodedInstruction, k: usize) -> &'static str {
-    let t = i.target();
-    i.inst()
-        .ops
+    class_of_inst(i.inst(), k)
+}
+
+/// [`class_of`] of an instruction decoded.
+pub(crate) fn class_of_decoded(i: &turbonop_tablegen::Instruction, k: usize) -> &'static str {
+    class_of_inst(i.inst(), k)
+}
+
+fn class_of_inst(inst: &Inst, k: usize) -> &'static str {
+    let t = &tables::TARGET;
+    inst.ops
         .get(k)
         .and_then(|o| t.kinds.get(usize::from(o.kind)))
         .and_then(|kind| kind.class)

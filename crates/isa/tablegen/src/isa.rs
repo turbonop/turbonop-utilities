@@ -415,8 +415,14 @@ fn fold<R: Copy>(op: BinaryOperator, a: Term<R>, b: Term<R>) -> Value<R> {
 /// model (system state: `UnmodeledSideEffects`) is a system instruction
 /// whose effects aren't all known here.
 pub fn attributes(i: &Instruction) -> Attributes {
-    let f = i.inst().flags;
-    let t = i.inst().attributes;
+    attributes_of(i.inst())
+}
+
+/// The attributes of an instruction `inst` describes, as [`attributes`]
+/// says.
+pub fn attributes_of(inst: &crate::Inst) -> Attributes {
+    let f = inst.flags;
+    let t = inst.attributes;
     let mut a = Attributes::NONE;
     if t & crate::attribute::ATOMIC != 0 {
         a |= Attributes::ATOMIC;
@@ -427,7 +433,7 @@ pub fn attributes(i: &Instruction) -> Attributes {
     if t & crate::attribute::PRIVILEGED != 0 {
         a |= Attributes::PRIVILEGED;
     }
-    if i.inst().may_raise_fp_exception() {
+    if inst.may_raise_fp_exception() {
         a |= Attributes::FP_EXCEPTION;
     }
     if f & flag::SIDE_EFFECTS != 0 {
@@ -440,7 +446,12 @@ pub fn attributes(i: &Instruction) -> Attributes {
 /// more where they don't: they say what machine code needs, not every
 /// instruction's role), its direct target `target` if it has one.
 pub fn flow(i: &Instruction, target: Option<u64>) -> ControlFlow {
-    let f = i.inst().flags;
+    flow_of(i.inst(), target)
+}
+
+/// How control leaves an instruction `inst` describes, as [`flow`] says.
+pub fn flow_of(inst: &crate::Inst, target: Option<u64>) -> ControlFlow {
+    let f = inst.flags;
     let to = match target {
         Some(t) => Target::Direct(t),
         None => Target::Indirect,

@@ -78,17 +78,17 @@ pub fn reg_name(r: Reg) -> String {
 /// and which aliases and full forms apply).
 pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
     let full = crate::uncompress(i, features);
-    let mi = full.as_ref().unwrap_or(i);
+    let mi = full.as_ref().unwrap_or(i).decoded();
     let mut out = String::new();
-    turbonop_tablegen::write(&mut out, mi, &features.0, |out, op, print, _| {
-        print_operand(out, mi, op, print, address, features);
+    turbonop_tablegen::write(&mut out, &mi, &features.0, |out, op, print, _| {
+        print_operand(out, &mi, op, print, address, features);
     });
     out
 }
 
 fn print_operand(
     out: &mut String,
-    i: &EncodedInstruction,
+    i: &turbonop_tablegen::Instruction,
     op: usize,
     print: Print,
     address: u64,

@@ -80,64 +80,153 @@ pub mod opcodes {
 const MICROMIPS: u16 = 0x8000;
 
 /// A decoded instruction: its bytes (4, or a 16-bit microMIPS
-/// instruction's 2) and what they decode to (the engine's
-/// [`turbonop_tablegen::Instruction`], whose methods it has).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// instruction's 2), which instruction they are, and their byte order;
+/// its operands are decoded from its bytes when asked
+/// ([`EncodedInstruction::decoded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EncodedInstruction {
-    inner: turbonop_tablegen::Instruction,
     bytes: [u8; 4],
+    /// Its opcode's number (a microMIPS one's from 0x8000).
+    index: u16,
+    size: u8,
+    big: bool,
 }
 
-impl core::ops::Deref for EncodedInstruction {
-    type Target = turbonop_tablegen::Instruction;
-
-    #[inline]
-    fn deref(&self) -> &turbonop_tablegen::Instruction {
-        &self.inner
-    }
-}
-
-impl core::hash::Hash for EncodedInstruction {
-    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
-        self.opcode().hash(h);
-        self.bytes.hash(h);
-    }
-}
+const _: () = assert!(core::mem::size_of::<EncodedInstruction>() == 8);
 
 impl EncodedInstruction {
-    fn new(inner: turbonop_tablegen::Instruction, bytes: &[u8]) -> Self {
+    fn new(inner: &turbonop_tablegen::Instruction, bytes: &[u8], big: bool) -> Self {
         let mut b = [0; 4];
         let n = usize::from(inner.size);
         b[..n].copy_from_slice(&bytes[..n]);
-        EncodedInstruction { inner, bytes: b }
+        let micro = if is_micromips_decoded(inner) {
+            MICROMIPS
+        } else {
+            0
+        };
+        EncodedInstruction {
+            bytes: b,
+            index: inner.index() | micro,
+            size: inner.size,
+            big,
+        }
     }
 
     /// Which instruction it is (a microMIPS one's from 0x8000).
     #[inline]
     pub fn opcode(&self) -> Opcode {
-        let micro = if is_micromips(self) { MICROMIPS } else { 0 };
-        Opcode(self.inner.index() | micro)
+        Opcode(self.index)
     }
 
     /// Its bytes, as encoded (in the code's byte order).
     #[inline]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.inner.size)]
+        &self.bytes[..usize::from(self.size)]
+    }
+
+    /// How many bytes it is: 4, or a 16-bit microMIPS instruction's 2.
+    #[inline]
+    pub fn size(&self) -> u8 {
+        self.size
+    }
+
+    /// Whether its bytes are big-endian.
+    #[inline]
+    pub fn is_big_endian(&self) -> bool {
+        self.big
+    }
+
+    /// Whether it's a microMIPS instruction.
+    #[inline]
+    pub fn is_micromips(&self) -> bool {
+        self.index & MICROMIPS != 0
+    }
+
+    /// Its encoding: its word (a microMIPS one's first halfword its high
+    /// one), or its halfword.
+    #[inline]
+    pub fn word(&self) -> u32 {
+        let half = |k: usize| {
+            let b = [self.bytes[k], self.bytes[k + 1]];
+            u32::from(if self.big {
+                u16::from_be_bytes(b)
+            } else {
+                u16::from_le_bytes(b)
+            })
+        };
+        match (self.size, self.is_micromips()) {
+            (2, _) => half(0),
+            (_, true) => half(0) << 16 | half(2),
+            _ if self.big => u32::from_be_bytes(self.bytes),
+            _ => u32::from_le_bytes(self.bytes),
+        }
+    }
+
+    /// Its description in the tables.
+    #[inline]
+    pub fn inst(&self) -> &'static Inst {
+        self.opcode().inst()
+    }
+
+    /// It decoded: its operands (as LLVM's decoder computes those it
+    /// computes by hand), and the tables' description.
+    pub fn decoded(&self) -> turbonop_tablegen::Instruction {
+        let w = self.word();
+        let index = self.index & !MICROMIPS;
+        if self.is_micromips() {
+            let t = &micromips::TARGET;
+            let i = turbonop_tablegen::redecode(t, index, u64::from(w), self.size);
+            match micromips_by_hand(&i, u64::from(w)) {
+                Some(Some(j)) => j,
+                _ => i,
+            }
+        } else {
+            let t = &tables::TARGET;
+            // (`dext` and `dins` are each three instructions: which, the
+            // word says.)
+            let table = DEXT_DINS
+                .iter()
+                .find(|(o, _)| o.0 == index)
+                .and_then(|(_, forms)| {
+                    forms.iter().find(|f| {
+                        let inst = f.inst();
+                        u64::from(w) & inst.mask == inst.value
+                    })
+                })
+                .map_or(index, |f| f.0);
+            let i = turbonop_tablegen::redecode(t, table, u64::from(w), 4);
+            match by_hand(&i, w) {
+                Some(Some(j)) => j,
+                _ => i,
+            }
+        }
     }
 
     /// Its operand named `name`, if it has one.
     #[inline]
     pub fn operand(&self, name: OperandName) -> Option<Operand> {
-        self.inner.operand(name.0)
+        self.decoded().operand(name.0)
     }
 
     /// Its group (how control leaves it), if it's in one.
     #[inline]
     pub fn group(&self) -> Option<Group> {
-        let g = self.inner.inst().group;
+        let g = self.inst().group;
         (g != 0).then_some(Group(g))
     }
 }
+
+/// `dext` and `dins`, and the instructions each is decoded from.
+const DEXT_DINS: [(Opcode, [Opcode; 3]); 2] = [
+    (
+        opcodes::DEXT,
+        [opcodes::DEXT, opcodes::DEXTM, opcodes::DEXTU],
+    ),
+    (
+        opcodes::DINS,
+        [opcodes::DINS, opcodes::DINSM, opcodes::DINSU],
+    ),
+];
 
 impl Opcode {
     fn inst(self) -> &'static Inst {
@@ -308,9 +397,9 @@ pub fn decode(
             turbonop_tablegen::decode_from(t, u64::from(w), 4, &features.0, first, false, false)
                 .ok_or(DecodeError::Undefined)?;
         match by_hand(&i, w) {
-            Some(Some(j)) => return Ok(EncodedInstruction::new(j, bytes)),
+            Some(Some(j)) => return Ok(EncodedInstruction::new(&j, bytes, big)),
             Some(None) => first = space_of(&i) + 1,
-            None => return Ok(EncodedInstruction::new(i, bytes)),
+            None => return Ok(EncodedInstruction::new(&i, bytes, big)),
         }
     }
 }
@@ -458,7 +547,7 @@ pub fn decode_micromips(
     let t = &micromips::TARGET;
     let high = half(0).ok_or(DecodeError::Truncated { needed: 2 })?;
     if let Some(i) = turbonop_tablegen::decode_from(t, high, 2, &features.0, 0, false, false) {
-        return Ok(EncodedInstruction::new(i, bytes));
+        return Ok(EncodedInstruction::new(&i, bytes, big));
     }
     let w = high << 16 | half(2).ok_or(DecodeError::Truncated { needed: 4 })?;
     let mut first = 0u8;
@@ -466,9 +555,9 @@ pub fn decode_micromips(
         let i = turbonop_tablegen::decode_from(t, w, 4, &features.0, first, false, false)
             .ok_or(DecodeError::Undefined)?;
         match micromips_by_hand(&i, w) {
-            Some(Some(j)) => return Ok(EncodedInstruction::new(j, bytes)),
+            Some(Some(j)) => return Ok(EncodedInstruction::new(&j, bytes, big)),
             Some(None) => first = space_of(&i) + 1,
-            None => return Ok(EncodedInstruction::new(i, bytes)),
+            None => return Ok(EncodedInstruction::new(&i, bytes, big)),
         }
     }
 }
@@ -548,24 +637,29 @@ fn micromips_by_hand(
 }
 
 /// Whether `i` is a microMIPS instruction (from [`decode_micromips`]).
-pub fn is_micromips(i: &turbonop_tablegen::Instruction) -> bool {
+pub fn is_micromips(i: &EncodedInstruction) -> bool {
+    i.is_micromips()
+}
+
+/// Whether an instruction decoded is microMIPS's.
+fn is_micromips_decoded(i: &turbonop_tablegen::Instruction) -> bool {
     core::ptr::eq(i.target(), &micromips::TARGET)
 }
 
 /// How many bytes `i` is: 4, or a 16-bit microMIPS instruction's 2.
 pub fn size(i: &EncodedInstruction) -> usize {
-    usize::from(i.inst().size)
+    usize::from(i.size)
 }
 
 /// Whether `i` has a delay slot: the instruction after it runs before it
 /// takes effect (a branch's or jump's but Release 6's compact ones).
 pub fn has_delay_slot(i: &EncodedInstruction) -> bool {
-    let slots = if is_micromips(i) {
+    let slots = if i.is_micromips() {
         micromips::DELAY_SLOT
     } else {
         tables::DELAY_SLOT
     };
-    slots.binary_search(&i.index()).is_ok()
+    slots.binary_search(&(i.index & !MICROMIPS)).is_ok()
 }
 
 /// Where a branch or jump goes, if `i` is one with a target: a branch's
@@ -573,9 +667,41 @@ pub fn has_delay_slot(i: &EncodedInstruction) -> bool {
 /// it), a jump's region (its delay slot's top bits) and its 28 bits (a
 /// microMIPS jump's 27).
 pub fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64> {
+    if !has_target(i) {
+        return None;
+    }
+    branch_target_of(&i.decoded(), address)
+}
+
+/// Whether `i` has a target operand (a branch's or a jump's).
+pub(crate) fn has_target(i: &EncodedInstruction) -> bool {
+    let t = i.decoded_target();
+    i.inst().ops.iter().any(|op| {
+        t.kinds.get(usize::from(op.kind)).is_some_and(|kind| {
+            matches!(
+                kind.print,
+                turbonop_tablegen::Print::Branch | turbonop_tablegen::Print::AbsBranch
+            )
+        })
+    })
+}
+
+impl EncodedInstruction {
+    /// Its tables.
+    fn decoded_target(&self) -> &'static turbonop_tablegen::Target {
+        if self.is_micromips() {
+            &micromips::TARGET
+        } else {
+            &tables::TARGET
+        }
+    }
+}
+
+/// [`branch_target`] of an instruction decoded.
+pub(crate) fn branch_target_of(i: &turbonop_tablegen::Instruction, address: u64) -> Option<u64> {
     use turbonop_tablegen::Decode;
     let t = i.target();
-    let micro = is_micromips(i);
+    let micro = is_micromips_decoded(i);
     i.inst().ops.iter().enumerate().find_map(|(k, op)| {
         let kind = t.kinds.get(usize::from(op.kind))?;
         let v = i.operands().get(k)?.imm()?;
@@ -585,7 +711,7 @@ pub fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64> {
             // whose offsets LLVM gives from 4 on, from the next 32 bits.)
             turbonop_tablegen::Print::Branch => {
                 let next = if micro && !matches!(kind.decode, Decode::BranchPlus4 { .. }) {
-                    size(i) as u64
+                    u64::from(i.size)
                 } else {
                     0
                 };

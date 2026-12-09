@@ -126,10 +126,6 @@ fn run(argv: Vec<String>) -> i32 {
     if let Some(code) = failed {
         return code;
     }
-    if config.inputs.is_empty() {
-        say(&error(0, false, "no input files".to_owned()));
-        return 1;
-    }
     let time = config.time;
     let outcome = turbonop_linker::link::link(config);
     // On the output, as link.exe writes them (`a.obj : error LNK2019: ...`).

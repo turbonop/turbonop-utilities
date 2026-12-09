@@ -256,3 +256,27 @@ fn guardsym() {
         )]
     );
 }
+
+/// `/BASE:address[,size]`, and `/BASE:@file,key` (the key needed:
+/// LNK1146 without one).
+#[test]
+fn base_forms() {
+    let c = clean("/BASE:0x180000000,0x2000");
+    assert_eq!((c.base, c.base_max), (Some(0x1_8000_0000), Some(0x2000)));
+    let c = clean("/BASE:0x180000000");
+    assert_eq!((c.base, c.base_max), (Some(0x1_8000_0000), None));
+    let c = clean("/BASE:@x/bases.txt,Key");
+    assert_eq!(
+        c.base_file,
+        Some((PathBuf::from("x/bases.txt"), "Key".to_owned()))
+    );
+    let (_, d) = config("/BASE:@bases.txt");
+    assert_eq!(d, [Diagnostic::Missing("/BASE:@bases.txt".into())]);
+    let (_, d) = config("/BASE:0x180000000,zz");
+    assert_eq!(
+        d,
+        [Diagnostic::Bad(
+            "invalid option '/BASE:0x180000000,zz'".into()
+        )]
+    );
+}

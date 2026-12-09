@@ -2445,8 +2445,13 @@ same but for the PDB's GUID, age, and name.
 - **Options' values, the rest** (docs/turbonop-link.md, "Options'
   values"; the probes are the session's scratch `opts\sweep.py`,
   `nums.py`, `edge.py`, `rng.py`):
-  - `/SECTION:x,D` moves the section to the end of the section table
-    in link.exe; turbonop-link keeps its place.
+  - `/SECTION:x,D` (probed with a CRT DLL, scratch `dlf\secd.py`): link.exe
+    puts the D sections last, before `.reloc`, in their own order, and
+    what it would merge into them stays out: `.rdata,D` leaves `.edata`
+    and `.xdata` sections after `.pdata`; `.data,D` a `.bss` after
+    `.text` (first, if `.text` is D too). turbonop-link keeps their
+    places and merges. With `/DEBUG` (incremental) `.idata` and `.00cfg`
+    stay out of `.rdata` as well.
   - Checks against other options: `/TSAWARE` or `/LARGEADDRESSAWARE:NO`
     with `/DLL` (LNK4075), `/SAFESEH` on x64 (LNK1246),
     `/ALLOWISOLATION` with `/DLL` (LNK1295), `/DELAYSIGN` without a key

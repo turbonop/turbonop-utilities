@@ -2326,9 +2326,6 @@ same but for the PDB's GUID, age, and name.
   `.rdata`'s start. Its `.data` is 8 bytes larger, and it defines
   `__guard_memcpy_fptr` as an absolute 0. turbonop-link merges `.00cfg`
   into `.rdata`. CRT links are byte-identical.
-- **A flag given a bad value** (`/CETCOMPATSTRICT:FOO`) is link.exe's
-  LNK1117 "syntax error in option 'CETCOMPATSTRICT:FOO'"; turbonop-link
-  says "invalid option".
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links

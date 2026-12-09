@@ -852,8 +852,14 @@ pub enum Diagnostic {
     /// An option (as given) that needs a value and has none (`link.exe`
     /// stops: LNK1146).
     Missing(String),
-    /// A fatal error of `link.exe`'s number (`LNKnnnn`) and wording.
+    /// A fatal error of `link.exe`'s number (`LNKnnnn`) and wording (a
+    /// value it can't read: LNK1117 "syntax error in option 'X:v'", LNK1147
+    /// a number it can't read...).
     Fatal(u32, String),
+    /// link.exe's warning for an option: its number and message (LNK4012
+    /// a `/MACHINE` it doesn't know, LNK4043 an alignment not a power of
+    /// 2, LNK4056 a value an option takes none of); the option ignored.
+    Warning(u32, String),
 }
 
 /// `strtoul(s, 0)`: decimal, `0x` hexadecimal, or `0` octal.
@@ -1177,7 +1183,9 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     };
     for a in args {
         match a {
-            Arg::Input(path) => c.inputs.push(path.clone()),
+            // (A name of no extension is an object's, as link.exe takes
+            // it: `x` is `x.obj`; `x.` is `x`.)
+            Arg::Input(path) => c.inputs.push(with_default_extension(path)),
             // (Only a directive may give /FAILIFMISMATCH: on the command
             // line link.exe doesn't know it, LNK4044.)
             Arg::Option { name, .. } if name.eq_ignore_ascii_case("failifmismatch") => {
@@ -1247,7 +1255,33 @@ pub fn apply_directives(c: &mut Config, args: &[Arg], diags: &mut Vec<Diagnostic
 }
 
 fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec<Diagnostic>) {
-    let bad = |d: &mut Vec<Diagnostic>| d.push(Diagnostic::Bad(format!("invalid option '{arg}'")));
+    // (A value link.exe can't read: LNK1117, the option as given without
+    // its `/`; a number: LNK1147, with it.)
+    let given = arg.to_string();
+    let bad = |d: &mut Vec<Diagnostic>| {
+        d.push(Diagnostic::Fatal(
+            1117,
+            format!(
+                "syntax error in option '{}'",
+                given.trim_start_matches(['/', '-'])
+            ),
+        ));
+    };
+    let bad_number = |d: &mut Vec<Diagnostic>| {
+        d.push(Diagnostic::Fatal(
+            1147,
+            format!("invalid number specified with option '{given}'"),
+        ));
+    };
+    // (A value an option takes none of: LNK4056, the value ignored.)
+    let no_value = |d: &mut Vec<Diagnostic>| {
+        if value.is_some() {
+            d.push(Diagnostic::Warning(
+                4056,
+                format!("extra arguments ignored for option '{given}'"),
+            ));
+        }
+    };
     let need = |d: &mut Vec<Diagnostic>| -> Option<String> {
         match value {
             Some(v) if !v.is_empty() => Some(v.to_owned()),
@@ -1272,8 +1306,17 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         "out" => c.out = need(d).map(PathBuf::from),
         "machine" => match value.and_then(Machine::parse) {
             Some(m) => c.machine = Some(m),
-            None => bad(d),
+            // (link.exe's: a warning, the option ignored.)
+            None => d.push(Diagnostic::Warning(
+                4012,
+                format!(
+                    "invalid value '{}', must be 'ARM64, ARM64X, EBC, X64, or X86'; option ignored",
+                    value.unwrap_or_default()
+                ),
+            )),
         },
+        // (`/DLL` takes no value: `/DLL:YES` is LNK1117.)
+        "dll" if value.is_some() => bad(d),
         "dll" => c.dll = true,
         "entry" => c.entry = need(d),
         "noentry" => c.no_entry = true,
@@ -1370,21 +1413,28 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         }
         "stack" => match value.and_then(parse_sizes) {
             Some(s) => c.stack = s,
-            None => bad(d),
+            None => bad_number(d),
         },
         "heap" => match value.and_then(parse_sizes) {
             Some(s) => c.heap = s,
-            None => bad(d),
+            None => bad_number(d),
         },
         "align" | "filealign" => {
             match value
                 .and_then(parse_number)
                 .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| n.is_power_of_two())
             {
-                Some(n) if name == "align" => c.align = Some(n),
-                Some(n) => c.file_align = Some(n),
-                None => bad(d),
+                Some(n) if n.is_power_of_two() && name == "align" => c.align = Some(n),
+                Some(n) if n.is_power_of_two() => c.file_align = Some(n),
+                // (Not a power of 2: link.exe's warning, the default kept.)
+                Some(n) => d.push(Diagnostic::Warning(
+                    4043,
+                    format!(
+                        "invalid '/{}' value {n} (must be power of 2); assumed default",
+                        name.to_ascii_uppercase()
+                    ),
+                )),
+                None => bad_number(d),
             }
         }
         "libpath" => {
@@ -1420,10 +1470,14 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some(p) => c.merges.push(p),
             None => bad(d),
         },
-        "section" => match value.map(SectionAttributes::parse) {
+        // (`/SECTION:name,attributes`: no attributes, or ones it can't
+        // read, LNK1117.)
+        "section" => match value
+            .filter(|v| v.contains(','))
+            .map(SectionAttributes::parse)
+        {
             Some(Ok(s)) => c.sections.push(s),
-            Some(Err(e)) => d.push(Diagnostic::Bad(e)),
-            None => bad(d),
+            Some(Err(_)) | None => bad(d),
         },
         "export" => match value.map(Export::parse) {
             Some(Ok(e)) => c.exports.push(e),
@@ -1516,7 +1570,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             None => c.function_pad_min = Some(0),
             Some(v) => match parse_number(v).and_then(|n| u32::try_from(n).ok()) {
                 Some(n) => c.function_pad_min = Some(n),
-                None => bad(d),
+                None => bad_number(d),
             },
         },
         "safeseh" => match yes_no(value) {
@@ -1529,7 +1583,10 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some("net") => c.swap_run_net = true,
             _ => bad(d),
         },
-        "release" => c.release = true,
+        "release" => {
+            no_value(d);
+            c.release = true;
+        }
         "brepro" => c.repro = true,
         "wholearchive" => c.whole_archive.push(value.map(str::to_owned)),
         "force" => match value.map(str::to_ascii_lowercase).as_deref() {
@@ -1593,18 +1650,24 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                 .collect::<Result<Vec<_>, _>>()
             {
                 Ok(list) => c.warnings_as_errors = Some(list),
-                Err(_) => bad(d),
+                Err(_) => bad_number(d),
             },
         },
         "ignore" => {
             for n in need(d).unwrap_or_default().split(',') {
                 match n.trim().parse() {
                     Ok(n) => c.ignore_warnings.push(n),
-                    Err(_) => bad(d),
+                    Err(_) => {
+                        bad_number(d);
+                        break;
+                    }
                 }
             }
         }
-        "nologo" => c.no_logo = true,
+        "nologo" => {
+            no_value(d);
+            c.no_logo = true;
+        }
         "verbose" => c.verbose = true,
         "time" => c.time = true,
         "time+" => {
@@ -1617,6 +1680,22 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         },
         "ltcg" | "ltcgout" | "useprofile" | "genprofile" | "fastgenprofile" => {
             let v = value.map(str::to_ascii_lowercase);
+            // (`/LTCG`'s values; another, LNK1117.)
+            let known = matches!(
+                v.as_deref(),
+                None | Some(
+                    "off"
+                        | "status"
+                        | "nostatus"
+                        | "incremental"
+                        | "pginstrument"
+                        | "pgoptimize"
+                        | "pgupdate"
+                )
+            );
+            if name == "ltcg" && !known {
+                return bad(d);
+            }
             if name == "ltcg" && v.as_deref() == Some("off") {
                 c.ltcg = false;
             } else {
@@ -1634,8 +1713,24 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             None => bad(d),
         },
         "driver" | "kernel" => {
+            // (`/DRIVER[:UPONLY|:WDM]`; another value, LNK1117.)
+            let known = value
+                .is_none_or(|v| v.eq_ignore_ascii_case("uponly") || v.eq_ignore_ascii_case("wdm"));
+            if name == "driver" && !known {
+                return bad(d);
+            }
             c.kernel = true;
             d.push(Diagnostic::NotYet(arg.to_string()));
+        }
+        // (Ignored for a native image, but its value checked: LNK1117.)
+        "clrthreadattribute"
+            if !value.is_some_and(|v| {
+                ["mta", "sta", "none"]
+                    .iter()
+                    .any(|k| v.eq_ignore_ascii_case(k))
+            }) =>
+        {
+            bad(d);
         }
         "throwingnew" => c.throwing_new = true,
         "linkrepro" => c.link_repro = need(d).map(PathBuf::from),
@@ -1707,5 +1802,17 @@ pub fn machine_name(m: turbonop_coff::Machine) -> String {
         M::ARM64EC => "ARM64EC".to_owned(),
         M::ARMNT => "ARM".to_owned(),
         M(n) => format!("0x{n:X}"),
+    }
+}
+
+/// An input's name as link.exe takes it: of no extension, an object's
+/// (`x` is `x.obj`); a trailing `.` says it has none (`x.` is `x`, as
+/// Windows opens it).
+fn with_default_extension(path: &str) -> String {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    if file.contains('.') {
+        path.to_owned()
+    } else {
+        format!("{path}.obj")
     }
 }

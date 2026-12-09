@@ -740,15 +740,20 @@ impl Linker {
                     }
                 }
                 let new_includes = self.config.includes.split_off(includes_before);
+                // (A directive's: about its object; link.exe's fatal ones
+                // fatal, LNK1117 a value it can't read.)
                 for d in diags {
-                    let m = match d {
-                        crate::config::Diagnostic::Bad(m) => m,
-                        crate::config::Diagnostic::Missing(o) => {
-                            format!("no argument specified with option '{o}'")
-                        }
+                    let e = match d {
+                        crate::config::Diagnostic::Bad(m) => LinkError::warning(4229, m),
+                        crate::config::Diagnostic::Missing(o) => LinkError::warning(
+                            4229,
+                            format!("no argument specified with option '{o}'"),
+                        ),
+                        crate::config::Diagnostic::Fatal(code, m) => LinkError::error(code, m),
+                        crate::config::Diagnostic::Warning(code, m) => LinkError::warning(code, m),
                         _ => continue,
                     };
-                    self.errors.push(LinkError::warning(4229, m).about(&name));
+                    self.errors.push(e.about(&name));
                 }
                 let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
                 for lib in new_libs {

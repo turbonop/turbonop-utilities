@@ -150,7 +150,11 @@ fn diagnostics() {
             Diagnostic::NotYet("/LTCG:INCREMENTAL".into()),
             Diagnostic::NotYet("/WINMD".into()),
             Diagnostic::Missing("/OUT".into()),
-            Diagnostic::Bad("invalid option '/MACHINE:Z80'".into()),
+            Diagnostic::Warning(
+                4012,
+                "invalid value 'Z80', must be 'ARM64, ARM64X, EBC, X64, or X86'; option ignored"
+                    .into()
+            ),
         ]
     );
     // /LTCG:OFF asks for nothing.
@@ -226,7 +230,10 @@ fn debug_types() {
     let (_, d) = config("/DEBUGTYPE:OMAP");
     assert_eq!(
         d,
-        [Diagnostic::Bad("invalid option '/DEBUGTYPE:OMAP'".into())]
+        [Diagnostic::Fatal(
+            1117,
+            "syntax error in option 'DEBUGTYPE:OMAP'".into()
+        )]
     );
 }
 
@@ -275,8 +282,9 @@ fn base_forms() {
     let (_, d) = config("/BASE:0x180000000,zz");
     assert_eq!(
         d,
-        [Diagnostic::Bad(
-            "invalid option '/BASE:0x180000000,zz'".into()
+        [Diagnostic::Fatal(
+            1117,
+            "syntax error in option 'BASE:0x180000000,zz'".into()
         )]
     );
 }
@@ -317,6 +325,68 @@ fn repro_options() {
     assert!(c.pdb_maps.is_empty());
     assert_eq!(
         d,
-        [Diagnostic::Bad("invalid option '/PDBMAP:a.pdb'".into())]
+        [Diagnostic::Fatal(
+            1117,
+            "syntax error in option 'PDBMAP:a.pdb'".into()
+        )]
     );
+}
+
+/// link.exe 14.52's numbers for options' values: a value it can't read,
+/// LNK1117 (the option without its `/`); a number, LNK1147; `/MACHINE`'s,
+/// LNK4012 and `/ALIGN`'s not a power of 2, LNK4043 (warnings, the option
+/// ignored); a value an option takes none of, LNK4056. An input of no
+/// extension is an object's.
+#[test]
+fn option_values_as_link_exe_reports_them() {
+    let one = |line: &str| config(line).1;
+    let syntax = |o: &str| {
+        vec![Diagnostic::Fatal(
+            1117,
+            format!("syntax error in option '{o}'"),
+        )]
+    };
+    assert_eq!(one("/DYNAMICBASE:FOO"), syntax("DYNAMICBASE:FOO"));
+    assert_eq!(one("/DLL:YES"), syntax("DLL:YES"));
+    assert_eq!(one("/SECTION:.text"), syntax("SECTION:.text"));
+    assert_eq!(one("/LTCG:FOO"), syntax("LTCG:FOO"));
+    assert_eq!(one("/DRIVER:FOO"), syntax("DRIVER:FOO"));
+    assert_eq!(
+        one("/CLRTHREADATTRIBUTE:FOO"),
+        syntax("CLRTHREADATTRIBUTE:FOO")
+    );
+    assert_eq!(
+        one("/CLRTHREADATTRIBUTE:STA"),
+        [Diagnostic::Ignored("/CLRTHREADATTRIBUTE:STA".into())]
+    );
+    assert_eq!(
+        one("/HEAP:x"),
+        [Diagnostic::Fatal(
+            1147,
+            "invalid number specified with option '/HEAP:x'".into()
+        )]
+    );
+    assert_eq!(
+        one("/IGNORE:abc"),
+        [Diagnostic::Fatal(
+            1147,
+            "invalid number specified with option '/IGNORE:abc'".into()
+        )]
+    );
+    assert_eq!(
+        one("/ALIGN:3"),
+        [Diagnostic::Warning(
+            4043,
+            "invalid '/ALIGN' value 3 (must be power of 2); assumed default".into()
+        )]
+    );
+    assert_eq!(
+        one("/RELEASE:NO"),
+        [Diagnostic::Warning(
+            4056,
+            "extra arguments ignored for option '/RELEASE:NO'".into()
+        )]
+    );
+    let c = clean(r"x x. sub\y a.lib b.obj");
+    assert_eq!(c.inputs, ["x.obj", "x.", r"sub\y.obj", "a.lib", "b.obj"]);
 }

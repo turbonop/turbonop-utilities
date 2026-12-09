@@ -60,6 +60,9 @@ pub struct Config {
     /// RISC-V: the extensions its attributes say (`Tag_RISCV_arch`); not
     /// known, every standard one.
     pub riscv_features: Option<turbonop_riscv::Features>,
+    /// x86: the CPU's features; not known, the default (every instruction
+    /// `dumpbin` decodes).
+    pub x86_features: Option<turbonop_x86::Features>,
 }
 
 /// One instruction set's decoder, configured.
@@ -98,13 +101,14 @@ impl AnyIsa {
     /// superset of the earlier levels' (Release 6's encodings differ).
     pub fn new(arch: Arch, config: &Config) -> Option<AnyIsa> {
         Some(match arch {
-            Arch::X86 | Arch::X64 => AnyIsa::X86(turbonop_x86::X86 {
-                mode: if arch == Arch::X64 {
+            Arch::X86 | Arch::X64 => AnyIsa::X86(turbonop_x86::X86::new(
+                if arch == Arch::X64 {
                     turbonop_x86::Mode::Bits64
                 } else {
                     turbonop_x86::Mode::Bits32
                 },
-            }),
+                config.x86_features.unwrap_or_default(),
+            )),
             Arch::Arm64 => AnyIsa::Arm64(turbonop_arm64::Arm64),
             Arch::RiscV32 | Arch::RiscV64 => AnyIsa::RiscV(turbonop_riscv::RiscV {
                 features: config

@@ -336,7 +336,10 @@ fn every_form_is_reachable() {
     let (f64, f32) = (found(Mode::Bits64), found(Mode::Bits32));
     let count = u16::try_from(turbonop_x86::form_count()).unwrap();
     let missing: Vec<&str> = (0..count)
+        // (Forms that are off by default are reached by the CPU models'
+        // tests, in cpu.rs.)
         .filter(|f| !f64.contains_key(f) && !f32.contains_key(f))
+        .filter(|&f| turbonop_x86::form_is_default(f))
         .map(|f| turbonop_x86::form_origin(f).unwrap())
         .filter(|o| !UNREACHABLE.contains(o))
         .collect();

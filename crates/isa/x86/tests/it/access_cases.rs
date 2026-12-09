@@ -189,6 +189,9 @@ const NO_DESTINATION: &[&str] = &[
     "bndcl",
     "bndcn",
     "bndcu",
+    // (Their operands are only for their length.)
+    "ud0",
+    "ud1",
     "tilestored",
     "cmps",
     "lods",

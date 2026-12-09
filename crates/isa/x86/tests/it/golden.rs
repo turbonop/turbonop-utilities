@@ -39,7 +39,7 @@ fn golden() {
             Err(_) => (String::new(), 0),
         };
         let expected = (text.to_string(), len.parse::<usize>().unwrap());
-        if actual != expected {
+        if actual != expected && !newer_than_dumpbin(&bytes, mode, text) {
             failures.push(format!(
                 "{hex}: expected '{}' [{}], got '{}' [{}]",
                 expected.0, expected.1, actual.0, actual.1
@@ -57,4 +57,20 @@ fn golden() {
         failures.len(),
         failures[..failures.len().min(30)].join("\n")
     );
+}
+
+/// Whether this crate decodes an instruction that the dumpbin the golden
+/// data came from didn't know (it shows the bytes as invalid, or `0F 01
+/// FA` with F3 as `rep monitorx`): `int1` (a newer dumpbin, 14.52, shows
+/// it), `salc`, `ud0`, `ud1`, `mcommit`.
+fn newer_than_dumpbin(bytes: &[u8], mode: Mode, dumpbin: &str) -> bool {
+    use turbonop_x86::Mnemonic as M;
+    let Ok(i) = decode(bytes, mode) else {
+        return false;
+    };
+    match i.mnemonic() {
+        M::Int1 | M::Salc | M::Ud0 | M::Ud1 => dumpbin.is_empty(),
+        M::Mcommit => dumpbin.is_empty() || dumpbin.ends_with("monitorx rax,rcx,rdx"),
+        _ => false,
+    }
 }

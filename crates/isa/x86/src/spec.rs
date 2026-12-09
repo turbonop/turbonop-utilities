@@ -299,6 +299,8 @@ pub(crate) struct Entry {
     pub nf: u8,
     /// APX CCMP/CTEST: the source condition this entry is for.
     pub scc: u8,
+    /// Its ISA sets, by variant: an index into `ISA_ROWS`.
+    pub isa: u16,
 }
 
 /// Opcode maps, in table order.
@@ -323,7 +325,11 @@ pub(crate) mod map {
     pub const EVEX7: usize = 17;
     pub const VEX7: usize = 18;
     pub const VEX5: usize = 19;
-    pub const COUNT: usize = 20;
+    /// One-byte opcodes as some CPUs decode them otherwise (the 8086's).
+    pub const ALT: usize = 20;
+    /// `0F` opcodes as some CPUs decode them otherwise.
+    pub const ALT0F: usize = 21;
+    pub const COUNT: usize = 22;
 }
 
 /// A form's access data: how its operands are accessed, its implicit

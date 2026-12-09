@@ -28,6 +28,7 @@ extern crate alloc;
 
 mod access;
 mod assignment;
+mod cpu;
 mod decode;
 pub mod format;
 mod instruction;
@@ -54,7 +55,8 @@ mod tables {
 }
 
 pub use access::{Access, FlagAccess, Flags, OperandAccess, OperandAccesses, RegisterSet};
-pub use decode::{DecodeError, MAX_LENGTH, Mode, decode};
+pub use cpu::{CpuModel, Feature, Features, IsaSet, UnknownName};
+pub use decode::{DecodeError, MAX_LENGTH, Mode, decode, decode_with};
 pub use instruction::{EncodedInstruction, Encoding, Rounding, prefix};
 pub use isa::{Syntax, X86};
 pub use operand::{Immediate, Memory, MemorySize, Operand, Relative};
@@ -72,4 +74,16 @@ pub fn form_count() -> usize {
 #[doc(hidden)]
 pub fn form_origin(form: u16) -> Option<&'static str> {
     tables::ORIGINS.get(usize::from(form)).copied()
+}
+
+/// Whether opcode table form `form` decodes with the default features (in
+/// some variant of it; for tests and table tools).
+#[doc(hidden)]
+pub fn form_is_default(form: u16) -> bool {
+    let default = Features::default();
+    tables::ENTRIES.get(usize::from(form)).is_some_and(|e| {
+        tables::ISA_ROWS[usize::from(e.isa)]
+            .iter()
+            .any(|&s| default.supports(IsaSet::from_index(s)))
+    })
 }

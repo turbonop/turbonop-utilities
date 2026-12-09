@@ -1,0 +1,117 @@
+# Instructions of particular CPU generations and vendors that the other
+# tables don't have: what the same bytes are on older CPUs, and vendor
+# extensions. Most are off by default (tables/features.txt), because the
+# default decodes their bytes as other instructions; a CPU model
+# (tables/cpus.txt) turns them on.
+#
+# Sources, for each group below: Intel XED's data files (Apache-2.0) where
+# XED has the instruction; else NASM's instruction table (x86/insns.dat,
+# BSD-2-Clause), which lists the undocumented and obsolete ones with the
+# CPU that introduced each; and Ken Shirriff's analysis of the 8086's
+# microcode and decoding ROM ("Undocumented 8086 instructions, explained by
+# the microcode", righto.com, 2023) for the 8086's aliases.
+
+# ---- The 8086 and 8088 (feature i8086-aliases, pop-cs) ----
+#
+# The 8086 decodes only some bits of a few opcodes (Shirriff): 60-6F are
+# 70-7F (the conditional jumps), C0 and C1 are C2 and C3 (`ret`), C8 and
+# C9 are CA and CB (`retf`), and F1 is F0 (`lock`; the decoder's prefix
+# rule, not a line here). 0F is `pop cs` (NASM: POP reg_cs, 8086; the
+# 80286 made 0F an escape, and the 80186 an invalid opcode). These are
+# read from the ALT map on a CPU with i8086-aliases or pop-cs.
+ALT 0F i64 : pop cs ; isa:I86_POP_CS
+ALT 60 : jo Jb ; f64 isa:I86_ALIAS
+ALT 61 : jno Jb ; f64 isa:I86_ALIAS
+ALT 62 : jb Jb ; f64 isa:I86_ALIAS
+ALT 63 : jae Jb ; f64 isa:I86_ALIAS
+ALT 64 : je Jb ; f64 isa:I86_ALIAS
+ALT 65 : jne Jb ; f64 isa:I86_ALIAS
+ALT 66 : jbe Jb ; f64 isa:I86_ALIAS
+ALT 67 : ja Jb ; f64 isa:I86_ALIAS
+ALT 68 : js Jb ; f64 isa:I86_ALIAS
+ALT 69 : jns Jb ; f64 isa:I86_ALIAS
+ALT 6A : jp Jb ; f64 isa:I86_ALIAS
+ALT 6B : jnp Jb ; f64 isa:I86_ALIAS
+ALT 6C : jl Jb ; f64 isa:I86_ALIAS
+ALT 6D : jge Jb ; f64 isa:I86_ALIAS
+ALT 6E : jle Jb ; f64 isa:I86_ALIAS
+ALT 6F : jg Jb ; f64 isa:I86_ALIAS
+ALT C0 : ret Iw ; f64 isa:I86_ALIAS
+ALT C1 : ret ; f64 isa:I86_ALIAS
+ALT C8 : retf Iw ; isa:I86_ALIAS
+ALT C9 : retf ; isa:I86_ALIAS
+
+# ---- The 80286 and 80386: LOADALL (loadall286, loadall386) ----
+#
+# NASM: LOADALL286 (0F 05, 286, undocumented) and LOADALL (0F 07, 386,
+# undocumented). Later CPUs took the opcodes for SYSCALL and SYSRET.
+0F 05 i64 : loadall286 ; isa:LOADALL286
+0F 07 i64 : loadall ; isa:LOADALL386
+
+# ---- The 80386 and 80486: UMOV (umov) ----
+#
+# NASM: UMOV r/m,reg at 0F 10 (byte) and 0F 11, reg,r/m at 0F 12 (byte)
+# and 0F 13 (386, undocumented): moves that use user-mode segments from
+# in-circuit-emulator mode. SSE took the opcodes.
+0F 10 NP66 /r i64 : umov Eb,Gb ; isa:UMOV
+0F 11 NP66 /r i64 : umov Ev,Gv ; isa:UMOV
+0F 12 NP66 /r i64 : umov Gb,Eb ; isa:UMOV
+0F 13 NP66 /r i64 : umov Gv,Ev ; isa:UMOV
+
+# ---- The early 80486: CMPXCHG at 0F A6 and 0F A7 (cmpxchg486) ----
+#
+# NASM: CMPXCHG486 (486, undocumented): the A steppings' encoding, moved
+# to 0F B0 and 0F B1 because it took IBTS's and XBTS's.
+0F A6 /r i64 : cmpxchg Eb,Gb ; lock isa:CMPXCHG486
+0F A7 /r i64 : cmpxchg Ev,Gv ; lock isa:CMPXCHG486
+
+# ---- UD0 without a ModRM byte (ud0-short) ----
+#
+# XED: PPRO_UD0_SHORT, "older processors (before NHM) did not take a MODRM
+# byte sequence. Atom too." (The default, PPRO_UD0_LONG, is in
+# 01-0f-system.txt.)
+ALT.0F FF : ud0 ; isa:PPRO_UD0_SHORT
+
+# ---- VIA PadLock (via-padlock-rng, -aes, -sha, -montmul) ----
+#
+# XED: XSTORE and REP_XSTORE (0F A7 C0), REP_XCRYPTECB ... REP_XCRYPTOFB
+# (F3 0F A7 C8 ... E8), REP_MONTMUL (F3 0F A6 C0), REP_XSHA1 and
+# REP_XSHA256 (F3 0F A6 C8 and D0). Off by default: the default decodes the
+# bytes as IBTS and XBTS (as dumpbin does).
+0F A7 !C0 : xstore ; rep isa:VIA_PADLOCK_RNG
+0F A7 !C8 F3 : xcryptecb ; isa:VIA_PADLOCK_AES
+0F A7 !D0 F3 : xcryptcbc ; isa:VIA_PADLOCK_AES
+0F A7 !D8 F3 : xcryptctr ; isa:VIA_PADLOCK_AES
+0F A7 !E0 F3 : xcryptcfb ; isa:VIA_PADLOCK_AES
+0F A7 !E8 F3 : xcryptofb ; isa:VIA_PADLOCK_AES
+0F A6 !C0 F3 : montmul ; isa:VIA_PADLOCK_MONTMUL
+0F A6 !C8 F3 : xsha1 ; isa:VIA_PADLOCK_SHA
+0F A6 !D0 F3 : xsha256 ; isa:VIA_PADLOCK_SHA
+
+# ---- Cyrix (cyrix-smm, cyrix-smint-486, cyrix-gx, cyrix-debug) ----
+#
+# NASM (each marked CYRIX, obsolete, not in 64-bit mode): the system
+# management mode instructions of the Cx486 and later (SVDC, RSDC, SVLDT,
+# RSLDT, SVTS, RSTS at 0F 78 to 0F 7D; 486), RDSHR and WRSHR (0F 36 and
+# 0F 37; P6), SMINT (0F 7E on the Cx486, NASM's SMINTOLD; 0F 38 later,
+# P6), DMINT and RDM (0F 39 and 0F 3A; P6, the MediaGX and Geode), and the
+# debugging instructions BB0_RESET, BB1_RESET, CPU_WRITE, CPU_READ (0F 3A
+# to 0F 3D; Pentium-class). Where another instruction (VMX's, MMX's,
+# GETSEC, the 0F 38 and 0F 3A escapes) has the opcode, it is read from
+# the ALT.0F map.
+0F 78 NP mem i64 : svdc Mt,Sw ; isa:CYRIX_SMM
+0F 79 NP mem i64 : rsdc Sw,Mt ; isa:CYRIX_SMM
+0F 7A /0 mem i64 : svldt Mt ; isa:CYRIX_SMM
+0F 7B /0 mem i64 : rsldt Mt ; isa:CYRIX_SMM
+0F 7C NP /0 mem i64 : svts Mt ; isa:CYRIX_SMM
+0F 7D NP /0 mem i64 : rsts Mt ; isa:CYRIX_SMM
+0F 36 /0 i64 : rdshr Ed ; isa:CYRIX_SMM
+ALT.0F 37 /0 i64 : wrshr Ed ; isa:CYRIX_SMM
+ALT.0F 7E i64 : smint ; isa:CYRIX_SMINT_486
+ALT.0F 38 i64 : smint ; isa:CYRIX_GX
+0F 39 i64 : dmint ; isa:CYRIX_GX
+ALT.0F 3A i64 : rdm ; isa:CYRIX_GX
+ALT.0F 3A i64 : bb0_reset ; isa:CYRIX_DEBUG
+0F 3B i64 : bb1_reset ; isa:CYRIX_DEBUG
+0F 3C i64 : cpu_write ; isa:CYRIX_DEBUG
+0F 3D i64 : cpu_read ; isa:CYRIX_DEBUG

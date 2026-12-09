@@ -133,6 +133,17 @@ impl EncodedInstruction {
         self.mode
     }
 
+    /// The ISA set it belongs to: what it needs of the CPU
+    /// ([`Features::supports`](crate::Features::supports)).
+    pub fn isa_set(&self) -> crate::IsaSet {
+        let e = &crate::tables::ENTRIES[usize::from(self.form)];
+        // (An APX form's ND is its own: each form has one value of it.)
+        let nd_or_nf = e.nd == 2 || self.apx & apx::NF != 0;
+        let variant =
+            crate::decode::isa_variant(e, u16::from(self.vector_length), nd_or_nf);
+        crate::IsaSet::from_index(crate::tables::ISA_ROWS[usize::from(e.isa)][variant])
+    }
+
     /// How it is encoded.
     #[inline]
     pub fn encoding(&self) -> Encoding {

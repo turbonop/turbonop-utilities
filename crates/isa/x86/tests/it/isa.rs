@@ -11,7 +11,7 @@ use turbonop_isa::{
 use turbonop_x86::{EncodedInstruction, Mnemonic, Mode, Register, RegisterClass, X86};
 
 const AT: u64 = 0x1000;
-const X64: X86 = X86 { mode: Mode::Bits64 };
+const X64: X86 = X86::with_default_features(Mode::Bits64);
 
 fn bytes(hex: &str) -> Vec<u8> {
     hex.split_whitespace()
@@ -39,7 +39,7 @@ fn decoding() {
         Err(DecodeError::Truncated { needed: 3 })
     );
     assert_eq!(
-        X64.decode(&(), &bytes("0F FF"), AT),
+        X64.decode(&(), &bytes("0F 0A"), AT),
         Err(DecodeError::Undefined)
     );
     // Sixteen prefixes: longer than any instruction is.

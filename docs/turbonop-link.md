@@ -762,7 +762,12 @@ lists every COFF group with its address and size) and by experiment:
   `LINK`. The kind goes by the number: 1xxx a fatal error, 4xxx a
   warning, the others errors (`/FORCE`'s unresolved symbols are still
   errors, though the image is written). An unresolved symbol a function
-  refers to is LNK2019 (`... referenced in function f`), else LNK2001; a
+  refers to is LNK2019 (`... referenced in function f`), else LNK2001,
+  about the object that first refers to it, then LNK2001 about each other
+  object that refers to it, in the objects' order; what the command line
+  wants comes first (the `/INCLUDE`s in order, then the entry point), a
+  line for each object that refers to it, or about the link if none
+  does; LNK1120 counts symbols, not lines. A
   missing input is LNK1181 (`cannot open input file 'x.obj'`). A failed
   link's exit code is its fatal error's number (1120, 1169, 1181).
 

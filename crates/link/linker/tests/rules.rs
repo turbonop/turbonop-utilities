@@ -6276,3 +6276,59 @@ fn every_object_that_refers_to_an_unresolved_symbol_is_said() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// link.exe 14.52's order of messages: each object's invalid directives
+/// (LNK4229) and then its symbols' (LNK2005) as it is loaded; then the
+/// exports pass, the command line's exports' messages and each object's
+/// directives' in the objects' order; then LNK4216 for an export named for
+/// the entry point.
+#[test]
+fn the_exports_messages_come_after_the_objects() {
+    let dir = scratch("exports-pass");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(
+        dir.join("y.obj"),
+        with_directives("e", "/EXPORT:y1, /BOGUS1"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("z.obj"),
+        with_directives("e", "/EXPORT:z1, /BOGUS2"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("y1.obj"), defining("y1")).unwrap();
+    std::fs::write(dir.join("z1.obj"), defining("z1")).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/ENTRY:e",
+            "/EXPORT:e,",
+            "e.obj",
+            "y.obj",
+            "z.obj",
+            "y1.obj",
+            "z1.obj",
+        ],
+    );
+    let out = input(&dir, "out.dll");
+    let lnk4051 = |about: &str| {
+        format!("{about} : warning LNK4051: extra delimiter in /EXPORT specification")
+    };
+    assert_eq!(
+        lines,
+        [
+            "y.obj : warning LNK4229: invalid directive '/BOGUS1' encountered; ignored".to_owned(),
+            "y.obj : error LNK2005: e already defined in e.obj".to_owned(),
+            "z.obj : warning LNK4229: invalid directive '/BOGUS2' encountered; ignored".to_owned(),
+            "z.obj : error LNK2005: e already defined in e.obj".to_owned(),
+            lnk4051("LINK"),
+            lnk4051("y.obj"),
+            lnk4051("z.obj"),
+            "LINK : warning LNK4216: Exported entry point e".to_owned(),
+            format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

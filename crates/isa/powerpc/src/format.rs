@@ -34,7 +34,9 @@ pub fn reg_name(r: Reg, class: &str) -> String {
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
 pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
-    let i = &i.decoded();
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = &d;
     let mut out = String::new();
     if by_hand(&mut out, i, features) {
         return out;

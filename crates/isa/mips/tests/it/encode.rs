@@ -85,6 +85,12 @@ fn round_trips(isa: &Mips, words: impl Iterator<Item = u32>) -> (u64, BTreeMap<S
             continue;
         };
         decoded += 1;
+        if !turbonop_mips::redecodes_faithfully(&i) {
+            failures
+                .entry(format!("redecode {}", i.opcode().name()))
+                .or_default()
+                .push(w);
+        }
         let exact = testing::exact(isa, &(), &bytes, PLACE)
             .err()
             .map(|e| ("exact", e));

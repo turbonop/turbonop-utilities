@@ -41,7 +41,9 @@ pub fn reg_name(r: Reg) -> String {
 /// with the other instruction sets'.)
 pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
     let _ = address;
-    let i = i.decoded();
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = d;
     let mut out = String::new();
     turbonop_tablegen::write(&mut out, &i, &features.0, |out, op, _, _| {
         // (Every LoongArch operand prints as itself: registers by name,

@@ -50,15 +50,6 @@ pub struct EncodedInstruction {
 const _: () = assert!(core::mem::size_of::<EncodedInstruction>() == 6);
 
 impl EncodedInstruction {
-    fn new(inner: &turbonop_tablegen::Instruction) -> Self {
-        #[allow(clippy::cast_possible_truncation)] // A word.
-        let bytes = (inner.word as u32).to_le_bytes();
-        EncodedInstruction {
-            bytes,
-            index: inner.index(),
-        }
-    }
-
     /// Which instruction it is.
     #[inline]
     pub fn opcode(&self) -> Opcode {
@@ -92,14 +83,38 @@ impl EncodedInstruction {
     /// It decoded: its operands, and the tables' description.
     #[inline]
     pub fn decoded(&self) -> turbonop_tablegen::Instruction {
-        turbonop_tablegen::redecode(&tables::TARGET, self.index, u64::from(self.word()), 4)
+        let mut d = blank();
+        self.decoded_into(&mut d);
+        d
+    }
+
+    /// It decoded, into `d` (no copy made of it: what queries use).
+    #[inline]
+    pub fn decoded_into(&self, d: &mut turbonop_tablegen::Instruction) {
+        turbonop_tablegen::redecode_into(
+            d,
+            &tables::TARGET,
+            self.index,
+            u64::from(self.word()),
+            4,
+            None,
+        );
     }
 
     /// Its operand named `name`, if it has one.
     #[inline]
     pub fn operand(&self, name: OperandName) -> Option<Operand> {
-        self.decoded().operand(name.0)
+        let mut d = blank();
+        self.decoded_into(&mut d);
+        d.operand(name.0)
     }
+}
+
+/// An instruction of the tables, no operands yet (for
+/// [`EncodedInstruction::decoded_into`]).
+#[inline]
+pub(crate) fn blank() -> turbonop_tablegen::Instruction {
+    turbonop_tablegen::Instruction::empty(&tables::TARGET)
 }
 
 impl Opcode {
@@ -214,16 +229,19 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<EncodedInstruction, D
         .ok_or(DecodeError::Truncated { needed: 4 })?;
     let w = u64::from(u32::from_le_bytes(*b));
     let t = &tables::TARGET;
-    let i = turbonop_tablegen::decode(t, w, 4, &features.0, false, false)
+    let index = turbonop_tablegen::decode_index(t, w, 4, &features.0, false, false)
         .ok_or(DecodeError::Undefined)?;
     // `ud` is `amswap.w` with rk 1 and rd rj: otherwise it's `amswap.w`
     // (as LLVM's DecodeAMOrUDInstruction decides, whatever the features).
-    if i.index() == opcodes::UD.0 && (w >> 5) & 31 != w & 31 {
-        return turbonop_tablegen::decode_as(t, opcodes::AMSWAP_W.0, w, false, false)
-            .map(|i| EncodedInstruction::new(&i))
-            .ok_or(DecodeError::Undefined);
-    }
-    Ok(EncodedInstruction::new(&i))
+    let index = if index == opcodes::UD.0 && (w >> 5) & 31 != w & 31 {
+        if !turbonop_tablegen::decodes_as(t, opcodes::AMSWAP_W.0, w, false, false) {
+            return Err(DecodeError::Undefined);
+        }
+        opcodes::AMSWAP_W.0
+    } else {
+        index
+    };
+    Ok(EncodedInstruction { bytes: *b, index })
 }
 
 /// Where a branch goes, if `i` is one with a target (`b`, `bl`, `beq`,
@@ -235,7 +253,9 @@ pub fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64> {
             .get(usize::from(op.kind))
             .is_some_and(|kind| kind.print == turbonop_tablegen::Print::Branch)
     })?;
-    let off = i.decoded().operands().get(k)?.imm()?;
+    let mut d = blank();
+    i.decoded_into(&mut d);
+    let off = d.operands().get(k)?.imm()?;
     Some(address.wrapping_add_signed(off))
 }
 
@@ -250,4 +270,12 @@ pub(crate) fn branch_target_of(i: &turbonop_tablegen::Instruction, address: u64)
         let off = i.operands().get(k)?.imm()?;
         Some(address.wrapping_add_signed(off))
     })
+}
+
+/// Whether its operands decoded by the fast path are those the checked one
+/// gives (for tests).
+#[doc(hidden)]
+#[must_use]
+pub fn redecodes_faithfully(i: &EncodedInstruction) -> bool {
+    turbonop_tablegen::redecodes_as_decoded(&tables::TARGET, i.index, u64::from(i.word()), 4)
 }

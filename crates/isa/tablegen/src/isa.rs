@@ -182,6 +182,14 @@ pub fn register_sets<R: turbonop_isa::Register, S: RegisterSet<R>, M: Fn(Reg) ->
     (reads, writes)
 }
 
+/// Whether an instruction `inst` describes may access memory (by its
+/// flags: what [`memory_access`] answers first).
+#[inline]
+#[must_use]
+pub fn may_access_memory(inst: &crate::Inst) -> bool {
+    inst.flags & (flag::LOAD | flag::STORE) != 0
+}
+
 /// `i`'s memory access (it at `address`), if it makes one: its memory
 /// operand's (a register offset is an index), as `map` says its
 /// registers are; a PC-relative one's at [`Base::Pc`], the address

@@ -110,13 +110,30 @@ impl EncodedInstruction {
     /// It decoded: its operands, and the tables' description.
     #[inline]
     pub fn decoded(&self) -> turbonop_tablegen::Instruction {
-        turbonop_tablegen::redecode(&tables::TARGET, self.index, self.word(), self.size)
+        let mut d = blank();
+        self.decoded_into(&mut d);
+        d
+    }
+
+    /// It decoded, into `d` (no copy made of it: what queries use).
+    #[inline]
+    pub fn decoded_into(&self, d: &mut turbonop_tablegen::Instruction) {
+        turbonop_tablegen::redecode_into(
+            d,
+            &tables::TARGET,
+            self.index,
+            self.word(),
+            self.size,
+            None,
+        );
     }
 
     /// Its operand named `name`, if it has one.
     #[inline]
     pub fn operand(&self, name: OperandName) -> Option<Operand> {
-        self.decoded().operand(name.0)
+        let mut d = blank();
+        self.decoded_into(&mut d);
+        d.operand(name.0)
     }
 
     /// Its group (how control leaves it), if it's in one.
@@ -125,6 +142,13 @@ impl EncodedInstruction {
         let g = self.inst().group;
         (g != 0).then_some(Group(g))
     }
+}
+
+/// An instruction of the tables, no operands yet (for
+/// [`EncodedInstruction::decoded_into`]).
+#[inline]
+pub(crate) fn blank() -> turbonop_tablegen::Instruction {
+    turbonop_tablegen::Instruction::empty(&tables::TARGET)
 }
 
 impl Opcode {
@@ -277,28 +301,28 @@ pub fn decode(
     };
     let t = &tables::TARGET;
     let first = word(0).ok_or(DecodeError::Truncated { needed: 4 })?;
-    let with = |inner: turbonop_tablegen::Instruction| {
+    let with = |index: u16, size: u8| {
         let mut b = [0; 8];
-        let n = usize::from(inner.size);
+        let n = usize::from(size);
         b[..n].copy_from_slice(&bytes[..n]);
         EncodedInstruction {
             bytes: b,
-            index: inner.index(),
-            size: inner.size,
+            index,
+            size,
             big,
         }
     };
     // (A prefix's primary opcode is 1.)
     if first >> 26 == 1 && features.has(feature_ids::PREFIX_INSTRS) {
         let second = word(4).ok_or(DecodeError::Truncated { needed: 8 })?;
-        if let Some(i) =
-            turbonop_tablegen::decode(t, first << 32 | second, 8, &features.set, false, false)
+        if let Some(index) =
+            turbonop_tablegen::decode_index(t, first << 32 | second, 8, &features.set, false, false)
         {
-            return Ok(with(i));
+            return Ok(with(index, 8));
         }
     }
-    turbonop_tablegen::decode(t, first, 4, &features.set, false, false)
-        .map(with)
+    turbonop_tablegen::decode_index(t, first, 4, &features.set, false, false)
+        .map(|index| with(index, 4))
         .ok_or(DecodeError::Undefined)
 }
 
@@ -318,7 +342,9 @@ pub fn branch_target(i: &EncodedInstruction, address: u64, features: &Features) 
     }) {
         return None;
     }
-    branch_target_of(&i.decoded(), address, features)
+    let mut d = blank();
+    i.decoded_into(&mut d);
+    branch_target_of(&d, address, features)
 }
 
 /// [`branch_target`] of an instruction decoded.
@@ -354,7 +380,9 @@ pub fn memory(i: &EncodedInstruction) -> Option<(i64, Reg)> {
             .get(usize::from(op.kind))
             .is_some_and(|kind| kind.print == turbonop_tablegen::Print::MemRegImm)
     })?;
-    let i = i.decoded();
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = d;
     let ops = i.operands();
     Some((ops.get(k)?.imm()?, ops.get(k + 1)?.reg()?))
 }
@@ -378,4 +406,12 @@ fn class_of_inst(inst: &Inst, k: usize) -> &'static str {
         .and_then(|kind| kind.class)
         .and_then(|c| t.classes.get(usize::from(c)))
         .map_or("", |c| c.name)
+}
+
+/// Whether its operands decoded by the fast path are those the checked one
+/// gives (for tests).
+#[doc(hidden)]
+#[must_use]
+pub fn redecodes_faithfully(i: &EncodedInstruction) -> bool {
+    turbonop_tablegen::redecodes_as_decoded(&tables::TARGET, i.index, i.word(), i.size)
 }

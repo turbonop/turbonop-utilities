@@ -1,9 +1,10 @@
 //! The TableGen family's decoders' throughput (RISC-V, LoongArch, PowerPC,
-//! MIPS, microMIPS): random words decoded, and decoded then queried (flow,
-//! operands, register accesses), each over the same words; best and
-//! median of several runs, in nanoseconds per word.
+//! MIPS, microMIPS): random words decoded, and decoded then asked one
+//! query each (flow, operands, register accesses, register sets, memory
+//! accesses, assignments, text), each over the same words; best and median
+//! of several runs, in nanoseconds per word.
 //!
-//!     cargo run --release -p turbonop-isa-any --example tablegen_throughput -- [words] [runs]
+//!     cargo run --release -p turbonop-isa-any --example tablegen_throughput -- [words] [runs] [configuration]
 
 use turbonop_global_alloc as _;
 
@@ -11,6 +12,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use turbonop_core::Arch;
+use turbonop_isa::{TokenKind, TokenSink, Unnamed};
 use turbonop_isa_any::{AnyIsa, Capabilities, Config, Visit};
 
 /// Random bytes (xorshift), the same each run.
@@ -26,9 +28,42 @@ fn words(n: usize) -> Vec<u8> {
     out
 }
 
+/// What's asked of each instruction decoded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Query {
+    Decode,
+    Flow,
+    Operands,
+    RegisterAccesses,
+    RegisterSets,
+    MemoryAccesses,
+    Assignments,
+    Format,
+}
+
+const QUERIES: [(Query, &str); 8] = [
+    (Query::Decode, "decode"),
+    (Query::Flow, "+flow"),
+    (Query::Operands, "+operands"),
+    (Query::RegisterAccesses, "+registers"),
+    (Query::RegisterSets, "+sets"),
+    (Query::MemoryAccesses, "+memory"),
+    (Query::Assignments, "+assign"),
+    (Query::Format, "+format"),
+];
+
+/// Counts the text's bytes.
+struct Count(usize);
+
+impl TokenSink for Count {
+    fn token(&mut self, _: TokenKind, text: &str) {
+        self.0 += text.len();
+    }
+}
+
 struct Run<'a> {
     bytes: &'a [u8],
-    query: bool,
+    query: Query,
 }
 
 impl Visit for Run<'_> {
@@ -39,14 +74,28 @@ impl Visit for Run<'_> {
         let end = self.bytes.len() - 8;
         let mut at = 0;
         while at < end {
-            if let Ok(i) = isa.decode(&cx, &self.bytes[at..], at as u64) {
+            let a = at as u64;
+            if let Ok(i) = isa.decode(&cx, &self.bytes[at..], a) {
                 sum += I::len(&i) as u64;
-                if self.query {
-                    let f = isa.flow(&cx, &i, at as u64);
-                    sum += u64::from(f.direct_target().is_some());
-                    sum += isa.operands(&cx, &i, at as u64).count() as u64;
-                    sum += isa.register_accesses(&cx, &i, at as u64).count() as u64;
-                }
+                sum += match self.query {
+                    Query::Decode => 0,
+                    Query::Flow => u64::from(isa.flow(&cx, &i, a).direct_target().is_some()),
+                    Query::Operands => isa.operands(&cx, &i, a).count() as u64,
+                    Query::RegisterAccesses => isa.register_accesses(&cx, &i, a).count() as u64,
+                    Query::RegisterSets => {
+                        let (r, w) = isa.register_sets(&cx, &i, a);
+                        black_box(&r);
+                        black_box(&w);
+                        1
+                    }
+                    Query::MemoryAccesses => isa.memory_accesses(&cx, &i, a).count() as u64,
+                    Query::Assignments => isa.assignments(&cx, &i, a).count() as u64,
+                    Query::Format => {
+                        let mut c = Count(0);
+                        isa.format(&cx, &i, a, Default::default(), &Unnamed, &mut c);
+                        c.0 as u64
+                    }
+                };
                 black_box(&i);
             }
             at += 4;
@@ -56,12 +105,13 @@ impl Visit for Run<'_> {
 }
 
 fn main() {
-    let args: Vec<usize> = std::env::args()
-        .skip(1)
-        .filter_map(|a| a.parse().ok())
-        .collect();
-    let n = args.first().copied().unwrap_or(4_000_000);
-    let runs = args.get(1).copied().unwrap_or(9);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let n = args
+        .first()
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(1_000_000usize);
+    let runs = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(7usize);
+    let only = args.get(2);
     let bytes = words(n);
     let configs: [(&str, Arch, Config); 7] = [
         ("riscv64", Arch::RiscV64, Config::default()),
@@ -101,8 +151,11 @@ fn main() {
         ),
     ];
     for (name, arch, config) in configs {
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
         let isa = AnyIsa::new(arch, &config).expect("an instruction set");
-        for query in [false, true] {
+        for (query, label) in QUERIES {
             let mut times: Vec<f64> = (0..runs)
                 .map(|_| {
                     let t = Instant::now();
@@ -115,8 +168,7 @@ fn main() {
                 .collect();
             times.sort_by(f64::total_cmp);
             println!(
-                "{name:12} {:7} best {:6.2} ns/word, median {:6.2}",
-                if query { "+query" } else { "decode" },
+                "{name:12} {label:11} best {:7.2} ns/word, median {:7.2}",
                 times[0],
                 times[times.len() / 2],
             );

@@ -72,6 +72,12 @@ fn round_trips(
             continue;
         };
         decoded += 1;
+        if !turbonop_powerpc::redecodes_faithfully(&i) {
+            failures
+                .entry(format!("redecode {}", i.opcode().name()))
+                .or_default()
+                .push(w);
+        }
         let exact = testing::exact(isa, &(), &bytes, PLACE)
             .err()
             .map(|e| ("exact", e));

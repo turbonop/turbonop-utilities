@@ -32,7 +32,9 @@ const FCC: [&str; 16] = [
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
 pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
-    let i = &i.decoded();
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = &d;
     let mut out = String::new();
     let rdhwr = matches!(i.name(), "RDHWR" | "RDHWR64");
     if rdhwr {

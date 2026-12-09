@@ -840,6 +840,22 @@ pub struct Instruction {
     count: u8,
 }
 
+impl Instruction {
+    /// An instruction of `t` with no operands yet (for [`redecode_into`]).
+    #[inline]
+    #[must_use]
+    pub fn empty(t: &'static Target) -> Instruction {
+        Instruction {
+            target: t,
+            index: 0,
+            size: 0,
+            word: 0,
+            ops: [Operand::Imm(0); MAX_OPERANDS],
+            count: 0,
+        }
+    }
+}
+
 impl PartialEq for Instruction {
     fn eq(&self, other: &Self) -> bool {
         core::ptr::eq(self.target, other.target)
@@ -855,6 +871,7 @@ impl Instruction {
     /// The address it computes from its own (it at `address`), if it's
     /// PC-relative (RISC-V's `auipc`; not a branch: its target is its
     /// flow's), and its operand's index.
+    #[inline]
     pub fn pc_relative(&self, address: u64) -> Option<(usize, u64)> {
         let pc = self.inst().pc_relative?;
         let k = usize::from(pc.operand);
@@ -865,16 +882,19 @@ impl Instruction {
     }
 
     /// Its description.
+    #[inline]
     pub fn inst(&self) -> &'static Inst {
         &self.target.instructions[usize::from(self.index)]
     }
 
     /// Its index among its target's instructions.
+    #[inline]
     pub fn index(&self) -> u16 {
         self.index
     }
 
     /// Its target.
+    #[inline]
     pub fn target(&self) -> &'static Target {
         self.target
     }
@@ -891,12 +911,14 @@ impl Instruction {
     }
 
     /// Its operands.
+    #[inline]
     pub fn operands(&self) -> &[Operand] {
         &self.ops[..usize::from(self.count)]
     }
 
     /// Its operand whose name is number `id` among its target's operand
     /// names (a target's `operand_names` constants).
+    #[inline]
     pub fn operand(&self, id: u8) -> Option<Operand> {
         let i = self.inst().ops.iter().position(|o| o.id == id)?;
         self.operands().get(i).copied()
@@ -961,6 +983,76 @@ pub fn decode_from(
     None
 }
 
+/// [`decode`]'s instruction, by its index: the operands checked, not kept
+/// (what an encoded instruction that keeps only its bytes needs).
+#[inline]
+pub fn decode_index(
+    t: &'static Target,
+    w: u64,
+    size: u8,
+    features: &Features,
+    rv64: bool,
+    rve: bool,
+) -> Option<u16> {
+    decode_index_from(t, w, size, features, 0, rv64, rve)
+}
+
+/// [`decode_from`]'s instruction, by its index (as [`decode_index`]).
+pub fn decode_index_from(
+    t: &'static Target,
+    w: u64,
+    size: u8,
+    features: &Features,
+    first: u8,
+    rv64: bool,
+    rve: bool,
+) -> Option<u16> {
+    let (key_bits, buckets, starts) = match size {
+        2 => (t.key16, t.buckets16, t.starts16),
+        8 => (t.key64, t.buckets64, t.starts64),
+        _ => (t.key32, t.buckets32, t.starts32),
+    };
+    let mut key = 0usize;
+    for (j, &b) in key_bits.iter().enumerate() {
+        key |= (((w >> b) & 1) as usize) << j;
+    }
+    let start = usize::from(*starts.get(key)?);
+    let end = usize::from(*starts.get(key + 1)?);
+    let mut ops = [Operand::Imm(0); MAX_OPERANDS];
+    for &c in buckets.get(start..end)? {
+        let Some(inst) = t.instructions.get(usize::from(c)) else {
+            continue;
+        };
+        if inst.size != size
+            || inst.space < first
+            || w & inst.mask != inst.value
+            || !features.satisfies(t, inst.pred)
+        {
+            continue;
+        }
+        if let Some(&space) = t.spaces.get(usize::from(inst.space))
+            && !features.satisfies(t, space)
+        {
+            continue;
+        }
+        if decode_operands_into(t, inst, w, rv64, rve, &mut ops, None) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// Whether `w`'s operands decode as instruction `index`'s ([`decode_as`],
+/// not kept).
+#[inline]
+#[must_use]
+pub fn decodes_as(t: &'static Target, index: u16, w: u64, rv64: bool, rve: bool) -> bool {
+    let mut ops = [Operand::Imm(0); MAX_OPERANDS];
+    t.instructions
+        .get(usize::from(index))
+        .is_some_and(|inst| decode_operands_into(t, inst, w, rv64, rve, &mut ops, None))
+}
+
 /// `w`'s operands decoded as instruction `index` (an opcode's number),
 /// whatever its fixed bits: for what a target's decoder chooses between by
 /// hand (LoongArch's `ud` and `amswap.w`, one encoding).
@@ -987,6 +1079,16 @@ pub fn redecode(t: &'static Target, index: u16, w: u64, size: u8) -> Instruction
     redecode_skipping(t, index, w, size, None)
 }
 
+/// Whether [`redecode`] gives instruction `index`'s operands of `w` as
+/// [`decode_as`] does, checking them (for tests: the fast path is the
+/// checked one's).
+#[doc(hidden)]
+#[must_use]
+pub fn redecodes_as_decoded(t: &'static Target, index: u16, w: u64, size: u8) -> bool {
+    decode_as(t, index, w, true, false)
+        .is_none_or(|i| i.operands() == redecode(t, index, w, size).operands())
+}
+
 /// [`redecode`], operand `skip` (if any) left out (0): a machine
 /// instruction's whose value is a reference, its field 0.
 #[inline]
@@ -997,25 +1099,179 @@ pub fn redecode_skipping(
     size: u8,
     skip: Option<usize>,
 ) -> Instruction {
-    let index = if usize::from(index) < t.instructions.len() {
-        index
-    } else {
-        0
-    };
     let mut i = Instruction {
         target: t,
-        index,
+        index: 0,
         size,
         word: w,
         ops: [Operand::Imm(0); MAX_OPERANDS],
         count: 0,
     };
-    if let Some(inst) = t.instructions.get(usize::from(index))
-        && decode_operands_into(t, inst, w, true, false, &mut i.ops, skip)
-    {
-        i.count = u8::try_from(inst.ops.len()).unwrap_or(0);
-    }
+    redecode_into(&mut i, t, index, w, size, skip);
     i
+}
+
+/// [`redecode_skipping`] into `i` (no copy of it made: what queries that
+/// decode an instruction's operands again use).
+#[inline]
+pub fn redecode_into(
+    i: &mut Instruction,
+    t: &'static Target,
+    index: u16,
+    w: u64,
+    size: u8,
+    skip: Option<usize>,
+) {
+    i.target = t;
+    i.size = size;
+    i.word = w;
+    i.count = 0;
+    let index = if usize::from(index) < t.instructions.len() {
+        index
+    } else {
+        0
+    };
+    i.index = index;
+    if let Some(inst) = t.instructions.get(usize::from(index))
+        && inst.ops.len() <= MAX_OPERANDS
+    {
+        for (k, op) in inst.ops.iter().enumerate() {
+            if skip == Some(k) {
+                i.ops[k] = Operand::Imm(0);
+                continue;
+            }
+            // Its value: its fields', its fixed value, or its tied
+            // operand's fields'.
+            let v = if !op.fields.is_empty() {
+                field(w, op.fields)
+            } else if let Some(c) = op.constant {
+                u64::from(c)
+            } else if let Some(other) = op.tied.and_then(|j| inst.ops.get(usize::from(j))) {
+                if other.fields.is_empty() {
+                    other.constant.map_or(0, u64::from)
+                } else {
+                    field(w, other.fields)
+                }
+            } else {
+                0
+            };
+            if let Some(kind) = t.kinds.get(usize::from(op.kind)) {
+                i.ops[k] = known_operand(t, kind, v, &i.ops[..k]);
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)] // At most 8.
+        {
+            i.count = inst.ops.len() as u8;
+        }
+    }
+}
+
+/// Instruction `index` of `t`, encoded `w` (of `size` bytes), into `i`,
+/// its operands not decoded (none): for a query its description answers.
+#[inline]
+pub fn undecoded_into(i: &mut Instruction, t: &'static Target, index: u16, w: u64, size: u8) {
+    i.target = t;
+    i.index = if usize::from(index) < t.instructions.len() {
+        index
+    } else {
+        0
+    };
+    i.size = size;
+    i.word = w;
+    i.count = 0;
+}
+
+/// An operand of `kind` from its field's value `v`, known to decode (it
+/// did): [`operand`]'s value, without its checks.
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // Fields' bits.
+fn known_operand(t: &Target, kind: &Kind, v: u64, before: &[Operand]) -> Operand {
+    let class = kind.class.and_then(|c| t.classes.get(usize::from(c)));
+    let file = class.map_or(0, |k| k.file);
+    let reg = |n: u64| Operand::Reg(Reg::new(file, n as u8));
+    let ordered = |at: u64| {
+        let n = class
+            .and_then(|k| k.order.get(at as usize))
+            .copied()
+            .unwrap_or(0);
+        Operand::Reg(Reg::new(file, n))
+    };
+    let imm = |x: i64| Operand::Imm(x);
+    match kind.decode {
+        Decode::RegSimple(base) | Decode::RegPair(base) => reg(u64::from(base).wrapping_add(v)),
+        Decode::RegSingle(n) | Decode::RegOnly(n) => reg(u64::from(n)),
+        Decode::RegOrZero(zero) => reg(if v == 0 { u64::from(zero) } else { v }),
+        Decode::RegGroup(_) => reg(v),
+        Decode::RegHalf(base) => reg(u64::from(base).wrapping_add(v / 2)),
+        Decode::RegS07(_) | Decode::Mvsa01(_) => reg(if v < 2 { 8 + v } else { 16 + v }),
+        Decode::VMask(_) => {
+            if v == 0 {
+                reg(0)
+            } else {
+                Operand::Reg(Reg::NONE)
+            }
+        }
+        Decode::RegIndex(_) => ordered(v),
+        Decode::RegSelect(_) => ordered((v & 31) * 32 + (v >> 5)),
+        Decode::CrBitM(file) => Operand::Reg(Reg::new(
+            file as u8,
+            7u32.wrapping_sub(v.trailing_zeros()) as u8,
+        )),
+        Decode::MoveP { arg, .. } => {
+            let (a, b) = MOVEP.get(v as usize).copied().unwrap_or((0, 0));
+            reg(if arg == 0 { a } else { b })
+        }
+        Decode::Fixed(c) => imm(c),
+        Decode::Zero { .. } => imm(0),
+        Decode::Raw { .. }
+        | Decode::UImm { .. }
+        | Decode::UImmNonZero { .. }
+        | Decode::Log2XLen { .. }
+        | Decode::Log2XLenNonZero { .. }
+        | Decode::Frm { .. }
+        | Decode::Rlist { .. } => imm(v as i64),
+        Decode::UImmAdd { arg, .. } => imm((v as i64).wrapping_add(arg)),
+        Decode::UImmPlus1 { .. } => imm((v as i64).wrapping_add(1)),
+        Decode::SImm { bits, .. } | Decode::SImmNonZero { bits, .. } => imm(sext(v, bits)),
+        Decode::SImmLsl { bits, arg } => imm(sext(v.wrapping_shl(arg as u32), bits)),
+        Decode::UImmLsl { arg, .. } => imm((v as i64).wrapping_shl(arg as u32)),
+        Decode::BranchPlus4 { bits, arg } => {
+            imm(sext(v.wrapping_shl(arg as u32), bits).wrapping_add(4))
+        }
+        Decode::InsSize { arg, .. } => {
+            let pos = before.get(arg as usize).and_then(|o| o.imm()).unwrap_or(0);
+            imm(sext(
+                ((v as i64).wrapping_sub(pos).wrapping_add(1)).cast_unsigned() & 0xFFFF,
+                16,
+            ))
+        }
+        Decode::RiHash { .. } => imm(sext((v & 0x3F) + 64, 7) * 8),
+        Decode::CLui { .. } => imm(sext(v, 6) & 0xFFFFF),
+        Decode::ZeroIs { arg, .. } => imm(if v == 0 { arg } else { v as i64 }),
+        Decode::MaxIsMinus1 { bits, .. } => imm(if bits < 64 && v == (1 << bits) - 1 {
+            -1
+        } else {
+            v as i64
+        }),
+        Decode::Andi16 { .. } => imm(ANDI16.get(v as usize).copied().unwrap_or(0)),
+        Decode::Addiur2 { .. } => imm(match v {
+            0 => 1,
+            7 => -1,
+            f => (f as i64) << 2,
+        }),
+        Decode::Simm9Sp { .. } => imm(4 * match v {
+            0 => 256,
+            1 => 257,
+            510 => -258,
+            511 => -257,
+            f => sext(f & 0x1FF, 9),
+        }),
+        Decode::MipsRegList { arg, .. } => imm(if arg == 1 {
+            ((v & 3) + 1) as i64 | 0x10
+        } else {
+            (v & 0x1F) as i64
+        }),
+    }
 }
 
 /// Instruction `index` of `t` (an opcode's number), encoded `w` in `size`

@@ -60,6 +60,12 @@ fn round_trips(isa: &RiscV, words: impl Iterator<Item = u32>) -> (u64, BTreeMap<
             continue;
         };
         decoded += 1;
+        if !turbonop_riscv::redecodes_faithfully(&i) {
+            failures
+                .entry(format!("redecode {}", i.opcode().name()))
+                .or_default()
+                .push(w);
+        }
         let exact = testing::exact(isa, &(), &bytes, PLACE)
             .err()
             .map(|e| ("exact", e));

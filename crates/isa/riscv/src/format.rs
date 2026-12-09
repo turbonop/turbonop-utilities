@@ -77,11 +77,18 @@ pub fn reg_name(r: Reg) -> String {
 /// (branch targets are addresses), with `features` on (which names CSRs,
 /// and which aliases and full forms apply).
 pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
-    let full = crate::uncompress(i, features);
-    let mi = full.as_ref().unwrap_or(i).decoded();
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    // (A compressed instruction as its full form.)
+    let full = if i.size() == 2 {
+        turbonop_tablegen::uncompress(&d, &features.0)
+    } else {
+        None
+    };
+    let mi = full.as_ref().unwrap_or(&d);
     let mut out = String::new();
-    turbonop_tablegen::write(&mut out, &mi, &features.0, |out, op, print, _| {
-        print_operand(out, &mi, op, print, address, features);
+    turbonop_tablegen::write(&mut out, mi, &features.0, |out, op, print, _| {
+        print_operand(out, mi, op, print, address, features);
     });
     out
 }

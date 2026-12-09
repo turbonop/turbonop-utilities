@@ -142,7 +142,8 @@ impl EncodedInstruction {
             op::B => ControlFlow::new(FlowKind::Jump, target()),
             op::BL => ControlFlow::new(FlowKind::Call, target()),
             op::JIRL => {
-                let i = self.decoded();
+                let mut i = crate::blank();
+                self.decoded_into(&mut i);
                 let reg = |n: crate::OperandName| i.operand(n.0).and_then(gpr_of);
                 let imm = |n: crate::OperandName| i.operand(n.0).and_then(Operand::imm);
                 match (reg(name::RD), reg(name::RJ), imm(name::IMM16)) {
@@ -187,15 +188,19 @@ impl EncodedInstruction {
 
     pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let accessed = |r| Register::of(r).filter(|&r| r != Register::R(0));
-        turbonop_tablegen::isa::register_accesses(&self.decoded(), accessed, other_bits)
+        let mut decoded = crate::blank();
+        self.decoded_into(&mut decoded);
+        turbonop_tablegen::isa::register_accesses(&decoded, accessed, other_bits)
             .chain(self.more_accesses())
     }
 
     /// The registers it reads, and those it writes (as
     /// [`EncodedInstruction::register_accesses`]'s, built directly).
     pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
+        let mut decoded = crate::blank();
+        self.decoded_into(&mut decoded);
         let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
-            turbonop_tablegen::isa::register_sets(&self.decoded(), |r| {
+            turbonop_tablegen::isa::register_sets(&decoded, |r| {
                 Register::of(r).filter(|&r| r != Register::R(0))
             });
         for a in self.more_accesses() {
@@ -222,7 +227,12 @@ impl EncodedInstruction {
     /// base `rj`, and its offset or index `rk`), sized where its name
     /// says.
     fn memory_access(&self, address: u64) -> Option<MemoryAccess<Register>> {
-        turbonop_tablegen::isa::memory_access(&self.decoded(), address, Register::of)
+        if !turbonop_tablegen::isa::may_access_memory(self.inst()) {
+            return None;
+        }
+        let mut decoded = crate::blank();
+        self.decoded_into(&mut decoded);
+        turbonop_tablegen::isa::memory_access(&decoded, address, Register::of)
     }
 
     /// [`EncodedInstruction::memory_access`], it decoded (`d`).
@@ -252,7 +262,19 @@ impl EncodedInstruction {
     /// read is 0, and written is none).
     pub fn assignments(&self, address: u64) -> impl Iterator<Item = Assignment<Register>> + use<> {
         let next = address.wrapping_add(4);
-        let d = self.decoded();
+        let mut d = crate::blank();
+        // (Its operands only if it has assignments.)
+        if self.inst().assignments.is_empty() {
+            turbonop_tablegen::undecoded_into(
+                &mut d,
+                &tables::TARGET,
+                self.index,
+                u64::from(self.word()),
+                4,
+            );
+        } else {
+            self.decoded_into(&mut d);
+        }
         let memory = Self::memory_access_of(&d, address);
         turbonop_tablegen::isa::assignments(
             &d,
@@ -266,7 +288,8 @@ impl EncodedInstruction {
 
     /// Its operands (at `address`), in [`turbonop_isa`]'s common form.
     fn common_operands(&self, address: u64) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
-        let d = self.decoded();
+        let mut d = crate::blank();
+        self.decoded_into(&mut d);
         let target = crate::branch_target_of(&d, address);
         let memory = Self::memory_access_of(&d, address);
         turbonop_tablegen::isa::operands(&d, address, Register::of, target, memory)

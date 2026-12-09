@@ -468,24 +468,54 @@ Where it differs from the plan above, and why:
   symbolizer's `number` (a relocation, in an object) before `address`
   for PC-relative fields too, and only for `Low12`/`MoveWide` fields
   among the others.
-- **Size**: a `MachineInstruction` is 520 bytes (8 operands of 64: a
-  `Reference` is 40).
+- **Size: 48 bytes** (it was 520: 8 operands of 64, a `Reference` being
+  40). A `MachineInstruction` holds its word and its encoding (an
+  `EncodedInstruction`, 6 bytes), its reference (`Option<Reference>`,
+  40), how many of the word's operands are its own (a hand-built one may
+  leave optional ones out), and which operand and spec the reference is.
+  The word is as it encodes, its choices in it, with the reference's
+  field holding the unresolved value (a distance of 0, an immediate or
+  offset of 0), so it doesn't depend on its place. Operands are read from
+  the word when asked (`operands()`, a `MachineOperands` that derefs to a
+  slice; `operand(i)`); `set_operand`/`set_operands` encode the operands
+  again, keeping the choices where they still hold; `new` encodes, so it
+  reports what doesn't fit (`OutOfRange`, `Misaligned`) where `encode`
+  did. `encoding()` is computed (the word against the canonical encoding
+  of its operands) and `set_encoding` replaces the public field. A
+  `MemoryReference`'s displacement reads as 0 (the reference holds the
+  value).
+- **One reference at most.** Every field that holds an address or a
+  relocated value (each label symbol's bits in the tables, `Low12`,
+  `MoveWide`) has bits 10 to 13, so no encoding has two; a hand-built
+  instruction with a second `Address`/`Reference`/`MemoryReference` is
+  `InvalidOperands`.
+- **Speed** (`examples/encode_speed.rs`, every 1021st word, 1.7 million
+  instructions, one thread at below-normal priority on the laptop, best
+  of 5, the old and new builds run alternately): `machine_instruction`
+  1,509 to 28 ns (it no longer solves for the canonical word: that is
+  `encoding()`'s, when asked), `encode` 1,400 to 3–4 ns (the word, its
+  reference's field patched), reading every operand 18 to 74 ns (decoded
+  from the word, where it was a copy).
 
 Evidence so far: every 17th word (252,645,136 words, 102,132,787 that
 decode) round-trips exactly, canonically, and moved, on the laptop; the
 full 2³² is for the ThreadRipper (`examples/roundtrip_all.rs`, about 45
 minutes on 8 cores). LLVM: no llvm-mc on the laptop; clang 21's
 integrated assembler in WSL (`clang -cc1as`, the same MC layer) agrees on
-483,180 canonical encodings (8 random words of each encoding, every
-4099th word); the 9 that differ are table issues (STSHH as LLVM 21
-encodes it; DSB nXS's option table, which tables/a64.txt has wrong), and
-LLVM rejects 5,564 (instructions LLVM 21 lacks, CONSTRAINED UNPREDICTABLE
-operands it refuses, forms `format_llvm` doesn't write as LLVM takes
-them: SVE's `#0.5`/`#2.0`, which the decoder gives as their bit). The
-check found and fixed: AUTIASPPC's and RETAASPPC's labels (unsigned,
-behind the instruction, not signed), Rt of SYS aliases without `<Xt>`,
-and UXTX shown as LSL without SP; and found, not yet fixed: SYSP's and
-TLBIP's `<Xt2>` decodes as `<Xt1>` (it is Xt+1).
+483,588 canonical encodings (8 random words of each encoding, every
+4099th word); the 8 that differ are STSHH, which LLVM 21 encodes as
+`d501961f`/`d501963f`, an LLVM bug since fixed (llvm-project #189588:
+the Arm ARM's, and ours, is the hint `d503261f`/`d503263f`); LLVM rejects
+5,162 (instructions LLVM 21 lacks, CONSTRAINED UNPREDICTABLE operands it
+refuses). The check found and fixed: AUTIASPPC's and RETAASPPC's labels
+(unsigned, behind the instruction, not signed), Rt of SYS aliases without
+`<Xt>`, UXTX shown as LSL without SP; DSB nXS's options (one row, of the
+wrong value: imm2 is CRm<3:2> of OSH, NSH, ISH, SY); SYSP's and TLBIP's
+`<Xt2>` and MRRS's and MSRR's `<Xt+1>` (Xt+1, XZR after X30), SYSP's Rt
+31 (its pair left out, not UNDEFINED), TLBIP never preferred
+(`SysOp128`); and SVE's floating-point constants (`#0.5`/`#1.0`,
+`#0.0`/`#1.0`, `#0.5`/`#2.0`), decoded as the float and shown as dumpbin
+shows them (the single-precision bits).
 
 ### x86 (16-, 32-, 64-bit; second)
 

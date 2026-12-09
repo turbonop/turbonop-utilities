@@ -295,8 +295,8 @@ pub struct Encoding {
 ///
 /// An ARM64 instruction has at most one field that holds an address or a
 /// relocated value (a label, `add`'s and loads' and stores' `:lo12:`, a
-/// wide move's group: their bits overlap in every encoding), so at most
-/// one operand is a reference ([`MachineOperand::Address`],
+/// wide move's group: each has bits 10 to 13), so at most one operand is
+/// a reference ([`MachineOperand::Address`],
 /// [`MachineOperand::Reference`], [`MachineOperand::MemoryReference`]); a
 /// second is [`EncodeError::InvalidOperands`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

@@ -108,22 +108,22 @@ EVEX.M4 4C NP66 /r ND0 NF0 : cfcmovl Gv,Ev ; isa:APX_F_N3
 EVEX.M4 4D NP66 /r ND0 NF0 : cfcmovge Gv,Ev ; isa:APX_F_N3
 EVEX.M4 4E NP66 /r ND0 NF0 : cfcmovle Gv,Ev ; isa:APX_F_N3
 EVEX.M4 4F NP66 /r ND0 NF0 : cfcmovg Gv,Ev ; isa:APX_F_N3
-EVEX.M4 40 NP66 /r ND0 NF1 : cfcmovo Ev,Gv ; isa:APX_F_N3
-EVEX.M4 41 NP66 /r ND0 NF1 : cfcmovno Ev,Gv ; isa:APX_F_N3
-EVEX.M4 42 NP66 /r ND0 NF1 : cfcmovb Ev,Gv ; isa:APX_F_N3
-EVEX.M4 43 NP66 /r ND0 NF1 : cfcmovae Ev,Gv ; isa:APX_F_N3
-EVEX.M4 44 NP66 /r ND0 NF1 : cfcmove Ev,Gv ; isa:APX_F_N3
-EVEX.M4 45 NP66 /r ND0 NF1 : cfcmovne Ev,Gv ; isa:APX_F_N3
-EVEX.M4 46 NP66 /r ND0 NF1 : cfcmovbe Ev,Gv ; isa:APX_F_N3
-EVEX.M4 47 NP66 /r ND0 NF1 : cfcmova Ev,Gv ; isa:APX_F_N3
-EVEX.M4 48 NP66 /r ND0 NF1 : cfcmovs Ev,Gv ; isa:APX_F_N3
-EVEX.M4 49 NP66 /r ND0 NF1 : cfcmovns Ev,Gv ; isa:APX_F_N3
-EVEX.M4 4A NP66 /r ND0 NF1 : cfcmovp Ev,Gv ; isa:APX_F_N3
-EVEX.M4 4B NP66 /r ND0 NF1 : cfcmovnp Ev,Gv ; isa:APX_F_N3
-EVEX.M4 4C NP66 /r ND0 NF1 : cfcmovl Ev,Gv ; isa:APX_F_N3
-EVEX.M4 4D NP66 /r ND0 NF1 : cfcmovge Ev,Gv ; isa:APX_F_N3
-EVEX.M4 4E NP66 /r ND0 NF1 : cfcmovle Ev,Gv ; isa:APX_F_N3
-EVEX.M4 4F NP66 /r ND0 NF1 : cfcmovg Ev,Gv ; isa:APX_F_N3
+EVEX.M4 40 NP66 /r ND0 NF1 : cfcmovo Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 41 NP66 /r ND0 NF1 : cfcmovno Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 42 NP66 /r ND0 NF1 : cfcmovb Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 43 NP66 /r ND0 NF1 : cfcmovae Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 44 NP66 /r ND0 NF1 : cfcmove Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 45 NP66 /r ND0 NF1 : cfcmovne Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 46 NP66 /r ND0 NF1 : cfcmovbe Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 47 NP66 /r ND0 NF1 : cfcmova Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 48 NP66 /r ND0 NF1 : cfcmovs Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 49 NP66 /r ND0 NF1 : cfcmovns Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 4A NP66 /r ND0 NF1 : cfcmovp Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 4B NP66 /r ND0 NF1 : cfcmovnp Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 4C NP66 /r ND0 NF1 : cfcmovl Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 4D NP66 /r ND0 NF1 : cfcmovge Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 4E NP66 /r ND0 NF1 : cfcmovle Ev,Gv ; pref isa:APX_F_N3
+EVEX.M4 4F NP66 /r ND0 NF1 : cfcmovg Ev,Gv ; pref isa:APX_F_N3
 EVEX.M4 40 NP66 /r ND1 NF1 : cfcmovo Bv,Gv,Ev ; isa:APX_F_N3
 EVEX.M4 41 NP66 /r ND1 NF1 : cfcmovno Bv,Gv,Ev ; isa:APX_F_N3
 EVEX.M4 42 NP66 /r ND1 NF1 : cfcmovb Bv,Gv,Ev ; isa:APX_F_N3
@@ -175,7 +175,7 @@ EVEX.M4 4F F2 /r ND1 : setzug Eb ; isa:APX_F_N3
 
 # --- 60-6B ---------------------------------------------------------------------
 EVEX.M4 60 NP66 /r : movbe Gv,Ev ; evexv isa:APX_F_MOVBE
-EVEX.M4 61 NP66 /r : movbe Ev,Gv ; evexv isa:APX_F_MOVBE
+EVEX.M4 61 NP66 /r : movbe Ev,Gv ; pref evexv isa:APX_F_MOVBE
 EVEX.M4 65 66 mem W0 : wrussd Md,Gd ; evexv isa:APX_F_CET
 EVEX.M4 65 66 mem W1 : wrussq Mq,Gq ; evexv isa:APX_F_CET
 EVEX.M4 66 NP mem W0 : wrssd Md,Gd ; evexv isa:APX_F_CET

@@ -213,7 +213,7 @@ fn destinations_are_written() {
     let mut wrong = BTreeSet::new();
     for inst in samples() {
         let name = inst.mnemonic().name();
-        let Some(first) = inst.operands().first() else {
+        let Some(&first) = inst.operands().first() else {
             continue;
         };
         if !matches!(first, Operand::Register(_) | Operand::Memory(_))

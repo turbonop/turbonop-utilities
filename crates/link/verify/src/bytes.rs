@@ -487,7 +487,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         // What an instruction outside a procedure explains is only
         // perhaps explained (see `soft` in `compare`).
         let masked: &mut [bool] = if checked { &mut *hard } else { &mut *soft };
-        for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
+        for (oa, ob) in ia.operands().iter().zip(ib.operands().iter()) {
             // (target, the field's encoded value, its possible sizes)
             let (ta, tb, sizes): (u64, u64, &[usize]) = match (oa, ob) {
                 (Operand::Relative(ra), Operand::Relative(rb)) => (
@@ -592,7 +592,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
                 Operand::Immediate(x) => ia.mnemonic() == Mnemonic::Mov && matches!(x.size, 4 | 8),
                 _ => false,
             };
-            for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
+            for (oa, ob) in ia.operands().iter().zip(ib.operands().iter()) {
                 if in_section && !secrel(oa) {
                     continue;
                 }
@@ -659,7 +659,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             && checked
             && ia.mnemonic() == Mnemonic::Mov
             && near_tls_read(at)
-            && let [Operand::Register(r), Operand::Immediate(xa)] = ia.operands()
+            && let [Operand::Register(r), Operand::Immediate(xa)] = ia.operands().as_slice()
             && xa.size == 4
             && indexes_soon(&a.bytes[at + n..len], *r)
         {
@@ -673,7 +673,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
                 );
             }
         }
-        for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
+        for (oa, ob) in ia.operands().iter().zip(ib.operands().iter()) {
             if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
                 && !ma.is_rip_relative()
                 && ma.base.is_some()
@@ -714,7 +714,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         // base in rax and T the RVA of a jump table, as MSVC indexes a
         // switch's): by inference, as image-relative words are below.
         if ea != eb {
-            for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
+            for (oa, ob) in ia.operands().iter().zip(ib.operands().iter()) {
                 if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
                     && !ma.is_rip_relative()
                     && !mb.is_rip_relative()
@@ -748,7 +748,7 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
         };
         let (sa, sb) = (a.image.tls_block(), b.image.tls_block());
         if let (Some(sa), Some(sb)) = (sa, sb) {
-            for (oa, ob) in ia.operands().iter().zip(ib.operands()) {
+            for (oa, ob) in ia.operands().iter().zip(ib.operands().iter()) {
                 if let (Operand::Memory(ma), Operand::Memory(mb)) = (oa, ob)
                     && ma.base.is_some_and(|r| block.contains(&r))
                     && mb.base == ma.base
@@ -782,7 +782,11 @@ fn x64<A: Names + ?Sized, B: Names + ?Sized>(
             }
         }
         let loaded = fs_loaded.take();
-        match (ia.mnemonic(), ia.operands(), ib.operands()) {
+        match (
+            ia.mnemonic(),
+            ia.operands().as_slice(),
+            ib.operands().as_slice(),
+        ) {
             (
                 Mnemonic::Mov,
                 [Operand::Register(r), Operand::Memory(ma)],

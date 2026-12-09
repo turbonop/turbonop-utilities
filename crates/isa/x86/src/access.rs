@@ -290,6 +290,8 @@ pub struct OperandAccess {
 #[derive(Clone)]
 pub struct OperandAccesses<'a> {
     inst: &'a EncodedInstruction,
+    /// Its operands (read once).
+    ops: crate::Operands,
     implicit: &'static [Imp],
     /// Explicit operands, then implicit ones, then the opmask.
     next: usize,
@@ -314,7 +316,12 @@ impl EncodedInstruction {
 
     /// How operand `index` is accessed ([`Access::NONE`] past the last).
     pub fn operand_access(&self, index: usize) -> Access {
-        if index >= self.operands().len() {
+        self.access_of(&self.operands(), index)
+    }
+
+    /// How operand `index` of `ops` (its operands) is accessed.
+    pub(crate) fn access_of(&self, ops: &[Operand], index: usize) -> Access {
+        if index >= ops.len() {
             return Access::NONE;
         }
         let code = u8::try_from(self.access_spec().ops >> (3 * index) & 7).unwrap_or(0);
@@ -330,9 +337,9 @@ impl EncodedInstruction {
         };
         if index == 0
             && rw == Access::WRITE
-            && self.mask != 0
-            && !self.zeroing
-            && matches!(self.ops[0], Operand::Register(r) if vector(r))
+            && self.mask().is_some()
+            && !self.zeroing()
+            && matches!(ops[0], Operand::Register(r) if vector(r))
         {
             return Access::READ_WRITE;
         }
@@ -350,6 +357,7 @@ impl EncodedInstruction {
             .unwrap_or(&[]);
         OperandAccesses {
             inst: self,
+            ops: self.operands(),
             implicit,
             next: 0,
             sub: 0,
@@ -494,7 +502,7 @@ impl EncodedInstruction {
 
     /// The stack size in bytes: the mode's.
     fn stack_size(&self) -> u8 {
-        match self.mode {
+        match self.mode() {
             Mode::Bits64 => 8,
             Mode::Bits32 => 4,
             Mode::Bits16 => 2,
@@ -502,7 +510,7 @@ impl EncodedInstruction {
     }
 
     fn has_rep(&self) -> bool {
-        self.prefixes & (crate::prefix::REP | crate::prefix::REPE | crate::prefix::REPNE) != 0
+        self.prefixes() & (crate::prefix::REP | crate::prefix::REPE | crate::prefix::REPNE) != 0
     }
 }
 
@@ -526,7 +534,7 @@ impl OperandAccesses<'_> {
 
     /// The segment override, if any, of the instruction's memory operand.
     fn segment(&self) -> Option<Register> {
-        self.inst.operands().iter().find_map(|o| match o {
+        self.ops.iter().find_map(|o| match o {
             Operand::Memory(m) => m.segment,
             _ => None,
         })
@@ -546,17 +554,14 @@ impl OperandAccesses<'_> {
                 let class = RegisterClass::from_u8(imp.a);
                 Operand::Register(Register::new(class, sub))
             }
-            ImpKind::Pair => match inst.operands().get(usize::from(imp.a)) {
+            ImpKind::Pair => match self.ops.get(usize::from(imp.a)) {
                 Some(Operand::Register(r)) => {
                     Operand::Register(Register::new(r.class(), r.index() ^ 1))
                 }
                 _ => return None,
             },
             ImpKind::MaskField => {
-                if inst.mask == 0 {
-                    return None;
-                }
-                Operand::Register(Register::new(RegisterClass::Mask, inst.mask))
+                Operand::Register(Register::new(RegisterClass::Mask, inst.mask()?))
             }
             ImpKind::Push => {
                 // (An unknown number of slots: from the first one down, of
@@ -576,7 +581,7 @@ impl OperandAccesses<'_> {
             }
             ImpKind::MemAt => {
                 let base = if imp.a & 0x80 != 0 {
-                    match inst.operands().get(usize::from(imp.a & 0x7F)) {
+                    match self.ops.get(usize::from(imp.a & 0x7F)) {
                         Some(Operand::Register(r)) => *r,
                         _ => return None,
                     }
@@ -594,7 +599,7 @@ impl OperandAccesses<'_> {
             return 1;
         }
         let n = imp.b & 0x7F;
-        if imp.b & 0x80 != 0 && self.inst.mode != Mode::Bits64 {
+        if imp.b & 0x80 != 0 && self.inst.mode() != Mode::Bits64 {
             n.min(8)
         } else {
             n
@@ -607,15 +612,15 @@ impl Iterator for OperandAccesses<'_> {
 
     fn next(&mut self) -> Option<OperandAccess> {
         let inst = self.inst;
-        let explicit = inst.operands().len();
+        let explicit = self.ops.len();
         while self.next < explicit {
             let i = self.next;
             self.next += 1;
-            match inst.ops[i] {
+            match self.ops[i] {
                 Operand::Register(_) | Operand::Memory(_) => {
                     return Some(OperandAccess {
-                        operand: inst.ops[i],
-                        access: inst.operand_access(i),
+                        operand: self.ops[i],
+                        access: inst.access_of(&self.ops, i),
                         implicit: false,
                     });
                 }
@@ -643,9 +648,9 @@ impl Iterator for OperandAccesses<'_> {
         }
         if !self.mask_done {
             self.mask_done = true;
-            if inst.mask != 0 {
+            if let Some(k) = inst.mask() {
                 return Some(OperandAccess {
-                    operand: Operand::Register(Register::new(RegisterClass::Mask, inst.mask)),
+                    operand: Operand::Register(Register::new(RegisterClass::Mask, k)),
                     access: Access::READ,
                     implicit: true,
                 });

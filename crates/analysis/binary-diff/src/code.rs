@@ -388,7 +388,7 @@ fn x64_alike(
     // (Each target, the same or not: an instruction moved has the same
     // absolute one in a different encoding, and what's there must be the
     // same.)
-    for (p, q) in ix.operands().iter().zip(iy.operands()) {
+    for (p, q) in ix.operands().iter().zip(iy.operands().iter()) {
         match (p, q) {
             (Operand::Relative(u), Operand::Relative(v)) => {
                 tx.push(Extent::point(u.target(nx)));

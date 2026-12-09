@@ -97,10 +97,10 @@ impl EncodedInstruction {
     /// it.
     fn other_bits(&self, r: Register) -> OtherBits {
         match r.class() {
-            RegisterClass::Gpr32 if self.mode == Mode::Bits64 => OtherBits::Zeroed,
+            RegisterClass::Gpr32 if self.mode() == Mode::Bits64 => OtherBits::Zeroed,
             RegisterClass::Xmm | RegisterClass::Ymm
                 if matches!(
-                    self.encoding,
+                    self.encoding(),
                     Encoding::Vex | Encoding::Evex | Encoding::Xop
                 ) =>
             {
@@ -223,7 +223,7 @@ impl EncodedInstruction {
             .any(|o| matches!(o, Operand::Memory(_)));
         // A locked instruction (and xchg with memory, always locked) is
         // atomic and a full barrier.
-        if self.prefixes & prefix::LOCK != 0 || (self.mnemonic == M::Xchg && memory) {
+        if self.prefixes() & prefix::LOCK != 0 || (self.mnemonic == M::Xchg && memory) {
             a |= Attributes::ATOMIC | Attributes::BARRIER;
         }
         if matches!(

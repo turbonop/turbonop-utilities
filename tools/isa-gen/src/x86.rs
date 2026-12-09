@@ -113,6 +113,8 @@ struct Form {
     unless: Option<String>,
     /// The vector lengths the line names (`L0` `L1` `L2`), in order.
     lengths: Vec<u8>,
+    /// The encoder's choice among equals (`pref`).
+    preferred: bool,
     origin: String,
 }
 
@@ -335,6 +337,7 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
         ndd_dest: false,
         isa: Vec::new(),
         unless: None,
+        preferred: false,
         lengths: Vec::new(),
         origin,
     };
@@ -496,6 +499,13 @@ fn parse_line(line: &str, origin: String) -> Result<Vec<Form>, String> {
             "cmp" => "CMP_PSEUDO",
             "ew" => "ELEM_W",
             "store" => "STORE",
+            // (The encoder's: of the mnemonic's forms that take the same
+            // operands in as many bytes, this one, as LLVM's assembler
+            // picks.)
+            "pref" => {
+                form.preferred = true;
+                continue;
+            }
             _ if attr.starts_with("unless:") => {
                 form.unless = Some(attr[7..].to_string());
                 continue;
@@ -866,6 +876,74 @@ pub fn main(dest: &Path) {
             form_row[i] | if form_off[i] { 0x8000 } else { 0 }
         )
         .unwrap();
+    }
+    out.push_str("];\n\n");
+
+    // Each form's opcode map and opcode byte (the encoder's: decoding
+    // finds forms by them).
+    writeln!(
+        out,
+        "/// Each form's opcode map (`map::*`) and opcode byte.\n\
+         pub(crate) static FORM_OPCODES: [(u8, u8); {}] = [",
+        ordered.len()
+    )
+    .unwrap();
+    for chunk in ordered.chunks(16) {
+        out.push_str("   ");
+        for &i in chunk {
+            write!(out, " ({}, {:#04x}),", forms[i].map, forms[i].opcode).unwrap();
+        }
+        out.push('\n');
+    }
+    out.push_str("];\n\n");
+
+    // Each mnemonic's forms, in the encoder's order of preference: those
+    // marked `pref`, then the decoder's order (by map, then opcode, then
+    // the more specific first).
+    let mut by_mnemonic: Vec<Vec<usize>> = vec![Vec::new(); mnemonics.len() + 1];
+    let mnemonic_index: std::collections::HashMap<&str, usize> = mnemonics
+        .iter()
+        .enumerate()
+        .map(|(k, m)| (*m, k + 1))
+        .collect();
+    for (k, &i) in ordered.iter().enumerate() {
+        by_mnemonic[mnemonic_index[forms[i].mnemonic.as_str()]].push(k);
+    }
+    // (Those marked `pref` first.)
+    for list in &mut by_mnemonic {
+        list.sort_by_key(|&k| !forms[ordered[k]].preferred);
+    }
+    writeln!(
+        out,
+        "/// Where each mnemonic's forms start in `MNEMONIC_FORMS` (the next\n\
+         /// mnemonic's start ends them).\n\
+         pub(crate) static MNEMONIC_FORM_STARTS: [u16; {}] = [",
+        mnemonics.len() + 2
+    )
+    .unwrap();
+    let mut start = 0usize;
+    for chunk in by_mnemonic.chunks(16) {
+        out.push_str("   ");
+        for list in chunk {
+            write!(out, " {start},").unwrap();
+            start += list.len();
+        }
+        out.push('\n');
+    }
+    writeln!(out, "    {start},\n];\n").unwrap();
+    writeln!(
+        out,
+        "/// Each mnemonic's forms (`ENTRIES` indices), in order of preference.\n\
+         pub(crate) static MNEMONIC_FORMS: [u16; {start}] = ["
+    )
+    .unwrap();
+    let all: Vec<usize> = by_mnemonic.iter().flatten().copied().collect();
+    for chunk in all.chunks(16) {
+        out.push_str("   ");
+        for k in chunk {
+            write!(out, " {k},").unwrap();
+        }
+        out.push('\n');
     }
     out.push_str("];\n\n");
 

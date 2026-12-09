@@ -67,8 +67,10 @@ fn disasm_with_pdb_matches_dumpbin_snapshot() {
     assert_eq!(expected.len(), actual.len());
 }
 
-/// Whether `actual` is `expected`, a byte dumpbin (14.52 too) shows
-/// undecoded, decoded as an instruction it doesn't know (`F1`: `int1`).
+/// Whether `actual` is `expected`, bytes the snapshot's dumpbin left
+/// undecoded, followed by the instruction we decode them as. The
+/// snapshot shows `F1` bare; dumpbin 14.52 knows `int1` and `ud2` but
+/// not `ud1` (`0F B9`) or `ud0` (`0F FF`).
 fn dumpbin_lacks(expected: &str, actual: &str) -> bool {
     actual
         .strip_prefix(expected)

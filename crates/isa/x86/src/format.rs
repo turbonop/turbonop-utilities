@@ -206,7 +206,7 @@ fn write_mnemonic(inst: &EncodedInstruction, s: &mut impl Text) {
         s.push_str("{evex} ");
     }
     let name = inst.mnemonic().name();
-    match inst.pseudo_imm {
+    match inst.pseudo_imm() {
         Some(imm) => {
             const PREDICATES: [&str; 32] = [
                 "eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord", "eq_uq", "nge", "ngt",
@@ -328,13 +328,13 @@ fn default_flags(dfv: u8) -> String {
     format!("{{dfv={}}}", names.join(","))
 }
 
-fn visible_operands(inst: &EncodedInstruction) -> &[Operand] {
+fn visible_operands(inst: &EncodedInstruction) -> crate::Operands {
     let ops = inst.operands();
     // `aam`/`aad` with the default base of 10 omit it.
     if matches!(inst.mnemonic(), Mnemonic::Aam | Mnemonic::Aad)
         && matches!(ops.first(), Some(Operand::Immediate(i)) if i.value == 10)
     {
-        return &[];
+        return crate::Operands::new([Operand::None; 5], 0);
     }
     ops
 }

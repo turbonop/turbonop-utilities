@@ -1,10 +1,26 @@
-//! An x86 and x86-64 instruction decoder.
+//! An x86 and x86-64 instruction decoder and encoder.
 //!
-//! [`decode`] turns bytes into an [`EncodedInstruction`]: a compact, `Copy` value
-//! holding the mnemonic, up to five [`Operand`]s, and the prefixes and
-//! EVEX decorations that matter. Nothing is allocated, and an instruction
-//! refers to nothing outside itself, so callers can decode on demand and
-//! discard the results.
+//! [`decode`] turns bytes into an [`EncodedInstruction`]: a compact, `Copy`
+//! value (28 bytes) holding its bytes, the opcode table form it decoded
+//! as, and what the parse found (where its opcode, ModRM, SIB, and
+//! displacement are; its operand and address sizes; its prefixes'
+//! fields). Its [`Operand`]s are read from its bytes when asked for
+//! ([`EncodedInstruction::operands`], up to five, by value). Nothing is
+//! allocated, and an instruction refers to nothing outside itself, so
+//! callers can decode on demand and discard the results.
+//!
+//! [`X86`] implements [`turbonop_isa::Encode`]: an instruction as a
+//! [`MachineInstruction`] (a [`Mnemonic`], typed [`MachineOperand`]s with
+//! a [`Number`] (a constant or a [`turbonop_isa::Reference`]) wherever
+//! the instruction holds one, decorations, and [`EncodingChoices`]), and
+//! back to bytes: exactly as decoded (redundant prefixes, REX and REX2,
+//! VEX's three bytes, bits no operand reads, displacement widths, the
+//! form among equals), or canonically, as LLVM's assembler encodes it
+//! (checked by `examples/llvm_encode.rs`, and against Intel XED where
+//! they differ), in the configured mode for the configured CPU.
+//! References a resolver doesn't know, and absolute ones, are
+//! [`turbonop_isa::Fixup`]s of a [`Field`] (`Relative32`, `RipRelative`,
+//! `Displacement`, `Immediate`, `MemoryOffset`, far pointers' parts).
 //!
 //! The opcode tables live in `tables/*.txt`, in a compact notation based on
 //! the Intel SDM's opcode maps; `tools/isa-gen` compiles them.
@@ -63,9 +79,11 @@ mod access;
 mod assignment;
 mod cpu;
 mod decode;
+mod encode;
 pub mod format;
 mod instruction;
 mod isa;
+mod machine;
 mod operand;
 mod register;
 #[allow(dead_code)]
@@ -90,8 +108,13 @@ mod tables {
 pub use access::{Access, FlagAccess, Flags, OperandAccess, OperandAccesses, RegisterSet};
 pub use cpu::{CpuModel, Feature, Features, IsaSet, UnknownName};
 pub use decode::{DecodeError, MAX_LENGTH, Mode, decode, decode_with};
-pub use instruction::{EncodedInstruction, Encoding, Rounding, prefix};
+pub use encode::Field;
+pub use instruction::{EncodedInstruction, Encoding, Operands, Rounding, prefix};
 pub use isa::{Syntax, X86};
+pub use machine::{
+    EncodingChoices, ImmediateOperand, MAX_OPERANDS, MachineInstruction, MachineOperand,
+    MachineOperands, MemoryOperand, Number,
+};
 pub use operand::{Immediate, Memory, MemorySize, Operand, Relative};
 pub use register::{Register, RegisterClass};
 pub use tables::Mnemonic;

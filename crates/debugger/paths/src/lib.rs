@@ -518,8 +518,8 @@ fn by_values(
             _ => Err("an operand that isn't a value".into()),
         }
     };
-    let ops: Vec<&Operand> = set
-        .operands()
+    let set_operands = set.operands();
+    let ops: Vec<&Operand> = set_operands
         .iter()
         .filter(|o| !matches!(o, Operand::None))
         .collect();

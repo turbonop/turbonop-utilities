@@ -4704,7 +4704,9 @@ fn uninitialized_data_goes_after_data_unless_merged_by_name() {
 }
 
 /// A .CRT section in the image (one the CRT's directives didn't merge
-/// into .rdata): link.exe's LNK4210, about the object it came from.
+/// into .rdata): link.exe's LNK4210, about each object in it, in the order
+/// of their contributions (groups by name), a library member's as
+/// `lib(member)`.
 #[test]
 fn a_crt_section_of_its_own_is_warned_of() {
     let dir = scratch("crt-section");
@@ -4737,6 +4739,43 @@ fn a_crt_section_of_its_own_is_warned_of() {
     );
     let merged: Vec<&str> = base.iter().copied().chain(["/MERGE:.CRT=.rdata"]).collect();
     assert_eq!(output_lines(&dir, &merged), Vec::<String>::new());
+    // Several objects: by their groups (`$XCA` before `$XCU`), the
+    // library's member in its place.
+    let crt = |group: &'static str, name: &'static str| {
+        coff(
+            &[Section {
+                name: group,
+                characteristics: 0x4030_0040,
+                data: vec![0; 8],
+                relocations: Vec::new(),
+                comdat: None,
+            }],
+            &[Symbol(name, 0, 1, 0, 2)],
+        )
+    };
+    std::fs::write(dir.join("z.obj"), crt(".CRT$XCZ", "z")).unwrap();
+    std::fs::write(dir.join("b.obj"), crt(".CRT$XCA", "b")).unwrap();
+    let lib = archive(&[("m.obj", crt(".CRT$XCL", "m"), &["m"])]);
+    std::fs::write(dir.join("m.lib"), lib).unwrap();
+    let several: Vec<&str> = base
+        .iter()
+        .copied()
+        .chain(["z.obj", "b.obj", "/INCLUDE:m", "m.lib"])
+        .collect();
+    let warned = |name: String| {
+        format!(
+            "{name} : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators"
+        )
+    };
+    assert_eq!(
+        output_lines(&dir, &several),
+        [
+            warned(input(&dir, "b.obj")),
+            warned(format!("{}(m.obj)", input(&dir, "m.lib"))),
+            warned(input(&dir, "a.obj")),
+            warned(input(&dir, "z.obj")),
+        ]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

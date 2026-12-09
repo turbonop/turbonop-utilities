@@ -38,7 +38,7 @@ pub use operand::{
 pub use turbonop_isa::{Names, Unnamed};
 
 pub use isa::{Arm64, Syntax};
-pub use tables::opcodes;
+pub use tables::{names, opcodes};
 pub use turbonop_isa::DecodeError;
 
 mod isa;
@@ -69,6 +69,40 @@ impl Opcode {
 
     pub(crate) fn attrs(self) -> u8 {
         tables::OPCODE_ATTRS[usize::from(self.0)]
+    }
+}
+
+/// A named operand: a barrier option (`SY`), prefetch operation
+/// (`PLDL1KEEP`), SVE pattern (`POW2`), system operation (`IVAC`), PSTATE
+/// field (`SPSEL`), hint (`CSYNC`), ... Each has a constant in [`names`];
+/// its text is for formatting.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Name(pub(crate) u16);
+
+impl Name {
+    /// Its text, as the architecture writes it (`SY`).
+    pub fn text(self) -> &'static str {
+        tables::NAME_TEXTS
+            .get(usize::from(self.0))
+            .copied()
+            .unwrap_or("")
+    }
+
+    /// Every name, in order.
+    pub fn all() -> impl Iterator<Item = Name> {
+        (0..tables::NAME_TEXTS.len() as u16).map(Name)
+    }
+
+    /// The name `t` is, if it is one.
+    pub(crate) fn of(t: &tables::Text) -> Option<Name> {
+        (t.name != NONE).then_some(Name(t.name))
+    }
+}
+
+/// As its text (`"SY"`).
+impl core::fmt::Debug for Name {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.text(), f)
     }
 }
 

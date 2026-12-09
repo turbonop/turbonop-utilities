@@ -280,3 +280,43 @@ fn base_forms() {
         )]
     );
 }
+
+/// The repro options (`/LINKREPRO` and its family, `/PDBMAP`), and the
+/// command line's words kept for `link.rsp`.
+#[test]
+fn repro_options() {
+    let c = clean(
+        r"/LINKREPRO:rp /LINKREPROTARGET:x.exe /LINKREPROFULLPATHRSP:full.rsp /ONFAILREPRO:fail
+          /pdbmap:c:\b\vc140.pdb=.\vc140.pdb /PDBMAP:a.pdb=b.pdb a.obj",
+    );
+    assert_eq!(c.link_repro, Some(PathBuf::from("rp")));
+    assert_eq!(c.link_repro_target.as_deref(), Some("x.exe"));
+    assert_eq!(c.link_repro_full_path_rsp, Some(PathBuf::from("full.rsp")));
+    assert_eq!(c.on_fail_repro, Some(PathBuf::from("fail")));
+    assert!(!c.no_link_repro);
+    assert_eq!(
+        c.pdb_maps,
+        [
+            (r"c:\b\vc140.pdb".to_owned(), PathBuf::from(r".\vc140.pdb")),
+            ("a.pdb".to_owned(), PathBuf::from("b.pdb")),
+        ]
+    );
+    assert_eq!(c.words.len(), 7);
+    assert_eq!(c.words[0], "/LINKREPRO:rp");
+    assert!(clean("/NOLINKREPRO /LINKREPRO:rp").no_link_repro);
+    // `/ONFAILREPRO` without a directory: link.exe's LNK1146.
+    let (_, d) = config("/ONFAILREPRO a.obj");
+    assert_eq!(
+        d,
+        [Diagnostic::Fatal(
+            1146,
+            "no argument specified with option '/ONFAILREPRO'".into()
+        )]
+    );
+    let (c, d) = config("/PDBMAP:a.pdb a.obj");
+    assert!(c.pdb_maps.is_empty());
+    assert_eq!(
+        d,
+        [Diagnostic::Bad("invalid option '/PDBMAP:a.pdb'".into())]
+    );
+}

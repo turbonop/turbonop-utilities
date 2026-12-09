@@ -242,21 +242,33 @@ fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [u8]>
         .collect()
 }
 
+/// Where the type server named `name` is, for an object named
+/// `object_path`: the first of its [`server_candidates`] that is a file,
+/// each read from where a `/PDBMAP` sends it, if one does.
+fn find_server(
+    name: &str,
+    object_path: &str,
+    member: bool,
+    lookup: &crate::repro::ServerLookup<'_>,
+) -> Result<PathBuf, String> {
+    server_candidates(name, object_path, member)
+        .into_iter()
+        .map(|p| lookup.mapped(p))
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("type server '{name}' not found"))
+}
+
 /// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
-/// source: its TPI and IPI records, where its mapped streams hold them.
+/// source: its TPI and IPI records, where its mapped streams hold them;
+/// and where it was found.
 fn read_server(
     name: &[u8],
     object_path: &str,
     member: bool,
-) -> Result<SourceOrPrehashed<'static>, String> {
-    let name = String::from_utf8_lossy(name).into_owned();
-    let candidates = server_candidates(&name, object_path, member);
-    let path = candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("type server '{name}' not found"))?;
-    let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(SourceOrPrehashed::Source(server_source(&path, data)?))
+    lookup: &crate::repro::ServerLookup<'_>,
+) -> Result<(PathBuf, SourceOrPrehashed<'static>), String> {
+    let (path, src) = read_server_source(name, object_path, member, lookup)?;
+    Ok((path, SourceOrPrehashed::Source(src)))
 }
 
 /// [`read_server`]'s source, and where it was found.
@@ -264,13 +276,10 @@ fn read_server_source(
     name: &[u8],
     object_path: &str,
     member: bool,
+    lookup: &crate::repro::ServerLookup<'_>,
 ) -> Result<(PathBuf, Source<'static>), String> {
     let name = String::from_utf8_lossy(name).into_owned();
-    let candidates = server_candidates(&name, object_path, member);
-    let path = candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("type server '{name}' not found"))?;
+    let path = find_server(&name, object_path, member, lookup)?;
     let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let src = server_source(&path, data)?;
     Ok((path, src))
@@ -757,6 +766,10 @@ pub fn types(
         false,
         ilk,
         &r.header_hashes,
+        &crate::repro::ServerLookup {
+            maps: &r.config.pdb_maps,
+            reads: r.config.reads.as_ref(),
+        },
     )
 }
 
@@ -765,7 +778,9 @@ pub fn types(
 type HeaderHashes = (Vec<(u128, u8)>, bool);
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
-/// and their precompiled headers' objects); `timing`: `/TIME+`.
+/// and their precompiled headers' objects); `timing`: `/TIME+`; type
+/// servers looked for as `lookup` says.
+#[allow(clippy::too_many_arguments)]
 pub fn types_of(
     all: &[&crate::resolve::File],
     timing: bool,
@@ -774,6 +789,7 @@ pub fn types_of(
     servers_kept: bool,
     ilk: Option<&Arc<Ilk>>,
     ahead: &crate::warm::HeaderHashes,
+    lookup: &crate::repro::ServerLookup<'_>,
 ) -> TypeWork {
     let mut warnings = Vec::new();
     let n = all.len();
@@ -979,12 +995,15 @@ pub fn types_of(
     lap("type sources: servers' hashes read");
     #[allow(clippy::type_complexity)]
     let read_all: Vec<(
-        Result<SourceOrPrehashed<'static>, String>,
+        Result<(PathBuf, SourceOrPrehashed<'static>), String>,
         Option<(String, crate::incremental::ServerHashes)>,
     )> = turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
         let file = &all[*f];
         if kept_path.is_none() {
-            return (read_server(name, &file.name, file.library.is_some()), None);
+            return (
+                read_server(name, &file.name, file.library.is_some(), lookup),
+                None,
+            );
         }
         let t0 = std::time::Instant::now();
         let say = |what: &str, t: std::time::Instant| {
@@ -995,7 +1014,7 @@ pub fn types_of(
                 );
             }
         };
-        match read_server_source(name, &file.name, file.library.is_some()) {
+        match read_server_source(name, &file.name, file.library.is_some(), lookup) {
             Err(e) => (Err(e), None),
             Ok((path, src)) => {
                 say("read", t0);
@@ -1010,11 +1029,11 @@ pub fn types_of(
                     .map_or([Vec::new(), Vec::new()], |k| k.indices.clone());
                 match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed) {
                     Some((p, Ok(all_hashes))) => (
-                        Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                        Ok((path, SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)))),
                         Some((key, now.with_hashes(all_hashes))),
                     ),
                     Some((p, Err(_))) => (
-                        Ok(SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))),
+                        Ok((path, SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)))),
                         None,
                     ),
                     None => (Err(format!("{key}: not a PDB")), None),
@@ -1025,8 +1044,11 @@ pub fn types_of(
     lap("type sources: servers read");
     let mut pending: turbonop_hash::Map<Vec<u8>, (String, crate::incremental::ServerHashes)> =
         turbonop_hash::Map::default();
-    let mut read: turbonop_hash::Map<Vec<u8>, Result<SourceOrPrehashed<'static>, String>> =
-        turbonop_hash::Map::default();
+    #[allow(clippy::type_complexity)]
+    let mut read: turbonop_hash::Map<
+        Vec<u8>,
+        Result<(PathBuf, SourceOrPrehashed<'static>), String>,
+    > = turbonop_hash::Map::default();
     for ((src, kept), (key, _, _)) in read_all.into_iter().zip(&first_named) {
         if let Some(k) = kept {
             pending.insert(key.clone(), k);
@@ -1053,11 +1075,15 @@ pub fn types_of(
                     Some(&s) => Some(s),
                     // (Read again, from this object's directory, when the
                     // first object naming it couldn't find it.)
-                    None => match read
-                        .remove(&key)
-                        .unwrap_or_else(|| read_server(name, &file.name, file.library.is_some()))
-                    {
-                        Ok(src) => {
+                    None => match read.remove(&key).unwrap_or_else(|| {
+                        read_server(name, &file.name, file.library.is_some(), lookup)
+                    }) {
+                        Ok((path, src)) => {
+                            // (Noted for a repro case: in the order of the
+                            // objects that name them.)
+                            if let Some(reads) = lookup.reads {
+                                reads.note(crate::repro::Read::TypeServer { path });
+                            }
                             sources.push(src);
                             if let Some((path, sh)) = pending.remove(&key) {
                                 servers_now.push((sources.len() - 1, path, sh));
@@ -2643,6 +2669,7 @@ pub fn build_patch(
     ilk: &Arc<Ilk>,
     removed: Option<&str>,
     removed_member: Option<crate::incremental::Id>,
+    pdb_maps: &[(String, PathBuf)],
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -2673,6 +2700,10 @@ pub fn build_patch(
         true,
         Some(ilk),
         &crate::warm::HeaderHashes::default(),
+        &crate::repro::ServerLookup {
+            maps: pdb_maps,
+            reads: None,
+        },
     );
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let merged = prepared.finish_all();

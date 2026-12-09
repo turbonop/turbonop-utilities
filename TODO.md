@@ -22,10 +22,16 @@ leave this list when they ship.
     /DEBUGTYPE:PDATA and FIXUP; /GUARD's other values (RETPOLINE, XFG,
     DELAYLOADSIGNRET, MEMCPY); /BASE:@file,key;
     /LINKREPRO and /LINKREPROFULLPATHRSP; /ERRORREPORT and /ILK:filename
+    DELAYLOADSIGNRET, MEMCPY); /BASE:@file,key; the CET options
+    (CETCOMPATSTRICT, CETDYNAMICAPISINPROC, CETIPVALIDATIONRELAXED);
+    /ERRORREPORT and /ILK:filename
     (now ignored); /EMITVOLATILEMETADATA, /EXPORTPADMIN, /FASTFAIL,
     /PDBINJECT:MAPFILE; ODR checking, done well (link.exe's /ODR is noisy:
     a design first). Done: /WX (LNK1218, the warning's number the exit
-    code, no image). Also: warnings link.exe gives that we don't (LNK4075,
+    code, no image); /LINKREPRO and its family, /PDBMAP, LINK_REPRO
+    (docs/turbonop-link.md; left: env.setting in the ANSI code page,
+    /PDBSTRIPPED's GUID name, a case of a command line rejected before
+    linking). Also: warnings link.exe gives that we don't (LNK4075,
     /INCREMENTAL ignored for /OPT:REF; others to find).
   - Incremental speed on a large program (the user's: 12,349 modules, 869
     libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there.

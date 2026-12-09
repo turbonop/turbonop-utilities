@@ -974,6 +974,115 @@ fn tablegen(data: &[u8], _: &Scratch) {
     }
 }
 
+/// Bytes that decode encode back to themselves (exactly, at the same place,
+/// addresses as numbers), and encode elsewhere without panicking.
+fn round_trip<I: turbonop_isa::Encode<Context = ()>>(isa: &I, bytes: &[u8], at: u64) {
+    use turbonop_isa::Numeric;
+    let Ok(i) = isa.decode(&(), bytes, at) else {
+        return;
+    };
+    let m = isa.machine_instruction(&(), &i, at, &Numeric);
+    let mut out = [0u8; 16];
+    let e = isa
+        .encode(&(), &m, at, &Numeric, &mut out, |_| {})
+        .unwrap_or_else(|e| panic!("{:02x?} doesn't encode back: {e}", I::bytes(&i)));
+    assert_eq!(I::bytes(&e), I::bytes(&i), "{m:?} encodes to other bytes");
+    let _ = isa.encode(&(), &m, at.wrapping_add(0x10_0000), &Numeric, &mut out, |_| {});
+    let _ = isa.encode(&(), &m, at, &turbonop_isa::Unresolved, &mut out, |_| {});
+}
+
+/// The TableGen family's encoders: every instruction that decodes (in each
+/// configuration, at every offset) encodes back to its bytes; and machine
+/// instructions built from the bytes (an opcode, then operands) don't panic
+/// the encoder, and where they encode, decode back.
+fn tablegen_encode(data: &[u8], _: &Scratch) {
+    use turbonop_isa::{Encode, Numeric};
+    let data = &data[..data.len().min(1 << 14)];
+    let at = |k: usize| 0x1000_0000u64.wrapping_add(k as u64);
+    for rv64 in [false, true] {
+        let isa = turbonop_riscv::RiscV {
+            features: turbonop_riscv::Features::standard(rv64),
+        };
+        for k in (0..data.len()).step_by(2) {
+            round_trip(&isa, &data[k..], at(k));
+        }
+    }
+    for la64 in [false, true] {
+        let isa = turbonop_loongarch::LoongArch {
+            features: turbonop_loongarch::Features::standard(la64),
+        };
+        for k in (0..data.len()).step_by(4) {
+            round_trip(&isa, &data[k..], at(k));
+        }
+    }
+    for (ppc64, big) in [(true, true), (true, false), (false, true)] {
+        let isa = turbonop_powerpc::PowerPc {
+            features: turbonop_powerpc::Features::standard(ppc64),
+            big_endian: big,
+        };
+        for k in (0..data.len()).step_by(4) {
+            round_trip(&isa, &data[k..], at(k));
+        }
+    }
+    for (flags, mips64, step) in [
+        (0x7000_0000, false, 4),
+        (0x9000_0000, false, 4),
+        (0x808B_0000, true, 4),
+        (0x7200_0000, false, 2),
+        (0x9200_0000, false, 2),
+    ] {
+        for big in [true, false] {
+            let isa = turbonop_mips::Mips {
+                features: turbonop_mips::Features::from_elf(flags, mips64),
+                big_endian: big,
+            };
+            for k in (0..data.len()).step_by(step) {
+                round_trip(&isa, &data[k..], at(k));
+            }
+        }
+    }
+    // Machine instructions from the bytes: 2 for the opcode, then 9 per
+    // operand (a kind, and 8 for its value).
+    let isa = turbonop_riscv::RiscV {
+        features: turbonop_riscv::Features::standard(true),
+    };
+    for chunk in data.chunks(2 + 9 * 4) {
+        let Some((opcode, rest)) = chunk.split_first_chunk::<2>() else {
+            continue;
+        };
+        let Some(o) = turbonop_riscv::Opcode::from_index(u16::from_le_bytes(*opcode) % 2048) else {
+            continue;
+        };
+        let ops: Vec<turbonop_riscv::MachineOperand> = rest
+            .chunks_exact(9)
+            .map(|c| {
+                let v = i64::from_le_bytes(c[1..9].try_into().unwrap_or_default());
+                match c[0] % 4 {
+                    0 => turbonop_riscv::MachineOperand::Register(turbonop_riscv::Reg::new(
+                        c[1] % 4,
+                        c[2] % 40,
+                    )),
+                    1 => turbonop_riscv::MachineOperand::Immediate(v % 4096),
+                    2 => turbonop_riscv::MachineOperand::Immediate(v),
+                    _ => turbonop_riscv::MachineOperand::Reference(turbonop_isa::Reference::address(
+                        turbonop_isa::Referent::Image,
+                        0x1000_0000 + v % 0x1000,
+                    )),
+                }
+            })
+            .collect();
+        let Ok(m) = turbonop_riscv::MachineInstruction::new(o, &ops) else {
+            continue;
+        };
+        let mut out = [0u8; 4];
+        if let Ok(e) = isa.encode(&(), &m, 0x1000_0000, &Numeric, &mut out, |_| {}) {
+            let back = isa.machine_instruction(&(), &e, 0x1000_0000, &Numeric);
+            assert_eq!(back.canonical(), m.canonical(), "{m:?} decodes back as {back:?}");
+        }
+        let _ = m.with_operand(usize::from(chunk[0] % 4), turbonop_riscv::MachineOperand::Immediate(1));
+    }
+}
+
 fn query(data: &[u8], _: &Scratch) {
     let text = String::from_utf8_lossy(data);
     let _ = turbonop_query::parse(&text, &turbonop_size::table::COLUMNS);
@@ -1199,6 +1308,12 @@ pub const TARGETS: &[Target] = &[
         about: "the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS decoders and formatters, and their code's flow",
         seeds: is_code,
         run: tablegen,
+    },
+    Target {
+        name: "tablegen-encode",
+        about: "the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: exact round trips, and machine instructions from bytes",
+        seeds: is_code,
+        run: tablegen_encode,
     },
     Target {
         name: "arm64",

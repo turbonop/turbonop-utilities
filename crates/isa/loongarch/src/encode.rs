@@ -87,8 +87,11 @@ impl Rules for LoongArch {
         Some((i.opcode().0, i.decoded()))
     }
 
+    /// (`amswap.w` too where `ud` is: the decoder makes the one of the
+    /// other, whatever the features, as LLVM's does.)
     fn supported(&self, opcode: u16) -> bool {
-        engine::available(&tables::TARGET, opcode, &self.features.0)
+        let available = |o: Opcode| engine::available(&tables::TARGET, o.0, &self.features.0);
+        available(Opcode(opcode)) || (opcode == op::AMSWAP_W.0 && available(op::UD))
     }
 
     fn address(&self, opcode: u16, k: usize) -> Option<Address> {

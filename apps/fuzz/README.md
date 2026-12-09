@@ -97,6 +97,7 @@ Without it, mutation is blind (but much faster per input).
 | `demangle` | the MSVC, Itanium, and Rust demanglers |
 | `x86` | the decoder and formatter in 16-, 32-, and 64-bit modes |
 | `arm64` | the decoder, formatter, and explainer |
+| `tablegen-encode` | the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: every instruction that decodes encodes back to its bytes; machine instructions built from the bytes don't panic, and decode back where they encode |
 | `query` | the query language's parser |
 | `sourcemap` | source maps (JSON) |
 | `coff-model` | the COFF object model (each member of an archive too): written back unchanged, the same bytes; as a skeleton, the same; laid out afresh, read back the same and written the same again; to the other header and back, the fresh layout's bytes; import objects read, written, and read back the same |

@@ -129,6 +129,17 @@ fn run(argv: Vec<String>) -> i32 {
                 ));
                 failed.get_or_insert(1146);
             }
+            config::Diagnostic::Warning(code, m) => {
+                say(&error(*code, true, m.clone()));
+                // (`/WX` making it an error: the link goes no further.)
+                if config.treats_as_error(*code) {
+                    let e = turbonop_linker::link::warning_as_error(
+                        turbonop_linker::link::output_path(&config).as_deref(),
+                    );
+                    say(&e.line());
+                    return i32::try_from(*code).unwrap_or(1);
+                }
+            }
             // (link.exe stops at it.)
             config::Diagnostic::Fatal(code, m) => {
                 say(&error(*code, false, m.clone()));

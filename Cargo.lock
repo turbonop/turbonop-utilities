@@ -1348,6 +1348,7 @@ dependencies = [
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
+ "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-linkmap",

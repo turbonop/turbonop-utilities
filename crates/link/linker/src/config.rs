@@ -608,6 +608,12 @@ pub struct Config {
     pub release: bool,
     /// `/PROFILE`.
     pub profile: bool,
+    /// How many of `exports` the options gave (the command line's, `LINK`'s,
+    /// a response file's); then `def_exports` the `.def` file's; the rest
+    /// the objects' directives'.
+    pub option_exports: usize,
+    /// How many of `exports` the `.def` file gave (after the options').
+    pub def_exports: usize,
     /// `/Brepro`: no time stamps; reproducible output.
     pub repro: bool,
     /// `/WHOLEARCHIVE` (all) or `/WHOLEARCHIVE:lib`.
@@ -772,6 +778,8 @@ impl Default for Config {
             swap_run_net: false,
             release: false,
             profile: false,
+            option_exports: 0,
+            def_exports: 0,
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
@@ -809,6 +817,20 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether link.exe would link incrementally: `/INCREMENTAL`, or
+    /// `/DEBUG`'s default, unless an option rules it out (LNK4075's).
+    pub fn link_exe_incremental(&self) -> bool {
+        self.incremental.unwrap_or(self.debug != Debug::None)
+            && !(self.ltcg
+                || self.profile
+                || self.force_multiple
+                || self.force_unresolved
+                || self.opt_icf == Some(true)
+                || self.opt_ref == Some(true)
+                || self.order.is_some()
+                || self.release)
+    }
+
     /// The incremental layout's state file for the image at `out`:
     /// `/ILK`'s, or `<out>.ilk`.
     pub fn ilk_path(&self, out: &Path) -> PathBuf {
@@ -1230,6 +1252,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         })
         .collect::<String>()
         .as_bytes()]);
+    c.option_exports = c.exports.len();
     // `/INCREMENTAL` given, and an option that rules it out: link.exe's
     // LNK4075, naming one (in this order: /LTCG, /PROFILE, /FORCE,
     // /OPT:ICF, /OPT:REF, /ORDER, /RELEASE). (/DEBUG's implied

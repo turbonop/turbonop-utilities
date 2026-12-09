@@ -677,6 +677,24 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         drop(image);
         (layout, written, pdb, ilk, map_body)
     });
+    // `/SECTION` naming a section the image hasn't: LNK4039.
+    for attributes in &resolved.config.sections {
+        if !layout
+            .sections
+            .iter()
+            .any(|s| s.name.as_slice() == attributes.name.as_bytes())
+        {
+            out.diagnostics.push(LinkError {
+                code: 4039,
+                message: format!(
+                    "section '{}' specified with /SECTION option does not exist",
+                    attributes.name
+                ),
+                warning: true,
+                source: None,
+            });
+        }
+    }
     // `/BASE`'s size: the image larger is link.exe's LNK4013.
     if let Some(max) = resolved.config.base_max
         && u64::from(layout.image_size) > max

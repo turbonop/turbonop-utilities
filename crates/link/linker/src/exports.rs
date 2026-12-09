@@ -167,6 +167,7 @@ fn def_export(words: &[String]) -> Result<Export, String> {
 /// win where both say).
 pub fn apply_def(c: &mut Config, def: &DefFile) {
     c.exports.extend(def.exports.iter().cloned());
+    c.def_exports += def.exports.len();
     if def.library {
         c.dll = true;
     }

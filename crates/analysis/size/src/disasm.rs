@@ -208,8 +208,8 @@ impl turbonop_isa::Names for Targets {
     }
 }
 
-/// How control moves: turbonop-code's, which builds the blocks.
-pub use turbonop_code::{Block, Edge, Flow};
+/// How control moves: turbonop-flow's, which builds the blocks.
+pub use turbonop_flow::{Block, Edge, Flow};
 
 /// How the labels of a listing are named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,8 +276,8 @@ fn riscv_features(f: &Function<'_>) -> turbonop_riscv::Features {
 
 /// How an image's code is read: its byte order, and, for a MIPS ELF
 /// image, its flags.
-pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_code::Mode {
-    turbonop_code::Mode {
+pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_flow::Mode {
+    turbonop_flow::Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image
             .elf()
@@ -345,7 +345,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode) else {
                     break;
                 };
-                let insn = turbonop_code::decode(f.isa, &f.code[rest..], pc);
+                let insn = turbonop_flow::decode(f.isa, &f.code[rest..], pc);
                 let flow = insn.map_or(Flow::Next, |c| c.flow);
                 let target = i.branch_target(pc);
                 insts.push(Decoded {
@@ -371,7 +371,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 let record = Targets(Default::default());
                 turbonop_arm64::format_with(&i, pc, &record);
                 let named = record.0.into_inner();
-                let insn = turbonop_code::decode(Arch::Arm64, w, pc);
+                let insn = turbonop_flow::decode(Arch::Arm64, w, pc);
                 let flow = insn.map_or(Flow::Next, |c| c.flow);
                 let target = insn.and_then(|c| c.target);
                 insts.push(Decoded {
@@ -395,7 +395,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 .map_or(f.code.len(), |d| d.min(f.code.len()));
             while rest < stop {
                 let pc = f.address + rest as u64;
-                let Some(c) = turbonop_code::decode_arm32(&f.code[rest..], pc, f.thumb) else {
+                let Some(c) = turbonop_flow::decode_arm32(&f.code[rest..], pc, f.thumb) else {
                     break;
                 };
                 let bytes = &f.code[rest..];
@@ -534,10 +534,10 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
     }
     let starts_inst =
         |t: &u64| *t >= f.address && *t < end && insts.binary_search_by_key(t, |i| i.pc).is_ok();
-    // The blocks (turbonop-code's), and where they start.
-    let mut insns: Vec<turbonop_code::Insn> = insts
+    // The blocks (turbonop-flow's), and where they start.
+    let mut insns: Vec<turbonop_flow::Insn> = insts
         .iter()
-        .map(|d| turbonop_code::Insn {
+        .map(|d| turbonop_flow::Insn {
             address: d.pc,
             len: u8::try_from(d.len).unwrap_or(u8::MAX),
             flow: d.flow,
@@ -546,9 +546,9 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         .collect();
     // (A delayed branch takes effect after its delay slot.)
     let delayed: Vec<bool> = insts.iter().map(|d| d.delayed).collect();
-    turbonop_code::delay_slots(&mut insns, &delayed);
-    let branched = turbonop_code::branch_targets(&insns);
-    let blocks = turbonop_code::blocks(&insns);
+    turbonop_flow::delay_slots(&mut insns, &delayed);
+    let branched = turbonop_flow::branch_targets(&insns);
+    let blocks = turbonop_flow::blocks(&insns);
     let starts: Vec<u64> = blocks.iter().map(|b| insns[b.first].address).collect();
     // Labels, numbered in address order (bloaty's from 0, blocks' from 1).
     let mut labeled: Vec<u64> = match style {
@@ -725,7 +725,7 @@ pub fn references_in_image(
     // (Its callers' code is x86-64's and ARM64's: little-endian.)
     turbonop_xref::scan_image(
         arch,
-        turbonop_code::Mode::default(),
+        turbonop_flow::Mode::default(),
         code,
         address,
         image_base,
@@ -932,7 +932,7 @@ mod tests {
         assert_eq!(l.blocks[0].successors, [(0, Edge::Jump)]);
         // ARM64: conditional, test, and compare branches; calls; returns.
         let arm64 = |w: u32| {
-            turbonop_code::decode(Arch::Arm64, &w.to_le_bytes(), 0x1000)
+            turbonop_flow::decode(Arch::Arm64, &w.to_le_bytes(), 0x1000)
                 .unwrap()
                 .flow
         };

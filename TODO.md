@@ -472,7 +472,7 @@ Then, and in parallel where they don't touch the same files:
   `turbonop-wasm-module`) and a new `turbonop-cil` (from
   `turbonop-clr`'s `il.rs`, its tokens resolved by `turbonop-clr`
   through a `Resolver`), with stack effects as a capability.
-- **The tools, once**: `turbonop-code`, `turbonop-size`'s listings,
+- **The tools, once**: `turbonop-flow`, `turbonop-size`'s listings,
   `turbonop-fingerprint`, `turbonop-xref`, and `hexcavator diff` each
   one generic path over the traits (their `match arch` gone), with one
   dispatch per buffer (`turbonop-isa-any`). Fingerprints' ARM64 shape

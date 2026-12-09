@@ -14,7 +14,7 @@ turbonop-isa.workspace = true
 turbonop-isa-any.workspace = true
 turbonop-par.workspace = true
 turbonop-arm32.workspace = true
-turbonop-code.workspace = true
+turbonop-flow.workspace = true
 turbonop-xref.workspace = true
 rustc-hash.workspace = true
 

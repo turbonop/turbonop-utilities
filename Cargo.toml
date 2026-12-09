@@ -115,7 +115,7 @@ turbonop-xref = { path = "crates/analysis/xref" }
 turbonop-deps = { path = "crates/analysis/deps" }
 turbonop-fingerprint = { path = "crates/analysis/fingerprint" }
 turbonop-query = { path = "crates/analysis/query" }
-turbonop-code = { path = "crates/analysis/code" }
+turbonop-flow = { path = "crates/analysis/flow" }
 turbonop-program = { path = "crates/analysis/program" }
 turbonop-etl = { path = "crates/formats/etl" }
 turbonop-etw = { path = "crates/trace/etw" }

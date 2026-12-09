@@ -631,7 +631,7 @@ pub fn function<'d>(
         None => MachO::parse(data).map_err(|e| e.to_string())?,
     };
     let isa: Arch = image.header().cputype.arch();
-    if !turbonop_code::decodes(isa) {
+    if !turbonop_flow::decodes(isa) {
         return Err(format!(
             "no disassembler for CPU type {:#x}",
             image.header().cputype.0

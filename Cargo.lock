@@ -775,10 +775,10 @@ version = "0.0.7"
 dependencies = [
  "rustc-hash",
  "serde_json",
- "turbonop-code",
  "turbonop-core",
  "turbonop-etl",
  "turbonop-etw",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-mmap",
@@ -923,19 +923,6 @@ dependencies = [
  "turbonop-isa",
  "turbonop-par",
  "turbonop-pe-image",
-]
-
-[[package]]
-name = "turbonop-code"
-version = "0.0.7"
-dependencies = [
- "turbonop-arm32",
- "turbonop-arm64",
- "turbonop-core",
- "turbonop-global-alloc",
- "turbonop-isa",
- "turbonop-isa-any",
- "turbonop-mips",
 ]
 
 [[package]]
@@ -1124,13 +1111,26 @@ version = "0.0.7"
 dependencies = [
  "rustc-hash",
  "turbonop-arm32",
- "turbonop-code",
  "turbonop-core",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-isa-any",
  "turbonop-par",
  "turbonop-xref",
+]
+
+[[package]]
+name = "turbonop-flow"
+version = "0.0.7"
+dependencies = [
+ "turbonop-arm32",
+ "turbonop-arm64",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-mips",
 ]
 
 [[package]]
@@ -1160,9 +1160,9 @@ name = "turbonop-frames"
 version = "0.0.7"
 dependencies = [
  "turbonop-abi",
- "turbonop-code",
  "turbonop-core",
  "turbonop-debuginfo",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-mmap",
@@ -1187,7 +1187,6 @@ dependencies = [
  "turbonop-bitcode-embedded",
  "turbonop-cil",
  "turbonop-clr",
- "turbonop-code",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1198,6 +1197,7 @@ dependencies = [
  "turbonop-elf-object",
  "turbonop-etl",
  "turbonop-etw",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-isa",
@@ -1522,8 +1522,8 @@ name = "turbonop-paths"
 version = "0.0.7"
 dependencies = [
  "turbonop-abi",
- "turbonop-code",
  "turbonop-core",
+ "turbonop-flow",
  "turbonop-frames",
  "turbonop-global-alloc",
  "turbonop-program",
@@ -1647,7 +1647,6 @@ dependencies = [
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
- "turbonop-code",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1657,6 +1656,7 @@ dependencies = [
  "turbonop-elf",
  "turbonop-elf-image",
  "turbonop-fingerprint",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
@@ -1833,8 +1833,8 @@ version = "0.0.7"
 dependencies = [
  "turbonop-arm32",
  "turbonop-arm64",
- "turbonop-code",
  "turbonop-core",
+ "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-isa-any",

@@ -687,6 +687,18 @@ lists every COFF group with its address and size) and by experiment:
     name, about the `.def` or the link, even with `/FORCE:UNRESOLVED`;
     then LNK1120 about the import library. (link.exe leaves an empty image
     behind then, and on its fatal export errors; turbonop-link doesn't.)
+  - link.exe's exports pass, after every input is loaded (and so after
+    the objects' own messages): the `.def` file's messages (LNK1104 if it
+    can't be read, LNK1118, its repeats' LNK4197), the command line's
+    `/EXPORT`s', each object's directives', each fatal one ending the
+    link; the exports' unresolved symbols (above); LNK4216 for an export
+    named for the entry point; then the import library and export object
+    are written, and said ("   Creating library x.lib and object x.exp",
+    or of the one with `/NOIMPLIB` or `/NOEXP`), before the unresolved
+    symbols' lines and the layout's warnings (LNK4039). A link that ends
+    at its unresolved symbols (LNK1120) or its symbols defined twice
+    (LNK1169) has written them. turbonop-link reads the `.def` file before
+    the link (it sets options) but says what it found there in that pass.
   - The directory's strings, after the DLL's name, go by export in the
     order of their names (`EXPORTAS` aside), each's exported name then
     its forwarder's string; the name pointers are sorted by exported

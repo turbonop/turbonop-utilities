@@ -346,23 +346,27 @@ pub fn drop_repeated(
 
 /// The exports as link.exe takes them, before the objects': the `.def`
 /// file's (`def_exports`, about `def`), then the command line's
-/// (`option_exports`), each name once ([`drop_repeated`]).
-pub fn settle(c: &mut Config, def: Option<&str>) -> Vec<crate::resolve::LinkError> {
+/// (`option_exports`), each name once ([`drop_repeated`]): the `.def`
+/// file's warnings and the command line's.
+pub fn settle(
+    c: &mut Config,
+    def: Option<&str>,
+) -> (Vec<crate::resolve::LinkError>, Vec<crate::resolve::LinkError>) {
     let options = c.exports.split_off(c.def_exports);
     let mut dropped = Vec::new();
-    let mut warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
+    let def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
     c.def_dropped_ordinals = dropped;
     c.def_exports = c.exports.len();
     c.exports.extend(options);
     // (The command line's dropped ordinals count for nothing.)
-    warnings.extend(drop_repeated(
+    let option_warnings = drop_repeated(
         &mut c.exports,
         c.def_exports,
         None,
         &mut Vec::new(),
-    ));
+    );
     c.option_exports = c.exports.len() - c.def_exports;
-    warnings
+    (def_warnings, option_warnings)
 }
 
 /// The symbol a forwarder (`f=other.g`) needs defined, as link.exe does:

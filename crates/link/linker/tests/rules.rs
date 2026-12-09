@@ -6398,3 +6398,89 @@ fn sections_of_a_name_with_other_attributes_are_said() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// link.exe's import library (link.exe 14.52): written, and said, where
+/// its exports pass ends (before the unresolved symbols' lines and the
+/// layout's warnings), even when the link ends at its unresolved symbols
+/// (LNK1120) or its symbols defined twice (LNK1169); not when an export's
+/// symbol is unresolved, which ends the link before LNK4216. A `.def` file
+/// that can't be read is LNK1104, in the exports pass, after the objects'
+/// own messages.
+#[test]
+fn the_import_library_is_written_where_the_exports_pass_ends() {
+    let dir = scratch("creating-library");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(dir.join("e2.obj"), defining("e")).unwrap();
+    let out = input(&dir, "out.dll");
+    let lib = input(&dir, "out.lib");
+    let exp = input(&dir, "out.exp");
+    let creating = format!("   Creating library {lib} and object {exp}");
+    let lnk4216 = "LINK : warning LNK4216: Exported entry point e".to_owned();
+    let base = ["/NODEFAULTLIB", "/DLL", "/ENTRY:e", "/EXPORT:e", "e.obj"];
+    let lines = |more: &[&str]| {
+        let _ = std::fs::remove_file(dir.join("out.lib"));
+        let _ = std::fs::remove_file(dir.join("out.exp"));
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        let lines = output_lines(&dir, &words);
+        let written = (dir.join("out.lib").exists(), dir.join("out.exp").exists());
+        (lines, written)
+    };
+    assert_eq!(
+        lines(&["/SECTION:.zzz,R"]),
+        (
+            vec![
+                lnk4216.clone(),
+                creating.clone(),
+                "LINK : warning LNK4039: section '.zzz' specified with /SECTION option does not exist"
+                    .to_owned(),
+            ],
+            (true, true)
+        )
+    );
+    assert_eq!(
+        lines(&["/INCLUDE:nope"]),
+        (
+            vec![
+                lnk4216.clone(),
+                creating.clone(),
+                "LINK : error LNK2001: unresolved external symbol nope".to_owned(),
+                format!("{out} : fatal error LNK1120: 1 unresolved externals"),
+            ],
+            (true, true)
+        )
+    );
+    assert_eq!(
+        lines(&["e2.obj"]),
+        (
+            vec![
+                "e2.obj : error LNK2005: e already defined in e.obj".to_owned(),
+                lnk4216.clone(),
+                creating.clone(),
+                format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
+            ],
+            (true, true)
+        )
+    );
+    assert_eq!(
+        lines(&["/EXPORT:nope2", "/INCLUDE:nope"]),
+        (
+            vec![
+                "LINK : error LNK2001: unresolved external symbol nope2".to_owned(),
+                format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+            ],
+            (false, false)
+        )
+    );
+    let def = input(&dir, "missing.def");
+    assert_eq!(
+        lines(&["e2.obj", &format!("/DEF:{def}")]),
+        (
+            vec![
+                "e2.obj : error LNK2005: e already defined in e.obj".to_owned(),
+                format!("LINK : fatal error LNK1104: cannot open file '{def}'"),
+            ],
+            (false, false)
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

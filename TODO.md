@@ -2395,11 +2395,16 @@ same but for the PDB's GUID, age, and name.
     Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
-  - On LNK1169 (multiply defined symbols) link.exe still writes the
-    import library and export object ("Creating library", then LNK1169);
-    turbonop-link stops before them. It does the same when symbols other
-    than exports are unresolved: "Creating library", then the LNK2001s
-    and LNK1120.
+  - The `.def` file's grammar and messages as link.exe's: a syntax error
+    is `x.def(4) : fatal error LNK1118: syntax error in 'x' statement`
+    (an export line `BOGUS x`), after the lines before it have said their
+    LNK4197s; turbonop-link says `LINK : fatal error LNK1118: x.def:
+    unknown export attribute 'x'`, before them. Probe each statement's
+    errors (LIBRARY, NAME, HEAPSIZE, STACKSIZE, SECTIONS, VERSION,
+    EXPORTS' attributes) and link.exe's warnings for the ones it ignores.
+  - `/VERBOSE:NOTHING` is LNK1117 for link.exe; turbonop-link takes it.
+    Check `/VERBOSE`'s values (and other options' values) as link.exe
+    does.
   - On LNK1120 for an export, and its fatal export errors, link.exe leaves
     an empty image (and with `/DEBUG` an `.ilk` and a `.pdb`); turbonop-link
     leaves nothing, as link.exe does for other LNK1120s.

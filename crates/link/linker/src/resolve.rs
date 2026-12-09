@@ -421,6 +421,11 @@ pub struct Resolved {
     /// The libraries (their indices, as files name them) in the order they
     /// are searched: the command line's, then the default libraries.
     pub library_order: Vec<u32>,
+    /// Where link.exe's line about the import library ("   Creating
+    /// library ...") goes among the link's messages: where its exports
+    /// pass ended (before the unresolved symbols' lines and the layout's
+    /// warnings).
+    pub creating_library_at: usize,
     /// Whether the link had `/GL` objects (their code generated).
     pub ltcg: bool,
     /// The `/GL` objects there were, where each was in the link.
@@ -2620,8 +2625,9 @@ pub fn resolve_with(
     }
     // link.exe's exports pass, after the inputs are loaded: the command
     // line's exports' messages, then each object's directives', to the
-    // first fatal one (which ends the link); then LNK4216 for an export
-    // named for the entry point.
+    // first fatal one (which ends the link); then, once no export's
+    // symbol is unresolved (below), LNK4216 for an export named for the
+    // entry point.
     for e in std::mem::take(&mut l.config.export_messages) {
         let fatal = !e.warning && (1000..2000).contains(&e.code);
         l.errors.push(e);
@@ -2630,14 +2636,9 @@ pub fn resolve_with(
             return None;
         }
     }
-    if let Some(entry) = &entry_name
-        && l.config.exports.iter().any(|e| e.name == *entry)
-    {
-        l.errors.push(LinkError::warning(
-            4216,
-            format!("Exported entry point {entry}"),
-        ));
-    }
+    let exported_entry = entry_name
+        .as_ref()
+        .filter(|entry| l.config.exports.iter().any(|e| e.name == **entry));
     // Without /SUBSYSTEM, link.exe's inference: what the image defines
     // (main or wmain: the console; WinMain or wWinMain: Windows), then a
     // DLL's (Windows, entry point or not); an EXE's can't be inferred.
@@ -2879,6 +2880,15 @@ pub fn resolve_with(
         errors.push(e);
         return None;
     }
+    if let Some(entry) = exported_entry {
+        l.errors.push(LinkError::warning(
+            4216,
+            format!("Exported entry point {entry}"),
+        ));
+    }
+    // (The import library is written here, its line said here: before
+    // the unresolved symbols' lines.)
+    let creating_library_at = l.errors.len();
     let unresolved_count = unresolved.len() - also_lines;
     l.errors.append(&mut unresolved);
     // A default library disallowed after it was named: LNK4098, the link's.
@@ -2949,8 +2959,27 @@ pub fn resolve_with(
             "image being generated due to /FORCE option; image may not run".to_owned(),
         )));
     }
+    let creating_library_at = errors.len() + creating_library_at;
+    // A link that ends at its unresolved symbols (LNK1120) or its
+    // symbols defined twice (LNK1169) still writes the import library
+    // and export object, as link.exe's.
+    let ended_at_symbols = l
+        .errors
+        .iter()
+        .any(|e| !e.warning && matches!(e.code, 1120 | 1169));
     errors.append(&mut l.errors);
     if errors.iter().any(|e| !e.warning) {
+        if ended_at_symbols
+            && let Some(path) = crate::link::output_path(&l.config)
+            && let Ok(Some(table)) =
+                crate::link::export_table(&l.config, &l.names, &l.globals, &path)
+        {
+            match crate::link::write_export_files(&l.config, &table, &path) {
+                Ok(Some(note)) => errors.insert(creating_library_at, LinkError::note(note)),
+                Ok(None) => {}
+                Err(e) => errors.push(e),
+            }
+        }
         return None;
     }
     if no_code_generation {
@@ -2975,6 +3004,7 @@ pub fn resolve_with(
         ltcg_origins: std::mem::take(&mut l.ltcg_origins),
         ltcg_address_taken: std::mem::take(&mut l.ltcg_address_taken),
         library_order,
+        creating_library_at,
         files: l.files,
         globals: l.globals,
         names: l.names,

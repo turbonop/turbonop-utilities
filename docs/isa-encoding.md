@@ -730,6 +730,95 @@ setting differs, so `encode` takes `cx`. A function's address has the
 Thumb bit (a reference to a Thumb label says so). Needs its decoder on
 the `Isa` interface first.
 
+#### As built (step 5, 2026-12-09)
+
+- **Two `Isa`s, one shape.** `A32` (4/4/4: lengths and alignment) and
+  `T32` (2/4/2) share `EncodedInstruction` (6 bytes: the bytes as in
+  memory and a 16-bit `Opcode`, an index into one table of 2,220
+  encodings, A32 then T16 then T32) and `MachineInstruction` (48 bytes:
+  `Option<Reference>`, the held `EncodedInstruction`, the reference's
+  operand, flags). The old public fields became accessors (`word()`,
+  `size()`, `thumb()`, `encoding()`); the table struct is now
+  `EncodingDescription`, so `Encoding` is the choices, as on ARM64.
+  `A32`'s context is `()`; `T32`'s `Context` is the sorted
+  `(address, Condition)` list of the instructions IT blocks make
+  conditional: `context()` finds them from each instruction's first
+  halfword (nothing else decoded), `insert` adds them by hand. Keyed by
+  address, so code moved elsewhere needs a context for its new place.
+- **Flow** is generated (`FlowKind` per encoding with the low bits of the
+  fields it reads), not matched on names at run time. A T32 instruction
+  in an IT block with a condition other than AL is now conditional.
+  `turbonop_flow::decode_arm32` goes through the `Isa` (no IT context:
+  as before).
+- **Operands** are the template's, typed by tools/isa-gen (`Spec`: a kind,
+  a parameter, its fields): registers (R/S/D/Q), conditions, immediates
+  as the architecture means them (modified immediates' values, scaled
+  offsets, `+1`, `0 is 32`), shifts, register lists, VFP register ranges,
+  writeback, subtract, branch and literal targets (18 `Layout`s), and
+  `Field(u32)` for what stays bits (Advanced SIMD's types, sizes,
+  alignments; the bits no operand names, an optional last operand).
+  Every kind has an exact inverse; a built word is checked by decoding it
+  again (its opcode and every operand).
+- **Narrow and wide are one machine instruction**, of the 32-bit form's
+  opcode. The generator pairs each 16-bit encoding with its 32-bit
+  equivalent outside an IT block and inside one (the flag-setting ones
+  differ: `ADD_r_T1` is `ADDS_r_T3` outside, `ADD_r_T3` inside), with a
+  map of where each operand comes from. A hand-built or canonical
+  instruction holds the 16-bit form where its operands fit one (outside
+  first); `encode` writes it where it does the same at that place (`cx`'s
+  IT state) and its label, resolved, reaches; else the 32-bit form.
+  Decoded 32-bit where the 16-bit form would do there: `Encoding::wide`,
+  kept. Unresolved: the form held. ADR's adding and subtracting forms are
+  likewise one (the adding form's opcode), chosen by the distance's sign.
+- **References.** A label's reference is `symbols.number` at the
+  instruction, else `symbols.address` of the target; a branch to T32 code
+  adds 1 (the Thumb bit), which `encode` strips; an odd value for a
+  branch to A32 code is `Misaligned`. MOVW/MOVT's 16 bits are a
+  `Reference` where `number` gives one (its part `Bits{0 or 16, 16}`),
+  always a fixup. `Field` is `Label{layout, thumb}` or `Move{high, thumb}`.
+  Choices a label's field holds are kept: a literal's `#-0`, A32 ADR's
+  non-canonical rotation.
+- **Generator fixes at the source**: literal `P` defaults to 1 (an
+  offset, as LLVM encodes `LDC` literals); SHA's fixed Q and size, and
+  VCVT (half/single)'s size, default as LLVM's; AES's unread bits are
+  choices.
+- **Round trips** (`examples/roundtrip_all.rs`: exact, canonical, moved
+  1 MiB, fixups): T16 every halfword, outside and inside an IT block:
+  58,710 decode, all four checks pass (6,912 moved out of range). Stride
+  17 on the laptop at low priority: A32 252,645,136 words, 192,931,924
+  decode, every one exact, canonical and fixups; moved 191,505,169, out of
+  range 1,420,207, 6,548 whose choice (ADR's rotation) doesn't hold
+  there. T32 32-bit 23,685,482 words, 12,423,477 decode, all exact,
+  canonical, fixups; moved 11,827,056, out of range 596,194, 227 with a
+  32-bit choice out of the 16-bit form's reach there; the same inside an
+  IT block. No failures. (The full 2³² A32 run is the ThreadRipper's.)
+- **Throughput** (`examples/throughput.rs`, before and after alternating,
+  3 runs each, ns): A32 21.7–21.9 → 19.9–20.4 per word, T32 17.5–18.0 →
+  15.7–16.4, T16 3.0–3.2 → 2.24–2.26 per halfword.
+- **LLVM** (`examples/llvm_encode.rs`, clang 21 `-cc1as` in WSL,
+  armv8.7-A with its extensions, 8 random words of every encoding and
+  every 65,537th word, canonical encodings written by the formatter with
+  `.w` left out, IT excluded): A32 56,753 agree, 386 differ, 2,185
+  rejected; T32 10,939 agree, 379 differ, 1,361 rejected. The
+  disagreements are all words outside what the canonical encoding should
+  normalize, by kind: Advanced SIMD single-lane loads and stores whose
+  `index_align` has bits LLVM zeroes (390; `Field` operands, kept);
+  VLDM/VSTM/FLDMX whose count runs past the last register (154; the
+  formatter clamps the list, UNPREDICTABLE); CPS's unused fields (50);
+  AES and VREV16 with a size LLVM doesn't allow (71; the decoder accepts
+  them); VDUP/VMOV scalar bits (28); DMB/DSB's reserved options and MSR's
+  empty mask, which the formatter writes as LLVM then reads otherwise
+  (32); BFI/BFC with msb below lsb (14); SUBS PC, LR's Rn as decoded (6);
+  `#-0` offsets the formatter drops (3) and `mov` read as `movw` once
+  `.w` is left out (1); VMVN as LLVM's VMOV (1). The rejections are
+  operands LLVM refuses (SP or PC in lists, UNPREDICTABLE registers,
+  SIMD forms the formatter writes without their type).
+- **Not done**: normalizing the Advanced SIMD `Field` bits LLVM zeroes
+  (each needs the encoding's meaning of them); `CPSID`/`CPSIE` and `LDM`
+  (T1) have no 32-bit partner, so a canonical 32-bit one stays 32-bit
+  where LLVM writes 16; fuzzing (the target `arm32-encode` exists; the
+  ThreadRipper runs it).
+
 ### WebAssembly and CIL
 
 - WebAssembly: `Encoding` holds each LEB128's width (relocatable objects
@@ -778,7 +867,7 @@ agent time.
 | 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
 | 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` (built: see [As built](#as-built-step-4-2026-12-08); the full 2³² runs are the ThreadRipper's) | 1–2 days | exhaustive runs |
-| 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` | 1–2 days | IT-block context |
+| 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` (built: see [As built](#as-built-step-5-2026-12-09); the full 2³² A32 run is the ThreadRipper's) | 1–2 days | IT-block context |
 | 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
 | 8 | Raising and the program model | its own design doc | 0–2 |

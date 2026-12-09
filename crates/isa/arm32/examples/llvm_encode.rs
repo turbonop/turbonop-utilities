@@ -227,13 +227,10 @@ fn check(asm: &Assembler, scratch: &Path, thumb: bool, mut lines: Vec<Line>, tal
                 return;
             };
             for l in &lines {
-                let len = if !thumb {
-                    4
-                } else if text.len() >= 2 && is_t32_wide(u16::from_le_bytes([text[0], text[1]])) {
-                    4
-                } else {
-                    2
-                };
+                let narrow = thumb
+                    && text.len() >= 2
+                    && !is_t32_wide(u16::from_le_bytes([text[0], text[1]]));
+                let len = if narrow { 2 } else { 4 };
                 let Some(theirs) = text.get(..len) else {
                     eprintln!("short .text");
                     return;
@@ -314,6 +311,10 @@ fn line(word: u32, thumb: bool) -> Option<Line> {
     let bytes = bytes_of(word, thumb);
     let cx = Context::new();
     let i = decode(&bytes, thumb)?;
+    // (IT makes the lines after it conditional: not checked.)
+    if i.opcode() == turbonop_arm32::opcodes::IT_T1 {
+        return None;
+    }
     let mut out = [0u8; 4];
     let ours = if thumb {
         let mut m = T32.machine_instruction(&cx, &i, PLACE, &Numeric);
@@ -360,7 +361,7 @@ fn main() {
         let mut words = Vec::new();
         for o in Opcode::all().filter(|o| (o.instruction_set() == InstructionSet::T32) == thumb) {
             let (mask, value) = o.encoding().bits();
-            let width = if o.len() == 2 { 0xFFFF } else { u32::MAX };
+            let width = if o.size() == 2 { 0xFFFF } else { u32::MAX };
             for _ in 0..8 {
                 words.push(value | (random() & !mask & width));
             }

@@ -32,7 +32,7 @@ where
     let encode = |m: &MachineInstruction, place: u64| {
         let mut out = [0u8; 4];
         isa.encode(cx, m, place, &Numeric, &mut out, |f| {
-            println!("  fixup {f:?}")
+            println!("  fixup {f:?}");
         })
         .map(|e| format!("{e:?}"))
     };

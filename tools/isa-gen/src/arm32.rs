@@ -101,7 +101,8 @@ fn parse(src: &str) -> (Vec<Enc>, Vec<Rule>) {
                 (false, "asm") => e.asm = value.into(),
                 (true, "asm") => {
                     e.aliases.push(value.into());
-                    e.alias_outside_it.push(alias_when.contains("!(InITBlock())"));
+                    e.alias_outside_it
+                        .push(alias_when.contains("!(InITBlock())"));
                 }
                 (true, "when") => alias_when = value.into(),
                 (false, "fields") => {
@@ -347,7 +348,12 @@ pub fn main(dest: &std::path::Path) {
     // Every encoding in one table (A32, then T16, then T32), each set's
     // buckets indexing it: an encoding's index is its opcode.
     let order = ordered(&encs);
-    writeln!(out, "pub(crate) static ENCODINGS: [Encoding; {}] = [", order.len()).unwrap();
+    writeln!(
+        out,
+        "pub(crate) static ENCODINGS: [Encoding; {}] = [",
+        order.len()
+    )
+    .unwrap();
     let mut buckets_out = String::new();
     let mut first = 0usize;
     for (table, keep) in [
@@ -468,7 +474,11 @@ pub fn main(dest: &std::path::Path) {
             (1u32 << (hi - lo + 1)) - 1
         )
         .unwrap();
-        writeln!(buckets_out, "pub(crate) const {table}_START: usize = {first};").unwrap();
+        writeln!(
+            buckets_out,
+            "pub(crate) const {table}_START: usize = {first};"
+        )
+        .unwrap();
         first += list.len();
     }
     writeln!(out, "];").unwrap();
@@ -607,8 +617,7 @@ fn layout(name: &str) -> u32 {
 }
 
 const GPRS: &[&str] = &[
-    "<Rd>", "<Rn>", "<Rm>", "<Rt>", "<Rs>", "<Ra>", "<RdLo>", "<RdHi>", "<Rdn>", "<Rdm>",
-    "<Rt2>",
+    "<Rd>", "<Rn>", "<Rm>", "<Rt>", "<Rs>", "<Ra>", "<RdLo>", "<RdHi>", "<Rdn>", "<Rdm>", "<Rt2>",
 ];
 
 /// The rule a template refers to for each display, and where first.
@@ -630,7 +639,10 @@ fn template_refs<'a>(asm: &str, rules: &'a [Rule]) -> Vec<(usize, &'a Rule)> {
 /// Where the template first shows `display` (`usize::MAX`: not at all).
 fn position(asm: &str, rules: &[Rule], display: &str) -> usize {
     match display {
-        "!" => asm.find("{!}").or_else(|| asm.find('!')).unwrap_or(usize::MAX),
+        "!" => asm
+            .find("{!}")
+            .or_else(|| asm.find('!'))
+            .unwrap_or(usize::MAX),
         "+/-" => ["{-}", "{+/-}", "{+}"]
             .iter()
             .filter_map(|t| asm.find(t))
@@ -651,16 +663,13 @@ fn signed_display(asm: &str, rules: &[Rule]) -> Option<String> {
             let start = p + t.len();
             let end = asm[start..].find('}')? + start;
             let id = &asm[start..end];
-            return rules
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| r.display.clone());
+            return rules.iter().find(|r| r.id == id).map(|r| r.display.clone());
         }
     }
     None
 }
 
-fn field<'a>(e: &'a Enc, name: &str) -> Option<(u32, u32)> {
+fn field(e: &Enc, name: &str) -> Option<(u32, u32)> {
     e.fields.iter().find(|f| f.0 == name).map(|f| f.1)
 }
 
@@ -673,8 +682,14 @@ fn label_layout(e: &Enc) -> (u32, Vec<(u32, u32)>) {
         "B_A1" | "BL_i_A1" => ("A32Branch", vec!["imm24"]),
         "BL_i_A2" => ("A32BranchExchange", vec!["imm24", "H"]),
         "B_T4" | "BL_i_T1" => ("T32Branch", vec!["S", "J1", "J2", "imm10", "imm11"]),
-        "BL_i_T2" => ("T32BranchExchange", vec!["S", "J1", "J2", "imm10H", "imm10L"]),
-        "B_T3" => ("T32ConditionalBranch", vec!["S", "J2", "J1", "imm6", "imm11"]),
+        "BL_i_T2" => (
+            "T32BranchExchange",
+            vec!["S", "J1", "J2", "imm10H", "imm10L"],
+        ),
+        "B_T3" => (
+            "T32ConditionalBranch",
+            vec!["S", "J2", "J1", "imm6", "imm11"],
+        ),
         "B_T1" => ("T16ConditionalBranch", vec!["imm8"]),
         "B_T2" => ("T16Branch", vec!["imm11"]),
         "CBZ_T1" | "CBNZ_T1" => ("T16CompareBranch", vec!["i", "imm5"]),
@@ -741,10 +756,16 @@ fn transform(e: &Enc, display: &str) -> u32 {
 /// immediates and choices aren't interpreted (their fields' bits).
 fn simd(e: &Enc) -> bool {
     let n = e.name.as_str();
-    (n.starts_with('V') || n.starts_with("AES") || n.starts_with("SHA") || n.starts_with("FLDM")
+    (n.starts_with('V')
+        || n.starts_with("AES")
+        || n.starts_with("SHA")
+        || n.starts_with("FLDM")
         || n.starts_with("FSTM"))
         && !(n.starts_with("VLDR") || n.starts_with("VSTR"))
 }
+
+/// A template operand: its display, its fields' bits, and their names.
+type Operand = (String, Vec<(u32, u32)>, Vec<String>);
 
 /// The machine instruction operands of encoding `e`.
 fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
@@ -753,16 +774,14 @@ fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
     let refs = template_refs(asm, rules);
     let rule_of = |display: &str| refs.iter().find(|(_, r)| r.display == display).map(|x| x.1);
     // The template's operands, from the "in" lines: display, fields.
-    let mut ins: Vec<(String, Vec<(u32, u32)>, Vec<String>)> = Vec::new();
+    let mut ins: Vec<Operand> = Vec::new();
     for (display, names) in &e.operands {
         let bits: Option<Vec<(u32, u32)>> = names.iter().map(|x| field(e, x)).collect();
         if let Some(bits) = bits {
             ins.push((display.clone(), bits, names.clone()));
         }
     }
-    let get = |ins: &[(String, Vec<(u32, u32)>, Vec<String>)], d: &str| {
-        ins.iter().find(|x| x.0 == d).cloned()
-    };
+    let get = |ins: &[Operand], d: &str| ins.iter().find(|x| x.0 == d).cloned();
     let mut out: Vec<Spec> = Vec::new();
     let mut taken: Vec<String> = Vec::new();
     let spec = |kind: &'static str, param: u32, fields: Vec<(u32, u32)>, display: &str| Spec {
@@ -777,8 +796,7 @@ fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
     // register (an operand of its own).
     let sign = get(&ins, "+/-");
     let signed = signed_display(asm, rules);
-    let label = get(&ins, "<label>").is_some()
-        || refs.iter().any(|(_, r)| r.display == "<label>");
+    let label = get(&ins, "<label>").is_some() || refs.iter().any(|(_, r)| r.display == "<label>");
     if label {
         let (l, fields) = label_layout(e);
         out.push(spec("Label", l, fields, "<label>"));
@@ -927,9 +945,13 @@ fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
                 spec("List", param, fields, d)
             }
             "<registers>" | "<dreglist>" | "<sreglist>" | "<list>"
-                if f("imm8").is_some() && (n.starts_with("VLDM") || n.starts_with("VSTM")
-                    || n.starts_with("VPUSH") || n.starts_with("VPOP") || n.starts_with("FLDM")
-                    || n.starts_with("FSTM")) =>
+                if f("imm8").is_some()
+                    && (n.starts_with("VLDM")
+                        || n.starts_with("VSTM")
+                        || n.starts_with("VPUSH")
+                        || n.starts_with("VPOP")
+                        || n.starts_with("FLDM")
+                        || n.starts_with("FSTM")) =>
             {
                 // D registers (size 11) as D:Vd, two words each; S as Vd:D.
                 let double = field(e, "size").is_some_and(|_| {
@@ -954,7 +976,10 @@ fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
             "<list>" | "<registers>" => spec(
                 "Field",
                 0,
-                ["D", "Vd", "T", "itype"].iter().filter_map(|x| f(x)).collect(),
+                ["D", "Vd", "T", "itype"]
+                    .iter()
+                    .filter_map(|x| f(x))
+                    .collect(),
                 d,
             ),
             "<cond>" if n == "IT_T1" => spec("Condition", 0, vec![f("firstcond").unwrap()], d),
@@ -984,7 +1009,13 @@ fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
                 b -= 1;
             }
         }
-        out.push(Spec { kind: "Field", param: 1, fields, at: usize::MAX, display: "other".into() });
+        out.push(Spec {
+            kind: "Field",
+            param: 1,
+            fields,
+            at: usize::MAX,
+            display: "other".into(),
+        });
     }
     out
 }
@@ -1079,8 +1110,7 @@ fn partner(
         .filter(|(_, w)| w.iset == "T32" && w.width == 32)
         .filter(|(_, w)| {
             let (b, suffix) = w.name.split_once("_T").unwrap_or((&w.name, ""));
-            wanted.iter().any(|x| x == b)
-                && suffix.chars().all(|c| c.is_ascii_digit())
+            wanted.iter().any(|x| x == b) && suffix.chars().all(|c| c.is_ascii_digit())
         })
         .map(|(i, _)| i)
         .collect();
@@ -1128,7 +1158,10 @@ fn partner(
                         .iter()
                         .position(|x| n.ends_with(x))
                         .unwrap();
-                    let rs = narrow_specs.iter().position(|s| s.display == "<Rs>").unwrap();
+                    let rs = narrow_specs
+                        .iter()
+                        .position(|s| s.display == "<Rs>")
+                        .unwrap();
                     used[rs] = true;
                     format!("Source::RegisterShift({t}, {rs})")
                 }
@@ -1147,13 +1180,22 @@ fn partner(
 /// The opcodes, operand specs, flows, and 16-bit encodings' partners.
 fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
     // Opcodes: each encoding's name, uppercased.
-    writeln!(out, "/// Every opcode: an encoding of Arm's specification, by its name.").unwrap();
+    writeln!(
+        out,
+        "/// Every opcode: an encoding of Arm's specification, by its name."
+    )
+    .unwrap();
     writeln!(out, "pub mod opcodes {{\n    use crate::Opcode;").unwrap();
     let mut names = std::collections::HashSet::new();
     for (i, e) in order.iter().enumerate() {
         let c = e.name.to_uppercase();
         assert!(names.insert(c.clone()), "two opcodes named {c}");
-        writeln!(out, "    /// `{}`.\n    pub const {c}: Opcode = Opcode({i});", e.name).unwrap();
+        writeln!(
+            out,
+            "    /// `{}`.\n    pub const {c}: Opcode = Opcode({i});",
+            e.name
+        )
+        .unwrap();
     }
     writeln!(out, "}}").unwrap();
     writeln!(out, "pub(crate) const OPCODES: usize = {};", order.len()).unwrap();
@@ -1167,8 +1209,11 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
         let text: Vec<String> = s
             .iter()
             .map(|s| {
-                let fields: Vec<String> =
-                    s.fields.iter().map(|(h, l)| format!("({h}, {l})")).collect();
+                let fields: Vec<String> = s
+                    .fields
+                    .iter()
+                    .map(|(h, l)| format!("({h}, {l})"))
+                    .collect();
                 let param = if s.kind == "Label" {
                     format!("Layout::{} as u8", LAYOUTS[s.param as usize])
                 } else {
@@ -1190,9 +1235,19 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
         index.push(k);
     }
     writeln!(out, "pub(crate) const MAX_SPECS: usize = {max};").unwrap();
-    writeln!(out, "pub(crate) static SPEC_LISTS: [&[Spec]; {}] = [{}];", lists.len(), lists.join(", "))
-        .unwrap();
-    writeln!(out, "pub(crate) static SPECS: [u16; {}] = {index:?};", index.len()).unwrap();
+    writeln!(
+        out,
+        "pub(crate) static SPEC_LISTS: [&[Spec]; {}] = [{}];",
+        lists.len(),
+        lists.join(", ")
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "pub(crate) static SPECS: [u16; {}] = {index:?};",
+        index.len()
+    )
+    .unwrap();
     // Flows.
     let flows: Vec<String> = order
         .iter()
@@ -1201,8 +1256,13 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
             format!("Flow(FlowKind::{k}, {a}, {b})")
         })
         .collect();
-    writeln!(out, "pub(crate) static FLOWS: [Flow; {}] = [{}];", flows.len(), flows.join(", "))
-        .unwrap();
+    writeln!(
+        out,
+        "pub(crate) static FLOWS: [Flow; {}] = [{}];",
+        flows.len(),
+        flows.join(", ")
+    )
+    .unwrap();
     // Partners.
     let t16: Vec<usize> = (0..order.len())
         .filter(|&i| order[i].iset == "T32" && order[i].width == 16)
@@ -1223,7 +1283,11 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
                     p.push(format!("({c}, &[{}])", map.join(", ")));
                 }
                 None => {
-                    eprintln!("{} ({}): none", order[i].name, if inside { "in IT" } else { "outside" });
+                    eprintln!(
+                        "{} ({}): none",
+                        order[i].name,
+                        if inside { "in IT" } else { "outside" }
+                    );
                     p.push("(NO_PARTNER, &[])".into());
                 }
             }
@@ -1238,8 +1302,17 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
     )
     .unwrap();
     // The canonical values of bits no operand reads.
-    let defaults: Vec<u32> = order.iter().zip(&all).map(|(e, s)| defaults(e, s)).collect();
-    writeln!(out, "pub(crate) static DEFAULTS: [u32; {}] = {defaults:?};", defaults.len()).unwrap();
+    let defaults: Vec<u32> = order
+        .iter()
+        .zip(&all)
+        .map(|(e, s)| defaults(e, s))
+        .collect();
+    writeln!(
+        out,
+        "pub(crate) static DEFAULTS: [u32; {}] = {defaults:?};",
+        defaults.len()
+    )
+    .unwrap();
     // Bits no operand reads (encoding choices), for review.
     for (e, s) in order.iter().zip(&all) {
         let free = unread(e, s);
@@ -1253,7 +1326,11 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
 /// any of `specs`' fields.
 fn unread(e: &Enc, specs: &[Spec]) -> u32 {
     let (m, _) = mask_value(&e.bits);
-    let (sm, _) = if e.sb.is_empty() { (0, 0) } else { mask_value(&e.sb) };
+    let (sm, _) = if e.sb.is_empty() {
+        (0, 0)
+    } else {
+        mask_value(&e.sb)
+    };
     let mut covered = 0u32;
     for s in specs {
         for &(h, l) in &s.fields {
@@ -1280,9 +1357,11 @@ fn choice_bits(e: &Enc) -> u32 {
     if n == "BL_i_T2" {
         bits |= 1;
     }
-    if ["SHA", "VCNT", "VMVN_r", "VCVT_sh", "VCVT_hs", "VPADD_i", "VPADD_f"]
-        .iter()
-        .any(|p| n.starts_with(p))
+    if [
+        "SHA", "AES", "VCNT", "VMVN_r", "VCVT_sh", "VCVT_hs", "VPADD_i", "VPADD_f",
+    ]
+    .iter()
+    .any(|p| n.starts_with(p))
     {
         bits |= 0x000C_0040;
     }
@@ -1305,6 +1384,24 @@ fn defaults(e: &Enc, specs: &[Spec]) -> u32 {
     }
     if e.name == "SUBS_PC_T5_AS" {
         d |= 0xE_0000;
+    }
+    // Fixed sizes and Q as LLVM encodes them: SHA's three-register forms
+    // Q, its two-register ones size 0b10, VCVT's between half and single
+    // precision size 0b01.
+    if ["SHA1C", "SHA1M", "SHA1P", "SHA1SU0", "SHA256H", "SHA256SU1"]
+        .iter()
+        .any(|p| e.name.starts_with(p))
+    {
+        d |= 0x40 & free;
+    }
+    if ["SHA1H", "SHA1SU1", "SHA256SU0"]
+        .iter()
+        .any(|p| e.name.starts_with(p))
+    {
+        d |= 0x8_0000 & free;
+    }
+    if e.name.starts_with("VCVT_hs") || e.name.starts_with("VCVT_sh") {
+        d |= 0x4_0000 & free;
     }
     // A literal's P: an offset, not post-indexed.
     let n = e.name.as_str();

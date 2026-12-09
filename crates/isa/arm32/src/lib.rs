@@ -20,6 +20,8 @@
 
 #![no_std]
 #![warn(missing_docs)]
+// (Fields of words, and words of halfwords: narrowing is what they do.)
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 extern crate alloc;
 
@@ -263,7 +265,7 @@ impl Opcode {
     /// Its encoding's length in bytes: 2 for a 16-bit T32 encoding, else
     /// 4.
     #[inline]
-    pub fn len(self) -> usize {
+    pub fn size(self) -> usize {
         if self.is_narrow() { 2 } else { 4 }
     }
 
@@ -352,7 +354,7 @@ impl EncodedInstruction {
     /// Its length: 2 or 4.
     #[inline]
     pub fn size(&self) -> u8 {
-        self.opcode.len() as u8
+        self.opcode.size() as u8
     }
 
     /// Whether it is T32 (Thumb), not A32.
@@ -376,7 +378,7 @@ impl EncodedInstruction {
     /// Its bytes, as in memory.
     #[inline]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..self.opcode.len()]
+        &self.bytes[..self.opcode.size()]
     }
 
     /// Whether its "should be" bits are other than they should be

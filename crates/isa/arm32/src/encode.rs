@@ -784,7 +784,7 @@ impl Encode for T32 {
                 longest: 4,
             }
         } else {
-            Lengths::exactly(held.len() as u32)
+            Lengths::exactly(held.size() as u32)
         }
     }
 }

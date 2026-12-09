@@ -13,8 +13,8 @@
 use crate::access::{Element, Register};
 use crate::format::{Special, bitmask, fp_imm8, is_fp_imm8, number, raw, raw_value, special_value};
 use crate::tables::{
-    Kind, NONE, OpSpec, Prefix, REG_CLASSES, Symbol, TEXT_AL, Text, attr, file, opk, role, symbol,
-    text, text_flag, value,
+    Kind, NONE, OpSpec, Prefix, REG_CLASSES, Symbol, TEXT_AL, TEXT_LSL, TEXT_UXTW, TEXT_UXTX, Text,
+    attr, file, opk, role, symbol, text, text_flag, value,
 };
 use crate::{EncodedInstruction, Inst, Name};
 
@@ -408,6 +408,27 @@ pub(crate) fn sym_value(inst: &Inst, sym: &Symbol) -> Option<Val> {
         // (A condition's "CS|HS": either name.)
         if sym.has(attr::CONDITION) {
             return Some(Val::Text(result));
+        }
+        // An extended register's UXTW (32-bit) or UXTX (64-bit) is LSL only
+        // where Rd or Rn is SP (LLVM's printArithExtend; as format.rs's
+        // render_symbol shows it).
+        if sym.has(attr::LSLSP)
+            && matches!(
+                result.shift,
+                Some((ShiftKind::Lsl | ShiftKind::Uxtw | ShiftKind::Uxtx, _))
+            )
+        {
+            let wide = w >> 31 == 1;
+            if (w >> 13) & 7 == if wide { 3 } else { 2 } {
+                let sets_flags = (w >> 29) & 1 == 1;
+                let sp = (w & 0x1F == 31 && !sets_flags) || (w >> 5) & 0x1F == 31;
+                let t = match (sp, wide) {
+                    (true, _) => TEXT_LSL,
+                    (false, true) => TEXT_UXTX,
+                    (false, false) => TEXT_UXTW,
+                };
+                return text(t).map(Val::Text);
+            }
         }
         // An extended register's UXTW or UXTX is LSL where Rd or Rn is
         // SP (as format.rs's render_symbol says).

@@ -172,7 +172,7 @@ fn encode_part(
     }
     let mut s = Solver {
         index: index as u16,
-        word: e.value | (e.should.1 & !e.mask),
+        word: e.value | (e.should.1 & !e.mask) | (e.defaults & !e.mask & !e.should.0),
         fixed: e.mask | e.should.0,
         touched: 0,
         place,
@@ -201,8 +201,8 @@ fn encode_part(
     if free.count_ones() <= FREE_SEARCH_BITS {
         let mut c = free & free.wrapping_neg();
         while c != 0 {
-            if let Some(exact) = verify(opcode, s.word | c, place, ops) {
-                return Ok(encoded(s.word | c, exact));
+            if let Some(exact) = verify(opcode, s.word ^ c, place, ops) {
+                return Ok(encoded(s.word ^ c, exact));
             }
             c = c.wrapping_sub(free) & free;
         }
@@ -893,6 +893,10 @@ fn number_symbol(index: u16, spec: u8) -> Option<&'static Symbol> {
 /// The field a reference in `sym`'s bits is, in encoding `index`.
 fn field_of(sym: &Symbol, index: u16) -> Field {
     if matches!(sym.kind, Kind::Label) {
+        // (A label behind the instruction only, AUTIASPPC's: as encoded.)
+        if sym.value().is_some_and(|v| v.mul <= 0) {
+            return Field::Immediate;
+        }
         return match sym.owned {
             0x03FF_FFFF => Field::Branch26,
             0x00FF_FFE0 => Field::Branch19,
@@ -1303,10 +1307,14 @@ fn repatch(word: u32, place: u64, fixup: &Fixup<Field>, value: i64) -> Result<u3
     let numbers = &mut numbers[..ops.len];
     let canonical = encode_operands(i.opcode(), numbers, place)?;
     let toggled = word ^ canonical.word;
-    let n = part_of(fixup.reference.part, value, operand)?;
     match numbers.get_mut(usize::from(operand)) {
-        Some(OperandKind::Immediate(v)) => *v = n,
-        Some(OperandKind::Memory(m)) => m.displacement = n,
+        Some(OperandKind::Immediate(v)) => *v = part_of(fixup.reference.part, value, operand)?,
+        Some(OperandKind::Memory(m)) => {
+            m.displacement = part_of(fixup.reference.part, value, operand)?;
+        }
+        // (An address.)
+        #[allow(clippy::cast_sign_loss)] // An address's bits.
+        Some(OperandKind::Label(t)) => *t = value as u64,
         _ => return Err(EncodeError::InvalidOperands),
     }
     let e = encode_operands(i.opcode(), numbers, place)?;

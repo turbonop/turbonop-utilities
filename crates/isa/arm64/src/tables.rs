@@ -85,6 +85,9 @@ pub(crate) struct Encoding {
     /// What its symbols' values depend on of the encoding (a [`special`]
     /// constant, and [`special::LEFT_SHIFT`]).
     pub special: u8,
+    /// Bits of its register fields that no symbol reads, which encoding
+    /// sets (the zero register's 31, as LLVM has them).
+    pub defaults: u32,
 }
 
 /// What format.rs's `special_value` makes of an encoding's symbols that

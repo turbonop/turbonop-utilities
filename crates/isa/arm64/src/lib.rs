@@ -32,6 +32,8 @@ mod tables;
 
 pub use access::{Element, Register, RegisterSet};
 pub use encode::{Field, explain_encoding};
+#[doc(hidden)]
+pub use format::format_llvm;
 pub use format::{format, format_into, format_with};
 pub use machine::{Encoding, MachineInstruction, MachineOperand};
 pub use operand::{

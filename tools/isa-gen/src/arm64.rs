@@ -834,6 +834,13 @@ fn attr_value(sym: &Sym, fields: &[(String, u32, u32)]) -> Option<Value> {
     // Aligned lists or registers from a base: `regadd=16` (Z16-Z30).
     v.add += num("regadd").unwrap_or(0);
     class_value(sym, &mut v);
+    // AUTIASPPC's, RETAASPPC's, ... label: behind the instruction, "in the
+    // range -262140 to 0, encoded as imm16 times 4" (unsigned; LLVM's
+    // DecodePCRelLabel16 negates it), not signed as the attributes say.
+    if sym.llvm.as_ref().is_some_and(|(_, t)| t == "am_pauth_pcrel") {
+        v.mul = -v.mul;
+        v.signed = false;
+    }
     Some(v)
 }
 
@@ -1374,7 +1381,7 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
         let ops = toks.lists.index(ops);
         let _ = writeln!(
             enc_out,
-            "    Encoding {{ name_at: {name_at}, name_len: {}, class: {}, feature: {}, mask: {:#010x}, value: {:#010x}, should: ({:#010x}, {:#010x}), ne_at: {ne_at}, ne_len: {ne_len}, undef: {}, unpred: {}, alias_of: {alias_of}, prefer: {}, mnem: {mnem}, ops: {ops}, cond: {cond}, checked: {checked}, group: {group}, ms: {ms}, post_index: {post_index}, rule: {rule}, special: {} }},",
+            "    Encoding {{ name_at: {name_at}, name_len: {}, class: {}, feature: {}, mask: {:#010x}, value: {:#010x}, should: ({:#010x}, {:#010x}), ne_at: {ne_at}, ne_len: {ne_len}, undef: {}, unpred: {}, alias_of: {alias_of}, prefer: {}, mnem: {mnem}, ops: {ops}, cond: {cond}, checked: {checked}, group: {group}, ms: {ms}, post_index: {post_index}, rule: {rule}, special: {}, defaults: {:#010x} }},",
             e.name.len(),
             index_of(&mut classes, &e.class),
             index_of(&mut features, &e.feature),
@@ -1386,6 +1393,7 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
             cond_index(&unpred_fn),
             cond_index(&prefer),
             encoding_special(&e.name),
+            register_defaults(e, &files[e.file].syms),
         );
         // (Apart from the encodings, which decoding scans: what it reads
         // and writes, and its operands.)
@@ -1535,13 +1543,16 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
 pub(crate) const GENERAL: u8 = {};",
         classes.iter().position(|c| c == "general").unwrap()
     );
-    // (What a condition with no row shows.)
-    let al = texts.index("AL");
-    let _ = writeln!(
-        code,
-        "/// `AL` (in `TEXTS`): a condition no row names.
-pub(crate) const TEXT_AL: u16 = {al};"
-    );
+    // (What a condition with no row shows; what an extended register's
+    // extend is, by whether the stack pointer is involved.)
+    for (name, t) in [("AL", "AL"), ("LSL", "LSL"), ("UXTW", "UXTW"), ("UXTX", "UXTX")] {
+        let i = texts.index(t);
+        let _ = writeln!(
+            code,
+            "/// `{t}` (in `TEXTS`).
+pub(crate) const TEXT_{name}: u16 = {i};"
+        );
+    }
     texts.emit(&mut code);
     for (name, list) in [("CLASSES", &classes), ("FEATURES", &features)] {
         let _ = writeln!(
@@ -3376,4 +3387,34 @@ fn mnemonic_specs(asm: &str, syms: &[SymInfo], texts: &mut Texts) -> String {
         ));
     }
     format!("&[{}]", specs.join(", "))
+}
+
+/// The bits of an encoding's Rt that no symbol of its template reads
+/// (`GCSPOPCX`, an alias of `SYS ..., <Xt>`): what an encoder sets them
+/// to, as LLVM does, the zero register's 31.
+fn register_defaults(e: &Enc, syms: &[Sym]) -> u32 {
+    let mut read = 0u32;
+    let mut rest = e.asm.as_str();
+    while let Some(i) = rest.find("%{") {
+        let end = rest[i..].find('}').map_or(rest.len(), |j| i + j);
+        let link = &rest[i + 2..end];
+        if let Some(s) = syms.iter().find(|s| s.link == link) {
+            read |= pieces(&s.encoded_in, &e.fields).map_or(0, |p| mask_of(&p));
+            if let Some(src) = s.attr("source") {
+                read |= pieces(src, &e.fields).map_or(0, |p| mask_of(&p));
+            }
+            for column in s.table.iter().flat_map(|(head, _)| head) {
+                read |= pieces(column, &e.fields).map_or(0, |p| mask_of(&p));
+            }
+        }
+        rest = &rest[(end + 1).min(rest.len())..];
+    }
+    let registers = e
+        .fields
+        .iter()
+        // (Rt only: an alias's other fields are another's copy, ROR's Rm
+        // its Rn.)
+        .filter(|(n, _, _)| n == "Rt")
+        .fold(0u32, |m, &(_, h, l)| m | mask_of(&[Piece::Bits(h, l)]));
+    registers & !read & !e.mask & !e.should_mask
 }

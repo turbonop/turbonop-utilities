@@ -2077,10 +2077,16 @@ pub fn build(
             None => {}
         }
     }
-    let piece = |d: usize, k: usize| {
-        let stem = crate::resolve::dll_stem(l.dlls[d].name).to_ascii_lowercase();
-        pieces_of.get(&stem).and_then(|p| p[k])
-    };
+    // (Each DLL's, found once.)
+    let dll_pieces: Vec<[Option<usize>; 2]> = l
+        .dlls
+        .iter()
+        .map(|dll| {
+            let stem = crate::resolve::dll_stem(dll.name).to_ascii_lowercase();
+            pieces_of.get(&stem).copied().unwrap_or_default()
+        })
+        .collect();
+    let piece = |d: usize, k: usize| dll_pieces.get(d).and_then(|p| p[k]);
     // (Each DLL's module: its descriptor's, or one made after the objects';
     // then the `Import:` modules, then `* Linker *`.)
     // (The DLLs in the import directory's order: each one's first
@@ -2235,6 +2241,9 @@ pub fn build(
     // (Each input section's, for its contents' CRC: worked out below, on
     // every core.)
     let mut inputs: Vec<(u32, u32)> = Vec::new();
+    // (Each chunk's pieces: offset in the chunk, size, module,
+    // characteristics; one buffer for all.)
+    let mut pieces: Vec<(u32, u32, u16, u32)> = Vec::new();
     for (i, sec) in l.sections.iter().enumerate() {
         let section = u16::try_from(i + 1).unwrap_or(u16::MAX);
         for &c in &sec.chunks {
@@ -2242,9 +2251,7 @@ pub fn build(
             if chunk.size == 0 {
                 continue;
             }
-            // (Each piece: its offset in the chunk, size, module,
-            // characteristics.)
-            let mut pieces: Vec<(u32, u32, u16, u32)> = Vec::new();
+            pieces.clear();
             match chunk.kind {
                 ChunkKind::Input(f, s) => {
                     let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
@@ -2331,7 +2338,7 @@ pub fn build(
                     sec.characteristics,
                 )),
             }
-            for (at, size, module, characteristics) in pieces {
+            for &(at, size, module, characteristics) in &pieces {
                 inputs.push(match chunk.kind {
                     ChunkKind::Input(f, s) => (f, s),
                     _ => (u32::MAX, 0),

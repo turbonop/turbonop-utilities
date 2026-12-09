@@ -882,7 +882,12 @@ impl Ctx<'_> {
                     let space = inner == " " && !matches!(t.get(*pos), Some(b'{' | b','));
                     if space || inner == "#" {
                         // (Shown, but not something shown.)
-                    } else if inner_shown || (!has_ref && self.literal_shown(inner)) {
+                    } else if inner_shown
+                        // (A negative offset's `#-0`: the positive form
+                        // is the one without it.)
+                        || inner.contains("#-")
+                        || (!has_ref && self.literal_shown(inner))
+                    {
                         shown = true;
                     } else {
                         out.truncate(start);
@@ -1106,7 +1111,13 @@ impl Ctx<'_> {
                 let Some((v, _)) = self.value(d) else {
                     return false;
                 };
-                let _ = write!(out, "{{{v}}}");
+                // (A coprocessor's option is in braces, `{12}`; DBG's
+                // follows its `#`.)
+                if self.name().starts_with("LDC") || self.name().starts_with("STC") {
+                    let _ = write!(out, "{{{v}}}");
+                } else {
+                    let _ = write!(out, "{v}");
+                }
                 return true;
             }
             "<imm>" if self.name().starts_with("PKHTB") => {
@@ -1177,11 +1188,16 @@ impl Ctx<'_> {
             // (LLVM writes a coprocessor's opc2 even when it is 0.)
             return v != 0 || d == "<opc2>";
         }
-        // Other text: as it is.
+        // Other text: as it is. (Text alone, a rule's only value, is no
+        // reason to show an optional part: A32 LDREX's `{, #0}`.)
         let mut pos = 0;
         let start = out.len();
-        self.seq(text, &mut pos, out, 1);
-        out.len() > start
+        let shown = self.seq(text, &mut pos, out, 1);
+        if text.contains("%{") {
+            out.len() > start
+        } else {
+            shown
+        }
     }
 
     /// A bitfield's lsb: `lsb`, or T32's `imm3:imm2`.

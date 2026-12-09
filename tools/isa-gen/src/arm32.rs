@@ -28,6 +28,13 @@ struct Enc {
     fields: Vec<(String, (u32, u32))>,
     /// Its operands: display, and the fields they are encoded in.
     operands: Vec<(String, Vec<String>)>,
+    /// When it doesn't decode, though its bits and condition match
+    /// (tables/aarch32-decode.txt's `undefined` and `unpredictable`): ASL
+    /// conditions.
+    undefined: Vec<String>,
+    /// Bits no operand reads whose other values are UNPREDICTABLE
+    /// (tables/aarch32-decode.txt's `choice`).
+    choices: u32,
 }
 
 /// An operand rule: its display (`<Rd>`), and its text (a rule) or its
@@ -207,6 +214,9 @@ impl Cond<'_> {
             assert!(self.eat(")"), "expected ) at {}", self.i);
             return format!("({e})");
         }
+        if self.s[self.i..].starts_with(b"UInt(") {
+            return self.int_comparison();
+        }
         if self.eat("TRUE") {
             return "true".into();
         }
@@ -226,7 +236,7 @@ impl Cond<'_> {
     fn number(&mut self) -> u32 {
         self.ws();
         let start = self.i;
-        while self.s[self.i].is_ascii_digit() {
+        while self.s.get(self.i).is_some_and(u8::is_ascii_digit) {
             self.i += 1;
         }
         std::str::from_utf8(&self.s[start..self.i])
@@ -248,11 +258,51 @@ impl Cond<'_> {
         self.i += 1;
         p
     }
-    fn comparison(&mut self) -> String {
+    /// Slices of the word, concatenated (`[22:22] :: [15:12]`): their
+    /// value, and its width.
+    fn slices(&mut self) -> (String, u32) {
         let (hi, lo) = self.slice();
-        let field = format!("((w >> {lo}) & {:#x})", (1u64 << (hi - lo + 1)) - 1);
+        let mut e = format!("((w >> {lo}) & {:#x})", (1u64 << (hi - lo + 1)) - 1);
+        let mut width = hi - lo + 1;
+        while self.eat("::") {
+            let (hi, lo) = self.slice();
+            let n = hi - lo + 1;
+            e = format!("({e} << {n} | ((w >> {lo}) & {:#x}))", (1u64 << n) - 1);
+            width += n;
+        }
+        (e, width)
+    }
+    /// An integer: `UInt(slices)` or a number, summed.
+    fn int(&mut self) -> String {
+        let mut e = self.int_term();
+        while self.eat("+") {
+            e = format!("({e} + {})", self.int_term());
+        }
+        e
+    }
+    fn int_term(&mut self) -> String {
+        if self.eat("UInt(") {
+            let (e, _) = self.slices();
+            assert!(self.eat(")"), "expected ) at {}", self.i);
+            e
+        } else {
+            self.number().to_string()
+        }
+    }
+    /// A comparison of integers (`UInt([7:1]) > 16`).
+    fn int_comparison(&mut self) -> String {
+        let left = self.int();
+        let op = ["<=", ">=", "==", "!=", "<", ">"]
+            .into_iter()
+            .find(|op| self.eat(op))
+            .unwrap_or_else(|| panic!("expected a comparison at {}", self.i));
+        let right = self.int();
+        format!("({left} {op} {right})")
+    }
+    fn comparison(&mut self) -> String {
+        let (field, width) = self.slices();
         let test = |p: &str| -> String {
-            assert_eq!(p.len() as u32, hi - lo + 1, "pattern width");
+            assert_eq!(p.len() as u32, width, "pattern width");
             let (m, v) = mask_value(p);
             format!("({field} & {m:#x} == {v:#x})")
         };
@@ -264,11 +314,27 @@ impl Cond<'_> {
             format!("!{}", test(&p))
         } else if self.eat("IN") {
             assert!(self.eat("{"));
-            let mut alts = vec![test(&self.pattern())];
+            let mut patterns = vec![self.pattern()];
             while self.eat(",") {
-                alts.push(test(&self.pattern()));
+                patterns.push(self.pattern());
             }
             assert!(self.eat("}"));
+            // Up to 6 bits: one test of a set of the values (the banked
+            // registers' and the data types' lists are long).
+            if width <= 6 && patterns.len() > 1 {
+                let mut set = 0u64;
+                for p in &patterns {
+                    assert_eq!(p.len() as u32, width, "pattern width");
+                    let (m, v) = mask_value(p);
+                    for x in 0..1u64 << width {
+                        if x as u32 & m == v {
+                            set |= 1 << x;
+                        }
+                    }
+                }
+                return format!("(({set:#x}u64 >> {field}) & 1 != 0)");
+            }
+            let alts: Vec<String> = patterns.iter().map(|p| test(p)).collect();
             format!("({})", alts.join(" || "))
         } else {
             panic!("expected a comparison at {}", self.i)
@@ -298,7 +364,9 @@ fn bucket_bits(table: &str) -> (u32, u32) {
 
 pub fn main(dest: &std::path::Path) {
     let src = std::fs::read_to_string("tables/aarch32.txt").unwrap();
-    let (encs, mut rules) = parse(&src);
+    let (mut encs, mut rules) = parse(&src);
+    let decode = std::fs::read_to_string("tables/aarch32-decode.txt").unwrap();
+    supplement(&decode, &mut encs, &mut rules);
     let mut out = String::new();
     let mut conds: Vec<String> = Vec::new();
     // What the encodings refer to by index, each once (see src/lib.rs's
@@ -362,6 +430,9 @@ pub fn main(dest: &std::path::Path) {
         ("T32", |e: &Enc| e.iset == "T32" && e.width == 32),
     ] {
         let list: Vec<&Enc> = encs.iter().filter(|e| keep(e)).collect();
+        // Each encoding's condition's index (`NONE`, u16::MAX: none), for
+        // the buckets.
+        let mut conds_of: Vec<u16> = Vec::new();
         for e in &list {
             let (m, v) = mask_value(&e.bits);
             let (sm, sv) = if e.sb.is_empty() {
@@ -369,20 +440,15 @@ pub fn main(dest: &std::path::Path) {
             } else {
                 mask_value(&e.sb)
             };
-            let cond = match &e.cond {
-                Some(c) => {
-                    let code = compile(c);
-                    let n = match conds.iter().position(|x| *x == code) {
-                        Some(n) => n,
-                        None => {
-                            conds.push(code);
-                            conds.len() - 1
-                        }
-                    };
-                    n.to_string()
-                }
-                None => "NONE".into(),
-            };
+            let (cond, _) = full_condition(e, &rules);
+            conds_of.push(cond.map_or(u16::MAX, |c| {
+                let code = compile(&c);
+                let n = conds.iter().position(|x| *x == code).unwrap_or_else(|| {
+                    conds.push(code);
+                    conds.len() - 1
+                });
+                n as u16
+            }));
             let aliases: Vec<String> = e.aliases.iter().map(|a| format!("{a:?}")).collect();
             // Operands: their fields' bits (hi, lo), most significant
             // first; those of fields the encoding doesn't have, left out.
@@ -422,7 +488,7 @@ pub fn main(dest: &std::path::Path) {
             let fields = intern(&mut field_lists, format!("&[{}]", fields.join(", ")));
             writeln!(
                 out,
-                "    Encoding {{ name_at: {name_at}, name_len: {}, mask: {m:#x}, value: {v:#x}, sb_mask: {sm:#x}, sb_value: {sv:#x}, cond: {cond}, feature: {feature}, asm_at: {asm_at}, asm_len: {}, aliases: {aliases}, operands: {operands}, fields: {fields} }},",
+                "    Encoding {{ name_at: {name_at}, name_len: {}, mask: {m:#x}, value: {v:#x}, sb_mask: {sm:#x}, sb_value: {sv:#x}, feature: {feature}, asm_at: {asm_at}, asm_len: {}, aliases: {aliases}, operands: {operands}, fields: {fields} }},",
                 e.name.len(),
                 asm_len,
             )
@@ -433,7 +499,7 @@ pub fn main(dest: &std::path::Path) {
         let (hi, lo) = bucket_bits(table);
         let n = 1u32 << (hi - lo + 1);
         let key_mask = (((1u64 << (hi - lo + 1)) - 1) as u32) << lo;
-        let mut buckets: Vec<Vec<u16>> = Vec::new();
+        let mut buckets: Vec<Vec<(u32, u32, u16, u16)>> = Vec::new();
         for k in 0..n {
             let kv = k << lo;
             let mut ids: Vec<(u32, usize)> = list
@@ -446,7 +512,33 @@ pub fn main(dest: &std::path::Path) {
                 .map(|(i, e)| (mask_value(&e.bits).0.count_ones(), i))
                 .collect();
             ids.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            buckets.push(ids.into_iter().map(|(_, i)| (first + i) as u16).collect());
+            // Bit 15: no later encoding in the bucket can match a word
+            // whose fixed bits this one's match, so its condition failing
+            // ends the search (a word that is UNDEFINED, say).
+            let bits: Vec<(u32, u32)> = ids
+                .iter()
+                .map(|&(_, i)| mask_value(&list[i].bits))
+                .collect();
+            let bucket = ids
+                .iter()
+                .enumerate()
+                .map(|(j, &(_, i))| {
+                    let (m, v) = bits[j];
+                    let last = bits[j + 1..].iter().all(|&(m2, v2)| (v ^ v2) & m & m2 != 0);
+                    let id = (first + i) as u16;
+                    assert!(id < 0x8000);
+                    // (The bits the Arm ARM requires besides, a Q
+                    // register's even number: in the candidate's test.)
+                    let (_, (rm, rv)) = full_condition(list[i], &rules);
+                    (
+                        m | rm,
+                        v | rv,
+                        conds_of[i],
+                        if last { id | 0x8000 } else { id },
+                    )
+                })
+                .collect();
+            buckets.push(bucket);
         }
         // All the buckets in one array, and where each starts (the last,
         // the end).
@@ -455,11 +547,23 @@ pub fn main(dest: &std::path::Path) {
             starts.push(starts.last().unwrap() + b.len());
         }
         assert!(*starts.last().unwrap() <= 0xFFFF);
-        let flat: Vec<u16> = buckets.concat();
+        let flat: Vec<String> = buckets
+            .concat()
+            .iter()
+            .map(|&(m, v, cond, id)| {
+                let cond = if cond == u16::MAX {
+                    "NONE".to_string()
+                } else {
+                    cond.to_string()
+                };
+                format!("({m:#x}, {v:#x}, {cond}, {id})")
+            })
+            .collect();
         writeln!(
             buckets_out,
-            "pub(crate) static {table}_BUCKETS: [u16; {}] = {flat:?};",
-            flat.len()
+            "pub(crate) static {table}_BUCKETS: [(u32, u32, u16, u16); {}] = [{}];",
+            flat.len(),
+            flat.join(", ")
         )
         .unwrap();
         writeln!(
@@ -874,7 +978,17 @@ fn specs(e: &Enc, rules: &[Rule]) -> Vec<Spec> {
                 spec("Sreg", 0, bits.clone(), d)
             }
             "<Dd>" | "<Dn>" | "<Dm>" | "<Ddm>" if !has_index => spec("Dreg", 0, bits.clone(), d),
-            "<Qd>" | "<Qn>" | "<Qm>" => spec("Qreg", 0, bits.clone(), d),
+            // (Not VDUP's Q, which is fixed: the register is D:Vd.)
+            "<Qd>" | "<Qn>" | "<Qm>" => spec(
+                "Qreg",
+                0,
+                bits.iter()
+                    .zip(names)
+                    .filter(|(_, x)| *x != "Q")
+                    .map(|(b, _)| *b)
+                    .collect(),
+                d,
+            ),
             "<width>" if names.iter().any(|x| x == "msb") => {
                 // (The msb, then the lsb: the width is their difference.)
                 let mut fields = bits.clone();
@@ -1099,7 +1213,7 @@ fn partner(
     let wanted: Vec<String> = match n {
         "PUSH_T1" => vec!["STMDB".into()],
         "POP_T1" => vec!["LDM".into()],
-        "LDM_T1" | "CPSID_T1_AS" | "CPSIE_T1_AS" => return None,
+
         _ if flags && !inside => vec![format!("{mnemonic}S{rest}")],
         _ if flags => vec![base.to_string()],
         _ => vec![base.to_string()],
@@ -1110,6 +1224,11 @@ fn partner(
         .filter(|(_, w)| w.iset == "T32" && w.width == 32)
         .filter(|(_, w)| {
             let (b, suffix) = w.name.split_once("_T").unwrap_or((&w.name, ""));
+            // (`_AS`: an encoding the A-profile has, as the 16-bit one.)
+            let suffix = suffix
+                .strip_suffix("_AS")
+                .filter(|_| n.ends_with("_AS"))
+                .unwrap_or(suffix);
             wanted.iter().any(|x| x == b) && suffix.chars().all(|c| c.is_ascii_digit())
         })
         .map(|(i, _)| i)
@@ -1149,6 +1268,11 @@ fn partner(
                 }
                 (None, "Writeback", _) if lit_bang || n == "PUSH_T1" || n == "POP_T1" => {
                     "Source::Writeback".into()
+                }
+                // (LDM's writes back where its register isn't listed.)
+                (None, "Writeback", _) if n == "LDM_T1" => {
+                    let at = |k: &str| narrow_specs.iter().position(|s| s.kind == k).unwrap();
+                    format!("Source::WritebackUnlisted({}, {})", at("Gpr"), at("List"))
                 }
                 (None, "Shift", _) => "Source::NoShift".into(),
                 (None, "Field", _) => "Source::Zero".into(),
@@ -1357,6 +1481,7 @@ fn choice_bits(e: &Enc) -> u32 {
     if n == "BL_i_T2" {
         bits |= 1;
     }
+    bits |= e.choices;
     if [
         "SHA", "AES", "VCNT", "VMVN_r", "VCVT_sh", "VCVT_hs", "VPADD_i", "VPADD_f",
     ]
@@ -1409,4 +1534,251 @@ fn defaults(e: &Enc, specs: &[Spec]) -> u32 {
         d |= 1 << 24;
     }
     d
+}
+
+/// The field values a choice's alternative is named for (src/format.rs's
+/// `alt_bits`): (mask, value, width).
+fn alt_bits(name: &str) -> Option<(u32, u32, u32)> {
+    let name = match name.rfind("__") {
+        Some(i) if name[i + 2..].bytes().all(|b| b.is_ascii_digit()) => &name[..i],
+        _ => name,
+    };
+    let (body, _) = name.rsplit_once('_')?;
+    let (mut m, mut v, mut width) = (0u32, 0u32, 0u32);
+    let mut any = false;
+    for part in body.split('_') {
+        if !part.is_empty() && part.bytes().all(|b| matches!(b, b'0' | b'1' | b'x')) {
+            for b in part.bytes() {
+                m <<= 1;
+                v <<= 1;
+                if b != b'x' {
+                    m |= 1;
+                    v |= u32::from(b - b'0');
+                }
+                width += 1;
+            }
+            any = true;
+        }
+    }
+    any.then_some((m, v, width))
+}
+
+/// Whether a choice has an alternative for `v` (of `width` bits), as
+/// src/format.rs's `choice` picks one: one with syntax (not one whose
+/// text is `UNPREDICTABLE`, the banked registers' R:M:M1 0 0 0111).
+fn choice_has(r: &Rule, v: u32, width: u32) -> bool {
+    let named = r.alts.iter().any(|(name, text)| {
+        text != "UNPREDICTABLE" && alt_bits(name).is_some_and(|(m, b, w)| w <= width && v & m == b)
+    });
+    let by_place =
+        r.alts.iter().all(|(name, _)| alt_bits(name).is_none()) && (v as usize) < r.alts.len();
+    named || by_place
+}
+
+/// Applies tables/aarch32-decode.txt to the encodings and rules: what the
+/// Arm ARM's decode pseudocode says that AARCHMRS doesn't carry. Its
+/// lines:
+///
+/// ```text
+/// # A comment.
+/// NAME...                      encodings, by name (`VLD1_1_A1*`: those
+///                              starting so), each matching at least one;
+///   undefined EXPR             ... UNDEFINED when (ASL subset, with
+///                              `UInt(slices)`, `+`, and `<` `>` `<=`
+///                              `>=` on integers);
+///   unpredictable EXPR         ... CONSTRAINED UNPREDICTABLE, with no
+///                              assembler syntax, when (not decoded);
+///   choice MASK                ... bits no operand reads whose other
+///                              values are UNPREDICTABLE (hexadecimal).
+/// values RULE                  a choice's alternatives' field values,
+///   ID BITS                    ... each's (it is renamed for them);
+///   + BITS TEXT                ... and alternatives of its own (a rule
+///                              with text becomes a choice).
+/// ```
+fn supplement(src: &str, encs: &mut [Enc], rules: &mut [Rule]) {
+    let mut names: Vec<String> = Vec::new();
+    let mut rule: Option<usize> = None;
+    for (number, line) in src.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = |what: &str| format!("tables/aarch32-decode.txt:{}: {what}", number + 1);
+        if let Some(body) = line.strip_prefix("  ") {
+            let (key, value) = body.split_once(' ').unwrap_or((body, ""));
+            if let Some(r) = rule {
+                let r = &mut rules[r];
+                if key == "+" {
+                    // (A rule with text becomes a choice.)
+                    r.text = None;
+                    let (bits, text) = value.split_once(' ').unwrap_or((value, ""));
+                    r.alts.push((
+                        format!("alt_{bits}_{}", text.replace(['#', ' '], "")),
+                        text.into(),
+                    ));
+                } else {
+                    let alt = r
+                        .alts
+                        .iter_mut()
+                        .find(|a| a.0 == key)
+                        .unwrap_or_else(|| panic!("{}", at("no such alternative")));
+                    alt.0 = format!("alt_{value}_{}", alt.1);
+                }
+                continue;
+            }
+            let matching = encs.iter_mut().filter(|e| {
+                names.iter().any(|n| match n.strip_suffix('*') {
+                    Some(prefix) => e.name.starts_with(prefix),
+                    None => e.name == *n,
+                })
+            });
+            match key {
+                "undefined" | "unpredictable" => {
+                    compile(value);
+                    for e in matching {
+                        e.undefined.push(value.into());
+                    }
+                }
+                "choice" => {
+                    let bits = u32::from_str_radix(value.trim_start_matches("0x"), 16)
+                        .unwrap_or_else(|_| panic!("{}", at("a mask")));
+                    for e in matching {
+                        e.choices |= bits;
+                    }
+                }
+                _ => panic!("{}", at("unknown line")),
+            }
+            continue;
+        }
+        if let Some(id) = line.strip_prefix("values ") {
+            rule = Some(
+                rules
+                    .iter()
+                    .position(|r| r.id == id)
+                    .unwrap_or_else(|| panic!("{}", at("no such rule"))),
+            );
+            continue;
+        }
+        rule = None;
+        names = line.split_whitespace().map(String::from).collect();
+        for n in &names {
+            let found = encs.iter().any(|e| match n.strip_suffix('*') {
+                Some(prefix) => e.name.starts_with(prefix),
+                None => e.name == *n,
+            });
+            assert!(found, "{}", at(&format!("no encoding {n}")));
+        }
+    }
+}
+
+/// When encoding `e` decodes: its condition, and not when the Arm ARM
+/// makes it UNDEFINED (tables/aarch32-decode.txt's, a quadword register's
+/// odd number, an Advanced SIMD data type no alternative of its choice
+/// names) or CONSTRAINED UNPREDICTABLE without syntax. The single bits
+/// that must not be 1 or 0 come apart, as a mask and value the word must
+/// match (tested without a call); the rest is the condition.
+fn full_condition(e: &Enc, rules: &[Rule]) -> (Option<String>, (u32, u32)) {
+    let mut not: Vec<String> = e.undefined.clone();
+    // Quadword registers: `if Q == '1' && (Vd<0> == '1' || ...) then
+    // UNDEFINED` (the low bit of D:Vd).
+    for s in specs(e, rules) {
+        if s.kind == "Qreg"
+            && let Some(&(_, lo)) = s.fields.last()
+        {
+            not.push(format!("[{lo}:{lo}] == '1'"));
+        }
+    }
+    // Data types: Advanced SIMD's reserved sizes are UNDEFINED (`if size
+    // == '11' then UNDEFINED`), where the choice names every alternative
+    // by its fields' bits. Banked registers: the values with no name are
+    // UNPREDICTABLE with no assembler syntax, so not decoded.
+    let simd = simd(e);
+    for (_, r) in template_refs(&e.asm, rules) {
+        let (checked, widest) = match r.display.as_str() {
+            "<dt>" | "<dt1>" | "<dt2>" | "<size>" => (simd, 5),
+            "<banked_reg>" => (true, 6),
+            _ => (false, 0),
+        };
+        if !checked || r.text.is_some() || r.alts.iter().any(|(name, _)| alt_bits(name).is_none()) {
+            continue;
+        }
+        let Some((_, names)) = e.operands.iter().find(|o| o.0 == r.display) else {
+            continue;
+        };
+        let Some(bits) = names
+            .iter()
+            .map(|x| field(e, x))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let width: u32 = bits.iter().map(|(h, l)| h - l + 1).sum();
+        if width > widest {
+            continue;
+        }
+        let missing: Vec<String> = (0..1u32 << width)
+            .filter(|&v| !choice_has(r, v, width))
+            .map(|v| format!("'{v:0w$b}'", w = width as usize))
+            .collect();
+        if !missing.is_empty() {
+            let slices: Vec<String> = bits.iter().map(|(h, l)| format!("[{h}:{l}]")).collect();
+            not.push(format!(
+                "{} IN {{{}}}",
+                slices.join(" :: "),
+                missing.join(", ")
+            ));
+        }
+    }
+    let (mut mask, mut value) = (0u32, 0u32);
+    not.retain(|x| {
+        let bit = x
+            .strip_prefix('[')
+            .and_then(|x| x.split_once(':'))
+            .and_then(|(hi, rest)| {
+                let (lo, rest) = rest.split_once(']')?;
+                let b = match rest {
+                    " == '1'" => 0,
+                    " == '0'" => 1,
+                    _ => return None,
+                };
+                (hi == lo).then(|| (hi.parse::<u32>().ok(), b))
+            });
+        match bit {
+            Some((Some(n), b)) => {
+                // (Both values excluded: it never decodes; left a condition.)
+                if mask >> n & 1 != 0 && value >> n & 1 != b {
+                    return true;
+                }
+                mask |= 1 << n;
+                value |= b << n;
+                false
+            }
+            _ => true,
+        }
+    });
+    // (32-bit T32: `!([28:25] IN {'00xx'})`, the first halfword not a
+    // 16-bit B's, always holds; left out, many need no condition at all.)
+    let mut parts: Vec<String> = e
+        .cond
+        .iter()
+        .filter_map(|c| {
+            const NOT_B: &str = "!(([28:25] IN {'00xx'}))";
+            if e.iset != "T32" || e.width != 32 {
+                return Some(c.clone());
+            }
+            match c.strip_prefix(NOT_B) {
+                Some("") => None,
+                Some(rest) => rest
+                    .strip_prefix(" && ")
+                    .map(str::to_string)
+                    .or(Some(c.clone())),
+                None => Some(c.clone()),
+            }
+        })
+        .collect();
+    parts.extend(not.iter().map(|x| format!("!({x})")));
+    (
+        (!parts.is_empty()).then(|| parts.join(" && ")),
+        (mask, value),
+    )
 }

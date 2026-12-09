@@ -1,6 +1,11 @@
 //! AArch32 instructions: A32 (ARM) and T32 (Thumb, 16- and 32-bit)
 //! encodings, from Arm's Machine Readable Specification (AARCHMRS; see
 //! `tables/aarch32.txt` and `tools/arm32/extract.py`), decoded and encoded.
+//! What the Arm ARM's decode pseudocode says that AARCHMRS doesn't carry
+//! (`tables/aarch32-decode.txt`) is applied too: words that are
+//! UNDEFINED, or CONSTRAINED UNPREDICTABLE with no assembler syntax, don't
+//! decode; UNPREDICTABLE values of bits no operand reads are encoding
+//! choices.
 //!
 //! Decoding identifies each word's encoding (its [`Opcode`]: an encoding
 //! of Arm's specification, by its name there; its features, its assembler
@@ -40,8 +45,8 @@ pub use tables::opcodes;
 /// An encoding of the instruction set, as the decoder's tables hold it.
 ///
 /// (Compact: there are thousands. Its name, template, feature, aliases,
-/// operands, fields, and condition are indexes into tables they share,
-/// read by its methods.)
+/// operands, and fields are indexes into tables they share, read by its
+/// methods; its condition is in the decoder's buckets.)
 #[derive(Debug)]
 pub struct EncodingDescription {
     name_at: u32,
@@ -50,8 +55,6 @@ pub struct EncodingDescription {
     value: u32,
     sb_mask: u32,
     sb_value: u32,
-    /// An index into `CONDS`, or `NONE` (no condition: it holds).
-    cond: u16,
     feature: u16,
     asm_at: u32,
     asm_len: u16,
@@ -109,15 +112,6 @@ fn rule_hash(id: &str) -> u32 {
 }
 
 impl EncodingDescription {
-    #[inline]
-    fn matches(&self, w: u32) -> bool {
-        w & self.mask == self.value
-            && (self.cond == NONE
-                || tables::CONDS
-                    .get(usize::from(self.cond))
-                    .is_some_and(|c| c(w)))
-    }
-
     /// Its fixed bits: their mask, and their value (a T32 word as
     /// [`EncodedInstruction::word`] has it).
     #[inline]
@@ -403,25 +397,34 @@ impl core::fmt::Debug for EncodedInstruction {
     }
 }
 
-#[inline]
+/// The encodings a bucket's words may be: each's fixed bits (mask, value),
+/// condition (an index into `CONDS`, or `NONE`; here, so a search reads
+/// one array), and index into `ENCODINGS`, bit 15 set where no later one
+/// can match a word whose fixed bits this one's match.
+type Candidate = (u32, u32, u16, u16);
+
+#[inline(always)]
 fn find(
-    (buckets, starts): (&'static [u16], &'static [u16]),
+    (buckets, starts): (&'static [Candidate], &'static [u16]),
     key: (u32, u32),
     w: u32,
 ) -> Option<Opcode> {
     let k = ((w >> key.0) & key.1) as usize;
     let start = usize::from(*starts.get(k)?);
     let end = usize::from(*starts.get(k + 1)?);
-    buckets
-        .get(start..end)?
-        .iter()
-        .copied()
-        .find(|&i| {
-            tables::ENCODINGS
-                .get(usize::from(i))
-                .is_some_and(|e| e.matches(w))
-        })
-        .map(Opcode)
+    for &(mask, value, cond, entry) in buckets.get(start..end)? {
+        if w & mask != value {
+            continue;
+        }
+        if cond == NONE || tables::CONDS.get(usize::from(cond)).is_some_and(|c| c(w)) {
+            return Some(Opcode(entry & 0x7FFF));
+        }
+        // (Bit 15: no later encoding of the bucket can match.)
+        if entry & 0x8000 != 0 {
+            return None;
+        }
+    }
+    None
 }
 
 /// The opcode `w` decodes as in `set` (a T32 word as

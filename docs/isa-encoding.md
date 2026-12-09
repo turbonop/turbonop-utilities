@@ -865,42 +865,69 @@ the `Isa` interface first.
   offset, as LLVM encodes `LDC` literals); SHA's fixed Q and size, and
   VCVT (half/single)'s size, default as LLVM's; AES's unread bits are
   choices.
+- **The Arm ARM's decode rules** (`tables/aarch32-decode.txt`, by hand:
+  what the decode pseudocode says that AARCHMRS doesn't carry). UNDEFINED
+  words don't decode: single-lane `index_align`'s reserved values,
+  all-lanes and multiple-structure alignments, fixed sizes (AES, VREV16,
+  VCNT, VMVN, SHA, VCVT half/single, VSHLL), SHA's and VPADD's Q, VEXT's
+  `imm4<3>`, VDUP's and VMOV scalar's reserved values; from the tables,
+  odd Q registers and data types no alternative names. CONSTRAINED
+  UNPREDICTABLE words with no assembler syntax don't decode either (the
+  Arm ARM allows UNDEFINED; LLVM's own precedent is CPS's `imod` 01):
+  register lists past D31 (VLDn/VSTn, VTBL/VTBX, VLDM/VSTM/FLDMX, which
+  LLVM clamps or wraps into `fpinst2, mvfr0`), BFI/BFC with msb below
+  lsb, MSR with no fields, unallocated banked and VFP system registers,
+  negative VCVT `#<fbits>`, VMOV's S32, T32 CLZ/RBIT/REV whose two Rm
+  copies differ. UNPREDICTABLE values of bits no operand reads are
+  encoding choices (CPS, CPSID/CPSIE, SUBS PC, LR), canonical as LLVM
+  encodes them. UNPREDICTABLE values the syntax can express (PC operands,
+  the base register in a list, SBFX past bit 31) still decode. DMB/DSB/ISB
+  options are by value (a number where there is no name); DBG has no
+  braces; T32's `#-0` and LDREX/STREX's missing offset are written as
+  LLVM writes them. `tests/it/corrections.rs` pins each.
 - **Round trips** (`examples/roundtrip_all.rs`: exact, canonical, moved
   1 MiB, fixups): T16 every halfword, outside and inside an IT block:
   58,710 decode, all four checks pass (6,912 moved out of range). Stride
-  17 on the laptop at low priority: A32 252,645,136 words, 192,931,924
-  decode, every one exact, canonical and fixups; moved 191,505,169, out of
-  range 1,420,207, 6,548 whose choice (ADR's rotation) doesn't hold
-  there. T32 32-bit 23,685,482 words, 12,423,477 decode, all exact,
-  canonical, fixups; moved 11,827,056, out of range 596,194, 227 with a
+  17 on the laptop at low priority: A32 252,645,136 words, 190,222,572
+  decode (192,931,924 before the Arm ARM's rules), every one exact,
+  canonical and fixups; moved 188,795,817, out of range 1,420,207, 6,548
+  whose choice (ADR's rotation) doesn't hold there. T32 32-bit
+  23,685,482 words, 11,210,863 decode (12,423,477 before), all exact,
+  canonical, fixups; moved 10,614,442, out of range 596,194, 227 with a
   32-bit choice out of the 16-bit form's reach there; the same inside an
   IT block. No failures. (The full 2³² A32 run is the ThreadRipper's.)
 - **Throughput** (`examples/throughput.rs`, before and after alternating,
   3 runs each, ns): A32 21.7–21.9 → 19.9–20.4 per word, T32 17.5–18.0 →
-  15.7–16.4, T16 3.0–3.2 → 2.24–2.26 per halfword.
+  15.7–16.4, T16 3.0–3.2 → 2.24–2.26 per halfword. The Arm ARM's rules
+  cost T32 about 10% at first (more words searched to the end of their
+  bucket); the search now reads one array (each candidate's fixed bits
+  and condition, a Q register's even number among the fixed bits, a flag
+  where no later candidate can match), and 32-bit T32 encodings drop
+  AARCHMRS's always-true `!([28:25] IN {'00xx'})`: best of 5, A32 20.2 →
+  19.0, T32 16.3 → 16.0, T16 2.25 → 2.31.
 - **LLVM** (`examples/llvm_encode.rs`, clang 21 `-cc1as` in WSL,
   armv8.7-A with its extensions, 8 random words of every encoding and
   every 65,537th word, canonical encodings written by the formatter with
-  `.w` left out, IT excluded): A32 56,753 agree, 386 differ, 2,185
-  rejected; T32 10,939 agree, 379 differ, 1,361 rejected. The
-  disagreements are all words outside what the canonical encoding should
-  normalize, by kind: Advanced SIMD single-lane loads and stores whose
-  `index_align` has bits LLVM zeroes (390; `Field` operands, kept);
-  VLDM/VSTM/FLDMX whose count runs past the last register (154; the
-  formatter clamps the list, UNPREDICTABLE); CPS's unused fields (50);
-  AES and VREV16 with a size LLVM doesn't allow (71; the decoder accepts
-  them); VDUP/VMOV scalar bits (28); DMB/DSB's reserved options and MSR's
-  empty mask, which the formatter writes as LLVM then reads otherwise
-  (32); BFI/BFC with msb below lsb (14); SUBS PC, LR's Rn as decoded (6);
-  `#-0` offsets the formatter drops (3) and `mov` read as `movw` once
-  `.w` is left out (1); VMVN as LLVM's VMOV (1). The rejections are
-  operands LLVM refuses (SP or PC in lists, UNPREDICTABLE registers,
-  SIMD forms the formatter writes without their type).
-- **Not done**: normalizing the Advanced SIMD `Field` bits LLVM zeroes
-  (each needs the encoding's meaning of them); `CPSID`/`CPSIE` and `LDM`
-  (T1) have no 32-bit partner, so a canonical 32-bit one stays 32-bit
-  where LLVM writes 16; fuzzing (the target `arm32-encode` exists; the
-  ThreadRipper runs it).
+  `.w` left out, IT excluded): first A32 56,753 agree, 386 differ, 2,185
+  rejected; T32 10,939 agree, 379 differ, 1,361 rejected. After the Arm
+  ARM's rules: A32 55,502 agree, 0 differ, 1,431 rejected; T32 9,841
+  agree, 3 differ, 617 rejected (llvm-mc 24: the same but for the
+  rejections, 1,432 and 639). The three: `fstmdbx r8!, {d23-d31}`, whose
+  D bit LLVM's assembler drops for FLDMX/FSTMX lists from D16 up (LLVM's
+  bug: ed287b13 is d7-d15); `mov lr, #35584`, which LLVM writes as MOVW
+  once `.w` is left out; `vmvn.i32 d27, #0xffff`, which LLVM writes as
+  the equivalent VMOV. The rejections are UNPREDICTABLE operands the
+  syntax expresses and LLVM's assembler refuses (PC or SP operands, the
+  base register in a list or as Rt, Rt odd, RdHi = RdLo, SBFX/UBFX past
+  bit 31, a condition on ESB/TSB/CSDB or FP16 forms) and UDF.W with its
+  `.w` left out. The disassembler (`tools/arm32/oracle.py`) agrees on
+  every word both decode; those only LLVM decodes are generic LDC/STC,
+  T32 STRD with PC, and UNPREDICTABLE words above (soft-failed: clamped
+  lists, negative `#<fbits>`, `fpinst2` in lists).
+- **Not done**: fuzzing (the target `arm32-encode` exists; the
+  ThreadRipper runs it). CPSID/CPSIE and LDM (T1) now have 32-bit
+  partners (LDM's writeback is implied by Rn not listed), and the
+  `index_align` bits are UNDEFINED, not choices.
 
 ### WebAssembly and CIL
 

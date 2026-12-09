@@ -12,7 +12,9 @@
 //!
 //! `<assembler>`: `llvm-mc` (a path to it), or `wsl-clang` (clang's
 //! integrated assembler, `clang -cc1as`, in WSL: the same MC layer).
-//! `<scratch>`: a directory for the assembly and object files.
+//! `<scratch>`: a directory for the assembly and object files. With
+//! `LLVM_ENCODE_ALL=<file>`, every disagreement and rejection is appended
+//! to the file (the output has three of each opcode).
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -156,6 +158,17 @@ struct Tally {
 }
 
 fn note(map: &mut BTreeMap<&'static str, (u64, Vec<String>)>, name: &'static str, example: String) {
+    // (`LLVM_ENCODE_ALL`: every line, not 3 an opcode, to a file.)
+    if let Some(path) = std::env::var_os("LLVM_ENCODE_ALL") {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(f, "{name}	{example}");
+        }
+    }
     let e = map.entry(name).or_default();
     e.0 += 1;
     if e.1.len() < 3 {

@@ -186,7 +186,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             Ok(b) => match exports::parse_def(&crate::args::decode_text(&b)) {
                 Ok(d) => exports::apply_def(&mut config, &d),
                 Err(m) => {
-                    def_messages.push(LinkError::error(1118, format!("{}: {m}", def.display())))
+                    def_messages.push(LinkError::error(1118, format!("{}: {m}", def.display())));
                 }
             },
         }

@@ -26,8 +26,9 @@ as the rest of this repository is.
 
 - **Everything `link.exe` does for native user-mode images.** Not kernel
   mode, not `/CLR`, not WinMD.
-- **x64 first.** The design keeps x86, ARM64, ARM64EC, and ARM64X in mind
-  (machine-specific code is relocations, thunks, and unwind data).
+- **x64 first, then ARM64** (see "ARM64"). The design keeps x86, ARM64EC,
+  and ARM64X in mind (machine-specific code is relocations, thunks, and
+  unwind data).
 - **No LTCG in the first version, but designed for it.** `c2.dll` takes
   the `/GL` objects and gives back COFF; the link waits on it only for
   what needs its output, and everything else (native objects, libraries,
@@ -814,6 +815,92 @@ libraries (kernel32.lib twice), `/defaultlib:msvcrt`, `/NXCOMPAT`,
   `/MAP`, which rustc doesn't pass, costs turbonop-link 0.94 s in
   hexcavator's release link.
 
+## ARM64
+
+Plain ARM64 (`/MACHINE:ARM64`, `aarch64-pc-windows-msvc`), not ARM64EC
+or ARM64X; measured against link.exe 14.52's cross linker
+(`vcvarsamd64_arm64.bat`) by linking objects of cl's and objects made
+to measure one rule at a time, then comparing bytes (nothing ARM64 runs
+on these machines). What differs from x64, and how turbonop-link does it:
+
+- **The machine** is `/MACHINE`'s, else the first file's (x64 stays the
+  default). The image's operating system and subsystem versions default
+  to 6.2 (Windows 8's, ARM64's first), not 6.0.
+- **Hybrid libraries**: the toolset's ARM64 libraries are ARM64X ones,
+  their first members ARM64EC's. An ARM64 image searches a library led
+  by ARM64EC members (or of them only) without LNK4272, as link.exe does.
+- **No volatile metadata** (`.rdata$voltmd` is x64's): the load
+  configuration's pointer to it is 0 with no base relocation, and the map
+  lists `__volatile_metadata` as an absolute 0 (whether anything refers
+  to it or not), the PDB as a public in the absolute section (when the
+  load configuration refers to it).
+- **Relocations** (`IMAGE_REL_ARM64_*`). A branch's displacement is
+  ORed into the instruction, whatever its field held (a field's bits are
+  never an addend: `bl` holding 1 with a target 0x17 words on gives
+  0x17, holding 2 gives 0x82 for 0x80); everything else adds:
+
+  | Type | Field | Value |
+  |---|---|---|
+  | `ADDR64`, `ADDR32`, `ADDR32NB` | 8, 4, 4 bytes | + the address (`ADDR32` its low 32 bits, no error), the RVA |
+  | `REL32` | 4 bytes | + S - (P + 4) |
+  | `SECREL`, `SECTION` | 4, 2 bytes | + the offset in its section; the section's number |
+  | `BRANCH26`, `BRANCH19`, `BRANCH14` | `b`/`bl`; `b.cond`/`cbz`; `tbz` | ORs (S - P) / 4 |
+  | `PAGEBASE_REL21` | `adrp`'s 21 bits | page(S + A) - page(P), A the field signed, in bytes |
+  | `REL21` | `adr`'s 21 bits | S + A - P |
+  | `PAGEOFFSET_12A`, `SECREL_LOW12A` | `add`'s 12 bits (its shift 0, else LNK2040) | (S + A) & 0xFFF, A the field |
+  | `SECREL_HIGH12A` | `add`'s 12 bits (its shift 12, else LNK2040) | ((S + A) >> 12) & 0xFFF, A the field signed |
+  | `PAGEOFFSET_12L`, `SECREL_LOW12L` | a load's or store's 12 bits | ((S + A) & 0xFFF) / size, A the field times the access's size (16 for `q` registers); not a multiple of the size is LNK2048 |
+
+  `ADDR64` is a `DIR64` base relocation, `ADDR32` a `HIGHLOW` one.
+  `TOKEN` (CLR's) isn't supported. A branch past its reach is an error for
+  now (link.exe makes range-extension thunks for `BRANCH26`: not yet).
+- **An import's thunk** is `adrp x16, slot; ldr x16, [x16, slot]; br
+  x16` (12 bytes, on 4 bytes, packed among the code as x64's).
+- **Code's padding** is zeros, not `int3`.
+- **The function table** (`.pdata`) has 8-byte entries (the function's
+  RVA, then its unwind data's RVA or the packed form), sorted by function
+  as x64's. link.exe rejects an object whose `.pdata` entries aren't
+  already in order (LNK1223); turbonop-link doesn't check.
+- **Room for thunks under `/DEBUG`:** once the image's code (laid out as
+  usual) is 0x8000 bytes or more (0x7FF0 isn't), link.exe leaves, after
+  each section of code, 12 bytes of zeros (on 4 bytes) for each distinct
+  address outside the section that its `BRANCH26`s go to, and lays the
+  image out again; without `/DEBUG`, none. The PDB lists the room as
+  `* Linker *`'s contributions (turbonop-link's doesn't yet).
+- **Delay loading:** the DLL's `__tailMerge_` is 0x6C bytes of code on
+  4 bytes (`stp fp, lr, [sp, #-0xE0]!`, x0-x8 and q0-q7 saved, `mov x1,
+  x17`, `adrp x0; add x0` to the DLL's descriptor, `bl
+  __delayLoadHelper2`, `mov x16, x0`, the registers restored, `br x16`);
+  its `.pdata` entry's unwind data is packed (0x0760006D) and it has none
+  in `.xdata`, though link.exe still makes the (empty) `.xdata` group
+  there, which moves `.rdata$zzzdbg` before it (and the map has no
+  `xdata` static). Each import's `__imp_load_` is `adrp x17; add x17` to
+  its slot, then `b` to the tail merge (12 bytes, on 4). The bound
+  table's room is x64's rounded up to 4 bytes (0x104 where x64's is 0x101
+  or 0x102).
+- **The PDB:** CodeView's machine is 0xF6; the section map's absolute
+  entry has frame 0 (x64's has the section after the last).
+- **Byte for byte link.exe's** (`/Brepro`, `/INCREMENTAL:NO`; the
+  images, and their maps where compared): C with the dynamic CRT (10,752
+  bytes), C++ with exceptions, thread-locals and virtual calls with the
+  dynamic CRT (17,920) and the static one (150,528; the same with
+  `/OPT:REF,ICF`), a DLL with exports (10,240) and its import library,
+  `/DEBUG` with the debug CRT (27,648), the dynamic CRT (40,448) and the
+  static one (612,864, with the room for thunks), delay loading (13,824;
+  direct calls and `/DELAY:UNLOAD`, 14,336), and every object made to
+  measure a rule here.
+- **The PDB** is as logically link.exe's as x64's is (the same known
+  differences: import libraries' modules, contributions' CRCs, IPI's
+  source lines), but for `* Linker *`'s contributions for the room for
+  thunks, and, with the static CRT, the publics of assembler labels in
+  code (link.exe's flags 0, turbonop-link's 1: `__NLG_Dispatch2`,
+  `_memcpy_strict_align`) and `<name>_$fo_default$` absolute publics that
+  link.exe doesn't list.
+- **Not yet:** `/GUARD:CF` (its function table differs: measured to
+  differ, not yet studied), range-extension thunks, the `.exp`'s and
+  `/DEBUGTYPE:FIXUP`'s ARM64 specifics, `/TURBONOP:incremental` (x64's
+  only), Rust's `aarch64-pc-windows-msvc` links, ARM64EC and ARM64X.
+
 ## Phases
 
 1. **A program links**: a C program with the dynamic CRT (`/MD`), then
@@ -831,4 +918,5 @@ libraries (kernel32.lib twice), `/defaultlib:msvcrt`, `/NXCOMPAT`,
    libraries of them link and run, with `CodeGen6`'s three lists as
    link.exe makes them (`docs/turbonop-link-c2.md`, "turbonop-link's LTCG"); the
    code-generation switches and byte identity remain.
-6. **Other machines**: x86, ARM64, ARM64EC, ARM64X.
+6. **Other machines**: ARM64 (started: see "ARM64"), x86, ARM64EC,
+   ARM64X.

@@ -1606,7 +1606,7 @@ impl Linker {
                         .files()
                         .find_map(|m| member_machine(m.data));
                     let foreign = match (self.config.machine, m) {
-                        (Some(t), Some(m)) if !t.takes(m) => {
+                        (Some(t), Some(m)) if !t.searches(m) => {
                             self.wrong_machine.push((crate::n32(lib), m));
                             true
                         }

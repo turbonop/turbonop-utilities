@@ -230,7 +230,10 @@ pub fn dbi_stream(
         }
         entry(f, u16::try_from(i + 1).unwrap_or(u16::MAX), size);
     }
-    entry(0x0208, n, u32::MAX);
+    // (Its frame the section after the last; ARM64's 0, as link.exe
+    // writes it.)
+    let absolute_frame = if h.machine == 0xAA64 { 0 } else { n };
+    entry(0x0208, absolute_frame, u32::MAX);
     // Source files: kept, or per module, offsets of its files' names.
     let made;
     let fi: &[u8] = match kept_files {

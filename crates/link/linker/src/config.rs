@@ -41,7 +41,6 @@ impl Machine {
         })
     }
 
-    /// The COFF machine (ARM64's for ARM64X).
     /// The machine an object of COFF machine `m` makes the target (the
     /// first file's, without `/MACHINE`).
     pub fn of_coff(m: turbonop_coff::Machine) -> Option<Machine> {
@@ -67,6 +66,16 @@ impl Machine {
         }
     }
 
+    /// Whether a library whose (first) members are of COFF machine `m` is
+    /// searched for this machine's image: those of a machine it takes, and
+    /// for ARM64, ARM64EC's too (the toolset's ARM64 libraries are hybrid,
+    /// their first members ARM64EC's; link.exe gives no LNK4272 for them,
+    /// nor for one of ARM64EC members only).
+    pub fn searches(self, m: turbonop_coff::Machine) -> bool {
+        self.takes(m) || (self == Machine::Arm64 && m == turbonop_coff::Machine::ARM64EC)
+    }
+
+    /// The COFF machine (ARM64's for ARM64X).
     pub fn coff(self) -> turbonop_coff::Machine {
         use turbonop_coff::Machine as M;
         match self {
@@ -81,6 +90,23 @@ impl Machine {
     /// Whether images for it are PE32+ (64-bit).
     pub fn is_64(self) -> bool {
         !matches!(self, Machine::X86 | Machine::Arm)
+    }
+
+    /// Whether its code is ARM64's (A64 instructions; their relocations,
+    /// thunks and unwind data).
+    pub fn is_arm64(self) -> bool {
+        matches!(self, Machine::Arm64 | Machine::Arm64Ec | Machine::Arm64X)
+    }
+
+    /// The relocation types of its objects' relocations.
+    pub fn relocation_types(self) -> turbonop_coff::relocation::Types {
+        use turbonop_coff::relocation::Types;
+        match self {
+            Machine::X64 => Types::Amd64,
+            Machine::X86 => Types::I386,
+            Machine::Arm64 | Machine::Arm64Ec | Machine::Arm64X => Types::Arm64,
+            Machine::Arm => Types::Arm,
+        }
     }
 }
 
@@ -829,6 +855,12 @@ impl Config {
                 || self.opt_ref == Some(true)
                 || self.order.is_some()
                 || self.release)
+    }
+
+    /// The image's machine: `/MACHINE`'s, or the first file's (which
+    /// resolution sets), else x64.
+    pub fn target_machine(&self) -> Machine {
+        self.machine.unwrap_or(Machine::X64)
     }
 
     /// The incremental layout's state file for the image at `out`:

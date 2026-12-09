@@ -119,7 +119,7 @@ impl Image<'_> {
     }
 
     /// [`Image::map_header`] for the time stamp `stamp`.
-    fn map_header_stamped(&self, stamp: u32, path: &std::path::Path) -> Vec<u8> {
+    pub fn map_header_stamped(&self, stamp: u32, path: &std::path::Path) -> Vec<u8> {
         let r = self.r;
         let mut out = Vec::new();
         let line = |out: &mut Vec<u8>, s: &[u8]| {

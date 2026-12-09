@@ -961,15 +961,19 @@ on these machines). What differs from x64, and how turbonop-link does it:
   | `PAGEOFFSET_12L`, `SECREL_LOW12L` | a load's or store's 12 bits | ((S + A) & 0xFFF) / size, A the field times the access's size (16 for `q` registers); not a multiple of the size is LNK2048 |
 
   `ADDR64` is a `DIR64` base relocation, `ADDR32` a `HIGHLOW` one.
-  `TOKEN` (CLR's) isn't supported. A branch past its reach is an error for
-  now (link.exe makes range-extension thunks for `BRANCH26`: not yet).
+  `TOKEN` (CLR's) isn't supported. A branch past its reach goes through a
+  range-extension thunk (below).
 - **An import's thunk** is `adrp x16, slot; ldr x16, [x16, slot]; br
   x16` (12 bytes, on 4 bytes, packed among the code as x64's).
 - **Code's padding** is zeros, not `int3`.
 - **The function table** (`.pdata`) has 8-byte entries (the function's
   RVA, then its unwind data's RVA or the packed form), sorted by function
-  as x64's. link.exe rejects an object whose `.pdata` entries aren't
-  already in order (LNK1223); turbonop-link doesn't check.
+  as x64's. An object whose `.pdata` section's entries aren't in strictly
+  increasing order of function (one given twice too) is LNK1223, `invalid
+  or corrupt file: file contains invalid .pdata contributions`, on x64 as
+  on ARM64; each `.pdata` section is checked alone. The error is fatal
+  once the map is written, as link.exe's: no image, and under `/Brepro`
+  the map's time stamp is `ffffffff`.
 - **Room for thunks under `/DEBUG`:** once the image's code (laid out as
   usual) is 0x8000 bytes or more (0x7FF0 isn't), link.exe leaves, after
   each section of code, 12 bytes of zeros (on 4 bytes) for each distinct

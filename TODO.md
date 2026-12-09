@@ -2229,8 +2229,9 @@ same but for the PDB's GUID, age, and name.
     `.edata` group sits 2 bytes before the end of `.didat$7`'s room
     (0x...ea where turbonop-link has 0x...ec); the image is the same.
   - `/DEBUGTYPE:FIXUP`'s entries for the delay-load pieces use x64's
-    relocation types; LNK1223 (an object's `.pdata` out of order) isn't
-    reported.
+    relocation types.
+  - A map without `/Brepro` prints its time stamp's time in UTC; link.exe's
+    in local time.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,
     replayed through both linkers.
   - The `.exp`'s relocation table isn't on 2 bytes after an odd-sized

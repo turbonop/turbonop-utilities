@@ -1,13 +1,14 @@
 //! Decoding throughput: every function body of testdata/wasm's modules
 //! and objects, decoded instruction by instruction many times; the best
-//! of several rounds, in nanoseconds per instruction.
+//! of several rounds, in nanoseconds per instruction: decoded, and
+//! decoded with every immediate read (a vector's items each).
 //!
 //! `cargo run --release -p turbonop-wasm-isa --example wasm_decode_speed`
 
 use std::time::Instant;
 
 use turbonop_global_alloc as _;
-use turbonop_wasm_isa::code;
+use turbonop_wasm_isa::code::{self, Imm};
 
 fn bodies() -> Vec<Vec<u8>> {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testdata/wasm");
@@ -36,23 +37,20 @@ fn bodies() -> Vec<Vec<u8>> {
     out
 }
 
-fn main() {
-    let bodies = bodies();
-    let reps: usize = std::env::args()
-        .nth(1)
-        .and_then(|a| a.parse().ok())
-        .unwrap_or(200);
+/// The best of 5 rounds of `reps` passes over `bodies`, each instruction
+/// given to `f`: nanoseconds per instruction, and how many a pass has.
+fn time(bodies: &[Vec<u8>], reps: usize, f: impl Fn(&code::EncodedInstruction)) -> (f64, u64) {
     let mut best = f64::MAX;
     let mut count = 0u64;
     for _ in 0..5 {
         let start = Instant::now();
         let mut n = 0u64;
         for _ in 0..reps {
-            for b in &bodies {
+            for b in bodies {
                 for (_, r) in code::instructions(b) {
                     if let Ok(i) = r {
                         n += 1;
-                        std::hint::black_box(&i);
+                        f(&i);
                     }
                 }
             }
@@ -61,8 +59,37 @@ fn main() {
         best = best.min(ns);
         count = n / reps as u64;
     }
+    (best, count)
+}
+
+fn main() {
+    let bodies = bodies();
+    let reps: usize = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(200);
+    let (decode, count) = time(&bodies, reps, |i| {
+        std::hint::black_box(i);
+    });
+    let (immediates, _) = time(&bodies, reps, |i| match i.immediates() {
+        Imm::BrTable(labels) => labels.for_each(|l| {
+            std::hint::black_box(l);
+        }),
+        Imm::SelectT(types) => types.for_each(|t| {
+            std::hint::black_box(t);
+        }),
+        Imm::TryTable(b, catches) => {
+            std::hint::black_box(b);
+            catches.for_each(|c| {
+                std::hint::black_box(c);
+            });
+        }
+        imm => {
+            std::hint::black_box(imm);
+        }
+    });
     println!(
-        "{} bodies, {count} instructions: decode {best:.2} ns per instruction",
+        "{} bodies, {count} instructions: decode {decode:.2} ns per instruction; with immediates {immediates:.2}",
         bodies.len()
     );
 }

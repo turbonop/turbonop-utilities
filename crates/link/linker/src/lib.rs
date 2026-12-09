@@ -24,6 +24,7 @@ pub mod layout;
 pub mod link;
 pub mod ltcg;
 pub mod manifest;
+pub mod merge;
 pub mod msqsort;
 pub mod object;
 pub mod output;

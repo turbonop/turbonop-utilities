@@ -326,6 +326,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         return out;
     };
     lap("resolve", &mut out);
+    // `/MERGE`, carried out as link.exe does, with its diagnostics.
+    let merges = crate::merge::plan(&resolved);
+    out.diagnostics.extend(merges.diagnostics.iter().cloned());
+    if merges.fatal {
+        return out;
+    }
     // The image's base, as link.exe checks it: below 4 GB for a 64-bit
     // image that can be above it, LNK4281; not on 64 KB, LNK1224.
     {
@@ -504,7 +510,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         let mut types = (debug && !relink).then(|| {
             scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[], state_ref))
         });
-        let mut layout = layout::layout(&resolved, &roots, export_table, resources, &order);
+        let mut layout =
+            layout::layout(&resolved, &roots, export_table, resources, &order, &merges);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
         }
@@ -677,6 +684,27 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         drop(image);
         (layout, written, pdb, ilk, map_body)
     });
+    // A .CRT section in the image (not merged into .rdata, as the CRT's
+    // directives merge it): LNK4210, about the first object in it.
+    if let Some(crt) = layout.sections.iter().find(|s| s.name == b".CRT") {
+        let first = crt
+            .chunks
+            .iter()
+            .find_map(|&c| match layout.chunks[c as usize].kind {
+                crate::layout::ChunkKind::Input(f, _) => {
+                    Some(resolved.files[f as usize].name.clone())
+                }
+                _ => None,
+            });
+        out.diagnostics.push(LinkError {
+            code: 4210,
+            message:
+                ".CRT section exists; there may be unhandled static initializers or terminators"
+                    .to_owned(),
+            warning: true,
+            source: first,
+        });
+    }
     // `/SECTION` naming a section the image hasn't: LNK4039.
     for attributes in &resolved.config.sections {
         if !layout

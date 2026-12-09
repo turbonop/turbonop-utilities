@@ -4356,3 +4356,269 @@ fn more_of_link_exes_messages() {
     assert_eq!(turbonop_linker::resolve::shown_symbol("cfunc"), "cfunc");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Each section header's name and characteristics, in order.
+fn section_characteristics(d: &[u8]) -> Vec<(String, u32)> {
+    let pe = u32_at(d, 0x3C) as usize;
+    let n = u16_at(d, pe + 6) as usize;
+    let at = pe + 24 + u16_at(d, pe + 20) as usize;
+    (0..n)
+        .map(|i| {
+            let h = at + 40 * i;
+            let name = String::from_utf8_lossy(&d[h..h + 8])
+                .trim_end_matches('\0')
+                .to_owned();
+            (name, u32_at(d, h + 36))
+        })
+        .collect()
+}
+
+/// An object of `.r` (read-only data), `.u` (uninitialized data), `.w`
+/// (writable data), `main` (`.text$mn`) and `PAGE` (code of its own), in
+/// that order, as cl.exe orders an object's sections.
+fn sections_object() -> Vec<u8> {
+    let data = |name, characteristics, byte| Section {
+        name,
+        characteristics,
+        data: vec![byte, 0, 0, 0],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    coff(
+        &[
+            data(".r", 0x4030_0040, 1),
+            data(".u", 0xC030_0080, 0),
+            data(".w", 0xC030_0040, 3),
+            code(&[0xC3], &[], false),
+            Section {
+                name: "PAGE",
+                characteristics: 0x6050_0020,
+                data: vec![0xC3],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[
+            Symbol("main", 0, 4, 0x20, 2),
+            Symbol("paged", 0, 5, 0x20, 2),
+        ],
+    )
+}
+
+/// link.exe's order of sections (link.exe 14.52): code first, then
+/// uninitialized data, then initialized data, each as the link meets them
+/// (its own .rdata, .data and .pdata first among initialized data). An
+/// object's code section of its own (a driver's `PAGE`) follows `.text`,
+/// and its uninitialized data comes before `.rdata`.
+#[test]
+fn sections_are_in_link_exes_order() {
+    let dir = scratch("section-order");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/INCLUDE:paged",
+        "/Brepro",
+        "a.obj",
+    ];
+    let image = run(&dir, &base).expect("links");
+    assert_eq!(
+        section_characteristics(&image),
+        [
+            (".text".to_owned(), 0x6000_0020),
+            ("PAGE".to_owned(), 0x6000_0020),
+            (".u".to_owned(), 0xC000_0080),
+            (".rdata".to_owned(), 0x4000_0040),
+            (".r".to_owned(), 0x4000_0040),
+            (".w".to_owned(), 0xC000_0040),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/MERGE` as link.exe carries it out (link.exe 14.52): the destination
+/// keeps its memory attributes and takes the stronger contents (code over
+/// initialized data over uninitialized), and with them its place; a
+/// section a merge makes comes after the inputs'. Its diagnostics, line
+/// for line: LNK4254 for attributes that differ (not read-only data into
+/// code), LNK4253 for a section merged already (link.exe's own `.xdata`
+/// merge too), LNK1145 for a cycle, LNK1272 and LNK1184 for names that
+/// can't be merged.
+#[test]
+fn merges_are_link_exes() {
+    let dir = scratch("merges");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/INCLUDE:paged",
+        "/Brepro",
+        "a.obj",
+    ];
+    let with = |more: &[&str]| -> (Vec<(String, u32)>, Vec<String>) {
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        let image = run(&dir, &words).expect("links");
+        (section_characteristics(&image), output_lines(&dir, &words))
+    };
+    let names = |s: &[(String, u32)]| s.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    // Code into read-only data: code, read-only, first.
+    let (s, lines) = with(&["/MERGE:.text=.r"]);
+    assert_eq!(s[0], (".r".to_owned(), 0x4000_0020));
+    assert_eq!(names(&s)[1], "PAGE");
+    assert_eq!(
+        lines,
+        [
+            "LINK : warning LNK4254: section '.text' (60000020) merged into '.r' (40000040) with different attributes"
+        ]
+    );
+    // Read-only data into code: no warning.
+    let (s, lines) = with(&["/MERGE:.r=.text"]);
+    assert!(!names(&s).contains(&".r".to_owned()));
+    assert_eq!(lines, Vec::<String>::new());
+    // Into a section no input has: made, after the inputs' sections.
+    let (s, lines) = with(&["/MERGE:.r=.x"]);
+    assert_eq!(names(&s), [".text", "PAGE", ".u", ".rdata", ".w", ".x"]);
+    assert_eq!(s[5].1, 0x4000_0040);
+    assert_eq!(lines, Vec::<String>::new());
+    // Initialized data into uninitialized: initialized.
+    let (s, _) = with(&["/MERGE:.r=.u"]);
+    assert_eq!(names(&s), [".text", "PAGE", ".rdata", ".u", ".w"]);
+    assert_eq!(s[3].1, 0xC000_0040);
+    // Merged twice: the first stays.
+    let (_, lines) = with(&["/MERGE:.r=.w", "/MERGE:.r=.data"]);
+    assert_eq!(
+        lines,
+        [
+            "LINK : warning LNK4254: section '.r' (40000040) merged into '.w' (C0000040) with different attributes",
+            "LINK : warning LNK4254: section '.r' (40000040) merged into '.data' (C0000040) with different attributes",
+            "LINK : warning LNK4253: section '.r' not merged into '.data';  already merged into '.w'",
+        ]
+    );
+    // link.exe's own merge of .xdata, after the command line's.
+    let (_, lines) = with(&["/MERGE:.xdata=.w"]);
+    assert_eq!(
+        lines,
+        [
+            "LINK : warning LNK4254: section '.xdata' (40000040) merged into '.w' (C0000040) with different attributes",
+            "LINK : warning LNK4253: section '.xdata' not merged into '.rdata';  already merged into '.w'",
+        ]
+    );
+    let fails = |more: &[&str]| {
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        output_lines(&dir, &words)
+    };
+    assert_eq!(
+        fails(&["/MERGE:.text=.text"]),
+        ["LINK : fatal error LNK1145: /MERGE created circular link for section '.text'"]
+    );
+    assert_eq!(
+        fails(&["/MERGE:.text=.r", "/MERGE:.r=.text"]),
+        [
+            "LINK : warning LNK4254: section '.text' (60000020) merged into '.r' (40000040) with different attributes",
+            "LINK : warning LNK4254: section '.r' (40000020) merged into '.text' (60000020) with different attributes",
+            "LINK : fatal error LNK1145: /MERGE created circular link for section '.r'",
+        ]
+    );
+    assert_eq!(
+        fails(&["/MERGE:.w=.rsrc"]),
+        ["LINK : fatal error LNK1272: cannot merge '.rsrc' with any section"]
+    );
+    assert_eq!(
+        fails(&["/MERGE:.idata$5=.w"]),
+        [
+            "LINK : fatal error LNK1184: invalid section name '.idata$5' specified in option or directive 'MERGE:.idata$5=.w'"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Uninitialized data (.bss) goes where .data goes, after the inputs'
+/// groups, as link.exe lays it out; merged by name (`/MERGE:.bss=.data`),
+/// it is a group as any, by name: before .data's, its zeros in the file.
+#[test]
+fn uninitialized_data_goes_after_data_unless_merged_by_name() {
+    let dir = scratch("bss-merge");
+    let object = coff(
+        &[
+            code(&[0xC3], &[], false),
+            Section {
+                name: ".data",
+                characteristics: 0xC030_0040,
+                data: vec![7, 0, 0, 0],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+            Section {
+                name: ".bss",
+                characteristics: 0xC030_0080,
+                data: vec![0; 4],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/Brepro",
+        "a.obj",
+    ];
+    let data = |more: &[&str]| {
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        let image = run(&dir, &words).expect("links");
+        let (_, size, rva, raw, _) = sections(&image)
+            .into_iter()
+            .find(|s| s.0 == ".data")
+            .expect(".data");
+        (size, raw, at_rva(&image, rva, 8).to_vec())
+    };
+    let (size, raw, bytes) = data(&[]);
+    assert_eq!((size, raw), (8, 0x200));
+    assert_eq!(bytes[..4], [7, 0, 0, 0]);
+    let (size, _, bytes) = data(&["/MERGE:.bss=.data"]);
+    assert_eq!(size, 8);
+    assert_eq!(bytes, [0, 0, 0, 0, 7, 0, 0, 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A .CRT section in the image (one the CRT's directives didn't merge
+/// into .rdata): link.exe's LNK4210, about the object it came from.
+#[test]
+fn a_crt_section_of_its_own_is_warned_of() {
+    let dir = scratch("crt-section");
+    let object = coff(
+        &[
+            code(&[0xC3], &[], false),
+            Section {
+                name: ".CRT$XCU",
+                characteristics: 0x4030_0040,
+                data: vec![0; 8],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "a.obj",
+    ];
+    assert_eq!(
+        output_lines(&dir, &base),
+        [format!(
+            "{} : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators",
+            input(&dir, "a.obj")
+        )]
+    );
+    let merged: Vec<&str> = base.iter().copied().chain(["/MERGE:.CRT=.rdata"]).collect();
+    assert_eq!(output_lines(&dir, &merged), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}

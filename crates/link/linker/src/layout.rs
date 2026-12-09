@@ -657,6 +657,7 @@ pub fn layout(
     exports: Option<crate::exports::ExportTable>,
     resources: Option<crate::resources::Rsrc>,
     order: &Map<(u32, u32), u32>,
+    plan: &crate::merge::Plan,
 ) -> Layout {
     let config: &Config = &r.config;
     // (/TIME's breakdown of the layout.)
@@ -691,7 +692,7 @@ pub fn layout(
         live = mark(r, &graph, roots, &folded);
         note("mark again");
     }
-    let merges = merges_of(config);
+    let merges = plan.merges.clone();
 
     note("chunks: folds' leaders");
     let mut chunks: Vec<Chunk> = Vec::new();
@@ -1921,19 +1922,46 @@ pub fn layout(
             .map_or(&input[..], |i| &input[..i]);
         base == p.0.0.as_slice()
     };
-    let mut seen_name: Map<Vec<u8>, usize> = Map::default();
-    let mut seen_merged: Map<Vec<u8>, usize> = Map::default();
+    // (Where each name was first met: by the inputs' sections, discarded
+    // ones too, in the link's order, as link.exe makes its sections; the
+    // linker's own after them.)
+    let met: Map<&[u8], usize> = crate::merge::existing(r)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (n, _))| (n, i))
+        .collect();
+    // (A section of the linker's own goes where it was made among the
+    // inputs': after the input sections made before it.)
+    let mut last_met = 0;
+    let mut seen_name: Map<Vec<u8>, (usize, usize)> = Map::default();
+    let mut seen_merged: Map<Vec<u8>, (usize, usize)> = Map::default();
     let mut seen_key: Map<(Vec<u8>, u32), usize> = Map::default();
     for (i, p) in partials.iter().enumerate() {
+        let input = &p.0.1;
+        let base = input
+            .iter()
+            .position(|&b| b == b'$')
+            .map_or(&input[..], |i| &input[..i]);
+        let at = match met.get(base) {
+            Some(&m) => {
+                last_met = last_met.max(m);
+                (m, 0)
+            }
+            None => (last_met, i + 1),
+        };
+        let earliest = |m: &mut Map<Vec<u8>, (usize, usize)>, k: Vec<u8>| {
+            let e = m.entry(k).or_insert(at);
+            *e = (*e).min(at);
+        };
         if own_group(p) {
-            seen_name.entry(p.0.0.clone()).or_insert(i);
+            earliest(&mut seen_name, p.0.0.clone());
             seen_key.entry((p.0.0.clone(), p.0.2)).or_insert(i);
         } else {
-            seen_merged.entry(p.0.0.clone()).or_insert(i);
+            earliest(&mut seen_merged, p.0.0.clone());
         }
     }
     partials.sort_by(|a, b| a.0.cmp(&b.0));
-    const ORDER: &[&[u8]] = &[b".text", b".rdata", b".data", b".pdata", b".tls", b".rsrc"];
+    const ORDER: &[&[u8]] = &[b".bss", b".rdata", b".data", b".pdata", b".tls"];
     // The output sections: each a name and its own groups'
     // characteristics (a group is the section's own when its name is the
     // section's, `$` suffix aside; the rest were merged into it). Sections
@@ -1952,36 +1980,92 @@ pub fn layout(
             out_names.push((out.clone(), Some(*chars), *chars));
         }
     }
-    // (A section of merged groups only: theirs, combined.)
+    // (A section of merged groups only: the attributes a merge made it
+    // with, or link.exe's own section's, or else its groups', combined.)
+    let mut settled: turbonop_hash::Set<Vec<u8>> = turbonop_hash::Set::default();
     for p in &partials {
         let ((out, _, chars), _) = p;
         if !own(p) {
             match out_names.iter_mut().find(|(n, _, _)| n == out) {
-                Some((_, None, c)) => *c |= *chars,
+                Some((n, None, c)) if !settled.contains(n) => *c |= *chars,
                 Some(_) => {}
-                None => out_names.push((out.clone(), None, *chars)),
+                None => {
+                    let made = plan
+                        .made
+                        .iter()
+                        .find(|(n, _)| n == out)
+                        .map(|&(_, c)| c)
+                        .or_else(|| crate::merge::made_by_link(out));
+                    if made.is_some() {
+                        settled.insert(out.clone());
+                    }
+                    out_names.push((out.clone(), None, made.unwrap_or(*chars)));
+                }
             }
         }
     }
-    let rank = |name: &[u8], own: Option<u32>, chars: u32| -> (u32, usize, usize, usize) {
-        let fixed = ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
-        let first = seen_name
-            .get(name)
-            .or_else(|| seen_merged.get(name))
-            .copied()
-            .unwrap_or(usize::MAX);
-        let first_own = own
-            .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
-            .unwrap_or(usize::MAX);
-        let order = if chars & scn::MEM_DISCARDABLE != 0 {
-            2
-        } else if name == b".rsrc" {
-            1
-        } else {
-            0
-        };
-        (order, fixed, first, first_own)
+    // Which output section each partial section goes to: one of its
+    // name whose own groups' attributes are the partial's, or (a group
+    // merged into it) the first of its name.
+    let section_index = |p: &Partial, names: &[(Vec<u8>, Option<u32>, u32)]| {
+        let ((out, _, chars), _) = p;
+        let wanted = if own(p) { Some(*chars) } else { None };
+        names
+            .iter()
+            .position(|(n, k, _)| n == out && (*k == wanted || wanted.is_none()))
     };
+    // Each section's contents: the strongest of everything in it (its
+    // groups', discarded ones' too), as link.exe's merges make them: code
+    // over initialized data over uninitialized data.
+    let mut contents: Vec<u32> = out_names.iter().map(|o| o.2).collect();
+    for p in &partials {
+        if let Some(i) = section_index(p, &out_names) {
+            contents[i] = crate::merge::stronger_contents(contents[i], p.0.2);
+        }
+    }
+    for (o, c) in out_names.iter_mut().zip(contents) {
+        o.2 = (o.2 & !crate::merge::CONTENTS) | c;
+    }
+    let made_rank: Map<&[u8], usize> = plan
+        .made
+        .iter()
+        .enumerate()
+        .map(|(i, (n, _))| (n.as_slice(), i))
+        .collect();
+    // link.exe's order: code, then uninitialized data, then initialized
+    // data (then the resources, then what is discardable); within each,
+    // the sections link.exe makes first (in `ORDER`'s order), then as the
+    // link met them, then those the merges made.
+    let rank =
+        |name: &[u8], own: Option<u32>, chars: u32| -> (u32, u32, usize, (usize, usize), usize) {
+            let fixed = ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
+            let first = match made_rank.get(name) {
+                Some(&i) if !seen_name.contains_key(name) => (usize::MAX / 2, i),
+                _ => seen_name
+                    .get(name)
+                    .or_else(|| seen_merged.get(name))
+                    .copied()
+                    .unwrap_or((usize::MAX, 0)),
+            };
+            let first_own = own
+                .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
+                .unwrap_or(usize::MAX);
+            let order = if chars & scn::MEM_DISCARDABLE != 0 {
+                2
+            } else if name == b".rsrc" {
+                1
+            } else {
+                0
+            };
+            let kind = if chars & scn::CNT_CODE != 0 {
+                0
+            } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
+                1
+            } else {
+                2
+            };
+            (order, kind, fixed, first, first_own)
+        };
     out_names.sort_by_key(|(n, k, c)| rank(n, *k, *c));
     let sections_keys: Vec<(Vec<u8>, Option<u32>)> =
         out_names.iter().map(|(n, k, _)| (n.clone(), *k)).collect();
@@ -2010,6 +2094,24 @@ pub fn layout(
                 .unwrap_or(0)
         })
         .collect();
+    // The groups that went by link.exe's own merge of uninitialized data
+    // to where .data goes (by their input names): after the rest.
+    let tail_groups: turbonop_hash::Set<&[u8]> = match plan.bss_follows {
+        Some(i) => {
+            let without: Vec<(Vec<u8>, Vec<u8>)> = merges
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, m)| m.clone())
+                .collect();
+            partials
+                .iter()
+                .filter(|p| p.0.0 != b".bss" && output_name(&p.0.1, &without) == b".bss")
+                .map(|p| p.0.1.as_slice())
+                .collect()
+        }
+        None => turbonop_hash::Set::default(),
+    };
     for (i, s) in sections.iter_mut().enumerate() {
         let mut mine: Vec<&Partial> = partials
             .iter()
@@ -2034,13 +2136,15 @@ pub fn layout(
                 }
             };
             let (ia, ib) = (&a.0.1, &b.0.1);
-            // Uninitialized data (.bss) after the rest, as it is laid out.
-            let bss = |p: &Partial| p.0.2 & scn::CNT_UNINITIALIZED_DATA != 0;
-            (bss(a), rank(ia), ia).cmp(&(bss(b), rank(ib), ib))
+            // Uninitialized data (.bss) that went where .data went, after
+            // the rest, as it is laid out; the rest by name.
+            let tail = |p: &Partial| tail_groups.contains(p.0.1.as_slice());
+            (tail(a), rank(ia), ia).cmp(&(tail(b), rank(ib), ib))
         });
         // The export directory, as link.exe places it: after the inputs'
         // groups, among the last ones by name (after .didat$, before
-        // .idata$, before uninitialized data), and its own .rdata$voltmd and
+        // .idata$; after uninitialized data that went where .data went),
+        // and its own .rdata$voltmd and
         // .rdata$zzzdbg then each go before the first group that sorts after
         // them: a DLL without imports or unwind data has .rdata, .edata,
         // .rdata$voltmd; with unwind data, .rdata, .rdata$voltmd,
@@ -2053,18 +2157,12 @@ pub fn layout(
                 mine.into_iter().partition(|p| late(p));
             let tail = |p: &Partial| {
                 let i = p.0.1.as_slice();
-                (i.starts_with(b".idata$") && i != b".idata$5")
-                    || i.starts_with(b".didat$")
-                    || p.0.2 & scn::CNT_UNINITIALIZED_DATA != 0
+                (i.starts_with(b".idata$") && i != b".idata$5") || i.starts_with(b".didat$")
             };
             // (Among the last groups by name: after .didat$, before .idata$.)
             let cut = rest
                 .iter()
-                .position(|p| {
-                    tail(p)
-                        && (p.0.1.as_slice() > b".edata".as_slice()
-                            || p.0.2 & scn::CNT_UNINITIALIZED_DATA != 0)
-                })
+                .position(|p| tail(p) && p.0.1.as_slice() > b".edata".as_slice())
                 .unwrap_or(rest.len());
             let mut order: Vec<&Partial> = rest[..cut].to_vec();
             order.push(edata);
@@ -2079,19 +2177,9 @@ pub fn layout(
             mine = order;
         }
         s.groups = mine.iter().map(|p| (p.0.1.clone(), p.1.clone())).collect();
-        let (init, uninit): (Vec<u32>, Vec<u32>) = mine
-            .iter()
-            .flat_map(|p| p.1.iter().copied())
-            .partition(|&c| !chunks[c as usize].uninitialized);
-        s.chunks = init;
-        s.chunks.extend(uninit);
-        // A section with only uninitialized data is uninitialized.
-        if s.chunks.iter().all(|&c| chunks[c as usize].uninitialized) {
-            s.characteristics =
-                (s.characteristics & !scn::CNT_INITIALIZED_DATA) | scn::CNT_UNINITIALIZED_DATA;
-        } else {
-            s.characteristics &= !scn::CNT_UNINITIALIZED_DATA;
-        }
+        // (In the groups' order: uninitialized data among the rest takes
+        // room in the file too, as link.exe lays it out.)
+        s.chunks = mine.iter().flat_map(|p| p.1.iter().copied()).collect();
     }
     // The COFF groups' list: each section's groups, each 8 bytes and its
     // name (NUL-terminated, to 4 bytes), after a 4-byte signature. Its
@@ -2489,6 +2577,28 @@ fn initializer_rooms_of(l: &Layout, s: &OutputSection, percent: u32) -> Vec<(u32
         out.push((c, align_up(room, 8)));
     }
     out
+}
+
+impl Layout {
+    /// The function table (`.pdata`): its section (by index), its RVA and
+    /// its size. Its own section, or where `/MERGE` put its group.
+    pub fn function_table(&self) -> Option<(usize, u32, u32)> {
+        if let Some(i) = self.sections.iter().position(|s| s.name == b".pdata") {
+            let s = &self.sections[i];
+            return Some((i, s.rva, s.virtual_size));
+        }
+        self.sections.iter().enumerate().find_map(|(i, s)| {
+            let (_, chunks) = s.groups.iter().find(|(g, _)| g == b".pdata")?;
+            let mut chunks = chunks.iter().map(|&c| &self.chunks[c as usize]);
+            let first = chunks.next()?;
+            let end = chunks
+                .map(|c| c.rva + c.size)
+                .max()
+                .unwrap_or(0)
+                .max(first.rva + first.size);
+            Some((i, first.rva, end - first.rva))
+        })
+    }
 }
 
 impl Layout {

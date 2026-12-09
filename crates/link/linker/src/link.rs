@@ -172,30 +172,28 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         &std::process::id().to_le_bytes(),
     ]);
     let mut out = Outcome::default();
-    // The `.def` file: read now (it sets options), its messages said in
-    // the exports pass, first, as link.exe reads it there: LNK1104 if it
-    // can't be read, LNK1118 if it can't be parsed (either ending the link
-    // there, after the objects' own messages).
+    // The `.def` file (named in messages as given): read now (it sets
+    // options), its messages said in the exports pass, first, as link.exe
+    // reads it there: LNK1104 if it can't be read; its own (see
+    // [`exports::parse_def`]), a fatal one ending the link there, after
+    // the objects' own messages.
     let mut def_messages = Vec::new();
-    if let Some(def) = config.def.clone() {
+    let def_name = config.def.as_ref().map(|d| d.display().to_string());
+    if let (Some(def), Some(shown)) = (config.def.clone(), &def_name) {
         match std::fs::read(&def) {
             Err(_) => def_messages.push(LinkError::error(
                 1104,
-                format!("cannot open file '{}'", def.display()),
+                format!("cannot open file '{shown}'"),
             )),
-            Ok(b) => match exports::parse_def(&crate::args::decode_text(&b)) {
-                Ok(d) => exports::apply_def(&mut config, &d),
-                Err(m) => {
-                    def_messages.push(LinkError::error(1118, format!("{}: {m}", def.display())));
+            Ok(b) => {
+                let (d, messages) = exports::parse_def(&crate::args::decode_text(&b), shown);
+                if messages.iter().all(|m| m.warning) {
+                    exports::apply_def(&mut config, &d);
                 }
-            },
+                def_messages.extend(messages);
+            }
         }
     }
-    // (Each export's name once: LNK4197 for one given again otherwise.)
-    let def_name = config
-        .def
-        .as_ref()
-        .map(|d| crate::resolve::shown_name(&d.display().to_string()));
     // (Said in the exports pass: the .def file's, then the command line's
     // /EXPORTs' own, then theirs given again.)
     let (def_repeated, options_repeated) = exports::settle(&mut config, def_name.as_deref());
@@ -410,19 +408,24 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             roots.push(g);
         }
     }
-    let export_table =
-        match export_table(&resolved.config, &resolved.names, &resolved.globals, &path) {
-            Ok(t) => t,
-            Err(m) => {
-                out.diagnostics.push(LinkError {
-                    code: 1120,
-                    message: m,
-                    warning: false,
-                    source: None,
-                });
-                return out;
-            }
-        };
+    let export_table = match export_table(
+        &resolved.config,
+        &resolved.names,
+        &resolved.globals,
+        &path,
+        resolved.config.force_unresolved,
+    ) {
+        Ok(t) => t,
+        Err(m) => {
+            out.diagnostics.push(LinkError {
+                code: 1120,
+                message: m,
+                warning: false,
+                source: None,
+            });
+            return out;
+        }
+    };
     // /SAFESEH (x86): an object not compatible with it, LNK2026 each (in
     // the order they were loaded), then LNK1281, as link.exe says them.
     if resolved.config.safe_seh == Some(true) && resolved.config.target_machine().is_x86() {
@@ -1400,10 +1403,10 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if let Some(t) = &layout.exports {
         match write_export_files(&resolved.config, t, &path) {
             Ok(note) => {
-                if let Some(note) = note {
-                    let at = resolved.creating_library_at.min(out.diagnostics.len());
-                    out.diagnostics.insert(at, LinkError::note(note));
-                }
+                let at = resolved.creating_library_at.min(out.diagnostics.len());
+                let differs = export_object_out_differs(&resolved.config, &path);
+                out.diagnostics
+                    .splice(at..at, note.map(LinkError::note).into_iter().chain(differs));
                 lap("import library and export object", &mut out);
             }
             Err(e) => {
@@ -1416,13 +1419,18 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     out
 }
 
-/// The export directory's plan, if the image exports anything.
+/// The export directory's plan, if the image exports anything; with
+/// `unresolved_too`, an export whose symbol is unresolved has none (its
+/// target `u32::MAX`), for the import library and export object of a link
+/// that failed.
 pub(crate) fn export_table(
     config: &crate::config::Config,
     names: &turbonop_hash::Names<'static, u32>,
     globals: &[resolve::Global],
     path: &std::path::Path,
+    unresolved_too: bool,
 ) -> Result<Option<exports::ExportTable>, String> {
+    // (A .def file makes one, its exports or none, as link.exe's.)
     if config.exports.is_empty() && config.def.is_none() {
         return Ok(None);
     }
@@ -1442,6 +1450,7 @@ pub(crate) fn export_table(
         } else {
             match names.get(target.as_bytes()) {
                 Some(&g) if globals[g as usize].def != resolve::Def::Undefined => g,
+                _ if unresolved_too => u32::MAX,
                 _ => return Err(format!("unresolved external symbol {target} (an export)")),
             }
         });
@@ -1458,6 +1467,61 @@ pub(crate) fn export_table(
         targets,
         dll_name,
     }))
+}
+
+/// link.exe's line about the import library and export object of the
+/// image at `path` ("   Creating library ..."), if it makes either.
+pub(crate) fn creating_library(
+    c: &crate::config::Config,
+    path: &std::path::Path,
+) -> Option<String> {
+    let lib_path = c
+        .implib
+        .clone()
+        .unwrap_or_else(|| path.with_extension("lib"));
+    match (!c.no_implib, !c.no_exp) {
+        (true, true) => Some(format!(
+            "   Creating library {} and object {}",
+            lib_path.display(),
+            lib_path.with_extension("exp").display()
+        )),
+        (true, false) => Some(format!("   Creating library {}", lib_path.display())),
+        (false, true) => Some(format!(
+            "   Creating object {}",
+            lib_path.with_extension("exp").display()
+        )),
+        (false, false) => None,
+    }
+}
+
+/// link.exe's LNK4070, said after its line about the import library: the
+/// export object it makes names the .def file's `LIBRARY` or `NAME` (its
+/// extension added) as its `/OUT:`, which, when it isn't the image's file
+/// name (in any case), it ignores.
+pub(crate) fn export_object_out_differs(
+    c: &crate::config::Config,
+    path: &std::path::Path,
+) -> Option<LinkError> {
+    let name = c.library_name.as_ref()?;
+    let file = path.file_name()?.to_string_lossy();
+    if name.eq_ignore_ascii_case(&file) {
+        return None;
+    }
+    let exp = c
+        .implib
+        .clone()
+        .unwrap_or_else(|| path.with_extension("lib"))
+        .with_extension("exp");
+    Some(
+        LinkError::warning(
+            4070,
+            format!(
+                "/OUT:{name} directive in .EXP differs from output filename '{}'; ignoring directive",
+                path.display()
+            ),
+        )
+        .about(&exp.display().to_string()),
+    )
 }
 
 /// Writes the import library (unless /NOIMPLIB) and the export object
@@ -1506,20 +1570,7 @@ pub(crate) fn write_export_files(
             source: None,
         });
     }
-    // link.exe's line about them.
-    let note = match (!c.no_implib, !c.no_exp) {
-        (true, true) => Some(format!(
-            "   Creating library {} and object {}",
-            lib_path.display(),
-            lib_path.with_extension("exp").display()
-        )),
-        (true, false) => Some(format!("   Creating library {}", lib_path.display())),
-        (false, true) => Some(format!(
-            "   Creating object {}",
-            lib_path.with_extension("exp").display()
-        )),
-        (false, false) => None,
-    };
+    let note = creating_library(c, path);
     // The export object beside it (link.exe's .exp), unless /NOEXP.
     if !c.no_exp {
         let exp_path = lib_path.with_extension("exp");

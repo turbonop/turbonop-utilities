@@ -2369,11 +2369,19 @@ pub fn layout(
     // Empty sections aren't written (the loader refuses a section of no
     // size).
     sections.retain(|s| s.chunks.iter().any(|&c| chunks[c as usize].size > 0));
-    // `/SECTION` attributes.
+    // `/SECTION` attributes, as link.exe 14.52 gives them: read, write or
+    // execute given are the section's access, those alone (`.data,E`:
+    // execute only); the others are added.
+    const ACCESS: u32 = 0x4000_0000 | 0x8000_0000 | 0x2000_0000;
     for a in &config.sections {
         // (Every section of the name, as link.exe sets them.)
         for s in sections.iter_mut().filter(|s| s.name == a.name.as_bytes()) {
-            s.characteristics = (s.characteristics | a.set) & !a.clear;
+            let kept = if a.set & ACCESS == 0 {
+                s.characteristics
+            } else {
+                s.characteristics & !ACCESS
+            };
+            s.characteristics = (kept | a.set) & !a.clear;
         }
     }
 

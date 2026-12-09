@@ -6175,7 +6175,8 @@ fn exports_are_link_exes() {
     assert_eq!(
         with(&words),
         [
-            repeated("o.def", "f"),
+            // (Named as given, its directory too.)
+            repeated(&input(&dir, "o.def"), "f"),
             repeated("LINK", "f"),
             repeated("LINK", "f")
         ]
@@ -7535,5 +7536,157 @@ fn a_def_file_makes_exports_even_of_nothing() {
         let _ = std::fs::remove_file(dir.join("out.lib"));
         let _ = std::fs::remove_file(dir.join("out.exp"));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How link.exe 14.52's exports pass ends a link, and what it leaves:
+/// - A fatal error there (an export unresolved, an ordinal given twice, a
+///   `.def` file it can't read or parse) leaves the image it opened there,
+///   empty; no import library. /FORCE:UNRESOLVED doesn't let an export's
+///   unresolved symbol through.
+/// - An ordinal given twice is LNK1121, after the line about the import
+///   library.
+/// - An export whose symbol has an `@` (decorated) is the export object's
+///   reference: unresolved, it is said after the objects', about the
+///   `.exp`, with a hint of the name undecorated if that is defined; the
+///   import library is still written, and /FORCE:UNRESOLVED exports it
+///   with no address.
+/// - The `.def` file's `NAME` or `LIBRARY`, unlike the image's name, is
+///   LNK4070 after the line about the import library.
+#[test]
+fn the_exports_pass_ends_the_link_as_link_exes() {
+    let dir = scratch("exports-pass-ends");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(dir.join("f.obj"), defining("f")).unwrap();
+    let out = input(&dir, "out.dll");
+    let lib = input(&dir, "out.lib");
+    let exp = input(&dir, "out.exp");
+    let creating = format!("   Creating library {lib} and object {exp}");
+    let def = input(&dir, "x.def");
+    let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "e.obj", "f.obj"];
+    // The lines, the image's size (if any) and whether the import library
+    // was written.
+    let lines = |more: &[&str], text: Option<&str>| {
+        for f in ["out.dll", "out.lib", "out.exp"] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let mut words: Vec<&str> = base.iter().chain(more).copied().collect();
+        let def_word = format!("/DEF:{def}");
+        if let Some(t) = text {
+            std::fs::write(dir.join("x.def"), t).unwrap();
+            words.push(&def_word);
+        }
+        let lines = output_lines(&dir, &words);
+        let image = std::fs::metadata(dir.join("out.dll")).ok().map(|m| m.len());
+        (lines, image, dir.join("out.lib").exists())
+    };
+    assert_eq!(
+        lines(&["/EXPORT:e,@3", "/EXPORT:f,@3"], None),
+        (
+            vec![
+                creating.clone(),
+                "LINK : fatal error LNK1121: duplicate ordinal number '3'".to_owned(),
+            ],
+            Some(0),
+            false
+        )
+    );
+    assert_eq!(
+        lines(&[], Some("EXPORTS\n e @4\n f @4\n")),
+        (
+            vec![
+                creating.clone(),
+                format!("{def} : fatal error LNK1121: duplicate ordinal number '4'"),
+            ],
+            Some(0),
+            false
+        )
+    );
+    assert_eq!(
+        lines(&["/FORCE:UNRESOLVED", "/EXPORT:nope"], None),
+        (
+            vec![
+                "LINK : error LNK2001: unresolved external symbol nope".to_owned(),
+                format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+            ],
+            Some(0),
+            false
+        )
+    );
+    assert_eq!(
+        lines(&[], Some("EXPORTS\n e @0\n")),
+        (
+            vec![format!(
+                "{def}(2) : fatal error LNK1119: invalid ordinal number '0'"
+            )],
+            Some(0),
+            false
+        )
+    );
+    let hint = "  Hint on symbols that are defined and could potentially match:".to_owned();
+    assert_eq!(
+        lines(&["/EXPORT:f@8"], Some("EXPORTS\n e@4\n _e@4\n")),
+        (
+            vec![
+                creating.clone(),
+                "out.exp : error LNK2001: unresolved external symbol _e@4".to_owned(),
+                "out.exp : error LNK2001: unresolved external symbol e@4".to_owned(),
+                hint.clone(),
+                "    e".to_owned(),
+                "out.exp : error LNK2001: unresolved external symbol f@8".to_owned(),
+                hint.clone(),
+                "    f".to_owned(),
+                format!("{out} : fatal error LNK1120: 3 unresolved externals"),
+            ],
+            None,
+            true
+        )
+    );
+    let (forced, image, _) = lines(&["/FORCE:UNRESOLVED", "/EXPORT:e@4"], None);
+    assert_eq!(
+        forced,
+        [
+            creating.clone(),
+            "out.exp : error LNK2001: unresolved external symbol e@4".to_owned(),
+            hint.clone(),
+            "    e".to_owned(),
+            format!(
+                "{out} : warning LNK4088: image being generated due to /FORCE option; image may not run"
+            ),
+        ]
+    );
+    assert!(image.is_some_and(|n| n > 0));
+    assert_eq!(
+        lines(&[], Some("NAME other\nEXPORTS\n e\n")).0,
+        [
+            creating.clone(),
+            format!(
+                "out.exp : warning LNK4070: /OUT:other.exe directive in .EXP differs from output filename '{out}'; ignoring directive"
+            ),
+        ]
+    );
+    assert_eq!(
+        lines(&[], Some("LIBRARY OUT.DLL\nEXPORTS\n e\n")).0,
+        [creating]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `.def` file with no exports still makes link.exe's export table (no
+/// address table: `AddressOfFunctions` 0), import library and export
+/// object.
+#[test]
+fn an_empty_def_file_makes_an_empty_export_table() {
+    let dir = scratch("empty-def");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(dir.join("x.def"), "; nothing\n").unwrap();
+    let def = format!("/DEF:{}", input(&dir, "x.def"));
+    let image = run(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY", &def, "e.obj"]).unwrap();
+    let (rva, size) = directory(&image, 0);
+    assert!(rva != 0 && size >= 40);
+    let d = at_rva(&image, rva, 40);
+    assert_eq!(u32_at(d, 20), 0, "NumberOfFunctions");
+    assert_eq!(u32_at(d, 28), 0, "AddressOfFunctions");
+    assert!(dir.join("out.lib").exists() && dir.join("out.exp").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

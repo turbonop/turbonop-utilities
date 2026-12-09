@@ -235,6 +235,9 @@ pub struct Export {
     pub noname: bool,
     /// `DATA`.
     pub data: bool,
+    /// A `.def` file's `CONSTANT` (obsolete: LNK4087): imported as a
+    /// constant (`IMPORT_OBJECT_CONST`), its name and `__imp_` both.
+    pub constant: bool,
     /// `PRIVATE`: not in the import library.
     pub private: bool,
     /// `EXPORTAS`, the name it is exported as (ARM64EC, and since 17.x
@@ -299,6 +302,7 @@ impl Export {
             ordinal: None,
             noname: false,
             data: false,
+            constant: false,
             private: false,
             export_as: None,
             symbol: None,
@@ -398,8 +402,9 @@ impl SectionAttributes {
                     }
                     'D' => 0x0200_0000, // discardable
                     'E' => 0x2000_0000, // execute
-                    'K' => 0x0400_0000, // not cached
-                    'P' => 0x0800_0000, // not paged
+                    // (Not cached and not paged: taken, and nothing done,
+                    // as link.exe 14.52 does.)
+                    'K' | 'P' => 0,
                     'R' => 0x4000_0000, // read
                     'S' => 0x1000_0000, // shared
                     'W' => 0x8000_0000, // write
@@ -1675,11 +1680,16 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                 }
             }
         }
-        "stack" => match value.and_then(parse_sizes) {
-            Some(s) => c.stack = s,
-            None => bad_number(d),
-        },
-        "heap" => match value.and_then(parse_sizes) {
+        // (A commit larger than the reserve: LNK1229, as link.exe's.)
+        "stack" | "heap" => match value.and_then(parse_sizes) {
+            Some((reserve, Some(commit))) if commit > reserve => d.push(Diagnostic::Fatal(
+                1229,
+                format!(
+                    "Commit size greater than reserve size in '/{}'",
+                    name.to_ascii_uppercase()
+                ),
+            )),
+            Some(s) if name == "stack" => c.stack = s,
             Some(s) => c.heap = s,
             None => bad_number(d),
         },

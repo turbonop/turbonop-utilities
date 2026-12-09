@@ -2444,19 +2444,18 @@ same but for the PDB's GUID, age, and name.
     Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
-  - The `.def` file's grammar and messages as link.exe's: a syntax error
-    is `x.def(4) : fatal error LNK1118: syntax error in 'x' statement`
-    (an export line `BOGUS x`), after the lines before it have said their
-    LNK4197s; turbonop-link says `LINK : fatal error LNK1118: x.def:
-    unknown export attribute 'x'`, before them. Probe each statement's
-    errors (LIBRARY, NAME, HEAPSIZE, STACKSIZE, SECTIONS, VERSION,
-    EXPORTS' attributes) and link.exe's warnings for the ones it ignores.
   - `/VERBOSE:NOTHING` is LNK1117 for link.exe; turbonop-link takes it.
     Check `/VERBOSE`'s values (and other options' values) as link.exe
     does.
-  - On LNK1120 for an export, and its fatal export errors, link.exe leaves
-    an empty image (and with `/DEBUG` an `.ilk` and a `.pdb`); turbonop-link
-    leaves nothing, as link.exe does for other LNK1120s.
+  - When the exports pass ends the link, link.exe leaves the image empty
+    (as turbonop-link now does) and, with `/DEBUG`, an `.ilk` and a
+    `.pdb`; turbonop-link leaves neither. Probe what they hold.
+  - link.exe's .def probes (218 cases, scratch `probe.py`) cover x64 DLLs
+    only: check `NAME` for an EXE, x86's decorated names (`_f@4` with
+    `/EXPORT:f`), and the `.def`'s `BASE=` against `/BASE`.
+  - link.exe's "Hint on symbols that are defined and could potentially
+    match" for unresolved symbols other than an export's `@` names
+    (turbonop-link says it only for those).
   - Odd values: `/EXPORT:f,=` (link.exe exports `f,` wanting `=`?);
     LNK4051's rule for trailing empty fields is inferred from probes.
   - The map's statics for a forwarder (the `.exp`'s static named for the

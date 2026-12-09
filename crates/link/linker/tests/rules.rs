@@ -6226,3 +6226,53 @@ fn exports_are_link_exes() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// link.exe 14.52's unresolved symbols, line for line: what the command
+/// line wants first (the `/INCLUDE`s in order, then the entry point), a
+/// line for each object that refers to it (LNK2001), or the link's if none
+/// does; then the rest by first reference, each followed by a line for
+/// each other object that refers to it (LNK2001, though from a function),
+/// in the objects' order. LNK1120 counts symbols.
+#[test]
+fn every_object_that_refers_to_an_unresolved_symbol_is_said() {
+    let dir = scratch("unresolved-objects");
+    // fa calls alpha; fb calls alpha and beta.
+    let a = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("fa", 1), Sym("alpha", 0)],
+    );
+    let b = object(
+        &[0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4), (6, 2, 4)],
+        &[Sym("fb", 1), Sym("alpha", 0), Sym("beta", 0)],
+    );
+    std::fs::write(dir.join("a.obj"), a).unwrap();
+    std::fs::write(dir.join("b.obj"), b).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:fa",
+            "/SUBSYSTEM:CONSOLE",
+            "/INCLUDE:fb",
+            "/INCLUDE:beta",
+            "/INCLUDE:gamma",
+            "a.obj",
+            "b.obj",
+        ],
+    );
+    let out = input(&dir, "out.img");
+    assert_eq!(
+        lines,
+        [
+            "b.obj : error LNK2001: unresolved external symbol beta".to_owned(),
+            "LINK : error LNK2001: unresolved external symbol gamma".to_owned(),
+            "a.obj : error LNK2019: unresolved external symbol alpha referenced in function fa"
+                .to_owned(),
+            "b.obj : error LNK2001: unresolved external symbol alpha".to_owned(),
+            format!("{out} : fatal error LNK1120: 3 unresolved externals"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

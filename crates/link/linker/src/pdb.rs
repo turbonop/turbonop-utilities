@@ -2232,6 +2232,14 @@ pub fn build(
         debug_streams.extend(xdata.map(|x| (debug_stream::XDATA, x)));
         debug_streams.extend(pdata.map(|p| (debug_stream::PDATA, p)));
     }
+    // (`/PDBINJECT:MAPFILE`: the map, as `/MAP` writes it, compressed.)
+    let named_streams = if r.config.pdb_inject_map {
+        let path = crate::link::output_path(&r.config).unwrap_or_default();
+        let text = image.map_stamped(image.time_stamp(), &path);
+        vec![("/CompressedMapFile".to_owned(), compressed_map(&text))]
+    } else {
+        Vec::new()
+    };
     lap("the debug streams");
     // A PDB written whole over one already there is that one's next age,
     // as link.exe writes it: its age and one, and its GUID (but with
@@ -2261,6 +2269,7 @@ pub fn build(
         ec_names,
         new_fpo,
         debug_streams,
+        named_streams,
         gsi_update,
         file_info: None,
     };
@@ -3359,6 +3368,7 @@ pub fn build_patch(
             ec_names,
             new_fpo,
             debug_streams: Vec::new(),
+            named_streams: Vec::new(),
             gsi_update: None,
             file_info: kept_files,
         };
@@ -3437,6 +3447,7 @@ pub fn build_patch(
         ec_names,
         new_fpo,
         debug_streams: Vec::new(),
+        named_streams: Vec::new(),
         gsi_update: Some(gsi_update),
         file_info: kept_files,
     };
@@ -3459,6 +3470,23 @@ pub fn build_patch(
         gsi_changes: Some((touched, shared)),
         servers,
     })
+}
+
+/// `/PDBINJECT:MAPFILE`'s stream, as link.exe 14.52 writes it: a 32-byte
+/// header (`SLPM`, version 1, algorithm 1 (zstd), its size, then the
+/// compressed and the whole sizes, u64 each), then the map as a zstd frame.
+fn compressed_map(text: &[u8]) -> Vec<u8> {
+    let frame =
+        ruzstd::encoding::compress_to_vec(text, ruzstd::encoding::CompressionLevel::Fastest);
+    let mut out = Vec::with_capacity(32 + frame.len());
+    out.extend_from_slice(b"SLPM");
+    for v in [1u32, 1, 32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&(frame.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    out.extend_from_slice(&frame);
+    out
 }
 
 #[cfg(test)]

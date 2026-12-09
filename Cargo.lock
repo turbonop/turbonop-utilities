@@ -1341,6 +1341,7 @@ dependencies = [
 name = "turbonop-linker"
 version = "0.0.7"
 dependencies = [
+ "ruzstd",
  "sha2",
  "turbonop-archive",
  "turbonop-codeview",

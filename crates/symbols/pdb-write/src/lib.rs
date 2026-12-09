@@ -55,6 +55,9 @@ pub struct Input {
     /// ([`dbi::debug_stream`]'s `FIXUP`, `XDATA`, `PDATA`...) and bytes;
     /// numbered after the modules' streams.
     pub debug_streams: Vec<(usize, Vec<u8>)>,
+    /// Named streams (the info stream's map names them: `/CompressedMapFile`
+    /// ...), numbered after the debug streams.
+    pub named_streams: Vec<(String, Vec<u8>)>,
     /// For an update ([`update`]): the globals and publics as changes to
     /// the last PDB's, made by the linker, rather than from `publics` and
     /// `globals` (which are then empty).
@@ -469,6 +472,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         ec_names,
         new_fpo,
         debug_streams,
+        named_streams,
         gsi_update: _,
         file_info,
     } = input;
@@ -523,7 +527,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         debug[dbi::debug_stream::NEW_FPO] = n16(stream::NEW_FPO);
     }
     let first_debug = stream::FIRST_MODULE + module_streams.len();
-    let debug_streams: Vec<Vec<u8>> = debug_streams
+    let mut debug_streams: Vec<Vec<u8>> = debug_streams
         .into_iter()
         .enumerate()
         .map(|(k, (slot, bytes))| {
@@ -531,6 +535,12 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
             bytes
         })
         .collect();
+    // (The named ones after them, in the info stream's map with `/names`.)
+    let mut named = vec![("/names".to_owned(), u32::from(n16(stream::NAMES)))];
+    for (name, bytes) in named_streams {
+        named.push((name, crate::n32(first_debug + debug_streams.len())));
+        debug_streams.push(bytes);
+    }
     let dbi = dbi::dbi_stream(
         dbi::Header {
             age,
@@ -551,7 +561,10 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         signature,
         age,
         guid,
-        &[("/names", u32::from(n16(stream::NAMES)))],
+        &named
+            .iter()
+            .map(|(n, s)| (n.as_str(), *s))
+            .collect::<Vec<_>>(),
     );
     lap("dbi, names, info");
     Parts {

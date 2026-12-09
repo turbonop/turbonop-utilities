@@ -256,6 +256,9 @@ pub struct Layout {
     /// in it (COMDAT or not; not an assembler's, whose symbols have no
     /// type) and import thunks.
     pub padded: turbonop_hash::Set<u32>,
+    /// `/EXPORTPADMIN`: the bytes before each exported function's chunk
+    /// (with `/FUNCTIONPADMIN` too, the larger).
+    pub export_pads: Map<u32, u32>,
     /// Each group's start (by its first chunk), where it isn't its first
     /// chunk's: padding before that chunk is the group's.
     pub group_starts: Map<u32, u32>,
@@ -1649,7 +1652,9 @@ pub fn layout(
     let is64 = config.machine.is_none_or(crate::config::Machine::is_64);
     // (In every 64-bit image, load configuration or not: link.exe writes it
     // for an object with no CRT and /NODEFAULTLIB too.)
-    if is64 {
+    // (Not with /EMITVOLATILEMETADATA:NO: the load configuration's pointer
+    // then 0.)
+    if is64 && config.emit_volatile_metadata {
         add(
             b".rdata$voltmd",
             data_ro,
@@ -2133,6 +2138,7 @@ pub fn layout(
         headers_size: 0,
         optional_size: optional,
         padded: turbonop_hash::Set::default(),
+        export_pads: Map::default(),
         group_starts: Map::default(),
         // (link.exe's default: 6 bytes on x64, 5 on x86.)
         slack: Room::default(),
@@ -2187,6 +2193,39 @@ pub fn layout(
             };
             if pad {
                 l.padded.insert(crate::n32(i));
+            }
+        }
+    }
+    // /EXPORTPADMIN: padding before each exported function's code (6 bytes
+    // on x64 without a number, as /FUNCTIONPADMIN's), then its alignment.
+    if let Some(n) = config.export_pad_min {
+        let pad = match n {
+            0 if optional == 240 => 6,
+            0 => 5,
+            n => n,
+        };
+        for e in config.exports.iter().filter(|e| !e.data) {
+            let name = e.internal.as_deref().unwrap_or(&e.name);
+            let Some(&g) = r.names.get(name.as_bytes()) else {
+                continue;
+            };
+            let Def::Section { file, section, .. } = r.globals[g as usize].def else {
+                continue;
+            };
+            let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
+                continue;
+            };
+            let code = object
+                .sections
+                .get(section as usize)
+                .is_some_and(|s| s.characteristics & scn::MEM_EXECUTE != 0);
+            if let Some(&c) = l
+                .section_chunks
+                .get(file as usize)
+                .and_then(|v| v.get(section as usize))
+                .filter(|&&c| code && c != u32::MAX)
+            {
+                l.export_pads.insert(c, pad);
             }
         }
     }
@@ -2730,12 +2769,18 @@ impl Layout {
             // function, a funclet, an import thunk), then its alignment.
             for &c in &s.chunks {
                 let group_align = group_start.get(&c).copied().unwrap_or(1);
-                if self.function_pad > 0 && self.padded.contains(&c) {
+                let pad = if self.padded.contains(&c) {
+                    self.function_pad
+                } else {
+                    0
+                }
+                .max(self.export_pads.get(&c).copied().unwrap_or(0));
+                if pad > 0 {
                     // The group starts before the padding, aligned.
                     if group_start.contains_key(&c) {
                         self.group_starts.insert(c, rva + align_up(at, group_align));
                     }
-                    at += self.function_pad;
+                    at += pad;
                 }
                 let chunk = &mut self.chunks[c as usize];
                 at = align_up(at, chunk.align.max(group_align));

@@ -581,6 +581,18 @@ pub struct Config {
     pub dependent_load_flag: Option<u16>,
     /// `/FUNCTIONPADMIN`: bytes before each function, if given.
     pub function_pad_min: Option<u32>,
+    /// `/EXPORTPADMIN`: bytes before each exported function, if given (0:
+    /// the machine's default).
+    pub export_pad_min: Option<u32>,
+    /// `/EMITVOLATILEMETADATA` (the default; `:NO`): the load
+    /// configuration's volatile metadata, in a 64-bit image.
+    pub emit_volatile_metadata: bool,
+    /// `/FASTFAIL` (link.exe changes nothing for it in an image of native
+    /// code that we have found).
+    pub fast_fail: bool,
+    /// `/PDBINJECT:MAPFILE`: the map, compressed, in the PDB (its
+    /// `/CompressedMapFile` stream), `/MAP` or not.
+    pub pdb_inject_map: bool,
     /// `/SAFESEH`; `None`: the default.
     pub safe_seh: Option<bool>,
     /// `/STUB`.
@@ -744,6 +756,10 @@ impl Default for Config {
             delay_nobind: false,
             dependent_load_flag: None,
             function_pad_min: None,
+            export_pad_min: None,
+            emit_volatile_metadata: true,
+            fast_fail: false,
+            pdb_inject_map: false,
             safe_seh: None,
             stub: None,
             swap_run_cd: false,
@@ -1565,6 +1581,20 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         {
             Some(n) => c.dependent_load_flag = Some(n),
             None => bad(d),
+        },
+        "exportpadmin" => match value {
+            None => c.export_pad_min = Some(0),
+            Some(v) => match parse_number(v).and_then(|n| u32::try_from(n).ok()) {
+                Some(n) => c.export_pad_min = Some(n),
+                None => bad_number(d),
+            },
+        },
+        "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
+        "fastfail" => flag!(c.fast_fail),
+        // (Its one value: MAPFILE.)
+        "pdbinject" => match value {
+            Some(v) if v.eq_ignore_ascii_case("mapfile") => c.pdb_inject_map = true,
+            _ => bad(d),
         },
         "functionpadmin" => match value {
             None => c.function_pad_min = Some(0),

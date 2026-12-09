@@ -610,3 +610,82 @@ fn incremental_ruled_out() {
     assert!(config("/INCREMENTAL /INCREMENTAL:NO /OPT:REF").1.is_empty());
     assert!(config("/INCREMENTAL /OPT:LBR /FIXED").1.is_empty());
 }
+
+/// Options checked against each other, and values link.exe reads its own
+/// way (link.exe 14.52's diagnostics, probed).
+#[test]
+fn options_checked_as_link_exe_checks_them() {
+    // (Options accepted and ignored aside.)
+    let one = |line: &str| {
+        let mut d = config(line).1;
+        d.retain(|d| !matches!(d, Diagnostic::Ignored(_)));
+        d
+    };
+    let fatal = |code: u32, m: &str| vec![Diagnostic::Fatal(code, m.into())];
+    let syntax = |o: &str| fatal(1117, &format!("syntax error in option '{o}'"));
+    let number = |o: &str| fatal(1147, &format!("invalid number specified with option '{o}'"));
+    assert_eq!(
+        one("/DLL /ALLOWISOLATION:NO"),
+        fatal(
+            1295,
+            "'/ALLOWISOLATION' not compatible with '/DLL' specification; link without '/ALLOWISOLATION'"
+        )
+    );
+    assert_eq!(
+        one("/DELAYSIGN"),
+        fatal(
+            1220,
+            "'/DELAYSIGN' requires '/KEYFILE' or '/KEYCONTAINER' specification"
+        )
+    );
+    assert!(one("/DELAYSIGN:NO").is_empty());
+    assert!(one("/DELAYSIGN /KEYFILE:k.snk").is_empty());
+    // (A DLL's LARGEADDRESSAWARE stays the default.)
+    let (c, _) = config("/DLL /LARGEADDRESSAWARE:NO /TSAWARE");
+    assert_eq!((c.large_address_aware, c.ts_aware), (None, None));
+    // /ENTRY with /NOENTRY: both kept (the link still looks it up).
+    let c = clean("/NOENTRY /ENTRY:start");
+    assert_eq!((c.no_entry, c.entry.as_deref()), (true, Some("start")));
+    // /DEPENDENTLOADFLAG: 16 bits; a list, LNK1117.
+    assert_eq!(
+        one("/DEPENDENTLOADFLAG:0x10000"),
+        number("/DEPENDENTLOADFLAG:0x10000")
+    );
+    assert_eq!(
+        one("/DEPENDENTLOADFLAG:NO"),
+        number("/DEPENDENTLOADFLAG:NO")
+    );
+    assert_eq!(
+        one("/DEPENDENTLOADFLAG:1,2"),
+        syntax("DEPENDENTLOADFLAG:1,2")
+    );
+    assert_eq!(one("/PDBTHREADS:x"), number("/PDBTHREADS:x"));
+    assert_eq!(one("/MANIFESTINPUT:a,b"), syntax("MANIFESTINPUT:a,b"));
+    assert_eq!(
+        one("/GUARDSYM:f"),
+        [Diagnostic::Bad(
+            "syntax error in option 'GUARDSYM:f'".into()
+        )]
+    );
+    // The repro options: no value, unknown; an empty one, each its own.
+    assert_eq!(
+        one("/LINKREPRO"),
+        [Diagnostic::Unknown("/LINKREPRO".into())]
+    );
+    assert_eq!(
+        one("/LINKREPRO:"),
+        [Diagnostic::Warning(
+            4046,
+            "LINK_REPRO is set to current directory ''; ignored".into()
+        )]
+    );
+    assert!(one("/LINKREPROTARGET:").is_empty());
+    assert!(matches!(
+        one("/LINKREPROFULLPATHRSP:")[..],
+        [Diagnostic::Fatal(1104, _)]
+    ));
+    // /WINMD:NO, the default; another word, LNK1117.
+    assert!(one("/WINMD:NO /WINMDDELAYSIGN:NO").is_empty());
+    assert_eq!(one("/WINMD:X"), syntax("WINMD:X"));
+    assert!(one("/LOWMEMORY").is_empty());
+}

@@ -108,10 +108,11 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
     seen
 }
 
-/// The checksum of the stub (`dos`, its `e_lfanew` zero) and `entries`.
+/// The checksum of the stub (`dos`, as given: link.exe's own with its
+/// `e_lfanew` zero; padded to 8 bytes) and `entries`.
 pub fn key(dos: &[u8], entries: &[(u32, u32)]) -> u32 {
-    let mut k = STUB;
-    for (i, &b) in dos.iter().enumerate().take(STUB as usize) {
+    let mut k = crate::n32(dos.len());
+    for (i, &b) in dos.iter().enumerate() {
         k = k.wrapping_add(u32::from(b).rotate_left(crate::n32(i)));
     }
     for &(id, count) in entries {
@@ -120,17 +121,25 @@ pub fn key(dos: &[u8], entries: &[(u32, u32)]) -> u32 {
     k
 }
 
-/// How many empty entries of padding follow, for `entries` entries in
-/// headers with `sections` section headers, aligned to `file_align`.
-pub fn padding(key: u32, entries: usize, sections: usize, is64: bool, file_align: u32) -> u32 {
+/// How many empty entries of padding follow, for `entries` entries after
+/// a stub of `stub` bytes in headers with `sections` section headers,
+/// aligned to `file_align`.
+pub fn padding(
+    key: u32,
+    stub: u32,
+    entries: usize,
+    sections: usize,
+    is64: bool,
+    file_align: u32,
+) -> u32 {
     let wanted = (key >> 5) % 3 + 1;
     let rich = crate::n32(entries) * 8 + 0x18;
     let optional: u32 = if is64 { 0xF0 } else { 0xE0 };
     // The headers' end (less one), rounded down to the file alignment:
     // the aligned headers' size, less one alignment.
-    let end = optional + 0x17 + STUB + crate::n32(sections) * 40 + rich;
+    let end = optional + 0x17 + stub + crate::n32(sections) * 40 + rich;
     let aligned = end - end % file_align.max(1);
-    let used = optional + STUB + crate::n32(sections) * 40 + rich;
+    let used = optional + stub + crate::n32(sections) * 40 + rich;
     let room = (file_align + aligned)
         .saturating_sub(used)
         .saturating_sub(0x18)
@@ -138,12 +147,13 @@ pub fn padding(key: u32, entries: usize, sections: usize, is64: bool, file_align
     wanted.min(room)
 }
 
-/// The PE header's offset after a Rich header of `entries` and `padding`.
-pub fn pe_offset(entries: usize, padding: u32) -> u32 {
-    STUB + (crate::n32(entries) + padding) * 8 + 0x18
+/// The PE header's offset after a stub of `stub` bytes and a Rich header
+/// of `entries` and `padding`.
+pub fn pe_offset(stub: u32, entries: usize, padding: u32) -> u32 {
+    stub + (crate::n32(entries) + padding) * 8 + 0x18
 }
 
-/// Writes the Rich header at the start of `out` (offset 0x80 of the file).
+/// Writes the Rich header at the start of `out` (after the stub).
 pub fn write(out: &mut [u8], entries: &[(u32, u32)], key: u32) {
     let mut at = 0;
     let mut put = |out: &mut [u8], v: u32| {

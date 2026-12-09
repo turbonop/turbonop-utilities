@@ -585,6 +585,24 @@ lists every COFF group with its address and size) and by experiment:
     only `:NO`. A `/WHOLEARCHIVE` library not found is LNK1356.
   - `/DEPENDENTLOADFLAG`: written to the load configuration's
     DependentLoadFlags; with none, LNK4266.
+  - Checked against each other, after the options are read: a DLL
+    ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each, after
+    `/ALIGN`'s LNK4108; an x64 DLL stays large-address aware), and
+    `/ALLOWISOLATION` in any form ends the link (LNK1295); `/DELAYSIGN`
+    without `/KEYFILE` or `/KEYCONTAINER` is LNK1220; `/SAFESEH` on x64,
+    LNK1246. `/ENTRY` with `/NOENTRY` is still looked up (LNK2001), as an
+    `/INCLUDE`.
+  - `/LINKREPRO`, `/LINKREPROTARGET` and `/LINKREPROFULLPATHRSP` without a
+    value are unknown (LNK4044); empty, `/LINKREPRO` is LNK4046 and
+    ignored, `/LINKREPROFULLPATHRSP` LNK1104 (the current directory).
+- **`/STUB:file`:** the file (at least 64 bytes, "MZ" first, else
+  LNK1132; LNK1104 if it can't be read) is the image's DOS header and
+  stub, padded to 8 bytes, its `e_lfanew` set; the Rich header follows it,
+  its checksum starting from the padded length and taking the stub's
+  bytes as given (its own `e_lfanew` too). Relocations starting before
+  0x40 are LNK4060 ("missing full MS-DOS header"). Each message is about
+  the file as given. An incremental relink of an image with another stub
+  is a full one.
 - **The manifest.** None by default (an EXE's or a DLL's, `/DEBUG` or
   not); but a `/MANIFESTDEPENDENCY` (an object's directive too) without
   `/MANIFEST` writes one beside the image, unless `/MANIFEST:NO`.
@@ -983,21 +1001,21 @@ libraries (kernel32.lib twice), `/defaultlib:msvcrt`, `/NXCOMPAT`,
 | procupine.exe (opt-level 0) | 1,346,560 | 1,346,560 | yes | 0.37 s | 0.25 s |
 | c2.dll, a cdylib (opt-level 0) | 884,736 | 884,736 | yes | 0.30 s | 0.22 s |
 | serde_derive, a proc-macro DLL | 2,202,112 | 2,202,112 | yes | 0.28 s | 0.18 s |
-| hexcavator.exe (release: opt-level 3, debug info) | 18,560,512 | 18,520,064 | no (ICF) | 2.39 s | 1.00 s |
-| turbonop_link.exe (release) | 5,505,536 | 5,477,376 | no (ICF) | 1.06 s | 0.51 s |
-| rules test (release) | 6,255,616 | 6,236,672 | no (ICF) | 1.10 s | 0.52 s |
-| procupine.exe (release) | 674,304 | 671,232 | no (ICF) | 0.28 s | 0.22 s |
-| c2.dll (release) | 445,952 | 445,952 | no (ICF) | 0.24 s | 0.20 s |
-| hexcavator.exe (dev: opt-level 3, line tables) | 21,356,544 | 21,331,968 | no (ICF) | 2.03 s | 0.75 s |
+| hexcavator.exe (release: opt-level 3, debug info) | 18,560,512 | 18,560,512 | yes | 2.39 s | 1.00 s |
+| turbonop_link.exe (release) | 5,505,536 | 5,505,536 | yes | 1.06 s | 0.51 s |
+| rules test (release) | 6,255,616 | 6,255,616 | yes | 1.10 s | 0.52 s |
+| procupine.exe (release) | 674,304 | 674,304 | yes | 0.28 s | 0.22 s |
+| c2.dll (release) | 445,952 | 445,952 | yes | 0.24 s | 0.20 s |
+| hexcavator.exe (dev: opt-level 3, line tables) | 21,356,544 | 21,356,544 | yes | 2.03 s | 0.75 s |
 
 - **Every link at opt-level 0** (programs, tests, the cdylib, the
   proc-macro, their import libraries) is byte-identical to link.exe's, with
   #295 (rustc's raw-dylib null descriptors in link.exe's `.idata$3` order)
   and, for links over an earlier PDB, #296 (its age continued).
-- **Every optimized link differs only by ICF**: with `/OPT:NOICF` added to
-  both, all 18 optimized images (dev and release) are byte-identical.
-  turbonop-link folds more than link.exe (331 classes in hexcavator's
-  release link that link.exe keeps apart); see TODO.md.
+- **Every optimized link** (dev and release, `/OPT:ICF` included) is
+  byte-identical to link.exe's since #300 (link.exe's ICF rules for
+  symbol types, associative data and debug sections; replayed
+  2026-12-09).
 - **The PDBs are not yet logically link.exe's** (images identical): see
   TODO.md (natvis files, import libraries' modules, types under
   `/OPT:REF`, contributions' CRCs).

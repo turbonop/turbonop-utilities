@@ -1254,6 +1254,11 @@ fn recounted(
     if pe < 0x80 + 0x18 || pe + 0x200 > head.len() {
         return Err("its Rich header isn't the link's".to_owned());
     }
+    // (A `/STUB`'s: a full link counts it.)
+    let dos = crate::write::dos_header();
+    if head[..0x3C] != dos[..0x3C] || head[0x40..0x80] != dos[0x40..] {
+        return Err("its stub isn't link.exe's".to_owned());
+    }
     // (The Rich header: "Rich" and the key, after the entries.)
     let rich_at = (0x80..pe - 4)
         .step_by(4)
@@ -1285,7 +1290,14 @@ fn recounted(
     let file_align = u32_at(&head, opt + 36);
     // (Other padding, as the key now has it: the PE header and the section
     // headers moved after it, if they still fit before the first section.)
-    let padding_now = rich::padding(key_now, entries.len(), sections, is64, file_align);
+    let padding_now = rich::padding(
+        key_now,
+        rich::STUB,
+        entries.len(),
+        sections,
+        is64,
+        file_align,
+    );
     if padding_now != padding_was {
         let optional = usize::from(u16_at(&head, pe + 20));
         let end = rich_at + 8 + 8 * padding_now as usize + 24 + optional + 40 * sections;

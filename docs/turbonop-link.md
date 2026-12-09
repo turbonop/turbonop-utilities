@@ -657,6 +657,28 @@ lists every COFF group with its address and size) and by experiment:
   strings, after the DLL's name, go by export in the order of their names
   (`EXPORTAS` aside), each's exported name then its forwarder's string;
   the name pointers are sorted by exported name.
+- **`/NATVIS` files** go in the PDB as link.exe 14.52 puts them
+  (`pdb::natvis_sources`; rustc passes four):
+  - Each is an injected source. `/src/headerblock` is a `SrcHeaderBlock`
+    (version 19980827, its size, a FILETIME (ours the image's time
+    stamp's), the PDB's age, 44 zero bytes), then the reference
+    implementation's `Map<NI, SrcHeaderOut>`. The map is keyed by
+    virtual name, starts with one bucket, and grows to `2(n·2/3+1)`
+    when its count reaches `n·2/3+1`. A key's bucket is its low 16 bits
+    modulo the capacity, probing on. Each 40-byte entry holds the
+    file's name as given, an empty object name, its virtual name (the
+    name in lower case), the PDB's CRC-32 of its bytes (`SigForPbCb`
+    from 0), and its size. The bytes are in `/src/files/<virtual name>`.
+    A later file of the same virtual name replaces the earlier
+    (`ONE.natvis` after `one.natvis`). `.\one.natvis` is another file.
+  - `* Linker *` lists each one as a source file by its full path (one
+    given twice, twice), with its SHA-256 among its file checksums (kind
+    3).
+  - A file that can't be read is LNK1104 (`cannot open file 'x.natvis'`).
+    Without `/DEBUG` the files aren't read.
+  - A patch relink keeps the last PDB's `/src/` streams if every file's
+    bytes are as they were. Otherwise it links in full; a changed list
+    is a changed command line.
 - **The export object** (`.exp`, `crates/link/linker/src/exp.rs`) is
   link.exe's byte for byte but the linker's own path in `S_ENVBLOCK`
   (and the lengths and offsets it moves): an x64 object stamped

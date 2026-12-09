@@ -3479,6 +3479,7 @@ pub fn relink(
         removed_object.as_deref(),
         removed_member,
         &config.pdb_maps,
+        &config.natvis,
     )?;
     lap("PDB made");
     // (What moved, for the state and the symbol table: the patcher done.)

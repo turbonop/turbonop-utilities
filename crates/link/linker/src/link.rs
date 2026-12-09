@@ -465,6 +465,23 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         None => turbonop_hash::Map::default(),
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
+    // (The `/NATVIS` files, for the PDB.)
+    let natvis = if debug {
+        match crate::pdb::read_natvis(&resolved.config.natvis) {
+            Ok(n) => n,
+            Err(m) => {
+                out.diagnostics.push(LinkError {
+                    code: 1104,
+                    message: m,
+                    warning: false,
+                    source: None,
+                });
+                return out;
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
     // (The incremental layout's state: its one file, `<out>.ilk`, mapped.)
     let state_file = resolved
@@ -664,8 +681,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         || {
                             types.map(|t| {
                                 let waited = std::time::Instant::now();
-                                let work =
+                                let mut work =
                                     t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                                work.natvis = natvis;
                                 if resolved.config.time_detail {
                                     crate::tell(&format!(
                                         "pdb: waited for the types: {:.1} ms",
@@ -1039,6 +1057,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 None,
                 None,
                 &resolved.config.pdb_maps,
+                &resolved.config.natvis,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {

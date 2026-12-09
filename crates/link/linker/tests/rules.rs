@@ -5528,3 +5528,220 @@ fn a_patch_relinks_contribution_crcs() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a PDB says of its injected sources: each `/src/headerblock`
+/// entry's (name, virtual name, CRC, size, its stream's bytes), and
+/// `* Linker *`'s source files with their checksums' kinds and bytes.
+type Injected = (
+    Vec<(String, String, u32, u32, Vec<u8>)>,
+    Vec<(String, u8, Vec<u8>)>,
+);
+
+fn injected_sources(pdb: &Path) -> Injected {
+    let data = std::fs::read(pdb).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let names = pdb.names().unwrap();
+    let name = |o: u32| String::from_utf8(names.get(o).unwrap().to_vec()).unwrap();
+    let stream = |n: &str| -> Option<Vec<u8>> {
+        let s = pdb.msf().stream(pdb.info().named_stream(n)?).ok()?;
+        Some(s.to_vec())
+    };
+    let mut sources = Vec::new();
+    if let Some(block) = stream("/src/headerblock") {
+        assert_eq!(u32_at(&block, 0), 19_980_827, "the header's version");
+        assert_eq!(u32_at(&block, 4) as usize, block.len(), "the header's size");
+        let count = u32_at(&block, 64) as usize;
+        let words = u32_at(&block, 72) as usize;
+        let at = 76 + 4 * words + 4;
+        for k in 0..count {
+            let e = at + 44 * k;
+            let (file, virtual_name) = (name(u32_at(&block, e + 20)), name(u32_at(&block, e + 28)));
+            assert_eq!(
+                u32_at(&block, e),
+                u32_at(&block, e + 28),
+                "keyed by its virtual name"
+            );
+            let bytes = stream(&format!("/src/files/{virtual_name}")).expect("its stream");
+            sources.push((
+                file,
+                virtual_name,
+                u32_at(&block, e + 12),
+                u32_at(&block, e + 16),
+                bytes,
+            ));
+        }
+    }
+    sources.sort();
+    let dbi = pdb.dbi().unwrap();
+    let (i, linker) = dbi
+        .modules()
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.name == b"* Linker *")
+        .unwrap();
+    let files = dbi.module_files(i).unwrap();
+    let mut checksums = Vec::new();
+    let s = pdb.module_stream(linker).unwrap().unwrap();
+    for (kind, c) in s.subsections() {
+        if kind != 0xF4 {
+            continue;
+        }
+        let mut at = 0usize;
+        while at + 6 <= c.len() {
+            let len = usize::from(c[at + 4]);
+            checksums.push((
+                name(u32_at(c, at)),
+                c[at + 5],
+                c[at + 6..at + 6 + len].to_vec(),
+            ));
+            at = (at + 6 + len).next_multiple_of(4);
+        }
+    }
+    let files: Vec<String> = files
+        .iter()
+        .map(|f| String::from_utf8(f.to_vec()).unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        checksums.iter().map(|c| c.0.clone()).collect::<Vec<_>>(),
+        "* Linker *'s files are its checksums'"
+    );
+    (sources, checksums)
+}
+
+/// The `/NATVIS` files, in the PDB as link.exe 14.52 puts them there: each
+/// an injected source (`/src/headerblock`'s entry: its name as given, its
+/// virtual name that in lower case, the PDB's CRC-32 of it and its size;
+/// its bytes in `/src/files/<virtual name>`), and each a source file of
+/// `* Linker *` by its full path, with its SHA-256. One that can't be read
+/// is LNK1104.
+#[test]
+fn natvis_files_are_in_the_pdb_as_link_exes() {
+    let dir = scratch("natvis");
+    let main = [code(&[0xC3], &[], false)];
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+    )
+    .unwrap();
+    let files = [
+        ("One.natvis", &b"<AutoVisualizer/>"[..]),
+        ("two.natvis", b"<two/>"),
+    ];
+    for (n, b) in files {
+        std::fs::write(dir.join(n), b).unwrap();
+    }
+    let full = |n: &str| {
+        std::path::absolute(dir.join(n))
+            .unwrap()
+            .display()
+            .to_string()
+    };
+    let flags: Vec<String> = files
+        .iter()
+        .map(|f| format!("/NATVIS:{}", full(f.0)))
+        .collect();
+    let mut words = vec![
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+    ];
+    words.extend(flags.iter().map(String::as_str));
+    words.push("main.obj");
+    run(&dir, &words).expect("links");
+    let (sources, checksums) = injected_sources(&dir.join("out.pdb"));
+    let mut want: Vec<_> = files
+        .iter()
+        .map(|&(n, b)| {
+            (
+                full(n),
+                full(n).to_lowercase(),
+                turbonop_core::crc32::update(0, b),
+                n32(b.len()),
+                b.to_vec(),
+            )
+        })
+        .collect();
+    want.sort();
+    assert_eq!(sources, want);
+    let want: Vec<_> = files
+        .iter()
+        .map(|&(n, b)| {
+            use sha2::Digest;
+            (full(n), 3, sha2::Sha256::digest(b).to_vec())
+        })
+        .collect();
+    assert_eq!(checksums, want);
+    // (One that isn't there.)
+    let missing = format!("/NATVIS:{}", full("missing.natvis"));
+    assert_eq!(
+        run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DEBUG",
+                &missing,
+                "main.obj"
+            ]
+        ),
+        Err(vec![1104])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A patch relink keeps the last PDB's injected sources (`/NATVIS`'s) if
+/// the files are as they were; one that changed makes the relink a full
+/// one, its new bytes in the PDB.
+#[test]
+fn a_patch_keeps_the_natvis_files() {
+    let dir = scratch("natvis-patch");
+    let natvis = std::path::absolute(dir.join("a.natvis")).unwrap();
+    let flag = format!("/NATVIS:{}", natvis.display());
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        &flag,
+        "main.obj",
+    ];
+    for (code_byte, text, patched) in [
+        (0x90u8, &b"<first/>"[..], false),
+        (0xCC, b"<first/>", true),
+        (0xCC, b"<second/>", false),
+    ] {
+        let main = [code(&[code_byte, 0xC3], &[], false)];
+        std::fs::write(
+            dir.join("main.obj"),
+            coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        )
+        .unwrap();
+        std::fs::write(&natvis, text).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "link_in_a_process_of_its_own",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TURBONOP_RULES_DIR", &dir)
+            .env("TURBONOP_RULES_WORDS", words.join("\n"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(said.contains("errors=[]"), "{said}");
+        assert!(
+            said.contains(&format!("patch={patched}")),
+            "a patch relink: {said}"
+        );
+        let (sources, checksums) = injected_sources(&dir.join("out.pdb"));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].4, text, "the file's bytes");
+        assert_eq!(checksums.len(), 1);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

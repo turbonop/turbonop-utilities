@@ -553,7 +553,9 @@ impl Prefix {
 /// tools/isa-gen's `symbol_kind`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kind {
-    /// The second register of a pair, `<X(t+1)>` (64-bit if true).
+    /// The second register of a pair, `<X(t+1)>`, `<Xt2>` (64-bit if
+    /// true): the next register after the field's, or the zero register
+    /// after 30 and 31 (SYSP's `xzr, xzr`).
     Pair(bool),
     /// A general-purpose register where 31 is the stack pointer.
     GprSp(bool),
@@ -578,6 +580,40 @@ pub(crate) enum Kind {
     SysReg,
     /// Any other number: an immediate.
     Imm,
+    /// SVE's floating-point constant: one bit choosing one of two values.
+    FloatPair(FloatPair),
+}
+
+/// What an SVE floating-point constant's bit chooses between (LLVM's
+/// `sve_fpimm_half_one`, `sve_fpimm_zero_one`, `sve_fpimm_half_two`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FloatPair {
+    /// 0.5 or 1.0 (FADD, FSUB, FSUBR).
+    HalfOne,
+    /// 0.0 or 1.0 (FMAX, FMIN, FMAXNM, FMINNM).
+    ZeroOne,
+    /// 0.5 or 2.0 (FMUL).
+    HalfTwo,
+}
+
+impl FloatPair {
+    /// The value bit `bit` (0 or 1) chooses.
+    #[inline]
+    pub fn value(self, bit: u64) -> f64 {
+        match (self, bit & 1 != 0) {
+            (FloatPair::HalfOne | FloatPair::HalfTwo, false) => 0.5,
+            (FloatPair::ZeroOne, false) => 0.0,
+            (FloatPair::HalfOne | FloatPair::ZeroOne, true) => 1.0,
+            (FloatPair::HalfTwo, true) => 2.0,
+        }
+    }
+}
+
+/// The second register of a pair whose first is `first`: the next, or the
+/// zero register (31) after 30 and 31.
+#[inline]
+pub(crate) fn pair_second(first: u64) -> u64 {
+    (first + 1).min(31)
 }
 
 impl Symbol {

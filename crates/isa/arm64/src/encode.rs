@@ -21,7 +21,7 @@ use turbonop_isa::{
 };
 
 use crate::access::Register;
-use crate::machine::{Encoding, MachineInstruction, MachineOperand};
+use crate::machine::{ALL, MachineInstruction, MachineOperand};
 use crate::operand::{
     AddressingMode, MAX_OPERANDS, OperandKind, Predication, arrangement, part_num, part_or_literal,
     part_text, prefix_letter, register, shift,
@@ -195,7 +195,7 @@ fn encode_part(
         specs: spec_of,
         exact,
     };
-    if let Some(exact) = verify(opcode, s.word, place, ops) {
+    if let Some((exact, _)) = verify(opcode, s.word, place, ops) {
         return Ok(encoded(s.word, exact));
     }
     // Bits no operand reads, where 0 doesn't decode back.
@@ -203,7 +203,7 @@ fn encode_part(
     if free.count_ones() <= FREE_SEARCH_BITS {
         let mut c = free & free.wrapping_neg();
         while c != 0 {
-            if let Some(exact) = verify(opcode, s.word ^ c, place, ops) {
+            if let Some((exact, _)) = verify(opcode, s.word ^ c, place, ops) {
                 return Ok(encoded(s.word ^ c, exact));
             }
             c = c.wrapping_sub(free) & free;
@@ -214,8 +214,13 @@ fn encode_part(
 
 /// Whether `word` decodes (at `place`) to `opcode` and `ops`: `Some(true)`
 /// exactly, `Some(false)` with more operands after them (the defaults of
-/// operands `ops` leaves out), `None` not.
-pub(crate) fn verify(opcode: Opcode, word: u32, place: u64, ops: &[OperandKind]) -> Option<bool> {
+/// operands `ops` leaves out), `None` not; with the encoding it decodes as.
+pub(crate) fn verify(
+    opcode: Opcode,
+    word: u32,
+    place: u64,
+    ops: &[OperandKind],
+) -> Option<(bool, u16)> {
     let mut i = crate::decode(word).ok()?;
     if i.opcode() != opcode {
         // An encoding an alias of it is preferred for (`movz x0, #1`,
@@ -233,9 +238,9 @@ pub(crate) fn verify(opcode: Opcode, word: u32, place: u64, ops: &[OperandKind])
     let decoded = decoded.kinds();
     let same = |n: usize| decoded.iter().zip(ops).take(n).all(|(a, b)| a == b);
     if decoded.len() == ops.len() && same(ops.len()) {
-        Some(true)
+        Some((true, i.encoding))
     } else if decoded.len() > ops.len() && same(ops.len()) {
-        Some(false)
+        Some((false, i.encoding))
     } else {
         None
     }
@@ -990,29 +995,23 @@ fn addresslike(r: &Reference) -> bool {
     )
 }
 
-/// A reference in a machine instruction, being encoded: which operand, and
-/// whether it resolved.
-#[derive(Clone, Copy)]
-struct Pending {
-    operand: u8,
-    reference: Reference,
-    resolved: bool,
-    /// An address the instruction computes from its own (else: an
-    /// absolute value, always a fixup).
-    relative: bool,
-}
-
-/// `m`'s operands as numbers, at `place`, its references resolved by
-/// `resolver` (unresolved ones as 0: a distance or a field of 0).
-fn numbers<R: Resolver + ?Sized>(
-    m: &MachineInstruction,
-    place: u64,
-    resolver: &R,
+/// A machine instruction's operands as numbers, its reference unresolved
+/// (at place 0: a label 0, a distance of 0; an immediate or offset 0); and
+/// its reference, which operand that is, and whether it is an address the
+/// instruction computes from its own.
+fn numbers(
+    operands: &[MachineOperand],
     out: &mut [OperandKind; MAX_OPERANDS],
-    pending: &mut [Option<Pending>; MAX_OPERANDS],
-) -> Result<(), EncodeError> {
-    for (j, o) in m.operands().iter().enumerate() {
-        let operand = j as u8;
+) -> Result<Option<(u8, Reference, bool)>, EncodeError> {
+    let mut reference = None;
+    let mut refer = |j: usize, r: Reference, relative: bool| {
+        if reference.is_some() {
+            return Err(EncodeError::InvalidOperands);
+        }
+        reference = Some((j as u8, r, relative));
+        Ok(())
+    };
+    for (j, o) in operands.iter().enumerate().take(MAX_OPERANDS) {
         out[j] = match *o {
             MachineOperand::Register(r) => OperandKind::Register(r),
             MachineOperand::List(l) => OperandKind::List(l),
@@ -1022,42 +1021,16 @@ fn numbers<R: Resolver + ?Sized>(
                 if !addresslike(&r) || !matches!(r.part, Part::Whole | Part::Page) {
                     return Err(EncodeError::InvalidOperands);
                 }
-                let value = resolver.value(&r);
-                pending[j] = Some(Pending {
-                    operand,
-                    reference: r,
-                    resolved: value.is_some(),
-                    relative: true,
-                });
-                let page = r.part == Part::Page;
-                let target = value.map_or(place, |v| v as u64);
-                OperandKind::Label(if page { target & !0xFFF } else { target })
+                refer(j, r, true)?;
+                OperandKind::Label(0)
             }
             MachineOperand::Reference(r) => {
-                let value = resolver.value(&r);
-                pending[j] = Some(Pending {
-                    operand,
-                    reference: r,
-                    resolved: value.is_some(),
-                    relative: false,
-                });
-                OperandKind::Immediate(match value {
-                    Some(v) => part_of(r.part, v, operand)?,
-                    None => 0,
-                })
+                refer(j, r, false)?;
+                OperandKind::Immediate(0)
             }
             MachineOperand::MemoryReference(mut mem, r) => {
-                let value = resolver.value(&r);
-                pending[j] = Some(Pending {
-                    operand,
-                    reference: r,
-                    resolved: value.is_some(),
-                    relative: false,
-                });
-                mem.displacement = match value {
-                    Some(v) => part_of(r.part, v, operand)?,
-                    None => 0,
-                };
+                refer(j, r, false)?;
+                mem.displacement = 0;
                 OperandKind::Memory(mem)
             }
             MachineOperand::Condition(c) => OperandKind::Condition(c),
@@ -1070,31 +1043,108 @@ fn numbers<R: Resolver + ?Sized>(
             MachineOperand::Name(n) => OperandKind::Name(n),
         };
     }
-    Ok(())
+    Ok(reference)
 }
 
-impl Arm64 {
-    /// `m` encoded at `place`: its word, and its encoding's index and
-    /// operands' specs (for its fields).
-    fn encode_word<R: Resolver + ?Sized>(
-        m: &MachineInstruction,
-        place: u64,
-        resolver: &R,
-        pending: &mut [Option<Pending>; MAX_OPERANDS],
-    ) -> Result<Encoded, EncodeError> {
-        let mut ops = [OperandKind::Immediate(0); MAX_OPERANDS];
-        numbers(m, place, resolver, &mut ops, pending)?;
-        let ops = &ops[..m.operands().len()];
-        let mut e = encode_operands(m.opcode(), ops, place)?;
-        // The encoding's choices, where they still hold.
-        let toggled = m.encoding.toggled;
-        if toggled != 0
-            && let Some(exact) = verify(m.opcode(), e.word ^ toggled, place, ops)
-            && exact == e.exact
-        {
-            e.word ^= toggled;
+/// `opcode` with `operands` as a machine instruction: encoded (its
+/// reference's field 0), with the bits `toggled` where they still hold.
+pub(crate) fn build(
+    opcode: Opcode,
+    operands: &[MachineOperand],
+    toggled: u32,
+) -> Result<MachineInstruction, EncodeError> {
+    if operands.len() > MAX_OPERANDS {
+        return Err(EncodeError::InvalidOperands);
+    }
+    let mut kinds = [OperandKind::Immediate(0); MAX_OPERANDS];
+    let reference = numbers(operands, &mut kinds)?;
+    let kinds = &kinds[..operands.len()];
+    let e = encode_operands(opcode, kinds, 0)?;
+    let mut instruction = EncodedInstruction {
+        bytes: e.word.to_le_bytes(),
+        encoding: e.index,
+    };
+    let mut specs = e.specs;
+    // The choices, where they still hold.
+    if toggled != 0
+        && let Some((exact, index)) = verify(opcode, e.word ^ toggled, 0, kinds)
+        && exact == e.exact
+    {
+        instruction = EncodedInstruction {
+            bytes: (e.word ^ toggled).to_le_bytes(),
+            encoding: index,
+        };
+        if index != e.index {
+            specs = instruction.at(0).machine_operands().specs;
         }
-        Ok(e)
+    }
+    let mut referring = 0;
+    if let Some((j, r, relative)) = reference {
+        let spec = specs[usize::from(j)];
+        let sym = number_symbol(instruction.encoding, spec).ok_or(EncodeError::InvalidOperands)?;
+        // A PC-relative reference's part must be the field's (`adrp`'s a
+        // page, the others whole).
+        if relative
+            && (field_of(sym, instruction.encoding) == Field::Page21) != (r.part == Part::Page)
+        {
+            return Err(EncodeError::InvalidOperands);
+        }
+        referring = j | (spec << 4);
+    }
+    Ok(MachineInstruction {
+        reference: reference.map(|r| r.1),
+        instruction,
+        len: if e.exact { ALL } else { operands.len() as u8 },
+        referring,
+    })
+}
+
+/// The canonical word of `m`'s operands (its reference's field 0).
+pub(crate) fn canonical(m: &MachineInstruction) -> Result<u32, EncodeError> {
+    let numbers = m.instruction.at(0).machine_operands();
+    let len = if m.len == ALL {
+        numbers.len
+    } else {
+        usize::from(m.len).min(numbers.len)
+    };
+    encode_operands(m.opcode(), &numbers.kinds[..len], 0).map(|e| e.word)
+}
+
+/// The spec (and its index) and number symbol of the operand of encoding
+/// `index` that can be a reference (a label, or a field a relocation
+/// fills): at most one is.
+fn reference_spec(index: u16) -> Option<(usize, &'static OpSpec, &'static Symbol)> {
+    semantics(usize::from(index))
+        .specs()
+        .enumerate()
+        .find_map(|(k, spec)| {
+            let part = spec
+                .parts
+                .iter()
+                .find(|p| (p.0 == role::VALUE || p.0 == role::OFFSET) && p.1 != NONE)?;
+            let sym = symbol(usize::from(part.1));
+            (matches!(sym.kind, Kind::Label) || relocatable(field_of(sym, index)))
+                .then_some((k, spec, sym))
+        })
+}
+
+/// `inst`'s word with symbol `sym`'s value bits 0, if that makes the
+/// operand of `spec` the unresolved number (a label at place 0, 0).
+fn zeroed(inst: EncodedInstruction, spec: &OpSpec, sym: &Symbol) -> Option<u32> {
+    let pieces = sym.value().map_or(sym.encoded(), |v| v.pieces);
+    let mask = pieces.iter().fold(0u32, |m, p| match *p {
+        Piece::Bits(h, l) => m | ((((1u64 << (h - l + 1)) - 1) as u32) << l),
+        Piece::Lit(..) => m,
+    });
+    let word = inst.word() & !mask;
+    let zero = EncodedInstruction {
+        bytes: word.to_le_bytes(),
+        encoding: inst.encoding,
+    };
+    match zero.at(0).operand(spec)? {
+        OperandKind::Label(0) | OperandKind::Immediate(0) => Some(word),
+        OperandKind::Memory(m) if m.displacement == 0 => Some(word),
+        _ => None,
     }
 }
 
@@ -1116,43 +1166,76 @@ impl Encode for Arm64 {
         place: u64,
         symbols: &S,
     ) -> MachineInstruction {
-        let ops = i.at(place).machine_operands();
-        let numbers = ops.kinds();
-        let toggled = encode_operands(i.opcode(), numbers, place).map_or(0, |e| i.word() ^ e.word);
-        let mut out = [MachineOperand::Immediate(0); MAX_OPERANDS];
-        for (j, &kind) in numbers.iter().enumerate() {
-            let sym = number_symbol(i.encoding, ops.specs[j]);
-            out[j] = match (kind, sym) {
-                #[allow(clippy::cast_possible_wrap)] // Addresses' bits.
-                (OperandKind::Label(t), Some(sym)) => {
-                    let page = sym.has(attr::PAGE);
-                    let base = if page { place & !0xFFF } else { place };
-                    let mut r = symbols
-                        .number(place, t.wrapping_sub(base) as i64)
-                        .unwrap_or_else(|| symbols.address(t));
-                    if page && r.part == Part::Whole {
-                        r = r.part(Part::Page);
-                    }
-                    MachineOperand::Address(r)
+        let mut m = MachineInstruction {
+            reference: None,
+            instruction: *i,
+            len: ALL,
+            referring: 0,
+        };
+        let Some((k, spec, sym)) = reference_spec(i.encoding) else {
+            return m;
+        };
+        let inst = i.at(place);
+        let reference = match inst.operand(spec) {
+            #[allow(clippy::cast_possible_wrap)] // Addresses' bits.
+            Some(OperandKind::Label(t)) => {
+                let page = sym.has(attr::PAGE);
+                let base = if page { place & !0xFFF } else { place };
+                let mut r = symbols
+                    .number(place, t.wrapping_sub(base) as i64)
+                    .unwrap_or_else(|| symbols.address(t));
+                if page && r.part == Part::Whole {
+                    r = r.part(Part::Page);
                 }
-                (OperandKind::Immediate(v), Some(sym))
-                    if relocatable(field_of(sym, i.encoding)) =>
-                {
-                    match symbols.number(place, v) {
-                        Some(r) => MachineOperand::Reference(r),
-                        None => MachineOperand::Immediate(v),
-                    }
+                r
+            }
+            Some(OperandKind::Immediate(v)) => match symbols.number(place, v) {
+                Some(r) => r,
+                None => return m,
+            },
+            Some(OperandKind::Memory(mem)) => match symbols.number(place, mem.displacement) {
+                Some(r) => r,
+                None => return m,
+            },
+            _ => return m,
+        };
+        // Which operand it is: those of the specs before it that the word
+        // has.
+        let semantics = semantics(usize::from(i.encoding));
+        let j = semantics
+            .specs()
+            .take(k)
+            .filter(|s| inst.operand(s).is_some())
+            .count();
+        match zeroed(*i, spec, sym) {
+            Some(word) => {
+                m.instruction.bytes = word.to_le_bytes();
+                m.reference = Some(reference);
+                m.referring = (j as u8) | ((k as u8) << 4);
+                m
+            }
+            // (Where 0 doesn't read as 0: the operands encoded again.)
+            None => {
+                let numbers = inst.machine_operands();
+                let numbers = numbers.kinds();
+                let toggled =
+                    encode_operands(i.opcode(), numbers, place).map_or(0, |e| i.word() ^ e.word);
+                let mut operands = [MachineOperand::Immediate(0); MAX_OPERANDS];
+                for (o, kind) in operands.iter_mut().zip(numbers) {
+                    *o = MachineOperand::of(kind);
                 }
-                (OperandKind::Memory(m), Some(sym)) if relocatable(field_of(sym, i.encoding)) => {
-                    match symbols.number(place, m.displacement) {
-                        Some(r) => MachineOperand::MemoryReference(m, r),
-                        None => MachineOperand::Memory(m),
-                    }
+                if let Some(o) = operands.get_mut(j) {
+                    *o = match *o {
+                        MachineOperand::Address(_) => MachineOperand::Address(reference),
+                        MachineOperand::Memory(mem) => {
+                            MachineOperand::MemoryReference(mem, reference)
+                        }
+                        _ => MachineOperand::Reference(reference),
+                    };
                 }
-                (kind, _) => MachineOperand::of(&kind),
-            };
+                build(i.opcode(), &operands[..numbers.len()], toggled).unwrap_or(m)
+            }
         }
-        MachineInstruction::unchecked(i.opcode(), &out[..numbers.len()], Encoding { toggled })
     }
 
     fn encode<R: Resolver + ?Sized, F: FnMut(Fixup<Field>)>(
@@ -1164,44 +1247,36 @@ impl Encode for Arm64 {
         out: &mut [u8],
         mut fixups: F,
     ) -> Result<EncodedInstruction, EncodeError> {
-        let mut pending = [None; MAX_OPERANDS];
-        let e = Arm64::encode_word(m, place, resolver, &mut pending)?;
-        // Each reference's field; a PC-relative one's part must be the
-        // field's (`adrp`'s a page, the others whole).
-        let mut fields = [None; MAX_OPERANDS];
-        for p in pending.iter().flatten() {
-            let sym = number_symbol(e.index, e.specs[usize::from(p.operand)])
-                .ok_or(EncodeError::InvalidOperands)?;
-            let field = field_of(sym, e.index);
-            if p.relative && (field == Field::Page21) != (p.reference.part == Part::Page) {
-                return Err(EncodeError::InvalidOperands);
-            }
-            fields[usize::from(p.operand)] = Some(field);
-        }
         let bytes = out
             .get_mut(..4)
             .ok_or(EncodeError::Truncated { needed: 4 })?;
-        bytes.copy_from_slice(&e.word.to_le_bytes());
-        for p in pending.iter().flatten() {
-            if p.relative && p.resolved {
-                continue;
-            }
-            if let Some(field) = fields[usize::from(p.operand)] {
-                fixups(Fixup {
-                    offset: 0,
-                    field,
-                    operand: p.operand,
-                    reference: p.reference,
-                });
-            }
+        let Some(reference) = m.reference else {
+            bytes.copy_from_slice(&m.instruction.bytes);
+            return Ok(m.instruction);
+        };
+        let index = m.instruction.encoding;
+        let sym = number_symbol(index, m.referring >> 4).ok_or(EncodeError::InvalidOperands)?;
+        let fixup = Fixup {
+            offset: 0,
+            field: field_of(sym, index),
+            operand: m.referring & 0xF,
+            reference,
+        };
+        // A PC-relative reference that resolves is encoded; an absolute
+        // one is a fixup still (an image relocates it).
+        let relative = matches!(sym.kind, Kind::Label);
+        let mut encoded = m.instruction;
+        let value = resolver.value(&reference);
+        if let Some(value) = value {
+            encoded = patch_word(&fixup, place, value, encoded, m.len)?;
         }
-        Ok(EncodedInstruction {
-            bytes: e.word.to_le_bytes(),
-            encoding: e.index,
-        })
+        bytes.copy_from_slice(&encoded.bytes);
+        if !(relative && value.is_some()) {
+            fixups(fixup);
+        }
+        Ok(encoded)
     }
 
-    #[allow(clippy::cast_possible_wrap)] // Addresses' bits.
     fn patch(
         &self,
         fixup: &Fixup<Field>,
@@ -1209,81 +1284,24 @@ impl Encode for Arm64 {
         value: i64,
         bytes: &mut [u8],
     ) -> Result<(), EncodeError> {
-        let operand = fixup.operand;
-        let out = EncodeError::OutOfRange { operand };
         let bytes = bytes
             .get_mut(..4)
             .ok_or(EncodeError::Truncated { needed: 4 })?;
-        let mut word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        // A signed offset in `width` bits.
-        let fits = |n: i64, width: u32| {
-            let half = 1i64 << (width - 1);
-            (-half..half).contains(&n)
+        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        // (Only an immediate patched by re-encoding needs the encoding.)
+        let encoding = if fixup.field == Field::Immediate {
+            crate::decode(word)
+                .map_err(|_| EncodeError::InvalidOperands)?
+                .encoding
+        } else {
+            0
         };
-        let put_bits = |word: &mut u32, low: u32, width: u32, n: i64| {
-            let m = if width >= 32 {
-                u32::MAX
-            } else {
-                (1u32 << width) - 1
-            };
-            *word = (*word & !(m << low)) | (((n as u32) & m) << low);
+        let inst = EncodedInstruction {
+            bytes: word.to_le_bytes(),
+            encoding,
         };
-        let relative = |word: &mut u32, low: u32, width: u32| {
-            let offset = value.wrapping_sub(place as i64);
-            if offset & 3 != 0 {
-                return Err(EncodeError::Misaligned { operand });
-            }
-            if !fits(offset >> 2, width) {
-                return Err(out);
-            }
-            put_bits(word, low, width, offset >> 2);
-            Ok(())
-        };
-        let adr = |word: &mut u32, offset: i64| {
-            if !fits(offset, 21) {
-                return Err(out);
-            }
-            put_bits(word, 29, 2, offset & 3);
-            put_bits(word, 5, 19, offset >> 2);
-            Ok(())
-        };
-        match fixup.field {
-            Field::Branch26 => relative(&mut word, 0, 26)?,
-            Field::Branch19 => relative(&mut word, 5, 19)?,
-            Field::Branch14 => relative(&mut word, 5, 14)?,
-            Field::Relative { low, width } => {
-                if width == 0 || u32::from(low) + u32::from(width) > 32 {
-                    return Err(EncodeError::InvalidOperands);
-                }
-                relative(&mut word, u32::from(low), u32::from(width))?;
-            }
-            Field::Adr21 => adr(&mut word, value.wrapping_sub(place as i64))?,
-            Field::Page21 => adr(
-                &mut word,
-                ((value as u64 & !0xFFF).wrapping_sub(place & !0xFFF) as i64) >> 12,
-            )?,
-            Field::Low12 { scale } => {
-                let low = part_of(fixup.reference.part, value, operand)?;
-                let unit = 1i64.checked_shl(u32::from(scale)).ok_or(out)?;
-                if low % unit != 0 {
-                    return Err(EncodeError::Misaligned { operand });
-                }
-                let n = low / unit;
-                if !(0..4096).contains(&n) {
-                    return Err(out);
-                }
-                put_bits(&mut word, 10, 12, n);
-            }
-            Field::MoveWide => {
-                let n = part_of(fixup.reference.part, value, operand)?;
-                if !(0..=0xFFFF).contains(&n) {
-                    return Err(out);
-                }
-                put_bits(&mut word, 5, 16, n);
-            }
-            Field::Immediate => word = repatch(word, place, fixup, value)?,
-        }
-        bytes.copy_from_slice(&word.to_le_bytes());
+        let patched = patch_word(fixup, place, value, inst, ALL)?;
+        bytes.copy_from_slice(&patched.bytes);
         Ok(())
     }
 
@@ -1306,15 +1324,115 @@ impl Encode for Arm64 {
 /// `nop`.
 const NOP: u32 = 0xD503_201F;
 
+/// A fixup's value written into its field of `inst` (an instruction of
+/// `len` operands, as [`MachineInstruction`] counts them), as `encode` would
+/// have.
+#[allow(clippy::cast_possible_wrap)] // Addresses' bits.
+fn patch_word(
+    fixup: &Fixup<Field>,
+    place: u64,
+    value: i64,
+    inst: EncodedInstruction,
+    len: u8,
+) -> Result<EncodedInstruction, EncodeError> {
+    let operand = fixup.operand;
+    let out = EncodeError::OutOfRange { operand };
+    let mut word = inst.word();
+    // A signed offset in `width` bits.
+    let fits = |n: i64, width: u32| {
+        let half = 1i64 << (width - 1);
+        (-half..half).contains(&n)
+    };
+    let put_bits = |word: &mut u32, low: u32, width: u32, n: i64| {
+        let m = if width >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << width) - 1
+        };
+        *word = (*word & !(m << low)) | (((n as u32) & m) << low);
+    };
+    let relative = |word: &mut u32, low: u32, width: u32| {
+        let offset = value.wrapping_sub(place as i64);
+        if offset & 3 != 0 {
+            return Err(EncodeError::Misaligned { operand });
+        }
+        if !fits(offset >> 2, width) {
+            return Err(out);
+        }
+        put_bits(word, low, width, offset >> 2);
+        Ok(())
+    };
+    let adr = |word: &mut u32, offset: i64| {
+        if !fits(offset, 21) {
+            return Err(out);
+        }
+        put_bits(word, 29, 2, offset & 3);
+        put_bits(word, 5, 19, offset >> 2);
+        Ok(())
+    };
+    match fixup.field {
+        Field::Branch26 => relative(&mut word, 0, 26)?,
+        Field::Branch19 => relative(&mut word, 5, 19)?,
+        Field::Branch14 => relative(&mut word, 5, 14)?,
+        Field::Relative { low, width } => {
+            if width == 0 || u32::from(low) + u32::from(width) > 32 {
+                return Err(EncodeError::InvalidOperands);
+            }
+            relative(&mut word, u32::from(low), u32::from(width))?;
+        }
+        Field::Adr21 => adr(&mut word, value.wrapping_sub(place as i64))?,
+        Field::Page21 => adr(
+            &mut word,
+            ((value as u64 & !0xFFF).wrapping_sub(place & !0xFFF) as i64) >> 12,
+        )?,
+        Field::Low12 { scale } => {
+            let low = part_of(fixup.reference.part, value, operand)?;
+            let unit = 1i64.checked_shl(u32::from(scale)).ok_or(out)?;
+            if low % unit != 0 {
+                return Err(EncodeError::Misaligned { operand });
+            }
+            let n = low / unit;
+            if !(0..4096).contains(&n) {
+                return Err(out);
+            }
+            put_bits(&mut word, 10, 12, n);
+        }
+        Field::MoveWide => {
+            let n = part_of(fixup.reference.part, value, operand)?;
+            if !(0..=0xFFFF).contains(&n) {
+                return Err(out);
+            }
+            put_bits(&mut word, 5, 16, n);
+        }
+        Field::Immediate => return repatch(inst, len, place, fixup, value),
+    }
+    Ok(EncodedInstruction {
+        bytes: word.to_le_bytes(),
+        encoding: inst.encoding,
+    })
+}
+
 /// A fixup of another immediate: the word (as `encode` wrote it, the
 /// reference's field 0) re-encoded with the value.
-fn repatch(word: u32, place: u64, fixup: &Fixup<Field>, value: i64) -> Result<u32, EncodeError> {
+fn repatch(
+    inst: EncodedInstruction,
+    len: u8,
+    place: u64,
+    fixup: &Fixup<Field>,
+    value: i64,
+) -> Result<EncodedInstruction, EncodeError> {
     let operand = fixup.operand;
-    let i = crate::decode(word).map_err(|_| EncodeError::InvalidOperands)?;
-    let ops = i.at(place).machine_operands();
+    let word = inst.word();
+    let ops = inst.at(place).machine_operands();
     let mut numbers = ops.kinds;
-    let numbers = &mut numbers[..ops.len];
-    let canonical = encode_operands(i.opcode(), numbers, place)?;
+    let n = if len == ALL {
+        ops.len
+    } else {
+        usize::from(len).min(ops.len)
+    };
+    let numbers = &mut numbers[..n];
+    let opcode = inst.opcode();
+    let canonical = encode_operands(opcode, numbers, place)?;
     let toggled = word ^ canonical.word;
     match numbers.get_mut(usize::from(operand)) {
         Some(OperandKind::Immediate(v)) => *v = part_of(fixup.reference.part, value, operand)?,
@@ -1326,10 +1444,16 @@ fn repatch(word: u32, place: u64, fixup: &Fixup<Field>, value: i64) -> Result<u3
         Some(OperandKind::Label(t)) => *t = value as u64,
         _ => return Err(EncodeError::InvalidOperands),
     }
-    let e = encode_operands(i.opcode(), numbers, place)?;
-    Ok(match verify(i.opcode(), e.word ^ toggled, place, numbers) {
-        Some(exact) if toggled != 0 && exact == e.exact => e.word ^ toggled,
-        _ => e.word,
+    let e = encode_operands(opcode, numbers, place)?;
+    Ok(match verify(opcode, e.word ^ toggled, place, numbers) {
+        Some((exact, index)) if toggled != 0 && exact == e.exact => EncodedInstruction {
+            bytes: (e.word ^ toggled).to_le_bytes(),
+            encoding: index,
+        },
+        _ => EncodedInstruction {
+            bytes: e.word.to_le_bytes(),
+            encoding: e.index,
+        },
     })
 }
 

@@ -896,7 +896,11 @@ def decoder_conditions(rec, mask, value, fields):
         field = next((n for n, (hi, lo) in fields.items() if bits and (hi, lo) == (bits[-1], bits[0])), None)
         if not field or len(bits) != 5:
             continue
-        if "SeqPairsClass" in decoder:
+        if "SeqPairsClass" in decoder and name == "SYSPxt":
+            # (SYSP's Rt 31 is its optional pair left out, XZR and XZR:
+            # LLVM's SYSPxt_XZR.)
+            out.append(("undef", f"({field} IN {{'xxxx1'}}) && ({field} != '11111')"))
+        elif "SeqPairsClass" in decoder:
             out.append(("undef", f"{field} IN {{'xxxx1'}}"))
         elif "GPR64x8Class" in decoder:
             out.append(("undef", f"{field} IN {{'xxxx1', '10111', '11xxx'}}"))
@@ -1442,6 +1446,11 @@ FIXES = [
     ("  asm SMSTOP%{optional_targets__3}", ["  asm SMSTOP {%{optional_targets__3}}"]),
     ("sym optional_targets__3 None = ? | 11:",
      ["sym optional_targets__3 <option> CRm[2:1] = CRm[2:1] | 01:SM | 10:ZA | 11:"]),
+    # DSB's nXS options: AARCHMRS's rule gives one row, of the wrong value
+    # and with the template's nXS in its name; imm2 is CRm<3:2> of DSB's
+    # OSH, NSH, ISH, and SY (LLVM's DBnXS: oshnxs to synxs).
+    ("sym imm2_option <option> imm2 = imm2 | 11:OSHNXS",
+     ["sym imm2_option <option> imm2 = imm2 | 00:OSH | 01:NSH | 10:ISH | 11:SY"]),
 ]
 
 

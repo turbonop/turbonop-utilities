@@ -11,7 +11,10 @@
 //!
 //! Prints the counts and the failures by opcode, with examples.
 //!
-//!     cargo run --release -p turbonop-arm64 --example roundtrip_all -- [stride] [start] [threads]
+//!     cargo run --release -p turbonop-arm64 --example roundtrip_all -- [stride] [start] [threads] [from] [to]
+//!
+//! (`from` and `to`: the groups of 2^20 words to check, of 4096: a run in
+//! parts.)
 //!
 //! (stride 1: all 2^32 words. At idle priority on Windows:
 //! `start "" /LOW /B /WAIT target\release\examples\roundtrip_all.exe 1`.)
@@ -84,7 +87,7 @@ fn check(word: u32, counts: &Counts, failures: &mut Failures) {
         Err(_) => fail("exact: other error", failures),
     }
     // Canonical: the choices dropped.
-    if m.encoding != Encoding::default() {
+    if m.encoding() != Encoding::default() {
         counts.choices.fetch_add(1, Ordering::Relaxed);
         // (Which: should-be bits that don't hold, or others.)
         let kind = if i.should_bits_hold() {
@@ -99,10 +102,10 @@ fn check(word: u32, counts: &Counts, failures: &mut Failures) {
         }
     }
     let mut plain = m;
-    plain.encoding = Encoding::default();
+    plain.set_encoding(Encoding::default());
     match encode(&plain, PLACE).ok().and_then(|w| machine(w, PLACE)) {
         Some(back) if back.opcode() == m.opcode() && back.operands() == m.operands() => {
-            if back.encoding == Encoding::default() {
+            if back.encoding() == Encoding::default() {
                 counts.canonical.fetch_add(1, Ordering::Relaxed);
             } else {
                 fail("canonical: not canonical", failures);
@@ -137,8 +140,9 @@ fn main() {
     let counts = Counts::default();
     let failures: Mutex<Failures> = Mutex::new(BTreeMap::new());
     // Groups of 2^20 words, taken in turn.
-    let next = AtomicU64::new(0);
-    let groups = 1u64 << 12;
+    // (Groups `from` to `to`, of 4096: a run in parts.)
+    let groups = arg(5).unwrap_or(1 << 12).min(1 << 12);
+    let next = AtomicU64::new(arg(4).unwrap_or(0));
     let began = std::time::Instant::now();
     std::thread::scope(|s| {
         for _ in 0..threads {

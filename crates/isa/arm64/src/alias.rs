@@ -177,3 +177,14 @@ pub(crate) fn sys_op(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
         _ => 0,
     }
 }
+
+/// `SysOp128`: which kind of operation a SYSP instruction performs, as
+/// [`sys_op`] numbers them (and `tools/isa-gen` substitutes): 0 SYSP, 5
+/// TLBIP (TLB maintenance, as TLBI's).
+pub(crate) fn sys_op128(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
+    if sys_op(op1, crn, crm, op2) == 4 {
+        5
+    } else {
+        0
+    }
+}

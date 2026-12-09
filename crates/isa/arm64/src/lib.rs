@@ -19,7 +19,9 @@
 //! is an [`Opcode`] and its operands ([`MachineOperand`]: the decoder's,
 //! with a [`Reference`](turbonop_isa::Reference) for every address and
 //! every immediate a relocation fills), and its [`Encoding`] (where the
-//! operands leave a choice). Every instruction's operands are inverted
+//! operands leave a choice). It is small (48 bytes): it holds its word and
+//! its reference, and reads its operands from the word when asked; setting
+//! an operand encodes them again. Every instruction's operands are inverted
 //! through the same tables, by the operand code itself: what decoding
 //! computes is what encoding solves for. Evidence: every decoding word of
 //! a sample of the 32-bit space (`examples/roundtrip_all.rs`; all 2^32
@@ -49,7 +51,7 @@ pub use encode::{Field, explain_encoding};
 #[doc(hidden)]
 pub use format::format_llvm;
 pub use format::{format, format_into, format_with};
-pub use machine::{Encoding, MachineInstruction, MachineOperand};
+pub use machine::{Encoding, MachineInstruction, MachineOperand, MachineOperands};
 pub use operand::{
     Access, AddressingMode, Arrangement, Condition, MAX_OPERANDS, MemoryOperand, Operand,
     OperandKind, Operands, Predication, RegisterList, RegisterOperand, ShiftKind, SystemRegister,

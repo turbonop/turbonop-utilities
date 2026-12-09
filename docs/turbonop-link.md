@@ -313,7 +313,9 @@ lists every COFF group with its address and size) and by experiment:
   either has become code or `.data` went into `.bss`; merged by name, it
   is a group as any, its zeros in the file. The function table goes
   wherever `.pdata` went (the exception directory follows it). LNK4210
-  warns of a `.CRT` section in the image, about its first object.
+  warns of a `.CRT` section in the image, about each object with a `.CRT`
+  contribution (a library member as `lib(member)`), in the contributions'
+  order.
   link.exe's own placings in `.rdata` (`.edata`, `.00cfg`, the `/GUARD`
   tables', the TLS template's) come after the command line's merges, each
   silent; one that closes a cycle is LNK1145 for its source
@@ -647,21 +649,48 @@ lists every COFF group with its address and size) and by experiment:
   Computed on every core, as the contributions are listed; a patch relink
   works out its changed sections' afresh (an incremental link folds
   nothing).
-- **Exports** (`crates/link/linker/src/exports.rs`): one per name, the
-  first given (the command line's, then the `.def` file's, then the
-  objects' directives; by its name, not what `EXPORTAS` exports it as);
-  the unnumbered ones, in the order of their names, take the free
-  ordinals from the smallest given (1 if none) up, filling the gaps
-  between given ones (4 and 7 given: 5, 6, 8, ...). The directory's
-  strings, after the DLL's name, go by export in the order of their names
-  (`EXPORTAS` aside), each's exported name then its forwarder's string;
-  the name pointers are sorted by exported name.
+- **Exports** (`crates/link/linker/src/exports.rs`), as link.exe 14.52
+  takes them:
+  - One per name, the first given: the `.def` file's, then the command
+    line's, then the objects' directives' (by its name, not what
+    `EXPORTAS` exports it as). A repeat that says otherwise is LNK4197:
+    a `.def`'s (about it) or the command line's (about the link) if it
+    differs at all; a directive's (about its object, in order among its
+    other messages) if it gives another ordinal, adds `NONAME` or
+    `PRIVATE`, differs in `DATA` or in the symbol as written (`f` and
+    `f=f` differ), or, against a `.def`'s or the command line's, in
+    `EXPORTAS`.
+  - The unnumbered ones, in the order of their names, take the free
+    ordinals from the smallest given (1 if none) up, filling the gaps
+    between given ones (4 and 7 given: 5, 6, 8, ...); with too few free up
+    to 65535, from as far below as makes enough. The `.def`'s dropped
+    repeats' ordinals count in the range (the directory's base and size,
+    where numbering starts: empty slots) but are free.
+  - `/EXPORT:name[=internal][,@n[,NONAME]][,DATA][,PRIVATE | ,EXPORTAS,x]`:
+    the words in that order, any case, each once, empty fields skipped;
+    otherwise LNK1161, and LNK1119 for an ordinal outside 1..=65535
+    (decimal digits, as many as there are, in 32 bits that wrap: `@3x`
+    is 3); LNK4051 "extra delimiter" for one or two trailing empty fields
+    with none before them, or a trailing `=` (inferred from probes). An
+    object's first bad export ends the link.
+  - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
+    export's own name), as any export needs its symbol: LNK2001 for each
+    `.def` or command-line export whose symbol nothing defines, by export
+    name, about the `.def` or the link, even with `/FORCE:UNRESOLVED`;
+    then LNK1120 about the import library. (link.exe leaves an empty image
+    behind then, and on its fatal export errors; turbonop-link doesn't.)
+  - The directory's strings, after the DLL's name, go by export in the
+    order of their names (`EXPORTAS` aside), each's exported name then
+    its forwarder's string; the name pointers are sorted by exported
+    name. With no export by name, no name pointers or ordinals and both
+    addresses 0.
 - **The export object** (`.exp`, `crates/link/linker/src/exp.rs`) is
   link.exe's byte for byte but the linker's own path in `S_ENVBLOCK`
   (and the lengths and offsets it moves): an x64 object stamped
   0xFFFFFFFF; `.edata` (the directory with its addresses zero, a
   forwarder's string in it, ADDR32NB relocations to `szName`, `rgpv`,
-  `rgszName`, `rgwOrd`, then per export, by the exports' names, its slot
+  `rgszName`, `rgwOrd` (those two, and their symbols, only with an export
+  by name), then per export, by the exports' names, its slot
   to its symbol and, if it has a name, the next name pointer to its
   string's `$N`); `.debug$S` (S_OBJNAME the `.exp`'s path as formed,
   S_COMPILE3 for LINK 14.52.37029, S_ENVBLOCK cwd and exe, an S_EXPORT per

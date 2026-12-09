@@ -14,8 +14,8 @@
 
 use turbonop_isa::{
     Access, Assignment, Assignments, Attributes, Base, BitSet, Bits, ControlFlow, DecodeError,
-    Delay, FlowKind, Format, Isa, Memory, MemoryAccess, Operand as IsaOperand, Operands, OtherBits,
-    RegisterAccess, Registers, Resolver, Target, TokenKind, TokenSink,
+    Delay, FlowKind, Format, Isa, Memory, MemoryAccess, Names, Operand as IsaOperand, Operands,
+    OtherBits, RegisterAccess, Registers, Target, TokenKind, TokenSink,
 };
 
 use crate::{Features, Instruction, Opcode, Reg, files, groups as g, tables};
@@ -498,7 +498,7 @@ impl Format for Mips {
     /// The text as a [`TokenKind::Mnemonic`] token and [`TokenKind::Text`]
     /// (the formatter doesn't yet say what its pieces are, nor name
     /// addresses).
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
         i: &Instruction,

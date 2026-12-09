@@ -13,8 +13,13 @@ repository.workspace = true
 [lib]
 test = false
 
+[features]
+# Round-trip checks for encoders' tests (`turbonop_isa::testing`).
+testing = []
+
 [lints]
 workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
+turbonop-isa = { workspace = true, features = ["testing"] }

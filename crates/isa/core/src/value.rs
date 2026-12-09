@@ -25,12 +25,12 @@ pub enum Term<R> {
     UpperPart(u64),
 }
 
-/// A binary operation of two [`Term`]s, in the destination's width. A
+/// A binary operator, of two [`Term`]s, in the destination's width. A
 /// shift's amount is less than the width (instruction sets differ on
 /// larger ones: none lists a shift whose amount may not be).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum BinaryOperation {
+pub enum BinaryOperator {
     /// `a + b`.
     Add,
     /// `a - b`.
@@ -56,8 +56,8 @@ pub enum BinaryOperation {
 pub enum Value<R> {
     /// A term, as it is (a move, a constant, an address).
     Term(Term<R>),
-    /// A binary operation of two terms.
-    Binary(BinaryOperation, Term<R>, Term<R>),
+    /// A binary operator of two terms.
+    Binary(BinaryOperator, Term<R>, Term<R>),
     /// A memory operand's address, not what's there (x86's `lea`).
     AddressOf(MemoryAccess<R>),
     /// What memory holds at a memory operand's address (a load): its

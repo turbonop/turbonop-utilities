@@ -3,7 +3,7 @@
 //! (big-endian words); and over a sweep of encodings, the traits' answers.
 
 use turbonop_isa::{
-    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
     Delay, Destination, FlowKind, Isa, Memory, Operand, Operands, Registers, Target, Term, Value,
 };
 use turbonop_mips::{Features, Instruction, Mips, Register};
@@ -266,7 +266,7 @@ fn assignments() {
         [to(
             g(29),
             Value::Binary(
-                BinaryOperation::Add,
+                BinaryOperator::Add,
                 Term::Register(g(29)),
                 Term::Constant(-32)
             )
@@ -283,7 +283,7 @@ fn assignments() {
         [to(
             g(4),
             Value::Binary(
-                BinaryOperation::Or,
+                BinaryOperator::Or,
                 Term::Register(g(4)),
                 Term::Constant(0x8000)
             )

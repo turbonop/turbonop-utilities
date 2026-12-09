@@ -269,7 +269,7 @@ fn assignments() {
         [to(
             Register::R(3),
             Value::Binary(
-                turbonop_isa::BinaryOperation::Add,
+                turbonop_isa::BinaryOperator::Add,
                 Term::Register(Register::R(1)),
                 Term::Constant(8)
             )

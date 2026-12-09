@@ -3,9 +3,9 @@
 //! every instruction's fixed encoding, the traits' answers.
 
 use turbonop_isa::{
-    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
     Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Operand, Operands, Registers, Target,
-    Term, Unresolved, Value,
+    Term, Unnamed, Value,
 };
 use turbonop_riscv::{Features, Instruction, Register, RiscV, opcodes};
 
@@ -196,7 +196,7 @@ fn text() {
         &insn(0x0015_0513),
         AT,
         Default::default(),
-        &Unresolved,
+        &Unnamed,
         &mut s,
     );
     assert_eq!(s, "addi\ta0, a0, 0x1");
@@ -303,7 +303,7 @@ fn assignments() {
         [to(
             x(10),
             Value::Binary(
-                BinaryOperation::Add,
+                BinaryOperator::Add,
                 Term::Register(x(10)),
                 Term::Constant(1)
             )

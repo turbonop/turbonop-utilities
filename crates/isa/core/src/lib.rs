@@ -21,11 +21,15 @@
 //! - [`Operands`]: its operands, in a common typed form ([`Operand`]),
 //!   each instruction set's richer form staying its own crate's.
 //! - [`Format`]: its text, as a stream of classified tokens
-//!   ([`TokenSink`]), names supplied by the caller ([`Resolver`]).
+//!   ([`TokenSink`]), names supplied by the caller ([`Names`]).
 //! - [`Assignments`]: what each instruction computes: each write's value,
 //!   as an expression over the registers and memory before it
 //!   ([`Assignment`]): constants and addresses followed through
 //!   registers, the sources of what it writes.
+//!
+//! - [`Encode`]: instructions as machine instructions, values that can be built
+//!   and changed, and back: each number that names something a
+//!   [`Reference`] (see [Encoding](#encoding)).
 //!
 //! A tool asks for the capabilities it needs (`fn xrefs<I: Isa +
 //! Memory>`), and works with every instruction set that has them.
@@ -54,6 +58,21 @@
 //! and what the rest says (the targets) is in the [`Isa::Context`], from
 //! the scan of the function's code.
 //!
+//! # Encoding
+//!
+//! An [`Encode`] instruction set has *machine instructions*: an instruction as a
+//! value (its opcode, its typed operands, its encoding choices), with no
+//! bytes and no place. Where an instruction's number names something (a
+//! branch's target, a PC-relative datum, an absolute address a
+//! relocation covers, an index, a token), its machine instruction holds a
+//! [`Reference`] instead: what it names ([`Referent`], strongly typed),
+//! and which value of it ([`Relation`], [`Part`]). A [`Symbolizer`] says
+//! what numbers name as instructions become machine instructions; a [`Resolver`]
+//! gives references' values as machine instructions become instructions, and what
+//! it can't is a [`Fixup`]. [`Numeric`] does both with addresses as
+//! numbers. With `testing` on, [`testing`] checks an instruction set's
+//! round trips.
+//!
 //! # Context
 //!
 //! Some instruction sets decode differently by what precedes an
@@ -69,22 +88,33 @@
 extern crate alloc;
 
 mod attributes;
+mod encode;
 mod error;
 mod flow;
 mod format;
 mod memory;
 mod operand;
+mod reference;
 mod register;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod value;
 
 pub use attributes::Attributes;
+pub use encode::{Encode, EncodeError, Fixup, Lengths, Numeric, Resolver, Symbolizer, Unresolved};
 pub use error::DecodeError;
 pub use flow::{ControlFlow, Delay, FlowKind, Target};
-pub use format::{IndexSpace, Reference, Resolver, TokenKind, TokenSink, Unresolved};
+pub use format::{Names, Naming, TokenKind, TokenSink, Unnamed};
 pub use memory::{Base, Extend, Index, MemoryAccess, Offset, Update};
 pub use operand::{Immediate, Operand};
+pub use reference::{
+    ArgumentIndex, Certainty, ConstantIndex, DataId, DataSegmentIndex, ElementSegmentIndex,
+    FieldIndex, FunctionIndex, GlobalIndex, ImportId, Label, LocalIndex, MemoryIndex,
+    MetadataToken, Part, Reference, Referent, Relation, SectionId, StringIndex, SymbolId,
+    TableIndex, TagIndex, TlsAccess, TypeIndex,
+};
 pub use register::{Access, BitSet, Bits, OtherBits, Register, RegisterAccess, RegisterSet};
-pub use value::{Assignment, BinaryOperation, Destination, Term, Value};
+pub use value::{Assignment, BinaryOperator, Destination, Term, Value};
 
 use core::fmt::Debug;
 use core::hash::Hash;
@@ -268,7 +298,7 @@ pub trait Format: Isa {
 
     /// Writes `i` (at `address`) to `out` in `syntax`: its mnemonic, then
     /// its operands; names (of addresses, of indices) from `names`.
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         cx: &Self::Context,
         i: &Self::Instruction,

@@ -4,7 +4,7 @@
 
 use turbonop_isa::{
     Access, Attributes, Base, ControlFlow, DecodeError, Format, Immediate, Index, Isa,
-    MemoryAccess, Operand as IsaOperand, Operands, OtherBits, RegisterAccess, Registers, Resolver,
+    MemoryAccess, Names, Operand as IsaOperand, Operands, OtherBits, RegisterAccess, Registers,
     TokenSink, Update,
 };
 
@@ -462,7 +462,7 @@ impl turbonop_isa::Assignments for X86 {
 impl Format for X86 {
     type Syntax = Syntax;
 
-    fn format<S: TokenSink + ?Sized, N: Resolver + ?Sized>(
+    fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
         &self,
         _: &(),
         i: &Instruction,
@@ -472,10 +472,18 @@ impl Format for X86 {
         out: &mut S,
     ) {
         /// `names` and `out` as trait objects (they may be unsized).
-        struct Names<'a, N: ?Sized>(&'a N);
-        impl<N: Resolver + ?Sized> Resolver for Names<'_, N> {
-            fn resolve(&self, r: turbonop_isa::Reference, out: &mut dyn TokenSink) -> bool {
-                self.0.resolve(r, out)
+        struct Dyn<'a, N: ?Sized>(&'a N);
+        impl<N: Names + ?Sized> Names for Dyn<'_, N> {
+            fn address(&self, address: u64, out: &mut dyn TokenSink) -> bool {
+                self.0.address(address, out)
+            }
+            fn referent(
+                &self,
+                referent: turbonop_isa::Referent,
+                naming: turbonop_isa::Naming,
+                out: &mut dyn TokenSink,
+            ) -> bool {
+                self.0.referent(referent, naming, out)
             }
         }
         struct Sink<'a, S: ?Sized>(&'a mut S);
@@ -484,6 +492,6 @@ impl Format for X86 {
                 self.0.token(kind, text);
             }
         }
-        crate::format::format_tokens(i, address, syntax, &Names(names), &mut Sink(out));
+        crate::format::format_tokens(i, address, syntax, &Dyn(names), &mut Sink(out));
     }
 }

@@ -243,11 +243,8 @@ fn sweep(
     offset
 }
 
-impl turbonop_isa::Resolver for SymbolMap {
-    fn resolve(&self, r: turbonop_isa::Reference, out: &mut dyn turbonop_isa::TokenSink) -> bool {
-        let turbonop_isa::Reference::Address(a) = r else {
-            return false;
-        };
+impl turbonop_isa::Names for SymbolMap {
+    fn address(&self, a: u64, out: &mut dyn turbonop_isa::TokenSink) -> bool {
         let Some(name) = self.public_at(a) else {
             return false;
         };

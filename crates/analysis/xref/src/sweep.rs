@@ -30,7 +30,7 @@
 //!   (but x86-64's, in non-PIE code: see [`Options::absolute`]).
 
 use turbonop_isa::{
-    Assignment, Assignments, Base, BinaryOperation, Delay, Destination, FlowKind, MemoryAccess,
+    Assignment, Assignments, Base, BinaryOperator, Delay, Destination, FlowKind, MemoryAccess,
     Register, RegisterSet, Term, Value,
 };
 
@@ -545,7 +545,7 @@ pub(crate) fn sweep<I: Assignments>(
                                 used.insert(r);
                             }
                         }
-                        use BinaryOperation as B;
+                        use BinaryOperator as B;
                         #[allow(clippy::cast_possible_truncation)] // (A shift's amount.)
                         let shift = y.value as u32;
                         let value = match op {

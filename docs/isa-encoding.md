@@ -1,0 +1,569 @@
+# Encoding: from machine instructions back to bytes
+
+A design and plan for assemblers in `crates/isa`: every instruction set
+that decodes can also encode, through one interface, with x86 (16-, 32-
+and 64-bit) and ARM64 first. Text is out of scope: we assemble typed
+values, not source. A parser can come later, on top.
+
+The goal it serves: disassemble and raise binaries, transform them, then
+lower and reassemble them. Everything here is judged by that.
+
+Read [isa.md](isa.md) first: everything here extends its traits and keeps
+its rules (no strings at run time, no allocation per instruction, tables
+checked in, no panics, an oracle for everything).
+
+## What we want
+
+1. **Decode, edit, encode.** Bytes decode to an instruction; an
+   instruction gives an *machine instruction*: a value with its opcode and typed
+   operands, which a caller can change; a machine instruction encodes back to
+   bytes.
+2. **No addresses, references.** An operand that names something (a
+   branch's target, a RIP-relative datum, an import's slot, an absolute
+   address a relocation covers, a WebAssembly function index, a CIL
+   token) holds a [`Reference`](#references) to it: what it refers to,
+   strongly typed, and which value of it. Code and data use the same
+   type, so a jump table's entries and the code that indexes it agree.
+3. **Exact round trip.** For every byte sequence that decodes, encoding
+   its machine instruction at the same place, with the same references resolved
+   as they were, gives the same bytes: redundant prefixes, padded
+   LEB128s, non-preferred forms and should-be bits included. Tested
+   exhaustively where the space allows.
+4. **Canonical encoding.** A machine instruction built by hand encodes the way
+   llvm-mc encodes it, to start with: the shortest form, LLVM's choice
+   among equals. A starting point, not a rule: where we find a better
+   encoding for an instruction, we take it (and record why).
+5. **Labels.** Code is assembled with labels: forward references,
+   relaxation, references between instructions (RISC-V's `%pcrel_lo`).
+6. **One interface.** The same trait, the same verbs, the same error and
+   reference types for every instruction set; generic tools are written
+   once.
+
+## Terms
+
+[isa.md](isa.md#goals) reserves *lift* and *lower* for the semantics
+layer's IR (instructions as expressions), so this layer uses other
+words:
+
+| Term | Meaning |
+|---|---|
+| decode | bytes → encoded instruction |
+| encoded instruction | a small `Copy` value holding its bytes (today's `Instruction`, renamed `EncodedInstruction` in its own step) |
+| machine instruction | an instruction set's own typed value: opcode, operands, encoding choices; no bytes, no address (LLVM's `MCInst`) |
+| `machine_instruction` | encoded instruction → machine instruction, its numbers made references by a symbolizer |
+| encode | machine instruction → encoded instruction (its bytes) and fixups, at a place, references resolved by a resolver |
+| code | a run of machine instructions, labels bound between them, and data: what is disassembled and assembled |
+| disassemble | bytes of a section or function → code |
+| assemble | code → a section's bytes, its labels' offsets, and relocations |
+| reference | what an operand names (a referent) and which value of it |
+
+`MachineInstruction` is a working name; if it stays, `BinaryOperator` (in
+`value.rs`) becomes `BinaryOperator`, so that the term means one thing.
+
+## Where things live
+
+| What | Where | Peer on the decoding side |
+|---|---|---|
+| `Encode`, `EncodeError`, `Reference`, `Referent`, handles, `Label` | `crates/isa/core` (`turbonop-isa`) | `Isa`, `DecodeError` |
+| each instruction set's encoder (`encode.rs`) and `MachineInstruction` | its crate, `crates/isa/<isa>` | its `decode.rs` |
+| dispatch over every instruction set, both directions | `crates/isa/any` | (the same crate) |
+| code, `disassemble` and `assemble` (labels, relaxation, padding, relocations out) | `crates/isa/code` (`turbonop-isa-code`), proposed | (the same crate) |
+| control-flow graphs and blocks | `crates/analysis/code`, renamed `crates/analysis/flow` (`turbonop-flow`), proposed | |
+| raising: a format's relocations and symbols to references; the program model | analysis layer (its own design doc, to come) | `crates/analysis/program` |
+
+Every layer has both directions in one place:
+
+- **One instruction**: an instruction set's crate decodes and encodes.
+- **Any instruction set**: `turbonop-isa-any` is dispatch, not a
+  direction: it picks the instruction set once per buffer, for decoding
+  and encoding alike (`Capabilities` gains `Encode`).
+- **Many instructions**: `turbonop-isa-code` disassembles bytes into
+  code and assembles code into bytes; the two share the code type, and
+  `assemble(disassemble(section))` giving the section back is its test.
+  The linear and recursive sweeps move here from `crates/analysis/code`
+  (with its own per-architecture special cases replaced by
+  `turbonop-isa-any`); what stays there is control flow (blocks, graphs),
+  so it is renamed for it.
+
+Code needs no container format, only the traits and references, so it is
+in the ISA layer. Raising needs the formats, so it isn't.
+
+## Encoded and machine instructions: why two types
+
+They are the two sides of encoding, and they differ in what they can
+hold, where they are, and what they cost:
+
+| | encoded instruction | machine instruction |
+|---|---|---|
+| is | encoded: its bytes | meaning: opcode, operands, choices |
+| an address operand | a number (bytes hold nothing else) | a reference (resolved or not) |
+| place | depends on it (a branch's bytes mean its target only at an address) | has none: the same machine instruction encodes anywhere |
+| validity | always (it decoded) | checked when encoded (an edit may make it invalid) |
+| cost | a few bytes, `Copy`; operands read lazily | larger (references), built only when asked |
+| for | sweeps, flow, cross-references, fingerprints, listings: billions of instructions | raising, transforming, lowering |
+
+One type would have to be both: either every decode builds the owned,
+symbolic form (a symbolizer per instruction, for a sweep that wants a
+length and a flow), or operands are numbers and nothing unresolved can
+be built. Decoding gives an `Instruction`, and so does encoding; an
+`MachineInstruction` is made from one (`Encode::machine_instruction`) and encodes to one
+(`Encode::encode`).
+
+### The same `Instruction` everywhere
+
+Today each family's `Instruction` is a different shape: ARM64's is its
+word and encoding (6 bytes); x86's holds its decoded operands, prefixes
+and decorations; the TableGen family's a target pointer, its word, and
+eight decoded operands; WebAssembly's a `&'static Op` and its immediate;
+32-bit ARM's a `&'static Encoding`. x86's was built so for speed: its
+length needs the whole parse, so the parse's results were kept.
+
+Every `Instruction` becomes the same shape: its bytes, its opcode (or
+the table entry it decoded as), and what the parse found that reading
+its operands would otherwise repeat, packed in a few bytes (x86: where
+its prefixes end, its opcode map, its ModRM, SIB, displacement and
+immediate offsets, its operand and address sizes); `Copy`, a `size_of`
+assertion, operands read lazily. The rich, owned form is the
+`MachineInstruction`, everywhere. Each family moves when its encoder is built,
+with sweep and query throughput measured before and after: no
+regression.
+
+## References
+
+```rust
+/// Handles into tables the program model owns: one type per kind, so a
+/// label can't be passed where a section is expected.
+pub struct Label(u32);     // a point in code: an instruction, a block, an entry
+pub struct DataId(u32);    // a data object raised from a section
+pub struct SectionId(u32);
+pub struct SymbolId(u32);  // defined elsewhere: external, or the linker's (__ImageBase, _gp, .TOC.)
+pub struct ImportId(u32);  // an imported function or datum (its slot, GOT entry, stub)
+
+/// What a reference refers to.
+#[non_exhaustive]
+pub enum Referent {
+    Label(Label),
+    Data(DataId),
+    Section(SectionId),
+    Symbol(SymbolId),
+    Import(ImportId),
+    // Index spaces (WebAssembly, CIL), each typed:
+    Function(FunctionIndex),
+    Type(TypeIndex),
+    Global(GlobalIndex),
+    Table(TableIndex),
+    Memory(MemoryIndex),
+    Tag(TagIndex),
+    Token(MetadataToken),
+}
+
+/// A value an operand (or a datum) holds, symbolically.
+pub struct Reference {
+    pub referent: Referent,
+    pub addend: i64,
+    pub relation: Relation,
+    pub part: Part,
+    pub certainty: Certainty,
+}
+
+#[non_exhaustive]
+pub enum Relation {
+    Address,               // where it is: absolute, or PC-relative (the field says which)
+    ImageRelative,         // its RVA (ADDR32NB)
+    SectionRelative,       // its offset in its section (SECREL)
+    SectionIndex,          // its section's number (SECTION)
+    Difference(Referent),  // less another's address: jump tables, .eh_frame, SUBTRACTOR
+    GotEntry,              // its GOT slot (GOTPCREL, GOT page and offset)
+    GotRelative,           // its offset from the GOT (x86-32 GOTOFF)
+    ProcedureLinkage,      // its PLT stub, or an import's thunk
+    BaseRelative(Base),    // from a base a register holds: PowerPC's TOC, MIPS's $gp
+    Tls(TlsAccess),        // local exec, initial exec, general and local dynamic, descriptors
+    Size,                  // its size (SIZE32)
+    Index,                 // its index in its space (WebAssembly, CIL)
+}
+
+#[non_exhaustive]
+pub enum Part {
+    Whole,
+    Page,                                 // ARM64 adrp, LoongArch pcalau12i
+    PageOffset,                           // :lo12:
+    High { shift: u8, adjusted: bool },   // %hi, @ha, @h, @higher, movt, movz's G1-G3
+    Low { bits: u8 },                     // %lo, @l, movw, movk's G0
+    PcRelativeLow(Label),                 // %pcrel_lo: of what the auipc at the label computed
+}
+
+pub enum Certainty {
+    /// A relocation says so, or the field holds only addresses (PC-relative).
+    Certain,
+    /// Inferred (an immediate in an image without relocations that falls
+    /// in a section): a transform may refuse to move what it might name.
+    Inferred,
+}
+```
+
+- An operand that holds a number is an `Immediate` or a `Reference`.
+  Where the instruction set fixes the part (`adrp` is a page), the
+  encoder checks the reference agrees; where the field could hold either
+  (`addis` with `@ha` or `@h`, `lui` with `%hi`, `movw`/`movt`), the
+  reference chooses.
+- Handles are plain newtypes (no generic parameter, no lifetime brand),
+  so machine instructions stay `Copy` and small; the program model checks in debug
+  builds that a handle is its own.
+- Today's `turbonop_isa::Reference` (`Address(u64)`, `Index`, `Token`)
+  and `IndexSpace` fold into `Referent` in the PR that introduces it;
+  formatters and their callers are updated with it, and a formatter's
+  `Resolver` names referents.
+
+## The interface
+
+In `turbonop-isa` (`crates/isa/core/src/encode.rs`), next to `Isa`:
+
+```rust
+pub trait Encode: Isa {
+    /// An instruction as a value: opcode, operands (references where they
+    /// name something), encoding choices.
+    type MachineInstruction: Clone + Eq + Hash + Debug + Send + Sync;
+
+    /// Where in an instruction a reference's value goes, and how: the
+    /// instruction set's own kinds, which format crates map to relocations.
+    type Field: Copy + Eq + Hash + Debug + Send + Sync;
+
+    /// An encoded instruction, at `place`, as a machine instruction.
+    fn machine_instruction<S: Symbolizer + ?Sized>(
+        &self, cx: &Self::Context, i: &Self::Instruction, place: u64, symbols: &S,
+    ) -> Self::MachineInstruction;
+
+    /// A machine instruction encoded at `place` (its bytes also written
+    /// to `out`); what `resolver` can't resolve, and every absolute
+    /// reference, goes to `fixups`.
+    fn encode<R: Resolver + ?Sized, F: FnMut(Fixup<Self::Field>)>(
+        &self, cx: &Self::Context, m: &Self::MachineInstruction, place: u64, resolver: &R,
+        out: &mut [u8], fixups: F,
+    ) -> Result<Self::Instruction, EncodeError>;
+
+    /// A fixup's value written into its field, as `encode` would have.
+    fn patch(&self, fixup: &Fixup<Self::Field>, place: u64, value: i64, bytes: &mut [u8])
+        -> Result<(), EncodeError>;
+
+    /// `out.len()` bytes that do nothing.
+    fn padding(&self, cx: &Self::Context, out: &mut [u8]) -> Result<(), EncodeError>;
+
+    /// The lengths a machine instruction may encode to: for relaxation.
+    fn lengths(&self, cx: &Self::Context, m: &Self::MachineInstruction) -> Lengths;
+}
+
+/// What an encoded instruction's numbers name.
+pub trait Symbolizer {
+    /// The reference the number in a field (its first byte at `at`,
+    /// holding `value`) is, if one: a relocation's, or inferred.
+    fn number(&self, at: u64, value: i64) -> Option<Reference>;
+    /// What an address an instruction computes from its own refers to.
+    fn address(&self, address: u64) -> Reference;
+}
+
+/// References' values, where known.
+pub trait Resolver {
+    /// Its referent's value as its relation says, plus its addend.
+    fn value(&self, reference: &Reference) -> Option<i64>;
+}
+```
+
+`Numeric` is both, with addresses as numbers (the image at 0); with it,
+every instruction round-trips. `Unresolved` resolves nothing. The
+formatters' naming trait, which was `Resolver`, is now `Names` (with
+`address` and `referent` methods), so that each term means one thing.
+
+`place` is a number in whatever space the caller lays code out in (an
+image's VAs, a section's offsets); only the resolver gives it meaning.
+
+`EncodeError` mirrors `DecodeError`:
+
+```rust
+#[non_exhaustive]
+pub enum EncodeError {
+    /// `out` is shorter than the encoding: at least `needed` bytes.
+    Truncated { needed: u32 },
+    /// No encoding of this opcode takes these operands (kinds, widths,
+    /// a register of the wrong class, a combination the set forbids, a
+    /// reference whose part or relation the field can't hold).
+    InvalidOperands,
+    /// Operand `operand` doesn't fit its field.
+    OutOfRange { operand: u8 },
+    /// Operand `operand` isn't aligned as its field requires.
+    Misaligned { operand: u8 },
+    /// Encodable, but not in this configuration (mode, features).
+    Unsupported,
+}
+```
+
+`Encoded` is the instruction and the fixups: each the byte offset, the
+`Field` (its kind: PC-relative from where, page, absolute of so many
+bits, scaled low bits, padded LEB128; its bit layout is the instruction
+set's), and the reference. The format crates map fixups to their
+relocation types; the instruction set never knows its container.
+
+## The machine instruction type
+
+Each crate defines its `MachineInstruction`:
+
+```rust
+pub struct MachineInstruction {
+    pub opcode: Opcode,
+    operands: Operands,      // the crate's rich, typed operands
+    pub encoding: Encoding,  // choices where bytes differ but meaning doesn't
+}
+```
+
+- **Operands are the crate's rich ones**, not the common
+  `turbonop_isa::Operand<R>` (which is lossy: `Other`). Each crate's
+  detailed operands become constructible and complete: every value an
+  encoding can hold is representable, nothing is a string. ARM64's
+  `OperandKind::Name(&'static str)` (barrier options, prefetch
+  machine instructions, SVE patterns, system machine instructions) becomes typed enums
+  first. A field that can hold an address holds an `Immediate` or a
+  `Reference`.
+- **`Encoding` records choices**, `Default` meaning canonical.
+  `machine instruction()` fills it so the round trip is exact; a hand-built
+  machine instruction leaves it default. Choices are preferences: one that can no
+  longer hold after an edit (a disp8 whose displacement grew) is widened
+  to the canonical one; a strict mode for tests makes that an error.
+- **Construction checks.** `MachineInstruction::new(opcode, &[operands])` returns
+  `Result`, checking kinds against the opcode's template; `encode` checks
+  everything again. No input panics an encoder: fuzzed.
+- **Size.** `Copy` and small where the set allows (asserted with
+  `size_of`). CIL's `switch` and WebAssembly's `br_table` hold their
+  tables boxed: the documented exception to no allocation.
+- **Opcode means the same as in decoding.** ARM64's is an encoding (an
+  alias its own: `mov` encodes as `orr`'s bits), TableGen's an LLVM
+  instruction (`C_ADDI` apart from `ADDI`), x86's a mnemonic (the
+  encoder chooses the form by the operands; the decoded form is a choice
+  in `Encoding`).
+
+## Code: disassembling and assembling
+
+`turbonop-isa-code`, generic over the traits. Code is a run of items:
+machine instructions, labels bound between them, data (literal pools, jump
+tables, with references), and alignment. Both directions make and take
+the same type:
+
+```rust
+// Disassemble: a function's or section's bytes, at `place`, into code;
+// branch targets inside it become labels, the rest references.
+let code: Code<Arm64> = disassemble(&isa, &cx, bytes, place, &symbolizer)?;
+
+// Assemble: code into bytes.
+let section = assemble(&isa, &code, &resolve)?;
+assert_eq!(section.bytes, bytes); // with the same references resolved as they were
+
+// Or built by hand, with labels:
+let mut asm = Assembler::new(&isa);
+let top = asm.label();
+let done = asm.label();
+
+asm.bind(top);
+asm.push(MachineInstruction::new(opcodes::CBZ_64_COMPBRANCH, &[X(0).into(), Reference::to(done).into()])?);
+asm.push(MachineInstruction::new(opcodes::LDR_64_LDST_POS, &[X(0).into(), MemoryOperand::offset(X(0), 8).into()])?);
+asm.push(MachineInstruction::new(opcodes::B_ONLY_BRANCH_IMM, &[Reference::to(top).into()])?);
+asm.bind(done);
+asm.push(MachineInstruction::new(opcodes::RET_64R_BRANCH_REG, &[X(30).into()])?);
+
+let section = asm.finish(&resolve)?;
+// section.bytes; section.labels (each label's offset); section.relocations:
+// each reference not resolved within it, as (offset, field, reference).
+```
+
+- **Relaxation**: lengths from `Encode::lengths`, grown until stable
+  (x86 `jmp` rel8 or rel32, CIL `br.s` or `br`, Thumb narrow or wide).
+  Out-of-range branches with no longer form (ARM64's) are an error the
+  caller handles: a veneer, or the linker's.
+- Labels within the section resolve there; everything else is a
+  relocation.
+- Alignment with `Encode::padding`.
+- Data in code (literal pools, jump tables) is pushed as data with
+  references, the same `Reference` type.
+
+## The round trip, end to end
+
+```rust
+// Raise (analysis layer): the model reads the binary (sections, symbols,
+// imports, relocations); its symbolizer makes numbers references.
+for (place, i) in model.code() {
+    let m = isa.machine_instruction(&cx, &i, place, &model)?;
+    // lea rcx, [__ImageBase]       -> Reference(Symbol(image_base), Address)
+    // mov eax, [rcx+rax*4+0x1234]  -> displacement: Reference(Data(jump_table), ImageRelative)
+    // call [__imp_CreateFileW]     -> Reference(Import(create_file_w), Address)
+    // jmp target                   -> Reference(Label(block_17), Address)
+}
+// The jump table's entries: Reference(Label(case_3), ImageRelative).
+
+// Transform: code names labels and data, not addresses; inserting and
+// moving code changes nothing but the layout.
+
+// Lower and reassemble: machine instructions into an Assembler per section; the
+// format writer lays sections out, resolves, and writes relocations.
+```
+
+## Per instruction set
+
+### ARM64 (first)
+
+Tables already have, for each encoding, `mask`/`value`, its symbols as
+bit pieces (`Piece::Bits`/`Piece::Lit`), conditions (`when`), table
+lookups, should-be bits, and alias links. Encoding inverts each symbol:
+
+- the generator (`tools/isa-gen/src/arm64.rs`) emits, per symbol, its
+  inverse: a field written as is, a scaled or offset immediate, a table
+  looked up backwards, a logical immediate (the bitmask encoder), an
+  8-bit float, a register number with its class's rules (`sp` vs `xzr`);
+  and each address-bearing symbol's `Field` (branch26, cond19, adr21,
+  page21, the scaled lo12s, movw's groups);
+- the word is `value | fields`; `encode` checks `ne` pairs and the
+  UNDEFINED conditions (so the word decodes back to the same opcode);
+- `Encoding` holds the should-be bits as decoded, so CONSTRAINED
+  UNPREDICTABLE words round-trip.
+
+Evidence: every 32-bit word that decodes round-trips (2³² words, across
+the ThreadRipper's cores at idle priority); each encoding's operands
+sampled and checked against `llvm-mc -triple=aarch64 -show-encoding`
+(and its `-filetype=obj` relocations for references).
+
+### x86 (16-, 32-, 64-bit; second)
+
+The decoder's form table (`Entry`: map, mandatory prefix, ModRM
+constraints, W, L, mode, operand and address sizes, tuple, APX bits) is
+the encoder's table too. The generator adds a reverse index: mnemonic →
+its forms, in preference order, with each operand's `Loc`/`Size`. The
+encoder:
+
+1. picks the form: the one in `Encoding` if it still takes the operands,
+   else the first (canonical) that does, by operand kinds and sizes in
+   the configured mode;
+2. decides the prefixes: operand size (66), address size (67), segment,
+   `lock`/`rep`, and REX/REX2/VEX (2- or 3-byte)/EVEX/XOP by the
+   registers used (r8–r31, high byte registers' exclusions), W, L, masks,
+   broadcast, rounding, APX's ND/NF;
+3. writes ModRM/SIB and the shortest displacement (EVEX disp8×N by the
+   tuple; a reference's displacement is always disp32), then immediates
+   (`ImmSx8` vs `Imm`), then 3DNow!'s suffix opcode.
+
+`Encoding` holds what a decode can't otherwise reproduce: the legacy
+prefix bytes in order (redundant and ignored ones included), the form,
+REX's presence and ignored bits, VEX2/VEX3, the displacement width, a
+SIB without an index, ignored ModRM and EVEX bits. It is read from the
+instruction's bytes, which `Instruction` keeps.
+
+References: rel8/rel32 branches, RIP-relative displacements, absolute
+disp32 (x86-32, and x64 jump tables' RVAs), `moffs`, imm32 and imm64,
+far pointers' offsets and segments (16-bit code).
+
+Evidence: exact round trip on every instruction of the golden and
+corpus files and under the fuzzer; generated machine instructions per form in each
+mode, canonical bytes against `llvm-mc -x86-asm-syntax=intel
+-show-encoding` (and XED's encoder, Apache-licensed, where they differ).
+
+The largest piece: about as much code as the decoder.
+
+### TableGen family (RISC-V, LoongArch, PowerPC, MIPS)
+
+One encoder in `turbonop-tablegen` covers all four. Each `Op` lists its
+`fields` (instruction bit, field bit, length), already invertible; each
+`Decode` kind gets its inverse (`RegSimple`: number minus base; `SImm`:
+range check; `RegS07`, `VMask`...). The word is `inst.value | fields`.
+
+- RISC-V compressed instructions are opcodes of their own; a
+  `compress(op)` helper inverts the `Uncompress` table. `auipc` +
+  `addi`/`ld` pairs refer by `Part::PcRelativeLow(label)`.
+- Aliases are print-only there: a machine instruction is always the real
+  instruction.
+- MIPS delay slots are the caller's business (two machine instructions); `$gp`
+  and PowerPC's TOC are `Relation::BaseRelative`.
+
+Evidence: exhaustive for every 16-bit space, and each 32-bit space per
+configuration; llvm-mc on samples.
+
+### 32-bit ARM (A32, T32)
+
+As ARM64, over its own tables. T32 narrow/wide is a choice in
+`Encoding`; inside an IT block (the `Context`) a 16-bit encoding's flag
+setting differs, so `encode` takes `cx`. A function's address has the
+Thumb bit (a reference to a Thumb label says so). Needs its decoder on
+the `Isa` interface first.
+
+### WebAssembly and CIL
+
+- WebAssembly: `Encoding` holds each LEB128's width (relocatable objects
+  pad to 5 bytes); indices are references (`Referent::Function`, ...);
+  `br_table`'s targets boxed. Needs its decoder on the `Isa` interface
+  first.
+- CIL: `br.s` and `br` are distinct opcodes; the assembler's relaxation
+  picks. Tokens are references (`Referent::Token`). `switch` holds its
+  targets.
+
+### LLVM IR
+
+No bytes: not an `Encode` implementor.
+
+## Testing, shared
+
+A test-support module in `turbonop-isa` (behind a `testing` feature):
+
+- `check_exact(isa, bytes)`: decode → machine instruction → encode == bytes, with
+  the trivial symbolizer and its resolver.
+- `check_canonical(isa, op)`: encode → decode → machine instruction == op (default
+  `Encoding`).
+- `check_moved(isa, bytes, from, to)`: encoded elsewhere with the same
+  references, it decodes to the same machine instruction.
+- `check_fixups(isa, op)`: with nothing resolved, the fixups say exactly
+  where each reference's bits are (patching their values in gives the
+  resolved encoding).
+- exhaustive runners for fixed-width spaces, sharded across every core,
+  for the ThreadRipper at idle priority;
+- fuzz targets in `apps/fuzz` per instruction set: bytes → exact round
+  trip; arbitrary machine instruction → no panic, and a canonical round trip when
+  it encodes.
+
+## Plan
+
+In order; each a PR, CI green, callers updated in the same PR. Times are
+agent time.
+
+| # | Piece | Agent time | What gates it |
+|---|---|---|---|
+| 0 | `turbonop-isa`: `Encode`, `EncodeError`, `Encoded`, `Field`, references and handles (today's `Reference` and `IndexSpace` folded in, formatters and callers updated); test support; isa.md's rules extended | ½–1 day | the fold's callers |
+| 0b | `Instruction` → `EncodedInstruction` in `Isa` and every instruction set's crate and caller | hours | |
+| 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check | 1–2 days | the exhaustive run; llvm-mc disagreements |
+| 2 | `turbonop-isa-code`: code, `disassemble` (the sweeps moved from `crates/analysis/code`, which becomes `crates/analysis/flow`), `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
+| 3a | x86: `Instruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
+| 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
+| 4 | TableGen family: `Instruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1–2 days | exhaustive runs |
+| 5 | 32-bit ARM: `Instruction` to the common shape, on `Isa`, then `Encode` | 1–2 days | IT-block context |
+| 6 | WebAssembly: `Instruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
+| 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
+| 8 | Raising and the program model | its own design doc | 0–2 |
+
+3a and 4 are independent and can run side by side once 1 has settled
+the trait. The real bottlenecks are oracle triage (every llvm-mc
+difference needs a verdict: ours wrong, theirs a preference, or a
+choice to record) and CI's queue, not code volume.
+
+## Decided (2026-12-08)
+
+- Hand-built machine instructions encode canonically; decoded ones exactly.
+- Machine instructions use each instruction set's rich, typed operands.
+- No absolute addresses: operands that name things hold references.
+- Referents are strongly typed: one newtype handle per kind, no generic
+  parameter on `MachineInstruction`.
+- Today's `Reference` and `IndexSpace` fold into `Referent`.
+- No asymmetry: each layer holds both directions.
+- Canonical starts as llvm-mc's choices; not a rule: a better encoding
+  found for an instruction replaces it.
+- Encoding choices are preferences: widened silently after an edit,
+  with a strict mode for tests.
+- Every instruction set's `Instruction` has the same shape (bytes,
+  opcode, packed parse facts; operands lazy; size asserted), measured
+  for no regression.
+- The editable value is `MachineInstruction` (LLVM's `MCInst`); today's
+  `Instruction` becomes `EncodedInstruction` (it is what decoding and
+  encoding both give: an encoding), in its own step.
+- `turbonop-isa-code` holds code, `disassemble` and `assemble`;
+  `crates/analysis/code` becomes `crates/analysis/flow`.

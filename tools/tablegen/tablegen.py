@@ -163,7 +163,7 @@ class Extractor:
         none."""
         return None
 
-    # Binary operations, as `turbonop_isa::BinaryOperation` names them.
+    # Binary operators, as `turbonop_isa::BinaryOperator` names them.
     OPERATIONS = (
         "Add", "Subtract", "And", "Or", "Xor", "ShiftLeft", "ShiftRightLogical",
         "ShiftRightArithmetic", "Multiply",
@@ -1118,11 +1118,11 @@ class Extractor:
 
             def op_s(o):
                 if o in ("Term", "Load"):
-                    return f"Operation::{o}"
-                return f"Operation::Binary(BinaryOperation::{o})"
+                    return f"ValueSpec::{o}"
+                return f"ValueSpec::Binary(BinaryOperator::{o})"
 
             specs = [
-                f"AssignmentSpec {{ destination: {place_s(d)}, operation: {op_s(o)}, a: {term_s(a)}, "
+                f"AssignmentSpec {{ destination: {place_s(d)}, value: {op_s(o)}, a: {term_s(a)}, "
                 f"b: {term_s(b)}, sign_extended_from: {bits} }}"
                 for d, o, a, b, bits in i["assignments"]
             ]

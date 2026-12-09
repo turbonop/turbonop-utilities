@@ -4,9 +4,9 @@
 //! agree with the read and write sets.
 
 use turbonop_isa::{
-    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
-    Destination, FlowKind, Format, Index, Isa, Memory, MemoryAccess, Operand, Operands, OtherBits,
-    Reference, Registers, Resolver, Target, Term, TokenKind, TokenSink, Unresolved, Value,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
+    Destination, FlowKind, Format, Index, Isa, Memory, MemoryAccess, Names, Operand, Operands,
+    OtherBits, Registers, Target, Term, TokenKind, TokenSink, Unnamed, Value,
 };
 use turbonop_x86::{Instruction, Mnemonic, Mode, Register, RegisterClass, X86};
 
@@ -209,10 +209,10 @@ fn operands() {
 
 #[test]
 fn text() {
-    struct Names;
-    impl Resolver for Names {
-        fn resolve(&self, r: Reference, out: &mut dyn TokenSink) -> bool {
-            if r == Reference::Address(AT + 5) {
+    struct Symbols;
+    impl Names for Symbols {
+        fn address(&self, address: u64, out: &mut dyn TokenSink) -> bool {
+            if address == AT + 5 {
                 out.token(TokenKind::Name, "helper");
                 return true;
             }
@@ -228,10 +228,10 @@ fn text() {
     }
     let call = insn("E8 00 00 00 00");
     let mut s = String::new();
-    X64.format(&(), &call, AT, Default::default(), &Unresolved, &mut s);
+    X64.format(&(), &call, AT, Default::default(), &Unnamed, &mut s);
     assert_eq!(s, "call        0000000000001005");
     let mut k = Kinds::default();
-    X64.format(&(), &call, AT, Default::default(), &Names, &mut k);
+    X64.format(&(), &call, AT, Default::default(), &Symbols, &mut k);
     assert_eq!(
         k.0.first(),
         Some(&(TokenKind::Mnemonic, "call".to_string()))
@@ -239,14 +239,7 @@ fn text() {
     assert_eq!(k.0.last(), Some(&(TokenKind::Name, "helper".to_string())));
     // Moved, the same bytes go elsewhere.
     let mut moved = String::new();
-    X64.format(
-        &(),
-        &call,
-        0x2000,
-        Default::default(),
-        &Unresolved,
-        &mut moved,
-    );
+    X64.format(&(), &call, 0x2000, Default::default(), &Unnamed, &mut moved);
     assert_eq!(moved, "call        0000000000002005");
 }
 
@@ -288,7 +281,7 @@ fn sets_agree_with_the_accesses() {
                     }
                 }
                 let mut s = String::new();
-                X64.format(&(), &i, AT, Default::default(), &Unresolved, &mut s);
+                X64.format(&(), &i, AT, Default::default(), &Unnamed, &mut s);
             }
         }
     }
@@ -319,7 +312,7 @@ fn assignments() {
         of("48 83 c4 08"), // add rsp, 8
         [to(
             rsp,
-            Value::Binary(BinaryOperation::Add, Term::Register(rsp), Term::Constant(8))
+            Value::Binary(BinaryOperator::Add, Term::Register(rsp), Term::Constant(8))
         )]
     );
     // mov rax, [rbx + 8]; mov [rsp + 8], rax.

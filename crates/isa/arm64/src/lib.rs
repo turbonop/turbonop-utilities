@@ -35,7 +35,7 @@ pub use operand::{
     OperandKind, Operands, Predication, RegisterList, RegisterOperand, ShiftKind, SystemRegister,
     ZaSlice,
 };
-pub use turbonop_isa::{Reference, Resolver};
+pub use turbonop_isa::{Names, Unnamed};
 
 pub use isa::{Arm64, Syntax};
 pub use tables::opcodes;

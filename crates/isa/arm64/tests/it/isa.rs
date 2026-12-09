@@ -4,9 +4,9 @@
 
 use turbonop_arm64::{Arm64, Instruction, Register, opcodes};
 use turbonop_isa::{
-    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
-    Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Offset, Operand, Operands, OtherBits,
-    Reference, Registers, Resolver, Target, Term, TokenKind, TokenSink, Unresolved, Update, Value,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
+    Destination, FlowKind, Format, Isa, Memory, MemoryAccess, Names, Offset, Operand, Operands,
+    OtherBits, Registers, Target, Term, TokenKind, TokenSink, Unnamed, Update, Value,
 };
 
 const AT: u64 = 0x1000;
@@ -185,10 +185,10 @@ fn operands() {
 
 #[test]
 fn text() {
-    struct Names;
-    impl Resolver for Names {
-        fn resolve(&self, r: Reference, out: &mut dyn TokenSink) -> bool {
-            if r == Reference::Address(AT + 8) {
+    struct Symbols;
+    impl Names for Symbols {
+        fn address(&self, address: u64, out: &mut dyn TokenSink) -> bool {
+            if address == AT + 8 {
                 out.token(TokenKind::Name, "target");
                 return true;
             }
@@ -208,7 +208,7 @@ fn text() {
         &insn(0x1400_0002),
         AT,
         Default::default(),
-        &Names,
+        &Symbols,
         &mut s,
     );
     assert_eq!(s.split_whitespace().collect::<Vec<_>>(), ["b", "target"]);
@@ -218,7 +218,7 @@ fn text() {
         &insn(0xd503_201f),
         AT,
         Default::default(),
-        &Unresolved,
+        &Unnamed,
         &mut k,
     );
     assert_eq!(k.0, [(TokenKind::Mnemonic, "nop".to_string())]);
@@ -314,7 +314,7 @@ fn assignments() {
         [to(
             x(0),
             Value::Binary(
-                BinaryOperation::Add,
+                BinaryOperator::Add,
                 Term::Register(x(0)),
                 Term::Constant(16)
             )

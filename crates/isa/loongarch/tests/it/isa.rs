@@ -3,7 +3,7 @@
 //! sweep of encodings, the traits' answers.
 
 use turbonop_isa::{
-    Access, Assignment, Assignments, Attributes, Base, BinaryOperation, ControlFlow, DecodeError,
+    Access, Assignment, Assignments, Attributes, Base, BinaryOperator, ControlFlow, DecodeError,
     Destination, FlowKind, Isa, Memory, MemoryAccess, Operand, Operands, Register as _, Registers,
     Target, Term, Value,
 };
@@ -214,11 +214,7 @@ fn assignments() {
         of(0x02c0_1484, AT),
         [to(
             r(4),
-            Value::Binary(
-                BinaryOperation::Add,
-                Term::Register(r(4)),
-                Term::Constant(5)
-            )
+            Value::Binary(BinaryOperator::Add, Term::Register(r(4)), Term::Constant(5))
         )]
     );
     // lu12i.w $a0, 1: its 32 bits, sign-extended.

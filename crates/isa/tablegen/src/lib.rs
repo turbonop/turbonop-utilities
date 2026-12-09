@@ -341,14 +341,14 @@ pub struct Kind {
     pub target: bool,
 }
 
-pub use turbonop_isa::BinaryOperation;
+pub use turbonop_isa::BinaryOperator;
 
 /// One of an instruction's assignments (what it computes), as its tables
-/// say: its destination, and its value's operation and terms.
+/// say: its destination, and its value and terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssignmentSpec {
     pub destination: Place,
-    pub operation: Operation,
+    pub value: ValueSpec,
     pub a: TermSpec,
     pub b: TermSpec,
     /// The bits the value's computed in, sign-extended (0: the
@@ -369,15 +369,16 @@ pub enum Place {
     Pc,
 }
 
-/// An assignment's value's operation.
+/// What an assignment's value is made of: its first term, a load, or a
+/// binary operator of its terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
+pub enum ValueSpec {
     /// Its first term.
     Term,
     /// What memory holds at its memory operand.
     Load,
-    /// Its terms' binary operation.
-    Binary(BinaryOperation),
+    /// A binary operator of its terms.
+    Binary(BinaryOperator),
 }
 
 /// One of an assignment's terms.

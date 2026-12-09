@@ -3346,5 +3346,59 @@ fn link_exes_messages() {
         ],
     );
     assert_eq!(lines, [format!("   Creating object {out}.exp")]);
+}
+
+/// `/BASE:@file,key` as link.exe 14.52 reads it: the first line of the key
+/// (any case; `;` a comment; numbers as `strtoul` reads them) gives the
+/// base and the largest size (LNK4013 past it); a key the file hasn't is
+/// LNK4198 and the default base. A 64-bit image below 4 GB is LNK4281; a
+/// base not on 64 KB, LNK1224. A link of no object is LNK4001 (and
+/// LNK4068 without `/MACHINE`).
+#[test]
+fn bases_as_link_exe_reads_them() {
+    let dir = scratch("bases");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    std::fs::write(
+        dir.join("bases.txt"),
+        "; bases
+alpha 0x10000000 0x100000
+Beta 0x180000000 0x1000 ; small
+alpha 0x50000000
+odd 0x180001000
+",
+    )
+    .unwrap();
+    let base_of = |image: &[u8]| {
+        let pe = u32_at(image, 0x3C) as usize;
+        u64::from_le_bytes(image[pe + 48..pe + 56].try_into().unwrap())
+    };
+    let bases = input(&dir, "bases.txt");
+    let link = |key: &str| {
+        run_with_warnings(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/DLL",
+                "/NOENTRY",
+                &format!("/BASE:@{bases},{key}"),
+                "one.obj",
+            ],
+        )
+    };
+    let (image, warnings) = link("ALPHA");
+    assert_eq!(base_of(&image.unwrap()), 0x1000_0000);
+    assert_eq!(warnings, [4281]);
+    let (image, warnings) = link("beta");
+    assert_eq!(base_of(&image.unwrap()), 0x1_8000_0000);
+    assert_eq!(warnings, [4013]);
+    let (image, warnings) = link("nothere");
+    assert_eq!(base_of(&image.unwrap()), 0x1_8000_0000);
+    assert_eq!(warnings, [4198]);
+    let (image, _) = link("odd");
+    assert_eq!(image.unwrap_err(), [1224]);
+    // No object: LNK4001, LNK4068; a DLL is still made.
+    let (image, warnings) = run_with_warnings(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY"]);
+    assert!(image.is_ok());
+    assert_eq!(warnings, [4001, 4068]);
     let _ = std::fs::remove_dir_all(&dir);
 }

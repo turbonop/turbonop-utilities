@@ -11,14 +11,14 @@ leave this list when they ship.
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
   incremental links. Next:
   - Options link.exe has that we don't yet (2026-12-08, the user's list):
-    /DEBUGTYPE:PDATA and FIXUP; /GUARD's other values (RETPOLINE, XFG,
-    DELAYLOADSIGNRET, MEMCPY); /BASE:@file,key; the CET options
-    (CETCOMPATSTRICT, CETDYNAMICAPISINPROC, CETIPVALIDATIONRELAXED);
-    /LINKREPRO and /LINKREPROFULLPATHRSP; /ERRORREPORT and /ILK:filename
-    (now ignored); /EMITVOLATILEMETADATA, /EXPORTPADMIN, /FASTFAIL,
-    /PDBINJECT:MAPFILE; ODR checking, done well (link.exe's /ODR is noisy:
-    a design first). Done: /WX (LNK1218, the warning's number the exit
-    code, no image). Also: warnings link.exe gives that we don't (LNK4075,
+    /GUARD's other values (RETPOLINE, XFG, DELAYLOADSIGNRET, MEMCPY); the
+    CET options (CETCOMPATSTRICT, CETDYNAMICAPISINPROC,
+    CETIPVALIDATIONRELAXED); /EMITVOLATILEMETADATA, /EXPORTPADMIN,
+    /FASTFAIL, /PDBINJECT:MAPFILE; ODR checking, done well (link.exe's /ODR
+    is noisy: a design first). Done: /WX; /DEBUGTYPE:PDATA and FIXUP; /ILK;
+    /ERRORREPORT (accepted, never sends); /LINKREPRO and its family;
+    /BASE:@file,key and /BASE's size (LNK4013, LNK4198, LNK4281, LNK1224);
+    a link of no objects (LNK4001, LNK4068). Also: warnings link.exe gives that we don't (LNK4075,
     /INCREMENTAL ignored for /OPT:REF; others to find).
   - Incremental speed on a large program (the user's: 12,349 modules, 869
     libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there.

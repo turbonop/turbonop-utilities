@@ -425,6 +425,12 @@ pub struct Config {
     pub version: (u16, u16),
     /// `/BASE`.
     pub base: Option<u64>,
+    /// `/BASE:address,size`'s size (or the base file's): the image's
+    /// largest (LNK4013 past it).
+    pub base_max: Option<u64>,
+    /// `/BASE:@file,key`: the file of bases (`key address [size]` lines,
+    /// `;` comments) and the key, looked up when the link starts.
+    pub base_file: Option<(PathBuf, String)>,
     /// `/FIXED` (no relocations).
     pub fixed: bool,
     /// `/DYNAMICBASE` (ASLR).
@@ -622,6 +628,8 @@ impl Default for Config {
             base: None,
             fixed: false,
             dynamic_base: true,
+            base_max: None,
+            base_file: None,
             nx_compat: true,
             high_entropy_va: None,
             large_address_aware: None,
@@ -1212,15 +1220,29 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             None => bad(d),
         },
         "base" => {
-            // `/BASE:@file,key` (a table of bases) is rare; not yet.
+            // `/BASE:address[,size]`, or `/BASE:@file,key` (a key is
+            // needed: LNK1146 without one, as link.exe).
             let Some(v) = need(d) else { return };
-            if v.starts_with('@') {
-                d.push(Diagnostic::NotYet(format!("{arg} (a base file)")));
+            if let Some(file) = v.strip_prefix('@') {
+                match file.rsplit_once(',') {
+                    Some((f, key)) if !f.is_empty() && !key.is_empty() => {
+                        c.base_file = Some((PathBuf::from(f), key.to_owned()));
+                    }
+                    _ => d.push(Diagnostic::Missing(arg.to_string())),
+                }
                 return;
             }
-            match parse_number(v.split(',').next().unwrap_or_default()) {
-                Some(b) => c.base = Some(b),
-                None => bad(d),
+            let (base, size) = match v.split_once(',') {
+                Some((b, s)) => (b, Some(s)),
+                None => (v.as_str(), None),
+            };
+            match (parse_number(base), size.map(parse_number)) {
+                (Some(b), None) => c.base = Some(b),
+                (Some(b), Some(Some(s))) => {
+                    c.base = Some(b);
+                    c.base_max = Some(s);
+                }
+                _ => bad(d),
             }
         }
         "fixed" => flag!(c.fixed),

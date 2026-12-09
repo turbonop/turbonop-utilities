@@ -3220,3 +3220,50 @@ fn link_exes_messages() {
     assert_eq!(lines, [format!("   Creating object {out}.exp")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The image's CodeView record: the PDB's GUID and age.
+fn codeview(image: &[u8]) -> ([u8; 16], u32) {
+    let (rva, size) = directory(image, 6);
+    for e in at_rva(image, rva, size as usize).chunks(28) {
+        if u32_at(e, 12) == 2 {
+            let cv = at_rva(image, u32_at(e, 20), 24);
+            assert_eq!(&cv[..4], b"RSDS");
+            return (cv[4..20].try_into().unwrap(), u32_at(cv, 20));
+        }
+    }
+    panic!("no CodeView record");
+}
+
+/// A link that writes over a PDB already there makes it that PDB's next
+/// age, as link.exe does: the age is the old one's and one (in the image's
+/// CodeView record and in the PDB), and the GUID stays the old PDB's; with
+/// /Brepro the GUID is the image's hash still (the age isn't in it), the
+/// same as a link without the old PDB. (link.exe 14.52: ages 1, 2, 3 for
+/// three links of the same command line, with or without /Brepro.)
+#[test]
+fn a_pdb_written_over_is_its_next_age() {
+    let dir = scratch("pdb-age");
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    for repro in [false, true] {
+        let _ = std::fs::remove_file(dir.join("out.pdb"));
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+        ];
+        if repro {
+            words.push("/Brepro");
+        }
+        words.push("main.obj");
+        let ids: Vec<([u8; 16], u32)> = (0..3)
+            .map(|_| codeview(&run(&dir, &words).expect("links")))
+            .collect();
+        assert_eq!(ids.iter().map(|i| i.1).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(ids.iter().all(|i| i.0 == ids[0].0), "{ids:x?}");
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        assert_eq!((pdb.info().guid(), pdb.info().age()), ids[2]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

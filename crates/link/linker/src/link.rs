@@ -906,6 +906,10 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         {
                             bytes[at..at + 16].copy_from_slice(&written.guid);
                         }
+                        // (Its age: the last PDB's next, if there was one.)
+                        if let Some(at) = guid_at {
+                            bytes[at + 16..at + 20].copy_from_slice(&written.age.to_le_bytes());
+                        }
                         (result, written.guid, written.age)
                     }
                     // (The last PDB updated in place: its GUID kept, its

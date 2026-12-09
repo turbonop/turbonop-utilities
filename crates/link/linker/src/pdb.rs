@@ -1301,6 +1301,14 @@ fn set_module(globals: &mut [u8], m: u16) {
     }
 }
 
+/// The GUID and age of the PDB at `path`, if there is one there to read.
+fn previous_identity(path: &Path) -> Option<([u8; 16], u32)> {
+    let map = turbonop_mmap::Mmap::open(path).ok()?;
+    let pdb = turbonop_pdb::Pdb::parse(&map).ok()?;
+    let info = pdb.info();
+    Some((info.guid(), info.age()))
+}
+
 /// Builds the PDB for the image `image` (laid out as `l`), its types begun
 /// (`work`, [`types`]). Returns the file, its GUID and age, and warnings.
 pub fn build(
@@ -2199,6 +2207,14 @@ pub fn build(
         debug_streams.extend(pdata.map(|p| (debug_stream::PDATA, p)));
     }
     lap("the debug streams");
+    // A PDB written whole over one already there is that one's next age,
+    // as link.exe writes it: its age and one, and its GUID (but with
+    // /Brepro, whose hash gives the GUID).
+    let previous = if last_pdb.is_none() {
+        previous_identity(pdb_path)
+    } else {
+        None
+    };
     let input = Input {
         machine: r
             .config
@@ -2206,7 +2222,7 @@ pub fn build(
             .unwrap_or(crate::config::Machine::X64)
             .coff()
             .0,
-        age: 1,
+        age: previous.map_or(1, |(_, age)| age.saturating_add(1)),
         signature: image.time_stamp(),
         merged,
         modules,
@@ -2225,9 +2241,15 @@ pub fn build(
     lap("publics, headers");
     let written = match &last_pdb {
         Some(old) => PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept)?),
-        None => PdbOut::Whole(Box::new(
-            turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?,
-        )),
+        None => {
+            let mut whole = turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?;
+            if !r.config.repro
+                && let Some((guid, _)) = previous
+            {
+                whole.set_guid(guid);
+            }
+            PdbOut::Whole(Box::new(whole))
+        }
     };
     let last = match &written {
         PdbOut::Updated(_) => last_key.map(|k| (k, merged_known)),

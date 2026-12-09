@@ -2707,6 +2707,14 @@ impl Encode for X86 {
         let longest = self
             .encode_machine(m, &unknown, 0)
             .map_or(0, |(e, _)| u32::from(e.len));
+        if !m
+            .numbers()
+            .iter()
+            .any(|n| matches!(n, Number::Reference(_)))
+        {
+            // Nothing to resolve: one length.
+            return Lengths::exactly(longest);
+        }
         // Every target at the instruction's end: a distance of 0.
         let mut near = unknown;
         let mut shortest = longest;

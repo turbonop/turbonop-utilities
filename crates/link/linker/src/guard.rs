@@ -16,7 +16,8 @@
 //! a code section; an import's thunk). Other relocations (`ADDR32NB`, as
 //! unwind data's, `REL32_1` to `_5`, `SECREL`, `SECTION`) don't make
 //! targets, nor does a symbol typed a function where it's referred to but
-//! not where it's defined.
+//! not where it's defined. ARM64's that make targets: `PAGEBASE_REL21`,
+//! `REL21`, `PAGEOFFSET_12A` and `ADDR64` (not branches, so not calls).
 
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
@@ -79,6 +80,10 @@ pub struct Tables {
     pub imports: Vec<Place>,
     /// The long-jump targets (`.gljmp`).
     pub long_jumps: Vec<Place>,
+    /// The long-jump targets the objects list, each time listed: link.exe's
+    /// count of them, and its table's room (the targets once each, then
+    /// zeros).
+    pub long_jumps_listed: u32,
     /// The EH continuation targets (`.gehcont`), with `/GUARD:EHCONT`.
     pub eh_continuations: Vec<Place>,
 }
@@ -91,6 +96,17 @@ impl Tables {
             1 => &self.imports,
             2 => &self.long_jumps,
             _ => &self.eh_continuations,
+        }
+    }
+
+    /// Table `i`'s count, as its `Symbol::Count` gives it, and its room in
+    /// entries: its entries', or for the long-jump table the targets as
+    /// often as the objects list them (link.exe 14.52's).
+    pub fn count(&self, i: u8) -> u32 {
+        if i == 2 {
+            self.long_jumps_listed
+        } else {
+            crate::n32(self.table(i).len())
         }
     }
 }
@@ -171,6 +187,9 @@ pub fn tables(
                         _ => None,
                     },
                 };
+                if place.is_some() && which == 2 {
+                    t.long_jumps_listed += 1;
+                }
                 if let Some(p) = place
                     && seen[which].insert(p)
                 {
@@ -192,8 +211,8 @@ pub fn tables(
         }
     }
     // The entry point is a valid target too; and with delay loading, its
-    // helper (the tail merges call it).
-    let helper = (!delay_thunks.is_empty())
+    // helper (x64's tail merges call it; not ARM64's, whose `bl` it is).
+    let helper = (!delay_thunks.is_empty() && !r.config.target_machine().is_arm64())
         .then(|| r.names.get(&b"__delayLoadHelper2"[..]).copied())
         .flatten();
     for p in r.entry.into_iter().chain(helper).filter_map(global) {
@@ -246,15 +265,27 @@ fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
 }
 
 /// The places of the functions the objects not compiled with `/guard:cf`
-/// refer to by a `REL32` or `ADDR64` relocation (in no order, perhaps more
-/// than once), `global` placing a global symbol.
+/// refer to by a `REL32` or `ADDR64` relocation (ARM64's: `PAGEBASE_REL21`,
+/// `REL21`, `PAGEOFFSET_12A`, `ADDR64`) (in no order, perhaps more than
+/// once), `global` placing a global symbol.
 fn unguarded(
     r: &Resolved,
     chunk_of: &(dyn Fn(u32, u32) -> u32 + Sync),
     global: &(dyn Fn(u32) -> Option<Place> + Sync),
 ) -> Vec<Place> {
-    const ADDR64: u16 = 1;
-    const REL32: u16 = 4;
+    use turbonop_coff::relocation::{amd64, arm64};
+    // (ARM64's: an address made (`adrp`, `adr`, `add`) or stored; not a
+    // branch, a load's offset, `ADDR32`, `REL32`: link.exe 14.52's.)
+    let takes: &[u16] = if r.config.target_machine().is_arm64() {
+        &[
+            arm64::PAGEBASE_REL21,
+            arm64::REL21,
+            arm64::PAGEOFFSET_12A,
+            arm64::ADDR64,
+        ]
+    } else {
+        &[amd64::ADDR64, amd64::REL32]
+    };
     let files: Vec<u32> = r
         .files
         .iter()
@@ -321,7 +352,7 @@ fn unguarded(
                 continue;
             }
             for rel in sec.relocations {
-                if !matches!(rel.kind.get(), ADDR64 | REL32) {
+                if !takes.contains(&rel.kind.get()) {
                     continue;
                 }
                 let k = rel.symbol_table_index.get();
@@ -357,14 +388,16 @@ fn unguarded(
     found.into_iter().flatten().collect()
 }
 
-/// The bytes of each function table entry: 4 (the RVA), and 5 when an
-/// entry has metadata (then each has a byte of it).
-pub fn function_entry_size(t: &Tables) -> u32 {
+/// The bytes of each table entry: 4 (the RVA), and 5 when a function has
+/// metadata (then each entry of every table has a byte of it, 0 but the
+/// functions').
+pub fn entry_size(t: &Tables) -> u32 {
     if t.function_flags.is_empty() { 4 } else { 5 }
 }
 
 /// The load configuration's `__guard_flags` with `/GUARD:CF`, as link.exe
-/// sets them: instrumented, the function table present, the delay-load IAT
+/// sets them: instrumented (if an object was compiled for it), the
+/// function table present, the delay-load IAT
 /// protected and in its own section, export suppression information
 /// present, the long-jump table present (and with `/GUARD:EHCONT` the EH
 /// continuation table).
@@ -376,6 +409,14 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if !r.config.guard_longjmp {
         f &= !0x0001_0000;
     }
+    // (Instrumented only if an object was compiled with /guard:cf.)
+    if !r
+        .files
+        .iter()
+        .any(|f| matches!(&f.kind, FileKind::Object { object, .. } if guarded(object)))
+    {
+        f &= !0x100;
+    }
     if r.config.guard_ehcont {
         f |= 0x0040_0000;
     }
@@ -383,5 +424,5 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if r.config.guard_memcpy {
         f |= 0x0200_0000;
     }
-    (function_entry_size(t) - 4) << 28 | f
+    (entry_size(t) - 4) << 28 | f
 }

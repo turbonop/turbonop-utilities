@@ -900,6 +900,24 @@ on these machines). What differs from x64, and how turbonop-link does it:
   its slot, then `b` to the tail merge (12 bytes, on 4). The bound
   table's room is x64's rounded up to 4 bytes (0x104 where x64's is 0x101
   or 0x102).
+- **`/GUARD:CF`:** an object not compiled with `/guard:cf` makes a
+  function a target when it makes its address (`PAGEBASE_REL21`, `REL21`,
+  `PAGEOFFSET_12A`) or stores it (`ADDR64`), not when it branches to it
+  (so calls make none, unlike x64's `REL32`), loads from it
+  (`PAGEOFFSET_12L`) or takes `ADDR32` of it. The delay-load helper is no
+  target (ARM64's tail merge reaches it with `bl`). The rest is x64's,
+  with three rules that turbonop-link now follows on both (the first two
+  measured on both machines, the metadata bytes and the other tables'
+  counts on x64):
+  `__guard_flags` is "instrumented" (0x100) only if an object was compiled
+  with `/guard:cf`; the long-jump table counts its targets as often as the
+  objects list them and has room for that many, the targets in it once
+  each and zeros after them (the EH continuation and address-taken import
+  tables count each once); and when a function has metadata
+  (`/GUARDSYM`, which the static CRT's riscchandler.obj gives), every
+  table's entries have a byte of it (0 but the functions'), 5 bytes each.
+  Without a load configuration (LNK4266) the map lists
+  `_load_config_used` at the image's base.
 - **The PDB:** CodeView's machine is 0xF6; the section map's absolute
   entry has frame 0 (x64's has the section after the last).
 - **Byte for byte link.exe's** (`/Brepro`, `/INCREMENTAL:NO`; the
@@ -909,8 +927,11 @@ on these machines). What differs from x64, and how turbonop-link does it:
   `/OPT:REF,ICF`), a DLL with exports (10,240) and its import library,
   `/DEBUG` with the debug CRT (27,648), the dynamic CRT (40,448) and the
   static one (612,864, with the room for thunks), delay loading (13,824;
-  direct calls and `/DELAY:UNLOAD`, 14,336), and every object made to
-  measure a rule here.
+  direct calls and `/DELAY:UNLOAD`, 14,336), `/GUARD:CF` (C++ with the
+  static CRT, compiled with `/guard:cf` and without, 150,528; with
+  `/DEBUG` and the static debug CRT; `/GUARD:EHCONT`; long jumps, with
+  and without `/GUARD:NOLONGJMP`; delay loading; a DLL), and every object
+  made to measure a rule here.
 - **The PDB** is as logically link.exe's as x64's is (the same known
   differences: import libraries' modules, contributions' CRCs, IPI's
   source lines), but for `* Linker *`'s contributions for the room for
@@ -918,8 +939,7 @@ on these machines). What differs from x64, and how turbonop-link does it:
   code (link.exe's flags 0, turbonop-link's 1: `__NLG_Dispatch2`,
   `_memcpy_strict_align`) and `<name>_$fo_default$` absolute publics that
   link.exe doesn't list.
-- **Not yet:** `/GUARD:CF` (its function table differs: measured to
-  differ, not yet studied), range-extension thunks, the `.exp`'s and
+- **Not yet:** range-extension thunks, the `.exp`'s and
   `/DEBUGTYPE:FIXUP`'s ARM64 specifics, `/TURBONOP:incremental` (x64's
   only), Rust's `aarch64-pc-windows-msvc` links, ARM64EC and ARM64X.
 

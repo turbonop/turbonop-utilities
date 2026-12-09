@@ -5745,3 +5745,217 @@ fn a_patch_keeps_the_natvis_files() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ARM64 `/GUARD:CF` with an object not compiled with `/guard:cf`: the
+/// functions it makes an address of (`adrp`, `adr`, `add`:
+/// `PAGEBASE_REL21`, `REL21`, `PAGEOFFSET_12A`) or stores (`ADDR64`) are
+/// targets; not those it branches to (calls included, unlike x64's) or
+/// loads from (`PAGEOFFSET_12L`), nor `ADDR32`'s. No object compiled with
+/// `/guard:cf`: `__guard_flags` without "instrumented" (0x100). No load
+/// configuration: the map lists `_load_config_used` at the image's base.
+/// (As link.exe 14.52 does.)
+#[test]
+fn arm64_guard_cf_takes_addresses_not_branches() {
+    let dir = scratch("arm64-guard");
+    let names = [
+        "f_b26", "f_adrp", "f_adr", "f_add", "f_ldr", "f_b19", "f_b14", "f_addr64", "f_addr32",
+    ];
+    // main: a reference of each kind, then `ret`; each f_ a `ret`, on 16.
+    let mut words = vec![
+        0x9400_0000, // bl f_b26
+        0x9000_0000, // adrp x0, f_adrp
+        0x1000_0000, // adr x0, f_adr
+        0x9100_0000, // add x0, x0, f_add
+        0xF940_0000, // ldr x0, [x0, f_ldr]
+        0xB400_0000, // cbz x0, f_b19
+        0x3608_0000, // tbz w0, #1, f_b14
+        0xD65F_03C0, // ret
+    ];
+    let first = n32(4 * words.len());
+    for _ in names {
+        words.extend([0xD65F_03C0, 0, 0, 0]);
+    }
+    // (Symbols: two per section, then main (4), the f_ (5...), the
+    // tables' and flags' names.)
+    let f = |i: u32| 5 + i;
+    let code = arm64_code(
+        &words,
+        &[
+            (0x00, f(0), 0x03),
+            (0x04, f(1), 0x04),
+            (0x08, f(2), 0x05),
+            (0x0C, f(3), 0x06),
+            (0x10, f(4), 0x07),
+            (0x14, f(5), 0x0F),
+            (0x18, f(6), 0x10),
+        ],
+    );
+    let (table, count, flags) = (f(9), f(10), f(11));
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC040_0040,
+        data: vec![0; 0x28],
+        relocations: vec![
+            (0x00, f(7), 0x0E), // ADDR64
+            (0x08, f(8), 0x01), // ADDR32
+            (0x10, table, 0x0E),
+            (0x18, count, 0x0E),
+            (0x20, flags, 0x0E),
+        ],
+        comdat: None,
+    };
+    let mut symbols = vec![Symbol("main", 0, 1, 0x20, 2)];
+    for (i, name) in names.iter().enumerate() {
+        symbols.push(Symbol(name, first + 16 * n32(i), 1, 0x20, 2));
+    }
+    symbols.extend([
+        Symbol("__guard_fids_table", 0, 0, 0, 2),
+        Symbol("__guard_fids_count", 0, 0, 0, 2),
+        Symbol("__guard_flags", 0, 0, 0, 2),
+    ]);
+    std::fs::write(
+        dir.join("main.obj"),
+        coff_for(0xAA64, &[code, data], &symbols),
+    )
+    .unwrap();
+    let map = format!("/MAP:{}", input(&dir, "out.map"));
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            &map,
+            "main.obj",
+        ],
+    )
+    .expect("links");
+    let text = 0x1000;
+    let data = sections(&image)
+        .into_iter()
+        .find(|s| s.0 == ".data")
+        .expect(".data")
+        .2;
+    let at = |o: u32| u64::from_le_bytes(at_rva(&image, data + o, 8).try_into().unwrap());
+    let base = 0x1_4000_0000u64;
+    let table = u32::try_from(at(0x10) - base).unwrap();
+    let entries = words_at(&image, table, usize::try_from(at(0x18)).unwrap());
+    let f = |i: u32| text + first + 16 * i;
+    assert_eq!(entries, [text, f(1), f(2), f(3), f(7)]);
+    assert_eq!(at(0x20), 0x0001_7400);
+    let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+    assert!(
+        map.lines().any(|l| l.split_whitespace().collect::<Vec<_>>()
+            == [
+                "0000:00000000",
+                "_load_config_used",
+                "0000000140000000",
+                "<linker-defined>"
+            ]),
+        "{map}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/GUARD:CF`'s long-jump table, as link.exe 14.52 builds it: each target
+/// once, ascending, but its count (`__guard_longjmp_count`) and its room
+/// the targets as often as the objects list them (the room after the
+/// targets zeros). A function with metadata (`/GUARDSYM`, as the CRT's riscchandler.obj
+/// gives `__C_specific_handler`) gives every table's entries a byte of it
+/// (0 but the functions'): 5 bytes each.
+#[test]
+fn guard_long_jump_room_and_metadata_are_link_exes() {
+    let dir = scratch("guard-longjmp");
+    let mut text = vec![0u8; 0x21];
+    for at in [0, 0x10, 0x20] {
+        text[at] = 0xC3;
+    }
+    let listing = |name| Section {
+        name,
+        characteristics: 0x4030_0040,
+        // l1, l1, l2 (symbols 7, 7, 8: two per section, three sections,
+        // then main, l1, l2).
+        data: [7u32, 7, 8].iter().flat_map(|k| k.to_le_bytes()).collect(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let lines = |guardsym: bool| -> (Vec<u8>, u64) {
+        let mut sections = vec![
+            Section {
+                name: ".text$mn",
+                characteristics: 0x6050_0020,
+                data: text.clone(),
+                relocations: Vec::new(),
+                comdat: None,
+            },
+            listing(".gljmp$y"),
+        ];
+        sections.push(Section {
+            name: ".drectve",
+            characteristics: 0x0010_0A00,
+            data: if guardsym {
+                b" /GUARDSYM:main,S ".to_vec()
+            } else {
+                b" ".to_vec()
+            },
+            relocations: Vec::new(),
+            comdat: None,
+        });
+        let object = coff(
+            &sections,
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("l1", 0x10, 1, 0, 3),
+                Symbol("l2", 0x20, 1, 0, 3),
+                Symbol("@feat.00", 0x800, -1, 0, 3),
+            ],
+        );
+        // (A file each: the first link's may still be mapped.)
+        let name = if guardsym { "sym.obj" } else { "main.obj" };
+        std::fs::write(dir.join(name), object).unwrap();
+        let map = format!("/MAP:{}", input(&dir, "out.map"));
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/GUARD:CF",
+                &map,
+                name,
+            ],
+        )
+        .expect("links");
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        let value = |name: &str| {
+            map.lines()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .and_then(|l| l.split_whitespace().nth(2))
+                .map_or_else(
+                    || panic!("{name} in the map"),
+                    |v| u64::from_str_radix(v, 16).unwrap(),
+                )
+        };
+        let table = |name: &str, n: usize| {
+            let rva = u32::try_from(value(name) - 0x1_4000_0000).unwrap();
+            at_rva(&image, rva, n).to_vec()
+        };
+        let entry = if guardsym { 5 } else { 4 };
+        (
+            table("__guard_longjmp_table", 3 * entry),
+            value("__guard_longjmp_count"),
+        )
+    };
+    let text_rva = 0x1000u32;
+    let (l1, l2) = (
+        (text_rva + 0x10).to_le_bytes(),
+        (text_rva + 0x20).to_le_bytes(),
+    );
+    assert_eq!(lines(false), ([&l1[..], &l2, &[0; 4]].concat(), 3));
+    assert_eq!(
+        lines(true),
+        ([&l1[..], &[0], &l2, &[0], &[0; 5]].concat(), 3)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

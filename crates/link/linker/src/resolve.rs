@@ -2611,10 +2611,19 @@ pub fn resolve_with(
                     l.load_whole(lib);
                 }
             }
-            None => l.errors.push(LinkError::error(
-                1181,
-                format!("cannot open input file '{w}'"),
-            )),
+            // (link.exe's LNK1356, the name with `.lib` if it has no
+            // extension.)
+            None => {
+                let lib = if Path::new(&w).extension().is_some() {
+                    w.clone()
+                } else {
+                    format!("{w}.lib")
+                };
+                l.errors.push(LinkError::error(
+                    1356,
+                    format!("cannot find library `{lib}' specified to be whole archived"),
+                ));
+            }
         }
     }
     // An input that can't be read stops the link there (link.exe's errors

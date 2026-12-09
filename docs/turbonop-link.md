@@ -551,6 +551,40 @@ lists every COFF group with its address and size) and by experiment:
   or not) is still used, but is LNK4098 once, searched or loaded: named
   for the disallowing file if the library came after it, the link's if
   before; a command-line library isn't checked.
+- **Options' values** (each of link.exe's 220 options probed with no
+  value, an empty one, words, numbers, and a comma list). An option that
+  needs a value given none, or any but `/LINKREPRO`, `/LINKREPROTARGET`
+  and `/LINKREPROFULLPATHRSP` given `/X:`, is LNK1146. A value to one of
+  the 51 options that take none is LNK4056 (`extra arguments ignored`),
+  the option taken; a `:NO`-only option given another word, LNK1117.
+  `/ALTERNATESOURCEFILES`, `/ARM64XSAMEADDRESS`, `/CLRHEADER`,
+  `/FAILIFMISMATCH` and `/THROWINGNEW` are directives only (LNK4044 on
+  the command line).
+  - Numbers are C's `strtoul`: blanks, a sign, `0x` hexadecimal, a
+    leading `0` octal (`08` is LNK1147), the whole value read, wrapping
+    to 64 bits (`/ALIGN`, `/FILEALIGN`, `/VERSION`'s parts and
+    `/EXPORTPADMIN` to 32). After a `,` where none is taken, LNK4056.
+  - `/STACK` and `/HEAP`: `[reserve][,commit]`, each rounded up to 4; an
+    empty commit is LNK1147. `/VERSION` and `/OSVERSION`: decimal parts,
+    at most 65535 (LNK1147), two at most (LNK1117). `/BASE`: a third
+    part is LNK1111.
+  - `/IGNORE` and `/WX`: each number from 4000 to 4999 (LNK1147), the
+    first not empty (LNK1146). `/TLBID` outside 1–65535 is LNK4220,
+    `/CGTHREADS` outside 1–64 LNK4271, `/PDBPAGESIZE` not a power of 2
+    from 4096 to 32768 LNK1399.
+  - `/ALIGN` not a power of 2: LNK4043, the default; one that is,
+    LNK4108 (without `/DRIVER`), and LNK1164 for the first input section
+    aligned more. The file alignment then defaults to the smaller of
+    0x200 and it.
+  - `/SECTION`'s letters are `DEKNPRSW` and `!`, either case; another is
+    LNK1137 if the image has the section (LNK4039 if not), as is any
+    `ALIGN=` (after the letters, with LNK4108 first). `S` with no `W` in
+    the result is LNK4223.
+  - `/VERBOSE` takes `CLR`, `ICF`, `INCR`, `LIB`, `REF`, `SAFESEH`,
+    `TELEMETRY`, `UNUSEDDELAYLOAD` and `UNUSEDLIBS` (a list); `/TIME`
+    only `:NO`. A `/WHOLEARCHIVE` library not found is LNK1356.
+  - `/DEPENDENTLOADFLAG`: written to the load configuration's
+    DependentLoadFlags; with none, LNK4266.
 - **The manifest.** None by default (an EXE's or a DLL's, `/DEBUG` or
   not); but a `/MANIFESTDEPENDENCY` (an object's directive too) without
   `/MANIFEST` writes one beside the image, unless `/MANIFEST:NO`.

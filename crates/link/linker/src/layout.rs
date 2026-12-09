@@ -2386,7 +2386,9 @@ pub fn layout(
     }
 
     let section_align = config.align.unwrap_or(0x1000);
-    let file_align = config.file_align.unwrap_or(0x200);
+    // (Not given, no more than `/ALIGN`'s, as link.exe's: `/ALIGN:16`
+    // aligns the file to 16.)
+    let file_align = config.file_align.unwrap_or(0x200.min(section_align));
     // DOS header and stub, PE signature, file header, optional header,
     // section headers (one more for `.reloc`).
     let optional = if config.machine.is_none_or(crate::config::Machine::is_64) {

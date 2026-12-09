@@ -362,8 +362,14 @@ pub struct SectionAttributes {
     pub set: u32,
     /// Characteristics cleared (`!`).
     pub clear: u32,
-    /// `ALIGN=n`.
-    pub align: Option<u32>,
+    /// An `ALIGN=n` after the attributes (link.exe 14.52's LNK4108, and
+    /// LNK1137 if the image has the section).
+    pub align_given: bool,
+    /// A letter link.exe doesn't take (or `ALIGN=`): LNK1137 if the
+    /// image has the section.
+    pub invalid: bool,
+    /// The value as given (`.text,RX`), for LNK1137.
+    pub given: String,
 }
 
 impl SectionAttributes {
@@ -371,26 +377,21 @@ impl SectionAttributes {
     pub fn parse(v: &str) -> Result<SectionAttributes, String> {
         let mut parts = v.split(',');
         let name = parts.next().unwrap_or_default();
-        if name.is_empty() {
-            return Err(format!("/SECTION:{v}: no name"));
-        }
         let mut s = SectionAttributes {
             name: name.to_owned(),
             set: 0,
             clear: 0,
-            align: None,
+            align_given: false,
+            invalid: false,
+            given: v.to_owned(),
         };
-        for p in parts {
-            if let Some(a) = p
-                .strip_prefix("ALIGN=")
-                .or_else(|| p.strip_prefix("align="))
-            {
-                s.align = Some(
-                    parse_number(a)
-                        .and_then(|n| u32::try_from(n).ok())
-                        .filter(|n| n.is_power_of_two() && *n <= 8192)
-                        .ok_or_else(|| format!("/SECTION:{v}: bad alignment '{a}'"))?,
-                );
+        // (The attributes' letters, then `ALIGN=n`: link.exe 14.52 takes
+        // neither an `ALIGN=` in the letters' place nor one after them,
+        // whatever its number.)
+        for (i, p) in parts.enumerate() {
+            if i > 0 && p.get(..6).is_some_and(|a| a.eq_ignore_ascii_case("align=")) {
+                s.align_given = true;
+                s.invalid = true;
                 continue;
             }
             let mut not = false;
@@ -402,13 +403,18 @@ impl SectionAttributes {
                     }
                     'D' => 0x0200_0000, // discardable
                     'E' => 0x2000_0000, // execute
-                    // (Not cached and not paged: taken, and nothing done,
-                    // as link.exe 14.52 does.)
-                    'K' | 'P' => 0,
+                    // (Not cached, not paged, and `N`: taken, and nothing
+                    // done, as link.exe 14.52 does.)
+                    'K' | 'P' | 'N' => 0,
                     'R' => 0x4000_0000, // read
                     'S' => 0x1000_0000, // shared
                     'W' => 0x8000_0000, // write
-                    _ => return Err(format!("/SECTION:{v}: unknown attribute '{c}'")),
+                    // (Another: LNK1137 if the image has the section, said
+                    // when its attributes are given it.)
+                    _ => {
+                        s.invalid = true;
+                        0
+                    }
                 };
                 if not {
                     s.clear |= bit;
@@ -1057,16 +1063,62 @@ pub enum Diagnostic {
     Warning(u32, String),
 }
 
-/// `strtoul(s, 0)`: decimal, `0x` hexadecimal, or `0` octal.
+/// A number as link.exe 14.52 reads an option's: spaces and tabs first, a
+/// sign, then `0x` hexadecimal, `0` octal or decimal digits to the end, in
+/// 64 bits that wrap (`-1` is all ones; `/STACK:-4096` reserves
+/// 0xFFFFFFFFFFFFF000).
 pub fn parse_number(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).ok()
+    let s = s.trim_start_matches([' ', '\t']);
+    let (negative, s) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let (radix, digits) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (16, h)
     } else if s.len() > 1 && s.starts_with('0') {
-        u64::from_str_radix(&s[1..], 8).ok()
+        (8, &s[1..])
     } else {
-        s.parse().ok()
+        (10, s)
+    };
+    if digits.is_empty() {
+        return None;
     }
+    let mut n = 0u64;
+    for c in digits.chars() {
+        n = n
+            .wrapping_mul(u64::from(radix))
+            .wrapping_add(u64::from(c.to_digit(radix)?));
+    }
+    Some(if negative { n.wrapping_neg() } else { n })
+}
+
+/// `/VERSION` and `/OSVERSION`'s `major[.minor]` as link.exe 14.52 reads
+/// it: each part decimal (a sign allowed, in 32 bits that wrap), LNK1117
+/// if it isn't, LNK1147 above 65535; after a `,`, the rest ignored
+/// (LNK4056, said by the caller).
+fn parse_image_version(s: &str) -> Result<((u16, u16), bool), u32> {
+    let (s, extra) = match s.split_once(',') {
+        Some((v, _)) => (v, true),
+        None => (s, false),
+    };
+    let part = |p: &str| -> Result<u16, u32> {
+        let p = p.trim_start_matches([' ', '\t']);
+        let (negative, p) = match p.as_bytes().first() {
+            Some(b'-') => (true, &p[1..]),
+            Some(b'+') => (false, &p[1..]),
+            _ => (false, p),
+        };
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(1117);
+        }
+        let n = p.bytes().fold(0u32, |n, b| {
+            n.wrapping_mul(10).wrapping_add(u32::from(b - b'0'))
+        });
+        u16::try_from(if negative { n.wrapping_neg() } else { n }).map_err(|_| 1147)
+    };
+    let (major, minor) = s.split_once('.').unwrap_or((s, "0"));
+    Ok(((part(major)?, part(minor)?), extra))
 }
 
 /// `major[.minor]`.
@@ -1075,19 +1127,22 @@ fn parse_version(s: &str) -> Option<(u16, u16)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
-/// `reserve[,commit]`.
-fn parse_sizes(s: &str) -> Option<(u64, Option<u64>)> {
-    match s.split_once(',') {
-        Some((r, c)) => Some((
-            parse_number(r)?,
-            if c.is_empty() {
-                None
-            } else {
-                Some(parse_number(c)?)
-            },
-        )),
-        None => Some((parse_number(s)?, None)),
-    }
+/// `/STACK` and `/HEAP`'s `[reserve][,commit]` as link.exe 14.52 reads
+/// it: each a number ([`parse_number`]) rounded up to 4 (in 64 bits that
+/// wrap); the reserve may be left out (`,4`), not the commit (`4,` is
+/// LNK1147); a third part ignored (LNK4056, by the caller).
+fn parse_sizes(s: &str) -> Option<(Option<u64>, Option<u64>, bool)> {
+    let round = |n: u64| n.wrapping_add(3) & !3;
+    let mut parts = s.splitn(3, ',');
+    let reserve = match parts.next().unwrap_or_default() {
+        "" => None,
+        r => Some(round(parse_number(r)?)),
+    };
+    let commit = match parts.next() {
+        Some(c) => Some(round(parse_number(c)?)),
+        None => None,
+    };
+    (reserve.is_some() || commit.is_some()).then_some((reserve, commit, parts.next().is_some()))
 }
 
 /// `a=b`.
@@ -1095,6 +1150,236 @@ fn pair(v: &str) -> Option<(String, String)> {
     let (a, b) = v.split_once('=')?;
     (!a.is_empty() && !b.is_empty()).then(|| (a.to_owned(), b.to_owned()))
 }
+
+/// The options `link.exe` 14.52 wants a value for: without one (`/OUT`),
+/// LNK1146 before anything else of theirs (probed, each option of
+/// [`KNOWN`]).
+const NEEDS_VALUE: &[&str] = &[
+    "align",
+    "alternatename",
+    "arm64xfunctionpadminx64",
+    "assemblylinkresource",
+    "assemblymodule",
+    "assemblymodulemap",
+    "assemblyresource",
+    "base",
+    "cgthreads",
+    "clrimagetype",
+    "clrloaderoptimization",
+    "clrsignhash",
+    "clrsupportlasterrordll",
+    "clrthreadattribute",
+    "coffsecttopdbstrm",
+    "cvtres",
+    "d2",
+    "debugtype",
+    "decisiondir",
+    "def",
+    "defaultlib",
+    "delay",
+    "delayload",
+    "dependentloadflag",
+    "disallowlib",
+    "dllrename",
+    "dynamicvaluefixupsym",
+    "encpadsize",
+    "entry",
+    "expectedoutputsize",
+    "experimental",
+    "export",
+    "exportarm64native",
+    "fe",
+    "filealign",
+    "funcoverridedisablefunc",
+    "funcoverrideemitcand",
+    "guard",
+    "guardsym",
+    "heap",
+    "icfsection",
+    "idlout",
+    "ignore",
+    "ilk",
+    "implib",
+    "impthunkalign",
+    "include",
+    "includecoffsection",
+    "keycontainer",
+    "keyfile",
+    "last",
+    "layoutpagesize",
+    "ltcgout",
+    "machine",
+    "manifestdependency",
+    "manifestfile",
+    "manifestinput",
+    "mapinfo",
+    "maxilksize",
+    "merge",
+    "midl",
+    "midlexe",
+    "minpdbpathlen",
+    "mt",
+    "natvis",
+    "noilinkcoffgrppad",
+    "objmap",
+    "onfailrepro",
+    "opt",
+    "order",
+    "osversion",
+    "out",
+    "pchmap",
+    "pdb",
+    "pdbaltpath",
+    "pdbinject",
+    "pdbmap",
+    "pdbpagesize",
+    "pdbthreads",
+    "section",
+    "sourcelink",
+    "stack",
+    "stub",
+    "subsystem",
+    "swaprun",
+    "tlbid",
+    "tlbout",
+    "version",
+    "winmdfile",
+    "winmdkeycontainer",
+    "winmdkeyfile",
+];
+
+/// The options `link.exe` 14.52 takes no value for: a value (`/NOENTRY:x`)
+/// is LNK4056 and ignored, the option taken (probed, each option of
+/// [`KNOWN`]).
+const TAKES_NO_VALUE: &[&str] = &[
+    "allowimagesizeover2gb",
+    "allpdata",
+    "arm64hazardexist",
+    "arm64hazardfree",
+    "arm64xaggressiverwdatafold",
+    "arm64xcrossdebug",
+    "arm64xcrossresolve",
+    "arm64xemulatorbuild",
+    "arm64xfastforward",
+    "arm64xfoldrwdata",
+    "arm64xhack",
+    "arm64xnomergeimports",
+    "arm64xnoreorderobjs",
+    "brepro",
+    "clrnetcore",
+    "db",
+    "didatownsection",
+    "discardtrack",
+    "dynamicdeopt-allowicf",
+    "dynamicdeopt-deoptlink",
+    "emitpogophaseinfo",
+    "exportarm64native",
+    "forcewinmdversion12",
+    "fullbuild",
+    "hybriddefupgrade",
+    "ignoreidl",
+    "integritycheck",
+    "kernel",
+    "lowmemory",
+    "noassembly",
+    "nocoffgrpinfo",
+    "nocomentry",
+    "noentry",
+    "noexp",
+    "noimplib",
+    "nolinkrepro",
+    "nologo",
+    "noonfailrepro",
+    "nooptgids",
+    "nooptidata",
+    "nooptrefbeforeltcg",
+    "noopttls",
+    "novcfeature",
+    "noxdatamerge",
+    "odr",
+    "odrignoresamesize",
+    "preprocessallmodules",
+    "profile",
+    "release",
+    "reportnoncomdatguardfunc",
+    "retryonfileopenfailure",
+];
+
+/// Options `link.exe` 14.52 takes `:NO` for and no other value (another,
+/// LNK1117), checked before the option's own (those documented so; the
+/// probes saw others refuse every value they tried, but not every value).
+const YES_OR_NO: &[&str] = &[
+    "allowbind",
+    "appcontainer",
+    "cetcompat",
+    "clrunmanagedcodecheck",
+    "delaysign",
+    "dynamicbase",
+    "emittoolversioninfo",
+    "fixed",
+    "highentropyva",
+    "incremental",
+    "inferasanlibs",
+    "largeaddressaware",
+    "nxcompat",
+    "safeseh",
+    "time",
+    "tsaware",
+];
+
+/// The options whose value `link.exe` 14.52 reads as a number (one it
+/// can't, LNK1147: [`parse_number`]), checked before the option's own
+/// (up to a `,`) for those turbonop-link doesn't take.
+const NUMBER_VALUED: &[&str] = &[
+    "align",
+    "arm64xfunctionpadminx64",
+    "base",
+    "cgthreads",
+    "dependentloadflag",
+    "encpadsize",
+    "expectedoutputsize",
+    "exportpadmin",
+    "filealign",
+    "functionpadmin",
+    "heap",
+    "ignore",
+    "impthunkalign",
+    "layoutpagesize",
+    "maxilksize",
+    "minpdbpathlen",
+    "pdbpagesize",
+    "pdbthreads",
+    "stack",
+    "tlbid",
+    "wx",
+];
+
+/// Options link.exe 14.52 takes only from an object's directives: given on
+/// the command line, LNK4044 ("unrecognized option"), ignored.
+const DIRECTIVE_ONLY: &[&str] = &[
+    "altsourcefiles",
+    "arm64xsameaddress",
+    "clrheader",
+    "failifmismatch",
+    "throwingnew",
+];
+
+/// `/VERBOSE`'s values link.exe 14.52 takes (another, LNK1117).
+const VERBOSE_VALUES: &[&str] = &[
+    "clr",
+    "icf",
+    "incr",
+    "lib",
+    "ref",
+    "safeseh",
+    "telemetry",
+    "unuseddelayload",
+    "unusedlibs",
+];
+
+/// The options for which `link.exe` 14.52 takes an empty value (`/X:`);
+/// any other's is LNK1146.
+const EMPTY_VALUE_TAKEN: &[&str] = &["linkrepro", "linkreprofullpathrsp", "linkreprotarget"];
 
 /// Whether `value` is absent or `:NO` (for options such as
 /// `/DYNAMICBASE[:NO]`): `Some(true)` for the option, `Some(false)` for
@@ -1370,6 +1655,23 @@ const IGNORED: &[&str] = &[
     "tlbout",
 ];
 
+/// A list of warning numbers, as `/IGNORE` and `/WX` take it: each a
+/// number ([`parse_number`]) from 4000 to 4999. `Err(true)` when the
+/// first is empty (LNK1146), `Err(false)` for another bad one (LNK1147).
+fn warning_numbers(v: &str) -> Result<Vec<u32>, bool> {
+    let mut list = Vec::new();
+    for (i, part) in v.split(',').enumerate() {
+        if i == 0 && part.is_empty() {
+            return Err(true);
+        }
+        match parse_number(part).and_then(|n| u32::try_from(n).ok()) {
+            Some(n) if (4000..=4999).contains(&n) => list.push(n),
+            _ => return Err(false),
+        }
+    }
+    Ok(list)
+}
+
 /// Reads `args` (and appends to `diags` what to report).
 pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     let mut c = Config {
@@ -1381,10 +1683,14 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             // (A name of no extension is an object's, as link.exe takes
             // it: `x` is `x.obj`; `x.` is `x`.)
             Arg::Input(path) => c.inputs.push(with_default_extension(path)),
-            // (Only a directive may give /FAILIFMISMATCH: on the command
-            // line link.exe doesn't know it, LNK4044.)
-            Arg::Option { name, .. } if name.eq_ignore_ascii_case("failifmismatch") => {
-                diags.push(Diagnostic::Unknown(a.to_string()));
+            // (Only a directive may give these: on the command line
+            // link.exe doesn't know them, LNK4044; an empty value, LNK1146.)
+            Arg::Option { name, value } if DIRECTIVE_ONLY.contains(&name.as_str()) => {
+                diags.push(if value.as_deref() == Some("") {
+                    Diagnostic::Missing(a.to_string())
+                } else {
+                    Diagnostic::Unknown(a.to_string())
+                });
             }
             Arg::Option { name, value } => apply(&mut c, name, value.as_deref(), a, diags),
         }
@@ -1453,6 +1759,13 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.debug_fixup {
         c.turbonop.incremental = false;
     }
+    // (`/ALIGN` is for drivers: link.exe's warning, after the options.)
+    if c.align.is_some() {
+        diags.push(Diagnostic::Warning(
+            4108,
+            "/ALIGN specified without /DRIVER; image may not run".to_owned(),
+        ));
+    }
     c
 }
 
@@ -1519,6 +1832,37 @@ pub fn apply_directives(
 }
 
 fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec<Diagnostic>) {
+    // link.exe's checks of a value by the option's kind, before the
+    // option's own: none where one is wanted, or an empty one (`/X:`),
+    // LNK1146; one where none is taken, LNK4056, the option taken.
+    let wanted = value.is_none() && NEEDS_VALUE.contains(&name);
+    if wanted || (value == Some("") && !EMPTY_VALUE_TAKEN.contains(&name)) {
+        d.push(Diagnostic::Missing(arg.to_string()));
+        return;
+    }
+    let value = match value {
+        Some(_) if TAKES_NO_VALUE.contains(&name) => {
+            d.push(Diagnostic::Warning(
+                4056,
+                format!("extra arguments ignored for option '{arg}'"),
+            ));
+            None
+        }
+        v => v,
+    };
+    if let Some(v) = value
+        && YES_OR_NO.contains(&name)
+        && !v.eq_ignore_ascii_case("no")
+    {
+        d.push(Diagnostic::Fatal(
+            1117,
+            format!(
+                "syntax error in option '{}'",
+                arg.to_string().trim_start_matches(['/', '-'])
+            ),
+        ));
+        return;
+    }
     // (A value link.exe can't read: LNK1117, the option as given without
     // its `/`; a number: LNK1147, with it.)
     let given = arg.to_string();
@@ -1535,6 +1879,12 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         d.push(Diagnostic::Fatal(
             1147,
             format!("invalid number specified with option '{given}'"),
+        ));
+    };
+    let extra = |d: &mut Vec<Diagnostic>| {
+        d.push(Diagnostic::Warning(
+            4056,
+            format!("extra arguments ignored for option '{given}'"),
         ));
     };
     // (A value an option takes none of: LNK4056, the value ignored.)
@@ -1568,17 +1918,25 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
     }
     match name {
         "out" => c.out = need(d).map(PathBuf::from),
-        "machine" => match value.and_then(Machine::parse) {
-            Some(m) => c.machine = Some(m),
-            // (link.exe's: a warning, the option ignored.)
-            None => d.push(Diagnostic::Warning(
-                4012,
-                format!(
-                    "invalid value '{}', must be 'ARM64, ARM64X, EBC, X64, or X86'; option ignored",
-                    value.unwrap_or_default()
-                ),
-            )),
-        },
+        // (After a `,`, the rest ignored: LNK4056, after the value's own
+        // warning.)
+        "machine" => {
+            let v = value.unwrap_or_default();
+            let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
+            match Machine::parse(v) {
+                Some(m) => c.machine = Some(m),
+                // (link.exe's: a warning, the option ignored.)
+                None => d.push(Diagnostic::Warning(
+                    4012,
+                    format!(
+                        "invalid value '{v}', must be 'ARM64, ARM64X, EBC, X64, or X86'; option ignored"
+                    ),
+                )),
+            }
+            if more {
+                extra(d);
+            }
+        }
         // (`/DLL` takes no value: `/DLL:YES` is LNK1117.)
         "dll" if value.is_some() => bad(d),
         "dll" => c.dll = true,
@@ -1601,13 +1959,19 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                 }
             }
         }
-        "osversion" => match value.and_then(parse_version) {
-            Some(v) => c.os_version = Some(v),
-            None => bad(d),
-        },
-        "version" => match value.and_then(parse_version) {
-            Some(v) => c.version = v,
-            None => bad(d),
+        "osversion" | "version" => match parse_image_version(value.unwrap_or_default()) {
+            Ok((v, more)) => {
+                if more {
+                    extra(d);
+                }
+                if name == "version" {
+                    c.version = v;
+                } else {
+                    c.os_version = Some(v);
+                }
+            }
+            Err(1147) => bad_number(d),
+            Err(_) => bad(d),
         },
         "base" => {
             // `/BASE:address[,size]`, or `/BASE:@file,key` (a key is
@@ -1622,17 +1986,27 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                 }
                 return;
             }
-            let (base, size) = match v.split_once(',') {
-                Some((b, s)) => (b, Some(s)),
-                None => (v.as_str(), None),
-            };
-            match (parse_number(base), size.map(parse_number)) {
+            // (Numbers link.exe can't read: LNK1147; a third part,
+            // LNK1111.)
+            let mut parts = v.split(',');
+            let base = parts.next().and_then(parse_number);
+            // (The size not negative.)
+            let size = parts
+                .next()
+                .map(|s| parse_number(s).filter(|_| !s.trim_start().starts_with('-')));
+            if parts.next().is_some() {
+                return d.push(Diagnostic::Fatal(
+                    1111,
+                    format!("invalid /BASE argument '{v}'"),
+                ));
+            }
+            match (base, size) {
                 (Some(b), None) => c.base = Some(b),
                 (Some(b), Some(Some(s))) => {
                     c.base = Some(b);
                     c.base_max = Some(s);
                 }
-                _ => bad(d),
+                _ => bad_number(d),
             }
         }
         "fixed" => flag!(c.fixed),
@@ -1681,23 +2055,43 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             }
         }
         // (A commit larger than the reserve: LNK1229, as link.exe's.)
-        "stack" | "heap" => match value.and_then(parse_sizes) {
-            Some((reserve, Some(commit))) if commit > reserve => d.push(Diagnostic::Fatal(
-                1229,
-                format!(
-                    "Commit size greater than reserve size in '/{}'",
-                    name.to_ascii_uppercase()
-                ),
-            )),
-            Some(s) if name == "stack" => c.stack = s,
-            Some(s) => c.heap = s,
-            None => bad_number(d),
-        },
+        "stack" | "heap" => {
+            let Some((reserve, commit, more)) = value.and_then(parse_sizes) else {
+                return bad_number(d);
+            };
+            if more {
+                extra(d);
+            }
+            let sizes = if name == "stack" {
+                &mut c.stack
+            } else {
+                &mut c.heap
+            };
+            let reserve = reserve.unwrap_or(sizes.0);
+            if commit.is_some_and(|commit| commit > reserve) {
+                return d.push(Diagnostic::Fatal(
+                    1229,
+                    format!(
+                        "Commit size greater than reserve size in '/{}'",
+                        name.to_ascii_uppercase()
+                    ),
+                ));
+            }
+            *sizes = (reserve, commit);
+        }
+        // (A number in 32 bits that wrap, link.exe's; after a `,`, the
+        // rest ignored.)
         "align" | "filealign" => {
-            match value
-                .and_then(parse_number)
-                .and_then(|n| u32::try_from(n).ok())
-            {
+            let v = value.unwrap_or_default();
+            let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
+            let Some(n) = parse_number(v) else {
+                return bad_number(d);
+            };
+            if more {
+                extra(d);
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            match Some(n as u32) {
                 Some(n) if n.is_power_of_two() && name == "align" => c.align = Some(n),
                 Some(n) if n.is_power_of_two() => c.file_align = Some(n),
                 // (Not a power of 2: link.exe's warning, the default kept.)
@@ -1708,11 +2102,12 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                         name.to_ascii_uppercase()
                     ),
                 )),
-                None => bad_number(d),
+                None => {}
             }
         }
+        // (No value: nothing, as link.exe.)
         "libpath" => {
-            if let Some(v) = need(d) {
+            if let Some(v) = value {
                 c.lib_paths.push(v.into());
             }
         }
@@ -1750,7 +2145,15 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             .filter(|v| v.contains(','))
             .map(SectionAttributes::parse)
         {
-            Some(Ok(s)) => c.sections.push(s),
+            Some(Ok(s)) => {
+                if s.align_given {
+                    d.push(Diagnostic::Warning(
+                        4108,
+                        "/SECTION:,,ALIGN= specified without /DRIVER; image may not run".into(),
+                    ));
+                }
+                c.sections.push(s);
+            }
             Some(Err(_)) | None => bad(d),
         },
         // (link.exe's LNK1161 and LNK1119 are fatal; LNK4051 for each
@@ -1817,7 +2220,8 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         "pdb" => c.pdb = need(d).map(PathBuf::from),
         "ilk" => c.ilk = need(d).map(PathBuf::from),
         "pdbaltpath" => c.pdb_alt_path = need(d),
-        "pdbstripped" => c.pdb_stripped = need(d).map(PathBuf::from),
+        // (No value: no stripped PDB, as link.exe.)
+        "pdbstripped" => c.pdb_stripped = value.map(PathBuf::from),
         "natvis" => {
             if let Some(v) = need(d) {
                 c.natvis.push(v.into());
@@ -1853,12 +2257,23 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some(n) => c.dependent_load_flag = Some(n),
             None => bad(d),
         },
+        // (A number wrapping to 32 bits, `-1` taken; after a `,`, the
+        // rest ignored: LNK4056.)
         "exportpadmin" => match value {
             None => c.export_pad_min = Some(0),
-            Some(v) => match parse_number(v).and_then(|n| u32::try_from(n).ok()) {
-                Some(n) => c.export_pad_min = Some(n),
-                None => bad_number(d),
-            },
+            Some(v) => {
+                let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
+                match parse_number(v) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    Some(n) => {
+                        c.export_pad_min = Some(n as u32);
+                        if more {
+                            extra(d);
+                        }
+                    }
+                    None => bad_number(d),
+                }
+            }
         },
         "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
         "fastfail" => flag!(c.fast_fail),
@@ -1889,6 +2304,8 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             c.release = true;
         }
         "brepro" => c.repro = true,
+        // (A `,` in the name: LNK1117.)
+        "wholearchive" if value.is_some_and(|v| v.contains(',')) => bad(d),
         "wholearchive" => c.whole_archive.push(value.map(str::to_owned)),
         "force" => match value.map(str::to_ascii_lowercase).as_deref() {
             None => {
@@ -1945,32 +2362,35 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         "wx" => match value {
             None => c.warnings_as_errors = Some(Vec::new()),
             Some(v) if v.eq_ignore_ascii_case("no") => c.warnings_as_errors = None,
-            Some(v) => match v
-                .split(',')
-                .map(|n| n.trim().parse::<u32>())
-                .collect::<Result<Vec<_>, _>>()
-            {
+            Some(v) => match warning_numbers(v) {
                 Ok(list) => c.warnings_as_errors = Some(list),
-                Err(_) => bad_number(d),
-            },
-        },
-        "ignore" => {
-            for n in need(d).unwrap_or_default().split(',') {
-                match n.trim().parse() {
-                    Ok(n) => c.ignore_warnings.push(n),
-                    Err(_) => {
+                Err(missing) => {
+                    if missing {
+                        d.push(Diagnostic::Missing(arg.to_string()));
+                    } else {
                         bad_number(d);
-                        break;
                     }
                 }
-            }
-        }
+            },
+        },
+        "ignore" => match warning_numbers(value.unwrap_or_default()) {
+            Ok(list) => c.ignore_warnings.extend(list),
+            Err(true) => d.push(Diagnostic::Missing(arg.to_string())),
+            Err(false) => bad_number(d),
+        },
         "nologo" => {
             no_value(d);
             c.no_logo = true;
         }
-        "verbose" => c.verbose = true,
-        "time" => c.time = true,
+        // (Its values link.exe takes, each of a list; another, LNK1117.)
+        "verbose" => {
+            let known = |w: &str| VERBOSE_VALUES.contains(&w.to_ascii_lowercase().as_str());
+            if value.is_some_and(|v| !v.split(',').all(known)) {
+                return bad(d);
+            }
+            c.verbose = true;
+        }
+        "time" => c.time = value.is_none(),
         "time+" => {
             c.time = true;
             c.time_detail = true;
@@ -2083,7 +2503,48 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             None => {}
         },
         "inferasanlibs" => {}
+        // (Options otherwise ignored whose values link.exe checks.)
+        "tlbid" | "cgthreads" | "pdbpagesize" => {
+            let v = value.unwrap_or_default();
+            let (first, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
+            let Some(n) = parse_number(first) else {
+                return bad_number(d);
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let n32 = n as u32;
+            match name {
+                "tlbid" if !(1..=65535).contains(&n32) => d.push(Diagnostic::Warning(
+                    4220,
+                    format!("invalid '/TLBID' value {n32}; assumed default"),
+                )),
+                "cgthreads" if !(1..=64).contains(&n32) => d.push(Diagnostic::Warning(
+                    4271,
+                    format!(
+                        "invalid '/CGTHREADS' value {n32}; supported thread count is [1-64]; assumed default to use 4 threads"
+                    ),
+                )),
+                "pdbpagesize" if ![4096, 8192, 16384, 32768].contains(&n32) => {
+                    return d.push(Diagnostic::Fatal(
+                        1399,
+                        format!(
+                            "/PDBPAGESIZE value 0x{n32:08X} must be 4096, 8192, 16384 or 32768"
+                        ),
+                    ));
+                }
+                "pdbpagesize" if more => extra(d),
+                _ => {}
+            }
+            d.push(Diagnostic::Ignored(arg.to_string()));
+        }
         _ if IGNORED.contains(&name) => d.push(Diagnostic::Ignored(arg.to_string())),
+        // (A number link.exe can't read first: LNK1147.)
+        _ if NUMBER_VALUED.contains(&name)
+            && value.is_some_and(|v| {
+                parse_number(v.split(',').next().unwrap_or_default()).is_none()
+            }) =>
+        {
+            bad_number(d);
+        }
         _ if KNOWN.contains(&name) => d.push(Diagnostic::NotYet(arg.to_string())),
         _ => d.push(Diagnostic::Unknown(arg.to_string())),
     }

@@ -2442,11 +2442,26 @@ same but for the PDB's GUID, age, and name.
     That is not linear in the final blocks, so the estimate probably
     comes from link.exe's provisional layout. Scripts: the ThreadRipper's
     Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
+- **Options' values, the rest** (docs/turbonop-link.md, "Options'
+  values"; the probes are the session's scratch `opts\sweep.py`,
+  `nums.py`, `edge.py`, `rng.py`):
+  - `/SECTION:x,D` (probed with a CRT DLL, scratch `dlf\secd.py`): link.exe
+    puts the D sections last, before `.reloc`, in their own order, and
+    what it would merge into them stays out: `.rdata,D` leaves `.edata`
+    and `.xdata` sections after `.pdata`; `.data,D` a `.bss` after
+    `.text` (first, if `.text` is D too). turbonop-link keeps their
+    places and merges. With `/DEBUG` (incremental) `.idata` and `.00cfg`
+    stay out of `.rdata` as well.
+  - Checks against other options: `/TSAWARE` or `/LARGEADDRESSAWARE:NO`
+    with `/DLL` (LNK4075), `/SAFESEH` on x64 (LNK1246),
+    `/ALLOWISOLATION` with `/DLL` (LNK1295), `/DELAYSIGN` without a key
+    (LNK1220), `/INFERASANLIBS` (LNK1394), `/STUB` not found (LNK1104),
+    `/ENTRY` resolved even with `/NOENTRY`.
+  - `/LINKREPRO` without a value (LNK4044) and with `""`;
+    `/MANIFESTINPUT:a,b` (LNK1117); `/SECTION:x,R,ALIGN=n` with
+    `/DRIVER` not probed.
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
-  - `/VERBOSE:NOTHING` is LNK1117 for link.exe; turbonop-link takes it.
-    Check `/VERBOSE`'s values (and other options' values) as link.exe
-    does.
   - When the exports pass ends the link, link.exe leaves the image empty
     (as turbonop-link now does) and, with `/DEBUG`, an `.ilk` and a
     `.pdb`; turbonop-link leaves neither. Probe what they hold.

@@ -377,6 +377,35 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             return out;
         }
     }
+    // `/ALIGN` below a section's alignment: link.exe's LNK1164 about the
+    // first such section in the image, by the inputs' order (its number in
+    // its object).
+    if let Some(align) = resolved.config.align {
+        for file in &resolved.files {
+            let resolve::FileKind::Object { object, .. } = &file.kind else {
+                continue;
+            };
+            if let Some((k, s)) = object
+                .sections
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.is_image() && s.alignment() > align)
+            {
+                out.diagnostics.push(
+                    LinkError::error(
+                        1164,
+                        format!(
+                            "section 0x{:X} alignment ({}) greater than /ALIGN value",
+                            k + 1,
+                            s.alignment()
+                        ),
+                    )
+                    .about(&file.name),
+                );
+                return out;
+            }
+        }
+    }
     out.times.extend(resolved.times.iter().copied());
     for line in &resolved.log {
         crate::tell(line);
@@ -806,13 +835,42 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }
         }
     }
-    // `/SECTION` naming a section the image hasn't: LNK4039.
+    // `/SECTION` naming a section the image hasn't: LNK4039. One the
+    // image has, given a letter link.exe doesn't take: LNK1137, the link
+    // ends; SHARED without WRITE: LNK4223.
     for attributes in &resolved.config.sections {
-        if !layout
+        let section = layout
             .sections
             .iter()
-            .any(|s| s.name.as_slice() == attributes.name.as_bytes())
-        {
+            .find(|s| s.name.as_slice() == attributes.name.as_bytes());
+        if let Some(s) = section {
+            if attributes.invalid {
+                out.diagnostics.push(LinkError {
+                    code: 1137,
+                    message: format!(
+                        "invalid argument '{}' specified with /SECTION",
+                        attributes.given
+                    ),
+                    warning: false,
+                    source: None,
+                });
+                return out;
+            }
+            const SHARED: u32 = 0x1000_0000;
+            const WRITE: u32 = 0x8000_0000;
+            if attributes.set & SHARED != 0 && s.characteristics & WRITE == 0 {
+                out.diagnostics.push(LinkError {
+                    code: 4223,
+                    message: format!(
+                        "the SHARED (S) attribute specified for section '{}' is ineffective without the WRITE (W) attribute",
+                        attributes.name
+                    ),
+                    warning: true,
+                    source: None,
+                });
+            }
+        }
+        if section.is_none() {
             out.diagnostics.push(LinkError {
                 code: 4039,
                 message: format!(
@@ -823,6 +881,21 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 source: None,
             });
         }
+    }
+    // `/DEPENDENTLOADFLAG` with no load configuration to hold it:
+    // LNK4266.
+    if resolved.config.dependent_load_flag.is_some_and(|f| f != 0)
+        && !resolved
+            .names
+            .get(&resolved.config.symbol(b"_load_config_used")[..])
+            .is_some_and(|&g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
+    {
+        out.diagnostics.push(LinkError {
+            code: 4266,
+            message: "missing load config symbol for image built with /DEPENDENTLOADFLAG".into(),
+            warning: true,
+            source: None,
+        });
     }
     // `/BASE`'s size: the image larger is link.exe's LNK4013.
     if let Some(max) = resolved.config.base_max

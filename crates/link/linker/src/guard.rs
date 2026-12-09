@@ -71,8 +71,9 @@ pub struct Tables {
     /// The functions (`.gfids`).
     pub functions: Vec<Place>,
     /// The functions' metadata, by place (link.exe's `IMAGE_GUARD_FLAG_`
-    /// bits: 2 for an exported function nothing else makes a target, its
-    /// export suppressed); absent is 0.
+    /// bits: 1 for a function `/GUARDSYM` suppresses, 2 for an exported
+    /// function nothing else makes a target, its export suppressed); absent
+    /// is 0. A place here needn't be in the table.
     pub function_flags: turbonop_hash::Map<Place, u8>,
     /// The address-taken imports (`.giats`).
     pub imports: Vec<Place>,
@@ -212,7 +213,18 @@ pub fn tables(
             && seen[0].insert(p)
         {
             t.functions.push(p);
-            t.function_flags.insert(p, 2);
+            *t.function_flags.entry(p).or_default() |= 2;
+        }
+    }
+    // A function a `/GUARDSYM:name,S` directive names: "suppressed" (flag
+    // 1). Its metadata gives the table a byte per entry whether or not the
+    // function is in it, as link.exe's (the CRT's riscchandler.obj names
+    // `__C_specific_handler`, which no table lists).
+    for name in &r.config.guard_symbols {
+        if let Some(&g) = r.names.get(name.as_bytes())
+            && let Some(p) = global(g)
+        {
+            *t.function_flags.entry(p).or_default() |= 1;
         }
     }
     t

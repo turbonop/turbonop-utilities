@@ -2668,6 +2668,90 @@ fn the_rich_header_lists_the_command_lines_tools_in_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `/GUARDSYM:name,S` (a directive: the CRT's riscchandler.obj names
+/// `__C_specific_handler` so) marks a function "suppressed" (metadata 1):
+/// the function table gets a metadata byte per entry (`__guard_flags`'
+/// stride nibble 1) whether or not the function is in the table, as
+/// link.exe 14.52's; naming a function nothing defines does nothing.
+#[test]
+fn guardsym_suppresses_a_function() {
+    let dir = scratch("guardsym");
+    let sym = |name, section, ty| Typed {
+        name,
+        section,
+        value: 0,
+        ty,
+        class: 2,
+    };
+    // main: ret; then the table's address and count, the flags, and (if
+    // taken) fs's address.
+    let main = |taken: bool| {
+        let mut text = vec![0u8; 0x28];
+        text[0] = 0xC3;
+        let mut relocations = vec![(0x08, 1, 1), (0x10, 2, 1), (0x18, 3, 1)];
+        if taken {
+            relocations.push((0x20, 4, 1));
+        }
+        object_typed(
+            &text,
+            &relocations,
+            &[
+                sym("main", 1, 0x20),
+                sym("__guard_fids_table", 0, 0),
+                sym("__guard_fids_count", 0, 0),
+                sym("__guard_flags", 0, 0),
+                sym("fs", 0, 0x20),
+            ],
+        )
+    };
+    // (Each link's inputs named apart: a link keeps its inputs mapped.)
+    let link = |n: u32, taken: bool, directive: &str| {
+        let (m, f) = (format!("main{n}.obj"), format!("fs{n}.obj"));
+        std::fs::write(dir.join(&m), main(taken)).unwrap();
+        std::fs::write(dir.join(&f), with_directives("fs", directive)).unwrap();
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/GUARD:CF",
+                "/INCLUDE:fs",
+                &m,
+                &f,
+            ],
+        )
+        .expect("links");
+        let text = sections(&image)[0].2;
+        let code = at_rva(&image, text, 0x28).to_vec();
+        let at = |o: usize| u64::from_le_bytes(code[o..o + 8].try_into().unwrap());
+        let table = u32::try_from(at(0x08) - 0x1_4000_0000).unwrap();
+        let (count, flags) = (at(0x10), at(0x18));
+        let stride = 4 + (flags >> 28);
+        let entries: Vec<(u32, Option<u8>)> = (0..count)
+            .map(|i| {
+                let e = at_rva(&image, table + n32(usize::try_from(i * stride).unwrap()), 5);
+                (u32_at(e, 0), (stride == 5).then(|| e[4]))
+            })
+            .collect();
+        let fs = taken.then(|| u32::try_from(at(0x20) - 0x1_4000_0000).unwrap());
+        (entries, text, fs)
+    };
+    // Taken: in the table, suppressed.
+    let (entries, main_rva, fs) = link(1, true, " /GUARDSYM:fs,S ");
+    let fs = fs.unwrap();
+    let mut expected = vec![(main_rva, Some(0)), (fs, Some(1))];
+    expected.sort_unstable();
+    assert_eq!(entries, expected);
+    // Not taken: not in the table, but the metadata byte is there.
+    let (entries, main_rva, _) = link(2, false, " /GUARDSYM:fs,S ");
+    assert_eq!(entries, [(main_rva, Some(0))]);
+    // A name nothing defines: no metadata.
+    let (entries, main_rva, _) = link(3, false, " /GUARDSYM:nothere,S ");
+    assert_eq!(entries, [(main_rva, None)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An x64 object defining `name` (a `ret`, in `.text`) with `directives`
 /// in its `.drectve`.
 fn with_directives(name: &'static str, directives: &str) -> Vec<u8> {

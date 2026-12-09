@@ -361,7 +361,13 @@ lists every COFF group with its address and size) and by experiment:
   `SECTION` or `SREL32` (link.exe rejects `ADDR32` with `/GUARD`, and
   crashes on `TOKEN`). Each is its targets' RVAs, ascending, each once; the
   function table's entries take a metadata byte (5 bytes, stride 1 in
-  `__guard_flags`' top nibble) once any has one. Every function in the
+  `__guard_flags`' top nibble) once any function has metadata, in the
+  table or not. The CRT's riscchandler.obj, which every CRT link pulls in,
+  has the directive `/GUARDSYM:__C_specific_handler,S`. It marks that
+  function "suppressed" (flag 1), and that marking alone gives the table
+  its metadata byte, though no table lists `__C_specific_handler`.
+  `/GUARDSYM` takes only the letter `S` (link.exe: LNK1117), and a name
+  nothing defines does nothing. Every function in the
   table starts on 16 bytes (an import thunk, packed otherwise, too).
   `__guard_flags` is 0x17500 (instrumented, function table, delay-load
   IAT protected and in its own section, export suppression information,

@@ -463,24 +463,8 @@ impl<'a> Image<'a> {
         for g in defined_functions.into_iter().flatten() {
             functions[g as usize] = true;
         }
-        // (The function table's entries are sorted once relocated: where
-        // each one goes, by its place before.)
         let table = self.l.sections.iter().find(|s| s.name == b".pdata");
-        let moved: Vec<u32> = table.map_or_else(Vec::new, |p| {
-            let bytes = self.section_bytes(p, p.rva, p.rva + p.virtual_size);
-            function_table_order(&bytes)
-        });
-        let site = |rva: u32| -> u32 {
-            match table {
-                Some(p) if (p.rva..p.rva + p.virtual_size).contains(&rva) => {
-                    let (e, within) = ((rva - p.rva) / 12, (rva - p.rva) % 12);
-                    moved
-                        .get(e as usize)
-                        .map_or(rva, |&to| p.rva + 12 * to + within)
-                }
-                _ => rva,
-            }
-        };
+        let site = self.function_table_moves();
         // (Each file's, in the files' order, as link.exe lists them: an
         // object's by its sections' order; an import's for its address
         // table entry, thunk and lookup table entry; a DLL's import
@@ -809,6 +793,28 @@ impl<'a> Image<'a> {
             }
         }
         g
+    }
+
+    /// Where an address in the function table (`.pdata`) ends up once the
+    /// table is sorted (its entries are, once relocated): the address in
+    /// the same entry, wherever the entry goes. Others are as they are.
+    pub(crate) fn function_table_moves(&self) -> impl Fn(u32) -> u32 + Sync + '_ {
+        let table = self.l.sections.iter().find(|s| s.name == b".pdata");
+        let moved: Vec<u32> = table.map_or_else(Vec::new, |p| {
+            let bytes = self.section_bytes(p, p.rva, p.rva + p.virtual_size);
+            function_table_order(&bytes)
+        });
+        move |rva: u32| -> u32 {
+            match table {
+                Some(p) if (p.rva..p.rva + p.virtual_size).contains(&rva) => {
+                    let (e, within) = ((rva - p.rva) / 12, (rva - p.rva) % 12);
+                    moved
+                        .get(e as usize)
+                        .map_or(rva, |&to| p.rva + 12 * to + within)
+                }
+                _ => rva,
+            }
+        }
     }
 
     /// The bytes of the image's section `sec` from `from` to `to` (RVAs),

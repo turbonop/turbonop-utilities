@@ -555,6 +555,10 @@ impl Image<'_> {
 
         // The statics: every object's static symbols (not its sections' or
         // labels), where they are in the image.
+        // (With `/MAPINFO:PDATA`, the function table's statics: once the
+        // table is sorted, where their entries went.)
+        let moves = r.config.map_pdata.then(|| self.function_table_moves());
+        let moved = |rva: u32| moves.as_ref().map_or(rva, |m| m(rva));
         let files: Vec<u32> = (0..crate::n32(r.files.len())).collect();
         let statics = turbonop_par::map(&files, 16, |&f| {
             let file = &r.files[f as usize];
@@ -600,25 +604,29 @@ impl Image<'_> {
                         }),
                     _ => false,
                 };
-                // (A guard table's static, or with `/MAPINFO:PDATA` a
-                // function table entry's, whose section isn't in the image
-                // (its function dropped): link.exe lists it anyway, at the
-                // image's base, by the section the table is in.)
-                if chunk_of(f, section).is_none()
-                    && ((r.config.guard_cf && GUARD_INPUTS.contains(&sec_name) && !lost)
-                        || (r.config.map_pdata && sec_name == b".pdata"))
-                    && let Some((i, s)) = l
+                // (A static whose section isn't in the image: a guard
+                // table's, or with `/MAPINFO:PDATA` a function table
+                // entry's (its function dropped), or under `/OPT:NOREF`
+                // any (a COMDAT dropped as a copy, a `.volmd` section's
+                // `_volmd`): link.exe lists it anyway, at its value as an
+                // RVA, by the section its group is in, or section 0.)
+                let listed_anyway =
+                    (r.config.guard_cf && GUARD_INPUTS.contains(&sec_name) && !lost)
+                        || (r.config.map_pdata && sec_name == b".pdata")
+                        || (!r.config.gc_sections() && file.idata.is_none());
+                if chunk_of(f, section).is_none() && listed_anyway {
+                    let placed = l
                         .sections
                         .iter()
                         .enumerate()
-                        .find(|(_, s)| s.groups.iter().any(|(g, _)| g == sec_name))
-                {
+                        .find(|(_, s)| s.groups.iter().any(|(g, _)| g == sec_name));
+                    let (number, start) = placed.map_or((0, 0), |(i, s)| (i + 1, s.rva));
                     mine.push((
                         (f, crate::n32(k)),
                         Entry {
                             va: self.base + u64::from(value),
-                            section: u16::try_from(i + 1).unwrap_or(0),
-                            offset: value.wrapping_sub(s.rva),
+                            section: u16::try_from(number).unwrap_or(0),
+                            offset: value.wrapping_sub(start),
                             name: sym.name.to_vec(),
                             function: false,
                             inline: false,
@@ -662,7 +670,9 @@ impl Image<'_> {
                         _ => None,
                     }
                 } else {
-                    chunk_of(f, section).map(|c| l.chunks[c as usize].rva + value)
+                    // (A function table entry's: where the sorted table
+                    // has it.)
+                    chunk_of(f, section).map(|c| moved(l.chunks[c as usize].rva + value))
                 };
                 if let Some(rva) = rva {
                     let c = chunk_of(f, section).unwrap_or(u32::MAX);
@@ -682,6 +692,35 @@ impl Image<'_> {
             mine
         });
         let mut statics: Vec<((u32, u32), Entry)> = statics.into_iter().flatten().collect();
+        // Each import member's `.debug$S` (link.exe makes one for each import
+        // it loads, kept or not): at the image's base, in section 0, its
+        // offset back from the image's end with /DEBUG (else 0). (With
+        // /DEBUG, or /OPT:NOREF:
+        // under /OPT:REF without /DEBUG link.exe drops them unlisted.)
+        let import_debug = r.config.debug != crate::config::Debug::None || !r.config.gc_sections();
+        for (f, file) in r.files.iter().enumerate().filter(|_| import_debug) {
+            if let FileKind::Import { .. } = file.kind {
+                let f = crate::n32(f);
+                statics.push((
+                    (f, u32::MAX),
+                    Entry {
+                        va: self.base,
+                        section: 0,
+                        // (With /DEBUG, back from the image's end, where the
+                        // debug sections would go; else 0.)
+                        offset: if r.config.debug == crate::config::Debug::None {
+                            0
+                        } else {
+                            0u32.wrapping_sub(l.image_size)
+                        },
+                        name: b".debug$S".to_vec(),
+                        function: false,
+                        inline: false,
+                        origin: file_origin(f),
+                    },
+                ));
+            }
+        }
         // The resources' data, as cvtres names it (`$R000000`), from each
         // `.res` file.
         if let Some(res) = &l.resources

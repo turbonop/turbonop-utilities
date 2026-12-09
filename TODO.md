@@ -2359,10 +2359,10 @@ same but for the PDB's GUID, age, and name.
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links
   fully),
-  the order link.exe reports unresolved symbols in (by
-  name, or the symbol table's?), the rest of its messages' wording
+  the rest of link.exe's messages' wording
   (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4088,
-  "Creating library"),
+  "Creating library"; unresolved symbols' order and every referring
+  object),
   long-form import objects (old `.idata$`
   members), `IMAGE_REL_AMD64_TOKEN` (CLR's: link.exe 14.52 crashes on
   it in a native link).
@@ -2372,8 +2372,6 @@ same but for the PDB's GUID, age, and name.
     into `.rdata`, which stays read-only data): link.exe pads after the
     code with 0xCC (turbonop-link: zeros) and its `__guard_flags` is 0
     (turbonop-link: 0x100).
-  - LNK4210's object when several have `.CRT` groups (the first is
-    assumed), and whether it is said for a library member.
   - Sections of one name, other attributes (LNK4078) in a merge: only the
     first section of the name moves, as before; not checked against
     link.exe's merges.
@@ -2395,12 +2393,21 @@ same but for the PDB's GUID, age, and name.
     That is not linear in the final blocks, so the estimate probably
     comes from link.exe's provisional layout. Scripts: the ThreadRipper's
     Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
-- **Exports' diagnostics:** link.exe warns LNK4197 for a name exported
-  twice (turbonop-link keeps the first silently, as link.exe does) and reports
-  LNK2001 for a forwarder `x = dll.f` when nothing defines `f` (seen on
-  the command line and in a `.def` file; turbonop-link links it); the map's
-  statics for a forwarder (the `.exp`'s static named for the export, at
-  its string) aren't checked against link.exe's map.
+- **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
+  LNK2001 are link.exe's):
+  - The messages' order around an object: link.exe reads an object's
+    symbols before its directives (its LNK2005 before its directives'
+    LNK4197, LNK4051, LNK4229 and fatal errors), and the command line's
+    `/EXPORT`s after the objects (their LNK4051 after the objects'
+    messages); turbonop-link says directives' first and the command
+    line's at once.
+  - On LNK1120 for an export, and its fatal export errors, link.exe leaves
+    an empty image (and with `/DEBUG` an `.ilk` and a `.pdb`); turbonop-link
+    leaves nothing, as link.exe does for other LNK1120s.
+  - Odd values: `/EXPORT:f,=` (link.exe exports `f,` wanting `=`?);
+    LNK4051's rule for trailing empty fields is inferred from probes.
+  - The map's statics for a forwarder (the `.exp`'s static named for the
+    export, at its string) aren't checked against link.exe's map.
 - **Byte identity, still different:** the import library and export
   object on other machines than x64 (x86's decorated names; the
   descriptors' CodeView machine for x86 and ARM64 is assumed, 3 and

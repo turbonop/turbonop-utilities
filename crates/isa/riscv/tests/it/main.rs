@@ -2,6 +2,7 @@
 
 use turbonop_global_alloc as _;
 
+mod encode;
 mod golden;
 mod hermetic;
 mod isa;

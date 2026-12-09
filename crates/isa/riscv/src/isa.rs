@@ -16,6 +16,8 @@ use turbonop_isa::{
     RegisterAccess, Registers, Target, TokenKind, TokenSink,
 };
 
+use turbonop_tablegen::Instruction;
+
 use crate::{
     EncodedInstruction, Features, Opcode, Operand, Reg, gpr_of, opcodes as op,
     operand_names as name, tables,
@@ -164,14 +166,14 @@ fn csr_registers(n: i64) -> &'static [Register] {
 
 /// Which CSR a CSR instruction names, and whether it writes it (`csrrw`
 /// always; `csrrs` and `csrrc` only with a source other than `x0` or 0).
-fn csr_access(i: &EncodedInstruction) -> Option<(i64, Access)> {
-    let csr = i.operand(name::IMM12).and_then(Operand::imm)?;
-    let writes = match i.opcode() {
+fn csr_access(i: &Instruction) -> Option<(i64, Access)> {
+    let writes = match Opcode(i.index()) {
         op::CSRRW | op::CSRRWI => true,
-        op::CSRRS | op::CSRRC => i.operand(name::RS1).and_then(gpr_of) != Some(0),
-        op::CSRRSI | op::CSRRCI => i.operand(name::RS1).and_then(Operand::imm) != Some(0),
+        op::CSRRS | op::CSRRC => i.operand(name::RS1.0).and_then(gpr_of) != Some(0),
+        op::CSRRSI | op::CSRRCI => i.operand(name::RS1.0).and_then(Operand::imm) != Some(0),
         _ => return None,
     };
+    let csr = i.operand(name::IMM12.0).and_then(Operand::imm)?;
     Some((
         csr,
         if writes {
@@ -191,6 +193,18 @@ impl EncodedInstruction {
     /// `ebreak` and `unimp` trap; the trap returns, and Zcmp's
     /// `cm.popret`, return.
     pub fn flow(&self, address: u64, features: &Features) -> ControlFlow {
+        if !self.may_transfer() {
+            return ControlFlow::NEXT;
+        }
+        let mut decoded = crate::blank();
+        self.decoded_into(&mut decoded);
+        self.flow_decoded(&decoded, address, features)
+    }
+
+    /// Whether it may transfer control: what its tables say transfers
+    /// control, `jal` and `jalr` (whose flags LLVM leaves to its pseudos),
+    /// the system instructions, and any with a branch's target operand.
+    fn may_transfer(&self) -> bool {
         use turbonop_tablegen::flag;
         // (What its tables say transfers no control, and none below
         // (`jal` and `jalr`, whose flags LLVM leaves to its pseudos; the
@@ -203,15 +217,15 @@ impl EncodedInstruction {
             | flag::TERMINATOR
             | flag::TRAP;
         // (Nor an operand that's a branch's target: any PC-relative jump's.)
-        let kinds = self.target().kinds;
+        let kinds = tables::TARGET.kinds;
         let targets = self
             .inst()
             .ops
             .iter()
             .any(|op| kinds.get(usize::from(op.kind)).is_some_and(|k| k.target));
-        if self.inst().flags & control == 0
-            && !targets
-            && !matches!(
+        self.inst().flags & control != 0
+            || targets
+            || matches!(
                 self.opcode(),
                 op::JAL
                     | op::JALR
@@ -227,19 +241,24 @@ impl EncodedInstruction {
                     | op::CM_POPRET
                     | op::CM_POPRETZ
             )
-        {
+    }
+
+    /// [`EncodedInstruction::flow`], it decoded (`d`): what decides its
+    /// flow, of its full form if it's compressed.
+    fn flow_decoded(&self, d: &Instruction, address: u64, features: &Features) -> ControlFlow {
+        if !self.may_transfer() {
             return ControlFlow::NEXT;
         }
-        let full = crate::uncompress(self, features);
-        let i = full.as_ref().unwrap_or(self);
-        let reg = |n| i.operand(n).and_then(gpr_of);
-        let imm = |n| i.operand(n).and_then(Operand::imm);
+        let full = self.full(d, features);
+        let i = full.as_ref().unwrap_or(d);
+        let reg = |n: crate::OperandName| i.operand(n.0).and_then(gpr_of);
+        let imm = |n: crate::OperandName| i.operand(n.0).and_then(Operand::imm);
         let target = |n| {
             imm(n).map_or(Target::Indirect, |v| {
                 Target::Direct(address.wrapping_add_signed(v))
             })
         };
-        match i.opcode() {
+        match Opcode(i.index()) {
             op::JAL => {
                 let kind = if reg(name::RD) == Some(0) {
                     FlowKind::Jump
@@ -261,7 +280,17 @@ impl EncodedInstruction {
             op::MRET | op::SRET | op::DRET | op::MNRET | op::CM_POPRET | op::CM_POPRETZ => {
                 ControlFlow::RETURN
             }
-            _ => turbonop_tablegen::isa::flow(i, None),
+            _ => turbonop_tablegen::isa::flow_of(i.inst(), None),
+        }
+    }
+
+    /// Its full form, if it's a compressed instruction with one, it
+    /// decoded being `d`.
+    fn full(&self, d: &Instruction, features: &Features) -> Option<Instruction> {
+        if self.size() == 2 {
+            turbonop_tablegen::uncompress(d, &features.0)
+        } else {
+            None
         }
     }
 
@@ -270,7 +299,10 @@ impl EncodedInstruction {
     /// with a dynamic rounding mode, FRM (read), and a CSR instruction's
     /// CSR.
     /// The accesses its tables don't list (see [`EncodedInstruction::register_accesses`]).
-    fn more_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
+    fn more_accesses(
+        &self,
+        i: &Instruction,
+    ) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let implicit = |register, access| RegisterAccess {
             register,
             access,
@@ -281,11 +313,11 @@ impl EncodedInstruction {
         if self.inst().may_raise_fp_exception() {
             more[0] = Some(implicit(Register::Fflags, Access::WRITE));
             // (A rounding mode of 7: FRM's.)
-            if self.operand(name::FRM).and_then(Operand::imm) == Some(7) {
+            if i.operand(name::FRM.0).and_then(Operand::imm) == Some(7) {
                 more[1] = Some(implicit(Register::Frm, Access::READ));
             }
         }
-        if let Some((csr, access)) = csr_access(self) {
+        if let Some((csr, access)) = csr_access(i) {
             let regs = csr_registers(csr);
             for (k, &r) in regs.iter().enumerate() {
                 more[k] = Some(RegisterAccess {
@@ -299,18 +331,22 @@ impl EncodedInstruction {
 
     pub fn register_accesses(&self) -> impl Iterator<Item = RegisterAccess<Register>> + use<> {
         let accessed = |r| Register::of(r).filter(|&r| r != Register::X(0));
-        turbonop_tablegen::isa::register_accesses(self, accessed, |_| OtherBits::Preserved)
-            .chain(self.more_accesses())
+        let mut i = crate::blank();
+        self.decoded_into(&mut i);
+        turbonop_tablegen::isa::register_accesses(&i, accessed, |_| OtherBits::Preserved)
+            .chain(self.more_accesses(&i))
     }
 
     /// The registers it reads, and those it writes (as
     /// [`EncodedInstruction::register_accesses`]'s, built directly).
     pub fn register_sets(&self) -> (BitSet<Register, 2>, BitSet<Register, 2>) {
+        let mut i = crate::blank();
+        self.decoded_into(&mut i);
         let (mut reads, mut writes): (BitSet<Register, 2>, BitSet<Register, 2>) =
-            turbonop_tablegen::isa::register_sets(self, |r| {
+            turbonop_tablegen::isa::register_sets(&i, |r| {
                 Register::of(r).filter(|&r| r != Register::X(0))
             });
-        for a in self.more_accesses() {
+        for a in self.more_accesses(&i) {
             if a.access.may_read() {
                 reads.insert(a.register);
             }
@@ -334,7 +370,12 @@ impl EncodedInstruction {
     /// where its name says (`lw`'s 4 bytes; not a vector load's), or at an
     /// unknown address (Zcmp's pushes and pops, the shadow stack's).
     fn memory_access(&self, address: u64) -> Option<MemoryAccess<Register>> {
-        turbonop_tablegen::isa::memory_access(self, address, Register::of)
+        if !turbonop_tablegen::isa::may_access_memory(self.inst()) {
+            return None;
+        }
+        let mut decoded = crate::blank();
+        self.decoded_into(&mut decoded);
+        memory_access_of(&decoded, address)
     }
 
     /// What it does beyond its registers, memory, and control flow (each
@@ -343,8 +384,22 @@ impl EncodedInstruction {
     /// exceptions; system state), a CSR above user level's privilege, and
     /// `nop`.
     pub fn attributes(&self) -> Attributes {
-        let mut a = turbonop_tablegen::isa::attributes(self);
-        if let Some((csr, _)) = csr_access(self) {
+        let mut a = turbonop_tablegen::isa::attributes_of(self.inst());
+        // (Its operands only for a CSR instruction, or `addi`.)
+        let o = self.opcode();
+        let csr = matches!(
+            o,
+            op::CSRRW | op::CSRRWI | op::CSRRS | op::CSRRC | op::CSRRSI | op::CSRRCI
+        );
+        if !csr && o != op::ADDI {
+            if o == op::C_NOP {
+                a |= Attributes::NOP;
+            }
+            return a;
+        }
+        let mut i = crate::blank();
+        self.decoded_into(&mut i);
+        if let Some((csr, _)) = csr_access(&i) {
             a |= Attributes::SYSTEM;
             // (Its bits 9:8 its lowest privilege: 0, user.)
             if csr >> 8 & 3 != 0 {
@@ -353,9 +408,9 @@ impl EncodedInstruction {
         }
         let nop = self.opcode() == op::C_NOP
             || (self.opcode() == op::ADDI
-                && self.operand(name::RD).and_then(gpr_of) == Some(0)
-                && self.operand(name::RS1).and_then(gpr_of) == Some(0)
-                && self.operand(name::IMM12).and_then(Operand::imm) == Some(0));
+                && i.operand(name::RD.0).and_then(gpr_of) == Some(0)
+                && i.operand(name::RS1.0).and_then(gpr_of) == Some(0)
+                && i.operand(name::IMM12.0).and_then(Operand::imm) == Some(0));
         if nop {
             a |= Attributes::NOP;
         }
@@ -371,16 +426,31 @@ impl EncodedInstruction {
         address: u64,
         features: &Features,
     ) -> impl Iterator<Item = Assignment<Register>> + use<> {
-        let full = crate::uncompress(self, features);
-        let i = full.as_ref().unwrap_or(self);
-        let next = address.wrapping_add(u64::from(self.size));
+        let mut d = crate::blank();
+        // (Its operands only if it has assignments: a compressed one's by
+        // its full form's.)
+        if self.size() == 2 || !self.inst().assignments.is_empty() {
+            self.decoded_into(&mut d);
+        } else {
+            turbonop_tablegen::undecoded_into(
+                &mut d,
+                &tables::TARGET,
+                self.index,
+                u64::from(self.word()),
+                4,
+            );
+        }
+        let full = self.full(&d, features);
+        let i = full.as_ref().unwrap_or(&d);
+        let next = address.wrapping_add(u64::from(self.size()));
+        let memory = memory_access_of(i, address);
         turbonop_tablegen::isa::assignments(
             i,
             address,
             next,
             Register::of,
             |r| r == Reg::new(crate::X, 0),
-            i.memory_access(address),
+            memory,
         )
     }
 
@@ -392,15 +462,17 @@ impl EncodedInstruction {
         address: u64,
         features: &Features,
     ) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
-        let target = self.flow(address, features).direct_target();
-        turbonop_tablegen::isa::operands(
-            self,
-            address,
-            Register::of,
-            target,
-            self.memory_access(address),
-        )
+        let mut d = crate::blank();
+        self.decoded_into(&mut d);
+        let target = self.flow_decoded(&d, address, features).direct_target();
+        let memory = memory_access_of(&d, address);
+        turbonop_tablegen::isa::operands(&d, address, Register::of, target, memory)
     }
+}
+
+/// [`EncodedInstruction::memory_accesses`]'s, of an instruction decoded.
+fn memory_access_of(i: &Instruction, address: u64) -> Option<MemoryAccess<Register>> {
+    turbonop_tablegen::isa::memory_access(i, address, Register::of)
 }
 
 impl turbonop_isa::Opcode for Opcode {

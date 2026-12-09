@@ -182,6 +182,14 @@ pub fn register_sets<R: turbonop_isa::Register, S: RegisterSet<R>, M: Fn(Reg) ->
     (reads, writes)
 }
 
+/// Whether an instruction `inst` describes may access memory (by its
+/// flags: what [`memory_access`] answers first).
+#[inline]
+#[must_use]
+pub fn may_access_memory(inst: &crate::Inst) -> bool {
+    inst.flags & (flag::LOAD | flag::STORE) != 0
+}
+
 /// `i`'s memory access (it at `address`), if it makes one: its memory
 /// operand's (a register offset is an index), as `map` says its
 /// registers are; a PC-relative one's at [`Base::Pc`], the address
@@ -415,8 +423,14 @@ fn fold<R: Copy>(op: BinaryOperator, a: Term<R>, b: Term<R>) -> Value<R> {
 /// model (system state: `UnmodeledSideEffects`) is a system instruction
 /// whose effects aren't all known here.
 pub fn attributes(i: &Instruction) -> Attributes {
-    let f = i.inst().flags;
-    let t = i.inst().attributes;
+    attributes_of(i.inst())
+}
+
+/// The attributes of an instruction `inst` describes, as [`attributes`]
+/// says.
+pub fn attributes_of(inst: &crate::Inst) -> Attributes {
+    let f = inst.flags;
+    let t = inst.attributes;
     let mut a = Attributes::NONE;
     if t & crate::attribute::ATOMIC != 0 {
         a |= Attributes::ATOMIC;
@@ -427,7 +441,7 @@ pub fn attributes(i: &Instruction) -> Attributes {
     if t & crate::attribute::PRIVILEGED != 0 {
         a |= Attributes::PRIVILEGED;
     }
-    if i.inst().may_raise_fp_exception() {
+    if inst.may_raise_fp_exception() {
         a |= Attributes::FP_EXCEPTION;
     }
     if f & flag::SIDE_EFFECTS != 0 {
@@ -440,7 +454,12 @@ pub fn attributes(i: &Instruction) -> Attributes {
 /// more where they don't: they say what machine code needs, not every
 /// instruction's role), its direct target `target` if it has one.
 pub fn flow(i: &Instruction, target: Option<u64>) -> ControlFlow {
-    let f = i.inst().flags;
+    flow_of(i.inst(), target)
+}
+
+/// How control leaves an instruction `inst` describes, as [`flow`] says.
+pub fn flow_of(inst: &crate::Inst, target: Option<u64>) -> ControlFlow {
+    let f = inst.flags;
     let to = match target {
         Some(t) => Target::Direct(t),
         None => Target::Indirect,

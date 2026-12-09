@@ -575,6 +575,121 @@ range check; `RegS07`, `VMask`...). The word is `inst.value | fields`.
 Evidence: exhaustive for every 16-bit space, and each 32-bit space per
 configuration; llvm-mc on samples.
 
+#### As built (step 4, 2026-12-08)
+
+- **`EncodedInstruction`** is each crate's own small `Copy` value: its
+  bytes and its instruction's number, and what reading its operands needs
+  that the bytes don't say: RISC-V's full form's uncompress entry (for
+  `uncompress`), PowerPC's and MIPS's size and byte order (8, 6, 12 and 8
+  bytes: RISC-V, LoongArch, PowerPC, MIPS). Its operands are decoded from
+  its bytes when asked (`decoded()`, the engine's `Instruction`, which is
+  now only that: a view, built on the stack); MIPS's by hand as its
+  decoder does (`dext`/`dins` by the word, microMIPS R6's compact branches
+  by their fields). Each query decodes once (flow only for an
+  instruction that may transfer control).
+- **Throughput**, measured against main before the change
+  (`turbonop-isa-any`'s `examples/tablegen_throughput.rs`: 500,000 random
+  words, each decoded, then asked one query; the best of 3×3 runs (5×3
+  for MIPS32 and microMIPS) on the
+  laptop, before and after alternating; ns per word): every query is as
+  fast or faster on every ISA. Decoding keeps only the instruction (its
+  operands checked into a local array, not kept), so it is 8–21% faster.
+  A query decodes the operands again, but cheaply: without the checks
+  decoding made (`redecode_into`: each kind's value straight from its
+  fields), in place (`decoded_into`, `Instruction::empty`: no copy of the
+  152-byte view, whose `memcpy` after narrow stores cost more than the
+  decoding), and only where the query needs operands (memory only for
+  loads and stores, assignments only where the tables have some; flow only
+  for what may transfer control; MIPS's by-hand decodings by a bitmap
+  first). That the fast path gives what the checked one does is tested
+  on every sampled word.
+
+  | | decode | +flow | +operands | +registers | +sets | +memory | +assign | +format |
+  |---|---|---|---|---|---|---|---|---|
+  | RV64 | 46.8 → 38.6 | 53.7 → 46.5 | 80.5 → 71.2 | 74.0 → 68.1 | 67.2 → 60.4 | 53.7 → 47.3 | 101.9 → 90.4 | 204.7 → 198.6 |
+  | LA64 | 26.1 → 21.3 | 31.4 → 25.5 | 41.7 → 34.9 | 40.4 → 34.9 | 34.0 → 30.0 | 29.4 → 23.9 | 39.8 → 31.5 | 83.7 → 83.5 |
+  | PPC64LE | 42.8 → 33.7 | 50.5 → 35.7 | 81.8 → 71.6 | 72.0 → 66.5 | 61.7 → 58.2 | 54.6 → 46.7 | 73.7 → 62.5 | 256.3 → 253.4 |
+  | PPC32BE | 42.1 → 35.1 | 49.6 → 37.0 | 80.2 → 72.2 | 71.7 → 66.8 | 59.4 → 58.3 | 52.1 → 47.4 | 72.7 → 62.4 | 254.8 → 251.8 |
+  | MIPS32R2BE | 50.3 → 43.4 | 60.4 → 51.2 | 77.1 → 69.3 | 71.4 → 67.9 | 62.1 → 57.3 | 60.2 → 53.8 | 75.0 → 63.9 | 184.0 → 180.7 |
+  | MIPS64R6 | 53.0 → 44.9 | 62.5 → 53.8 | 80.1 → 70.1 | 75.8 → 69.9 | 63.9 → 60.2 | 60.4 → 53.6 | 78.4 → 65.9 | 190.9 → 188.5 |
+  | microMIPS | 52.5 → 44.5 | 63.7 → 51.6 | 84.1 → 74.3 | 75.9 → 74.7 | 65.1 → 61.5 | 61.3 → 53.2 | 80.0 → 69.3 | 194.0 → 182.7 |
+
+  The laptop's runs vary by some 5%; the smallest margins (text, and
+  microMIPS's registers) are within it, every other well outside.
+- **The encoder** (`turbonop_tablegen::encode`) inverts each `Decode`
+  kind (`invert`), places the value in the operand's fields, and requires
+  the word to decode back as the same instruction to the same operands
+  (tied operands, constants and the many-to-one kinds are checked so, not
+  inverted); then, in the configuration, that the decoder's tables don't
+  make it another instruction first. Where they do, the bits no operand
+  reads (at most 12) are searched for a word that decodes as itself (`mbar
+  0` is `eieio`'s word; with bit 0 set it is `mbar`'s). MIPS's by-hand
+  decodings are encoded by hand (`dext`'s three encodings by position and
+  size; microMIPS R6's compact branches' register order and offset units).
+  microMIPS's `movep` pair is found from both its operands.
+- **`MachineInstruction` holds its word** (56 bytes: the word, one
+  `Reference`, the opcode, which operand the reference is): its operands
+  are read from the word as an encoded instruction's are, and its
+  encoding choices are the bits it differs in from its operands'
+  canonical encoding (kept through `with_operand` where they still decode
+  the same; dropped by `canonical()`). One operand may be a reference
+  (every instruction has at most one address or relocated field); its
+  field is 0 in the word. Built with `MachineInstruction::new(opcode,
+  &[MachineOperand])` (`Register`, `Immediate`, `Reference`), checked by
+  encoding. One engine type, each crate's a newtype by a macro
+  (`machine_instruction!`), its `Debug` by name.
+- **Addresses**: an operand is an address by its kind's printer (a branch's
+  offset, PowerPC's absolute `ba`, MIPS's jump region) or the
+  instruction's `pc_relative` (`auipc`, `pcaddi`, `pcalau12i`,
+  `pcaddu12i`/`18i`, PowerPC's prefixed `...pc`, MIPS's `lwpc`, `auipc`,
+  `aluipc`): `Address::{Relative, Absolute, Region, Computed}`. A computed
+  address is exact (`Part::Whole`: misaligned if its low bits aren't 0),
+  a page (`Part::Page`, `pcalau12i`'s, as decoded), or a `Part::Bits`
+  high part, rounded if adjusted (`%pcrel_hi`). 32-bit PowerPC's
+  addresses wrap at 32 bits.
+- **References and fixups**: `machine_instruction` asks the symbolizer's
+  `number` at the field before `address`, for an address; and only
+  `number` for the immediates relocations fill (each crate's absolute
+  `Field`s: RISC-V's U-, I- and S-type and `c.lui`'s, LoongArch's 20- and
+  12-bit, PowerPC's D-, DS-, DQ-form and prefixed 34-bit, MIPS's `lui`'s
+  and I-type 16). Absolute parts: `Whole`, `PageOffset`, `Bits`, a signed
+  field's low part sign-extended; `PcRelativeLow(label)` (RISC-V's
+  `%pcrel_lo`) resolves by the label's value (the `auipc`'s place), and
+  `patch` takes, for it, the offset from the `auipc`. `Field`s name each
+  layout (a representative instruction's operand patches it), `Other {
+  opcode, operand }` the rest; a fixup's offset is 0, but for PowerPC's
+  16-bit fields big-endian (2).
+- **`compress`** (RISC-V) inverts the uncompress table: the first entry
+  whose full form takes the operands, its operands mapped back (tied ones
+  either way, fixed ones by their one value), checked by its checks;
+  every compressed instruction's full form compresses back to one that
+  uncompresses to it (tested).
+- **`padding`**: `addi x0, x0, 0` (and `c.nop` for 2 bytes with Zca),
+  `andi $zero, $zero, 0`, `ori 0, 0, 0`, `sll $0, $0, 0` (and microMIPS's
+  `move $0, $0`), in the configuration's byte order. `lengths`: exact.
+- **Errors**: a configuration without the instruction (its features, or a
+  word it doesn't decode) is `Unsupported`; a word decoding as another,
+  `InvalidOperands`.
+
+Evidence (laptop): every 61st 32-bit word (70,409,300 per configuration)
+in 20 configurations (RV32, RV64 with every standard extension; LA32,
+LA64; PowerPC 32 and 64, big and little; MIPS32 R2 and R6, MIPS64 R2,
+Octeon, microMIPS R2 and R6, each big and little; PowerPC prefixes with
+five suffixes each): every decoded word exact, canonical, and moved 1 MiB
+(or out of reach there); every 16-bit RISC-V word and every microMIPS
+halfword (with four second halves) in the tests. The full 2³² per
+configuration (`examples/tablegen_roundtrip_all.rs`) is the ThreadRipper's.
+llvm-mc (the same LLVM as the tables): up to 8 words per opcode per
+configuration (13 configurations, 71,313 samples), disassembled by
+llvm-mc and assembled again: no encoding differs. What only we encode is
+what LLVM's assembler rejects of what its disassembler accepts (vector
+operands overlapping the mask, `aes64ks1i` rnum above 10, LoongArch's
+`am*` with rd = rj, `bstrins` with msb below lsb, MIPS's `dext`/`dins`
+forms under `nomacro`); LLVM's text is another instruction for aliases
+(`move` is `or`, `mftb` `mfspr`); and MIPS's branches' text doesn't
+round-trip in LLVM (its printer's offset is from the branch, its parser's
+from the delay slot), where ours give the original words.
+
 ### 32-bit ARM (A32, T32)
 
 As ARM64, over its own tables. T32 narrow/wide is a choice in
@@ -630,7 +745,7 @@ agent time.
 | 3 | x86 CPUs: a CPU level (8086 → x86-64 v4) and feature set on the decoder, from XED's ISA sets and chip models; generation-dependent encodings (8086's `pop cs`, 286/386 `loadall`, `umov`); missing opcodes (`ud1`, `ud0`, `int1`, `salc`, `mcommit`, AMX-TRANSPOSE, what else XED has); vendor sets (PadLock, Cyrix) | 1–2 days | XED as the oracle |
 | 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED | 2–3 days | oracle disagreements, one by one |
-| 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` | 1–2 days | exhaustive runs |
+| 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` (built: see [As built](#as-built-step-4-2026-12-08); the full 2³² runs are the ThreadRipper's) | 1–2 days | exhaustive runs |
 | 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` | 1–2 days | IT-block context |
 | 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |

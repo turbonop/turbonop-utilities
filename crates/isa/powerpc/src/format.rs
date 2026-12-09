@@ -9,7 +9,7 @@
 use alloc::string::String;
 use core::fmt::Write as _;
 
-use turbonop_tablegen::Print;
+use turbonop_tablegen::{Instruction, Print};
 
 use crate::{EncodedInstruction, Features, Operand, Reg, files};
 
@@ -34,6 +34,9 @@ pub fn reg_name(r: Reg, class: &str) -> String {
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
 pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = &d;
     let mut out = String::new();
     if by_hand(&mut out, i, features) {
         return out;
@@ -46,9 +49,9 @@ pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> Stri
 
 /// An operand as LLVM writes it: a register as its number (for its
 /// operand's class), an immediate in decimal.
-fn operand(out: &mut String, i: &EncodedInstruction, k: usize) {
+fn operand(out: &mut String, i: &Instruction, k: usize) {
     match i.operands().get(k) {
-        Some(Operand::Reg(r)) => out.push_str(&reg_name(*r, crate::class_of(i, k))),
+        Some(Operand::Reg(r)) => out.push_str(&reg_name(*r, crate::class_of_decoded(i, k))),
         Some(Operand::Imm(v)) => {
             let _ = write!(out, "{v}");
         }
@@ -57,7 +60,7 @@ fn operand(out: &mut String, i: &EncodedInstruction, k: usize) {
 }
 
 /// A base register as LLVM writes it: `r0` as 0 (which it reads as).
-fn base(out: &mut String, i: &EncodedInstruction, k: usize) {
+fn base(out: &mut String, i: &Instruction, k: usize) {
     match i.operands().get(k) {
         Some(Operand::Reg(r)) if r.file == files::R && (r.n == 0 || r.n == crate::ZERO) => {
             out.push('0');
@@ -68,7 +71,7 @@ fn base(out: &mut String, i: &EncodedInstruction, k: usize) {
 
 fn print_operand(
     out: &mut String,
-    i: &EncodedInstruction,
+    i: &Instruction,
     op: usize,
     print: Print,
     address: u64,
@@ -76,7 +79,7 @@ fn print_operand(
 ) {
     match print {
         Print::Branch | Print::AbsBranch => {
-            if let Some(to) = crate::branch_target(i, address, features) {
+            if let Some(to) = crate::branch_target_of(i, address, features) {
                 let _ = write!(out, "{to:#x}");
             }
         }
@@ -102,11 +105,11 @@ fn print_operand(
 
 /// The instructions LLVM's printer writes by hand: `slwi`, `srwi`,
 /// `sldi`, and the cache hints `dcbt`, `dcbtst`, `dcbf`.
-fn by_hand(out: &mut String, i: &EncodedInstruction, features: &Features) -> bool {
+fn by_hand(out: &mut String, i: &Instruction, features: &Features) -> bool {
     let imm = |k: usize| i.operands().get(k).and_then(|o| o.imm()).unwrap_or(0);
     let reg = |out: &mut String, k: usize| {
         if let Some(Operand::Reg(r)) = i.operands().get(k) {
-            out.push_str(&reg_name(*r, crate::class_of(i, k)));
+            out.push_str(&reg_name(*r, crate::class_of_decoded(i, k)));
         }
     };
     match i.name() {

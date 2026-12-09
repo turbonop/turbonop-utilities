@@ -11,6 +11,14 @@
 //! first whose operands decode. [`format`] writes it as LLVM's
 //! disassembler does (compressed instructions as their full forms, and
 //! aliases: `li`, `mv`, `ret`, `j`, ...). Neither panics.
+//!
+//! It encodes too ([`turbonop_isa::Encode`]): a [`MachineInstruction`]
+//! (an opcode, its operands, a branch's target or `auipc`'s address a
+//! [`turbonop_isa::Reference`]) encodes to its bytes, canonically (as
+//! llvm-mc does) or, from a decoded one, exactly; [`RiscV::compress`] gives
+//! a full instruction's compressed form. An [`EncodedInstruction`] is its
+//! bytes and its instruction (8 bytes); its operands are decoded when
+//! asked.
 
 #![no_std]
 
@@ -19,67 +27,115 @@ extern crate alloc;
 #[path = "generated/tables.rs"]
 mod tables;
 
+mod encode;
 pub mod format;
 mod isa;
 
+pub use encode::{Field, MachineInstruction};
 pub use isa::{Register, RiscV, Syntax};
 pub use tables::{feature_ids, opcodes, operand_names};
 pub use turbonop_isa::DecodeError;
+pub use turbonop_tablegen::encode::{MachineOperand, MachineOperands};
 pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
 
 turbonop_tablegen::numbers!();
 
-/// A decoded instruction: its bytes (2 or 4) and what they decode to (the
-/// engine's [`turbonop_tablegen::Instruction`], whose methods it has).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A decoded instruction: its bytes (2 or 4) and which instruction they
+/// are (and, for a compressed instruction's full form from
+/// [`uncompress`], which full form); its operands are decoded from its
+/// bytes when asked ([`EncodedInstruction::decoded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EncodedInstruction {
-    inner: turbonop_tablegen::Instruction,
     bytes: [u8; 4],
+    index: u16,
+    /// The uncompress table's entry it is the full form by, plus 1 (0:
+    /// it's the instruction its bytes are).
+    full_form: u16,
 }
 
-impl core::ops::Deref for EncodedInstruction {
-    type Target = turbonop_tablegen::Instruction;
-
-    #[inline]
-    fn deref(&self) -> &turbonop_tablegen::Instruction {
-        &self.inner
-    }
-}
-
-impl core::hash::Hash for EncodedInstruction {
-    fn hash<H: core::hash::Hasher>(&self, h: &mut H) {
-        self.inner.index().hash(h);
-        self.bytes.hash(h);
-    }
-}
+const _: () = assert!(core::mem::size_of::<EncodedInstruction>() == 8);
 
 impl EncodedInstruction {
-    fn new(inner: turbonop_tablegen::Instruction) -> Self {
-        #[allow(clippy::cast_possible_truncation)] // 2 or 4 bytes.
-        let bytes = (inner.word as u32).to_le_bytes();
-        EncodedInstruction { inner, bytes }
-    }
-
     /// Which instruction it is.
     #[inline]
     pub fn opcode(&self) -> Opcode {
-        Opcode(self.inner.index())
+        Opcode(self.index)
+    }
+
+    /// How many bytes it is: 2 or 4.
+    #[inline]
+    pub fn size(&self) -> u8 {
+        if self.bytes[0] & 3 == 3 { 4 } else { 2 }
     }
 
     /// Its bytes, as encoded.
     #[inline]
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.inner.size)]
+        &self.bytes[..usize::from(self.size())]
+    }
+
+    /// Its encoding (its bytes, the first the least significant).
+    #[inline]
+    pub fn word(&self) -> u32 {
+        let w = u32::from_le_bytes(self.bytes);
+        if self.size() == 2 { w & 0xFFFF } else { w }
+    }
+
+    /// Its description in the tables.
+    #[inline]
+    pub fn inst(&self) -> &'static Inst {
+        &tables::TARGET.instructions[usize::from(self.index)]
+    }
+
+    /// It decoded: its operands, and the tables' description.
+    #[inline]
+    pub fn decoded(&self) -> turbonop_tablegen::Instruction {
+        let mut d = blank();
+        self.decoded_into(&mut d);
+        d
+    }
+
+    /// It decoded, into `d` (no copy made of it: what queries use).
+    #[inline]
+    pub fn decoded_into(&self, d: &mut turbonop_tablegen::Instruction) {
+        let t = &tables::TARGET;
+        let (w, size) = (u64::from(self.word()), self.size());
+        if let Some(entry) = self.full_form.checked_sub(1) {
+            // (A full form: rare.)
+            if let Some(full) = t.uncompress.get(usize::from(entry)).and_then(|u| {
+                let i = turbonop_tablegen::decode_as(t, u.from, w, true, false)?;
+                turbonop_tablegen::uncompress_by(&i, entry)
+            }) {
+                *d = full;
+                return;
+            }
+        }
+        turbonop_tablegen::redecode_into(d, t, self.index, w, size, None);
     }
 
     /// Its operand named `name`, if it has one.
     #[inline]
     pub fn operand(&self, name: OperandName) -> Option<Operand> {
-        self.inner.operand(name.0)
+        let mut d = blank();
+        self.decoded_into(&mut d);
+        d.operand(name.0)
     }
 }
 
+/// An instruction of the tables, no operands yet (for
+/// [`EncodedInstruction::decoded_into`]).
+#[inline]
+pub(crate) fn blank() -> turbonop_tablegen::Instruction {
+    turbonop_tablegen::Instruction::empty(&tables::TARGET)
+}
+
 impl Opcode {
+    /// The opcode numbered `index` (a [`turbonop_isa::Opcode::index`]), if
+    /// one is.
+    pub fn from_index(index: u16) -> Option<Opcode> {
+        (usize::from(index) < tables::TARGET.instructions.len()).then_some(Opcode(index))
+    }
+
     /// Its name in LLVM's records (`ADDI`, `C_ADDI`).
     pub fn name(self) -> &'static str {
         tables::TARGET.instructions[usize::from(self.0)].name()
@@ -358,7 +414,7 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<EncodedInstruction, D
     } else {
         u32::from(u16::from_le_bytes([b[0], b[1]]))
     };
-    turbonop_tablegen::decode(
+    turbonop_tablegen::decode_index(
         &tables::TARGET,
         u64::from(w),
         size,
@@ -366,7 +422,11 @@ pub fn decode(bytes: &[u8], features: &Features) -> Result<EncodedInstruction, D
         features.is_64_bit(),
         features.rve(),
     )
-    .map(EncodedInstruction::new)
+    .map(|index| EncodedInstruction {
+        bytes: w.to_le_bytes(),
+        index,
+        full_form: 0,
+    })
     .ok_or(DecodeError::Undefined)
 }
 
@@ -393,8 +453,23 @@ pub fn length(b0: u8, b1: u8) -> Option<usize> {
 /// runs): `c.addi a0, 1` is `addi a0, a0, 1`. `None` for an instruction
 /// that isn't compressed (or has no full form).
 pub fn uncompress(i: &EncodedInstruction, features: &Features) -> Option<EncodedInstruction> {
-    turbonop_tablegen::uncompress(i, &features.0).map(|inner| EncodedInstruction {
-        inner,
+    if i.full_form != 0 || i.size() != 2 {
+        return None;
+    }
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let entry = turbonop_tablegen::full_form(&d, &features.0)?;
+    Some(EncodedInstruction {
         bytes: i.bytes,
+        index: d.target().uncompress.get(usize::from(entry))?.to,
+        full_form: entry + 1,
     })
+}
+
+/// Whether its operands decoded by the fast path are those the checked one
+/// gives (for tests).
+#[doc(hidden)]
+#[must_use]
+pub fn redecodes_faithfully(i: &EncodedInstruction) -> bool {
+    turbonop_tablegen::redecodes_as_decoded(&tables::TARGET, i.index, u64::from(i.word()), i.size())
 }

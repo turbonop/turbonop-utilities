@@ -291,7 +291,8 @@ pub struct MachineInstruction {
     pub encoding: Encoding,
 }
 
-const _: () = assert!(size_of::<MachineInstruction>() <= 8 * 72 + 16);
+// (8 operands of 64 bytes: a `Reference` is 40.)
+const _: () = assert!(size_of::<MachineInstruction>() == 520);
 
 /// What fills unused operand slots (so that equal instructions compare
 /// equal).

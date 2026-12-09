@@ -3609,3 +3609,63 @@ fn a_pdb_written_over_is_its_next_age() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// rustc's raw-dylib import libraries (in rlibs) bring a null import
+/// descriptor of their own for each DLL (`__NULL_IMPORT_DESCRIPTOR_x`,
+/// 20 bytes of `.idata$3`, read-write). link.exe lays out every `.idata$3`
+/// in one group, in the order the objects loaded: the import library's
+/// `__NULL_IMPORT_DESCRIPTOR` after the raw-dylib ones from objects loaded
+/// before it (every Rust program's std, before kernel32.lib). Here the
+/// raw-dylib piece is marked (0x11s) to see its place. (link.exe 14.52's
+/// group for the same inputs: 40 bytes, the marked piece first.)
+#[test]
+fn raw_dylib_null_descriptors_are_in_load_order() {
+    let dir = scratch("raw-dylib-null");
+    std::fs::write(dir.join("a.obj"), object(&[0xC3], &[], &[Sym("A0", 1)])).unwrap();
+    run_as(
+        &dir,
+        &["/NODEFAULTLIB", "/NOENTRY", "/DLL", "/EXPORT:A0", "a.obj"],
+        "a.dll",
+    )
+    .expect("the DLL links");
+    let raw = coff(
+        &[Section {
+            name: ".idata$3",
+            characteristics: 0xC030_0040,
+            data: vec![0x11; 20],
+            relocations: Vec::new(),
+            comdat: None,
+        }],
+        &[Symbol("__NULL_IMPORT_DESCRIPTOR_raw", 0, 1, 0, 2)],
+    );
+    std::fs::write(dir.join("raw.obj"), raw).unwrap();
+    // main: `call [__imp_A0]`, `ret`.
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4)],
+        &[Sym("main", 1), Sym("__imp_A0", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "raw.obj",
+            "main.obj",
+            "a.lib",
+        ],
+    )
+    .expect("links");
+    let groups: Vec<(u32, u32, String)> = coff_groups(&image)
+        .into_iter()
+        .filter(|g| g.2 == ".idata$3")
+        .collect();
+    assert_eq!(groups.len(), 1, "one .idata$3 group: {groups:?}");
+    assert_eq!(groups[0].1, 40);
+    let bytes = at_rva(&image, groups[0].0, 40);
+    assert_eq!(&bytes[..20], &[0x11; 20], "the raw-dylib piece first");
+    assert_eq!(&bytes[20..], &[0; 20], "the import library's null last");
+    let _ = std::fs::remove_dir_all(&dir);
+}

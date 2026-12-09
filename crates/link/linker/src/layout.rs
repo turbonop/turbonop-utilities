@@ -1282,6 +1282,30 @@ pub fn layout(
     // (addresses), `$6` (names): merged into `.rdata`.
     let mut name_offsets = Map::default();
     let mut dll_name_offsets = Vec::new();
+    // The null import descriptor's object (the first loaded) and its
+    // section's characteristics: link.exe keeps its .idata$3 where the
+    // object loaded, among the other objects' .idata$3 (rustc's raw-dylib
+    // import libraries' null descriptors, `__NULL_IMPORT_DESCRIPTOR_x`).
+    let null_descriptor =
+        r.files
+            .iter()
+            .enumerate()
+            .find_map(|(f, file)| match (&file.idata, &file.kind) {
+                (
+                    Some(crate::resolve::IdataPiece::NullDescriptor),
+                    FileKind::Object { object, .. },
+                ) => Some((
+                    crate::n32(f),
+                    object
+                        .sections
+                        .iter()
+                        .find(|s| s.name == b".idata$3")
+                        .map_or(scn::CNT_INITIALIZED_DATA | scn::MEM_READ, |s| {
+                            s.characteristics
+                        }),
+                )),
+                _ => None,
+            });
     if !dlls.is_empty() {
         let data = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
         // (In the incremental layout, null slots after each DLL's entries:
@@ -1323,9 +1347,11 @@ pub fn layout(
             },
             &mut chunks,
         );
+        // (With its object's characteristics: in one group with the other
+        // objects' .idata$3, put in its object's place below.)
         add(
             b".idata$3",
-            data,
+            null_descriptor.map_or(data, |(_, chars)| chars),
             Chunk {
                 kind: ChunkKind::NullImportDescriptor,
                 align: piece_align(b".idata$3"),
@@ -1795,6 +1821,30 @@ pub fn layout(
     // (the output section's own name's before those merged into it), and
     // uninitialized data last.
     note("chunks");
+    // The null import descriptor where its object loaded among the other
+    // objects' .idata$3 (rustc's raw-dylib null descriptors, from rlibs
+    // loaded before the SDK's import libraries, come first).
+    if let Some((null_file, _)) = null_descriptor {
+        for (key, list) in &mut partials {
+            if key.1.as_slice() != b".idata$3" {
+                continue;
+            }
+            let Some(at) = list
+                .iter()
+                .position(|&c| chunks[c as usize].kind == ChunkKind::NullImportDescriptor)
+            else {
+                continue;
+            };
+            let c = list.remove(at);
+            let to = list
+                .iter()
+                .position(
+                    |&o| matches!(chunks[o as usize].kind, ChunkKind::Input(f, _) if f > null_file),
+                )
+                .unwrap_or(list.len());
+            list.insert(to, c);
+        }
+    }
     // /ORDER: in each group, the functions it names first, in its order,
     // then the rest as they were (as link.exe orders them).
     if !order.is_empty() {

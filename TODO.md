@@ -2352,9 +2352,22 @@ same but for the PDB's GUID, age, and name.
     link.exe's merges.
 - **The map's import `.debug$S` statics with `/DEBUG`:** link.exe's offset
   back from the end is larger than SizeOfImage by 0 to 0x14000 in Rust
-  links (0x8000 in hexcavator's release link; more with more code):
-  likely its image end before the base relocations' final size.
-  turbonop-link uses SizeOfImage, so those maps differ in those lines.
+  links (0x8000 in hexcavator's release link; more with more code).
+  turbonop-link uses SizeOfImage, so those maps differ in those lines
+  (the only map difference left in the Rust replays). Measured
+  2026-12-09:
+  - The offset is `.reloc`'s RVA plus a provisional size for `.reloc`,
+    rounded up to a page: with `/FIXED` it is SizeOfImage exactly.
+  - In the 19 Rust links, 2 bytes for each base relocation plus 10 for
+    each page of the image fits. But in small DLLs, pages of `.bss`,
+    `.data` or `.rdata` without relocations add nothing.
+  - Varying only the number n of 8-byte pointers in a DLL's `.data`
+    (one `.reloc` block per page), the step to the next page comes where
+    2n + g > 4096. g lies in (48, 50] with 4 blocks, (568, 570] with 56,
+    (1584, 1586] with 157, and about 3413 with 342 one-entry blocks.
+    That is not linear in the final blocks, so the estimate probably
+    comes from link.exe's provisional layout. Scripts: the ThreadRipper's
+    Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
 - **Exports' diagnostics:** link.exe warns LNK4197 for a name exported
   twice (turbonop-link keeps the first silently, as link.exe does) and reports
   LNK2001 for a forwarder `x = dll.f` when nothing defines `f` (seen on

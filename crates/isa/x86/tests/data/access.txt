@@ -549,6 +549,8 @@
 64 F5 | CMC 1 | r=rflags | w=rflags | m=- | f=1/1/0 | isa=I86
 64 41 F6 C0 11 | TEST 4 | r=r8 | w=rflags | m=- | f=0/8d5/10 | isa=I86
 64 47 F6 04 08 11 | TEST 5 | r=r8,r9 | w=rflags | m=r | f=0/8d5/10 | isa=I86
+64 41 F6 C8 11 | TEST 4 | r=r8 | w=rflags | m=- | f=0/8d5/10 | isa=I86
+64 47 F6 0C 08 11 | TEST 5 | r=r8,r9 | w=rflags | m=r | f=0/8d5/10 | isa=I86
 64 41 F6 D0 | NOT 3 | r=r8 | w=r8 | m=- | f=0/0/0 | isa=I86
 64 47 F6 14 08 | NOT 4 | r=r8,r9 | w= | m=rw | f=0/0/0 | isa=I86
 64 41 F6 D8 | NEG 3 | r=r8 | w=r8,rflags | m=- | f=0/8d5/0 | isa=I86
@@ -563,6 +565,8 @@
 64 47 F6 3C 08 | IDIV 4 | r=r8,r9,rax | w=rax,rflags | m=r | f=0/8d5/8d5 | isa=I86
 64 41 F7 C0 11 22 33 44 | TEST 7 | r=r8 | w=rflags | m=- | f=0/8d5/10 | isa=I86
 64 47 F7 04 08 11 22 33 44 | TEST 8 | r=r8,r9 | w=rflags | m=r | f=0/8d5/10 | isa=I86
+64 41 F7 C8 11 22 33 44 | TEST 7 | r=r8 | w=rflags | m=- | f=0/8d5/10 | isa=I86
+64 47 F7 0C 08 11 22 33 44 | TEST 8 | r=r8,r9 | w=rflags | m=r | f=0/8d5/10 | isa=I86
 64 41 F7 D0 | NOT 3 | r=r8 | w=r8 | m=- | f=0/0/0 | isa=I86
 64 47 F7 14 08 | NOT 4 | r=r8,r9 | w= | m=rw | f=0/0/0 | isa=I86
 64 41 F7 D8 | NEG 3 | r=r8 | w=r8,rflags | m=- | f=0/8d5/0 | isa=I86
@@ -702,6 +706,11 @@
 64 47 0F 0D 04 08 | PREFETCH_EXCLUSIVE 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
 64 47 0F 0D 0C 08 | PREFETCHW 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
 64 47 0F 0D 14 08 | PREFETCHWT1 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCHWT1
+64 47 0F 0D 1C 08 | PREFETCHW 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
+64 47 0F 0D 24 08 | PREFETCH_RESERVED 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
+64 47 0F 0D 2C 08 | PREFETCH_RESERVED 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
+64 47 0F 0D 34 08 | PREFETCH_RESERVED 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
+64 47 0F 0D 3C 08 | PREFETCH_RESERVED 5 | r=r8,r9 | w= | m=r | f=0/0/0 | isa=PREFETCH_NOP
 64 0F 0E | FEMMS 2 | r= | w= | m=- | f=0/0/0 | isa=3DNOW
 64 47 0F 10 C1 | MOVUPS 4 | r=zmm9 | w=zmm8 | m=- | f=0/0/0 | isa=SSE
 64 47 0F 10 04 08 | MOVUPS 5 | r=r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=SSE
@@ -3482,12 +3491,14 @@
 64 62 12 2E 08 51 04 08 | VPDPBSUDS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_VNNI_INT8_128
 64 62 12 2F 08 51 C1 | VPDPBSSDS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_VNNI_INT8_128
 64 62 12 2F 08 51 04 08 | VPDPBSSDS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_VNNI_INT8_128
+64 62 12 2F 48 52 04 08 | VP4DPWSSD 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_4VNNIW_512
 64 62 12 2D 08 52 C1 | VPDPWSSD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_VNNI_128
 64 62 12 2D 08 52 04 08 | VPDPWSSD 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_VNNI_128
 64 62 12 2E 08 52 C1 | VDPBF16PS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_BF16_128
 64 62 12 2E 08 52 04 08 | VDPBF16PS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_BF16_128
 64 62 12 2C 08 52 C1 | VDPPHPS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_VNNI_FP16_128
 64 62 12 2C 08 52 04 08 | VDPPHPS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_VNNI_FP16_128
+64 62 12 2F 48 53 04 08 | VP4DPWSSDS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_4VNNIW_512
 64 62 12 2D 08 53 C1 | VPDPWSSDS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_VNNI_128
 64 62 12 2D 08 53 04 08 | VPDPWSSDS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_VNNI_128
 64 62 12 7D 08 54 C1 | VPOPCNTB 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_BITALG_128
@@ -3640,10 +3651,12 @@
 64 62 12 2D 08 99 04 08 | VFMADD132SS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 AD 08 99 C1 | VFMADD132SD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 AD 08 99 04 08 | VFMADD132SD 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_SCALAR
+64 62 12 2F 48 9A 04 08 | V4FMADDPS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_4FMAPS_512
 64 62 12 2D 08 9A C1 | VFMSUB132PS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_128
 64 62 12 2D 08 9A 04 08 | VFMSUB132PS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_128
 64 62 12 AD 08 9A C1 | VFMSUB132PD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_128
 64 62 12 AD 08 9A 04 08 | VFMSUB132PD 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_128
+64 62 12 2F 08 9B 04 08 | V4FMADDSS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_4FMAPS_SCALAR
 64 62 12 2D 08 9B C1 | VFMSUB132SS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 2D 08 9B 04 08 | VFMSUB132SS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 AD 08 9B C1 | VFMSUB132SD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_SCALAR
@@ -3688,10 +3701,12 @@
 64 62 12 2D 08 A9 04 08 | VFMADD213SS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 AD 08 A9 C1 | VFMADD213SD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 AD 08 A9 04 08 | VFMADD213SD 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_SCALAR
+64 62 12 2F 48 AA 04 08 | V4FNMADDPS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_4FMAPS_512
 64 62 12 2D 08 AA C1 | VFMSUB213PS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_128
 64 62 12 2D 08 AA 04 08 | VFMSUB213PS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_128
 64 62 12 AD 08 AA C1 | VFMSUB213PD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_128
 64 62 12 AD 08 AA 04 08 | VFMSUB213PD 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_128
+64 62 12 2F 08 AB 04 08 | V4FNMADDSS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_4FMAPS_SCALAR
 64 62 12 2D 08 AB C1 | VFMSUB213SS 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 2D 08 AB 04 08 | VFMSUB213SS 7 | r=k0,r8,r9,zmm10,zmm8 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512F_SCALAR
 64 62 12 AD 08 AB C1 | VFMSUB213SD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512F_SCALAR
@@ -3760,6 +3775,42 @@
 64 62 12 7D 08 C4 04 08 | VPCONFLICTD 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512CD_128
 64 62 12 FD 08 C4 C1 | VPCONFLICTQ 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512CD_128
 64 62 12 FD 08 C4 04 08 | VPCONFLICTQ 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512CD_128
+64 62 12 7D 49 C6 0C 08 | VGATHERPF0DPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C6 0C 08 | VGATHERPF0DPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C6 14 08 | VGATHERPF1DPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C6 14 08 | VGATHERPF1DPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C6 2C 08 | VSCATTERPF0DPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C6 2C 08 | VSCATTERPF0DPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C6 34 08 | VSCATTERPF1DPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C6 34 08 | VSCATTERPF1DPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C7 0C 08 | VGATHERPF0QPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C7 0C 08 | VGATHERPF0QPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C7 14 08 | VGATHERPF1QPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C7 14 08 | VGATHERPF1QPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C7 2C 08 | VSCATTERPF0QPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C7 2C 08 | VSCATTERPF0QPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 7D 49 C7 34 08 | VSCATTERPF1QPS 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 49 C7 34 08 | VSCATTERPF1QPD 7 | r=k1,r8,zmm9 | w=k1 | m=r | f=0/0/0 | isa=AVX512PF_512
+64 62 12 FD 18 C8 C1 | VEXP2PD 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_512
+64 62 12 FD 48 C8 04 08 | VEXP2PD 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_512
+64 62 12 7D 18 C8 C1 | VEXP2PS 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_512
+64 62 12 7D 48 C8 04 08 | VEXP2PS 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_512
+64 62 12 FD 18 CA C1 | VRCP28PD 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_512
+64 62 12 FD 48 CA 04 08 | VRCP28PD 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_512
+64 62 12 7D 18 CA C1 | VRCP28PS 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_512
+64 62 12 7D 48 CA 04 08 | VRCP28PS 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_512
+64 62 12 AD 08 CB C1 | VRCP28SD 6 | r=k0,zmm10,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 AD 08 CB 04 08 | VRCP28SD 7 | r=k0,r8,r9,zmm10 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 2D 08 CB C1 | VRCP28SS 6 | r=k0,zmm10,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 2D 08 CB 04 08 | VRCP28SS 7 | r=k0,r8,r9,zmm10 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 FD 18 CC C1 | VRSQRT28PD 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_512
+64 62 12 FD 48 CC 04 08 | VRSQRT28PD 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_512
+64 62 12 7D 18 CC C1 | VRSQRT28PS 6 | r=k0,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_512
+64 62 12 7D 48 CC 04 08 | VRSQRT28PS 7 | r=k0,r8,r9 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_512
+64 62 12 AD 08 CD C1 | VRSQRT28SD 6 | r=k0,zmm10,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 AD 08 CD 04 08 | VRSQRT28SD 7 | r=k0,r8,r9,zmm10 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 2D 08 CD C1 | VRSQRT28SS 6 | r=k0,zmm10,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512ER_SCALAR
+64 62 12 2D 08 CD 04 08 | VRSQRT28SS 7 | r=k0,r8,r9,zmm10 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512ER_SCALAR
 64 62 12 2D 08 CF C1 | VGF2P8MULB 6 | r=k0,zmm10,zmm25 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_GFNI_128
 64 62 12 2D 08 CF 04 08 | VGF2P8MULB 7 | r=k0,r8,r9,zmm10 | w=zmm8 | m=r | f=0/0/0 | isa=AVX512_GFNI_128
 64 62 12 2C 08 D2 C1 | VPDPWUUD 6 | r=k0,zmm10,zmm25,zmm8 | w=zmm8 | m=- | f=0/0/0 | isa=AVX512_VNNI_INT16_128

@@ -109,6 +109,13 @@
 0F 0D /0 mem : prefetch M ; isa:PREFETCH_NOP
 0F 0D /1 mem : prefetchw M ; isa:PREFETCH_NOP
 0F 0D /2 mem : prefetchwt1 M ; isa:PREFETCHWT1
+# The reserved hints (XED: /3 is PREFETCHW, /4 to /7 PREFETCH_RESERVED, "prefetch
+# on >=broadwell and >=silvermont").
+0F 0D /3 mem : prefetchw M ; isa:PREFETCH_NOP
+0F 0D /4 mem : prefetch M ; isa:PREFETCH_NOP
+0F 0D /5 mem : prefetch M ; isa:PREFETCH_NOP
+0F 0D /6 mem : prefetch M ; isa:PREFETCH_NOP
+0F 0D /7 mem : prefetch M ; isa:PREFETCH_NOP
 0F 0E : femms ; isa:3DNOW
 
 0F 18 /0 mem : prefetchnta M ; isa:SSE_PREFETCH

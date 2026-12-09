@@ -9,6 +9,39 @@ fn bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Whether the bytes are an instruction LLVM doesn't decode: Knights
+/// Landing's and Knights Mill's (which LLVM removed), and `test` /1 (an
+/// alias XED has).
+fn not_llvm_s(b: &[u8]) -> bool {
+    use turbonop_x86::Mnemonic as M;
+    let Ok(i) = decode(b, Mode::Bits64) else {
+        return false;
+    };
+    let name = i.mnemonic().name();
+    name.starts_with("vgatherpf")
+        || name.starts_with("vscatterpf")
+        || matches!(
+            i.mnemonic(),
+            M::Vexp2ps
+                | M::Vexp2pd
+                | M::Vrcp28ps
+                | M::Vrcp28pd
+                | M::Vrcp28ss
+                | M::Vrcp28sd
+                | M::Vrsqrt28ps
+                | M::Vrsqrt28pd
+                | M::Vrsqrt28ss
+                | M::Vrsqrt28sd
+                | M::V4fmaddps
+                | M::V4fmaddss
+                | M::V4fnmaddps
+                | M::V4fnmaddss
+                | M::Vp4dpwssd
+                | M::Vp4dpwssds
+        )
+        || crate::golden::test_alias(&i)
+}
+
 #[test]
 fn golden() {
     let data = include_str!("../data/apx.txt");
@@ -26,7 +59,7 @@ fn golden() {
             Err(_) => "(invalid)".to_string(),
         };
         let expected = parts[1..].join(" | ");
-        if actual != expected {
+        if actual != expected && !(expected == "(invalid)" && not_llvm_s(&b)) {
             failures.push(format!("{}: expected {expected}, got {actual}", parts[0]));
         }
         checked += 1;

@@ -35,6 +35,7 @@ OUR_MAPS = {
     'EVEX.0F': (EVEX, 1), 'EVEX.0F38': (EVEX, 2), 'EVEX.0F3A': (EVEX, 3), 'EVEX.M4': (EVEX, 4),
     'EVEX.M5': (EVEX, 5), 'EVEX.M6': (EVEX, 6), 'EVEX.M7': (EVEX, 7),
     'XOP.8': (XOP, 8), 'XOP.9': (XOP, 9), 'XOP.A': (XOP, 10),
+    'ALT': ('alt', 0), 'ALT.0F': ('alt', 1),
 }
 XED_MAPS = {'V0F': 1, 'V0F38': 2, 'V0F3A': 3, 'MAP4': 4, 'MAP5': 5, 'MAP6': 6, 'MAP7': 7,
             'XMAP8': 8, 'XMAP9': 9, 'XMAPA': 10}

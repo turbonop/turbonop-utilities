@@ -283,6 +283,8 @@ F1 : int1 ; isa:I386
 F4 : hlt ; isa:I86
 F5 : cmc ; isa:I86
 F6 /0 : test Eb,Ib ; isa:I86
+# (/1: an alias of /0, as XED has it.)
+F6 /1 : test Eb,Ib ; isa:I86
 F6 /2 : not Eb ; lock hle isa:I86
 F6 /3 : neg Eb ; lock hle isa:I86
 F6 /4 : mul al,Eb ; isa:I86
@@ -290,6 +292,7 @@ F6 /5 : imul Eb ; isa:I86
 F6 /6 : div al,Eb ; isa:I86
 F6 /7 : idiv Eb ; isa:I86
 F7 /0 : test Ev,Izs ; isa:I86
+F7 /1 : test Ev,Izs ; isa:I86
 F7 /2 : not Ev ; lock hle isa:I86
 F7 /3 : neg Ev ; lock hle isa:I86
 F7 /4 : mul rAX,Ev ; isa:I86

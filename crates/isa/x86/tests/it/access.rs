@@ -199,6 +199,18 @@ const OVER_APPROXIMATE: &[(&str, &str)] = &[
     ),
     ("clzero", "XED leaves out the cache line written at [rAX]"),
     (
+        "v4fmadd*",
+        "XED leaves out the three registers after the second operand",
+    ),
+    (
+        "v4fnmadd*",
+        "XED leaves out the three registers after the second operand",
+    ),
+    (
+        "vp4dpwssd*",
+        "XED leaves out the three registers after the second operand",
+    ),
+    (
         "enqcmd*",
         "XED leaves out the 64 bytes written at the destination",
     ),

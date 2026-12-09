@@ -432,3 +432,11 @@ rsts rsldt : r
 rdshr : w
 wrshr : r
 smint dmint rdm bb0_reset bb1_reset cpu_write cpu_read :
+
+# Knights Mill's four-register forms read four registers from their second
+# operand's on (over-approximated: every vector register).
+v4fmaddps v4fnmaddps vp4dpwssd vp4dpwssds : rw,r,r zmm*:r
+v4fmaddss v4fnmaddss : rw,r,r zmm*:r
+# Knights Landing's prefetches read memory and (as XED has it) read and
+# write their mask.
+vgatherpf* vscatterpf* : r kmask:rw

@@ -1045,6 +1045,26 @@ pub fn layout(
                                     &mut chunks,
                                 );
                             }
+                            // (With /GUARD:CF the address tables are a
+                            // section of their own, .didat, which link.exe
+                            // places as the first delay-loaded import
+                            // loads, before sections later files bring
+                            // (the CRT's .fptable): its group begun here,
+                            // empty, the tables added to it later.)
+                            if d == 0 && config.guard_cf {
+                                add(
+                                    b".didat$5",
+                                    data | scn::MEM_WRITE,
+                                    Chunk {
+                                        kind: ChunkKind::Empty,
+                                        align: 1,
+                                        size: 0,
+                                        uninitialized: false,
+                                        rva: 0,
+                                    },
+                                    &mut chunks,
+                                );
+                            }
                             d
                         }
                     };

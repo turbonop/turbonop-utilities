@@ -11,12 +11,15 @@ leave this list when they ship.
   the fuzzer (`apps/turbonop-equivalence`) work, proven on link.exe's own
   incremental links. Next:
   - Options link.exe has that we don't yet (2026-12-08, the user's list):
-    /GUARD's other values (RETPOLINE, XFG, DELAYLOADSIGNRET, MEMCPY);
-    ODR checking, done well (link.exe's /ODR is noisy: a design first).
+    /GUARD:RETPOLINE (a dynamic value relocation table in .reloc, of the
+    objects' indirect control transfers; LNK4287 for an object without
+    /guard:retpoline metadata), /GUARD:XFG (the function hashes), and
+    /GUARD:MEMCPY without /GUARD:CF (flags 0x02000100, no tables, another
+    layout); ODR checking, done well (link.exe's /ODR is noisy: a design first).
     Done: /WX; /DEBUGTYPE:PDATA and FIXUP; /ILK; /ERRORREPORT (accepted,
     never sends); the CET options; /BASE:@file,key and /BASE's size
     (LNK4013, LNK4198, LNK4281, LNK1224); a link of no objects (LNK4001,
-    LNK4068); /EMITVOLATILEMETADATA, /EXPORTPADMIN, /FASTFAIL (no change
+    LNK4068); /GUARD:CF,MEMCPY and DELAYLOADSIGNRET; /EMITVOLATILEMETADATA, /EXPORTPADMIN, /FASTFAIL (no change
     found), /PDBINJECT:MAPFILE (the map, zstd, as /CompressedMapFile);
     /LINKREPRO and its family, /PDBMAP, LINK_REPRO
     (docs/turbonop-link.md; left: env.setting in the ANSI code page,

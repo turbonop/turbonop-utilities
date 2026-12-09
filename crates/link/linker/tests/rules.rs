@@ -4220,3 +4220,83 @@ fn export_padding_and_volatile_metadata() {
     assert!(!map_of(&["/EMITVOLATILEMETADATA:NO"]).contains(" __volatile_metadata "));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `/GUARD:CF,MEMCPY`: `__guard_flags` 0x02000000 more (guarded memcpy
+/// present). With `/GUARD:CF` the delay-load address tables are a section
+/// of their own, `.didat`, which link.exe 14.52 places as the first
+/// delay-loaded import loads: before a section a later file brings (the
+/// CRT's `.fptable`). `/GUARD:DELAYLOADSIGNRET` changes nothing there.
+#[test]
+fn guard_memcpy_and_the_delay_load_section() {
+    let dir = scratch("guardmemcpy");
+    delay_inputs(&dir);
+    // A later file's section of its own name.
+    let later = coff(
+        &[Section {
+            name: ".zlater",
+            characteristics: 0xC030_0040,
+            data: vec![0; 8],
+            relocations: Vec::new(),
+            comdat: None,
+        }],
+        &[Symbol("later", 0, 1, 0, 2)],
+    );
+    // (In a library searched after x.lib: its member loads after the
+    // delay-loaded imports, as the CRT's .fptable does.)
+    std::fs::write(
+        dir.join("later.lib"),
+        archive(&[("later.obj", later, &["later"])]),
+    )
+    .unwrap();
+    // `__guard_flags`, read (an ADDR64 at 0).
+    std::fs::write(
+        dir.join("flags.obj"),
+        object(
+            &[0; 8],
+            &[(0, 1, 1)],
+            &[Sym("flagsref", 1), Sym("__guard_flags", 0)],
+        ),
+    )
+    .unwrap();
+    // Each link: its sections' names, and the flags (read where flagsref
+    // is, the map says).
+    let link = |guard: &str| -> (Vec<String>, u64) {
+        let map = format!("/MAP:{}", input(&dir, "out.map"));
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DELAYLOAD:X.DLL",
+                "/INCLUDE:later",
+                "/INCLUDE:flagsref",
+                &map,
+                "flags.obj",
+                guard,
+                "main.obj",
+                "x.lib",
+                "delay.lib",
+                "later.lib",
+            ],
+        )
+        .expect("links");
+        let text = String::from_utf8(std::fs::read(dir.join("out.map")).unwrap()).unwrap();
+        let va = text
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some("flagsref"))
+            .and_then(|l| l.split_whitespace().nth(2))
+            .map(|v| u64::from_str_radix(v, 16).unwrap())
+            .expect("flagsref in the map");
+        let rva = u32::try_from(va - 0x1_4000_0000).unwrap();
+        let flags = u64::from_le_bytes(at_rva(&image, rva, 8).try_into().unwrap());
+        (sections(&image).into_iter().map(|s| s.0).collect(), flags)
+    };
+    let (names, cf) = link("/GUARD:CF");
+    let didat = names.iter().position(|s| s == ".didat").expect(".didat");
+    let zlater = names.iter().position(|s| s == ".zlater").expect(".zlater");
+    assert!(didat < zlater, "{names:?}");
+    assert_eq!(link("/GUARD:CF,DELAYLOADSIGNRET"), (names.clone(), cf));
+    assert_eq!(link("/GUARD:CF,MEMCPY").1, cf | 0x0200_0000);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,7 +1,9 @@
 //! A repro case (`/LINKREPRO`) that turbonop-link makes links again, with
 //! turbonop-link, from inside it (`@link.rsp`, as link.exe's are linked
 //! again): the same image, byte for byte. And `LINK_REPRO`, link.exe's
-//! variable for `/LINKREPRO`, which `/NOLINKREPRO` turns off.
+//! variable for `/LINKREPRO`, which `/NOLINKREPRO` turns off. (On
+//! Windows: `link.rsp` names its files `.\x`, as link.exe's.)
+#![cfg(windows)]
 
 use std::path::Path;
 use std::process::Command;

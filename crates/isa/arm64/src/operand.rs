@@ -14,7 +14,7 @@ use crate::access::{Element, Register};
 use crate::format::{Special, bitmask, fp_imm8, is_fp_imm8, number, raw, raw_value, special_value};
 use crate::tables::{
     Kind, NONE, OpSpec, Prefix, REG_CLASSES, Symbol, TEXT_AL, TEXT_LSL, TEXT_UXTW, TEXT_UXTX, Text,
-    attr, file, opk, role, symbol, text, text_flag, value,
+    attr, file, opk, pair_second, role, symbol, text, text_flag, value,
 };
 use crate::{EncodedInstruction, Inst, Name};
 
@@ -316,13 +316,13 @@ pub enum OperandKind {
 
 /// A machine instruction's operands, as numbers, and their specs (see
 /// [`Inst::machine_operands`]).
-pub(crate) struct MachineOperands {
+pub(crate) struct OperandNumbers {
     pub kinds: [OperandKind; MAX_OPERANDS],
     pub specs: [u8; MAX_OPERANDS],
     pub len: usize,
 }
 
-impl MachineOperands {
+impl OperandNumbers {
     /// The operands.
     #[inline]
     pub fn kinds(&self) -> &[OperandKind] {
@@ -456,8 +456,11 @@ pub(crate) fn sym_value(inst: &Inst, sym: &Symbol) -> Option<Val> {
     if is_fp_imm8(sym) {
         return Some(Val::Fp(fp_imm8(raw_value(sym, w))));
     }
+    if let Kind::FloatPair(p) = sym.kind {
+        return Some(Val::Fp(p.value(raw(sym, w))));
+    }
     Some(Val::Num(match sym.kind {
-        Kind::Pair(_) => ((raw(sym, w) + 1) & 31) as i64,
+        Kind::Pair(_) => pair_second(raw(sym, w)) as i64,
         Kind::Label => {
             let n = number(sym, w) as u64;
             let base = if sym.has(attr::PAGE) {
@@ -725,8 +728,8 @@ impl Inst {
     /// What its machine instruction's operands are, as numbers: its
     /// operands, then its mnemonic's (`B.<cond>`'s condition); each with
     /// its spec's index (in [`Semantics::specs`](crate::tables::Semantics::specs)).
-    pub(crate) fn machine_operands(&self) -> MachineOperands {
-        let mut out = MachineOperands {
+    pub(crate) fn machine_operands(&self) -> OperandNumbers {
+        let mut out = OperandNumbers {
             kinds: [OperandKind::Immediate(0); MAX_OPERANDS],
             specs: [0; MAX_OPERANDS],
             len: 0,

@@ -63513,7 +63513,7 @@ enc DSB_BOn_barriers general
   fields op0=31:29 op1=25:12 op3=11:10 CRm=11:8 imm2=11:10 op4=9:5 op2=7:5 Rt=4:0
   feat FEAT_XS
   asm DSB %{imm2_option}nXS
-sym imm2_option <option> imm2 = imm2 | 11:OSHNXS
+sym imm2_option <option> imm2 = imm2 | 00:OSH | 01:NSH | 10:ISH | 11:SY
   attr src=llvm:DSBnXS.CRm:barrier_nxs_op orimm mul=4
 
 file MSR_SI_pstate instruction MSR_SI_pstate
@@ -63822,7 +63822,7 @@ enc SYSP_CR_syspairinstrs general
   fields op0=31:29 L=21 op1=18:16 CRn=15:12 op3=11:10 CRm=11:8 op4=9:5 op2=7:5 Rt=4:0
   feat FEAT_SYSINSTR128
   asm SYSP #%{op1}, %{Cn}, %{Cm}, #%{op2}{, %{Xt1_register}, %{Xt2}}
-  undef Rt IN {'xxxx1'}
+  undef (Rt IN {'xxxx1'}) && (Rt != '11111')
 sym op1 <op1> op1
   attr src=llvm:SYSPxt.op1:imm0_7 
 sym Cn <Cn> CRn

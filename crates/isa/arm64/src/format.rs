@@ -11,7 +11,7 @@ use alloc::{format, string::String, string::ToString, vec::Vec};
 use core::fmt::Write as _;
 
 use crate::tables::{
-    Kind, NONE, Symbol, Text, Tok, attr, ms_mnemonic, rule, special, symbol, value,
+    Kind, NONE, Symbol, Text, Tok, attr, ms_mnemonic, pair_second, rule, special, symbol, value,
 };
 use crate::{EncodedInstruction, Inst};
 
@@ -256,8 +256,11 @@ fn render_symbol(inst: &Inst, sym: &Symbol, symbols: &dyn Names, out: &mut Strin
     };
     match sym.kind {
         Kind::Pair(wide) => {
-            push_gpr(out, (raw(sym, w) + 1) & 31, wide, false);
-            return Some(false);
+            // (SYSP's `xzr, xzr` is the default its optional pair leaves
+            // out.)
+            let n = pair_second(raw(sym, w));
+            push_gpr(out, n, wide, false);
+            return Some(n == 31 && raw(sym, w) == 31);
         }
         Kind::GprSp(wide) => {
             push_gpr(out, n as u64, wide, true);
@@ -323,6 +326,12 @@ fn render_symbol(inst: &Inst, sym: &Symbol, symbols: &dyn Names, out: &mut Strin
             return Some(false);
         }
         Kind::Imm => {}
+        Kind::FloatPair(p) => {
+            // As Microsoft shows it: the single-precision bits, in hex (0
+            // as 0).
+            push_imm(out, i64::from((p.value(raw(sym, w)) as f32).to_bits()));
+            return Some(false);
+        }
     }
     // The default an optional group leaves out is what an all-zero field
     // means: #0, or MUL #1 (`add=1`).
@@ -1275,9 +1284,9 @@ pub fn format_llvm(inst: &EncodedInstruction, address: u64) -> Option<String> {
         llvm_symbol(&inst, symbol(usize::from(e.cond)), &mut out)?;
     }
     // Literals are Microsoft's: no space after a comma, `#0` for `#0.0`
-    // (a floating-point comparison with zero); and DSB's nXS options have
-    // it in their names and the template's.
-    let mut out = out.replace(',', ", ").replace("nxsnxs", "nxs");
+    // (a floating-point comparison with zero); and DSB's `nXS` is in
+    // upper case.
+    let mut out = out.replace(',', ", ").replace("nXS", "nxs");
     let rotation = out.starts_with("fcmla") || out.starts_with("fcadd");
     if out.starts_with('f') && !rotation && out.ends_with(", #0") {
         out.push_str(".0");
@@ -1450,7 +1459,11 @@ fn llvm_symbol(inst: &Inst, sym: &Symbol, out: &mut String) -> Option<bool> {
     }
     let n = number(sym, w);
     match sym.kind {
-        Kind::Pair(wide) => gpr(out, (raw(sym, w) + 1) & 31, wide, false),
+        Kind::Pair(wide) => {
+            let n = pair_second(raw(sym, w));
+            gpr(out, n, wide, false);
+            return Some(n == 31 && raw(sym, w) == 31);
+        }
         Kind::GprSp(wide) => gpr(out, n as u64, wide, true),
         Kind::Gpr(wide) => {
             gpr(out, n as u64, wide, false);
@@ -1496,6 +1509,9 @@ fn llvm_symbol(inst: &Inst, sym: &Symbol, out: &mut String) -> Option<bool> {
             let _ = write!(out, "{v:#x}");
         }
         Kind::SysReg => return None,
+        Kind::FloatPair(p) => {
+            let _ = write!(out, "{:?}", p.value(raw(sym, w)));
+        }
         Kind::Imm => {
             push_decimal(out, n);
             return Some(n == 0 || (sym.has(attr::ADD) && raw_value(sym, w) == 0));

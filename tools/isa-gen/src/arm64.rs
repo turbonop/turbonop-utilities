@@ -644,6 +644,13 @@ impl Parser<'_> {
                 "crate::alias::sve_move_mask_preferred({})",
                 int(&args[0])?
             )),
+            "SysOp128" => Val::Int(format!(
+                "crate::alias::sys_op128({}, {}, {}, {})",
+                int(&args[0])?,
+                int(&args[1])?,
+                int(&args[2])?,
+                int(&args[3])?
+            )),
             "SysOp" => Val::Int(format!(
                 "crate::alias::sys_op({}, {}, {}, {})",
                 int(&args[0])?,
@@ -757,8 +764,11 @@ pub fn condition(src: &str, fields: &[(String, u32, u32)]) -> Option<String> {
         "Unconditionally" | "" => return Some("true".into()),
         _ => {}
     }
-    // `SysOp(...) == Sys_AT` and friends compare against named constants.
+    // `SysOp(...) == Sys_AT`, `SysOp128(...) == Sys_TLBIP`, and friends
+    // compare against named constants.
     let src = src
+        .replace("Sys_TLBIP", "5")
+        .replace("Sys_SYSP", "0")
         .replace("Sys_AT", "1")
         .replace("Sys_DC", "2")
         .replace("Sys_IC", "3")
@@ -1063,7 +1073,11 @@ pub fn main(dest: &Path) {
             };
             // How the formatter shows the symbol (see src/tables.rs's `Kind`),
             // and whether its `special` may apply.
-            let kind = symbol_kind(&s.display, s.has("bitmask"));
+            let kind = symbol_kind(
+                &s.display,
+                s.has("bitmask"),
+                s.llvm.as_ref().map(|l| l.1.as_str()),
+            );
             // (What can keep a symbol from rendering: see format.rs's
             // `symbol_renders`.)
             let fails = s.table.is_some() || s.attr("when").is_some() || kind == "Kind::Bitmask";
@@ -1801,12 +1815,13 @@ fn tokens(t: &str, displays: &[String], ops: bool, pools: &mut TokPools) -> Stri
 fn literal_text(raw: &str, next: &str, ops: bool) -> String {
     // mark_list_braces marks register-list braces as \u{1} and \u{2}.
     let literal = raw.replace('\u{1}', "{").replace('\u{2}', "}");
-    // Lower case, except for MUL VL and MUL #.
+    // Lower case, except for MUL VL, MUL #, and DSB's nXS (`oshnXS`).
     let mut lower = literal
         .to_ascii_lowercase()
         .replace("mul vl", "MUL VL")
         .replace("mul #", "MUL #")
-        .replace("rctx", "RCTX");
+        .replace("rctx", "RCTX")
+        .replace("nxs", "nXS");
     // A system register by number: S<op0>_<op1>_C<n>_C<m>_<op2>.
     let sysreg = next.starts_with('%')
         && next[1..]
@@ -1943,8 +1958,24 @@ fn attr_flags(attrs: &[String]) -> u32 {
 /// How src/format.rs's `render_symbol` shows a symbol that has no table
 /// (and that `special` doesn't), from its display name: code for a
 /// `Kind`.
-fn symbol_kind(display: &str, bitmask: bool) -> String {
+fn symbol_kind(display: &str, bitmask: bool, llvm: Option<&str>) -> String {
     let name = display.trim_start_matches('<').trim_end_matches('>');
+    // SVE's floating-point constants: one bit, one of two values.
+    match llvm {
+        Some("sve_fpimm_half_one") => return "Kind::FloatPair(FloatPair::HalfOne)".into(),
+        Some("sve_fpimm_zero_one") => return "Kind::FloatPair(FloatPair::ZeroOne)".into(),
+        Some("sve_fpimm_half_two") => return "Kind::FloatPair(FloatPair::HalfTwo)".into(),
+        _ => {}
+    }
+    // The second of a sequential pair (SYSP's and TLBIP's `<Xt2>`, MRRS's
+    // and MSRR's `<Xt+1>`): the register after the first's field.
+    if matches!(
+        llvm,
+        Some("XSeqPairClassOperand" | "MrrsMssrPairClassOperand")
+    ) && (name.ends_with('2') || name.ends_with("+1"))
+    {
+        return format!("Kind::Pair({})", name.starts_with('X'));
+    }
     let first = name.chars().next().unwrap_or(' ');
     let rest = name.get(1..).unwrap_or("");
     // "d", "n2", "n+1" (the next register of a list).

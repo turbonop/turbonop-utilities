@@ -10,7 +10,9 @@ use alloc::{format, string::String, string::ToString, vec::Vec};
 
 use core::fmt::Write as _;
 
-use crate::tables::{Kind, NONE, Symbol, Tok, attr, ms_mnemonic, rule, symbol, value};
+use crate::tables::{
+    Kind, NONE, Symbol, Text, Tok, attr, ms_mnemonic, rule, special, symbol, value,
+};
 use crate::{EncodedInstruction, Inst};
 
 use turbonop_isa::{Names, Unnamed};
@@ -63,7 +65,7 @@ enum TableResult {
 fn table_lookup(sym: &Symbol, w: u32) -> Option<TableResult> {
     let t = sym.table()?;
     let key = value(t.key, w);
-    let &(_, _, result, expr, mul, add, shown) = t.rows.iter().find(|r| key & r.0 == r.1)?;
+    let &(_, _, result, expr, mul, add, shown, _) = t.rows.iter().find(|r| key & r.0 == r.1)?;
     Some(if let Some((text, default)) = shown {
         TableResult::Shown(text, default)
     } else if expr.is_empty() {
@@ -271,7 +273,7 @@ fn render_symbol(inst: &Inst, sym: &Symbol, symbols: &dyn Names, out: &mut Strin
                     || (n == 30 && sym.has(attr::X30)),
             );
         }
-        Kind::Reg(prefix) => return reg(out, prefix, n),
+        Kind::Reg(prefix) => return reg(out, prefix.text(), n),
         Kind::Pn => {
             let n = if sym.has(attr::PN8) && n < 8 {
                 n + 8
@@ -608,23 +610,26 @@ fn symbol_renders(inst: &Inst, sym: &Symbol) -> bool {
     {
         return false;
     }
-    if sym.table().is_some() {
-        return match table_lookup(sym, w) {
-            Some(TableResult::Text(t)) => t != "RESERVED",
-            Some(TableResult::Number(_) | TableResult::Shown(..)) => true,
-            None => matches!(sym.display(), "<cond>" | "<invcond>") || sym.has(attr::ORIMM),
+    if let Some(t) = sym.table() {
+        let key = value(t.key, w);
+        return match t.rows.iter().find(|r| key & r.0 == r.1) {
+            // (A row of text: not RESERVED. Numbers and text shown as it is
+            // always render.)
+            Some(&(_, _, _, expr, _, _, _, result)) => {
+                !expr.is_empty()
+                    || crate::tables::text(result)
+                        .is_none_or(|t| t.flags & crate::tables::text_flag::RESERVED == 0)
+            }
+            None => sym.has(attr::CONDITION) || sym.has(attr::ORIMM),
         };
     }
-    let name = sym.display().trim_start_matches('<').trim_end_matches('>');
-    if !(matches!(name, "const" | "imm") && sym.has(attr::BITMASK)) {
+    if !matches!(sym.kind, Kind::Bitmask) {
         return true;
     }
-    if special(inst, sym, &mut String::new()).is_some()
-        || (sym.has(attr::FP8) && sym.value().is_some_and(|v| v.width == 8))
-    {
+    if special_value(inst, sym).is_some() || is_fp_imm8(sym) {
         return true;
     }
-    let general = inst.class() == "general";
+    let general = inst.encoding().class == crate::tables::GENERAL;
     let (n_bit, immr, imms) = if general {
         (
             u64::from(w >> 22) & 1,
@@ -736,11 +741,11 @@ fn special(inst: &Inst, sym: &Symbol, out: &mut String) -> Option<bool> {
             false
         }
         Special::Text(t) => {
-            out.push_str(t);
+            out.push_str(t.text);
             false
         }
         Special::Lower(t) => {
-            push_lower(out, t);
+            push_lower(out, t.text);
             false
         }
         Special::ZaMask(m) => {
@@ -761,9 +766,9 @@ pub(crate) enum Special {
     /// A number in decimal.
     Decimal(i64),
     /// Text as it is.
-    Text(&'static str),
+    Text(&'static Text),
     /// Text in lower case.
-    Lower(&'static str),
+    Lower(&'static Text),
     /// ZA tiles (ZERO's mask).
     ZaMask(u64),
     /// Nothing: an optional operand left out.
@@ -773,20 +778,17 @@ pub(crate) enum Special {
 /// The value of the operands [`special`] shows, or `None` for others.
 pub(crate) fn special_value(inst: &Inst, sym: &Symbol) -> Option<Special> {
     let w = inst.word;
-    let name = inst.encoding_name();
+    let encoding_special = inst.encoding().special;
+    let kind = encoding_special & special::KIND;
     let size: i64 = if w >> 31 == 1 { 64 } else { 32 };
     let immr = i64::from((w >> 16) & 0x3F);
     let imms = i64::from((w >> 10) & 0x3F);
     let num = |v: i64| Some(Special::Num(v, v == 0));
     // A register offset's amount (LLVM's printMemExtend): with S set, the
     // log2 of the access size in bytes (#0 for bytes); without, none.
-    if sym.has(attr::MEMEXT)
-        && sym.display() == "<amount>"
-        && let Some(width) = sym.attr("memext")
-    {
-        let width: u32 = width.parse().unwrap_or(8);
+    if sym.has(attr::MEMEXT) && sym.has(attr::AMOUNT) {
         if raw(sym, w) == 1 {
-            return Some(Special::Hash(i64::from((width / 8).trailing_zeros())));
+            return Some(Special::Hash(i64::from(sym.memory_extend)));
         }
         return Some(Special::Absent);
     }
@@ -815,28 +817,26 @@ pub(crate) fn special_value(inst: &Inst, sym: &Symbol) -> Option<Special> {
         let tsz = raw >> imm_bits;
         if tsz != 0 {
             let esize = (8i64 << (63 - i64::from(tsz.leading_zeros()))) << (imm_bits - 3);
-            let mnemonic = name.split('_').next().unwrap_or("");
-            let left = [
-                "lsl", "sli", "sqshl", "uqshl", "sqshlu", "sshllb", "sshllt", "ushllb", "ushllt",
-            ]
-            .contains(&mnemonic);
+            let left = encoding_special & special::LEFT_SHIFT != 0;
             let amount = if left { raw - esize } else { 2 * esize - raw };
             return num(amount);
         }
     }
     // ZERO { <mask> }.
-    if sym.display() == "<mask>" && name.starts_with("zero_za_i") {
+    if sym.has(attr::MASK) && kind == special::ZERO_ZA {
         return Some(Special::ZaMask(raw(sym, w)));
     }
     // Symbols with no encoding: "is the destination width specifier, H."
     // and "is the second slice index offset, with implicit value 1."
-    if sym.encoded().is_empty() && sym.value().is_none() {
-        if let Some(n) = sym.attr("implicit") {
-            return Some(Special::Text(n));
-        }
-        if let Some(s) = sym.attr("spec") {
-            return Some(Special::Lower(s));
-        }
+    if sym.encoded().is_empty()
+        && sym.value().is_none()
+        && let Some(t) = crate::tables::text(sym.implicit)
+    {
+        return Some(if sym.has(attr::SPEC) {
+            Special::Lower(t)
+        } else {
+            Special::Text(t)
+        });
     }
     // AdvSIMD MOVI with 64-bit elements: each bit of a:b:c:d:e:f:g:h is a
     // byte of ones or zeros.
@@ -857,30 +857,26 @@ pub(crate) fn special_value(inst: &Inst, sym: &Symbol) -> Option<Special> {
         return Some(Special::Num(v, v == 1));
     }
     // SVE DUP (indexed): the index is above the lowest set bit of tsz.
-    if sym.display() == "<imm>"
-        && sym.has(attr::DUPINDEX)
-        && (name.starts_with("dup_z_zi") || name.starts_with("mov_z_zi__dup"))
-    {
+    if sym.has(attr::IMM) && sym.has(attr::DUPINDEX) && kind == special::DUP_INDEX {
         let v = raw_value(sym, w);
         let tsz = v & 0x1F;
         if tsz != 0 {
             return Some(Special::Decimal((v >> (tsz.trailing_zeros() + 1)) as i64));
         }
     }
-    let prefix = name.split('_').next().unwrap_or("");
-    match (prefix, sym.display()) {
-        ("UBFX" | "SBFX" | "BFXIL", "<lsb>") => num(immr),
-        ("UBFX" | "SBFX" | "BFXIL", "<width>") => num(imms + 1 - immr),
-        ("UBFIZ" | "SBFIZ" | "BFI" | "BFC", "<lsb>") => num((-immr).rem_euclid(size)),
-        ("UBFIZ" | "SBFIZ" | "BFI" | "BFC", "<width>") => num(imms + 1),
-        ("LSL", "<shift>") if name.contains("UBFM") => num((-immr).rem_euclid(size)),
-        ("MOV", "<imm>") if name.contains("MOVZ") || name.contains("MOVN") => {
+    match kind {
+        special::EXTRACT if sym.has(attr::LSB) => num(immr),
+        special::EXTRACT if sym.has(attr::WIDTH) => num(imms + 1 - immr),
+        special::INSERT if sym.has(attr::LSB) => num((-immr).rem_euclid(size)),
+        special::INSERT if sym.has(attr::WIDTH) => num(imms + 1),
+        special::LSL_UBFM if sym.has(attr::SHIFT) => num((-immr).rem_euclid(size)),
+        special::MOVZ | special::MOVN if sym.has(attr::IMM) => {
             let imm16 = u64::from((w >> 5) & 0xFFFF);
             let hw = (w >> 21) & 3;
             let v = imm16 << (16 * hw);
             // Microsoft shows a MOVN value as the 64-bit inverse, signed
             // (even for the 32-bit form), and a MOVZ value unsigned.
-            let v = if name.contains("MOVN") {
+            let v = if kind == special::MOVN {
                 !v as i64
             } else {
                 v as i64
@@ -1051,7 +1047,7 @@ pub(crate) fn bitmask(inst: &Inst) -> Option<i64> {
     // The fields' positions depend on the class: general forms have N in
     // bit 22, immr in 21:16, and imms in 15:10; SVE forms have
     // N:immr:imms in bits 17:5.
-    let general = inst.class() == "general";
+    let general = inst.encoding().class == crate::tables::GENERAL;
     let (n_bit, immr, imms) = if general {
         (
             u64::from(w >> 22) & 1,
@@ -1256,4 +1252,254 @@ pub(crate) fn za_mask(mask: u64) -> String {
         .map(|i| format!("za{i}.d"))
         .collect();
     tiles.join(",")
+}
+
+/// For tools (the llvm-mc check): the instruction (at `address`) in Arm's
+/// assembler syntax, as LLVM's assembler takes it: the template with each
+/// symbol's value (registers by number, labels as `#<offset>` from the
+/// instruction or its page), without Microsoft's conventions. `None`
+/// where an operand doesn't render.
+#[doc(hidden)]
+pub fn format_llvm(inst: &EncodedInstruction, address: u64) -> Option<String> {
+    let inst = inst.at(address);
+    let e = inst.encoding();
+    let mut out = String::with_capacity(48);
+    render_llvm(&inst, e.mnem(), &mut out, 0)?;
+    out.push(' ');
+    let ops = out.len();
+    render_llvm(&inst, e.ops(), &mut out, ops)?;
+    if e.cond != NONE {
+        if out.len() > ops {
+            out.push_str(", ");
+        }
+        llvm_symbol(&inst, symbol(usize::from(e.cond)), &mut out)?;
+    }
+    // Literals are Microsoft's: no space after a comma, `#0` for `#0.0`
+    // (a floating-point comparison with zero); and DSB's nXS options have
+    // it in their names and the template's.
+    let mut out = out.replace(',', ", ").replace("nxsnxs", "nxs");
+    let rotation = out.starts_with("fcmla") || out.starts_with("fcadd");
+    if out.starts_with('f') && !rotation && out.ends_with(", #0") {
+        out.push_str(".0");
+    }
+    // (A byte MOVI's `{, LSL #0}`, which Microsoft shows and LLVM doesn't
+    // take.)
+    if out.starts_with("movi") && out.contains("b, #") && out.ends_with(", lsl #0") {
+        out.truncate(out.len() - ", lsl #0".len());
+    }
+    // ISB takes SY, or a number.
+    if out.starts_with("isb ") && out != "isb sy" {
+        out = format!("isb #{}", (inst.word >> 8) & 0xF);
+    }
+    Some(out.trim_end().to_string())
+}
+
+/// [`render`], in LLVM's syntax.
+fn render_llvm(inst: &Inst, toks: &[Tok], out: &mut String, floor: usize) -> Option<bool> {
+    let mut all_default = true;
+    for t in toks {
+        match *t {
+            Tok::Lit(text) => out.push_str(crate::tables::lit(text)),
+            Tok::Sym(i) => all_default &= llvm_symbol(inst, symbol(usize::from(i)), out)?,
+            Tok::Group(inner, optional) => {
+                let start = out.len();
+                let defaults =
+                    render_llvm(inst, crate::tables::toks(inner), out, floor)? && optional;
+                if defaults {
+                    out.truncate(start);
+                    while out.len() > floor && out.ends_with(' ') {
+                        out.pop();
+                    }
+                } else {
+                    all_default = false;
+                }
+            }
+        }
+    }
+    Some(all_default)
+}
+
+/// [`render_symbol`], in LLVM's syntax.
+fn llvm_symbol(inst: &Inst, sym: &Symbol, out: &mut String) -> Option<bool> {
+    let w = inst.word;
+    if let Some((p, v)) = sym.when()
+        && value(p, w) != v
+    {
+        return None;
+    }
+    let gpr = |out: &mut String, n: u64, wide: bool, sp: bool| match (n, wide, sp) {
+        (31, true, true) => out.push_str("sp"),
+        (31, false, true) => out.push_str("wsp"),
+        (31, true, false) => out.push_str("xzr"),
+        (31, false, false) => out.push_str("wzr"),
+        _ => {
+            out.push(if wide { 'x' } else { 'w' });
+            push_decimal(out, n as i64);
+        }
+    };
+    if let Some(t) = sym.table() {
+        let key = value(t.key, w);
+        let Some(&(_, _, result, expr, mul, add, _, _)) = t.rows.iter().find(|r| key & r.0 == r.1)
+        else {
+            if sym.has(attr::CONDITION) {
+                out.push_str(if key & 1 == 0 { "al" } else { "nv" });
+                return Some(false);
+            }
+            if sym.has(attr::ORIMM) {
+                out.push('#');
+                push_decimal(out, raw(sym, w) as i64);
+                return Some(false);
+            }
+            return None;
+        };
+        if !expr.is_empty() {
+            let n = mul * value(expr, w) as i64 + add;
+            push_decimal(out, n);
+            return Some(n == 0);
+        }
+        match result {
+            "RESERVED" => return None,
+            "[absent]" => return Some(true),
+            "[present]" => {
+                push_lower(out, sym.display().trim_matches(['<', '>']));
+                return Some(false);
+            }
+            _ => {}
+        }
+        if result.starts_with("#u") || result.starts_with("#imm") {
+            out.push('#');
+            push_decimal(out, raw(sym, w) as i64);
+            return Some(false);
+        }
+        if sym.has(attr::CONDITION) {
+            push_lower(out, result.rsplit('|').next().unwrap_or(result));
+            return Some(false);
+        }
+        // (As render_symbol: UXTW or UXTX is LSL only with the stack
+        // pointer.)
+        let wide = w >> 31 == 1;
+        if sym.has(attr::LSLSP)
+            && matches!(result, "LSL" | "UXTW" | "UXTX")
+            && (w >> 13) & 7 == if wide { 3 } else { 2 }
+        {
+            let sets_flags = (w >> 29) & 1 == 1;
+            let sp = (w & 0x1F == 31 && !sets_flags) || (w >> 5) & 0x1F == 31;
+            out.push_str(match (sp, wide) {
+                (true, _) => "lsl",
+                (false, true) => "uxtx",
+                (false, false) => "uxtw",
+            });
+            return Some(sp);
+        }
+        if let Some((lsl, other)) = result.split_once('|') {
+            let sets_flags = (w >> 29) & 1 == 1;
+            let sp = (w >> 5) & 0x1F == 31 || (w & 0x1F == 31 && !sets_flags);
+            push_lower(out, if sp { lsl } else { other });
+            return Some(sp);
+        }
+        let default = result.ends_with(" #0")
+            || result == "#0"
+            || result.is_empty()
+            || (result == "LSL" && sym.display() == "<extend>");
+        push_lower(out, result);
+        return Some(default);
+    }
+    if sym.has(attr::MAY_SPECIAL)
+        && let Some(s) = special_value(inst, sym)
+    {
+        return Some(match s {
+            Special::Num(v, default) => {
+                push_decimal(out, v);
+                default
+            }
+            Special::Hash(v) => {
+                out.push('#');
+                push_decimal(out, v);
+                false
+            }
+            Special::Decimal(v) => {
+                push_decimal(out, v);
+                false
+            }
+            Special::Text(t) => {
+                out.push_str(t.text);
+                false
+            }
+            Special::Lower(t) => {
+                push_lower(out, t.text);
+                false
+            }
+            Special::ZaMask(m) => {
+                if m == 0xFF {
+                    out.push_str("za");
+                } else {
+                    let tiles: Vec<String> = (0..8)
+                        .filter(|i| m >> i & 1 != 0)
+                        .map(|i| format!("za{i}.d"))
+                        .collect();
+                    out.push_str(&tiles.join(", "));
+                }
+                false
+            }
+            Special::Absent => true,
+        });
+    }
+    if is_fp_imm8(sym) {
+        let _ = write!(out, "{:?}", fp_imm8(raw_value(sym, w)));
+        return Some(false);
+    }
+    let n = number(sym, w);
+    match sym.kind {
+        Kind::Pair(wide) => gpr(out, (raw(sym, w) + 1) & 31, wide, false),
+        Kind::GprSp(wide) => gpr(out, n as u64, wide, true),
+        Kind::Gpr(wide) => {
+            gpr(out, n as u64, wide, false);
+            return Some(
+                (n == 31 && !inst.encoding_name().starts_with("ldff1"))
+                    || (n == 30 && sym.has(attr::X30)),
+            );
+        }
+        Kind::Reg(prefix) => {
+            out.push_str(&prefix.text().to_ascii_lowercase());
+            push_decimal(out, n);
+        }
+        Kind::Pn => {
+            out.push_str("pn");
+            push_decimal(
+                out,
+                if sym.has(attr::PN8) && n < 8 {
+                    n + 8
+                } else {
+                    n
+                },
+            );
+        }
+        Kind::Num => {
+            if n == 31 && sym.has(attr::ZR31) {
+                out.push_str("zr");
+            } else {
+                push_decimal(out, n);
+            }
+        }
+        Kind::Label => {
+            out.push('#');
+            push_decimal(out, n);
+        }
+        Kind::Bitmask => {
+            let v = bitmask(inst)?;
+            let general = inst.encoding().class == crate::tables::GENERAL;
+            let v = if general && w >> 31 == 0 {
+                v as u64 & 0xFFFF_FFFF
+            } else {
+                v as u64
+            };
+            let _ = write!(out, "{v:#x}");
+        }
+        Kind::SysReg => return None,
+        Kind::Imm => {
+            push_decimal(out, n);
+            return Some(n == 0 || (sym.has(attr::ADD) && raw_value(sym, w) == 0));
+        }
+    }
+    Some(false)
 }

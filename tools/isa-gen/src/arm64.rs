@@ -834,6 +834,13 @@ fn attr_value(sym: &Sym, fields: &[(String, u32, u32)]) -> Option<Value> {
     // Aligned lists or registers from a base: `regadd=16` (Z16-Z30).
     v.add += num("regadd").unwrap_or(0);
     class_value(sym, &mut v);
+    // AUTIASPPC's, RETAASPPC's, ... label: behind the instruction, "in the
+    // range -262140 to 0, encoded as imm16 times 4" (unsigned; LLVM's
+    // DecodePCRelLabel16 negates it), not signed as the attributes say.
+    if sym.llvm.as_ref().is_some_and(|(_, t)| t == "am_pauth_pcrel") {
+        v.mul = -v.mul;
+        v.signed = false;
+    }
     Some(v)
 }
 
@@ -965,6 +972,7 @@ pub fn main(dest: &Path) {
     let mut pieces_pool = Pool::default();
     let mut tables_pool = Pool::default();
     let mut values_pool = Pool::default();
+    let mut texts = Texts::default();
     // Symbols are compiled per encoding (their fields differ by class), so
     // index them by (file, link) and compile with the first encoding's
     // fields that uses them.
@@ -995,6 +1003,14 @@ pub fn main(dest: &Path) {
                 None
             };
             let encoded = pieces(&s.encoded_in, fields).unwrap_or_default();
+            // The bits the symbol's value depends on (src/encode.rs solves
+            // for them).
+            let mut owned = mask_of(&encoded)
+                | value.as_ref().map_or(0, |v| mask_of(&v.pieces))
+                | s.attr("when")
+                    .and_then(|t| t.rsplit_once('='))
+                    .and_then(|(f, _)| pieces(f, fields))
+                    .map_or(0, |p| mask_of(&p));
             let table = match &s.table {
                 Some((head, rows)) => {
                     let cols: Vec<Vec<Piece>> = head
@@ -1009,6 +1025,7 @@ pub fn main(dest: &Path) {
                     // The columns side by side, as one key: each row is a
                     // mask and value over it.
                     let key: Vec<Piece> = cols.iter().flatten().cloned().collect();
+                    owned |= mask_of(&key);
                     assert!(
                         width(&key) <= 64,
                         "table key wider than 64 bits in {}",
@@ -1020,6 +1037,7 @@ pub fn main(dest: &Path) {
                             let (mask, value) = row_pattern(vals, &cols)?;
                             // Results such as "UInt(H :: L :: M)" are computed.
                             let (expr, mul, add) = table_expr(r, fields).unwrap_or_default();
+                            owned |= mask_of(&expr);
                             let shown = if expr.is_empty() {
                                 shown_as_is(s, r)
                                     .map_or("None".into(), |(t, d)| format!("Some(({t:?}, {d}))"))
@@ -1027,8 +1045,9 @@ pub fn main(dest: &Path) {
                                 "None".into()
                             };
                             Some(format!(
-                                "({mask:#x}, {value:#x}, {r:?}, {}, {mul}, {add}, {shown})",
-                                pieces_code(&expr)
+                                "({mask:#x}, {value:#x}, {r:?}, {}, {mul}, {add}, {shown}, {})",
+                                pieces_code(&expr),
+                                texts.index(r)
                             ))
                         })
                         .collect();
@@ -1086,8 +1105,38 @@ pub fn main(dest: &Path) {
                 .llvm
                 .as_ref()
                 .and_then(|(_, t)| access.classes.get(t).copied());
+            // What src/operand.rs tests of the symbol's display name, as
+            // flags (after the attributes' and MAY_SPECIAL).
+            let shown = |d: &[&str], bit: usize| {
+                if d.contains(&s.display.as_str()) {
+                    1u32 << (ATTR_FLAGS.len() + 1 + bit)
+                } else {
+                    0
+                }
+            };
+            let display_flags = shown(&["<cond>", "<invcond>"], 0)
+                | shown(&["<mask>"], 1)
+                | shown(&["<amount>"], 2)
+                | shown(&["<imm>"], 3)
+                | shown(&["<lsb>"], 4)
+                | shown(&["<width>"], 5)
+                | shown(&["<shift>"], 6)
+                | if s.attr("implicit").is_none() && s.attr("spec").is_some() {
+                    1 << (ATTR_FLAGS.len() + 1 + 7)
+                } else {
+                    0
+                };
+            // A register offset's amount: the log2 of the access's bytes.
+            let memory_extend = s
+                .attr("memext")
+                .map_or(0, |w| (w.parse::<u32>().unwrap_or(8) / 8).trailing_zeros());
+            // `implicit=` and `spec=`: a symbol without bits shows this text.
+            let implicit = s
+                .attr("implicit")
+                .or(s.attr("spec"))
+                .map_or("NONE".to_string(), |t| texts.index(t).to_string());
             let line = format!(
-                "    Symbol {{ display: {}, encoded: {}, table: {table}, value: {value}, {when}, attrs: {}, flags: {:#x}, kind: {kind}, class: {} }}, // {}",
+                "    Symbol {{ display: {}, encoded: {}, table: {table}, value: {value}, {when}, attrs: {}, flags: {:#x}, kind: {kind}, class: {}, owned: {owned:#x}, memory_extend: {memory_extend}, implicit: {implicit} }}, // {}",
                 displays_pool.index(format!("{:?}", s.display)),
                 pieces_pool.index(pieces_code(&encoded)),
                 attrs_pool.index(format!("{:?}", s.attrs.join(" "))),
@@ -1096,7 +1145,8 @@ pub fn main(dest: &Path) {
                         1 << ATTR_FLAGS.len()
                     } else {
                         0
-                    },
+                    }
+                    | display_flags,
                 class.map_or(255, |c| c.0),
                 s.llvm.as_ref().map_or("", |l| l.0.as_str())
             );
@@ -1117,6 +1167,7 @@ pub fn main(dest: &Path) {
 
                     llvm: s.llvm.as_ref().map(|l| l.0.clone()),
                     file: class.map(|c| c.1),
+                    implicit: s.attr("implicit").or(s.attr("spec")).map(str::to_string),
                 });
                 n_syms += 1;
                 n_syms - 1
@@ -1298,6 +1349,7 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
             file_access(15),
             u8::from(flags & 1 != 0) | u8::from(flags & 2 != 0) << 1,
             record == "CHKFEAT",
+            &mut texts,
         );
         // Whether a word can fail to render: whether any of the template's
         // symbols can.
@@ -1329,7 +1381,7 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
         let ops = toks.lists.index(ops);
         let _ = writeln!(
             enc_out,
-            "    Encoding {{ name_at: {name_at}, name_len: {}, class: {}, feature: {}, mask: {:#010x}, value: {:#010x}, should: ({:#010x}, {:#010x}), ne_at: {ne_at}, ne_len: {ne_len}, undef: {}, unpred: {}, alias_of: {alias_of}, prefer: {}, mnem: {mnem}, ops: {ops}, cond: {cond}, checked: {checked}, group: {group}, ms: {ms}, post_index: {post_index}, rule: {rule} }},",
+            "    Encoding {{ name_at: {name_at}, name_len: {}, class: {}, feature: {}, mask: {:#010x}, value: {:#010x}, should: ({:#010x}, {:#010x}), ne_at: {ne_at}, ne_len: {ne_len}, undef: {}, unpred: {}, alias_of: {alias_of}, prefer: {}, mnem: {mnem}, ops: {ops}, cond: {cond}, checked: {checked}, group: {group}, ms: {ms}, post_index: {post_index}, rule: {rule}, special: {}, defaults: {:#010x} }},",
             e.name.len(),
             index_of(&mut classes, &e.class),
             index_of(&mut features, &e.feature),
@@ -1340,13 +1392,16 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
             cond_index(&undef_fn),
             cond_index(&unpred_fn),
             cond_index(&prefer),
+            encoding_special(&e.name),
+            register_defaults(e, &files[e.file].syms),
         );
         // (Apart from the encodings, which decoding scans: what it reads
         // and writes, and its operands.)
         let _ = writeln!(
             semantics_out,
-            "    Semantics {{ record: {}, operands: {operands} }},",
-            access.enc_records[ei].0
+            "    Semantics {{ record: {}, operands: {operands}, mnemonic: {} }},",
+            access.enc_records[ei].0,
+            mnemonic_specs(&asm, &sym_infos, &mut texts)
         );
     }
 
@@ -1482,6 +1537,23 @@ fn cond_{n_fns}(w: u32) -> bool {{ {c} }}"
         encs.len(),
     );
     assert!(classes.len() <= 256 && features.len() <= 256);
+    let _ = writeln!(
+        code,
+        "/// The class of the general-purpose instructions (in `CLASSES`).
+pub(crate) const GENERAL: u8 = {};",
+        classes.iter().position(|c| c == "general").unwrap()
+    );
+    // (What a condition with no row shows; what an extended register's
+    // extend is, by whether the stack pointer is involved.)
+    for (name, t) in [("AL", "AL"), ("LSL", "LSL"), ("UXTW", "UXTW"), ("UXTX", "UXTX")] {
+        let i = texts.index(t);
+        let _ = writeln!(
+            code,
+            "/// `{t}` (in `TEXTS`).
+pub(crate) const TEXT_{name}: u16 = {i};"
+        );
+    }
+    texts.emit(&mut code);
     for (name, list) in [("CLASSES", &classes), ("FEATURES", &features)] {
         let _ = writeln!(
             code,
@@ -1891,15 +1963,15 @@ fn symbol_kind(display: &str, bitmask: bool) -> String {
         return format!("Kind::Gpr({})", first == 'X');
     }
     if matches!(first, 'B' | 'H' | 'S' | 'D' | 'Q' | 'V') && is_reg_suffix(rest) {
-        return format!("Kind::Reg({:?})", first.to_ascii_lowercase().to_string());
+        return format!("Kind::Reg(Prefix::{first})");
     }
     if let Some(r) = name.strip_prefix("ZA")
         && (is_reg_suffix(r) || r.is_empty())
     {
-        return "Kind::Reg(\"za\")".into();
+        return "Kind::Reg(Prefix::Za)".into();
     }
     if first == 'Z' && is_reg_suffix(rest) {
-        return "Kind::Reg(\"z\")".into();
+        return "Kind::Reg(Prefix::Z)".into();
     }
     if let Some(r) = name.strip_prefix("PN")
         && is_reg_suffix(r)
@@ -1907,17 +1979,17 @@ fn symbol_kind(display: &str, bitmask: bool) -> String {
         return "Kind::Pn".into();
     }
     if first == 'P' && is_reg_suffix(rest) {
-        return "Kind::Reg(\"p\")".into();
+        return "Kind::Reg(Prefix::P)".into();
     }
     if matches!(name, "d" | "n" | "m" | "t" | "dn" | "a" | "s" | "t2" | "t1") {
         return "Kind::Num".into();
     }
     match name {
-        "index" => "Kind::Reg(\"\")".into(),
+        "index" => "Kind::Reg(Prefix::None)".into(),
         "label" => "Kind::Label".into(),
         "const" | "imm" if bitmask => "Kind::Bitmask".into(),
         "systemreg" => "Kind::SysReg".into(),
-        "Cn" | "Cm" => "Kind::Reg(\"C\")".into(),
+        "Cn" | "Cm" => "Kind::Reg(Prefix::C)".into(),
         _ => "Kind::Imm".into(),
     }
 }
@@ -2281,6 +2353,8 @@ struct SymInfo {
     /// `file`), if any.
     llvm: Option<String>,
     file: Option<u8>,
+    /// Its `implicit=` or `spec=` text, if any.
+    implicit: Option<String>,
 }
 
 /// Operand kinds (src/tables.rs's `opk`), parts' roles (`role`).
@@ -2462,7 +2536,7 @@ fn is_register(syms: &[SymInfo], n: usize) -> bool {
         || s.kind == "Kind::Pn"
         || s.kind == "Kind::Num"
         || (s.kind.starts_with("Kind::Reg(")
-            && !matches!(s.kind.as_str(), "Kind::Reg(\"\")" | "Kind::Reg(\"C\")"))
+            && !matches!(s.kind.as_str(), "Kind::Reg(Prefix::None)" | "Kind::Reg(Prefix::C)"))
 }
 
 /// Whether symbol `n` is a shift or extend name (a table of them).
@@ -2851,6 +2925,7 @@ fn operand_specs(
     zt_access: u8,
     mem: u8,
     implicit_x16: bool,
+    texts: &mut Texts,
 ) -> String {
     let items = split_operands(ops);
     let mut specs: Vec<Spec> = Vec::new();
@@ -2969,12 +3044,41 @@ fn operand_specs(
             },
             _ => 0,
         };
+        // (What a name operand can show: its value's texts that are not
+        // numbers.)
+        if matches!(*kind, opk::IMM | opk::FPIMM | opk::NAME) {
+            for (r, s, l) in parts {
+                if *r != role::VALUE {
+                    continue;
+                }
+                match s {
+                    None => texts.name(l),
+                    Some(n) => {
+                        for t in syms[*n].results.iter().flatten() {
+                            texts.name(t);
+                            if let Some((a, b)) = t.split_once('|') {
+                                texts.name(a);
+                                texts.name(b);
+                            }
+                        }
+                        if let Some(t) = &syms[*n].implicit {
+                            texts.name(t);
+                        }
+                    }
+                }
+            }
+        }
         let parts_code: Vec<String> = parts
             .iter()
             .map(|(r, s, l)| {
                 format!(
-                    "({r}, {}, {l:?})",
-                    s.map_or("NONE".to_string(), |n| n.to_string())
+                    "({r}, {}, {})",
+                    s.map_or("NONE".to_string(), |n| n.to_string()),
+                    if l.is_empty() {
+                        "NONE".to_string()
+                    } else {
+                        texts.index(l).to_string()
+                    }
                 )
             })
             .collect();
@@ -2984,4 +3088,333 @@ fn operand_specs(
         ));
     }
     format!("&[{}]", code.join(", "))
+}
+
+// ---------------------------------------------------------------------------
+// Texts: tables' results, templates' literals, and symbols' `implicit=` and
+// `spec=` values, each parsed here into what src/operand.rs reads of it
+// (src/tables.rs's `Text`): nothing parses text at run time.
+
+/// Texts, each once, by index (a `u16` in a row, a part, or a symbol), and
+/// the ones a name operand can be (src/lib.rs's `Name`s).
+#[derive(Default)]
+struct Texts {
+    list: Vec<String>,
+    index: HashMap<String, usize>,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl Texts {
+    fn index(&mut self, t: &str) -> usize {
+        if let Some(&i) = self.index.get(t) {
+            return i;
+        }
+        self.list.push(t.to_string());
+        let i = self.list.len() - 1;
+        self.index.insert(t.to_string(), i);
+        assert!(self.list.len() < usize::from(u16::MAX), "a u16 index, and NONE");
+        // (`LSL|UXTW`: each of its two, which src/operand.rs chooses between.)
+        if let Some((a, b)) = t.split_once('|') {
+            self.index(a);
+            self.index(b);
+        }
+        i
+    }
+
+    /// A text a name operand may show (what is not a number).
+    fn name(&mut self, t: &str) {
+        // (Not a number: an immediate; nor a float: a float immediate.)
+        let float = t.trim_start_matches('#').parse::<f64>().is_ok();
+        if parse_int(t).is_none() && !float {
+            self.index(t);
+            self.names.insert(t.to_string());
+        }
+    }
+
+    /// The texts (`TEXTS`), the names (`NAME_TEXTS`), and a constant for
+    /// each name (`pub mod names`).
+    fn emit(&self, code: &mut String) {
+        let names: Vec<&String> = self.names.iter().collect();
+        let name_of = |t: &str| names.iter().position(|n| *n == t);
+        let _ = writeln!(code, "pub(crate) static TEXTS: [Text; {}] = [", self.list.len());
+        for t in &self.list {
+            let index_of = |t: &str| self.index.get(t).copied();
+            let _ = writeln!(code, "    {},", text_code(t, name_of(t), &index_of));
+        }
+        let _ = writeln!(code, "];");
+        let _ = writeln!(
+            code,
+            "pub(crate) static NAME_TEXTS: [&str; {}] = {names:?};",
+            names.len()
+        );
+        let mut constants = String::new();
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for (i, n) in names.iter().enumerate() {
+            let mut c: String = n
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+                .collect();
+            if c.is_empty() {
+                c.push_str("EMPTY");
+            } else if c.starts_with(|c: char| c.is_ascii_digit()) {
+                c.insert(0, '_');
+            }
+            if let Some(other) = seen.insert(c.clone(), n) {
+                panic!("names {n:?} and {other:?}: the same constant {c}");
+            }
+            let _ = writeln!(constants, "    /// `{n}`.\n    pub const {c}: Name = Name({i});");
+        }
+        let _ = writeln!(
+            code,
+            "/// Every name an operand can be: a barrier option, prefetch operation, SVE\n\
+             /// pattern, system operation, PSTATE field, hint, ...\n\
+             pub mod names {{\n    use crate::Name;\n\n{constants}}}"
+        );
+    }
+}
+
+/// A number written in a template or a table (`16`, `-8`, `#3`, `0x10`).
+fn parse_int(t: &str) -> Option<i64> {
+    let t = t.trim().trim_start_matches('#');
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t),
+    };
+    let v = match t.strip_prefix("0x") {
+        Some(h) => i64::from_str_radix(h, 16).ok()?,
+        None => t.parse().ok()?,
+    };
+    Some(if neg { -v } else { v })
+}
+
+/// The element of a letter (src/access.rs's `Element::from_letter`).
+fn element_of(c: u8) -> Option<&'static str> {
+    Some(match c.to_ascii_uppercase() {
+        b'B' => "B",
+        b'H' => "H",
+        b'S' => "S",
+        b'D' => "D",
+        b'Q' => "Q",
+        _ => return None,
+    })
+}
+
+/// The shift or extend kinds, by name (src/operand.rs's `ShiftKind`).
+const SHIFT_KINDS: [(&str, &str); 13] = [
+    ("LSL", "Lsl"),
+    ("LSR", "Lsr"),
+    ("ASR", "Asr"),
+    ("ROR", "Ror"),
+    ("MSL", "Msl"),
+    ("UXTB", "Uxtb"),
+    ("UXTH", "Uxth"),
+    ("UXTW", "Uxtw"),
+    ("UXTX", "Uxtx"),
+    ("SXTB", "Sxtb"),
+    ("SXTH", "Sxth"),
+    ("SXTW", "Sxtw"),
+    ("SXTX", "Sxtx"),
+];
+
+/// The conditions, by their encoding.
+const CONDITIONS: [&str; 16] = [
+    "Eq", "Ne", "Hs", "Lo", "Mi", "Pl", "Vs", "Vc", "Hi", "Ls", "Ge", "Lt", "Gt", "Le", "Al", "Nv",
+];
+
+/// A float, as code that is exactly it.
+fn float_code(f: f64) -> String {
+    format!("f64::from_bits({:#x})", f.to_bits())
+}
+
+/// src/tables.rs's `Text` for `t`: every way src/operand.rs reads text,
+/// worked out here as it would have at run time.
+fn text_code(t: &str, name: Option<usize>, index_of: &dyn Fn(&str) -> Option<usize>) -> String {
+    let opt = |v: Option<String>| v.map_or("None".to_string(), |v| format!("Some({v})"));
+    let number = parse_int(t);
+    let float = t.trim_start_matches('#').parse::<f64>().ok();
+    let hash_float = t.strip_prefix('#').and_then(|f| f.parse::<f64>().ok());
+    let letter = t.bytes().next().map_or(0, |b| b.to_ascii_uppercase());
+    // `16B`, `S`: lanes (none, 0) and an element.
+    let arrangement = t.as_bytes().split_last().and_then(|(&e, digits)| {
+        let element = element_of(e)?;
+        let lanes: u8 = if digits.is_empty() {
+            0
+        } else {
+            std::str::from_utf8(digits).ok()?.parse().ok()?
+        };
+        Some(format!("Arrangement {{ lanes: {lanes}, element: Element::{element} }}"))
+    });
+    // `LSL`, `LSL #8`.
+    let shift = (|| {
+        let (name, amount) = match t.split_once(' ') {
+            Some((n, a)) => (n, parse_int(a)?),
+            None => (t, 0),
+        };
+        let kind = SHIFT_KINDS.iter().find(|k| k.0 == name)?.1;
+        Some(format!("(ShiftKind::{kind}, {})", amount as u8))
+    })();
+    // `EQ`, `CS|HS`: either name.
+    let condition = (|| {
+        let t = t.rsplit('|').next()?;
+        const NAMES: [&str; 16] = [
+            "EQ", "NE", "HS", "LO", "MI", "PL", "VS", "VC", "HI", "LS", "GE", "LT", "GT", "LE",
+            "AL", "NV",
+        ];
+        let i = NAMES.iter().position(|n| *n == t).or(match t {
+            "CS" => Some(2),
+            "CC" => Some(3),
+            _ => None,
+        })?;
+        Some(format!("Condition::{}", CONDITIONS[i]))
+    })();
+    let predication = match t {
+        "M" | "m" => "Predication::Merging",
+        "Z" | "z" => "Predication::Zeroing",
+        _ => "Predication::None",
+    };
+    let small = t.parse::<u8>().ok().map(|n| n.to_string());
+    let vgx = t
+        .strip_prefix("VGx")
+        .and_then(|n| n.parse::<u8>().ok())
+        .unwrap_or(0);
+    let mut flags = Vec::new();
+    if matches!(t, "RESERVED" | "[absent]") {
+        flags.push("text_flag::ABSENT");
+    }
+    if t == "RESERVED" {
+        flags.push("text_flag::RESERVED");
+    }
+    if t == "[present]" {
+        flags.push("text_flag::PRESENT");
+    }
+    if t.starts_with("#u") || t.starts_with("#imm") {
+        flags.push("text_flag::UNNAMED");
+    }
+    if t == "V" {
+        flags.push("text_flag::VERTICAL");
+    }
+    if t.parse::<i64>().is_ok() {
+        flags.push("text_flag::INTEGER");
+    }
+    let register = match t {
+        "ZT0" => "Some(Register::Zt0)",
+        "X16" => "Some(Register::X(16))",
+        _ => "None",
+    };
+    // `LSL|UXTW`: LSL where the stack pointer is involved, else the other.
+    let alternatives = opt(t
+        .split_once('|')
+        .map(|(lsl, other)| format!("({}, {})", index_of(lsl).unwrap(), index_of(other).unwrap())));
+    format!(
+        "Text {{ text: {t:?}, number: {}, float: {}, hash_float: {}, letter: {letter}, arrangement: {}, shift: {}, condition: {}, predication: {predication}, small: {}, vgx: {vgx}, register: {register}, alternatives: {alternatives}, flags: {}, name: {} }}",
+        opt(number.map(|n| n.to_string())),
+        opt(float.map(float_code)),
+        opt(hash_float.map(float_code)),
+        opt(arrangement),
+        opt(shift),
+        opt(condition),
+        opt(small),
+        if flags.is_empty() { "0".to_string() } else { flags.join(" | ") },
+        name.map_or("NONE".to_string(), |n| n.to_string()),
+    )
+}
+
+/// The bits of the word `p` reads.
+fn mask_of(p: &[Piece]) -> u32 {
+    p.iter().fold(0, |m, x| match *x {
+        Piece::Bits(h, l) => m | (((1u64 << (h - l + 1)) - 1) << l) as u32,
+        Piece::Lit(..) => m,
+    })
+}
+
+/// What src/format.rs's `special_value` makes of an encoding's symbols that
+/// depends on the encoding (a src/tables.rs `special` constant): the
+/// bitfield aliases, MOV (wide immediate), SVE DUP (indexed), ZERO, and
+/// SVE's left shifts by immediate.
+fn encoding_special(name: &str) -> String {
+    let prefix = name.split('_').next().unwrap_or("");
+    let kind = match prefix {
+        "UBFX" | "SBFX" | "BFXIL" => "special::EXTRACT",
+        "UBFIZ" | "SBFIZ" | "BFI" | "BFC" => "special::INSERT",
+        "LSL" if name.contains("UBFM") => "special::LSL_UBFM",
+        "MOV" if name.contains("MOVZ") => "special::MOVZ",
+        "MOV" if name.contains("MOVN") => "special::MOVN",
+        _ if name.starts_with("dup_z_zi") || name.starts_with("mov_z_zi__dup") => {
+            "special::DUP_INDEX"
+        }
+        _ if name.starts_with("zero_za_i") => "special::ZERO_ZA",
+        _ => "special::NONE",
+    };
+    let left = [
+        "lsl", "sli", "sqshl", "uqshl", "sqshlu", "sshllb", "sshllt", "ushllb", "ushllt",
+    ]
+    .contains(&prefix);
+    if left {
+        format!("{kind} | special::LEFT_SHIFT")
+    } else {
+        kind.to_string()
+    }
+}
+
+/// The symbols of an encoding's mnemonic that are operands of its machine
+/// instructions (src/encode.rs's; decoding's operands leave them out):
+/// `B.<cond>`'s condition, `BFMLAL<bt>`'s B or T. (Not `UMULL{2}`'s 2:
+/// the operands' arrangements say it.) As code for `OpSpec`s.
+fn mnemonic_specs(asm: &str, syms: &[SymInfo], texts: &mut Texts) -> String {
+    let mnemonic = asm.split(' ').next().unwrap_or("");
+    let mut specs = Vec::new();
+    for n in mnemonic
+        .split('%')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|n| n.parse::<usize>().ok())
+    {
+        let s = &syms[n];
+        if s.display == "2" {
+            continue;
+        }
+        let kind = if matches!(s.display.as_str(), "<cond>" | "<invcond>") {
+            opk::COND
+        } else {
+            for t in s.results.iter().flatten() {
+                texts.name(t);
+            }
+            opk::NAME
+        };
+        specs.push(format!(
+            "OpSpec {{ kind: {kind}, access: 0, parts: &[({}, {n}, NONE)] }}",
+            role::VALUE
+        ));
+    }
+    format!("&[{}]", specs.join(", "))
+}
+
+/// The bits of an encoding's Rt that no symbol of its template reads
+/// (`GCSPOPCX`, an alias of `SYS ..., <Xt>`): what an encoder sets them
+/// to, as LLVM does, the zero register's 31.
+fn register_defaults(e: &Enc, syms: &[Sym]) -> u32 {
+    let mut read = 0u32;
+    let mut rest = e.asm.as_str();
+    while let Some(i) = rest.find("%{") {
+        let end = rest[i..].find('}').map_or(rest.len(), |j| i + j);
+        let link = &rest[i + 2..end];
+        if let Some(s) = syms.iter().find(|s| s.link == link) {
+            read |= pieces(&s.encoded_in, &e.fields).map_or(0, |p| mask_of(&p));
+            if let Some(src) = s.attr("source") {
+                read |= pieces(src, &e.fields).map_or(0, |p| mask_of(&p));
+            }
+            for column in s.table.iter().flat_map(|(head, _)| head) {
+                read |= pieces(column, &e.fields).map_or(0, |p| mask_of(&p));
+            }
+        }
+        rest = &rest[(end + 1).min(rest.len())..];
+    }
+    let registers = e
+        .fields
+        .iter()
+        // (Rt only: an alias's other fields are another's copy, ROR's Rm
+        // its Rn.)
+        .filter(|(n, _, _)| n == "Rt")
+        .fold(0u32, |m, &(_, h, l)| m | mask_of(&[Piece::Bits(h, l)]));
+    registers & !read & !e.mask & !e.should_mask
 }

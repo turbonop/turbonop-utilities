@@ -428,6 +428,65 @@ the ThreadRipper's cores at idle priority); each encoding's operands
 sampled and checked against `llvm-mc -triple=aarch64 -show-encoding`
 (and its `-filetype=obj` relocations for references).
 
+#### As built (step 1, 2026-12-08)
+
+Where it differs from the plan above, and why:
+
+- **No per-symbol inverses from the generator.** The decoder's operand
+  code (`src/operand.rs`) is the only statement of what a word's bits
+  mean, and it has rules no table states (an extended register's `LSL`
+  versus `UXTX`, the bitfield aliases, SVE's shifts by `tsz`). The
+  encoder (`src/encode.rs`) inverts that code instead of a second
+  description of it: for each operand's parts, in template order, a
+  symbol reading at most 10 unsettled bits is solved by trying their
+  values and asking the operand code which matches (every part solved
+  before must still hold: `<R>` and `<extend>` share `option`); a wider
+  one is inverted (scaled and offset immediates, label distances, table
+  rows, the logical-immediate encoder, wide moves). The word must then
+  decode to the opcode and operands; bits no operand reads are 0 (Rt 31
+  where a SYS alias has no `<Xt>`, as LLVM), searched when that doesn't
+  decode back (`LSL`'s imms). The generator emits what this needs: each
+  symbol's bits, typed texts (no strings at run time: `Name` replaces
+  `OperandKind::Name(&str)`), the encoding-specific rules format.rs read
+  from names, and mnemonic operands.
+- **Mnemonic operands.** `B.<cond>`'s condition and `BFMLAL<bt>`'s B or
+  T are in the mnemonic, so the decoder's operands left them out; machine
+  instructions have them after the decoder's (`[target, Condition]`).
+- **`Encoding` is one `u32`**, the bits the word differs from the
+  canonical encoding of its operands: should-be bits as decoded, and the
+  equal alternatives (a logical immediate's unreduced element or
+  rotation, ignored index bits, `ldrb [x0, x1, lsl #0]`'s S). When an
+  edit makes those bits change the meaning, the canonical word is used;
+  there is no strict mode yet.
+- **Base opcodes encode where an alias is preferred** (`movz x0, #1`,
+  which decodes as `mov`): the word must decode, as the base encoding, to
+  the operands. Its round trip gives the alias's opcode.
+- **Fixups' offset is 0**: every field is in the word. `Field`s:
+  `Branch26`, `Branch19`, `Branch14`, `Relative` (CB<cc>'s 9 bits),
+  `Adr21`, `Page21`, `Low12 { scale }`, `MoveWide`, and `Immediate` (any
+  other, patched by re-encoding). `machine_instruction` asks the
+  symbolizer's `number` (a relocation, in an object) before `address`
+  for PC-relative fields too, and only for `Low12`/`MoveWide` fields
+  among the others.
+- **Size**: a `MachineInstruction` is 520 bytes (8 operands of 64: a
+  `Reference` is 40).
+
+Evidence so far: every 17th word (252,645,136 words, 102,132,787 that
+decode) round-trips exactly, canonically, and moved, on the laptop; the
+full 2³² is for the ThreadRipper (`examples/roundtrip_all.rs`, about 45
+minutes on 8 cores). LLVM: no llvm-mc on the laptop; clang 21's
+integrated assembler in WSL (`clang -cc1as`, the same MC layer) agrees on
+483,180 canonical encodings (8 random words of each encoding, every
+4099th word); the 9 that differ are table issues (STSHH as LLVM 21
+encodes it; DSB nXS's option table, which tables/a64.txt has wrong), and
+LLVM rejects 5,564 (instructions LLVM 21 lacks, CONSTRAINED UNPREDICTABLE
+operands it refuses, forms `format_llvm` doesn't write as LLVM takes
+them: SVE's `#0.5`/`#2.0`, which the decoder gives as their bit). The
+check found and fixed: AUTIASPPC's and RETAASPPC's labels (unsigned,
+behind the instruction, not signed), Rt of SYS aliases without `<Xt>`,
+and UXTX shown as LSL without SP; and found, not yet fixed: SYSP's and
+TLBIP's `<Xt2>` decodes as `<Xt1>` (it is Xt+1).
+
 ### x86 (16-, 32-, 64-bit; second)
 
 The decoder's form table (`Entry`: map, mandatory prefix, ModRM
@@ -532,7 +591,7 @@ agent time.
 |---|---|---|---|
 | 0 | `turbonop-isa`: `Encode`, `EncodeError`, `Encoded`, `Field`, references and handles (today's `Reference` and `IndexSpace` folded in, formatters and callers updated); test support; isa.md's rules extended | ½–1 day | the fold's callers |
 | 0b | `Instruction` → `EncodedInstruction` in `Isa` and every instruction set's crate and caller (done) | hours | |
-| 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check | 1–2 days | the exhaustive run; llvm-mc disagreements |
+| 1 | ARM64: typed named operands (no `Name(&str)`), references, generator inverses, `Encode`; exhaustive round trip; llvm-mc check (built: see [As built](#as-built-step-1-2026-12-08); the full 2³² run is the ThreadRipper's) | 1–2 days | the exhaustive run; llvm-mc disagreements |
 | 2 | `turbonop-isa-code`: code, `disassemble`, `assemble` (labels, relaxation, padding, relocations out); first on ARM64 | 1–2 days | 1 |
 | 3 | x86 CPUs: a CPU level (8086 → x86-64 v4) and feature set on the decoder, from XED's ISA sets and chip models; generation-dependent encodings (8086's `pop cs`, 286/386 `loadall`, `umov`); missing opcodes (`ud1`, `ud0`, `int1`, `salc`, `mcommit`, AMX-TRANSPOSE, what else XED has); vendor sets (PadLock, Cyrix) | 1–2 days | XED as the oracle |
 | 3a | x86: `EncodedInstruction` to the common shape (measured: no regression); `MachineInstruction` with exact `Encoding`, references, exact round trip over corpus and fuzzing, all three modes | 2–3 days | fuzz time; legacy oddities (3DNow!, `moffs`, far pointers) |

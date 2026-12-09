@@ -13,9 +13,10 @@
 use crate::access::{Element, Register};
 use crate::format::{Special, bitmask, fp_imm8, is_fp_imm8, number, raw, raw_value, special_value};
 use crate::tables::{
-    Kind, NONE, OpSpec, REG_CLASSES, Symbol, attr, file, opk, role, symbol, value,
+    Kind, NONE, OpSpec, Prefix, REG_CLASSES, Symbol, TEXT_AL, TEXT_LSL, TEXT_UXTW, TEXT_UXTX, Text,
+    attr, file, opk, role, symbol, text, text_flag, value,
 };
-use crate::{EncodedInstruction, Inst};
+use crate::{EncodedInstruction, Inst, Name};
 
 pub use turbonop_isa::Access;
 
@@ -43,18 +44,6 @@ impl Arrangement {
     /// The arrangement's size in bits, if it has lanes (64 or 128).
     pub fn bits(self) -> Option<u32> {
         (self.lanes != 0).then(|| u32::from(self.lanes) * self.element.bits())
-    }
-
-    fn parse(t: &str) -> Option<Arrangement> {
-        let b = t.as_bytes();
-        let (&e, digits) = b.split_last()?;
-        let element = Element::from_letter(e)?;
-        let lanes = if digits.is_empty() {
-            0
-        } else {
-            core::str::from_utf8(digits).ok()?.parse().ok()?
-        };
-        Some(Arrangement { lanes, element })
     }
 }
 
@@ -169,25 +158,6 @@ impl ShiftKind {
             ShiftKind::Lsl | ShiftKind::Lsr | ShiftKind::Asr | ShiftKind::Ror | ShiftKind::Msl
         )
     }
-
-    fn parse(t: &str) -> Option<ShiftKind> {
-        Some(match t {
-            "LSL" => ShiftKind::Lsl,
-            "LSR" => ShiftKind::Lsr,
-            "ASR" => ShiftKind::Asr,
-            "ROR" => ShiftKind::Ror,
-            "MSL" => ShiftKind::Msl,
-            "UXTB" => ShiftKind::Uxtb,
-            "UXTH" => ShiftKind::Uxth,
-            "UXTW" => ShiftKind::Uxtw,
-            "UXTX" => ShiftKind::Uxtx,
-            "SXTB" => ShiftKind::Sxtb,
-            "SXTH" => ShiftKind::Sxth,
-            "SXTW" => ShiftKind::Sxtw,
-            "SXTX" => ShiftKind::Sxtx,
-            _ => return None,
-        })
-    }
 }
 
 /// A condition code (as the operand shows it: CSET's is the inverse of
@@ -237,19 +207,9 @@ impl Condition {
         ALL[usize::from(b & 15)]
     }
 
-    fn parse(t: &str) -> Option<Condition> {
-        // ("CS|HS": either name.)
-        let t = t.rsplit('|').next()?;
-        const NAMES: [&str; 16] = [
-            "EQ", "NE", "HS", "LO", "MI", "PL", "VS", "VC", "HI", "LS", "GE", "LT", "GT", "LE",
-            "AL", "NV",
-        ];
-        let i = NAMES.iter().position(|n| *n == t).or(match t {
-            "CS" => Some(2),
-            "CC" => Some(3),
-            _ => None,
-        })?;
-        Some(Condition::from_bits(i as u8))
+    /// Its encoding (0 EQ to 15 NV).
+    pub fn bits(self) -> u8 {
+        self as u8
     }
 }
 
@@ -349,8 +309,25 @@ pub enum OperandKind {
     SystemRegister(SystemRegister),
     /// A named option: a prefetch operation (`PLDL1KEEP`), barrier
     /// option (`SY`), SVE pattern (`POW2`), system operation (`IVAC`),
-    /// PSTATE field, hint argument (`CSYNC`), ...
-    Name(&'static str),
+    /// PSTATE field, hint argument (`CSYNC`), ... (each a constant in
+    /// [`names`](crate::names)).
+    Name(Name),
+}
+
+/// A machine instruction's operands, as numbers, and their specs (see
+/// [`Inst::machine_operands`]).
+pub(crate) struct MachineOperands {
+    pub kinds: [OperandKind; MAX_OPERANDS],
+    pub specs: [u8; MAX_OPERANDS],
+    pub len: usize,
+}
+
+impl MachineOperands {
+    /// The operands.
+    #[inline]
+    pub fn kinds(&self) -> &[OperandKind] {
+        &self.kinds[..self.len]
+    }
 }
 
 /// An operand, and how the instruction uses it.
@@ -393,15 +370,15 @@ impl<'a> IntoIterator for &'a Operands {
 /// A symbol's value: a number, a floating-point number, or a table's
 /// text.
 #[derive(Clone, Copy)]
-enum Val {
+pub(crate) enum Val {
     Num(i64),
     Fp(f64),
-    Text(&'static str),
+    Text(&'static Text),
 }
 
 /// What format.rs's `render_symbol` shows for `sym`, as a value (`None`
 /// where it shows nothing, or can't).
-fn sym_value(inst: &Inst, sym: &Symbol) -> Option<Val> {
+pub(crate) fn sym_value(inst: &Inst, sym: &Symbol) -> Option<Val> {
     let w = inst.word;
     if let Some((p, v)) = sym.when()
         && value(p, w) != v
@@ -410,41 +387,68 @@ fn sym_value(inst: &Inst, sym: &Symbol) -> Option<Val> {
     }
     if let Some(t) = sym.table() {
         let key = value(t.key, w);
-        let Some(&(_, _, result, expr, mul, add, _)) = t.rows.iter().find(|r| key & r.0 == r.1)
+        let Some(&(_, _, _, expr, mul, add, _, result)) = t.rows.iter().find(|r| key & r.0 == r.1)
         else {
-            if matches!(sym.display(), "<cond>" | "<invcond>") {
-                return Some(Val::Text("AL"));
+            if sym.has(attr::CONDITION) {
+                return text(TEXT_AL).map(Val::Text);
             }
             return sym.has(attr::ORIMM).then(|| Val::Num(raw(sym, w) as i64));
         };
         if !expr.is_empty() {
             return Some(Val::Num(mul * value(expr, w) as i64 + add));
         }
-        return match result {
-            "RESERVED" | "[absent]" => None,
-            // (An operation with no name: its number.)
-            _ if result.starts_with("#u") || result.starts_with("#imm") => {
-                Some(Val::Num(raw(sym, w) as i64))
-            }
-            // (A condition's "CS|HS": either name.)
-            _ if matches!(sym.display(), "<cond>" | "<invcond>") => Some(Val::Text(result)),
-            // An extended register's UXTW or UXTX is LSL where Rd or Rn is
-            // SP (as format.rs's render_symbol says).
-            _ if result.contains('|') => {
-                let (lsl, other) = result.split_once('|')?;
+        let result = text(result)?;
+        if result.flags & text_flag::ABSENT != 0 {
+            return None;
+        }
+        // (An operation with no name: its number.)
+        if result.flags & text_flag::UNNAMED != 0 {
+            return Some(Val::Num(raw(sym, w) as i64));
+        }
+        // (A condition's "CS|HS": either name.)
+        if sym.has(attr::CONDITION) {
+            return Some(Val::Text(result));
+        }
+        // An extended register's UXTW (32-bit) or UXTX (64-bit) is LSL only
+        // where Rd or Rn is SP (LLVM's printArithExtend; as format.rs's
+        // render_symbol shows it).
+        if sym.has(attr::LSLSP)
+            && matches!(
+                result.shift,
+                Some((ShiftKind::Lsl | ShiftKind::Uxtw | ShiftKind::Uxtx, _))
+            )
+        {
+            let wide = w >> 31 == 1;
+            if (w >> 13) & 7 == if wide { 3 } else { 2 } {
                 let sets_flags = (w >> 29) & 1 == 1;
-                let sp = (w >> 5) & 0x1F == 31 || (w & 0x1F == 31 && !sets_flags);
-                Some(Val::Text(if sp { lsl } else { other }))
+                let sp = (w & 0x1F == 31 && !sets_flags) || (w >> 5) & 0x1F == 31;
+                let t = match (sp, wide) {
+                    (true, _) => TEXT_LSL,
+                    (false, true) => TEXT_UXTX,
+                    (false, false) => TEXT_UXTW,
+                };
+                return text(t).map(Val::Text);
             }
-            _ => Some(Val::Text(result)),
-        };
+        }
+        // An extended register's UXTW or UXTX is LSL where Rd or Rn is
+        // SP (as format.rs's render_symbol says).
+        if let Some((lsl, other)) = result.alternatives {
+            let sets_flags = (w >> 29) & 1 == 1;
+            let sp = (w >> 5) & 0x1F == 31 || (w & 0x1F == 31 && !sets_flags);
+            return text(if sp { lsl } else { other }).map(Val::Text);
+        }
+        return Some(Val::Text(result));
     }
     if sym.has(attr::MAY_SPECIAL)
         && let Some(s) = special_value(inst, sym)
     {
         return match s {
             Special::Num(v, _) | Special::Hash(v) | Special::Decimal(v) => Some(Val::Num(v)),
-            Special::Text(t) | Special::Lower(t) => Some(t.parse().map_or(Val::Text(t), Val::Num)),
+            Special::Text(t) | Special::Lower(t) => Some(if t.flags & text_flag::INTEGER != 0 {
+                Val::Num(t.number.unwrap_or(0))
+            } else {
+                Val::Text(t)
+            }),
             Special::ZaMask(m) => Some(Val::Num(m as i64)),
             Special::Absent => None,
         };
@@ -469,62 +473,47 @@ fn sym_value(inst: &Inst, sym: &Symbol) -> Option<Val> {
     }))
 }
 
-/// A number written in a template or a table (`16`, `-8`, `#3`, `0x10`).
-fn parse_int(t: &str) -> Option<i64> {
-    let t = t.trim().trim_start_matches('#');
-    let (neg, t) = match t.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, t),
-    };
-    let v = match t.strip_prefix("0x") {
-        Some(h) => i64::from_str_radix(h, 16).ok()?,
-        None => t.parse().ok()?,
-    };
-    Some(if neg { -v } else { v })
-}
-
 /// A part's value: its symbol's, or its literal's.
-fn part_value(inst: &Inst, sym: u16, lit: &'static str) -> Option<Val> {
+pub(crate) fn part_value(inst: &Inst, sym: u16, lit: u16) -> Option<Val> {
     if sym == NONE {
-        if lit.is_empty() {
-            return None;
-        }
-        if let Some(n) = parse_int(lit) {
+        let t = text(lit)?;
+        if let Some(n) = t.number {
             return Some(Val::Num(n));
         }
-        return Some(
-            lit.trim_start_matches('#')
-                .parse()
-                .map_or(Val::Text(lit), Val::Fp),
-        );
+        return Some(t.float.map_or(Val::Text(t), Val::Fp));
     }
     sym_value(inst, symbol(usize::from(sym)))
 }
 
-fn part_num(inst: &Inst, sym: u16, lit: &'static str) -> Option<i64> {
+pub(crate) fn part_num(inst: &Inst, sym: u16, lit: u16) -> Option<i64> {
     match part_value(inst, sym, lit)? {
         Val::Num(n) => Some(n),
-        Val::Text(t) => parse_int(t),
+        Val::Text(t) => t.number,
         Val::Fp(_) => None,
     }
 }
 
-fn part_text(inst: &Inst, sym: u16, lit: &'static str) -> Option<&'static str> {
+pub(crate) fn part_text(inst: &Inst, sym: u16, lit: u16) -> Option<&'static Text> {
     match part_value(inst, sym, lit)? {
         Val::Text(t) => Some(t),
         _ => None,
     }
 }
 
+/// A part's text: its literal (whatever it is), or its symbol's text.
+pub(crate) fn part_or_literal(inst: &Inst, sym: u16, lit: u16) -> Option<&'static Text> {
+    if sym == NONE {
+        text(lit)
+    } else {
+        part_text(inst, sym, lit)
+    }
+}
+
 /// The register a symbol names (with `prefix`: `<V>`'s or `<R>`'s
 /// letter, or a template's literal one).
-fn register(inst: &Inst, sym: u16, lit: &str, prefix: Option<u8>) -> Option<Register> {
+pub(crate) fn register(inst: &Inst, sym: u16, lit: u16, prefix: Option<u8>) -> Option<Register> {
     if sym == NONE {
-        return match lit {
-            "ZT0" => Some(Register::Zt0),
-            "X16" => Some(Register::X(16)),
-            _ => None,
-        };
+        return text(lit)?.register;
     }
     let s = symbol(usize::from(sym));
     let Val::Num(n) = sym_value(inst, s)? else {
@@ -567,24 +556,28 @@ fn register(inst: &Inst, sym: u16, lit: &str, prefix: Option<u8>) -> Option<Regi
             _ => return None,
         });
     }
+    let by_prefix = |p: Prefix| {
+        Some(match p {
+            Prefix::V => Register::V(n8),
+            Prefix::B => Register::B(n8),
+            Prefix::H => Register::H(n8),
+            Prefix::S => Register::S(n8),
+            Prefix::D => Register::D(n8),
+            Prefix::Q => Register::Q(n8),
+            Prefix::Z => Register::Z(n8),
+            Prefix::P => Register::P(n8),
+            Prefix::Za => Register::ZaTile(Element::B, n8),
+            Prefix::None | Prefix::C => return None,
+        })
+    };
     // The template's kind says the width (`sxtb x0, w1`'s source is W1,
     // whatever LLVM's class); the class, the file otherwise.
     match s.kind {
         Kind::Gpr(wide) | Kind::Pair(wide) => return Some(gpr(wide, false)),
         Kind::GprSp(wide) => return Some(gpr(wide, true)),
         Kind::Pn => return Some(Register::Pn(n8)),
-        Kind::Reg(p) if p != "za" && !p.is_empty() && p != "C" => {
-            return Some(match p {
-                "v" => Register::V(n8),
-                "b" => Register::B(n8),
-                "h" => Register::H(n8),
-                "s" => Register::S(n8),
-                "d" => Register::D(n8),
-                "q" => Register::Q(n8),
-                "z" => Register::Z(n8),
-                "p" => Register::P(n8),
-                _ => return None,
-            });
+        Kind::Reg(p) if !matches!(p, Prefix::Za | Prefix::None | Prefix::C) => {
+            return by_prefix(p);
         }
         _ => {}
     }
@@ -610,59 +603,29 @@ fn register(inst: &Inst, sym: u16, lit: &str, prefix: Option<u8>) -> Option<Regi
             _ => Register::Zt0,
         });
     }
-    Some(match s.kind {
-        Kind::Gpr(wide) | Kind::Pair(wide) => gpr(wide, false),
-        Kind::GprSp(wide) => gpr(wide, true),
-        Kind::Pn => Register::Pn(n8),
-        Kind::Reg(p) => match p {
-            "v" => Register::V(n8),
-            "b" => Register::B(n8),
-            "h" => Register::H(n8),
-            "s" => Register::S(n8),
-            "d" => Register::D(n8),
-            "q" => Register::Q(n8),
-            "z" => Register::Z(n8),
-            "p" => Register::P(n8),
-            "za" => Register::ZaTile(Element::B, n8),
-            _ => return None,
-        },
-        _ => return None,
-    })
+    match s.kind {
+        Kind::Gpr(wide) | Kind::Pair(wide) => Some(gpr(wide, false)),
+        Kind::GprSp(wide) => Some(gpr(wide, true)),
+        Kind::Pn => Some(Register::Pn(n8)),
+        Kind::Reg(p) => by_prefix(p),
+        _ => None,
+    }
 }
 
 /// A register's prefix letter: `<V>`'s or `<R>`'s value, or a literal.
-fn prefix_letter(inst: &Inst, sym: u16, lit: &'static str) -> Option<u8> {
-    let t = if sym == NONE {
-        lit
-    } else {
-        part_text(inst, sym, lit)?
-    };
-    t.bytes().next().map(|b| b.to_ascii_uppercase())
+pub(crate) fn prefix_letter(inst: &Inst, sym: u16, lit: u16) -> Option<u8> {
+    let t = part_or_literal(inst, sym, lit)?;
+    (t.letter != 0).then_some(t.letter)
 }
 
 /// The arrangement a part gives.
-fn arrangement(inst: &Inst, sym: u16, lit: &'static str) -> Option<Arrangement> {
-    let t = if sym == NONE {
-        lit
-    } else {
-        part_text(inst, sym, lit)?
-    };
-    Arrangement::parse(t)
+pub(crate) fn arrangement(inst: &Inst, sym: u16, lit: u16) -> Option<Arrangement> {
+    part_or_literal(inst, sym, lit)?.arrangement
 }
 
 /// A shift or extend from its name part and amount part.
-fn shift(inst: &Inst, sym: u16, lit: &'static str) -> Option<(ShiftKind, u8)> {
-    let t = if sym == NONE {
-        lit
-    } else {
-        part_text(inst, sym, lit)?
-    };
-    // ("LSL #8": a table's result with its amount.)
-    let (name, amount) = match t.split_once(' ') {
-        Some((n, a)) => (n, parse_int(a)?),
-        None => (t, 0),
-    };
-    Some((ShiftKind::parse(name)?, amount as u8))
+pub(crate) fn shift(inst: &Inst, sym: u16, lit: u16) -> Option<(ShiftKind, u8)> {
+    part_or_literal(inst, sym, lit)?.shift
 }
 
 impl EncodedInstruction {
@@ -723,7 +686,13 @@ impl Inst {
         out.into_iter().flatten()
     }
 
-    fn operands(&self) -> Operands {
+    pub(crate) fn operands(&self) -> Operands {
+        self.operands_and_specs().0
+    }
+
+    /// Its operands, and the index of each one's [`OpSpec`] (those the
+    /// word leaves out have none).
+    pub(crate) fn operands_and_specs(&self) -> (Operands, [u8; MAX_OPERANDS]) {
         let blank = Operand {
             kind: OperandKind::Immediate(0),
             access: Access::NONE,
@@ -732,7 +701,12 @@ impl Inst {
             ops: [blank; MAX_OPERANDS],
             len: 0,
         };
-        for spec in crate::tables::semantics(usize::from(self.encoding)).operands {
+        let mut specs = [0u8; MAX_OPERANDS];
+        for (k, spec) in crate::tables::semantics(usize::from(self.encoding))
+            .operands
+            .iter()
+            .enumerate()
+        {
             if usize::from(out.len) == MAX_OPERANDS {
                 break;
             }
@@ -741,13 +715,39 @@ impl Inst {
                     kind,
                     access: access_of_bits(spec.access),
                 };
+                specs[usize::from(out.len)] = k as u8;
+                out.len += 1;
+            }
+        }
+        (out, specs)
+    }
+
+    /// What its machine instruction's operands are, as numbers: its
+    /// operands, then its mnemonic's (`B.<cond>`'s condition); each with
+    /// its spec's index (in [`Semantics::specs`](crate::tables::Semantics::specs)).
+    pub(crate) fn machine_operands(&self) -> MachineOperands {
+        let mut out = MachineOperands {
+            kinds: [OperandKind::Immediate(0); MAX_OPERANDS],
+            specs: [0; MAX_OPERANDS],
+            len: 0,
+        };
+        for (k, spec) in crate::tables::semantics(usize::from(self.encoding))
+            .specs()
+            .enumerate()
+        {
+            if out.len == MAX_OPERANDS {
+                break;
+            }
+            if let Some(kind) = self.operand(spec) {
+                out.kinds[out.len] = kind;
+                out.specs[out.len] = k as u8;
                 out.len += 1;
             }
         }
         out
     }
 
-    fn operand(&self, spec: &OpSpec) -> Option<OperandKind> {
+    pub(crate) fn operand(&self, spec: &OpSpec) -> Option<OperandKind> {
         let parts = spec.parts;
         let find = |r: u8| parts.iter().find(|p| p.0 == r).map(|&(_, s, l)| (s, l));
         Some(match spec.kind {
@@ -765,17 +765,9 @@ impl Inst {
                     lane: find(role::LANE)
                         .and_then(|(s, l)| part_num(self, s, l))
                         .map(|n| n as u8),
-                    predication: match find(role::PRED).and_then(|(s, l)| {
-                        if s == NONE {
-                            Some(l)
-                        } else {
-                            part_text(self, s, l)
-                        }
-                    }) {
-                        Some("M" | "m") => Predication::Merging,
-                        Some("Z" | "z") => Predication::Zeroing,
-                        _ => Predication::None,
-                    },
+                    predication: find(role::PRED)
+                        .and_then(|(s, l)| part_or_literal(self, s, l))
+                        .map_or(Predication::None, |t| t.predication),
                     select: match (find(role::ZAINDEX), find(role::ZAOFF)) {
                         (Some((s, l)), Some((os, ol))) => {
                             Some((register(self, s, l, None)?, part_num(self, os, ol)? as u8))
@@ -841,10 +833,8 @@ impl Inst {
                 let (s, l) = find(role::VALUE)?;
                 if s != NONE {
                     let sym = symbol(usize::from(s));
-                    if matches!(sym.display(), "<cond>" | "<invcond>") {
-                        return Some(OperandKind::Condition(Condition::parse(part_text(
-                            self, s, l,
-                        )?)?));
+                    if sym.has(attr::CONDITION) {
+                        return Some(OperandKind::Condition(part_text(self, s, l)?.condition?));
                     }
                     if matches!(sym.kind, Kind::Label) {
                         return Some(OperandKind::Label(part_num(self, s, l)? as u64));
@@ -854,21 +844,19 @@ impl Inst {
                     Val::Num(n) => OperandKind::Immediate(n),
                     Val::Fp(f) => OperandKind::FloatImmediate(f),
                     Val::Text(t) => {
-                        if let Some(n) = parse_int(t) {
+                        if let Some(n) = t.number {
                             OperandKind::Immediate(n)
-                        } else if let Some(f) =
-                            t.strip_prefix('#').and_then(|f| f.parse::<f64>().ok())
-                        {
+                        } else if let Some(f) = t.hash_float {
                             OperandKind::FloatImmediate(f)
                         } else {
-                            OperandKind::Name(t)
+                            OperandKind::Name(Name::of(t)?)
                         }
                     }
                 }
             }
             opk::COND => {
                 let (s, l) = find(role::VALUE)?;
-                OperandKind::Condition(Condition::parse(part_text(self, s, l)?)?)
+                OperandKind::Condition(part_text(self, s, l)?.condition?)
             }
             opk::SHIFT => {
                 let (s, l) = find(role::SHIFT)?;
@@ -927,7 +915,7 @@ impl Inst {
             opk::ZA => {
                 let tile = find(role::TILE).and_then(|(s, l)| {
                     if s == NONE {
-                        l.parse::<u8>().ok()
+                        text(l)?.small
                     } else {
                         part_num(self, s, l).map(|n| n as u8)
                     }
@@ -957,7 +945,7 @@ impl Inst {
                     element,
                     vertical: find(role::HV)
                         .and_then(|(s, l)| part_text(self, s, l))
-                        .map(|t| t == "V"),
+                        .map(|t| t.flags & text_flag::VERTICAL != 0),
                     index: register(self, is, il, None)?,
                     offset: find(role::ZAOFF)
                         .and_then(|(s, l)| part_num(self, s, l))
@@ -966,9 +954,8 @@ impl Inst {
                         .and_then(|(s, l)| part_num(self, s, l))
                         .map(|n| n as u16),
                     vgx: find(role::VGX)
-                        .and_then(|(_, l)| l.strip_prefix("VGx"))
-                        .and_then(|n| n.parse().ok())
-                        .unwrap_or(0),
+                        .and_then(|(_, l)| text(l))
+                        .map_or(0, |t| t.vgx),
                 })
             }
             opk::SYSREG => {
@@ -986,11 +973,11 @@ impl Inst {
             }
             _ => {
                 let (s, l) = find(role::VALUE)?;
-                if s != NONE && symbol(usize::from(s)).display() == "<mask>" {
+                if s != NONE && symbol(usize::from(s)).has(attr::MASK) {
                     return Some(OperandKind::ZaTiles(part_num(self, s, l)? as u8));
                 }
                 match part_value(self, s, l)? {
-                    Val::Text(t) => OperandKind::Name(t),
+                    Val::Text(t) => OperandKind::Name(Name::of(t)?),
                     Val::Num(n) => OperandKind::Immediate(n),
                     Val::Fp(f) => OperandKind::FloatImmediate(f),
                 }

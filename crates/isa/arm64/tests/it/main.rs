@@ -5,6 +5,7 @@ use turbonop_global_alloc as _;
 
 mod access;
 mod access_cases;
+mod encode;
 mod exhaustive;
 mod golden;
 mod isa;

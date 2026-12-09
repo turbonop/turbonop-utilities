@@ -822,8 +822,29 @@ fn arm64(data: &[u8], _: &Scratch) {
                 turbonop_isa::Operands::operands(&turbonop_arm64::Arm64, &(), &inst, at).count(),
                 inst.detailed_operands(at).len(),
             );
+            // Its machine instruction encodes back to it, exactly; edited
+            // (its first operand given the next word's bits as an
+            // immediate), it encodes or says why.
+            use turbonop_isa::Encode as _;
+            let arm64 = turbonop_arm64::Arm64;
+            let mut m = arm64.machine_instruction(&(), &inst, at, &turbonop_isa::Numeric);
+            let mut out = [0u8; 4];
+            let encoded = arm64.encode(&(), &m, at, &turbonop_isa::Numeric, &mut out, |_| {});
+            assert!(
+                encoded.is_ok() && out == *w,
+                "{word:08x}: encoded {encoded:?} {out:02x?}"
+            );
+            if let (Some(o), Some(n)) =
+                (m.operands_mut().first_mut(), data.get(4 * i + 4..4 * i + 8))
+            {
+                *o = turbonop_arm64::MachineOperand::Immediate(i64::from(i32::from_le_bytes([
+                    n[0], n[1], n[2], n[3],
+                ])));
+                let _ = arm64.encode(&(), &m, at, &turbonop_isa::Numeric, &mut out, |_| {});
+            }
         }
         let _ = turbonop_arm64::explain(word);
+        let _ = turbonop_arm64::explain_encoding(word);
     }
 }
 

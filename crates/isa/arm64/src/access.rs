@@ -50,18 +50,6 @@ impl Element {
             _ => return None,
         })
     }
-
-    /// The element by its letter.
-    pub(crate) fn from_letter(c: u8) -> Option<Element> {
-        Some(match c.to_ascii_uppercase() {
-            b'B' => Element::B,
-            b'H' => Element::H,
-            b'S' => Element::S,
-            b'D' => Element::D,
-            b'Q' => Element::Q,
-            _ => return None,
-        })
-    }
 }
 
 /// A register, as an operand names it: its file, number, and width.

@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-arm64"
-description = "AArch64 (ARM64) instruction decoder and formatter"
+description = "AArch64 (ARM64) instruction decoder, encoder, and formatter"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,3 +21,4 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
+turbonop-isa = { workspace = true, features = ["testing"] }

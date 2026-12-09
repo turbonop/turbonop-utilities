@@ -12,8 +12,8 @@
 
 use crate::tables::{
     ALL_FEATURES, CPU_MODEL_DESCRIPTIONS, CPU_MODEL_FEATURES, CPU_MODEL_NAMES, CPU_MODELS,
-    DEFAULT_FEATURES, FEATURE_CLOSURE, FEATURE_NAMES, FEATURE_WORDS, FEATURES, ISA_SET_ALTERNATIVES,
-    ISA_SET_NAMES, ISA_SET_WORDS, ISA_SETS,
+    DEFAULT_FEATURES, FEATURE_CLOSURE, FEATURE_NAMES, FEATURE_WORDS, FEATURES,
+    ISA_SET_ALTERNATIVES, ISA_SET_NAMES, ISA_SET_WORDS, ISA_SETS,
 };
 pub use crate::tables::{CpuModel, Feature, IsaSet};
 
@@ -35,7 +35,9 @@ impl Default for Features {
 
 impl core::fmt::Debug for Features {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_set().entries(self.iter().map(Feature::name)).finish()
+        f.debug_set()
+            .entries(self.iter().map(Feature::name))
+            .finish()
     }
 }
 

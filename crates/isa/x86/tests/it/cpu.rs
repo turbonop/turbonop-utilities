@@ -117,7 +117,12 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     ("8086", Mode::Bits32, "90", "Unsupported"),
     // The 80186: its additions; 0F is invalid.
     ("80186", Mode::Bits16, "60", "pusha"),
-    ("80186", Mode::Bits16, "C1 00 05", "rol         word ptr [bx+si],5"),
+    (
+        "80186",
+        Mode::Bits16,
+        "C1 00 05",
+        "rol         word ptr [bx+si],5",
+    ),
     ("80186", Mode::Bits16, "C8 04 00 02", "enter       4,2"),
     ("80186", Mode::Bits16, "C9", "leave"),
     ("80186", Mode::Bits16, "68 34 12", "push        1234h"),
@@ -127,7 +132,12 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     // The 80286: 0F 00 to 0F 06, and LOADALL at 0F 05.
     ("80286", Mode::Bits16, "0F 05", "loadall286"),
     ("80286", Mode::Bits16, "0F 06", "clts"),
-    ("80286", Mode::Bits16, "0F 01 00", "sgdt        fword ptr [bx+si]"),
+    (
+        "80286",
+        Mode::Bits16,
+        "0F 01 00",
+        "sgdt        fword ptr [bx+si]",
+    ),
     ("80286", Mode::Bits16, "0F 07", "Unsupported"),
     ("80286", Mode::Bits16, "0F A0", "Unsupported"),
     ("80286", Mode::Bits16, "0F 84 00 00", "Unsupported"),
@@ -136,9 +146,24 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     // registers; not yet CPUID or CMPXCHG.
     ("80386", Mode::Bits32, "0F 07", "loadall"),
     ("80386", Mode::Bits32, "0F 05", "Unsupported"),
-    ("80386", Mode::Bits32, "0F 10 00", "umov        byte ptr [eax],al"),
-    ("80386", Mode::Bits32, "0F 13 00", "umov        eax,dword ptr [eax]"),
-    ("80386", Mode::Bits32, "66 0F 11 00", "umov        word ptr [eax],ax"),
+    (
+        "80386",
+        Mode::Bits32,
+        "0F 10 00",
+        "umov        byte ptr [eax],al",
+    ),
+    (
+        "80386",
+        Mode::Bits32,
+        "0F 13 00",
+        "umov        eax,dword ptr [eax]",
+    ),
+    (
+        "80386",
+        Mode::Bits32,
+        "66 0F 11 00",
+        "umov        word ptr [eax],ax",
+    ),
     ("80386", Mode::Bits32, "0F 24 C0", "mov         eax,tr0"),
     ("80386", Mode::Bits32, "F1", "int1"),
     ("80386", Mode::Bits32, "0F A2", "Unsupported"),
@@ -155,12 +180,22 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     ("80486-a", Mode::Bits32, "0F A7 C8", "cmpxchg     eax,ecx"),
     // The Pentium: RDTSC, CMPXCHG8B; UMOV and the test registers gone.
     ("pentium", Mode::Bits32, "0F 31", "rdtsc"),
-    ("pentium", Mode::Bits32, "0F C7 0E", "cmpxchg8b   qword ptr [esi]"),
+    (
+        "pentium",
+        Mode::Bits32,
+        "0F C7 0E",
+        "cmpxchg8b   qword ptr [esi]",
+    ),
     ("pentium", Mode::Bits32, "0F 10 00", "Unsupported"),
     ("pentium", Mode::Bits32, "0F 24 C0", "Unsupported"),
     ("pentium", Mode::Bits32, "0F 40 C0", "Unsupported"),
     // The P6: CMOV, UD2, and UD0 without a ModRM byte.
-    ("pentiumpro", Mode::Bits32, "0F 40 C0", "cmovo       eax,eax"),
+    (
+        "pentiumpro",
+        Mode::Bits32,
+        "0F 40 C0",
+        "cmovo       eax,eax",
+    ),
     ("pentiumpro", Mode::Bits32, "0F 0B", "ud2"),
     ("pentiumpro", Mode::Bits32, "0F FF C0", "ud0"),
     ("pentiumpro", Mode::Bits32, "0F 10 C0", "Unsupported"),
@@ -174,24 +209,79 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     ("x86-64", Mode::Bits64, "F3 0F BC C0", "rep bsf     eax,eax"),
     ("x86-64", Mode::Bits64, "F3 0F 1E FA", "rep nop     edx"),
     ("x86-64", Mode::Bits64, "C5 F8 58 C0", "Unsupported"),
-    ("x86-64-v2", Mode::Bits64, "F3 48 0F B8 C0", "popcnt      rax,rax"),
-    ("x86-64-v3", Mode::Bits64, "F3 0F BD C0", "lzcnt       eax,eax"),
-    ("x86-64-v3", Mode::Bits64, "C4 E2 7D 58 C0", "vpbroadcastd ymm0,xmm0"),
-    ("x86-64-v3", Mode::Bits64, "62 F1 7C 48 58 C0", "Unsupported"),
-    ("x86-64-v4", Mode::Bits64, "62 F1 7C 08 58 C0", "vaddps      xmm0,xmm0,xmm0"),
+    (
+        "x86-64-v2",
+        Mode::Bits64,
+        "F3 48 0F B8 C0",
+        "popcnt      rax,rax",
+    ),
+    (
+        "x86-64-v3",
+        Mode::Bits64,
+        "F3 0F BD C0",
+        "lzcnt       eax,eax",
+    ),
+    (
+        "x86-64-v3",
+        Mode::Bits64,
+        "C4 E2 7D 58 C0",
+        "vpbroadcastd ymm0,xmm0",
+    ),
+    (
+        "x86-64-v3",
+        Mode::Bits64,
+        "62 F1 7C 48 58 C0",
+        "Unsupported",
+    ),
+    (
+        "x86-64-v4",
+        Mode::Bits64,
+        "62 F1 7C 08 58 C0",
+        "vaddps      xmm0,xmm0,xmm0",
+    ),
     ("x86-64-v4", Mode::Bits64, "D5 10 50", "Unsupported"),
     // Knights Landing: AVX-512 without VL, but with the 128-bit forms
     // that don't need it.
-    ("knl", Mode::Bits64, "62 F1 7C 48 58 C0", "vaddps      zmm0,zmm0,zmm0"),
+    (
+        "knl",
+        Mode::Bits64,
+        "62 F1 7C 48 58 C0",
+        "vaddps      zmm0,zmm0,zmm0",
+    ),
     ("knl", Mode::Bits64, "62 F1 7C 08 58 C0", "Unsupported"),
-    ("knl", Mode::Bits64, "62 F1 7C 08 12 C1", "vmovhlps    xmm0,xmm0,xmm1"),
+    (
+        "knl",
+        Mode::Bits64,
+        "62 F1 7C 08 12 C1",
+        "vmovhlps    xmm0,xmm0,xmm1",
+    ),
     // AVX (VEX.128) and AVX2 (VEX.256) forms of one line.
-    ("sandybridge", Mode::Bits64, "C5 F9 FC C0", "vpaddb      xmm0,xmm0,xmm0"),
+    (
+        "sandybridge",
+        Mode::Bits64,
+        "C5 F9 FC C0",
+        "vpaddb      xmm0,xmm0,xmm0",
+    ),
     ("sandybridge", Mode::Bits64, "C5 FD FC C0", "Unsupported"),
-    ("haswell", Mode::Bits64, "C5 FD FC C0", "vpaddb      ymm0,ymm0,ymm0"),
+    (
+        "haswell",
+        Mode::Bits64,
+        "C5 FD FC C0",
+        "vpaddb      ymm0,ymm0,ymm0",
+    ),
     // APX: NDD and NF need apx-f-nci-ndd-nf too.
-    ("x86-64-v4,apx-f", Mode::Bits64, "62 F4 7C 08 01 C3", "{evex} add  ebx,eax"),
-    ("x86-64-v4,apx-f", Mode::Bits64, "62 F4 74 18 01 C3", "Unsupported"),
+    (
+        "x86-64-v4,apx-f",
+        Mode::Bits64,
+        "62 F4 7C 08 01 C3",
+        "{evex} add  ebx,eax",
+    ),
+    (
+        "x86-64-v4,apx-f",
+        Mode::Bits64,
+        "62 F4 74 18 01 C3",
+        "Unsupported",
+    ),
     (
         "x86-64-v4,apx-f,apx-f-nci-ndd-nf",
         Mode::Bits64,
@@ -211,14 +301,54 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     ("pentium4,via", Mode::Bits32, "F3 0F A6 D0", "xsha256"),
     ("pentium4", Mode::Bits32, "F3 0F A7 C8", "Unsupported"),
     // Cyrix.
-    ("i486,cyrix-smm", Mode::Bits32, "0F 78 00", "svdc        tbyte ptr [eax],es"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 79 00", "rsdc        es,tbyte ptr [eax]"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 7A 00", "svldt       tbyte ptr [eax]"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 7B 00", "rsldt       tbyte ptr [eax]"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 7C 00", "svts        tbyte ptr [eax]"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 7D 00", "rsts        tbyte ptr [eax]"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 36 C0", "rdshr       eax"),
-    ("i486,cyrix-smm", Mode::Bits32, "0F 37 C0", "wrshr       eax"),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 78 00",
+        "svdc        tbyte ptr [eax],es",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 79 00",
+        "rsdc        es,tbyte ptr [eax]",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 7A 00",
+        "svldt       tbyte ptr [eax]",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 7B 00",
+        "rsldt       tbyte ptr [eax]",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 7C 00",
+        "svts        tbyte ptr [eax]",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 7D 00",
+        "rsts        tbyte ptr [eax]",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 36 C0",
+        "rdshr       eax",
+    ),
+    (
+        "i486,cyrix-smm",
+        Mode::Bits32,
+        "0F 37 C0",
+        "wrshr       eax",
+    ),
     ("i486,cyrix-smint-486", Mode::Bits32, "0F 7E", "smint"),
     ("pentium,cyrix-gx", Mode::Bits32, "0F 38", "smint"),
     ("pentium,cyrix-gx", Mode::Bits32, "0F 39", "dmint"),
@@ -230,7 +360,12 @@ const GENERATIONS: &[(&str, Mode, &str, &str)] = &[
     // Every feature: where forms conflict, the default's.
     ("all", Mode::Bits64, "0F 05", "syscall"),
     ("all", Mode::Bits32, "60", "pushad"),
-    ("all", Mode::Bits32, "0F 10 00", "movups      xmm0,xmmword ptr [eax]"),
+    (
+        "all",
+        Mode::Bits32,
+        "0F 10 00",
+        "movups      xmm0,xmmword ptr [eax]",
+    ),
     ("all", Mode::Bits32, "0F FF C0", "ud0         eax,eax"),
 ];
 
@@ -240,7 +375,9 @@ fn generations() {
     for &(cpu, mode, hex, expected) in GENERATIONS {
         let actual = show(cpu, mode, hex);
         if actual != expected {
-            wrong.push(format!("{cpu} {mode:?} {hex}: expected '{expected}', got '{actual}'"));
+            wrong.push(format!(
+                "{cpu} {mode:?} {hex}: expected '{expected}', got '{actual}'"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -329,7 +466,9 @@ fn features() {
     assert!(IsaSet::all().all(|s| IsaSet::from_name(s.name()) == Some(s)));
     // Parsing: a model, then features in and out.
     let p = Features::parse("x86-64-v2,+avx,-sse4.2").unwrap();
-    assert!(p.contains(Feature::Popcnt) && !p.contains(Feature::Sse4_2) && !p.contains(Feature::Avx));
+    assert!(
+        p.contains(Feature::Popcnt) && !p.contains(Feature::Sse4_2) && !p.contains(Feature::Avx)
+    );
     assert_eq!(
         Features::parse("x86-64-v3").unwrap(),
         Features::of_model(CpuModel::X86_64V3)
@@ -372,7 +511,11 @@ fn isa_set_of_samples_is_supported() {
             Mode::Bits32
         };
         if let Ok(i) = decode(&bytes(hex), mode) {
-            assert!(default.supports(i.isa_set()), "{hex}: {}", i.isa_set().name());
+            assert!(
+                default.supports(i.isa_set()),
+                "{hex}: {}",
+                i.isa_set().name()
+            );
             // And without that set's features, it doesn't decode so.
             let x86 = X86::new(mode, Features::none().with(Feature::LongMode));
             if let Ok(j) = decode_with(&bytes(hex), &x86) {
@@ -408,7 +551,7 @@ fn every_model_decodes_without_panicking() {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        *b = (state >> 24) as u8;
+        *b = state.to_le_bytes()[3];
     }
     let mut models: Vec<Features> = CpuModel::all().map(Features::of_model).collect();
     models.extend([Features::all(), Features::none(), Features::default()]);

@@ -83,16 +83,24 @@ pub fn test_alias(i: &turbonop_x86::EncodedInstruction) -> bool {
     use std::sync::OnceLock;
     static FORMS: OnceLock<Vec<u16>> = OnceLock::new();
     let forms = FORMS.get_or_init(|| {
-        ["F6 C8 00", "F7 C8 00 00 00 00", "0F 0D 18", "0F 0D 20", "0F 0D 28", "0F 0D 30", "0F 0D 38"]
-            .iter()
-            .map(|hex| {
-                let b: Vec<u8> = hex
-                    .split(' ')
-                    .map(|x| u8::from_str_radix(x, 16).unwrap())
-                    .collect();
-                decode(&b, Mode::Bits64).unwrap().form()
-            })
-            .collect()
+        [
+            "F6 C8 00",
+            "F7 C8 00 00 00 00",
+            "0F 0D 18",
+            "0F 0D 20",
+            "0F 0D 28",
+            "0F 0D 30",
+            "0F 0D 38",
+        ]
+        .iter()
+        .map(|hex| {
+            let b: Vec<u8> = hex
+                .split(' ')
+                .map(|x| u8::from_str_radix(x, 16).unwrap())
+                .collect();
+            decode(&b, Mode::Bits64).unwrap().form()
+        })
+        .collect()
     });
     forms.contains(&i.form())
 }

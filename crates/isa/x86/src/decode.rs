@@ -8,11 +8,12 @@
 //! REX/REX2/VEX/EVEX, the opcode, ModRM/SIB/displacement, then a match
 //! against the opcode table's candidate forms, then immediates.
 
+use crate::cpu::Features;
 use crate::instruction::{EncodedInstruction, Encoding, Rounding, prefix};
 use crate::spec::{self, Entry, Loc, OpSpec, Size, Tuple, attr, map};
-use crate::cpu::Features;
 use crate::tables::{
-    ALT_FORMS, DEFAULT_ISA_SETS, ENTRIES, FEATURES, Feature, HAS_MODRM, INDEX, ISA_ROWS, ISA_SET_WORDS,
+    ALT_FORMS, DEFAULT_ISA_SETS, ENTRIES, FEATURES, Feature, HAS_MODRM, INDEX, ISA_ROWS,
+    ISA_SET_WORDS,
 };
 use crate::{Immediate, Memory, MemorySize, Mnemonic, Operand, Register, RegisterClass, Relative};
 
@@ -1033,7 +1034,8 @@ impl<'a, const PLAIN: bool> Decoder<'a, PLAIN> {
         let p2 = self.evex_p2;
         let nd_or_nf = e.attrs & attr::APX != 0
             && (p2 & 0x10 != 0 || (e.attrs & attr::SCC == 0 && p2 & 0x04 != 0));
-        let set = ISA_ROWS[usize::from(e.isa & spec::ISA_ROW)][isa_variant(e, self.vector_length(e), nd_or_nf)];
+        let set = ISA_ROWS[usize::from(e.isa & spec::ISA_ROW)]
+            [isa_variant(e, self.vector_length(e), nd_or_nf)];
         self.config.allows(set)
     }
 

@@ -648,9 +648,7 @@ fn isa_row(f: &Form, cpu: &cpu::CpuData) -> Result<[u16; 4], String> {
     }
     let mut sets = Vec::new();
     for n in &names {
-        let s = cpu
-            .set(n)
-            .ok_or_else(|| format!("unknown ISA set '{n}'"))?;
+        let s = cpu.set(n).ok_or_else(|| format!("unknown ISA set '{n}'"))?;
         sets.push(s as u16);
     }
     if sets.len() == 1 {
@@ -927,7 +925,13 @@ pub fn main(dest: &Path) {
             },
             None => 0xFF,
         };
-        writeln!(out, "    ({}, {:#04x}, {set}, {unless}),", f.map - 20, f.opcode).unwrap();
+        writeln!(
+            out,
+            "    ({}, {:#04x}, {set}, {unless}),",
+            f.map - 20,
+            f.opcode
+        )
+        .unwrap();
     }
     out.push_str("];\n\n");
     if !errors.is_empty() {

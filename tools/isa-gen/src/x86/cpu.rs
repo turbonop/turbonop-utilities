@@ -109,9 +109,18 @@ impl CpuData {
             ));
         }
         let names: [(&str, Vec<String>); 3] = [
-            ("feature", features.iter().map(|f| camel(&f.name, "Amd")).collect()),
-            ("ISA set", sets.iter().map(|(n, _)| camel(n, "Amd")).collect()),
-            ("CPU model", models.iter().map(|(n, _, _)| camel(n, "I")).collect()),
+            (
+                "feature",
+                features.iter().map(|f| camel(&f.name, "Amd")).collect(),
+            ),
+            (
+                "ISA set",
+                sets.iter().map(|(n, _)| camel(n, "Amd")).collect(),
+            ),
+            (
+                "CPU model",
+                models.iter().map(|(n, _, _)| camel(n, "I")).collect(),
+            ),
         ];
         for (kind, list) in &names {
             let mut seen = std::collections::HashSet::new();
@@ -282,7 +291,9 @@ impl CpuData {
             writeln!(out, "    {name:?},").unwrap();
         }
         out.push_str("];\n\n");
-        out.push_str("/// Each ISA set's alternatives: the feature sets any one of which it needs.\n");
+        out.push_str(
+            "/// Each ISA set's alternatives: the feature sets any one of which it needs.\n",
+        );
         writeln!(
             out,
             "pub(crate) static ISA_SET_ALTERNATIVES: [&[[u64; {fw}]]; {}] = [",
@@ -368,7 +379,8 @@ pub fn camel(name: &str, prefix: &str) -> String {
         if part.is_empty() {
             continue;
         }
-        if s.ends_with(|c: char| c.is_ascii_digit()) && part.starts_with(|c: char| c.is_ascii_digit())
+        if s.ends_with(|c: char| c.is_ascii_digit())
+            && part.starts_with(|c: char| c.is_ascii_digit())
         {
             s.push('_');
         }

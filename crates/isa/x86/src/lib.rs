@@ -17,6 +17,39 @@
 //! `push`), and its [`Flags`]; [`EncodedInstruction::written_registers`] is the
 //! complete set of registers it may write, as a [`RegisterSet`]. The data comes
 //! from `tables/access.rules` and is checked against Intel XED.
+//!
+//! # CPUs
+//!
+//! [`decode`] decodes for the default [`Features`]: every instruction of
+//! the 16-, 32-, and 64-bit modes from the 8086 to APX, AVX10.2, AMX, and
+//! AMD's (3DNow!, XOP, FMA4, TBM, SEV-SNP), as `dumpbin` decodes them,
+//! and the ones `dumpbin` doesn't know (`ud0`, `ud1`, `salc`, `mcommit`,
+//! Knights Landing's and Knights Mill's). [`decode_with`] decodes for an
+//! [`X86`]: a mode and a CPU's [`Features`], from a [`CpuModel`] (the
+//! 8086, 80186, 80286, 80386, 80486, Pentium, P6, Pentium 4, the x86-64
+//! psABI's levels v1 to v4, and Intel XED's chip models) or named.
+//! An instruction the CPU doesn't have is [`DecodeError::Unsupported`],
+//! or what the same bytes are on it:
+//!
+//! - the 8086: `0F` is `pop cs`, `60`-`6F` are `70`-`7F`, `C0`/`C1` and
+//!   `C8`/`C9` are `C2`/`C3` and `CA`/`CB`, `F1` is `lock`, and `64`-`67`
+//!   aren't prefixes (Ken Shirriff's analysis of its microcode; NASM);
+//! - the 80286's `loadall286` (`0F 05`) and the 80386's `loadall` (`0F
+//!   07`), `umov` (`0F 10`-`13`, 80386 and 80486), the 80386 B0's `ibts`
+//!   and `xbts`, the early 80486's `cmpxchg` at `0F A6`/`A7` (NASM's
+//!   instruction table, BSD-licensed);
+//! - `ud0` without a ModRM byte before the Pentium 4 and on Atom (XED);
+//! - an F3 or F2 form the CPU lacks is the form without the prefix
+//!   (`lzcnt` is `rep bsr`, `endbr64` a `nop`);
+//! - VIA PadLock (XED) and Cyrix's system-management and debugging
+//!   instructions (NASM), off by default: the default decodes their bytes
+//!   as `ibts`/`xbts`, VMX, MMX, and the `0F 38`/`0F 3A` maps.
+//!
+//! Every form belongs to one of Intel XED's ISA sets ([`IsaSet`],
+//! [`EncodedInstruction::isa_set`]), checked against XED's for every
+//! sample of the tests; `tables/isa-sets.txt` says which features each
+//! needs, from XED's CPUID data, and `tables/cpus.txt` which features each
+//! model has, from XED's chip models (`tools/x86/xedisa.py` writes both).
 
 #![no_std]
 #![warn(missing_docs)]

@@ -10,8 +10,8 @@ use turbonop_isa::{
 
 use crate::decode::Config;
 use crate::{
-    EncodedInstruction, Features, Encoding, Memory, Mnemonic, Mode, Operand, Register, RegisterClass,
-    RegisterSet, prefix,
+    EncodedInstruction, Encoding, Features, Memory, Mnemonic, Mode, Operand, Register,
+    RegisterClass, RegisterSet, prefix,
 };
 
 /// The x86 decoder, in a mode (16-, 32-, or 64-bit code), for a CPU with

@@ -139,9 +139,10 @@ impl EncodedInstruction {
         let e = &crate::tables::ENTRIES[usize::from(self.form)];
         // (An APX form's ND is its own: each form has one value of it.)
         let nd_or_nf = e.nd == 2 || self.apx & apx::NF != 0;
-        let variant =
-            crate::decode::isa_variant(e, u16::from(self.vector_length), nd_or_nf);
-        crate::IsaSet::from_index(crate::tables::ISA_ROWS[usize::from(e.isa & crate::spec::ISA_ROW)][variant])
+        let variant = crate::decode::isa_variant(e, u16::from(self.vector_length), nd_or_nf);
+        crate::IsaSet::from_index(
+            crate::tables::ISA_ROWS[usize::from(e.isa & crate::spec::ISA_ROW)][variant],
+        )
     }
 
     /// How it is encoded.

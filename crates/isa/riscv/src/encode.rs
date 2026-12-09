@@ -73,7 +73,8 @@ impl Rules for RiscV {
 
     #[inline]
     fn tables(&self, opcode: u16) -> Option<(&'static turbonop_tablegen::Target, u16)> {
-        (usize::from(opcode) < tables::TARGET.instructions.len()).then_some((&tables::TARGET, opcode))
+        (usize::from(opcode) < tables::TARGET.instructions.len())
+            .then_some((&tables::TARGET, opcode))
     }
 
     #[inline]
@@ -216,7 +217,7 @@ impl Encode for RiscV {
     /// Zca, on).
     fn padding(&self, _: &(), out: &mut [u8]) -> Result<(), EncodeError> {
         let compressed = self.features.has(crate::feature_ids::ZCA);
-        if out.len() % 2 != 0 || (out.len() % 4 != 0 && !compressed) {
+        if !out.len().is_multiple_of(2) || (!out.len().is_multiple_of(4) && !compressed) {
             return Err(EncodeError::Unsupported);
         }
         let (words, rest) = out.as_chunks_mut::<4>();
@@ -290,19 +291,23 @@ impl RiscV {
                         .and_then(|c| t.classes.get(usize::from(c)))
                         .map(|c| c.file);
                     ops[k] = match (kind.decode, file) {
-                        (turbonop_tablegen::Decode::RegSingle(n), Some(file)) => {
-                            u8::try_from(n).ok().map(|n| MachineOperand::Register(Reg::new(file, n)))
+                        (turbonop_tablegen::Decode::RegSingle(n), Some(file)) => u8::try_from(n)
+                            .ok()
+                            .map(|n| MachineOperand::Register(Reg::new(file, n))),
+                        (turbonop_tablegen::Decode::Fixed(v), _) => {
+                            Some(MachineOperand::Immediate(v))
                         }
-                        (turbonop_tablegen::Decode::Fixed(v), _) => Some(MachineOperand::Immediate(v)),
                         _ => None,
                     };
                 }
             }
             let mut operands = [MachineOperand::Immediate(0); turbonop_tablegen::MAX_OPERANDS];
             let mut numbers = [Operand::Imm(0); turbonop_tablegen::MAX_OPERANDS];
-            if !ops[..n].iter().zip(&mut operands).all(|(o, slot)| {
-                o.map(|o| *slot = o).is_some()
-            }) {
+            if !ops[..n]
+                .iter()
+                .zip(&mut operands)
+                .all(|(o, slot)| o.map(|o| *slot = o).is_some())
+            {
                 continue;
             }
             let Ok(c) = MachineInstruction::new(Opcode(u.from), &operands[..n]) else {
@@ -322,13 +327,11 @@ impl RiscV {
                 // (A reference's value isn't known: its checks are the
                 // encoder's.)
                 let on_reference = match *check {
-                    turbonop_tablegen::Check::ImmFits(a, _) | turbonop_tablegen::Check::Imm(a, _) => {
-                        Some(usize::from(a)) == reference
-                    }
+                    turbonop_tablegen::Check::ImmFits(a, _)
+                    | turbonop_tablegen::Check::Imm(a, _) => Some(usize::from(a)) == reference,
                     _ => false,
                 };
-                on_reference
-                    || turbonop_tablegen::passes(t, numbers, core::slice::from_ref(check))
+                on_reference || turbonop_tablegen::passes(t, numbers, core::slice::from_ref(check))
             });
             if passes {
                 return Some(c);

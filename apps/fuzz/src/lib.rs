@@ -987,7 +987,14 @@ fn round_trip<I: turbonop_isa::Encode<Context = ()>>(isa: &I, bytes: &[u8], at: 
         .encode(&(), &m, at, &Numeric, &mut out, |_| {})
         .unwrap_or_else(|e| panic!("{:02x?} doesn't encode back: {e}", I::bytes(&i)));
     assert_eq!(I::bytes(&e), I::bytes(&i), "{m:?} encodes to other bytes");
-    let _ = isa.encode(&(), &m, at.wrapping_add(0x10_0000), &Numeric, &mut out, |_| {});
+    let _ = isa.encode(
+        &(),
+        &m,
+        at.wrapping_add(0x10_0000),
+        &Numeric,
+        &mut out,
+        |_| {},
+    );
     let _ = isa.encode(&(), &m, at, &turbonop_isa::Unresolved, &mut out, |_| {});
 }
 
@@ -1054,9 +1061,11 @@ fn tablegen_encode(data: &[u8], _: &Scratch) {
             continue;
         };
         let ops: Vec<turbonop_riscv::MachineOperand> = rest
-            .chunks_exact(9)
+            .as_chunks::<9>()
+            .0
+            .iter()
             .map(|c| {
-                let v = i64::from_le_bytes(c[1..9].try_into().unwrap_or_default());
+                let v = i64::from_le_bytes([c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]]);
                 match c[0] % 4 {
                     0 => turbonop_riscv::MachineOperand::Register(turbonop_riscv::Reg::new(
                         c[1] % 4,
@@ -1064,10 +1073,12 @@ fn tablegen_encode(data: &[u8], _: &Scratch) {
                     )),
                     1 => turbonop_riscv::MachineOperand::Immediate(v % 4096),
                     2 => turbonop_riscv::MachineOperand::Immediate(v),
-                    _ => turbonop_riscv::MachineOperand::Reference(turbonop_isa::Reference::address(
-                        turbonop_isa::Referent::Image,
-                        0x1000_0000 + v % 0x1000,
-                    )),
+                    _ => {
+                        turbonop_riscv::MachineOperand::Reference(turbonop_isa::Reference::address(
+                            turbonop_isa::Referent::Image,
+                            0x1000_0000 + v % 0x1000,
+                        ))
+                    }
                 }
             })
             .collect();
@@ -1077,9 +1088,16 @@ fn tablegen_encode(data: &[u8], _: &Scratch) {
         let mut out = [0u8; 4];
         if let Ok(e) = isa.encode(&(), &m, 0x1000_0000, &Numeric, &mut out, |_| {}) {
             let back = isa.machine_instruction(&(), &e, 0x1000_0000, &Numeric);
-            assert_eq!(back.canonical(), m.canonical(), "{m:?} decodes back as {back:?}");
+            assert_eq!(
+                back.canonical(),
+                m.canonical(),
+                "{m:?} decodes back as {back:?}"
+            );
         }
-        let _ = m.with_operand(usize::from(chunk[0] % 4), turbonop_riscv::MachineOperand::Immediate(1));
+        let _ = m.with_operand(
+            usize::from(chunk[0] % 4),
+            turbonop_riscv::MachineOperand::Immediate(1),
+        );
     }
 }
 

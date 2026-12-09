@@ -73,7 +73,8 @@ impl Rules for LoongArch {
 
     #[inline]
     fn tables(&self, opcode: u16) -> Option<(&'static turbonop_tablegen::Target, u16)> {
-        (usize::from(opcode) < tables::TARGET.instructions.len()).then_some((&tables::TARGET, opcode))
+        (usize::from(opcode) < tables::TARGET.instructions.len())
+            .then_some((&tables::TARGET, opcode))
     }
 
     #[inline]

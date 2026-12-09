@@ -23,8 +23,8 @@ pub use turbonop_isa::EncodeError;
 use turbonop_isa::{Fixup, Part, Reference, Relation, Resolver, Symbolizer};
 
 use crate::{
-    ANDI16, Decode, Inst, Instruction, Kind, MAX_OPERANDS, MOVEP, Operand, PcRelative, Reg,
-    Target, decode_operands_into, in_class, redecode_skipping,
+    ANDI16, Decode, Inst, Instruction, Kind, MAX_OPERANDS, MOVEP, Operand, PcRelative, Reg, Target,
+    decode_operands_into, in_class, redecode_skipping,
 };
 
 /// An operand of a machine instruction: a register, an immediate, or a
@@ -182,14 +182,17 @@ impl Address {
     /// reach (a region's: another region); [`EncodeError::Misaligned`]: an
     /// address computed exactly isn't a multiple of its scale;
     /// [`EncodeError::InvalidOperands`]: a part the field can't hold.
-    pub fn value(self, place: u64, target: u64, part: Part, operand: u8) -> Result<i64, EncodeError> {
+    pub fn value(
+        self,
+        place: u64,
+        target: u64,
+        part: Part,
+        operand: u8,
+    ) -> Result<i64, EncodeError> {
         let out = EncodeError::OutOfRange { operand };
         match (self, part) {
             (Address::Relative { bias, wrap32 }, Part::Whole) => {
-                let v = target
-                    .wrapping_sub(place)
-                    .cast_signed()
-                    .wrapping_sub(bias);
+                let v = target.wrapping_sub(place).cast_signed().wrapping_sub(bias);
                 #[allow(clippy::cast_possible_truncation)] // (Its low 32 bits.)
                 Ok(if wrap32 { i64::from(v as i32) } else { v })
             }
@@ -284,11 +287,9 @@ pub fn computed_value(a: Address, v: i64, kind: &Kind) -> i64 {
 /// The bits a field's pieces cover, in the word.
 #[must_use]
 pub fn word_mask(fields: &[(u8, u8, u8)]) -> u64 {
-    fields
-        .iter()
-        .fold(0, |m, &(at, _, len)| {
-            m | mask(u32::from(len)).checked_shl(u32::from(at)).unwrap_or(0)
-        })
+    fields.iter().fold(0, |m, &(at, _, len)| {
+        m | mask(u32::from(len)).checked_shl(u32::from(at)).unwrap_or(0)
+    })
 }
 
 /// `word` with field value `f` placed in `fields` (their bits cleared
@@ -426,7 +427,7 @@ pub fn invert(
             }
             let at = c.order.iter().position(|&n| n == r.n).ok_or(bad)? as u64;
             if matches!(kind.decode, Decode::RegSelect(_)) {
-                (at % 32) << 5 | at / 32
+                ((at % 32) << 5) | (at / 32)
             } else {
                 at
             }
@@ -808,7 +809,9 @@ pub fn machine_instruction<R: Rules + ?Sized, S: Symbolizer + ?Sized>(
         let r = match rules.address(opcode, k) {
             Some(a) => {
                 let target = a.target(place, v);
-                let mut r = symbols.number(at, v).unwrap_or_else(|| symbols.address(target));
+                let mut r = symbols
+                    .number(at, v)
+                    .unwrap_or_else(|| symbols.address(target));
                 if let Address::Computed(pc) = a
                     && pc.align == 12
                     && r.part == Part::Whole
@@ -930,7 +933,10 @@ pub fn with_operand<R: Rules + ?Sized>(
 ) -> Result<MachineInstruction, EncodeError> {
     let mut ops = operands(rules, m);
     let n = usize::from(ops.len);
-    *ops.ops.get_mut(k).filter(|_| k < n).ok_or(EncodeError::InvalidOperands)? = o;
+    *ops.ops
+        .get_mut(k)
+        .filter(|_| k < n)
+        .ok_or(EncodeError::InvalidOperands)? = o;
     let mut out = new(rules, m.opcode, &ops)?;
     let choices = m.word ^ canonical_word(rules, m)?;
     let keep = out.word ^ choices;
@@ -941,7 +947,10 @@ pub fn with_operand<R: Rules + ?Sized>(
 }
 
 /// The canonical word of `m`'s operands (its reference's field 0).
-fn canonical_word<R: Rules + ?Sized>(rules: &R, m: &MachineInstruction) -> Result<u64, EncodeError> {
+fn canonical_word<R: Rules + ?Sized>(
+    rules: &R,
+    m: &MachineInstruction,
+) -> Result<u64, EncodeError> {
     let skip = m.reference().map(|r| r.0);
     let i = rules.operands(m.opcode, m.word, skip);
     rules.encode_operands(m.opcode, i.operands(), skip)
@@ -1034,7 +1043,12 @@ pub fn encode<R: Rules + ?Sized, V: Resolver + ?Sized, F: FnMut(Fixup<R::Field>)
     if choices != 0 {
         let keep = canonical ^ choices;
         let same = rules.operands(opcode, keep, skip);
-        if same.operands().iter().zip(ops).enumerate().all(|(k, (a, b))| skip == Some(k) || a == b)
+        if same
+            .operands()
+            .iter()
+            .zip(ops)
+            .enumerate()
+            .all(|(k, (a, b))| skip == Some(k) || a == b)
             && (skip.is_some() || decodes_as(rules, opcode, keep, size, ops))
         {
             word = keep;
@@ -1103,7 +1117,13 @@ fn choose(free: u64) -> impl Iterator<Item = u64> {
 
 /// Whether `word` decodes, in the rules' configuration, as `opcode` with
 /// `ops`.
-fn decodes_as<R: Rules + ?Sized>(rules: &R, opcode: u16, word: u64, size: u8, ops: &[Operand]) -> bool {
+fn decodes_as<R: Rules + ?Sized>(
+    rules: &R,
+    opcode: u16,
+    word: u64,
+    size: u8,
+    ops: &[Operand],
+) -> bool {
     rules
         .decode(word, size)
         .is_some_and(|(o, i)| o == opcode && i.operands() == ops)
@@ -1192,11 +1212,9 @@ pub fn patch<R: Rules + ?Sized>(
         .representative(fixup.field)
         .ok_or(EncodeError::InvalidOperands)?;
     let size = usize::from(rules.size(opcode));
-    let bytes = bytes
-        .get_mut(..size)
-        .ok_or(EncodeError::Truncated {
-            needed: u32::try_from(size).unwrap_or(8),
-        })?;
+    let bytes = bytes.get_mut(..size).ok_or(EncodeError::Truncated {
+        needed: u32::try_from(size).unwrap_or(8),
+    })?;
     let operand = fixup.operand;
     let (t, index) = rules.tables(opcode).ok_or(EncodeError::InvalidOperands)?;
     let op = t
@@ -1210,7 +1228,11 @@ pub fn patch<R: Rules + ?Sized>(
         .ok_or(EncodeError::InvalidOperands)?;
     let r = &fixup.reference;
     let v = match rules.address(opcode, k) {
-        Some(a) => computed_value(a, a.value(place, value.cast_unsigned(), r.part, operand)?, kind),
+        Some(a) => computed_value(
+            a,
+            a.value(place, value.cast_unsigned(), r.part, operand)?,
+            kind,
+        ),
         None => match r.part {
             Part::PcRelativeLow(_) => pc_relative_low(value, kind),
             part => part_value(part, value, kind, operand)?,
@@ -1258,8 +1280,7 @@ pub fn same_field<R: Rules + ?Sized>(rules: &R, a: (u16, usize), b: (u16, usize)
 pub fn available(t: &Target, index: u16, features: &crate::Features) -> bool {
     t.instructions.get(usize::from(index)).is_some_and(|inst| {
         features.satisfies(t, inst.pred)
-            && t
-                .spaces
+            && t.spaces
                 .get(usize::from(inst.space))
                 .is_none_or(|&p| features.satisfies(t, p))
     })

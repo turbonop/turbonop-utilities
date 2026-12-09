@@ -85,7 +85,8 @@ impl Rules for PowerPc {
 
     #[inline]
     fn tables(&self, opcode: u16) -> Option<(&'static turbonop_tablegen::Target, u16)> {
-        (usize::from(opcode) < tables::TARGET.instructions.len()).then_some((&tables::TARGET, opcode))
+        (usize::from(opcode) < tables::TARGET.instructions.len())
+            .then_some((&tables::TARGET, opcode))
     }
 
     #[inline]
@@ -96,8 +97,12 @@ impl Rules for PowerPc {
     fn decode(&self, word: u64, size: u8) -> Option<(u16, Instruction)> {
         let mut bytes = [0u8; 8];
         self.put(word, size, &mut bytes);
-        let i = crate::decode(bytes.get(..usize::from(size))?, self.big_endian, &self.features)
-            .ok()?;
+        let i = crate::decode(
+            bytes.get(..usize::from(size))?,
+            self.big_endian,
+            &self.features,
+        )
+        .ok()?;
         (i.size() == size).then(|| (i.opcode().0, i.decoded()))
     }
 

@@ -94,7 +94,9 @@ where
             continue;
         }
         *n += 1;
-        let m = isa.machine_instruction(&(), &i, PLACE, &Numeric).canonical_form();
+        let m = isa
+            .machine_instruction(&(), &i, PLACE, &Numeric)
+            .canonical_form();
         let mut out = [0u8; 16];
         let ours = match isa.encode(&(), &m, PLACE, &Numeric, &mut out, |_| {}) {
             Ok(e) => hex(I::bytes(&e)),
@@ -152,7 +154,13 @@ fn main() {
                 features: turbonop_powerpc::Features::standard(true),
                 big_endian: big,
             };
-            let order = |w: u32| if big { w.to_be_bytes() } else { w.to_le_bytes() };
+            let order = |w: u32| {
+                if big {
+                    w.to_be_bytes()
+                } else {
+                    w.to_le_bytes()
+                }
+            };
             let prefixed = (&mut random).take(4_000_000).map(|r| {
                 let r = r & 0x03FF_FFFF_FFFF_FFFF | 0x0400_0000_0000_0000;
                 let mut b = order((r >> 32) as u32).to_vec();
@@ -161,7 +169,10 @@ fn main() {
             });
             sample(
                 &isa,
-                words.iter().map(|w| order(*w as u32).to_vec()).chain(prefixed),
+                words
+                    .iter()
+                    .map(|w| order(*w as u32).to_vec())
+                    .chain(prefixed),
                 per,
             );
         }

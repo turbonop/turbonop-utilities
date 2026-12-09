@@ -59,10 +59,10 @@ mod isa;
 
 pub use encode::{Field, MachineInstruction};
 pub use isa::{Mips, Register, Syntax};
-pub use turbonop_tablegen::encode::{MachineOperand, MachineOperands};
 pub use micromips::{groups, operand_names};
 pub use tables::feature_ids;
 pub use turbonop_isa::DecodeError;
+pub use turbonop_tablegen::encode::{MachineOperand, MachineOperands};
 pub use turbonop_tablegen::{Inst, Op, Operand, Reg};
 
 turbonop_tablegen::numbers!();

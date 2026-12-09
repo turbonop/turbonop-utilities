@@ -58,7 +58,9 @@ enum Order {
     Little,
     Big,
     /// microMIPS's: two halfwords, the high first, each so ordered.
-    Halves { big: bool },
+    Halves {
+        big: bool,
+    },
 }
 
 fn bytes_of(order: Order, w: u64, size: usize) -> Vec<u8> {
@@ -72,7 +74,13 @@ fn bytes_of(order: Order, w: u64, size: usize) -> Vec<u8> {
         Order::Little => (w as u32).to_le_bytes().to_vec(),
         Order::Big => (w as u32).to_be_bytes().to_vec(),
         Order::Halves { big } => {
-            let half = |h: u16| if big { h.to_be_bytes() } else { h.to_le_bytes() };
+            let half = |h: u16| {
+                if big {
+                    h.to_be_bytes()
+                } else {
+                    h.to_le_bytes()
+                }
+            };
             let (a, b) = (half((w >> 16) as u16), half(w as u16));
             vec![a[0], a[1], b[0], b[1]]
         }
@@ -144,8 +152,14 @@ where
 {
     let c = m.canonical_form();
     let mut out = [0u8; 16];
-    let e = isa.encode(&(), &c, PLACE, &Numeric, &mut out, |_| {}).ok()?;
-    Some(isa.machine_instruction(&(), &e, PLACE, &Numeric).canonical_form() == c)
+    let e = isa
+        .encode(&(), &c, PLACE, &Numeric, &mut out, |_| {})
+        .ok()?;
+    Some(
+        isa.machine_instruction(&(), &e, PLACE, &Numeric)
+            .canonical_form()
+            == c,
+    )
 }
 
 /// A machine instruction's canonical form (each crate's `canonical`).
@@ -171,8 +185,14 @@ canonical!(
 );
 
 /// Runs every `stride`th word from `start`, on `threads` threads.
-fn run<I: Encode<Context = ()>>(isa: &I, order: Order, prefixed: bool, stride: u64, start: u64, threads: usize)
-where
+fn run<I: Encode<Context = ()>>(
+    isa: &I,
+    order: Order,
+    prefixed: bool,
+    stride: u64,
+    start: u64,
+    threads: usize,
+) where
     I::MachineInstruction: Canonical,
 {
     let counts = Counts::default();
@@ -194,7 +214,9 @@ where
                         // (A PowerPC prefix, primary opcode 1: with a few
                         // suffixes.)
                         if prefixed && w >> 26 == 1 {
-                            for suffix in [0u64, 0x3860_0000, 0xE800_0000, 0xFFFF_FFFF, w ^ 0x5A5A_5A5A] {
+                            for suffix in
+                                [0u64, 0x3860_0000, 0xE800_0000, 0xFFFF_FFFF, w ^ 0x5A5A_5A5A]
+                            {
                                 let word = w << 32 | (suffix & 0xFFFF_FFFF);
                                 check(isa, &bytes_of(order, word, 8), word, &counts, &mut mine);
                             }
@@ -238,10 +260,14 @@ fn main() {
         eprintln!("usage: tablegen_roundtrip_all <configuration> [stride] [start] [threads]");
         std::process::exit(2);
     };
-    let number = |k: usize, default: u64| args.get(k).and_then(|a| a.parse().ok()).unwrap_or(default);
+    let number =
+        |k: usize, default: u64| args.get(k).and_then(|a| a.parse().ok()).unwrap_or(default);
     let stride = number(1, 1).max(1);
     let start = number(2, 0);
-    let threads = number(3, std::thread::available_parallelism().map_or(1, |n| n.get() as u64)) as usize;
+    let threads = number(
+        3,
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u64),
+    ) as usize;
     let mips = |flags: u32, mips64: bool, big: bool| turbonop_mips::Mips {
         features: turbonop_mips::Features::from_elf(flags, mips64),
         big_endian: big,
@@ -298,7 +324,11 @@ fn main() {
             };
             run(
                 &mips(flags, mips64, big),
-                if halves { Order::Halves { big } } else { order(big) },
+                if halves {
+                    Order::Halves { big }
+                } else {
+                    order(big)
+                },
                 false,
                 stride,
                 start,

@@ -207,7 +207,12 @@ impl Mips {
             Some(k) => (DEXT_DINS[k].1, k == 1),
             None => return Err(EncodeError::InvalidOperands),
         };
-        let [Operand::Reg(rt), Operand::Reg(rs), Operand::Imm(pos), Operand::Imm(size)] = *ops
+        let [
+            Operand::Reg(rt),
+            Operand::Reg(rs),
+            Operand::Imm(pos),
+            Operand::Imm(size),
+        ] = *ops
         else {
             return Err(EncodeError::InvalidOperands);
         };
@@ -342,8 +347,12 @@ impl Rules for Mips {
         let micro = self.features.has(feature_ids::MICROMIPS);
         let mut bytes = [0u8; 4];
         self.put(if micro { MICROMIPS } else { 0 }, word, size, &mut bytes);
-        let i = crate::decode(bytes.get(..usize::from(size))?, self.big_endian, &self.features)
-            .ok()?;
+        let i = crate::decode(
+            bytes.get(..usize::from(size))?,
+            self.big_endian,
+            &self.features,
+        )
+        .ok()?;
         (i.size() == size).then(|| (i.opcode().0, i.decoded()))
     }
 
@@ -516,7 +525,7 @@ impl Encode for Mips {
     /// bytes left.
     fn padding(&self, _: &(), out: &mut [u8]) -> Result<(), EncodeError> {
         let micro = self.features.has(feature_ids::MICROMIPS);
-        if out.len() % 2 != 0 || (out.len() % 4 != 0 && !micro) {
+        if !out.len().is_multiple_of(2) || (!out.len().is_multiple_of(4) && !micro) {
             return Err(EncodeError::Unsupported);
         }
         let (words, rest) = out.as_chunks_mut::<4>();

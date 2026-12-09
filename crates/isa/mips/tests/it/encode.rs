@@ -12,7 +12,7 @@ use turbonop_isa::{
     SymbolId, Unresolved,
 };
 use turbonop_mips::{
-    Features, Field, MachineInstruction, MachineOperand as M, Opcode, Reg, opcodes, r, Mips,
+    Features, Field, MachineInstruction, MachineOperand as M, Mips, Opcode, Reg, opcodes, r,
 };
 
 /// Where words are decoded, and where `moved` moves them (in the same
@@ -46,7 +46,9 @@ fn canonical(isa: &Mips, m: &MachineInstruction) -> Result<(), Mismatch> {
     let e = isa
         .encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
         .map_err(Mismatch::Encode)?;
-    let back = isa.machine_instruction(&(), &e, PLACE, &Numeric).canonical();
+    let back = isa
+        .machine_instruction(&(), &e, PLACE, &Numeric)
+        .canonical();
     if back == m {
         Ok(())
     } else {
@@ -61,7 +63,13 @@ fn canonical(isa: &Mips, m: &MachineInstruction) -> Result<(), Mismatch> {
 fn bytes(isa: &Mips, w: u32) -> [u8; 4] {
     #[allow(clippy::cast_possible_truncation)]
     let (high, low) = ((w >> 16) as u16, w as u16);
-    let half = |h: u16| if isa.big_endian { h.to_be_bytes() } else { h.to_le_bytes() };
+    let half = |h: u16| {
+        if isa.big_endian {
+            h.to_be_bytes()
+        } else {
+            h.to_le_bytes()
+        }
+    };
     let (a, b) = (half(high), half(low));
     [a[0], a[1], b[0], b[1]]
 }
@@ -77,7 +85,9 @@ fn round_trips(isa: &Mips, words: impl Iterator<Item = u32>) -> (u64, BTreeMap<S
             continue;
         };
         decoded += 1;
-        let exact = testing::exact(isa, &(), &bytes, PLACE).err().map(|e| ("exact", e));
+        let exact = testing::exact(isa, &(), &bytes, PLACE)
+            .err()
+            .map(|e| ("exact", e));
         let moved = match testing::moved(isa, &(), &bytes, PLACE, MOVED) {
             Err(Mismatch::Encode(EncodeError::OutOfRange { .. })) | Ok(()) => None,
             Err(e) => Some(("moved", e)),
@@ -143,7 +153,8 @@ fn sampled_words() {
 fn every_micromips_halfword() {
     for (name, flags) in [("micromips", 0x7200_0000), ("micromipsr6", 0x9200_0000)] {
         for big in [true, false] {
-            let words = (0..=0xFFFFu32).flat_map(|h| [0u32, 0x1234, 0xFFFF, 0x8001].map(|l| h << 16 | l));
+            let words =
+                (0..=0xFFFFu32).flat_map(|h| [0u32, 0x1234, 0xFFFF, 0x8001].map(|l| h << 16 | l));
             check(
                 &format!("{name} {}", if big { "be" } else { "le" }),
                 &mips(flags, false, big),
@@ -162,14 +173,18 @@ const AT: u64 = 0x40_1000;
 /// itself, and its fixups say where its references' bits are.
 fn built(isa: &Mips, cases: &[&[u8]]) {
     for bytes in cases {
-        let i = isa.decode(&(), bytes, AT).unwrap_or_else(|e| panic!("{bytes:02x?}: {e}"));
+        let i = isa
+            .decode(&(), bytes, AT)
+            .unwrap_or_else(|e| panic!("{bytes:02x?}: {e}"));
         let decoded = isa.machine_instruction(&(), &i, AT, &Numeric);
         let ops = decoded.operands();
         let hand = MachineInstruction::new(decoded.opcode(), &ops)
             .unwrap_or_else(|e| panic!("{decoded:?}: {e}"));
         assert_eq!(hand, decoded.canonical(), "{bytes:02x?}");
         let mut out = [0u8; 4];
-        let e = isa.encode(&(), &hand, AT, &Numeric, &mut out, |_| {}).unwrap();
+        let e = isa
+            .encode(&(), &hand, AT, &Numeric, &mut out, |_| {})
+            .unwrap();
         assert_eq!(e.bytes(), *bytes, "{hand:?}");
         testing::canonical(isa, &(), &hand, AT).unwrap_or_else(|e| panic!("{hand:?}: {e}"));
         testing::fixups(isa, &(), &hand, AT).unwrap_or_else(|e| panic!("{hand:?}: {e}"));
@@ -277,16 +292,41 @@ fn encode_with<R: Resolver>(
 fn references() {
     let isa = mips(0x7000_0000, false, false);
     let symbol = Reference::address(Referent::Symbol(SymbolId(9)), 0);
-    let hi = symbol.part(Part::Bits { shift: 16, width: 16, adjusted: true, checked: false });
-    let lo = symbol.part(Part::Bits { shift: 0, width: 16, adjusted: false, checked: false });
+    let hi = symbol.part(Part::Bits {
+        shift: 16,
+        width: 16,
+        adjusted: true,
+        checked: false,
+    });
+    let lo = symbol.part(Part::Bits {
+        shift: 0,
+        width: 16,
+        adjusted: false,
+        checked: false,
+    });
     let field = |i: MachineInstruction| encode_with(&isa, &i, &Unresolved).unwrap().1[0].field;
-    assert_eq!(field(m(opcodes::LUI, &[g(2), M::Reference(hi)])), Field::Upper16);
-    assert_eq!(field(m(opcodes::ADDIU, &[g(2), g(2), M::Reference(lo)])), Field::Low16);
-    assert_eq!(field(m(opcodes::JAL, &[M::Reference(symbol)])), Field::Jump26);
-    assert_eq!(field(m(opcodes::BEQ, &[g(2), g(3), M::Reference(symbol)])), Field::Branch16);
+    assert_eq!(
+        field(m(opcodes::LUI, &[g(2), M::Reference(hi)])),
+        Field::Upper16
+    );
+    assert_eq!(
+        field(m(opcodes::ADDIU, &[g(2), g(2), M::Reference(lo)])),
+        Field::Low16
+    );
+    assert_eq!(
+        field(m(opcodes::JAL, &[M::Reference(symbol)])),
+        Field::Jump26
+    );
+    assert_eq!(
+        field(m(opcodes::BEQ, &[g(2), g(3), M::Reference(symbol)])),
+        Field::Branch16
+    );
     // A jump out of its delay slot's region.
     let far = m(opcodes::J, &[M::Reference(image(0x2000_0000))]);
-    assert_eq!(encode_with(&isa, &far, &Numeric).err(), Some(EncodeError::OutOfRange { operand: 0 }));
+    assert_eq!(
+        encode_with(&isa, &far, &Numeric).err(),
+        Some(EncodeError::OutOfRange { operand: 0 })
+    );
     // `%hi` resolved: rounded for `%lo`'s sign.
     struct Known;
     impl Resolver for Known {
@@ -297,7 +337,8 @@ fn references() {
             }
         }
     }
-    let (bytes, _) = encode_with(&isa, &m(opcodes::LUI, &[g(2), M::Reference(hi)]), &Known).unwrap();
+    let (bytes, _) =
+        encode_with(&isa, &m(opcodes::LUI, &[g(2), M::Reference(hi)]), &Known).unwrap();
     assert_eq!(bytes, [0x35, 0x12, 0x02, 0x3c]);
 }
 
@@ -311,22 +352,37 @@ fn errors() {
         Some(EncodeError::OutOfRange { operand: 2 })
     );
     assert_eq!(
-        new(opcodes::DEXT, &[g(2), g(3), M::Immediate(40), M::Immediate(40)]).err(),
+        new(
+            opcodes::DEXT,
+            &[g(2), g(3), M::Immediate(40), M::Immediate(40)]
+        )
+        .err(),
         Some(EncodeError::OutOfRange { operand: 2 })
     );
     // microMIPS's in MIPS code, and the reverse; Release 6's removed
     // instructions.
     let micro = m(opcodes::micromips::ADDIU_MM, &[g(2), g(3), M::Immediate(1)]);
-    assert_eq!(encode_with(&isa, &micro, &Numeric).err(), Some(EncodeError::Unsupported));
+    assert_eq!(
+        encode_with(&isa, &micro, &Numeric).err(),
+        Some(EncodeError::Unsupported)
+    );
     let r6 = mips(0x9000_0000, false, true);
     let bovc = m(opcodes::BOVC, &[g(3), g(2), M::Reference(image(AT + 20))]);
-    assert_eq!(encode_with(&isa, &bovc, &Numeric).err(), Some(EncodeError::Unsupported));
+    assert_eq!(
+        encode_with(&isa, &bovc, &Numeric).err(),
+        Some(EncodeError::Unsupported)
+    );
     assert!(encode_with(&r6, &bovc, &Numeric).is_ok());
     // `bovc` with rs below rt is `beqc`'s encoding.
     let not_bovc = m(opcodes::BOVC, &[g(2), g(3), M::Reference(image(AT + 20))]);
-    assert_eq!(encode_with(&r6, &not_bovc, &Numeric).err(), Some(EncodeError::InvalidOperands));
+    assert_eq!(
+        encode_with(&r6, &not_bovc, &Numeric).err(),
+        Some(EncodeError::InvalidOperands)
+    );
     let mut pad = [0u8; 6];
-    mips(0x7200_0000, false, true).padding(&(), &mut pad).unwrap();
+    mips(0x7200_0000, false, true)
+        .padding(&(), &mut pad)
+        .unwrap();
     assert_eq!(pad, [0, 0, 0, 0, 0x0c, 0x00]);
     assert!(isa.padding(&(), &mut [0u8; 2]).is_err());
     assert_eq!(isa.lengths(&(), &bovc), Lengths::exactly(4));
@@ -349,14 +405,19 @@ fn no_panic() {
         M::Reference(image(0).part(Part::Page)),
     ];
     let mut built = 0;
-    for (isa, first) in [(mips(0x9000_0000, true, true), 0u16), (mips(0x9200_0000, false, false), 0x8000)] {
+    for (isa, first) in [
+        (mips(0x9000_0000, true, true), 0u16),
+        (mips(0x9200_0000, false, false), 0x8000),
+    ] {
         for opcode in first..u16::MAX {
             let Some(o) = Opcode::from_index(opcode) else {
                 break;
             };
             for n in 0..=4usize {
                 for seed in 0..kinds.len() {
-                    let ops: Vec<M> = (0..n).map(|k| kinds[(seed + k * 3) % kinds.len()]).collect();
+                    let ops: Vec<M> = (0..n)
+                        .map(|k| kinds[(seed + k * 3) % kinds.len()])
+                        .collect();
                     if let Ok(i) = MachineInstruction::new(o, &ops) {
                         built += 1;
                         let mut out = [0u8; 4];

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use turbonop_isa::testing::{self, Mismatch};
 use turbonop_isa::{
     Encode, EncodeError, Fixup, Isa, Label, Lengths, Numeric, Part, Reference, Referent, Resolver,
-    SymbolId, Symbolizer, Unresolved,
+    SymbolId, Unresolved,
 };
 use turbonop_riscv::{
     Features, Field, MachineInstruction, MachineOperand as M, Opcode, RiscV, opcodes, x,
@@ -35,7 +35,9 @@ fn canonical(isa: &RiscV, m: &MachineInstruction) -> Result<(), Mismatch> {
     let e = isa
         .encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
         .map_err(Mismatch::Encode)?;
-    let back = isa.machine_instruction(&(), &e, PLACE, &Numeric).canonical();
+    let back = isa
+        .machine_instruction(&(), &e, PLACE, &Numeric)
+        .canonical();
     if back == m {
         Ok(())
     } else {
@@ -58,7 +60,9 @@ fn round_trips(isa: &RiscV, words: impl Iterator<Item = u32>) -> (u64, BTreeMap<
             continue;
         };
         decoded += 1;
-        let exact = testing::exact(isa, &(), &bytes, PLACE).err().map(|e| ("exact", e));
+        let exact = testing::exact(isa, &(), &bytes, PLACE)
+            .err()
+            .map(|e| ("exact", e));
         let moved = match testing::moved(isa, &(), &bytes, PLACE, MOVED) {
             Err(Mismatch::Encode(EncodeError::OutOfRange { .. })) | Ok(()) => None,
             Err(e) => Some(("moved", e)),
@@ -125,7 +129,7 @@ fn sampled_words() {
             let w = x as u32;
             w | 3
         });
-        let strided = (0..=u32::MAX / 4099).map(|k| k * 4099 | 3);
+        let strided = (0..=u32::MAX / 4099).map(|k| (k * 4099) | 3);
         check(
             if rv64 { "rv64" } else { "rv32" },
             &rv(rv64),
@@ -178,10 +182,22 @@ fn encode_with<R: Resolver>(
 fn built_by_hand() {
     let isa = rv(true);
     let cases: Vec<(MachineInstruction, &[u8])> = vec![
-        (m(opcodes::ADD, &[r(10), r(11), r(12)]), &[0x33, 0x85, 0xc5, 0x00]),
-        (m(opcodes::ADDI, &[r(10), r(11), M::Immediate(-1)]), &[0x13, 0x85, 0xf5, 0xff]),
-        (m(opcodes::LUI, &[r(10), M::Immediate(0x12345)]), &[0x37, 0x55, 0x34, 0x12]),
-        (m(opcodes::SW, &[r(11), r(10), M::Immediate(8)]), &[0x23, 0x24, 0xb5, 0x00]),
+        (
+            m(opcodes::ADD, &[r(10), r(11), r(12)]),
+            &[0x33, 0x85, 0xc5, 0x00],
+        ),
+        (
+            m(opcodes::ADDI, &[r(10), r(11), M::Immediate(-1)]),
+            &[0x13, 0x85, 0xf5, 0xff],
+        ),
+        (
+            m(opcodes::LUI, &[r(10), M::Immediate(0x12345)]),
+            &[0x37, 0x55, 0x34, 0x12],
+        ),
+        (
+            m(opcodes::SW, &[r(11), r(10), M::Immediate(8)]),
+            &[0x23, 0x24, 0xb5, 0x00],
+        ),
         (
             m(opcodes::BEQ, &[r(10), r(11), M::Reference(image(AT + 16))]),
             &[0x63, 0x08, 0xb5, 0x00],
@@ -194,22 +210,49 @@ fn built_by_hand() {
             m(opcodes::AUIPC, &[r(10), M::Reference(image(AT + 0x3000))]),
             &[0x17, 0x35, 0x00, 0x00],
         ),
-        (m(opcodes::C_ADDI, &[r(10), r(10), M::Immediate(1)]), &[0x05, 0x05]),
-        (m(opcodes::C_J, &[M::Reference(image(AT + 8))]), &[0x21, 0xa0]),
+        (
+            m(opcodes::C_ADDI, &[r(10), r(10), M::Immediate(1)]),
+            &[0x05, 0x05],
+        ),
+        (
+            m(opcodes::C_J, &[M::Reference(image(AT + 8))]),
+            &[0x21, 0xa0],
+        ),
         (
             m(opcodes::C_BEQZ, &[r(10), M::Reference(image(AT - 4))]),
             &[0x75, 0xdd],
         ),
         (
-            m(opcodes::VADD_VV, &[v(1), v(2), v(3), M::Register(turbonop_riscv::Reg::NONE)]),
+            m(
+                opcodes::VADD_VV,
+                &[v(1), v(2), v(3), M::Register(turbonop_riscv::Reg::NONE)],
+            ),
             &[0xd7, 0x80, 0x21, 0x02],
         ),
-        (m(opcodes::VADD_VV, &[v(1), v(2), v(3), v(0)]), &[0xd7, 0x80, 0x21, 0x00]),
-        (m(opcodes::CSRRW, &[r(10), M::Immediate(0x300), r(11)]), &[0x73, 0x95, 0x05, 0x30]),
-        (m(opcodes::FADD_D, &[f(10), f(11), f(12), M::Immediate(1)]), &[0x53, 0x95, 0xc5, 0x02]),
-        (m(opcodes::SLLI, &[r(10), r(11), M::Immediate(63)]), &[0x13, 0x95, 0xf5, 0x03]),
-        (m(opcodes::C_LUI, &[r(10), M::Immediate(0xfffe1)]), &[0x05, 0x75]),
-        (m(opcodes::C_ADDI16SP, &[r(2), r(2), M::Immediate(-64)]), &[0x39, 0x71]),
+        (
+            m(opcodes::VADD_VV, &[v(1), v(2), v(3), v(0)]),
+            &[0xd7, 0x80, 0x21, 0x00],
+        ),
+        (
+            m(opcodes::CSRRW, &[r(10), M::Immediate(0x300), r(11)]),
+            &[0x73, 0x95, 0x05, 0x30],
+        ),
+        (
+            m(opcodes::FADD_D, &[f(10), f(11), f(12), M::Immediate(1)]),
+            &[0x53, 0x95, 0xc5, 0x02],
+        ),
+        (
+            m(opcodes::SLLI, &[r(10), r(11), M::Immediate(63)]),
+            &[0x13, 0x95, 0xf5, 0x03],
+        ),
+        (
+            m(opcodes::C_LUI, &[r(10), M::Immediate(0xfffe1)]),
+            &[0x05, 0x75],
+        ),
+        (
+            m(opcodes::C_ADDI16SP, &[r(2), r(2), M::Immediate(-64)]),
+            &[0x39, 0x71],
+        ),
     ];
     for (i, bytes) in &cases {
         let (encoded, _) = encode_with(&isa, i, &Numeric).unwrap_or_else(|e| panic!("{i:?}: {e}"));
@@ -254,9 +297,15 @@ fn references() {
     let (_, fixups) = encode_with(&isa, &addi, &Unresolved).unwrap();
     assert_eq!(fixups[0].field, Field::LowI);
     let sw = m(opcodes::SW, &[r(11), r(10), M::Reference(lo)]);
-    assert_eq!(encode_with(&isa, &sw, &Unresolved).unwrap().1[0].field, Field::LowS);
+    assert_eq!(
+        encode_with(&isa, &sw, &Unresolved).unwrap().1[0].field,
+        Field::LowS
+    );
     let beq = m(opcodes::BEQ, &[r(10), r(11), M::Reference(symbol)]);
-    assert_eq!(encode_with(&isa, &beq, &Unresolved).unwrap().1[0].field, Field::Branch);
+    assert_eq!(
+        encode_with(&isa, &beq, &Unresolved).unwrap().1[0].field,
+        Field::Branch
+    );
     let c_j = m(opcodes::C_J, &[M::Reference(symbol)]);
     assert_eq!(
         encode_with(&isa, &c_j, &Unresolved).unwrap().1[0].field,
@@ -299,15 +348,23 @@ fn references() {
     assert_eq!(fixups.len(), 1);
     // Patched: as encoded.
     let (mut bytes, fixups) = encode_with(&isa, &addi, &Unresolved).unwrap();
-    isa.patch(&fixups[0], AT, 0x1234_6000 - (AT.cast_signed() - 8), &mut bytes)
-        .unwrap();
+    isa.patch(
+        &fixups[0],
+        AT,
+        0x1234_6000 - (AT.cast_signed() - 8),
+        &mut bytes,
+    )
+    .unwrap();
     assert_eq!(bytes, encode_with(&isa, &want, &Numeric).unwrap().0);
 
     // `auipc` with `%pcrel_hi` (its 20 bits, rounded) and exactly.
     let auipc = m(opcodes::AUIPC, &[r(10), M::Reference(hi)]);
     let (bytes, _) = encode_with(&isa, &auipc, &Known).unwrap();
     let want = ((0x1234_6000 - AT.cast_signed()) >> 12) & 0xFFFFF;
-    assert_eq!(u32::from_le_bytes(bytes.try_into().unwrap()) >> 12, u32::try_from(want).unwrap());
+    assert_eq!(
+        u32::from_le_bytes(bytes.try_into().unwrap()) >> 12,
+        u32::try_from(want).unwrap()
+    );
     let exact = m(opcodes::AUIPC, &[r(10), M::Reference(image(AT + 0x123))]);
     assert_eq!(
         encode_with(&isa, &exact, &Numeric),
@@ -339,17 +396,27 @@ fn errors() {
         new(opcodes::ADD, &[r(10), f(11), r(12)]).err(),
         Some(EncodeError::InvalidOperands)
     );
-    assert_eq!(new(opcodes::ADD, &[r(10), r(11)]).err(), Some(EncodeError::InvalidOperands));
+    assert_eq!(
+        new(opcodes::ADD, &[r(10), r(11)]).err(),
+        Some(EncodeError::InvalidOperands)
+    );
     assert_eq!(
         new(opcodes::C_ADDI, &[r(10), r(11), M::Immediate(1)]).err(),
         Some(EncodeError::InvalidOperands)
     );
     assert_eq!(
-        new(opcodes::ADDI, &[r(10), M::Reference(image(0)), M::Reference(image(0))]).err(),
+        new(
+            opcodes::ADDI,
+            &[r(10), M::Reference(image(0)), M::Reference(image(0))]
+        )
+        .err(),
         Some(EncodeError::InvalidOperands)
     );
     // A branch out of reach.
-    let far = m(opcodes::BEQ, &[r(10), r(11), M::Reference(image(AT + 0x10_0000))]);
+    let far = m(
+        opcodes::BEQ,
+        &[r(10), r(11), M::Reference(image(AT + 0x10_0000))],
+    );
     assert_eq!(
         encode_with(&isa, &far, &Numeric).err(),
         Some(EncodeError::OutOfRange { operand: 2 })
@@ -358,14 +425,25 @@ fn errors() {
     let shift = m(opcodes::SLLI, &[r(10), r(11), M::Immediate(63)]);
     assert!(encode_with(&rv32, &shift, &Numeric).is_err());
     let ld = m(opcodes::LD, &[r(10), r(11), M::Immediate(0)]);
-    assert_eq!(encode_with(&rv32, &ld, &Numeric).err(), Some(EncodeError::Unsupported));
+    assert_eq!(
+        encode_with(&rv32, &ld, &Numeric).err(),
+        Some(EncodeError::Unsupported)
+    );
     // Decoded as another: `c.addi x0, 0` is `c.nop`'s encoding... and
     // `c.nop` itself encodes.
     assert!(encode_with(&isa, &m(opcodes::C_NOP, &[]), &Numeric).is_ok());
     // Too little room.
     let mut out = [0u8; 2];
     assert_eq!(
-        isa.encode(&(), &m(opcodes::ADD, &[r(1), r(2), r(3)]), AT, &Numeric, &mut out, |_| {}).err(),
+        isa.encode(
+            &(),
+            &m(opcodes::ADD, &[r(1), r(2), r(3)]),
+            AT,
+            &Numeric,
+            &mut out,
+            |_| {}
+        )
+        .err(),
         Some(EncodeError::Truncated { needed: 4 })
     );
     // Padding and lengths.
@@ -373,7 +451,10 @@ fn errors() {
     isa.padding(&(), &mut pad).unwrap();
     assert_eq!(pad, [0x13, 0, 0, 0, 0x01, 0]);
     assert!(isa.padding(&(), &mut [0u8; 3]).is_err());
-    assert_eq!(isa.lengths(&(), &m(opcodes::C_NOP, &[])), Lengths::exactly(2));
+    assert_eq!(
+        isa.lengths(&(), &m(opcodes::C_NOP, &[])),
+        Lengths::exactly(2)
+    );
 }
 
 /// `compress` inverts the uncompress table: each full form whose operands
@@ -382,15 +463,36 @@ fn errors() {
 fn compress() {
     let isa = rv(true);
     let c = |i: MachineInstruction| isa.compress(&i).map(|c| c.opcode());
-    assert_eq!(c(m(opcodes::ADDI, &[r(10), r(10), M::Immediate(1)])), Some(opcodes::C_ADDI));
-    assert_eq!(c(m(opcodes::ADDI, &[r(10), r(0), M::Immediate(5)])), Some(opcodes::C_LI));
+    assert_eq!(
+        c(m(opcodes::ADDI, &[r(10), r(10), M::Immediate(1)])),
+        Some(opcodes::C_ADDI)
+    );
+    assert_eq!(
+        c(m(opcodes::ADDI, &[r(10), r(0), M::Immediate(5)])),
+        Some(opcodes::C_LI)
+    );
     assert_eq!(c(m(opcodes::ADDI, &[r(10), r(11), M::Immediate(1)])), None);
-    assert_eq!(c(m(opcodes::ADD, &[r(10), r(10), r(11)])), Some(opcodes::C_ADD));
-    assert_eq!(c(m(opcodes::ADDI, &[r(10), r(11), M::Immediate(0)])), Some(opcodes::C_MV));
-    assert_eq!(c(m(opcodes::JAL, &[r(0), M::Reference(image(AT + 8))])), Some(opcodes::C_J));
-    assert_eq!(c(m(opcodes::LW, &[r(10), r(11), M::Immediate(8)])), Some(opcodes::C_LW));
+    assert_eq!(
+        c(m(opcodes::ADD, &[r(10), r(10), r(11)])),
+        Some(opcodes::C_ADD)
+    );
+    assert_eq!(
+        c(m(opcodes::ADDI, &[r(10), r(11), M::Immediate(0)])),
+        Some(opcodes::C_MV)
+    );
+    assert_eq!(
+        c(m(opcodes::JAL, &[r(0), M::Reference(image(AT + 8))])),
+        Some(opcodes::C_J)
+    );
+    assert_eq!(
+        c(m(opcodes::LW, &[r(10), r(11), M::Immediate(8)])),
+        Some(opcodes::C_LW)
+    );
     assert_eq!(c(m(opcodes::LW, &[r(10), r(11), M::Immediate(2)])), None);
-    assert_eq!(c(m(opcodes::C_ADDI, &[r(10), r(10), M::Immediate(1)])), None);
+    assert_eq!(
+        c(m(opcodes::C_ADDI, &[r(10), r(10), M::Immediate(1)])),
+        None
+    );
     // Every compressed instruction's full form compresses back to it (or
     // to another that uncompresses to the same).
     for w in (0..=0xFFFFu32).filter(|w| w & 3 != 3) {
@@ -423,11 +525,17 @@ fn compress() {
                 .collect();
             m(full.opcode(), &ops)
         };
-        let c = isa.compress(&full_m).unwrap_or_else(|| panic!("{w:04x}: {full_m:?}"));
+        let c = isa
+            .compress(&full_m)
+            .unwrap_or_else(|| panic!("{w:04x}: {full_m:?}"));
         let e = isa.encode(&(), &c, AT, &Numeric, &mut out, |_| {}).unwrap();
         let back = turbonop_riscv::uncompress(&e, &isa.features).unwrap();
         assert_eq!(back.opcode(), full.opcode(), "{w:04x}");
-        assert_eq!(back.decoded().operands(), full.decoded().operands(), "{w:04x}");
+        assert_eq!(
+            back.decoded().operands(),
+            full.decoded().operands(),
+            "{w:04x}"
+        );
     }
 }
 
@@ -456,7 +564,9 @@ fn no_panic() {
         };
         for n in 0..=4usize {
             for seed in 0..kinds.len() {
-                let ops: Vec<M> = (0..n).map(|k| kinds[(seed + k * 3) % kinds.len()]).collect();
+                let ops: Vec<M> = (0..n)
+                    .map(|k| kinds[(seed + k * 3) % kinds.len()])
+                    .collect();
                 if let Ok(i) = MachineInstruction::new(o, &ops) {
                     built += 1;
                     let mut out = [0u8; 4];

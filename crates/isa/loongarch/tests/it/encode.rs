@@ -35,7 +35,9 @@ fn canonical(isa: &LoongArch, m: &MachineInstruction) -> Result<(), Mismatch> {
     let e = isa
         .encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
         .map_err(Mismatch::Encode)?;
-    let back = isa.machine_instruction(&(), &e, PLACE, &Numeric).canonical();
+    let back = isa
+        .machine_instruction(&(), &e, PLACE, &Numeric)
+        .canonical();
     if back == m {
         Ok(())
     } else {
@@ -48,7 +50,10 @@ fn canonical(isa: &LoongArch, m: &MachineInstruction) -> Result<(), Mismatch> {
 
 /// Round trips of `words`: how many decoded, and the failures by kind and
 /// opcode (a few words of each).
-fn round_trips(isa: &LoongArch, words: impl Iterator<Item = u32>) -> (u64, BTreeMap<String, Vec<u32>>) {
+fn round_trips(
+    isa: &LoongArch,
+    words: impl Iterator<Item = u32>,
+) -> (u64, BTreeMap<String, Vec<u32>>) {
     let mut decoded = 0;
     let mut failures: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for w in words {
@@ -57,7 +62,9 @@ fn round_trips(isa: &LoongArch, words: impl Iterator<Item = u32>) -> (u64, BTree
             continue;
         };
         decoded += 1;
-        let exact = testing::exact(isa, &(), &bytes, PLACE).err().map(|e| ("exact", e));
+        let exact = testing::exact(isa, &(), &bytes, PLACE)
+            .err()
+            .map(|e| ("exact", e));
         let moved = match testing::moved(isa, &(), &bytes, PLACE, MOVED) {
             Err(Mismatch::Encode(EncodeError::OutOfRange { .. })) | Ok(()) => None,
             Err(e) => Some(("moved", e)),
@@ -148,35 +155,91 @@ fn built_by_hand() {
     let page = image((AT & !0xFFF) + 0x3000).part(Part::Page);
     let cases: Vec<(MachineInstruction, u32)> = vec![
         (m(opcodes::ADD_D, &[g(4), g(5), g(6)]), 0x0010_98a4),
-        (m(opcodes::ADDI_D, &[g(4), g(5), M::Immediate(-1)]), 0x02ff_fca4),
-        (m(opcodes::LU12I_W, &[g(4), M::Immediate(0x12345)]), 0x1424_68a4),
-        (m(opcodes::ORI, &[g(4), g(5), M::Immediate(0xFFF)]), 0x03bf_fca4),
-        (m(opcodes::LD_D, &[g(4), g(5), M::Immediate(8)]), 0x28c0_20a4),
-        (m(opcodes::BEQ, &[g(4), g(5), M::Reference(image(AT + 16))]), 0x5800_1085),
-        (m(opcodes::BEQZ, &[g(4), M::Reference(image(AT - 8))]), 0x43ff_f89f),
-        (m(opcodes::B, &[M::Reference(image(AT + 0x100))]), 0x5001_0000),
-        (m(opcodes::BL, &[M::Reference(image(AT + 0x100))]), 0x5401_0000),
-        (m(opcodes::PCADDI, &[g(4), M::Reference(image(AT + 16))]), 0x1800_0084),
-        (m(opcodes::PCALAU12I, &[g(4), M::Reference(page)]), 0x1a00_0064),
-        (m(opcodes::PCADDU18I, &[g(1), M::Reference(image(AT + (1 << 18)))]), 0x1e00_0021),
-        (m(opcodes::JIRL, &[g(0), g(1), M::Immediate(0)]), 0x4c00_0020),
-        (m(opcodes::LU32I_D, &[g(4), g(4), M::Immediate(-1)]), 0x17ff_ffe4),
-        (m(opcodes::LU52I_D, &[g(4), g(4), M::Immediate(0x123)]), 0x0304_8c84),
         (
-            m(opcodes::BCEQZ, &[M::Register(Reg::new(FCC, 1)), M::Reference(image(AT + 8))]),
+            m(opcodes::ADDI_D, &[g(4), g(5), M::Immediate(-1)]),
+            0x02ff_fca4,
+        ),
+        (
+            m(opcodes::LU12I_W, &[g(4), M::Immediate(0x12345)]),
+            0x1424_68a4,
+        ),
+        (
+            m(opcodes::ORI, &[g(4), g(5), M::Immediate(0xFFF)]),
+            0x03bf_fca4,
+        ),
+        (
+            m(opcodes::LD_D, &[g(4), g(5), M::Immediate(8)]),
+            0x28c0_20a4,
+        ),
+        (
+            m(opcodes::BEQ, &[g(4), g(5), M::Reference(image(AT + 16))]),
+            0x5800_1085,
+        ),
+        (
+            m(opcodes::BEQZ, &[g(4), M::Reference(image(AT - 8))]),
+            0x43ff_f89f,
+        ),
+        (
+            m(opcodes::B, &[M::Reference(image(AT + 0x100))]),
+            0x5001_0000,
+        ),
+        (
+            m(opcodes::BL, &[M::Reference(image(AT + 0x100))]),
+            0x5401_0000,
+        ),
+        (
+            m(opcodes::PCADDI, &[g(4), M::Reference(image(AT + 16))]),
+            0x1800_0084,
+        ),
+        (
+            m(opcodes::PCALAU12I, &[g(4), M::Reference(page)]),
+            0x1a00_0064,
+        ),
+        (
+            m(
+                opcodes::PCADDU18I,
+                &[g(1), M::Reference(image(AT + (1 << 18)))],
+            ),
+            0x1e00_0021,
+        ),
+        (
+            m(opcodes::JIRL, &[g(0), g(1), M::Immediate(0)]),
+            0x4c00_0020,
+        ),
+        (
+            m(opcodes::LU32I_D, &[g(4), g(4), M::Immediate(-1)]),
+            0x17ff_ffe4,
+        ),
+        (
+            m(opcodes::LU52I_D, &[g(4), g(4), M::Immediate(0x123)]),
+            0x0304_8c84,
+        ),
+        (
+            m(
+                opcodes::BCEQZ,
+                &[M::Register(Reg::new(FCC, 1)), M::Reference(image(AT + 8))],
+            ),
             0x4800_0820,
         ),
         (
             m(
                 opcodes::VADD_B,
-                &[M::Register(Reg::new(VR, 0)), M::Register(Reg::new(VR, 1)), M::Register(Reg::new(VR, 2))],
+                &[
+                    M::Register(Reg::new(VR, 0)),
+                    M::Register(Reg::new(VR, 1)),
+                    M::Register(Reg::new(VR, 2)),
+                ],
             ),
             0x700a_0820,
         ),
         (
             m(
                 opcodes::FADD_D,
-                &[M::Register(Reg::new(F, 0)), M::Register(Reg::new(F, 1)), M::Register(Reg::new(F, 2))],
+                &[
+                    M::Register(Reg::new(F, 0)),
+                    M::Register(Reg::new(F, 1)),
+                    M::Register(Reg::new(F, 2)),
+                ],
             ),
             0x0101_0820,
         ),
@@ -196,23 +259,75 @@ fn references() {
     let isa = la(true);
     let symbol = Reference::address(Referent::Symbol(SymbolId(3)), 0);
     let field = |i: MachineInstruction| encode_with(&isa, &i, &Unresolved).unwrap().1[0].field;
-    assert_eq!(field(m(opcodes::PCALAU12I, &[g(4), M::Reference(symbol.part(Part::Page))])), Field::PcPage20);
     assert_eq!(
-        field(m(opcodes::ADDI_D, &[g(4), g(4), M::Reference(symbol.part(Part::PageOffset))])),
+        field(m(
+            opcodes::PCALAU12I,
+            &[g(4), M::Reference(symbol.part(Part::Page))]
+        )),
+        Field::PcPage20
+    );
+    assert_eq!(
+        field(m(
+            opcodes::ADDI_D,
+            &[g(4), g(4), M::Reference(symbol.part(Part::PageOffset))]
+        )),
         Field::Immediate12
     );
-    let hi20 = Part::Bits { shift: 12, width: 20, adjusted: false, checked: false };
-    assert_eq!(field(m(opcodes::LU12I_W, &[g(4), M::Reference(symbol.part(hi20))])), Field::Immediate20);
-    let lo12 = Part::Bits { shift: 0, width: 12, adjusted: false, checked: false };
-    assert_eq!(field(m(opcodes::ORI, &[g(4), g(4), M::Reference(symbol.part(lo12))])), Field::Unsigned12);
-    assert_eq!(field(m(opcodes::BL, &[M::Reference(symbol)])), Field::Branch26);
-    assert_eq!(field(m(opcodes::BEQZ, &[g(4), M::Reference(symbol)])), Field::Branch21);
-    assert_eq!(field(m(opcodes::BEQ, &[g(4), g(5), M::Reference(symbol)])), Field::Branch16);
+    let hi20 = Part::Bits {
+        shift: 12,
+        width: 20,
+        adjusted: false,
+        checked: false,
+    };
+    assert_eq!(
+        field(m(
+            opcodes::LU12I_W,
+            &[g(4), M::Reference(symbol.part(hi20))]
+        )),
+        Field::Immediate20
+    );
+    let lo12 = Part::Bits {
+        shift: 0,
+        width: 12,
+        adjusted: false,
+        checked: false,
+    };
+    assert_eq!(
+        field(m(
+            opcodes::ORI,
+            &[g(4), g(4), M::Reference(symbol.part(lo12))]
+        )),
+        Field::Unsigned12
+    );
+    assert_eq!(
+        field(m(opcodes::BL, &[M::Reference(symbol)])),
+        Field::Branch26
+    );
+    assert_eq!(
+        field(m(opcodes::BEQZ, &[g(4), M::Reference(symbol)])),
+        Field::Branch21
+    );
+    assert_eq!(
+        field(m(opcodes::BEQ, &[g(4), g(5), M::Reference(symbol)])),
+        Field::Branch16
+    );
     // `pcalau12i` holds a page, not an address.
-    let whole = m(opcodes::PCALAU12I, &[g(4), M::Reference(image(AT + 0x3000))]);
-    assert_eq!(encode_with(&isa, &whole, &Numeric).map(|e| e.0), Ok(0x1a00_0064));
-    let bad = m(opcodes::PCALAU12I, &[g(4), M::Reference(image(AT + 0x3004))]);
-    assert_eq!(encode_with(&isa, &bad, &Numeric).err(), Some(EncodeError::Misaligned { operand: 1 }));
+    let whole = m(
+        opcodes::PCALAU12I,
+        &[g(4), M::Reference(image(AT + 0x3000))],
+    );
+    assert_eq!(
+        encode_with(&isa, &whole, &Numeric).map(|e| e.0),
+        Ok(0x1a00_0064)
+    );
+    let bad = m(
+        opcodes::PCALAU12I,
+        &[g(4), M::Reference(image(AT + 0x3004))],
+    );
+    assert_eq!(
+        encode_with(&isa, &bad, &Numeric).err(),
+        Some(EncodeError::Misaligned { operand: 1 })
+    );
     // A page offset, resolved: its low 12 bits, sign-extended for `addi.d`.
     struct Known;
     impl Resolver for Known {
@@ -223,9 +338,15 @@ fn references() {
             }
         }
     }
-    let addi = m(opcodes::ADDI_D, &[g(4), g(4), M::Reference(symbol.part(Part::PageOffset))]);
+    let addi = m(
+        opcodes::ADDI_D,
+        &[g(4), g(4), M::Reference(symbol.part(Part::PageOffset))],
+    );
     let want = m(opcodes::ADDI_D, &[g(4), g(4), M::Immediate(-8)]);
-    assert_eq!(encode_with(&isa, &addi, &Known).unwrap().0, encode_with(&isa, &want, &Numeric).unwrap().0);
+    assert_eq!(
+        encode_with(&isa, &addi, &Known).unwrap().0,
+        encode_with(&isa, &want, &Numeric).unwrap().0
+    );
 }
 
 /// What can't be built or encoded, said so.
@@ -242,11 +363,23 @@ fn errors() {
         new(opcodes::BEQ, &[g(4), g(5), M::Immediate(2)]).err(),
         Some(EncodeError::Misaligned { operand: 2 })
     );
-    assert_eq!(new(opcodes::ADD_D, &[g(4), g(5)]).err(), Some(EncodeError::InvalidOperands));
-    let far = m(opcodes::BEQ, &[g(4), g(5), M::Reference(image(AT + 0x4_0000))]);
-    assert_eq!(encode_with(&isa, &far, &Numeric).err(), Some(EncodeError::OutOfRange { operand: 2 }));
+    assert_eq!(
+        new(opcodes::ADD_D, &[g(4), g(5)]).err(),
+        Some(EncodeError::InvalidOperands)
+    );
+    let far = m(
+        opcodes::BEQ,
+        &[g(4), g(5), M::Reference(image(AT + 0x4_0000))],
+    );
+    assert_eq!(
+        encode_with(&isa, &far, &Numeric).err(),
+        Some(EncodeError::OutOfRange { operand: 2 })
+    );
     let ld = m(opcodes::LD_D, &[g(4), g(5), M::Immediate(8)]);
-    assert_eq!(encode_with(&la32, &ld, &Numeric).err(), Some(EncodeError::Unsupported));
+    assert_eq!(
+        encode_with(&la32, &ld, &Numeric).err(),
+        Some(EncodeError::Unsupported)
+    );
     let mut pad = [0u8; 8];
     isa.padding(&(), &mut pad).unwrap();
     assert_eq!(pad, [0, 0, 0x40, 0x03, 0, 0, 0x40, 0x03]);
@@ -278,7 +411,9 @@ fn no_panic() {
         };
         for n in 0..=4usize {
             for seed in 0..kinds.len() {
-                let ops: Vec<M> = (0..n).map(|k| kinds[(seed + k * 3) % kinds.len()]).collect();
+                let ops: Vec<M> = (0..n)
+                    .map(|k| kinds[(seed + k * 3) % kinds.len()])
+                    .collect();
                 if let Ok(i) = MachineInstruction::new(o, &ops) {
                     built += 1;
                     let mut out = [0u8; 4];

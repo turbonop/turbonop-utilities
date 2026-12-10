@@ -144,14 +144,24 @@ fn analyze_one(
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let data: &[u8] = &map;
     let name = path.display().to_string();
-    // Each member's name and data.
+    // Each member's name and data (a thin library's from their files).
+    let thin: Vec<msvc::Thin>;
     let (names, datas): (Vec<Vec<u8>>, Vec<&[u8]>) = if turbonop_archive::Archive::is_archive(data)
     {
         let archive = turbonop_archive::Archive::parse(data).map_err(|e| format!("{name}: {e}"))?;
         if archive.is_thin() {
-            return Err(format!("{name}: a thin archive (not yet read)"));
+            thin = archive
+                .files()
+                .map(|m| msvc::open_thin(&name, &m))
+                .collect::<Result<_, _>>()?;
+            archive
+                .files()
+                .zip(&thin)
+                .map(|(m, t)| (m.name.to_vec(), t.bytes()))
+                .unzip()
+        } else {
+            archive.files().map(|m| (m.name.to_vec(), m.data)).unzip()
         }
-        archive.files().map(|m| (m.name.to_vec(), m.data)).unzip()
     } else {
         // An object on its own: a library of one.
         let file = path

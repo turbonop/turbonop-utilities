@@ -591,7 +591,9 @@ fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, String
                 && ordinals.get(&m.header_offset).copied().unwrap_or(0) == ordinal
         })
         .ok_or_else(|| format!("{name}: not in its library"))?;
-    Object::parse(m.data).map_err(|e| format!("{name}: {e:?}"))
+    let data = crate::resolve::member_bytes(&archive, library, &m)
+        .map_err(|e| format!("{name}: {}", e.message))?;
+    Object::parse(data).map_err(|e| format!("{name}: {e:?}"))
 }
 
 /// The image `out`'s imported DLLs (the import directory's, then the
@@ -2171,7 +2173,10 @@ pub fn relink(
                 }
             }
             if taken {
-                members.push((name, key, ordinal, m.data, at));
+                // (A thin library's member from its own file.)
+                let data = crate::resolve::member_bytes(&archive, p, &m)
+                    .map_err(|e| format!("{name}: {}", e.message))?;
+                members.push((name, key, ordinal, data, at));
             }
         }
         // (Each one parsed and hashed, on every core.)

@@ -405,7 +405,13 @@ does, and its atoms stay. The linkers' own (`.init_array`, `.ctors`,
   through untouched (the library still links).
 - **`/EXTRACT`** of a member of a folded library gives the object without
   the COMDATs that moved to a synthesized member.
-- **Thin libraries** (`/llvmlibthin`) aren't written.
+- **Thin libraries** (`/llvmlibthin`) are read but not written. A thin
+  library names its members' files (against its own directory) instead of
+  holding them; turbonop-lib reads each member from its file, in both
+  personalities, so a thin library can be listed, extracted from, remade
+  as a regular library, or compacted. Neither tool does this: `lib.exe`
+  can't read a thin library (LNK1107), and `llvm-lib` crashes on one. A
+  member's file missing is the missing input's error (LNK1181).
 - **`/DEBUG:FASTLINK` and incremental linking** were checked on small
   programs only (`tools/turbonop-lib/incremental/run.py`: x64, x86, ARM64),
   not on large ones. link.exe 14.52's incremental relink can fail after a

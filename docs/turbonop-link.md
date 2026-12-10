@@ -34,6 +34,13 @@ as the rest of this repository is.
   what needs its output, and everything else (native objects, libraries,
   the PDB's types from native objects) goes on meanwhile.
 - **No PGO in the first version.**
+- **Thin libraries** (`!<thin>`, as `llvm-lib /llvmlibthin` writes them,
+  and Chromium builds every library) are read as lld-link reads them:
+  each member from its file, named against the library's directory, and
+  the link is the one the regular library of those members gives. (link.exe
+  can't read them: LNK1107.) A member's file missing is LNK1181, and stops
+  the link. Incremental relinks never trust a thin library's time stamp:
+  its members change without it, so they are hashed each time.
 - **Incremental linking:** `/INCREMENTAL` is accepted and ignored, as
   lld-link does, for now. The plan is a real incremental link for debug
   builds, proven equivalent to a full link by a tester and a fuzzer

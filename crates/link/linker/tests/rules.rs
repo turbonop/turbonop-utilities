@@ -8139,3 +8139,134 @@ fn the_subsystem_version_is_link_exes() {
     assert_eq!(link("POSIX"), (none.clone(), "0.0".into(), "19.90".into()));
     assert_eq!(link("BOOT_APPLICATION"), (none, "0.0".into(), "1.0".into()));
 }
+
+/// A thin library (as `llvm-lib /llvmlibthin` writes one: `!<thin>`, a GNU
+/// index of big-endian header offsets, a `//` table of the names, then a
+/// header for each member, its file's size and no data) of `members`, each
+/// a file's name against the library's directory and the names it
+/// defines; the files are `dir`'s.
+fn thin_archive(dir: &Path, at: &str, members: &[(&str, &[&str])]) -> Vec<u8> {
+    let base = dir.join(at);
+    let base = base.parent().unwrap();
+    let header = |name: &str, fields: [&str; 4], size: usize| {
+        let [date, uid, gid, mode] = fields;
+        format!("{name:<16}{date:<12}{uid:<6}{gid:<6}{mode:<8}{size:<10}`\n").into_bytes()
+    };
+    let pad = |n: usize| n + (n & 1);
+    let symbols: Vec<(usize, &str)> = members
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, names))| names.iter().map(move |n| (i, *n)))
+        .collect();
+    let index_size =
+        4 + 4 * symbols.len() + symbols.iter().map(|(_, n)| n.len() + 1).sum::<usize>();
+    let mut table = String::new();
+    let mut names = Vec::new();
+    for (file, _) in members {
+        names.push(format!("/{}", table.len()));
+        table.push_str(file);
+        table.push_str("/\n");
+    }
+    let first = 8 + 60 + pad(index_size) + 60 + pad(table.len());
+    let offsets: Vec<u32> = (0..members.len()).map(|i| n32(first + 60 * i)).collect();
+    let mut a = b"!<thin>\n".to_vec();
+    a.extend(header("/", ["0", "0", "0", "0"], index_size));
+    a.extend_from_slice(&n32(symbols.len()).to_be_bytes());
+    for (i, _) in &symbols {
+        a.extend_from_slice(&offsets[*i].to_be_bytes());
+    }
+    for (_, n) in &symbols {
+        a.extend_from_slice(n.as_bytes());
+        a.push(0);
+    }
+    if a.len() % 2 == 1 {
+        a.push(b'\n');
+    }
+    a.extend(header("//", ["", "", "", ""], table.len()));
+    a.extend_from_slice(table.as_bytes());
+    if a.len() % 2 == 1 {
+        a.push(b'\n');
+    }
+    for ((file, _), name) in members.iter().zip(&names) {
+        let size = std::fs::metadata(base.join(file)).unwrap().len();
+        a.extend(header(
+            name,
+            ["0", "0", "0", "644"],
+            usize::try_from(size).unwrap(),
+        ));
+    }
+    a
+}
+
+/// A thin library's members are read from their files (named against the
+/// library's directory): its link is the regular library's, and so with
+/// `/WHOLEARCHIVE`; a member's file gone is LNK1181.
+#[test]
+fn a_thin_library_links_as_its_members() {
+    let dir = scratch("thin");
+    std::fs::create_dir_all(dir.join("o")).unwrap();
+    std::fs::create_dir_all(dir.join("l")).unwrap();
+    // `main` calls f and g; h is defined but not wanted.
+    let main = object(
+        &[0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4), (6, 2, 4)],
+        &[Sym("main", 1), Sym("f", 0), Sym("g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let h = object(&[0x90, 0xC3], &[], &[Sym("h", 1)]);
+    let files = [("f", defining("f")), ("g", defining("g")), ("h", h)];
+    for (n, data) in &files {
+        std::fs::write(dir.join(format!("o/{n}.obj")), data).unwrap();
+    }
+    let members: [(&str, &[&str]); 3] = [
+        ("../o/f.obj", &["f"]),
+        ("../o/g.obj", &["g"]),
+        ("../o/h.obj", &["h"]),
+    ];
+    std::fs::write(
+        dir.join("l/thin.lib"),
+        thin_archive(&dir, "l/thin.lib", &members),
+    )
+    .unwrap();
+    let regular: Vec<(&str, Vec<u8>, &[&str])> = files
+        .iter()
+        .zip(&members)
+        .map(|((_, data), (name, defined))| (*name, data.clone(), *defined))
+        .collect();
+    std::fs::write(dir.join("regular.lib"), archive(&regular)).unwrap();
+    let words = |lib: &'static str, whole: bool| {
+        let mut w = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/Brepro",
+        ];
+        if whole {
+            w.push("/WHOLEARCHIVE");
+        }
+        w.extend(["main.obj", lib]);
+        w
+    };
+    for whole in [false, true] {
+        let thin = run(&dir, &words("l/thin.lib", whole)).expect("the thin library links");
+        let regular = run(&dir, &words("regular.lib", whole)).expect("the regular one links");
+        assert_eq!(thin, regular, "/WHOLEARCHIVE {whole}");
+    }
+    assert_ne!(
+        run(&dir, &words("l/thin.lib", false)).unwrap(),
+        run(&dir, &words("l/thin.lib", true)).unwrap(),
+        "h only with /WHOLEARCHIVE"
+    );
+    // (Inputs are mapped for the process's life: a library of its own, its
+    // member's file never read before.)
+    std::fs::write(dir.join("o/gone.obj"), defining("g")).unwrap();
+    let gone: [(&str, &[&str]); 2] = [("../o/f.obj", &["f"]), ("../o/gone.obj", &["g"])];
+    std::fs::write(
+        dir.join("l/gone.lib"),
+        thin_archive(&dir, "l/gone.lib", &gone),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("o/gone.obj")).unwrap();
+    assert_eq!(run(&dir, &words("l/gone.lib", false)), Err(vec![1181]));
+    let _ = std::fs::remove_dir_all(&dir);
+}

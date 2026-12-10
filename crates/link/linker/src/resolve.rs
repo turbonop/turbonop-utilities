@@ -480,6 +480,50 @@ fn map(path: &Path) -> std::io::Result<&'static [u8]> {
     crate::inputs::read(path)
 }
 
+/// Where a library member's bytes are: in the library (the file at
+/// `library`) at the offset, or, a thin library's member, in its own file
+/// (named against the library's directory, as lld-link has it), at 0; or,
+/// a GNU thin archive's member of another archive, in that one.
+pub(crate) fn member_file(
+    archive: &Archive<'static>,
+    library: &str,
+    m: &turbonop_archive::Member<'static>,
+) -> (PathBuf, u64) {
+    if !archive.is_thin() {
+        return (PathBuf::from(library), m.data_offset);
+    }
+    let path = PathBuf::from(Archive::thin_member_path(library, &m.name));
+    let offset = m.origin.map_or(Some(0), |at| {
+        let other = Archive::parse(map(&path).ok()?).ok()?;
+        Some(other.member_at_offset(at)?.data_offset)
+    });
+    (path, offset.unwrap_or(0))
+}
+
+/// A library member's bytes: in the library (the file at `library`), or a
+/// thin library's member's own ([`member_file`]). Its file missing is
+/// LNK1181, as a missing input is.
+pub(crate) fn member_bytes(
+    archive: &Archive<'static>,
+    library: &str,
+    m: &turbonop_archive::Member<'static>,
+) -> Result<&'static [u8], LinkError> {
+    if !archive.is_thin() {
+        return Ok(m.data);
+    }
+    let path = Archive::thin_member_path(library, &m.name);
+    let data = map(Path::new(&path))
+        .map_err(|_| LinkError::error(1181, format!("cannot open input file '{path}'")))?;
+    let Some(at) = m.origin else {
+        return Ok(data);
+    };
+    Archive::parse(data)
+        .ok()
+        .and_then(|a| a.member_at_offset(at))
+        .map(|m| m.data)
+        .ok_or_else(|| LinkError::error(1136, format!("no member at offset {at:#x}")).about(&path))
+}
+
 /// What a file holds, by its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -1368,17 +1412,19 @@ impl Linker {
     fn load_whole(&mut self, lib: usize) {
         let library = &self.libraries[lib];
         let path = library.path.display().to_string();
-        let members: Vec<(u64, String, &'static [u8])> = library
-            .archive
+        let archive = library.archive;
+        let members: Vec<(u64, String, turbonop_archive::Member<'static>)> = archive
             .files()
             .filter(|m| !library.loaded.contains(&m.header_offset))
             .map(|m| {
                 let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
-                (m.header_offset, name, m.data)
+                (m.header_offset, name, m)
             })
             .collect();
         let start = std::time::Instant::now();
-        let parsed = turbonop_par::map(&members, 8, |(_, name, data)| load(data, name));
+        let parsed = turbonop_par::map(&members, 8, |(_, name, m)| {
+            member_bytes(&archive, &path, m).and_then(|data| load(data, name))
+        });
         self.t_members += start.elapsed();
         for ((offset, name, _), r) in members.into_iter().zip(parsed) {
             self.libraries[lib].loaded.insert(offset);
@@ -1545,12 +1591,16 @@ impl Linker {
         let place = crate::n32(self.files.len());
         let (file, offset) = match (self.loading_from, self.loading_member) {
             (Some(lib), Some(member)) => {
+                // (The member's file: the library's, or a thin library's
+                // member's own.)
                 let library = &self.libraries[lib as usize];
-                let offset = library
+                let at = library.path.display().to_string();
+                library
                     .archive
                     .member_at_offset(member)
-                    .map_or(0, |m| m.data_offset);
-                (library.path.clone(), offset)
+                    .map_or((library.path.clone(), 0), |m| {
+                        member_file(&library.archive, &at, &m)
+                    })
             }
             _ => (path.unwrap_or_else(|| PathBuf::from(&name)), 0),
         };
@@ -1811,10 +1861,13 @@ impl Linker {
                         .iter()
                         .any(|&g| !self.globals[g as usize].optional)
                 {
-                    let m = self.libraries[lib]
-                        .archive
-                        .files()
-                        .find_map(|m| member_machine(m.data));
+                    let library = &self.libraries[lib];
+                    let at = library.path.display().to_string();
+                    let m = library.archive.files().find_map(|m| {
+                        member_bytes(&library.archive, &at, &m)
+                            .ok()
+                            .and_then(member_machine)
+                    });
                     let foreign = match (self.config.machine, m) {
                         (Some(t), Some(m)) if !t.searches(m) => {
                             self.wrong_machine.push((crate::n32(lib), m));
@@ -2246,7 +2299,9 @@ impl Prefetch {
             }
             Some(m) => {
                 let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
-                load(m.data, &name).map(|k| (name, k))
+                member_bytes(&archive, path, &m)
+                    .and_then(|data| load(data, &name))
+                    .map(|k| (name, k))
             }
         };
         let mut next = Vec::new();
@@ -2673,6 +2728,16 @@ pub fn resolve_with(
         l.generate_code(entry);
         times.push(("  code generation, and the search after it", lap.elapsed()));
         lap = std::time::Instant::now();
+    }
+    // A member that can't be read (corrupt, or a thin library's file gone)
+    // stops the link there, as an input does: link.exe's LNK1xxx are fatal,
+    // so no LNK2019 follows for what it would have defined.
+    if l.errors
+        .iter()
+        .any(|e| !e.warning && (1000..2000).contains(&e.code))
+    {
+        errors.append(&mut l.errors);
+        return None;
     }
     // An entry point nothing defines by its name, once the libraries were
     // searched for it: the one symbol an object defines whose undecorated

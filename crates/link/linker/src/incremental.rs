@@ -944,6 +944,20 @@ pub fn stamp(path: &Path, started: std::time::SystemTime) -> Option<Stamp> {
     (written + std::time::Duration::from_secs(2) <= started).then_some(s)
 }
 
+/// A library's stamp, as [`stamp`]: none for a thin library, whose
+/// members' files change without it (its members are then hashed, as a
+/// library's just written are).
+pub fn library_stamp(path: &Path, started: std::time::SystemTime) -> Option<Stamp> {
+    use std::io::Read;
+    let s = stamp(path, started)?;
+    let mut magic = [0u8; 8];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut magic)
+        .ok()?;
+    (&magic != turbonop_archive::THIN_MAGIC).then_some(s)
+}
+
 /// The stamp of the file at `path` (see [`Stamp`]), however recent (an
 /// output's, just written).
 pub fn stamp_of(path: &Path) -> Option<Stamp> {
@@ -1296,7 +1310,7 @@ pub fn state(
     let libraries: Vec<(String, Option<Stamp>)> = r
         .library_paths
         .iter()
-        .map(|p| (p.to_string_lossy().into_owned(), stamp(p, started)))
+        .map(|p| (p.to_string_lossy().into_owned(), library_stamp(p, started)))
         .chain(
             r.resources
                 .iter()
@@ -1472,7 +1486,7 @@ pub fn object_contents(
 ) -> Contents {
     // (Each library's stamp once.)
     let libraries: Vec<Option<Stamp>> =
-        turbonop_par::map(&r.library_paths, 1, |p| stamp(p, started));
+        turbonop_par::map(&r.library_paths, 1, |p| library_stamp(p, started));
     let both = turbonop_par::map(&r.files, 4, |file| {
         let FileKind::Object { object, kept, .. } = &file.kind else {
             return None;

@@ -1496,6 +1496,16 @@ every format, permanently (the defaults test:
 `apps/turbonop-lib/src/defaults.rs`, and CI's `turbonop-lib-defaults` job);
 compaction is opt-in, with `compact` (the plan's "Settings").
 
+- **Thin libraries: written, and verified.** Read since 2026-12-10 (both
+  personalities, and turbonop-link: each member from its file), for
+  Chromium, which builds every library thin. Not yet: writing them
+  (`/llvmlibthin` is refused), and `turbonop-lib verify` of a thin
+  library (it takes bytes, not paths: the regular library made of it is
+  verified instead). Reference tools are no help (2026-12-10): `lib.exe`
+  and `link.exe` can't read a thin library (LNK1107), `llvm-lib` crashes
+  remaking one, and `lld-link /lib` crashes (Chromium's LLD 24) or indexes
+  1 of 182 symbols (LLVM c74b358f44c3); worth an LLVM bug report, with the
+  user's say.
 - **Option parity across formats.** Every option is accepted in every
   personality, with the same names, but in the `ar`, `ranlib`, and
   `libtool` personalities (ELF and Mach-O) these don't do what they do

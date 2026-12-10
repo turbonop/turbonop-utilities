@@ -1506,6 +1506,17 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   remaking one, and `lld-link /lib` crashes (Chromium's LLD 24) or indexes
   1 of 182 symbols (LLVM c74b358f44c3); worth an LLVM bug report, with the
   user's say.
+- **clang-cl's `.llvm_addrsig` in folding.** Chromium's 2,176 `chrome.dll`
+  libraries (2026-12-10, release, `symbol_level=2`, clang-cl): all remade
+  and compacted, 9,276 MiB regular to 6,767 MiB compact (27% smaller,
+  22 s on the ThreadRipper), but 3 folds fell back to unfolded when the
+  self-check failed (`icui18n.lib`, litert's `litert_core.lib` and
+  `tflite_framework_core.lib`): "side-table entries neither in their member
+  nor in a synthesized member it anchors", each a `.llvm_addrsig` entry
+  for a symbol that moved (`icui18n/winnmfmt.obj`: `__unnamed_4`). The
+  address-significance table should follow its symbols as the other side
+  tables do (or drop entries for folded-away copies, as lld-link ignores
+  them for those).
 - **Option parity across formats.** Every option is accepted in every
   personality, with the same names, but in the `ar`, `ranlib`, and
   `libtool` personalities (ELF and Mach-O) these don't do what they do

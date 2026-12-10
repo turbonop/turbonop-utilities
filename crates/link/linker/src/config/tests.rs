@@ -644,7 +644,7 @@ fn options_checked_as_link_exe_checks_them() {
     let (c, _) = config("/DLL /LARGEADDRESSAWARE:NO /TSAWARE");
     assert_eq!((c.large_address_aware, c.ts_aware), (None, None));
     // /ENTRY with /NOENTRY: both kept (the link still looks it up).
-    let c = clean("/NOENTRY /ENTRY:start");
+    let c = clean("/DLL /NOENTRY /ENTRY:start");
     assert_eq!((c.no_entry, c.entry.as_deref()), (true, Some("start")));
     // /DEPENDENTLOADFLAG: 16 bits; a list, LNK1117.
     assert_eq!(

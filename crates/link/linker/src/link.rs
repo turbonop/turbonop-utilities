@@ -54,7 +54,13 @@ pub fn output_path(c: &Config) -> Option<PathBuf> {
     }
     let first = c.inputs.first()?;
     let mut p = PathBuf::from(first);
-    p.set_extension(if c.dll { "dll" } else { "exe" });
+    p.set_extension(if c.driver.is_some() {
+        "sys"
+    } else if c.dll {
+        "dll"
+    } else {
+        "exe"
+    });
     p.file_name().map(PathBuf::from)
 }
 
@@ -324,6 +330,19 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }),
         }
     }
+    // A driver can't be without base relocations: `/DYNAMICBASE:NO` is
+    // LNK1295, about the image.
+    if config.driver.is_some() && config.dynamic_base == Some(false) {
+        out.diagnostics.push(LinkError {
+            source: output_path(&config).map(|p| p.display().to_string()),
+            ..LinkError::error(
+                1295,
+                "'/DYNAMICBASE:NO' not compatible with '/DRIVER' specification; link without '/DYNAMICBASE:NO'"
+                    .to_owned(),
+            )
+        });
+        return out;
+    }
     // `/STUB`: an MS-DOS program of at least a DOS header's 64 bytes, "MZ"
     // first (LNK1132); a header whose relocations start before 0x40 isn't
     // a full one (LNK4060). Each about the file, as given.
@@ -370,10 +389,14 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         Some(Box::new(crate::ltcg::Host::new())),
         &mut out.diagnostics,
     );
-    let Some(resolved) = resolved else {
+    let Some(mut resolved) = resolved else {
         return out;
     };
     lap("resolve", &mut out);
+    // `/SUBSYSTEM`'s version too low: LNK4010, the default assumed.
+    if let Some(m) = resolved.config.settle_subsystem_version() {
+        out.diagnostics.push(LinkError::warning(4010, m));
+    }
     // `/MERGE`, carried out as link.exe does, with its diagnostics.
     let merges = crate::merge::plan(&resolved);
     out.diagnostics.extend(merges.diagnostics.iter().cloned());
@@ -1471,6 +1494,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     }
     if out.diagnostics.iter().any(|d| !d.warning) {
         return out;
+    }
+    // The checksum, last (link.exe's `CheckSumMappedFile`).
+    if resolved.config.needs_checksum() {
+        let at = crate::write::checksum_offset(&bytes);
+        let sum = crate::write::checksum(&bytes);
+        bytes[at..at + 4].copy_from_slice(&sum.to_le_bytes());
     }
     // (In the incremental layout, the pages that changed alone.)
     let written = if resolved.config.turbonop.incremental {

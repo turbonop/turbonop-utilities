@@ -8,13 +8,13 @@
 //! examples: a classification to review, not a verdict (LLVM is an oracle,
 //! not the specification).
 //!
-//!     cargo run --release -p turbonop-arm32 --example llvm_encode -- <assembler> <scratch> [stride]
+//!     cargo run --release -p turbonop-arm32 --example llvm_encode -- <assembler> <scratch> [stride] [--all <file>]
 //!
 //! `<assembler>`: `llvm-mc` (a path to it), or `wsl-clang` (clang's
 //! integrated assembler, `clang -cc1as`, in WSL: the same MC layer).
 //! `<scratch>`: a directory for the assembly and object files. With
-//! `LLVM_ENCODE_ALL=<file>`, every disagreement and rejection is appended
-//! to the file (the output has three of each opcode).
+//! `--all <file>`, every disagreement and rejection is appended to the
+//! file (the output has three of each opcode).
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -152,14 +152,21 @@ struct Line {
 /// What became of each line.
 #[derive(Default)]
 struct Tally {
+    /// `--all`'s file.
+    all: Option<PathBuf>,
     agree: u64,
     rejected: BTreeMap<&'static str, (u64, Vec<String>)>,
     differ: BTreeMap<&'static str, (u64, Vec<String>)>,
 }
 
-fn note(map: &mut BTreeMap<&'static str, (u64, Vec<String>)>, name: &'static str, example: String) {
-    // (`LLVM_ENCODE_ALL`: every line, not 3 an opcode, to a file.)
-    if let Some(path) = std::env::var_os("LLVM_ENCODE_ALL") {
+fn note(
+    all: Option<&Path>,
+    map: &mut BTreeMap<&'static str, (u64, Vec<String>)>,
+    name: &'static str,
+    example: String,
+) {
+    // (`--all`: every line, not 3 an opcode, to a file.)
+    if let Some(path) = all {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
@@ -256,6 +263,7 @@ fn check(asm: &Assembler, scratch: &Path, thumb: bool, mut lines: Vec<Line>, tal
                         format!("{} {}", i.opcode().name(), self::text(&i))
                     });
                     note(
+                        tally.all.as_deref(),
                         &mut tally.differ,
                         l.name,
                         format!(
@@ -283,6 +291,7 @@ fn check(asm: &Assembler, scratch: &Path, thumb: bool, mut lines: Vec<Line>, tal
                     .trim()
                     .to_string();
                 note(
+                    tally.all.as_deref(),
                     &mut tally.rejected,
                     l.name,
                     format!("{:08x}: `{}`: {why}", l.word, l.text),
@@ -349,9 +358,22 @@ fn line(word: u32, thumb: bool) -> Option<Line> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let all = args.iter().position(|a| a == "--all").map(|at| {
+        let path = args.get(at + 1).map(PathBuf::from);
+        args.drain(at..(at + 2).min(args.len()));
+        path
+    });
+    let all = match all {
+        Some(None) => {
+            eprintln!("--all needs a file");
+            std::process::exit(2);
+        }
+        Some(path) => path,
+        None => None,
+    };
     let (Some(which), Some(scratch)) = (args.get(1), args.get(2)) else {
-        eprintln!("usage: llvm_encode <llvm-mc|wsl-clang> <scratch> [stride]");
+        eprintln!("usage: llvm_encode <llvm-mc|wsl-clang> <scratch> [stride] [--all <file>]");
         std::process::exit(2);
     };
     let asm = if which == "wsl-clang" {
@@ -392,7 +414,10 @@ fn main() {
             }
             words.push(word);
         }
-        let mut tally = Tally::default();
+        let mut tally = Tally {
+            all: all.clone(),
+            ..Tally::default()
+        };
         let mut unrendered = 0u64;
         let mut lines = Vec::new();
         for word in words {

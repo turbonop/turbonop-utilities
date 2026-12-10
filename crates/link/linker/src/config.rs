@@ -368,6 +368,8 @@ pub struct SectionAttributes {
     /// A letter link.exe doesn't take (or `ALIGN=`): LNK1137 if the
     /// image has the section.
     pub invalid: bool,
+    /// `!P`: not paged (a `/DRIVER`'s `PAGE...` section too).
+    pub not_paged: bool,
     /// The value as given (`.text,RX`), for LNK1137.
     pub given: String,
 }
@@ -383,6 +385,7 @@ impl SectionAttributes {
             clear: 0,
             align_given: false,
             invalid: false,
+            not_paged: false,
             given: v.to_owned(),
         };
         // (The attributes' letters, then `ALIGN=n`: link.exe 14.52 takes
@@ -403,8 +406,13 @@ impl SectionAttributes {
                     }
                     'D' => 0x0200_0000, // discardable
                     'E' => 0x2000_0000, // execute
-                    // (Not cached, not paged, and `N`: taken, and nothing
-                    // done, as link.exe 14.52 does.)
+                    // (Not paged, `!P`: a `/DRIVER`'s section kept in
+                    // memory, `PAGE...` too. Not cached, `P` and `N`:
+                    // taken, and nothing done, as link.exe 14.52 does.)
+                    'P' if not => {
+                        s.not_paged = true;
+                        0
+                    }
                     'K' | 'P' | 'N' => 0,
                     'R' => 0x4000_0000, // read
                     'S' => 0x1000_0000, // shared
@@ -426,6 +434,16 @@ impl SectionAttributes {
         }
         Ok(s)
     }
+}
+
+/// `/DRIVER`'s flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Driver {
+    /// `WDM`: `IMAGE_DLLCHARACTERISTICS_WDM_DRIVER`, and the OS and
+    /// subsystem versions 1.10 unless given.
+    pub wdm: bool,
+    /// `UPONLY`: `IMAGE_FILE_UP_SYSTEM_ONLY`.
+    pub up_only: bool,
 }
 
 /// `/MANIFEST`'s choice.
@@ -561,6 +579,8 @@ pub struct Config {
     pub subsystem: Option<Subsystem>,
     /// `/SUBSYSTEM:x,major.minor`.
     pub subsystem_version: Option<(u16, u16)>,
+    /// That version as given (`4.0`), for LNK4010.
+    pub subsystem_version_text: Option<String>,
     /// `/OSVERSION`.
     pub os_version: Option<(u16, u16)>,
     /// `/VERSION`.
@@ -718,6 +738,8 @@ pub struct Config {
     pub safe_seh: Option<bool>,
     /// `/STUB`.
     pub stub: Option<PathBuf>,
+    /// `/DRIVER`: a kernel-mode driver.
+    pub driver: Option<Driver>,
     /// `/STUB`'s file, read (by the link) and padded to 8 bytes: the
     /// image's DOS header and stub, as given.
     pub stub_image: Option<Vec<u8>>,
@@ -834,6 +856,7 @@ impl Default for Config {
             no_entry: false,
             subsystem: None,
             subsystem_version: None,
+            subsystem_version_text: None,
             os_version: None,
             version: (0, 0),
             base: None,
@@ -905,6 +928,7 @@ impl Default for Config {
             pdb_inject_map: false,
             safe_seh: None,
             stub: None,
+            driver: None,
             stub_image: None,
             swap_run_cd: false,
             swap_run_net: false,
@@ -977,13 +1001,49 @@ impl Config {
                 || self.opt_icf == Some(true)
                 || self.opt_ref == Some(true)
                 || self.order.is_some()
-                || self.release)
+                || self.release
+                || self.driver.is_some())
+    }
+
+    /// Whether the image has a checksum: `/RELEASE`'s, or any native
+    /// image's (a driver's), as link.exe writes it.
+    pub fn needs_checksum(&self) -> bool {
+        self.release || self.subsystem == Some(Subsystem::Native)
     }
 
     /// The image's machine: `/MACHINE`'s, or the first file's (which
     /// resolution sets), else x64.
     pub fn target_machine(&self) -> Machine {
         self.machine.unwrap_or(Machine::X64)
+    }
+
+    /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it on x64: for a
+    /// console, GUI or native image at least 5.02, for the others a major
+    /// version of at least 1. One below is dropped (the default assumed)
+    /// and LNK4010's message returned: the version as given, but a native
+    /// image's of major 1 or more, and any 5.x, as `major.minor` with two
+    /// digits (`4.00`, `5.01`). (x86's and ARM64's least: not probed.)
+    pub fn settle_subsystem_version(&mut self) -> Option<String> {
+        let (major, minor) = self.subsystem_version?;
+        if self.target_machine() != Machine::X64 {
+            return None;
+        }
+        let windows = matches!(
+            self.subsystem,
+            None | Some(Subsystem::Console | Subsystem::Windows | Subsystem::Native)
+        );
+        if (windows && (major, minor) >= (5, 2)) || (!windows && major >= 1) {
+            return None;
+        }
+        self.subsystem_version = None;
+        let shown = if (self.subsystem == Some(Subsystem::Native) && major >= 1) || major == 5 {
+            format!("{major}.{minor:02}")
+        } else {
+            self.subsystem_version_text.clone().unwrap_or_default()
+        };
+        Some(format!(
+            "invalid subsystem version number {shown}; default subsystem version assumed"
+        ))
     }
 
     /// The symbol C name `name` is in this image ([`Machine::symbol`]).
@@ -1727,7 +1787,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             (c.opt_icf == Some(true), "/OPT:ICF"),
             (c.opt_ref == Some(true), "/OPT:REF"),
             (c.order.is_some(), "/ORDER"),
-            (c.release, "/RELEASE"),
+            (c.release || c.driver.is_some(), "/RELEASE"),
         ]
         .into_iter()
         .find_map(|(given, name)| given.then_some(name));
@@ -1765,8 +1825,17 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.debug_fixup {
         c.turbonop.incremental = false;
     }
-    // (`/ALIGN` is for drivers: link.exe's warning, after the options.)
-    if c.align.is_some() {
+    // (`/ALIGN` and `/SECTION`'s `ALIGN=` are for drivers: link.exe's
+    // warnings, after the options.)
+    if c.driver.is_none() {
+        for _ in c.sections.iter().filter(|s| s.align_given) {
+            diags.push(Diagnostic::Warning(
+                4108,
+                "/SECTION:,,ALIGN= specified without /DRIVER; image may not run".into(),
+            ));
+        }
+    }
+    if c.align.is_some() && c.driver.is_none() {
         diags.push(Diagnostic::Warning(
             4108,
             "/ALIGN specified without /DRIVER; image may not run".to_owned(),
@@ -1785,6 +1854,26 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         args.iter()
             .any(|a| matches!(a, Arg::Option { name, .. } if name == option))
     };
+    // `/NOENTRY` is for DLLs (LNK1325); `/MANIFEST` not for drivers
+    // (LNK1295).
+    if c.no_entry && !c.dll {
+        diags.push(Diagnostic::Fatal(
+            1325,
+            "switch '/NOENTRY' only compatible with DLL; link without '/NOENTRY'".to_owned(),
+        ));
+    }
+    if c.driver.is_some() && c.manifest != Manifest::No {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/MANIFEST' not compatible with '/DRIVER' specification; link without '/MANIFEST'"
+                .to_owned(),
+        ));
+    }
+    // (An image with a checksum, written whole: the patch doesn't keep
+    // it.)
+    if c.needs_checksum() {
+        c.turbonop.incremental = false;
+    }
     if c.dll {
         if c.ts_aware == Some(true) {
             c.ts_aware = None;
@@ -2002,7 +2091,10 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             }
             if let Some(ver) = ver {
                 match parse_version(ver) {
-                    Some(v) => c.subsystem_version = Some(v),
+                    Some(v) => {
+                        c.subsystem_version = Some(v);
+                        c.subsystem_version_text = Some(ver.to_owned());
+                    }
                     None => bad(d),
                 }
             }
@@ -2193,15 +2285,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             .filter(|v| v.contains(','))
             .map(SectionAttributes::parse)
         {
-            Some(Ok(s)) => {
-                if s.align_given {
-                    d.push(Diagnostic::Warning(
-                        4108,
-                        "/SECTION:,,ALIGN= specified without /DRIVER; image may not run".into(),
-                    ));
-                }
-                c.sections.push(s);
-            }
+            Some(Ok(s)) => c.sections.push(s),
             Some(Err(_)) | None => bad(d),
         },
         // (link.exe's LNK1161 and LNK1119 are fatal; LNK4051 for each
@@ -2483,13 +2567,25 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             Some(b) => c.incremental = Some(b),
             None => bad(d),
         },
-        "driver" | "kernel" => {
-            // (`/DRIVER[:UPONLY|:WDM]`; another value, LNK1117.)
-            let known = value
-                .is_none_or(|v| v.eq_ignore_ascii_case("uponly") || v.eq_ignore_ascii_case("wdm"));
-            if name == "driver" && !known {
-                return bad(d);
+        // (`/DRIVER[:WDM][,UPONLY]`, in either order, either case; another
+        // value, LNK1117. Given again, the flags add up.)
+        "driver" => {
+            let mut driver = c.driver.unwrap_or_default();
+            for p in value
+                .map(|v| v.split(',').collect::<Vec<_>>())
+                .unwrap_or_default()
+            {
+                if p.eq_ignore_ascii_case("wdm") {
+                    driver.wdm = true;
+                } else if p.eq_ignore_ascii_case("uponly") {
+                    driver.up_only = true;
+                } else {
+                    return bad(d);
+                }
             }
+            c.driver = Some(driver);
+        }
+        "kernel" => {
             c.kernel = true;
             d.push(Diagnostic::NotYet(arg.to_string()));
         }

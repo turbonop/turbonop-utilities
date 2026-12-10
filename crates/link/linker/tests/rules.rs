@@ -3717,7 +3717,6 @@ fn cet_options_are_extended_dll_characteristics() {
 
 /// Links `words` (options as given; other words inputs, named as [`input`]
 /// names them): the outcome, with a repro case's lines.
-#[cfg(windows)]
 fn link_outcome(dir: &Path, words: &[String]) -> link::Outcome {
     let argv = words.iter().map(|w| {
         if w.starts_with('/') {
@@ -7922,4 +7921,221 @@ fn types_of_what_opt_ref_removed_stay() {
         assert_eq!(named(b"dropped\0"), opt == "/OPT:NOREF", "{opt}: dropped's");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/DRIVER[:WDM][,UPONLY]` and the native subsystem, as link.exe 14.52
+/// makes them (x64):
+/// - Every section is `NOT_PAGED` but those named `PAGE...`, discardable
+///   ones and `.reloc`; `INIT` is discardable. The sections go non-paged,
+///   then paged, then discardable, then `.reloc`.
+/// - No `TSAWARE`; the checksum written (`/RELEASE` too); `UPONLY` is
+///   `UP_SYSTEM_ONLY`; `WDM` is `WDM_DRIVER`, its OS and subsystem versions
+///   1.10.
+/// - `/DYNAMICBASE:NO` is LNK1295, about the image; `/NOENTRY` without
+///   `/DLL` LNK1325.
+#[test]
+fn a_driver_is_link_exes() {
+    let dir = scratch("driver");
+    let section = |name: &'static str, characteristics: u32| Section {
+        name,
+        characteristics,
+        data: vec![0xC3; 16],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let obj = coff(
+        &[
+            section(".text", 0x6050_0020),
+            section("PAGE", 0x6050_0020),
+            section("INIT", 0x6050_0020),
+            section(".data", 0xC050_0040),
+        ],
+        &[Symbol("f", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("d.obj"), obj).unwrap();
+    let link = |options: &[&str]| {
+        let mut words = vec!["/NODEFAULTLIB", "/Brepro", "/ENTRY:f", "d.obj"];
+        words.extend_from_slice(options);
+        run(&dir, &words)
+    };
+    let characteristics = |image: &[u8]| -> Vec<(String, u32)> {
+        let pe = u32_at(image, 0x3C) as usize;
+        let at = pe + 24 + u16_at(image, pe + 20) as usize;
+        sections(image)
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s.0, u32_at(image, at + 40 * i + 36)))
+            .collect()
+    };
+    // (CheckSumMappedFile's: 16-bit words summed with their carries, the
+    // field as 0, plus the length.)
+    let checksum = |image: &[u8]| {
+        let field = optional_header(image) + 64;
+        let mut sum = 0u32;
+        for (i, w) in image.chunks(2).enumerate() {
+            if i * 2 == field || i * 2 == field + 2 {
+                continue;
+            }
+            let w = u32::from(w[0]) | u32::from(*w.get(1).unwrap_or(&0)) << 8;
+            sum += w;
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        sum + n32(image.len())
+    };
+    let named = |v: &[(&str, u32)]| -> Vec<(String, u32)> {
+        v.iter().map(|&(n, c)| (n.to_owned(), c)).collect()
+    };
+
+    let image = link(&["/DRIVER", "/SUBSYSTEM:NATIVE"]).unwrap();
+    let o = optional_header(&image);
+    assert_eq!(
+        characteristics(&image),
+        named(&[
+            (".text", 0x6800_0020),
+            (".rdata", 0x4800_0040),
+            (".data", 0xC800_0040),
+            ("PAGE", 0x6000_0020),
+            ("INIT", 0x6200_0020),
+        ])
+    );
+    assert_eq!(u16_at(&image, o + 70), 0x0160);
+    assert_eq!(u32_at(&image, o + 64), checksum(&image));
+    let pe = u32_at(&image, 0x3C) as usize;
+    assert_eq!(u16_at(&image, pe + 22) & 0x4000, 0);
+    // `/SECTION`'s `!P` pins a section; `!D` keeps `INIT` discardable.
+    let image = link(&["/DRIVER", "/SUBSYSTEM:NATIVE", "/SECTION:PAGE,!P"]).unwrap();
+    assert!(characteristics(&image).contains(&("PAGE".to_owned(), 0x6800_0020)));
+    let image = link(&["/DRIVER", "/SUBSYSTEM:NATIVE", "/SECTION:INIT,!D"]).unwrap();
+    assert!(characteristics(&image).contains(&("INIT".to_owned(), 0x6200_0020)));
+
+    // WDM and UPONLY.
+    let image = link(&["/DRIVER:WDM,UPONLY", "/SUBSYSTEM:NATIVE"]).unwrap();
+    let o = optional_header(&image);
+    let pe = u32_at(&image, 0x3C) as usize;
+    assert_eq!(u16_at(&image, pe + 22) & 0x4000, 0x4000);
+    assert_eq!(u16_at(&image, o + 70), 0x2160);
+    assert_eq!(
+        (u16_at(&image, o + 40), u16_at(&image, o + 42)),
+        (1, 10),
+        "OS version"
+    );
+    assert_eq!((u16_at(&image, o + 48), u16_at(&image, o + 50)), (1, 10));
+    let image = link(&["/DRIVER:WDM", "/SUBSYSTEM:NATIVE,10.0"]).unwrap();
+    let o = optional_header(&image);
+    assert_eq!((u16_at(&image, o + 40), u16_at(&image, o + 48)), (10, 10));
+
+    // A native image without /DRIVER: checksummed, no TSAWARE; a console
+    // one with /DRIVER isn't checksummed.
+    let image = link(&["/SUBSYSTEM:NATIVE"]).unwrap();
+    let o = optional_header(&image);
+    assert_eq!(u16_at(&image, o + 70) & 0x8000, 0);
+    assert_eq!(u32_at(&image, o + 64), checksum(&image));
+    let image = link(&["/DRIVER", "/SUBSYSTEM:CONSOLE"]).unwrap();
+    assert_eq!(u32_at(&image, optional_header(&image) + 64), 0);
+    let image = link(&["/RELEASE", "/SUBSYSTEM:CONSOLE"]).unwrap();
+    assert_eq!(
+        u32_at(&image, optional_header(&image) + 64),
+        checksum(&image)
+    );
+
+    // The diagnostics.
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:f",
+            "/DRIVER",
+            "/SUBSYSTEM:NATIVE",
+            "/DYNAMICBASE:NO",
+            "d.obj",
+        ],
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with(
+        " : fatal error LNK1295: '/DYNAMICBASE:NO' not compatible with '/DRIVER' specification; link without '/DYNAMICBASE:NO'"
+    ));
+    let parsed = |line: &str| {
+        let words = args::command_line(line.split(' ').map(str::to_owned), None, None, &|p| {
+            std::fs::read(p)
+        })
+        .unwrap();
+        let mut diags = Vec::new();
+        let c = config::parse(&words, &mut diags);
+        (c, diags)
+    };
+    let (_, diags) = parsed("/NOENTRY");
+    assert_eq!(
+        diags,
+        [config::Diagnostic::Fatal(
+            1325,
+            "switch '/NOENTRY' only compatible with DLL; link without '/NOENTRY'".into()
+        )]
+    );
+    let (c, diags) = parsed("/DRIVER:wdm,uponly");
+    assert!(diags.is_empty(), "{diags:?}");
+    let d = c.driver.unwrap();
+    assert!(d.wdm && d.up_only);
+    assert_eq!(
+        link::output_path(&parsed("/DRIVER x.obj").0).map(|p| p.display().to_string()),
+        Some("x.sys".to_owned())
+    );
+}
+
+/// `/SUBSYSTEM`'s version, as link.exe 14.52 takes it (x64): a console,
+/// GUI or native image's at least 5.02, the OS version the same unless
+/// given; the others' (EFI's, a boot application's, POSIX's) a major
+/// version of at least 1, their OS version 0.0, their default 1.0
+/// (POSIX's 19.90). One too low is LNK4010 and the default.
+#[test]
+fn the_subsystem_version_is_link_exes() {
+    let dir = scratch("subsystem-version");
+    std::fs::write(dir.join("f.obj"), defining("f")).unwrap();
+    let link = |subsystem: &str| {
+        let s = format!("/SUBSYSTEM:{subsystem}");
+        let words = ["/NODEFAULTLIB", "/Brepro", "/ENTRY:f", s.as_str(), "f.obj"];
+        let lines = output_lines(&dir, &words);
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let o = optional_header(&image);
+        let v = |at: usize| format!("{}.{}", u16_at(&image, o + at), u16_at(&image, o + at + 2));
+        (lines, v(40), v(48))
+    };
+    let warned = |shown: &str| {
+        vec![format!(
+            "LINK : warning LNK4010: invalid subsystem version number {shown}; default subsystem version assumed"
+        )]
+    };
+    let none = Vec::<String>::new();
+    assert_eq!(link("CONSOLE"), (none.clone(), "6.0".into(), "6.0".into()));
+    assert_eq!(
+        link("CONSOLE,10.0"),
+        (none.clone(), "10.0".into(), "10.0".into())
+    );
+    assert_eq!(
+        link("WINDOWS,5.02"),
+        (none.clone(), "5.2".into(), "5.2".into())
+    );
+    assert_eq!(
+        link("CONSOLE,4.0"),
+        (warned("4.0"), "6.0".into(), "6.0".into())
+    );
+    assert_eq!(
+        link("CONSOLE,5.1"),
+        (warned("5.01"), "6.0".into(), "6.0".into())
+    );
+    assert_eq!(
+        link("NATIVE,4.0"),
+        (warned("4.00"), "6.0".into(), "6.0".into())
+    );
+    assert_eq!(
+        link("NATIVE,0.0"),
+        (warned("0.0"), "6.0".into(), "6.0".into())
+    );
+    assert_eq!(link("EFI_APPLICATION,4.0").1, "0.0");
+    assert_eq!(link("EFI_APPLICATION,4.0").2, "4.0");
+    assert_eq!(
+        link("EFI_APPLICATION,0.0"),
+        (warned("0.0"), "0.0".into(), "1.0".into())
+    );
+    assert_eq!(link("POSIX"), (none.clone(), "0.0".into(), "19.90".into()));
+    assert_eq!(link("BOOT_APPLICATION"), (none, "0.0".into(), "1.0".into()));
 }

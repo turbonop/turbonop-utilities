@@ -1711,7 +1711,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
     if !r.names.contains_key(&absolute_zero[..])
         && r.names
             .get(&r.config.symbol(b"_load_config_used")[..])
-            .is_some_and(|&g| image.rva_of(g).is_some())
+            .is_some_and(|g| image.rva_of(g).is_some())
     {
         publics.push(Public {
             name: absolute_zero,

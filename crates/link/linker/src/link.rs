@@ -77,7 +77,7 @@ fn function_order(
     let text = crate::args::decode_text(&text);
     let mut order = turbonop_hash::Map::default();
     for name in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let place = r.names.get(name.as_bytes()).and_then(|&g| {
+        let place = r.names.get(name.as_bytes()).and_then(|g| {
             let mut g = g;
             for _ in 0..64 {
                 match r.globals[g as usize].def {
@@ -501,13 +501,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         // call it.)
         .chain(own.iter().map(Vec::as_slice))
     {
-        if let Some(&g) = resolved.names.get(name) {
+        if let Some(g) = resolved.names.get(name) {
             roots.push(g);
         }
     }
     for e in &resolved.config.exports {
         let name = exports::target(e);
-        if let Some(&g) = resolved.names.get(name.as_bytes()) {
+        if let Some(g) = resolved.names.get(name.as_bytes()) {
             roots.push(g);
         }
     }
@@ -578,7 +578,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         let defined = resolved
             .names
             .get(&name[..])
-            .is_some_and(|&g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+            .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
         if !defined {
             out.diagnostics.push(LinkError::warning(
                 4266,
@@ -964,7 +964,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         && !resolved
             .names
             .get(&resolved.config.symbol(b"_load_config_used")[..])
-            .is_some_and(|&g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
+            .is_some_and(|g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
     {
         out.diagnostics.push(LinkError {
             code: 4266,
@@ -1005,7 +1005,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         && resolved
                             .names
                             .get(sym.name)
-                            .is_some_and(|&g| image_now.global_place(g).1.is_some())
+                            .is_some_and(|g| image_now.global_place(g).1.is_some())
                 })
             })
         })
@@ -1024,7 +1024,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             resolved
                                 .names
                                 .get(sym.name)
-                                .is_some_and(|&g| image_now.global_place(g).0 != p.target)
+                                .is_some_and(|g| image_now.global_place(g).0 != p.target)
                         })
                 })
             })
@@ -1584,7 +1584,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
 /// that failed.
 pub(crate) fn export_table(
     config: &crate::config::Config,
-    names: &turbonop_hash::Names<'static, u32>,
+    names: &crate::global_names::GlobalNames,
     globals: &[resolve::Global],
     path: &std::path::Path,
     unresolved_too: bool,
@@ -1597,7 +1597,7 @@ pub(crate) fn export_table(
     let defined = |n: &str| {
         names
             .get(n.as_bytes())
-            .is_some_and(|&g| globals[g as usize].def != resolve::Def::Undefined)
+            .is_some_and(|g| globals[g as usize].def != resolve::Def::Undefined)
     };
     let mut forwarders = Vec::with_capacity(list.len());
     let mut targets = Vec::with_capacity(list.len());
@@ -1608,7 +1608,7 @@ pub(crate) fn export_table(
             u32::MAX
         } else {
             match names.get(target.as_bytes()) {
-                Some(&g) if globals[g as usize].def != resolve::Def::Undefined => g,
+                Some(g) if globals[g as usize].def != resolve::Def::Undefined => g,
                 _ if unresolved_too => u32::MAX,
                 _ => return Err(format!("unresolved external symbol {target} (an export)")),
             }

@@ -969,7 +969,7 @@ impl<'a> Image<'a> {
                 .r
                 .names
                 .get(self.r.config.target_machine().delay_load_helper())
-                .map(|&g| self.global(g));
+                .map(|g| self.global(g));
             if let Some(Target::Rva(h)) = helper {
                 put(
                     amd64::REL32,
@@ -1712,7 +1712,7 @@ impl<'a> Image<'a> {
                     .r
                     .names
                     .get(self.r.config.target_machine().delay_load_helper())
-                    .map_or(Target::None, |&g| self.global(g));
+                    .map_or(Target::None, |g| self.global(g));
                 match helper {
                     Target::Rva(h) => {
                         let at = X86_TAIL_MERGE_HELPER;
@@ -1737,7 +1737,7 @@ impl<'a> Image<'a> {
                         .r
                         .names
                         .get(self.r.config.target_machine().delay_load_helper())
-                        .map_or(Target::None, |&g| self.global(g));
+                        .map_or(Target::None, |g| self.global(g));
                     if helper == Target::None {
                         problems.push("__delayLoadHelper2 is not defined (delayimp.lib)".into());
                     }
@@ -1758,7 +1758,7 @@ impl<'a> Image<'a> {
                     .r
                     .names
                     .get(self.r.config.target_machine().delay_load_helper())
-                    .map(|&g| self.global(g));
+                    .map(|g| self.global(g));
                 let helper = match helper {
                     Some(Target::Rva(h)) => h,
                     _ => {
@@ -2334,7 +2334,7 @@ impl<'a> Image<'a> {
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.
         if let Some(g) = self.r.names.get(&self.r.config.symbol(b"_tls_used")[..])
-            && let Some(rva) = self.rva_of(*g)
+            && let Some(rva) = self.rva_of(g)
         {
             let align = self
                 .l
@@ -2359,7 +2359,7 @@ impl<'a> Image<'a> {
                 .r
                 .names
                 .get(&self.r.config.symbol(b"_load_config_used")[..])
-            && let Some(rva) = self.rva_of(*g)
+            && let Some(rva) = self.rva_of(g)
         {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
             let offset = if is64 { 0x4E } else { 0x36 };
@@ -2698,7 +2698,6 @@ impl<'a> Image<'a> {
             self.r
                 .names
                 .get(name)
-                .copied()
                 .filter(|&g| self.r.globals[g as usize].def != Def::Undefined)
         };
         if let Some(g) = find(&c.symbol(b"_tls_used"))

@@ -394,7 +394,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         }
         None
     };
-    let global = |name: &[u8]| link.names.get(name).copied();
+    let global = |name: &[u8]| link.names.get(name);
     let handle = |(k, j): (usize, usize)| opened[k].object.publics[j].handle;
     // Each name's first IL definition.
     let mut first_def: Map<&[u8], (usize, usize)> = Map::default();

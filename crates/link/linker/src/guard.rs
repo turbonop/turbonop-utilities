@@ -221,11 +221,7 @@ pub fn tables(
     // The entry point is a valid target too; and with delay loading, its
     // helper (x64's tail merges call it; not ARM64's, whose `bl` it is).
     let helper = (!delay_thunks.is_empty() && !r.config.target_machine().is_arm64())
-        .then(|| {
-            r.names
-                .get(r.config.target_machine().delay_load_helper())
-                .copied()
-        })
+        .then(|| r.names.get(r.config.target_machine().delay_load_helper()))
         .flatten();
     for p in r.entry.into_iter().chain(helper).filter_map(global) {
         if seen[0].insert(p) {
@@ -239,7 +235,7 @@ pub fn tables(
             continue;
         }
         let name = e.internal.as_deref().unwrap_or(&e.name);
-        if let Some(&g) = r.names.get(name.as_bytes())
+        if let Some(g) = r.names.get(name.as_bytes())
             && let Some(p) = global(g)
             && seen[0].insert(p)
         {
@@ -252,7 +248,7 @@ pub fn tables(
     // function is in it, as link.exe's (the CRT's riscchandler.obj names
     // `__C_specific_handler`, which no table lists).
     for name in &r.config.guard_symbols {
-        if let Some(&g) = r.names.get(name.as_bytes())
+        if let Some(g) = r.names.get(name.as_bytes())
             && let Some(p) = global(g)
         {
             *t.function_flags.entry(p).or_default() |= 1;

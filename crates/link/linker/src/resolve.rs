@@ -427,7 +427,7 @@ pub struct Resolved {
     /// The globals.
     pub globals: Vec<Global>,
     /// Each name's global.
-    pub names: turbonop_hash::Names<'static, u32>,
+    pub names: crate::global_names::GlobalNames,
     /// The entry point's global, if there is one.
     pub entry: Option<u32>,
     /// The configuration, with what the objects' directives added.
@@ -578,7 +578,7 @@ struct Linker {
     section_attributes: Map<Vec<u8>, Vec<u32>>,
     files: Vec<File>,
     globals: Vec<Global>,
-    names: turbonop_hash::Names<'static, u32>,
+    names: crate::global_names::GlobalNames,
     /// Each global's name's hash ([`turbonop_hash::name_hash`]), by
     /// global: for the libraries' indexes.
     hashes: Vec<u32>,
@@ -668,7 +668,7 @@ impl Linker {
     fn intern_symbol(&mut self, name: &[u8]) -> u32 {
         let symbol = self.config.symbol(name);
         match self.names.get(&symbol[..]) {
-            Some(&g) => g,
+            Some(g) => g,
             None => self.intern(Box::leak(symbol.into_boxed_slice())),
         }
     }
@@ -677,8 +677,7 @@ impl Linker {
     /// ahead, as its object was read).
     fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> u32 {
         // (One lookup, whether it's new or not.)
-        let next = u32::try_from(self.globals.len()).expect("fewer than 4 billion symbols");
-        let (&g, found) = self.names.get_or_insert_with(hash, name, || next);
+        let (g, found) = self.names.get_or_insert(hash, name);
         if found {
             return g;
         }
@@ -931,6 +930,16 @@ impl Linker {
                         {
                             idata = Some(IdataPiece::NullThunk(x.to_vec()));
                         }
+                    }
+                    // (What the next names' lookups read, ahead: see
+                    // `GlobalNames::warm`.)
+                    if external % WARM_RUN == 0
+                        && let Some(run) = hashes.get(external..)
+                    {
+                        let globals = &self.globals;
+                        self.names.warm(&run[..run.len().min(WARM_RUN)], |g| {
+                            u64::from(globals[g as usize].referenced_by)
+                        });
                     }
                     let hash = hashes
                         .get(external)
@@ -1527,7 +1536,7 @@ impl Linker {
             } else {
                 given.as_bytes().to_vec()
             };
-            let Some(&g) = self.names.get(&lookup[..]) else {
+            let Some(g) = self.names.get(&lookup[..]) else {
                 continue;
             };
             if self.globals[g as usize].def != Def::Undefined {
@@ -1929,7 +1938,7 @@ impl Linker {
                         .index
                         .built
                         .iter_hashed()
-                        .filter_map(|(h, name, &m)| self.names.get_hashed(h, name).map(|&g| (g, m)))
+                        .filter_map(|(h, name, &m)| self.names.get_hashed(h, name).map(|g| (g, m)))
                         .collect();
                     self.walk_lookups += self.libraries[lib].index.built.len();
                     found.sort_unstable();
@@ -2036,7 +2045,7 @@ impl Linker {
                 let cookie = self
                     .names
                     .get(&self.config.symbol(b"__security_cookie")[..])
-                    .is_some_and(|&g| self.globals[g as usize].def != Def::Undefined);
+                    .is_some_and(|g| self.globals[g as usize].def != Def::Undefined);
                 if !self.load_config_wanted
                     && self.stand_ins.is_empty()
                     && (cookie || self.config.guard_cf)
@@ -2180,7 +2189,7 @@ impl Linker {
             let mut taken: Vec<(u32, &str)> = Vec::new();
             let mut seen: Set<u32> = Set::default();
             for (from, to) in &alternates {
-                let Some(&g) = self.names.get(from.as_bytes()) else {
+                let Some(g) = self.names.get(from.as_bytes()) else {
                     continue;
                 };
                 let global = &self.globals[g as usize];
@@ -2193,7 +2202,7 @@ impl Linker {
                 }
                 // (Not to an anti-dependency's alias: link.exe leaves the
                 // name undefined.)
-                if let Some(&t) = self.names.get(to.as_bytes()) {
+                if let Some(t) = self.names.get(to.as_bytes()) {
                     let t = &self.globals[t as usize];
                     if matches!(t.def, Def::Undefined | Def::Alias(_))
                         && matches!(t.weak, Some((_, _, 4)))
@@ -2308,7 +2317,7 @@ pub struct LtcgView<'a> {
     /// The globals.
     pub globals: &'a [Global],
     /// Each name's global.
-    pub names: &'a turbonop_hash::Names<'static, u32>,
+    pub names: &'a crate::global_names::GlobalNames,
     /// The entry point's global.
     pub entry: Option<u32>,
     /// The configuration, the objects' directives in it.
@@ -2523,6 +2532,12 @@ impl Prefetch {
     }
 }
 
+/// How many of an object's names [`GlobalNames::warm`] touches at a time
+/// (in the cache, still, when they're looked up).
+///
+/// [`GlobalNames::warm`]: crate::global_names::GlobalNames::warm
+const WARM_RUN: usize = 128;
+
 /// Reads an object or import object.
 fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, LinkError> {
     let corrupt = |m: String| LinkError::error(1136, m).about(name);
@@ -2594,7 +2609,7 @@ pub fn resolve_with(
         section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
-        names: turbonop_hash::Names::default(),
+        names: crate::global_names::GlobalNames::default(),
         hashes: Vec::new(),
         libraries: Vec::new(),
         library_paths: Set::default(),
@@ -2913,7 +2928,7 @@ pub fn resolve_with(
     }
     l.resolve_exports();
     for &name in SYNTHETIC {
-        if let Some(&g) = l.names.get(&l.config.symbol(name)[..])
+        if let Some(g) = l.names.get(&l.config.symbol(name)[..])
             && l.globals[g as usize].def == Def::Undefined
         {
             // (With /GUARD:CF, the tables the layout builds.)
@@ -2925,7 +2940,7 @@ pub fn resolve_with(
     // __guard_flags without /GUARD:CF: "instrumented" (0x100) if an
     // object was compiled for it (@feat.00's 0x800), as link.exe sets it.
     if !l.config.guard_cf
-        && let Some(&g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
+        && let Some(g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
         && l.files.iter().any(|f| match &f.kind {
             FileKind::Object { object, .. } => object.feat_00.is_some_and(|v| v & 0x800 != 0),
@@ -2961,7 +2976,7 @@ pub fn resolve_with(
         }
         let by = global.referenced_by;
         if let Some(x) = global.name.strip_prefix(b"__imp_")
-            && let Some(&t) = l.names.get(x)
+            && let Some(t) = l.names.get(x)
         {
             let t = &mut l.globals[t as usize];
             if t.def == Def::Undefined && t.weak.is_some() && t.referenced_by == NONE {
@@ -2981,7 +2996,7 @@ pub fn resolve_with(
         let Some(x) = global.name.strip_prefix(b"__imp_") else {
             continue;
         };
-        let Some(&t) = l.names.get(x) else {
+        let Some(t) = l.names.get(x) else {
             continue;
         };
         // (Through aliases, to what defines it.)
@@ -3160,7 +3175,7 @@ pub fn resolve_with(
         let undefined = l
             .names
             .get(symbol.as_bytes())
-            .is_none_or(|&g| l.globals[g as usize].def == Def::Undefined);
+            .is_none_or(|g| l.globals[g as usize].def == Def::Undefined);
         // (A name with an `@` (decorated, as link.exe takes it) is left to
         // the export object, which refers to it: said with the objects'
         // unresolved symbols, below.)
@@ -3382,7 +3397,7 @@ pub fn resolve_with(
         let defined = |n: &str| {
             l.names
                 .get(n.as_bytes())
-                .is_some_and(|&g| l.globals[g as usize].def != Def::Undefined)
+                .is_some_and(|g| l.globals[g as usize].def != Def::Undefined)
         };
         if let Some(hint) = undecorated_hint(symbol).filter(|h| defined(h)) {
             unresolved.push(LinkError::note(
@@ -3628,7 +3643,7 @@ fn main_defined(l: &Linker, n: &str, is: impl Fn(&Global) -> bool) -> bool {
     };
     l.names
         .get(symbol.as_bytes())
-        .is_some_and(|&g| is(&l.globals[g as usize]))
+        .is_some_and(|g| is(&l.globals[g as usize]))
 }
 
 /// A symbol's undecorated name, as link.exe matches a name given without

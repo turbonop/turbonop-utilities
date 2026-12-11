@@ -2581,7 +2581,7 @@ pub fn layout(
         };
         for e in config.exports.iter().filter(|e| !e.data) {
             let name = crate::exports::target(e);
-            let Some(&g) = r.names.get(name.as_bytes()) else {
+            let Some(g) = r.names.get(name.as_bytes()) else {
                 continue;
             };
             let Def::Section { file, section, .. } = r.globals[g as usize].def else {

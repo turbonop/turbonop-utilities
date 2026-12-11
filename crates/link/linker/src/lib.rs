@@ -14,6 +14,7 @@ pub mod c2;
 pub mod config;
 pub mod exp;
 pub mod exports;
+pub mod global_names;
 pub mod guard;
 pub mod icf;
 pub mod ilk;

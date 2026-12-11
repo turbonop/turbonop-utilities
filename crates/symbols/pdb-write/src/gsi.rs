@@ -97,33 +97,88 @@ fn publics_stream(publics: &[Public], offsets: &[u32], table: Vec<u8>) -> Vec<u8
 
 /// `publics` in order of name, then section and offset, on every core.
 ///
-/// (Sorted as keys, each a name's first 16 bytes, big-endian, padded with
-/// zeros, and its place: integers compared in the cache, the names read
-/// only where those are the same. The keys' order is the names': a name
-/// that ends first is less, as its zeros are. Comparing the names
-/// themselves, each in its own allocation, missed the cache: 2.7 s of
-/// CPU on chrome.dll's.)
+/// (Sorted as keys of 16 bytes of a name at a time, big-endian, padded
+/// with zeros, and its place: integers compared in the cache, the names
+/// read in order, 16 bytes at a time, never compared whole. First by their
+/// first 16 bytes; then each run of keys the same, by its names' next 16,
+/// and so on, the runs on every core: links' names share long beginnings
+/// (`??$?0V?$basic_string@...`). The keys' order is the names': a name
+/// that ends first is less, as its zeros are. Comparing names, each in
+/// its own allocation, missed the cache: 2.7 s of CPU on chrome.dll's.)
 fn by_name(publics: Vec<Public>) -> Vec<Public> {
+    let key = |i: u32, depth: usize| -> u128 {
+        let name = &publics[i as usize].name;
+        let mut part = [0u8; 16];
+        if let Some(rest) = name.get(depth..) {
+            let n = rest.len().min(16);
+            part[..n].copy_from_slice(&rest[..n]);
+        }
+        u128::from_be_bytes(part)
+    };
     let mut keys: Vec<(u128, u32)> = turbonop_par::map_range(publics.len(), 4096, |i| {
-        let name = &publics[i].name;
-        let mut first = [0u8; 16];
-        let n = name.len().min(16);
-        first[..n].copy_from_slice(&name[..n]);
-        (u128::from_be_bytes(first), crate::n32(i))
+        (key(crate::n32(i), 0), crate::n32(i))
     });
-    turbonop_par::sort_by(&mut keys, |a, b| {
-        a.0.cmp(&b.0).then_with(|| {
-            let (x, y) = (&publics[a.1 as usize], &publics[b.1 as usize]);
-            x.name
-                .cmp(&y.name)
-                .then(x.segment.cmp(&y.segment))
-                .then(x.offset.cmp(&y.offset))
-        })
+    turbonop_par::sort_by(&mut keys, |a, b| a.0.cmp(&b.0));
+    // (Each run of the same key ordered by the names' rest.)
+    let mut runs: Vec<&mut [(u128, u32)]> = Vec::new();
+    let mut rest: &mut [(u128, u32)] = &mut keys;
+    while !rest.is_empty() {
+        let first = rest[0].0;
+        let n = rest.iter().take_while(|k| k.0 == first).count();
+        let (run, after) = std::mem::take(&mut rest).split_at_mut(n);
+        if n > 1 {
+            runs.push(run);
+        }
+        rest = after;
+    }
+    turbonop_par::for_each_chunk_mut(&mut runs, 64, |runs| {
+        for run in runs.iter_mut() {
+            order_run(run, 16, &publics, &key);
+        }
     });
     let mut slots: Vec<Option<Public>> = publics.into_iter().map(Some).collect();
     keys.iter()
         .map(|&(_, i)| slots[i as usize].take().expect("each public once"))
         .collect()
+}
+
+/// [`by_name`]'s run of keys the same up to `depth` bytes of their names,
+/// put in order: by the names' next 16 bytes, each run of those the same
+/// in turn; where every name has ended, by section and offset (by the
+/// names first, which are the same, but for zero bytes).
+fn order_run(
+    run: &mut [(u128, u32)],
+    depth: usize,
+    publics: &[Public],
+    key: &impl Fn(u32, usize) -> u128,
+) {
+    if run
+        .iter()
+        .all(|&(_, i)| publics[i as usize].name.len() <= depth)
+    {
+        run.sort_by(|a, b| {
+            let (x, y) = (&publics[a.1 as usize], &publics[b.1 as usize]);
+            x.name
+                .cmp(&y.name)
+                .then(x.segment.cmp(&y.segment))
+                .then(x.offset.cmp(&y.offset))
+        });
+        return;
+    }
+    for k in run.iter_mut() {
+        k.0 = key(k.1, depth);
+    }
+    run.sort_unstable_by_key(|k| k.0);
+    let mut rest = run;
+    while !rest.is_empty() {
+        let first = rest[0].0;
+        let n = rest.iter().take_while(|k| k.0 == first).count();
+        let (same, after) = std::mem::take(&mut rest).split_at_mut(n);
+        if n > 1 {
+            order_run(same, depth + 16, publics, key);
+        }
+        rest = after;
+    }
 }
 
 /// The publics' records (to be put at `base` in the symbol record stream)

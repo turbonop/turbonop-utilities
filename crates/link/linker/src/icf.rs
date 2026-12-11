@@ -758,20 +758,30 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             FileKind::Import { .. } => &b""[..],
         }
     };
-    // (Each class of two or more: its run in `order`, and its number.)
-    let mut classes: Vec<(u32, u32, u32)> = Vec::new();
-    let mut at = 0;
-    while at < n {
-        let c = class[order[at] as usize];
-        let mut end = at + 1;
-        while end < n && class[order[end] as usize] == c {
-            end += 1;
-        }
-        if end - at >= 2 {
-            classes.push((crate::n32(at), crate::n32(end), c));
-        }
-        at = end;
-    }
+    // (Each class of two or more: its run in `order`, and its number. A
+    // run starts where a member's class isn't the one before it's: found
+    // by stretches, on every core.)
+    const STRETCH: usize = 1 << 15;
+    let starts: Vec<u32> = turbonop_par::map_range(n.div_ceil(STRETCH), 1, |k| {
+        let end = ((k + 1) * STRETCH).min(n);
+        (k * STRETCH..end)
+            .filter(|&i| i == 0 || class[order[i] as usize] != class[order[i - 1] as usize])
+            .map(crate::n32)
+            .collect::<Vec<u32>>()
+    })
+    .concat();
+    let classes: Vec<(u32, u32, u32)> = starts
+        .iter()
+        .zip(
+            starts
+                .iter()
+                .skip(1)
+                .copied()
+                .chain(std::iter::once(crate::n32(n))),
+        )
+        .filter(|&(&a, b)| b - a >= 2)
+        .map(|(&a, b)| (a, b, class[order[a as usize] as usize]))
+        .collect();
     // (And its class's largest alignment.)
     let leaders = turbonop_par::map(&classes, 64, |&(a, b, _)| {
         let members = &order[a as usize..b as usize];

@@ -106,6 +106,42 @@ fn same_records_merge_and_indices_renumber() {
     assert_eq!(&m.ids.records[g + 12..g + 13], b"g");
 }
 
+/// A `.debug$T` section's records, packed where each starts, merge as
+/// the same records as slices; a section whose signature isn't 4, or that
+/// ends in a part of a record, has those that fit.
+#[test]
+fn a_sections_records_packed_merge_as_slices() {
+    let a = [
+        ptr(0x74),
+        arglist(&[0x1000]),
+        procedure(0x74, 0x1001),
+        func_id(0x1002, "f"),
+    ];
+    let mut section = 4u32.to_le_bytes().to_vec();
+    for r in &a {
+        section.extend_from_slice(r);
+    }
+    let packed = ObjectRecords::of_section(&section);
+    assert_eq!(packed.len(), a.len());
+    assert!(packed.iter().eq(a.iter().map(Vec::as_slice)));
+    let slices = merge(
+        &[Source::Object(a.iter().map(Vec::as_slice).collect())],
+        keep_all,
+    );
+    let from_section = merge(&[Source::Object(packed)], keep_all);
+    assert_eq!(from_section.types.records, slices.types.records);
+    assert_eq!(from_section.ids.records, slices.ids.records);
+    assert_eq!(from_section.maps[0].types, slices.maps[0].types);
+    // (A part of a record at the end: not one.)
+    let cut = &section[..section.len() - 3];
+    assert_eq!(ObjectRecords::of_section(cut).len(), a.len() - 1);
+    // (Another signature: none.)
+    let mut other = section.clone();
+    other[0] = 1;
+    assert!(ObjectRecords::of_section(&other).is_empty());
+    assert!(ObjectRecords::of_section(&[]).is_empty());
+}
+
 #[test]
 fn a_forward_reference_is_an_error() {
     let a = [arglist(&[0x1001]), ptr(0x74)];
@@ -409,7 +445,7 @@ fn an_object_with_its_headers_hashes_kept_merges_as_one_hashed_whole() {
     let records: Vec<&[u8]> = pch.iter().chain(&own).map(Vec::as_slice).collect();
     let header: Vec<&[u8]> = pch.iter().map(Vec::as_slice).collect();
     let prefix = hash_records(&header).unwrap();
-    let whole = merge(&[Source::Object(records.clone())], keep_all);
+    let whole = merge(&[Source::Object(records.clone().into())], keep_all);
     let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(
         Prehashed::with_prefix(records, &prefix, Vec::new()),
     ))])

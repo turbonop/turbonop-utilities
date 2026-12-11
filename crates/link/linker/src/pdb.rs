@@ -159,26 +159,9 @@ pub(crate) fn header_signature(recs: &[&[u8]]) -> Option<u32> {
 
 /// The whole records of a `.debug$T` or `.debug$P` section.
 pub(crate) fn type_records(data: &'static [u8]) -> Vec<&'static [u8]> {
-    if data.len() < 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 4 {
-        return Vec::new();
-    }
-    // Each record's end, in turn, while they fit.
-    let ends = || {
-        let mut at = 4usize;
-        std::iter::from_fn(move || {
-            let len = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
-            let end = at + 2 + len;
-            if at + 4 > data.len() || len < 2 || end > data.len() {
-                return None;
-            }
-            let start = std::mem::replace(&mut at, end);
-            Some((start, end))
-        })
-    };
-    // (Counted first: one allocation, of the size, not one doubling after
-    // another; the second pass reads what the first brought in.)
-    let mut out = Vec::with_capacity(ends().count());
-    out.extend(ends().map(|(start, end)| &data[start..end]));
+    let records = merge::ObjectRecords::of_section(data);
+    let mut out = Vec::with_capacity(records.len());
+    out.extend(records.iter());
     out
 }
 
@@ -942,25 +925,27 @@ pub fn types_of(
     // Precompiled headers by signature: their .debug$P records.
     let mut pch: turbonop_hash::Map<u32, Vec<&'static [u8]>> = turbonop_hash::Map::default();
     // Each object's .debug$T and .debug$P records, found on every core.
-    let records: Vec<(Records, Records)> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let FileKind::Object { object, .. } = &all[f].kind else {
-            return (Vec::new(), Vec::new());
-        };
-        let find = |name: &[u8]| {
-            object
-                .sections
-                .iter()
-                .find(|s| s.name == name)
+    // (An object's types packed, where each starts; a precompiled header's,
+    // few, as slices.)
+    let records: Vec<(merge::ObjectRecords<'static>, Records)> =
+        turbonop_par::map_balanced(&files, 1, |&f| {
+            let FileKind::Object { object, .. } = &all[f].kind else {
+                return Default::default();
+            };
+            let find = |name: &[u8]| object.sections.iter().find(|s| s.name == name);
+            let header = find(b".debug$P")
                 .map(|s| type_records(s.data))
-                .unwrap_or_default()
-        };
-        // (A copied module's object takes no part: its types aren't read,
-        // but its precompiled header's, which others may need.)
-        if copied.get(f).copied().unwrap_or(false) {
-            return (Vec::new(), find(b".debug$P"));
-        }
-        (find(b".debug$T"), find(b".debug$P"))
-    });
+                .unwrap_or_default();
+            // (A copied module's object takes no part: its types aren't
+            // read, but its precompiled header's, which others may need.)
+            if copied.get(f).copied().unwrap_or(false) {
+                return (merge::ObjectRecords::default(), header);
+            }
+            let types = find(b".debug$T")
+                .map(|s| merge::ObjectRecords::of_section(s.data))
+                .unwrap_or_default();
+            (types, header)
+        });
     lap("type sources: records found");
     for (_, p) in &records {
         if !p.is_empty() {
@@ -1049,8 +1034,8 @@ pub fn types_of(
     // again. By signature: the source, how many records.)
     let mut shared_of: turbonop_hash::Map<u32, (usize, usize)> = turbonop_hash::Map::default();
     // The type servers' names, as LF_TYPESERVER2 records give them.
-    let server_name = |t: &[&'static [u8]]| -> Option<&'static [u8]> {
-        let rec = *t.first().filter(|x| kind_of(x) == 0x1515)?;
+    let server_name = |t: &merge::ObjectRecords<'static>| -> Option<&'static [u8]> {
+        let rec = t.get(0).filter(|x| kind_of(x) == 0x1515)?;
         Some(
             turbonop_codeview::TypeRecord {
                 kind: 0x1515,
@@ -1164,7 +1149,7 @@ pub fn types_of(
             types.push(Types::None);
             continue;
         }
-        match t.first().map(|x| kind_of(x)) {
+        match t.get(0).map(kind_of) {
             // LF_TYPESERVER2: GUID, age, name.
             Some(0x1515) => {
                 let name = server_name(&t).unwrap_or_default();
@@ -1203,7 +1188,7 @@ pub fn types_of(
             // LF_PRECOMP: start, count, signature, name: the header's
             // records first.
             Some(0x1509) => {
-                let rec = t[0];
+                let rec = t.get(0).expect("an LF_PRECOMP");
                 let count = rec
                     .get(8..12)
                     .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")));
@@ -1220,7 +1205,7 @@ pub fn types_of(
                         } else {
                             h.iter().take(count as usize).copied().collect()
                         };
-                        recs.extend_from_slice(&t[1..]);
+                        recs.extend(t.iter().skip(1));
                         if pch_hashes.contains_key(&sig) {
                             let count = count as usize;
                             if fixed_for(sig, count).is_none() && !shared_of.contains_key(&sig) {
@@ -1231,7 +1216,7 @@ pub fn types_of(
                             }
                             with_prefix.push((sources.len(), sig, count));
                         }
-                        sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
+                        sources.push(SourceOrPrehashed::Source(Source::Object(recs.into())));
                         types.push(Types::Source(sources.len() - 1));
                     }
                     None => {
@@ -1244,8 +1229,14 @@ pub fn types_of(
                 }
             }
             _ if !p.is_empty() || !t.is_empty() => {
-                let mut recs = p;
-                recs.extend(t);
+                // (Its own records as they are, packed, without a header's.)
+                let recs = if p.is_empty() {
+                    t
+                } else {
+                    let mut recs = p;
+                    recs.extend(t.iter());
+                    recs.into()
+                };
                 sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                 types.push(Types::Source(sources.len() - 1));
             }
@@ -1262,7 +1253,12 @@ pub fn types_of(
     prehash.extend(shared_of.iter().map(|(&sig, &(i, n))| (i, sig, n)));
     // (Each one's records moved out, to be hashed: not copied.)
     #[allow(clippy::type_complexity)]
-    let work: Vec<(usize, u32, usize, std::sync::Mutex<Vec<&'static [u8]>>)> = prehash
+    let work: Vec<(
+        usize,
+        u32,
+        usize,
+        std::sync::Mutex<merge::ObjectRecords<'static>>,
+    )> = prehash
         .into_iter()
         .filter(|&(_, sig, _)| pch_hashes.contains_key(&sig))
         .filter_map(|(i, sig, count)| match &mut sources[i] {
@@ -1316,7 +1312,7 @@ pub fn types_of(
             let head = pch.get(&sig).map_or(&[][..], |h| &h[..count.min(h.len())]);
             let mut recs = Vec::with_capacity(head.len() + own.len());
             recs.extend_from_slice(head);
-            recs.extend_from_slice(&own);
+            recs.extend(own.iter());
             Some(merge::Prehashed::with_prefix(
                 recs,
                 prefix,

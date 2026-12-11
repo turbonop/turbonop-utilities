@@ -759,8 +759,18 @@ enum Part {
 
 /// What becomes of an object's section in the layout.
 enum Fate {
-    /// A chunk (the section, its alignment, its name's hash).
-    Chunk(u32, u32, u32),
+    /// A chunk: the section, its alignment, its name's hash; its name,
+    /// characteristics and size (read here, on every core, rather than
+    /// from each object's section headers as the chunks are made, in
+    /// order).
+    Chunk {
+        s: u32,
+        align: u32,
+        hash: u32,
+        name: &'static [u8],
+        characteristics: u32,
+        size: u32,
+    },
     /// Discarded or folded: its group stays (name, characteristics,
     /// alignment).
     Discarded(&'static [u8], u32, u32),
@@ -970,11 +980,14 @@ pub fn layout(
             let align = sec
                 .alignment()
                 .max(folded.leader_align(key.0, key.1).unwrap_or(1));
-            fates.push(Fate::Chunk(
-                crate::n32(s),
+            fates.push(Fate::Chunk {
+                s: crate::n32(s),
                 align,
-                turbonop_hash::name_hash(sec.name),
-            ));
+                hash: turbonop_hash::name_hash(sec.name),
+                name: sec.name,
+                characteristics: sec.characteristics,
+                size: sec.size,
+            });
         }
         fates
     });
@@ -1053,7 +1066,7 @@ pub fn layout(
                 };
                 for fate in &fates[f] {
                     let s = match *fate {
-                        Fate::Chunk(s, _, _) => Some(s),
+                        Fate::Chunk { s, .. } => Some(s),
                         _ => None,
                     };
                     let take = match part {
@@ -1068,18 +1081,23 @@ pub fn layout(
                         // (Gathered from the fates at once, above.)
                         Fate::Discarded(..) => {}
                         Fate::EmptyGroup(name, chars) => empty_groups.push((name, chars)),
-                        Fate::Chunk(s, align, hash) => {
+                        Fate::Chunk {
+                            s,
+                            align,
+                            hash,
+                            name,
+                            characteristics,
+                            size,
+                        } => {
                             hint.set(Some(hash));
-                            let sec = &object.sections[s as usize];
-                            let uninitialized =
-                                sec.characteristics & scn::CNT_UNINITIALIZED_DATA != 0;
+                            let uninitialized = characteristics & scn::CNT_UNINITIALIZED_DATA != 0;
                             mine[s as usize] = add(
-                                sec.name,
-                                sec.characteristics,
+                                name,
+                                characteristics,
                                 Chunk {
                                     kind: ChunkKind::Input(crate::n32(f), s),
                                     align,
-                                    size: sec.size,
+                                    size,
                                     uninitialized,
                                     rva: 0,
                                 },

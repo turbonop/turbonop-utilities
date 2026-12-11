@@ -30,14 +30,14 @@ fn is_dropped_kind(kind: u16) -> bool {
 pub enum Source<'a> {
     /// An object's records (whole records: length, kind, body), in one
     /// index space from 0x1000 (for `/Yu`, the precompiled header's first).
-    Object(Vec<&'a [u8]>),
+    Object(ObjectRecords<'a>),
     /// A `/Yu` object's records as [`Source::Object`]'s, its precompiled
     /// header's (the first `n` of `head`) not copied: one list for all the
     /// header's users, then its own (`own`).
     Prefixed {
         head: std::sync::Arc<[&'a [u8]]>,
         n: usize,
-        own: Vec<&'a [u8]>,
+        own: ObjectRecords<'a>,
     },
     /// A type server's (a PDB's) TPI and IPI records.
     Pdb {
@@ -91,6 +91,144 @@ impl Records<'_> {
     /// The records, in order.
     pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
         (0..self.len()).map_while(|i| self.get(i))
+    }
+}
+
+/// An object's type records, whole: slices, or packed (its `.debug$T`
+/// section's bytes and where each record starts: 4 bytes a record rather
+/// than 16; a link's objects have tens of millions).
+#[derive(Clone, Debug)]
+pub enum ObjectRecords<'a> {
+    Slices(Vec<&'a [u8]>),
+    Packed { data: &'a [u8], starts: Vec<u32> },
+}
+
+impl Default for ObjectRecords<'_> {
+    fn default() -> Self {
+        ObjectRecords::Slices(Vec::new())
+    }
+}
+
+impl<'a> ObjectRecords<'a> {
+    /// A `.debug$T` (or `.debug$P`) section's records (`data`, its
+    /// signature first: 4), packed: those that fit, in order; none if the
+    /// signature isn't 4.
+    pub fn of_section(data: &'a [u8]) -> ObjectRecords<'a> {
+        let signed =
+            data.len() >= 4 && u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == 4;
+        // Each record's start, in turn, while they fit.
+        let starts = || {
+            let mut at = if signed { 4usize } else { data.len() };
+            std::iter::from_fn(move || {
+                let len = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+                let end = at + 2 + len;
+                if at + 4 > data.len() || len < 2 || end > data.len() {
+                    return None;
+                }
+                Some(crate::n32(std::mem::replace(&mut at, end)))
+            })
+        };
+        // (Counted first: one allocation, of the size, not one doubling
+        // after another; the second pass reads what the first brought in.)
+        let mut out = Vec::with_capacity(starts().count());
+        out.extend(starts());
+        ObjectRecords::Packed { data, starts: out }
+    }
+
+    /// How many records.
+    pub fn len(&self) -> usize {
+        match self {
+            ObjectRecords::Slices(v) => v.len(),
+            ObjectRecords::Packed { starts, .. } => starts.len(),
+        }
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Record `i`, whole.
+    #[inline]
+    pub fn get(&self, i: usize) -> Option<&'a [u8]> {
+        match self {
+            ObjectRecords::Slices(v) => v.get(i).copied(),
+            ObjectRecords::Packed { data, starts } => {
+                let at = *starts.get(i)? as usize;
+                let len = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?])) + 2;
+                data.get(at..at + len)
+            }
+        }
+    }
+
+    /// The records, in order.
+    pub fn iter(&self) -> ObjectRecordsIter<'_, 'a> {
+        match self {
+            ObjectRecords::Slices(v) => ObjectRecordsIter::Slices(v.iter()),
+            ObjectRecords::Packed { data, starts } => ObjectRecordsIter::Packed {
+                data,
+                starts: starts.iter(),
+            },
+        }
+    }
+}
+
+/// [`ObjectRecords::iter`]'s iterator.
+pub enum ObjectRecordsIter<'s, 'a> {
+    Slices(std::slice::Iter<'s, &'a [u8]>),
+    Packed {
+        data: &'a [u8],
+        starts: std::slice::Iter<'s, u32>,
+    },
+}
+
+impl<'a> Iterator for ObjectRecordsIter<'_, 'a> {
+    type Item = &'a [u8];
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a [u8]> {
+        match self {
+            ObjectRecordsIter::Slices(i) => i.next().copied(),
+            ObjectRecordsIter::Packed { data, starts } => {
+                let at = *starts.next()? as usize;
+                // (Each start found where a whole record was: it fits.)
+                let len = usize::from(u16::from_le_bytes([data[at], data[at + 1]])) + 2;
+                Some(&data[at..at + len])
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            ObjectRecordsIter::Slices(i) => i.size_hint(),
+            ObjectRecordsIter::Packed { starts, .. } => starts.size_hint(),
+        }
+    }
+
+    fn nth(&mut self, n: usize) -> Option<&'a [u8]> {
+        match self {
+            ObjectRecordsIter::Slices(i) => i.nth(n).copied(),
+            ObjectRecordsIter::Packed { starts, .. } => {
+                if n > 0 {
+                    starts.nth(n - 1)?;
+                }
+                self.next()
+            }
+        }
+    }
+}
+
+impl ExactSizeIterator for ObjectRecordsIter<'_, '_> {}
+
+impl<'a> FromIterator<&'a [u8]> for ObjectRecords<'a> {
+    fn from_iter<I: IntoIterator<Item = &'a [u8]>>(records: I) -> Self {
+        ObjectRecords::Slices(records.into_iter().collect())
+    }
+}
+
+impl<'a> From<Vec<&'a [u8]>> for ObjectRecords<'a> {
+    fn from(records: Vec<&'a [u8]>) -> Self {
+        ObjectRecords::Slices(records)
     }
 }
 
@@ -351,12 +489,12 @@ type HashedSource = (HashedTable, HashedTable);
 /// [`Source::Prefixed`]); `None` for another source's.
 fn object_record<'a>(source: &Source<'a>, i: usize) -> Option<&'a [u8]> {
     match source {
-        Source::Object(r) => r.get(i).copied(),
+        Source::Object(r) => r.get(i),
         Source::Prefixed { head, n, own } => {
             if i < *n {
                 head.get(i).copied()
             } else {
-                own.get(i - n).copied()
+                own.get(i - n)
             }
         }
         _ => None,
@@ -399,7 +537,7 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         }
         Source::Object(records) => {
             let mut out = HashedTable::with_capacity(records.len());
-            hash_object(records, &mut out, &mut refs)?;
+            hash_object(records.iter(), &mut out, &mut refs)?;
             Ok((out, HashedTable::default()))
         }
         Source::Known { .. } => Err("a known PDB's records come with their hashes".to_owned()),
@@ -428,8 +566,8 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
 
 /// An object's `records` hashed in order onto `out` (which may hold the
 /// hashes of records before them: a precompiled header's).
-fn hash_object(
-    records: &[&[u8]],
+fn hash_object<'r>(
+    records: impl IntoIterator<Item = &'r [u8]>,
     out: &mut HashedTable,
     refs: &mut Vec<Ref>,
 ) -> Result<(), String> {
@@ -454,7 +592,7 @@ fn hash_object(
 /// be kept for its users.
 pub fn hash_records(records: &[&[u8]]) -> Result<Vec<(u128, u8)>, String> {
     let mut out = HashedTable::with_capacity(records.len());
-    hash_object(records, &mut out, &mut Vec::new())?;
+    hash_object(records.iter().copied(), &mut out, &mut Vec::new())?;
     Ok(out.hashes.into_iter().zip(out.flags).collect())
 }
 
@@ -678,15 +816,16 @@ impl<'a> Prehashed<'a> {
     /// source's: a precompiled header's records as the last link numbered
     /// them, in the PDB it updates).
     pub fn with_prefix(
-        records: Vec<&'a [u8]>,
+        records: impl Into<ObjectRecords<'a>>,
         prefix: &[(u128, u8)],
         fixed: Vec<u32>,
     ) -> Prehashed<'a> {
+        let records = records.into();
         let fixed = [fixed, Vec::new()];
         let mut out = HashedTable::with_capacity(records.len());
         out.extend_from(&prefix[..prefix.len().min(records.len())]);
         let start = out.len();
-        let hashed = hash_object(&records[start..], &mut out, &mut Vec::new())
+        let hashed = hash_object(records.iter().skip(start), &mut out, &mut Vec::new())
             .map(|()| (out, HashedTable::default()));
         let mut hashed = hashed;
         let bins = match &mut hashed {
@@ -711,10 +850,11 @@ impl<'a> Prehashed<'a> {
     /// own, `from` comes right before the first of them.
     pub fn with_shared_prefix(
         head: std::sync::Arc<[&'a [u8]]>,
-        own: Vec<&'a [u8]>,
+        own: impl Into<ObjectRecords<'a>>,
         prefix: &[(u128, u8)],
         from: usize,
     ) -> Prehashed<'a> {
+        let own = own.into();
         // (Nothing of the prefix: its hashes are read from `prefix` as the
         // rest are hashed, not copied (thousands of users of one header
         // each copied its tens of thousands); its flags are its source's.)
@@ -726,7 +866,7 @@ impl<'a> Prehashed<'a> {
         };
         let mut refs = Vec::new();
         let hashed = (|| -> Result<(), String> {
-            for r in &own {
+            for r in own.iter() {
                 let kind = if r.len() >= 4 {
                     u16::from_le_bytes([r[2], r[3]])
                 } else {
@@ -1172,7 +1312,11 @@ fn number(
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
         let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
-        let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
+        // (Room for a quarter of them: the unique ones, as links' records
+        // repeat (chrome.dll's: 24.1 of 87.3 million). A table's inserts
+        // touch all its pages: one made for every record, four times the
+        // faults; it grows, if they repeat less.)
+        let mut map = HashMap::with_capacity_and_hasher(n / 4, Default::default());
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
@@ -1519,8 +1663,10 @@ impl Prepared<'_, '_> {
             let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
             let claim = |(is_id, g): (bool, u32)| {
                 let seen = if is_id { &seen_i } else { &seen_t };
+                // (Read first: most are claimed already, and a read leaves
+                // the line shared where a swap takes it.)
                 seen.get(g as usize)
-                    .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
+                    .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
             };
             // (Each part's roots claimed at once: those claimed first start the
             // walk; the rest are duplicates, of which there are millions.)
@@ -1564,6 +1710,7 @@ impl Prepared<'_, '_> {
                     && let Some((true, class, key)) = tag_key(r)
                     && let Some((walked, list)) =
                         defs[definition_shard(class, key)].get(&(class, key))
+                    && !walked.load(Ordering::Relaxed)
                     && !walked.swap(true, Ordering::Relaxed)
                 {
                     for &d in list {

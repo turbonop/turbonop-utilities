@@ -49,7 +49,7 @@ fn written(block_size: u32) -> Written {
             debug_streams: Vec::new(),
             named_streams: Vec::new(),
             gsi_update: None,
-            publics_made: None,
+            gsi_built: None,
             file_info: None,
         },
         block_size,

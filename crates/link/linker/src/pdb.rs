@@ -2351,6 +2351,17 @@ pub fn build(
         kept.push(None);
         modules.push((info, Some(ModuleStreamDone::Stream(b.stream))));
     }
+    // (The GSI made on a thread of its own from here, while the rest is:
+    // its publics' part made already, or being made. The globals given
+    // back with it.)
+    let gsi_thread = publics_made.map(|made| {
+        let globals = std::mem::take(&mut globals);
+        std::thread::spawn(move || {
+            let made = made.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            let built = turbonop_pdb_write::gsi::build_with(made, &globals);
+            (built, globals)
+        })
+    });
     let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = {
         let mut list = modules;
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
@@ -2835,6 +2846,14 @@ pub fn build(
         named_streams.push(("/CompressedMapFile".to_owned(), compressed_map(&text)));
     }
     lap("the debug streams");
+    let (gsi_built, globals) = match gsi_thread {
+        Some(t) => {
+            let (built, globals) = t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (Some(built), globals)
+        }
+        None => (None, globals),
+    };
+    lap("waited for the GSI");
     // A PDB written whole over one already there is that one's next age,
     // as link.exe writes it: its age and one, and its GUID (but with
     // /Brepro, whose hash gives the GUID).
@@ -2859,8 +2878,7 @@ pub fn build(
         sections,
         section_headers: headers,
         publics,
-        publics_made: publics_made
-            .map(|made| made.join().unwrap_or_else(|e| std::panic::resume_unwind(e))),
+        gsi_built,
         globals,
         names,
         ec_names,
@@ -4033,7 +4051,7 @@ pub fn build_patch(
             new_fpo,
             debug_streams: Vec::new(),
             gsi_update: None,
-            publics_made: None,
+            gsi_built: None,
             file_info: kept_files,
             named_streams,
         };
@@ -4114,7 +4132,7 @@ pub fn build_patch(
         new_fpo,
         debug_streams: Vec::new(),
         gsi_update: Some(gsi_update),
-        publics_made: None,
+        gsi_built: None,
         file_info: kept_files,
         named_streams,
     };

@@ -17,6 +17,17 @@ const MAPPED_MIN: usize = 8 << 20;
 /// is written beside it and renamed into its place. Where neither can be
 /// done, it is written with one write.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // (A large one straight from its bytes, unbuffered, where they're
+    // aligned as such a write needs (a large allocation's are): no copy
+    // into a mapping, nor its pages' faults. chrome.dll's 473 MB took 1.8 s
+    // of CPU copied.)
+    #[cfg(windows)]
+    if bytes.len() >= MAPPED_MIN
+        && bytes.as_ptr().align_offset(UNBUFFERED_ALIGN) == 0
+        && write_unbuffered(path, bytes).is_ok()
+    {
+        return Ok(());
+    }
     write_by(path, bytes.len(), &mut |views| {
         turbonop_par::for_each_chunk_mut(views, 1, |vs| {
             for (at, v) in vs.iter_mut() {
@@ -25,6 +36,24 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             }
         });
     })
+}
+
+/// [`write`]'s large file: `bytes` (aligned for an unbuffered write) written
+/// as they are, on every core, through a temporary put in its place.
+#[cfg(windows)]
+fn write_unbuffered(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    const PART: usize = 8 << 20;
+    let writer = PartWriter::create(path, bytes.len().next_multiple_of(UNBUFFERED_ALIGN), PART)?;
+    match writer
+        .write_from(bytes)
+        .and_then(|()| writer.first.set_len(bytes.len() as u64))
+    {
+        Ok(()) => writer.finish(),
+        Err(e) => {
+            writer.abandon();
+            Err(e)
+        }
+    }
 }
 
 /// Writes `bytes` to `path` as [`write`] does, but a page the file has
@@ -272,6 +301,66 @@ impl PartWriter {
         }
     }
 
+    /// Writes `bytes` (the file's, but for the padding to its length; at
+    /// an address aligned as an unbuffered write needs) on every core,
+    /// straight from them: the last part, past their end, through a buffer.
+    #[cfg(windows)]
+    fn write_from(&self, bytes: &[u8]) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        let count = self.len.div_ceil(self.part);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism()
+            .map_or(8, std::num::NonZero::get)
+            .min(count);
+        let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
+        let work = || -> io::Result<()> {
+            let handle = Self::open(&self.temp, false)?;
+            let mut raw: Vec<u8> = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= count {
+                    return Ok(());
+                }
+                let at = i * self.part;
+                let len = self.part.min(self.len - at);
+                let src: &[u8] = if at + len <= bytes.len() {
+                    &bytes[at..at + len]
+                } else {
+                    raw.resize(len + UNBUFFERED_ALIGN, 0);
+                    let skip = raw.as_ptr().align_offset(UNBUFFERED_ALIGN);
+                    let dst = &mut raw[skip..skip + len];
+                    let n = bytes.len() - at;
+                    dst[..n].copy_from_slice(&bytes[at..]);
+                    dst[n..].fill(0);
+                    dst
+                };
+                let mut done = 0;
+                while done < len {
+                    let n = handle.seek_write(&src[done..], (at + done) as u64)?;
+                    if n == 0 {
+                        return Err(io::Error::from(io::ErrorKind::WriteZero));
+                    }
+                    done += n;
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    if let Err(e) = work() {
+                        *failed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
+                    }
+                });
+            }
+        });
+        failed
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_or(Ok(()), Err)
+    }
+
     #[cfg(not(windows))]
     fn work(
         &self,
@@ -299,5 +388,35 @@ impl PartWriter {
         let PartWriter { temp, first, .. } = self;
         drop(first);
         let _ = std::fs::remove_file(&temp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A large file written straight from its (aligned) bytes, its length
+    /// no multiple of a page: the file is its bytes, over one there was.
+    #[cfg(windows)]
+    #[test]
+    fn a_large_file_written_unbuffered_is_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("turbonop-link-output-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.dll");
+        std::fs::write(&p, b"the last link's").unwrap();
+        let len = MAPPED_MIN + (8 << 20) + 513;
+        let mut backing = vec![0u8; len + UNBUFFERED_ALIGN];
+        let skip = backing.as_ptr().align_offset(UNBUFFERED_ALIGN);
+        let bytes = &mut backing[skip..skip + len];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = u8::try_from(i % 251).unwrap();
+        }
+        write_unbuffered(&p, bytes).unwrap();
+        assert!(std::fs::read(&p).unwrap() == bytes);
+        // ([`write`] takes the same way, for such bytes.)
+        bytes[len - 1] = 7;
+        write(&p, bytes).unwrap();
+        assert!(std::fs::read(&p).unwrap() == bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

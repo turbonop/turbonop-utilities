@@ -1793,8 +1793,12 @@ impl Linker {
         match g.def {
             Def::Undefined => match g.weak {
                 // A weak external that searches no library takes its
-                // default instead.
-                Some((_, _, 1)) => false,
+                // default instead: `IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY`
+                // (1), and `IMAGE_WEAK_EXTERN_SEARCH_ALIAS` (3), which
+                // link.exe doesn't search for either, even for a name
+                // other objects refer to plainly (clang-cl's `??_E`
+                // destructors alias `??_G` so; Chromium's chrome.dll).
+                Some((_, _, 1 | 3)) => false,
                 _ => g.referenced_by != NONE || g.optional,
             },
             // (An /ALTERNATENAME's source is still looked for.)
@@ -2308,8 +2312,11 @@ impl Prefetch {
         if let Ok((_, LoadedKind::Object(object))) = &parsed {
             let externals = object.symbols.iter().filter(|s| s.is_external());
             for (sym, &hash) in externals.zip(&object.hashes) {
-                if matches!(sym.kind, SymbolKind::Undefined | SymbolKind::Weak { .. })
-                    && let Some(&m) = index.get_hashed(hash, sym.name)
+                // (Not for a weak external that searches no library.)
+                if matches!(
+                    sym.kind,
+                    SymbolKind::Undefined | SymbolKind::Weak { search: 2 | 4, .. }
+                ) && let Some(&m) = index.get_hashed(hash, sym.name)
                 {
                     next.push(m);
                 }

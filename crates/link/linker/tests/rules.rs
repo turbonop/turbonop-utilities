@@ -8270,3 +8270,77 @@ fn a_thin_library_links_as_its_members() {
     assert_eq!(run(&dir, &words("l/gone.lib", false)), Err(vec![1181]));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An object whose `main` calls `foo`, a weak external (`search` its
+/// characteristics) whose default is `bar`, which the object defines.
+fn weak_foo(search: u32) -> Vec<u8> {
+    let function = |name, value| Typed {
+        name,
+        section: 1,
+        value,
+        ty: 0x20,
+        class: 2,
+    };
+    let foo = Typed {
+        name: "foo",
+        section: 0,
+        value: 0,
+        ty: 0,
+        class: 105,
+    };
+    let mut o = object_typed(
+        &[0xE8, 0, 0, 0, 0, 0xC3, 0xC3],
+        &[(1, 2, 4)],
+        &[function("main", 0), function("bar", 5), foo],
+    );
+    // `foo`'s auxiliary record: the default's index, the characteristics.
+    let symbols_at = usize::try_from(u32::from_le_bytes(o[8..12].try_into().unwrap())).unwrap();
+    o[symbols_at + 2 * 18 + 17] = 1;
+    o[12..16].copy_from_slice(&4u32.to_le_bytes());
+    let mut aux = [0u8; 18];
+    aux[..4].copy_from_slice(&1u32.to_le_bytes());
+    aux[4..8].copy_from_slice(&search.to_le_bytes());
+    let strings_at = symbols_at + 3 * 18;
+    o.splice(strings_at..strings_at, aux);
+    o
+}
+
+/// A weak external that is an alias (`IMAGE_WEAK_EXTERN_SEARCH_ALIAS`,
+/// clang-cl's `??_E` destructors) has no library searched for its name,
+/// even where another object refers to the name plainly: link.exe takes
+/// the default, and the member that defines the name (and the default, as
+/// Chromium's do) isn't loaded.
+#[test]
+fn an_alias_weak_external_searches_no_library() {
+    let dir = scratch("weak-alias");
+    std::fs::write(dir.join("main.obj"), weak_foo(3)).unwrap();
+    // `other` refers to foo plainly.
+    let other = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("other", 1), Sym("foo", 0)],
+    );
+    std::fs::write(dir.join("other.obj"), other).unwrap();
+    let m = object(&[0xC3, 0xC3], &[], &[Sym("foo", 1), Sym("bar", 1)]);
+    std::fs::write(dir.join("m.lib"), archive(&[("m.obj", m, &["foo", "bar"])])).unwrap();
+    let options = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/Brepro",
+    ];
+    let link = |inputs: &[&'static str]| {
+        let mut w = options.to_vec();
+        w.extend(inputs);
+        run(&dir, &w)
+    };
+    let alone = link(&["main.obj"]).expect("the default is taken");
+    assert_eq!(link(&["main.obj", "m.lib"]), Ok(alone));
+    for inputs in [
+        ["/INCLUDE:other", "main.obj", "other.obj", "m.lib"],
+        ["/INCLUDE:other", "other.obj", "main.obj", "m.lib"],
+    ] {
+        assert!(link(&inputs).is_ok(), "{inputs:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

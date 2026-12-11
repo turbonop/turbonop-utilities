@@ -2044,11 +2044,14 @@ pub fn relink(
             shifted: changes.shifted,
         });
     }
-    for (p, st) in &last.inputs {
+    // (Each input's stamp read on every core: a file system's metadata
+    // read for each, tens of thousands of them.)
+    let stamps: Vec<Option<crate::incremental::Stamp>> =
+        turbonop_par::map(&last.inputs, 256, |(p, _)| stamp(&path_of(p), started));
+    for ((p, st), now) in last.inputs.iter().zip(stamps) {
         if removed_object.as_ref() == Some(p) {
             continue;
         }
-        let now = stamp(&path_of(p), started);
         if st.is_some() && now == *st {
             continue;
         }

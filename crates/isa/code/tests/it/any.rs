@@ -255,3 +255,68 @@ fn thumb_it_blocks_move() {
     let code = AnyCode::disassemble(&t32, &bytes, 0x1000, 0, &Numeric);
     assert_eq!(code.assemble(&t32, 0x8000, &Numeric).unwrap().bytes, bytes);
 }
+
+/// Each instruction set's canonical jump ([`AnyEncode::jump`]): to a label
+/// past padding, it assembles to an unconditional direct jump there; x86's
+/// is 2 bytes near and 5 far (it relaxes); those with a delay slot or no
+/// layout have none.
+#[test]
+fn jumps() {
+    use turbonop_isa::Reference;
+    use turbonop_isa_code::any::{AnyEncode, VisitCode};
+    use turbonop_isa_code::{Code, Flow, sweep_in};
+
+    struct Jump(usize);
+    impl VisitCode for Jump {
+        type Output = Option<Vec<u8>>;
+        fn visit<I: AnyEncode>(self, isa: &I) -> Option<Vec<u8>> {
+            let mut code: Code<I> = Code::new(0);
+            let target = code.label();
+            code.push(isa.jump(Reference::to(target))?);
+            code.items
+                .push(turbonop_isa_code::Item::Bytes(vec![0; self.0]));
+            code.bind(target);
+            let cx = I::Context::default();
+            let assembled = turbonop_isa_code::assemble(isa, &cx, &code, 0x1000, &Numeric).unwrap();
+            assert!(assembled.relocations.is_empty());
+            assert_eq!(assembled.items.len(), code.items.len());
+            Some(assembled.bytes)
+        }
+    }
+    let cases: [(Arch, bool, Option<u8>); 10] = [
+        (Arch::X64, false, Some(2)),
+        (Arch::X86, false, Some(2)),
+        (Arch::Arm64, false, Some(4)),
+        (Arch::Arm, false, Some(4)),
+        (Arch::Arm, true, Some(4)),
+        (Arch::RiscV64, false, Some(4)),
+        (Arch::LoongArch64, false, Some(4)),
+        (Arch::PowerPc64, true, Some(4)),
+        (Arch::Mips, false, None),
+        (Arch::Wasm32, false, None),
+    ];
+    for (arch, flag, near) in cases {
+        let mode = Mode::endian(flag && arch == Arch::PowerPc64);
+        let place = 0x1000 | u64::from(flag && arch == Arch::Arm);
+        let isa = isa(arch, mode, place).unwrap();
+        for padding in [8usize, 4096] {
+            let bytes = turbonop_isa_code::any::visit(&isa, Jump(padding));
+            let Some(near) = near else {
+                assert!(bytes.is_none(), "{arch:?}: no jump");
+                continue;
+            };
+            let bytes = bytes.unwrap_or_else(|| panic!("{arch:?}: a jump"));
+            let (flows, _) = sweep_in(arch, mode, &bytes[..bytes.len() - padding], place);
+            let jump = flows[0];
+            let len = bytes.len() - padding;
+            assert_eq!(jump.flow, Flow::Jump, "{arch:?}");
+            assert_eq!(usize::from(jump.len), len, "{arch:?}");
+            assert_eq!(jump.target, Some(0x1000 + bytes.len() as u64), "{arch:?}");
+            if padding == 8 {
+                assert_eq!(len, usize::from(near), "{arch:?}: near");
+            } else if arch == Arch::X64 || arch == Arch::X86 {
+                assert_eq!(len, 5, "{arch:?}: far");
+            }
+        }
+    }
+}

@@ -376,6 +376,8 @@ pub struct Section<F> {
     pub bytes: Vec<u8>,
     /// Each label bound in it, and its offset.
     pub labels: Vec<(Label, u64)>,
+    /// Each item's offset, by the item's index in the code.
+    pub items: Vec<u64>,
     /// What's left to resolve in its instructions.
     pub relocations: Vec<Relocation<F>>,
     /// What's left to resolve in its data.
@@ -688,6 +690,7 @@ fn emit<I: Encode, R: Resolver + ?Sized>(
     let mut section = Section {
         bytes: Vec::new(),
         labels: Vec::new(),
+        items: offsets.items.clone(),
         relocations: Vec::new(),
         data_relocations: Vec::new(),
     };

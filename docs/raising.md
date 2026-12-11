@@ -629,6 +629,152 @@ raising the tables to label ranges, come with the rest of 8.4):
   - in images, handlers are found by which reading fits their functions'
     data; with a PDB they would be named.
 
+### As built, 8.4 (CodeView)
+
+`turbonop_codeview::rebuild` rebuilds a function's CodeView over its
+moved code. It knows nothing of the raise crate.
+
+**The map.** A `CodeMap` holds pieces, each `(old_start, new_start,
+len)`:
+
+- the pieces tile the old code, and the first stays at 0;
+- bytes the pieces don't cover in the new code are inserted (jumps).
+
+**Entry points:**
+
+- `rebuild_lines`: a function's `DEBUG_S_LINES`;
+- `rebuild_function`: its records, from procedure to `S_END`;
+- `rebuild_symbols`: functions in a buffer of records, such as a PDB
+  module's;
+- `rebuild_debug_s`: a COFF object's whole `.debug$S`.
+
+**Relocations.**
+
+- `rebuild_debug_s` and `rebuild_symbols` report a `FieldMove` for every
+  relocated field (SECREL and SECTION, frame data's ADDR32NB, TOKEN).
+  The caller moves the relocations; nothing here edits them.
+- A def-range split into several records carries the same fields in
+  each.
+- A PDB module's record links (parent, end, next) are remapped.
+
+**Which addresses move.** The caller says which address fields are in
+the function's code:
+
+- in an object, those relocated against the function's own symbol;
+- in a PDB, those in its section and inside it.
+
+Other addresses (static locals, other functions) are left alone.
+
+**Inserted bytes.**
+
+- **Lines, inline frames and lexical blocks:** an inserted byte takes
+  the attributes of the byte before it, and no line entry starts there.
+  MSVC treats the jumps its own layout adds this way. A debugger stepping
+  off a piece stays on its line until the jump lands.
+- **Variable locations:** an inserted byte takes those of the byte the
+  jump goes to, the old code after the piece. The jump changes no
+  register or stack slot, so a variable live there is live across the
+  jump.
+
+**Line tables.**
+
+- Entries at one offset form a group, which a debugger reads in order.
+  MSVC puts the opening line and the first statement at a function's
+  first byte.
+- Each group is written where its first byte went. Where a piece starts
+  in the middle of a run, the group's last entry is written again
+  there.
+- Runs are joined only where they were adjacent in the old code. This
+  makes the identity exact.
+- Code before the first entry has no line. Zig emits such functions.
+  Where a piece of that code now follows other code, an entry with the
+  hidden line 0xFEEFEE starts it, in the first entry's file. That is the
+  only way a line table can say a byte has no line.
+
+**Inline sites.**
+
+- Annotations are re-encoded in the style they were written in:
+  - MSVC's: deltas from the previous entry's start, and
+    `ChangeCodeLengthAndCodeOffset` before a gap;
+  - LLVM's: `ChangeCodeLength` after a range.
+
+  The style is LLVM's if any `ChangeCodeLength` appears.
+- `annotations::entries` and `annotations::encode` round-trip what MSVC
+  and clang write.
+- Changing back to the inlinee's own file needs its file. That comes
+  from the section's `DEBUG_S_INLINEELINES`, or from the caller, because
+  clang writes all of them in an object's first `.debug$S`.
+- LLVM's zero-length entries are kept by the identity. In moved code
+  they cover nothing, so they are dropped.
+
+**Def-ranges.**
+
+- Def-ranges are rebuilt with gaps.
+- They are split as LLVM splits them: a record reaches at most
+  `MAX_DEF_RANGE` (0xF000) and holds as many gaps as fit in a record.
+
+**Lexical blocks.**
+
+- An `S_BLOCK32` or `S_WITH32` whose code is no longer contiguous widens
+  to cover its pieces.
+- Each widening is reported (`Widening`). Code of other blocks inside
+  the hull then also appears in the widened block.
+
+**Procedures.**
+
+- The length becomes the new code's.
+- The debug start and end are mapped as points: the old end maps to the
+  new end.
+
+**Other records.** Every other record with an address in the function's
+code, found by `symbol_refs::fields`, has it mapped as a point. This
+covers labels, call sites, heap allocation sites and annotations.
+
+**What isn't moved.** A function with any of these records is an error
+(`Unsupported`), and the caller keeps its code in place. The identity
+map always succeeds.
+
+- `S_SEPCODE`: separated code, for 8.5b;
+- thunks, trampolines, procedures and COFF groups inside a function;
+- HLSL and DPC def-ranges;
+- kinds whose fields `symbol_refs` doesn't know. In testdata's PDBs that
+  is 4 functions with `S_FRAMEREG` and 1 with
+  `S_DEFRANGE_CONSTVAL_ON_ENTRY`;
+- annotations of columns, line ends, range kinds, or a code offset base.
+  None of the runs below met one.
+
+x86 `DEBUG_S_FRAMEDATA` is copied, not rebuilt, and only its field
+moves are reported. Its prologue sizes stay right, because the prologue
+doesn't move. Its code length (`cbBlock`) goes stale when inserted bytes
+make the function longer: that is left for x86 lowering.
+
+**Checks.** The `rebuild` example takes directories of objects,
+libraries and PDBs. Its test runs the same checks over testdata. For
+every function:
+
+- the identity gives back the exact bytes, as one piece and as many;
+- each inline site re-encodes to its bytes;
+- random permutations, with inserted bytes, are decoded the way a
+  debugger reads them. Per byte, they must give the same line and
+  column, line groups, inline call stack and variable locations. The
+  lexical blocks must be the same, plus blocks that widened.
+
+Whole sections are also rebuilt by identity maps (the same bytes) and by
+random maps (every relocation's field is in `field_moves`). The fuzz
+target `codeview-rebuild` rebuilds each `.debug$S` of mutated objects.
+
+| Run | Functions | Identity exact | Permutations | Blocks widened | Failures |
+|---|---|---|---|---|---|
+| testdata objects (90) | 901 | 901 | 2,697 | 720 | 0 |
+| testdata PDBs (63, 2,345 modules) | 6,462 | 6,462 | 6,452 | 309 | 0 |
+| MSVC 14.52 x64 and UCRT 10.0.26100 libraries (18,603 objects) | 229,765 | 229,765 | 459,486 | 50,521 | 0 |
+
+In the MSVC and UCRT run, every one of the 529,114 inline sites
+re-encodes to MSVC's bytes. In testdata, all 34 LLVM and 57 MSVC sites
+in objects re-encode exactly, as do 6,513 LLVM and 1,704 MSVC sites in
+PDBs. No def-range needed splitting in any of these; unit tests cover
+the splits.
+
 ## Decided (2026-12-10)
 
 - **Names:** `crates/analysis/raise` (`turbonop-raise`); the model is the

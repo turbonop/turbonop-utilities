@@ -1184,6 +1184,7 @@ dependencies = [
  "turbonop-bitcode-embedded",
  "turbonop-cil",
  "turbonop-clr",
+ "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",

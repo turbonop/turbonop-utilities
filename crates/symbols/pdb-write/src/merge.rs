@@ -498,21 +498,26 @@ type Place = (u32, u8, u32);
 /// A winner: its place, its shard, its slot there.
 type Winner = (Place, u32, u32);
 
-/// A source's records by shard, the shards' one after another: each
-/// one's hash, and its table (the top bit: 0 types or object, 1 PDB ids)
-/// and index, apart (so that a shard reads its hashes in order); and where
-/// each shard's start (one more: the end).
+/// A run of sources' records by shard (one source's, or a batch's), by
+/// shard and then by source, one after another: each one's hash, and its
+/// table (the top bit: 0 types or object, 1 PDB ids) and index, apart (so
+/// that a shard reads its hashes in order); and where each (shard, source)
+/// starts (one more: the end). A shard's records, source after source, are
+/// one run: read in order.
 #[derive(Clone, Default)]
 struct Bins {
     hashes: Vec<u128>,
     entries: Vec<u32>,
     starts: Vec<u32>,
+    /// How many sources.
+    sources: usize,
 }
 
 impl Bins {
-    /// Shard `k`'s bin: its hashes and entries.
-    fn get(&self, k: usize) -> (&[u128], &[u32]) {
-        match (self.starts.get(k), self.starts.get(k + 1)) {
+    /// Shard `k`'s bin of the run's source `j`: its hashes and entries.
+    fn get(&self, k: usize, j: usize) -> (&[u128], &[u32]) {
+        let at = k * self.sources + j;
+        match (self.starts.get(at), self.starts.get(at + 1)) {
             (Some(&a), Some(&b)) => (
                 &self.hashes[a as usize..b as usize],
                 &self.entries[a as usize..b as usize],
@@ -542,10 +547,15 @@ const NO_FIXED: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
 /// `skip` of the first table, another source's: see
 /// [`Prehashed::with_shared_prefix`]).
 fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
-    // (Sorted by shard, counted first: each record binned in one place,
-    // with two allocations for all the shards, not two for each.)
-    let (a, b) = h;
-    // Each table's records that are binned: (its index, its hash).
+    bin_run(&mut [Some((h, fixed, skip))])
+}
+
+/// A run of sources' records binned by shard, as [`bin`] bins one's (a
+/// source that is `None`: none).
+#[allow(clippy::type_complexity)]
+fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bins {
+    // (Sorted by shard and source, counted first: each record binned in one
+    // place, with two allocations for all the shards and sources.)
     fn binned<'l>(
         list: &'l HashedTable,
         fixed: &'l [u32],
@@ -564,45 +574,58 @@ fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
             })
             .map(|(i, hash, _)| (i, hash))
     }
-    let tables = |t: usize| {
-        (
-            if t == 0 { &*a } else { &*b },
-            &fixed[t][..],
-            if t == 0 { skip } else { 0 },
-        )
-    };
-    let mut starts = vec![0u32; SHARDS + 1];
-    for t in [0, 1] {
-        let (list, fixed, skip) = tables(t);
-        for (_, hash) in binned(list, fixed, skip) {
-            starts[shard(hash) + 1] += 1;
+    let m = run.len();
+    // Each source's tables: (table, its list, its fixed indices, how many
+    // first records skipped).
+    #[allow(clippy::type_complexity)]
+    fn lists<'r>(
+        run: &'r [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>],
+        j: usize,
+    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize)> {
+        let mut out = Vec::new();
+        if let Some((h, fixed, skip)) = &run[j] {
+            out.push((0, &h.0, &fixed[0][..], *skip));
+            out.push((1, &h.1, &fixed[1][..], 0));
+        }
+        out
+    }
+    let mut starts = vec![0u32; SHARDS * m + 1];
+    for j in 0..m {
+        for (_, list, fixed, skip) in lists(run, j) {
+            for (_, hash) in binned(list, fixed, skip) {
+                starts[shard(hash) * m + j + 1] += 1;
+            }
         }
     }
-    for k in 0..SHARDS {
-        starts[k + 1] += starts[k];
+    for x in 0..SHARDS * m {
+        starts[x + 1] += starts[x];
     }
-    let n = starts[SHARDS] as usize;
+    let n = starts[SHARDS * m] as usize;
     let mut hashes = vec![0u128; n];
     let mut entries = vec![0u32; n];
     let mut at = starts.clone();
-    for t in [0, 1] {
-        let (list, fixed, skip) = tables(t);
-        for (i, hash) in binned(list, fixed, skip) {
-            assert!(i < 1 << 31, "fewer than 2 billion records in a source");
-            let k = shard(hash);
-            let o = at[k] as usize;
-            at[k] += 1;
-            hashes[o] = hash;
-            entries[o] = crate::n32(t) << 31 | crate::n32(i);
+    for j in 0..m {
+        for (t, list, fixed, skip) in lists(run, j) {
+            for (i, hash) in binned(list, fixed, skip) {
+                assert!(i < 1 << 31, "fewer than 2 billion records in a source");
+                let x = shard(hash) * m + j;
+                let o = at[x] as usize;
+                at[x] += 1;
+                hashes[o] = hash;
+                entries[o] = t << 31 | crate::n32(i);
+            }
         }
     }
     // (The bins have the hashes now: only the flags stay.)
-    a.hashes = Vec::new();
-    b.hashes = Vec::new();
+    for (h, _, _) in run.iter_mut().flatten() {
+        h.0.hashes = Vec::new();
+        h.1.hashes = Vec::new();
+    }
     Bins {
         hashes,
         entries,
         starts,
+        sources: m,
     }
 }
 
@@ -1082,20 +1105,33 @@ fn number(
         last = std::time::Instant::now();
     };
     // 1. Every source's hashes, in parallel (those not hashed already).
-    // (Each source's records binned by shard as they are hashed.)
+    // (Each batch of sources' records binned by shard as they are hashed:
+    // a shard then reads a batch's records of it in one run, not a few
+    // from each source.)
     let order: Vec<usize> = (0..sources.len()).collect();
-    let fresh: Vec<Option<(Result<HashedSource, String>, Bins)>> =
-        turbonop_par::map_balanced(&order, 1, |&s| {
-            pre[s].is_none().then(|| hash_and_bin(sources[s]))
+    let per = (sources.len() / 1024).clamp(1, 64);
+    let batch_ids: Vec<usize> = (0..sources.len().div_ceil(per)).collect();
+    let batches: Vec<(Vec<Option<Result<HashedSource, String>>>, Bins)> =
+        turbonop_par::map_balanced(&batch_ids, 1, |&b| {
+            let range = b * per..sources.len().min((b + 1) * per);
+            let mut hashed: Vec<Option<Result<HashedSource, String>>> = range
+                .map(|s| pre[s].is_none().then(|| hash_source(sources[s])))
+                .collect();
+            let none = NO_FIXED;
+            let mut run: Vec<Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>> = hashed
+                .iter_mut()
+                .map(|h| match h {
+                    Some(Ok(h)) => Some((h, &none, 0)),
+                    _ => None,
+                })
+                .collect();
+            let bins = bin_run(&mut run);
+            (hashed, bins)
         });
-    let (fresh, owned): (Vec<Option<Result<HashedSource, String>>>, Vec<Option<Bins>>) = fresh
-        .into_iter()
-        .zip(taken)
-        .map(|(f, t)| match f {
-            Some((h, b)) => (Some(h), Some(b)),
-            None => (None, t),
-        })
-        .unzip();
+    let (fresh, batch_bins): (Vec<Vec<Option<Result<HashedSource, String>>>>, Vec<Bins>) =
+        batches.into_iter().unzip();
+    let fresh: Vec<Option<Result<HashedSource, String>>> = fresh.into_iter().flatten().collect();
+    let owned: Vec<Option<Bins>> = taken;
     let hashed: Vec<&Result<HashedSource, String>> = fresh
         .iter()
         .zip(pre)
@@ -1105,14 +1141,13 @@ fn number(
             (None, None) => unreachable!("a source not hashed is hashed here"),
         })
         .collect();
-    // (Each source's bins: its own, or lent by a hashed source another
-    // holds too.)
-    let bins_of: Vec<&Bins> = owned
-        .iter()
-        .enumerate()
-        .map(|(s, o)| match o {
-            Some(bins) => bins,
-            None => &pre[s].expect("a source's bins, owned or lent").bins,
+    // (Each source's bins, and its place among them: its batch's, or a
+    // hashed source's own, taken, or lent by one another holds too.)
+    let bins_of: Vec<(&Bins, usize)> = (0..sources.len())
+        .map(|s| match (pre[s], &owned[s]) {
+            (None, _) => (&batch_bins[s / per], s % per),
+            (Some(_), Some(bins)) => (bins, 0),
+            (Some(p), None) => (&p.bins, 0),
         })
         .collect();
     if timing {
@@ -1136,16 +1171,16 @@ fn number(
     // keys are hashes already: their high half is the map's hash), and the
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
-        let n: usize = bins_of.iter().map(|b| b.get(k).1.len()).sum();
+        let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
         let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut entries: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(bins_of.len());
-        for (s, bins) in bins_of.iter().enumerate() {
+        for (s, &(bins, j)) in bins_of.iter().enumerate() {
             starts.push(slots.len());
-            let (bin_hashes, bin_entries) = bins.get(k);
+            let (bin_hashes, bin_entries) = bins.get(k, j);
             entries.extend_from_slice(bin_entries);
             for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
                 let (t, i) = bin_entry(e);

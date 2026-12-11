@@ -348,6 +348,14 @@ struct Library {
     /// (its first member's, found when it is first searched): then it is
     /// not searched (LNK4272), as link.exe skips it.
     foreign: Option<bool>,
+    /// The globals below this were looked up in its index by its last
+    /// walk (every one pending then: a name not pending then isn't again,
+    /// but as [`Linker::forget_lookups`] says): of them, only `found`'s
+    /// are in it.
+    looked_upto: u32,
+    /// The names its last walk found in it whose members weren't loaded,
+    /// with those members, by global.
+    found: Vec<(u32, u64)>,
 }
 
 /// The machine of an archive member: an object's, or an import object's
@@ -1358,6 +1366,8 @@ impl Linker {
             loaded: Set::default(),
             found_by: Vec::new(),
             parsed: Map::default(),
+            looked_upto: 0,
+            found: Vec::new(),
             ordinals: None,
             default,
             foreign: None,
@@ -1755,6 +1765,7 @@ impl Linker {
         }
         self.want_named(entry);
         self.pending = (0..crate::n32(self.globals.len())).collect();
+        self.forget_lookups();
         self.search_libraries();
     }
 
@@ -1810,6 +1821,15 @@ impl Linker {
             // (An /ALTERNATENAME's source is still looked for.)
             Def::Alias(_) => g.alternate,
             _ => false,
+        }
+    }
+
+    /// Forgets what the libraries' walks looked up: for names pending
+    /// again (not only those pending then and new ones).
+    fn forget_lookups(&mut self) {
+        for library in &mut self.libraries {
+            library.looked_upto = 0;
+            library.found.clear();
         }
     }
 
@@ -1898,22 +1918,39 @@ impl Linker {
                 let waited = std::time::Instant::now();
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
-                // Each pending name's member, if the library has it: looked
-                // up once (the walk takes them from here). (Not on other
-                // cores: a library's walk is short, and threads started for
-                // each one cost more than the lookups.)
                 self.walks += 1;
-                self.walk_lookups += self.pending.len();
+                // Each pending name's member, if the library has it: looked
+                // up once (the walk takes them from here); not again for a
+                // name its last walk looked up. (Not on other cores: a
+                // library's walk is short, and threads started for each one
+                // cost more than the lookups.)
                 let members: Vec<Option<u64>> = {
-                    let index = &self.libraries[lib].index.built;
-                    self.pending
+                    let library = &self.libraries[lib];
+                    let (index, upto, found) =
+                        (&library.index.built, library.looked_upto, &library.found);
+                    let mut lookups = 0usize;
+                    let members = self
+                        .pending
                         .iter()
                         .map(|&g| {
-                            index
-                                .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                                .copied()
+                            if g < upto {
+                                found
+                                    .binary_search_by_key(&g, |e| e.0)
+                                    .ok()
+                                    .map(|k| found[k].1)
+                            } else {
+                                lookups += 1;
+                                index
+                                    .get_hashed(
+                                        self.hashes[g as usize],
+                                        self.globals[g as usize].name,
+                                    )
+                                    .copied()
+                            }
                         })
-                        .collect()
+                        .collect();
+                    self.walk_lookups += lookups;
+                    members
                 };
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];
@@ -1951,8 +1988,19 @@ impl Linker {
                     done,
                 });
                 let index = library.index.built.clone();
-                self.walk(lib, &index, &members, prefetch, &mut loaded_any);
+                let hits = self.walk(lib, &index, &members, prefetch, &mut loaded_any);
                 self.libraries[lib].parsed = prefetch.end();
+                // (What the walk found and didn't load, for the next one;
+                // every name now looked up.)
+                let library = &mut self.libraries[lib];
+                let mut found: Vec<(u32, u64)> = hits
+                    .into_iter()
+                    .filter(|(_, m)| !library.loaded.contains(m))
+                    .collect();
+                found.sort_unstable();
+                found.dedup_by_key(|e| e.0);
+                library.found = found;
+                library.looked_upto = crate::n32(self.globals.len());
             }
             if !loaded_any && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
@@ -1976,6 +2024,7 @@ impl Linker {
                     global.optional = true;
                     if global.def == Def::Undefined {
                         self.pending.push(g);
+                        self.forget_lookups();
                         continue;
                     }
                 }
@@ -1986,7 +2035,8 @@ impl Linker {
 
     /// One walk of library `lib` (its index `index`, taken out of it for
     /// the walk), its members parsed by `prefetch`. (`members`: the first
-    /// pending names' members, looked up already.)
+    /// pending names' members, looked up already.) Returns each name found
+    /// in it, with its member (every pending name looked up).
     fn walk(
         &mut self,
         lib: usize,
@@ -1994,24 +2044,30 @@ impl Linker {
         members: &[Option<u64>],
         prefetch: &Prefetch,
         loaded_any: &mut bool,
-    ) {
+    ) -> Vec<(u32, u64)> {
         let mut logged = false;
+        let mut hits = Vec::new();
         let mut i = 0;
         while i < self.pending.len() {
             let g = self.pending[i];
             i += 1;
-            if !Self::wanted(&self.globals[g as usize]) {
-                continue;
-            }
+            // (Looked up, wanted or not: the next walk knows it.)
             let found = match members.get(i - 1) {
                 Some(&m) => m,
-                None => index
-                    .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                    .copied(),
+                None => {
+                    self.walk_lookups += 1;
+                    index
+                        .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                        .copied()
+                }
             };
             let Some(member) = found else {
                 continue;
             };
+            hits.push((g, member));
+            if !Self::wanted(&self.globals[g as usize]) {
+                continue;
+            }
             if self.libraries[lib].loaded.contains(&member) {
                 continue;
             }
@@ -2044,6 +2100,7 @@ impl Linker {
             }
             *loaded_any = true;
         }
+        hits
     }
 
     /// Weak externals take their defaults; `/ALTERNATENAME`s their

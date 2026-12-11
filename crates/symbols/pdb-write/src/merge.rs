@@ -1823,14 +1823,20 @@ impl Prepared<'_, '_> {
         };
         use std::sync::atomic::{AtomicBool, Ordering};
         // (Each record kept if `reached`, but source lines: written apart.)
-        let kept = |list: &[(Place, u32, u32)], reached: &(dyn Fn(usize) -> bool + Sync)| {
-            turbonop_par::map_range(list.len(), 4096, |g| {
-                reached(g) && {
-                    let r = record(&list[g].0);
-                    !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
-                }
-            })
-        };
+        // (A type's record is read only if it is a PDB's: an object's
+        // records are types or ids by their kinds, and source lines are ids;
+        // a PDB's TPI stream might hold one.)
+        let kept =
+            |list: &[(Place, u32, u32)], ids: bool, reached: &(dyn Fn(usize) -> bool + Sync)| {
+                turbonop_par::map_range(list.len(), 4096, |g| {
+                    let p = &list[g].0;
+                    reached(g)
+                        && (!ids && !matches!(sources[p.0 as usize], Source::Pdb { .. }) || {
+                            let r = record(p);
+                            !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
+                        })
+                })
+            };
         let (keep_t, keep_i) = if let Some(roots) = roots {
             // Each forward reference's definitions (by tag key, in order), found
             // while the roots are (the keys worked out in parallel). (Each key's
@@ -1907,13 +1913,13 @@ impl Prepared<'_, '_> {
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).
-            let keep_t = kept(&ty, &|g| seen_t[g].load(Ordering::Relaxed));
-            let keep_i = kept(&id, &|g| seen_i[g].load(Ordering::Relaxed));
+            let keep_t = kept(&ty, false, &|g| seen_t[g].load(Ordering::Relaxed));
+            let keep_i = kept(&id, true, &|g| seen_i[g].load(Ordering::Relaxed));
             drop((seen_t, seen_i));
             lap("reach: walk");
             (keep_t, keep_i)
         } else {
-            (kept(&ty, &|_| true), kept(&id, &|_| true))
+            (kept(&ty, false, &|_| true), kept(&id, true, &|_| true))
         };
         // Source lines of kept UDTs, one each (the first source's): each
         // id's found in stretches on every core, then the first of each

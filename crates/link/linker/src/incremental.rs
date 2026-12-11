@@ -2141,7 +2141,10 @@ impl KnownTable {
     /// The table at `path` of the PDB `key`; `None` if it is another
     /// PDB's (or none, or damaged).
     pub fn open(side: &Side, key: PdbKey) -> Option<KnownTable> {
-        let map = side.read_whole()?;
+        // (Not read whole: a relink looks up its changed objects' records'
+        // hashes alone; a page touched for each, of hundreds of thousands,
+        // is CPU for nothing when the file is in the cache.)
+        let map = side.read()?;
         let mut r = Reader {
             data: side_contents(&map, HASHES_MAGIC, key)?,
         };
@@ -2419,7 +2422,9 @@ impl KeptGlobals {
 /// The modules' globals at `path`, of the PDB `key`; `None` if they are
 /// another PDB's (or none, or damaged).
 pub fn load_globals(side: &Side, key: PdbKey) -> Option<KeptGlobals> {
-    let map = side.read_whole()?;
+    // (Not read whole: its keys are read here, and the records of a
+    // relink's changed modules alone after.)
+    let map = side.read()?;
     let mut r = Reader {
         data: side_contents(&map, GLOBALS_MAGIC, key)?,
     };

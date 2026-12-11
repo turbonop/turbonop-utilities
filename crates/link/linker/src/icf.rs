@@ -679,8 +679,9 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         };
         // (In parallel only when there's much to do: a round is little work,
         // and a parallel step waits for its slowest thread, which on a busy
-        // machine costs more than the round.)
-        let split = turbonop_par::map(&runs, 1 << 16, |&(a, b)| {
+        // machine costs more than the round. On chrome.dll, rounds of tens
+        // of thousands of classes took 0.35 s on one thread.)
+        let split = turbonop_par::map(&runs, 1 << 13, |&(a, b)| {
             // (Most classes don't split: seen at a glance.)
             let members = &order[a as usize..b as usize];
             if members[1..].iter().all(|&i| same(i, members[0])) {
@@ -813,6 +814,9 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             (started.elapsed() - refined).as_secs_f64() * 1e3,
         );
     }
+    // (Millions of small vectors freed on a thread of their own: the link
+    // goes on.)
+    std::thread::spawn(move || drop((edges, scans, referrers, order, class)));
     Folds {
         base,
         index,

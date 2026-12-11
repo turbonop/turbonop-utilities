@@ -147,14 +147,17 @@ pub fn tables(
         }
         None
     };
-    for (f, file) in r.files.iter().enumerate() {
+    // (Each file's tables' places found on every core, in order; then
+    // each place's first kept, in order.)
+    let found: Vec<Vec<(usize, Place)>> = turbonop_par::map_range(r.files.len(), 64, |f| {
+        let mut out = Vec::new();
         let FileKind::Object {
             object,
             globals,
             kept,
-        } = &file.kind
+        } = &r.files[f].kind
         else {
-            continue;
+            return out;
         };
         for (s, sec) in object.sections.iter().enumerate() {
             let which = match sec.name {
@@ -188,19 +191,23 @@ pub fn tables(
                         _ => None,
                     },
                 };
-                if place.is_some() && which == 2 {
-                    t.long_jumps_listed += 1;
+                if let Some(p) = place {
+                    out.push((which, p));
                 }
-                if let Some(p) = place
-                    && seen[which].insert(p)
-                {
-                    match which {
-                        0 => t.functions.push(p),
-                        1 => t.imports.push(p),
-                        2 => t.long_jumps.push(p),
-                        _ => t.eh_continuations.push(p),
-                    }
-                }
+            }
+        }
+        out
+    });
+    for (which, p) in found.into_iter().flatten() {
+        if which == 2 {
+            t.long_jumps_listed += 1;
+        }
+        if seen[which].insert(p) {
+            match which {
+                0 => t.functions.push(p),
+                1 => t.imports.push(p),
+                2 => t.long_jumps.push(p),
+                _ => t.eh_continuations.push(p),
             }
         }
     }

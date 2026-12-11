@@ -1956,7 +1956,28 @@ pub fn layout(
     // 32 bytes though nothing kept in it wants more than 16).
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();
-    for (name, chars, align) in discarded {
+    // (Each name and characteristics' largest alignment first, on every
+    // core: millions of discarded sections, of a few names.)
+    const STRETCH: usize = 1 << 16;
+    let reduced: Vec<Map<(&'static [u8], u32), u32>> =
+        turbonop_par::map_range(discarded.len().div_ceil(STRETCH), 1, |k| {
+            let mut m: Map<(&'static [u8], u32), u32> = Map::default();
+            let end = ((k + 1) * STRETCH).min(discarded.len());
+            for &(name, chars, align) in &discarded[k * STRETCH..end] {
+                let a = m.entry((name, chars)).or_insert(1);
+                *a = (*a).max(align);
+            }
+            m
+        });
+    drop(discarded);
+    let mut most: Map<(&'static [u8], u32), u32> = Map::default();
+    for m in reduced {
+        for (key, align) in m {
+            let a = most.entry(key).or_insert(1);
+            *a = (*a).max(align);
+        }
+    }
+    for ((name, chars), align) in most {
         let chars = crate::merge::output_characteristics(name, chars, x86);
         match partial_index.get(&(name, chars)) {
             Some(&p) => {
@@ -3133,46 +3154,57 @@ fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32, u32)>> {
         }
     };
     let x86 = r.config.target_machine().is_x86();
-    for (c, chunk) in chunks.iter().enumerate() {
-        // (x86's own code holds addresses too: an import's thunk `jmp
-        // [slot]` at 2, a delay-load thunk's `mov eax, slot` at 1, a tail
-        // merge's `push descriptor` at 4; link.exe moves them on as any
-        // piece.)
-        let own = match chunk.kind {
-            ChunkKind::Thunk(_) if x86 => Some(2),
-            ChunkKind::DelayThunk(_) if x86 => Some(1),
-            ChunkKind::TailMerge(_) if x86 => Some(crate::n32(X86_TAIL_MERGE_DESCRIPTOR)),
-            _ => None,
-        };
-        if let Some(at) = own {
-            out.insert(crate::n32(c), vec![(at, 4)]);
-            continue;
-        }
-        let ChunkKind::Input(f, s) = chunk.kind else {
-            continue;
-        };
-        let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-            continue;
-        };
-        let Some(section) = object.sections.get(s as usize) else {
-            continue;
-        };
-        let align = chunk.align.max(1);
-        let mut places = Vec::new();
-        for rel in section.relocations {
-            let width = match rel.kind.get() {
-                k if k == addr64 => 8,
-                k if k == addr32 => 4,
-                _ => continue,
-            };
-            let at = rel.virtual_address.get();
-            if align < width || at % align > align - width {
-                places.push((at, width));
+    // (By stretches of the chunks, on every core.)
+    const STRETCH: usize = 1 << 14;
+    let stretches: Vec<Vec<(u32, Vec<(u32, u32)>)>> =
+        turbonop_par::map_range(chunks.len().div_ceil(STRETCH), 1, |k| {
+            let mut found = Vec::new();
+            let end = ((k + 1) * STRETCH).min(chunks.len());
+            for (c, chunk) in chunks.iter().enumerate().take(end).skip(k * STRETCH) {
+                // (x86's own code holds addresses too: an import's thunk `jmp
+                // [slot]` at 2, a delay-load thunk's `mov eax, slot` at 1, a tail
+                // merge's `push descriptor` at 4; link.exe moves them on as any
+                // piece.)
+                let own = match chunk.kind {
+                    ChunkKind::Thunk(_) if x86 => Some(2),
+                    ChunkKind::DelayThunk(_) if x86 => Some(1),
+                    ChunkKind::TailMerge(_) if x86 => Some(crate::n32(X86_TAIL_MERGE_DESCRIPTOR)),
+                    _ => None,
+                };
+                if let Some(at) = own {
+                    found.push((crate::n32(c), vec![(at, 4)]));
+                    continue;
+                }
+                let ChunkKind::Input(f, s) = chunk.kind else {
+                    continue;
+                };
+                let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
+                    continue;
+                };
+                let Some(section) = object.sections.get(s as usize) else {
+                    continue;
+                };
+                let align = chunk.align.max(1);
+                let mut places = Vec::new();
+                for rel in section.relocations {
+                    let width = match rel.kind.get() {
+                        k if k == addr64 => 8,
+                        k if k == addr32 => 4,
+                        _ => continue,
+                    };
+                    let at = rel.virtual_address.get();
+                    if align < width || at % align > align - width {
+                        places.push((at, width));
+                    }
+                }
+                if !places.is_empty() {
+                    found.push((crate::n32(c), places));
+                }
             }
-        }
-        if !places.is_empty() {
-            out.insert(crate::n32(c), places);
-        }
+            found
+        });
+    for (c, places) in stretches.into_iter().flatten() {
+        out.insert(c, places);
     }
     out
 }

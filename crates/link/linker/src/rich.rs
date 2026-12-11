@@ -83,13 +83,17 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
             walk.push(id(f));
         }
     }
+    // (Each library's members, gathered once: not every file looked at
+    // for each library.)
+    let mut by_library: turbonop_hash::Map<u32, Vec<(Option<u64>, u32)>> =
+        turbonop_hash::Map::default();
+    for f in &r.files {
+        if let Some(lib) = f.library {
+            by_library.entry(lib).or_default().push((f.member, id(f)));
+        }
+    }
     for &lib in &r.library_order {
-        let mut members: Vec<(Option<u64>, u32)> = r
-            .files
-            .iter()
-            .filter(|f| f.library == Some(lib))
-            .map(|f| (f.member, id(f)))
-            .collect();
+        let mut members = by_library.get(&lib).cloned().unwrap_or_default();
         if let Some(g) = generated_id {
             members.extend(il(Some(lib)).map(|p| (p.member, g)));
         }

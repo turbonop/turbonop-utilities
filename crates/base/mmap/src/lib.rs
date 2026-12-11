@@ -350,66 +350,84 @@ pub fn open_static(path: impl AsRef<Path>) -> io::Result<&'static [u8]> {
 /// thread: the bytes are gone. A program calls it at its end, its work
 /// done and its threads finished, before it exits.
 pub unsafe fn release_all() {
-    let maps = std::mem::take(
-        &mut *STATIC_MAPS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    unmap(maps);
-    // (Those given back in the background, before: done before this
-    // returns.)
-    let releasing = RELEASING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(h) = releasing {
+    queue_static_maps();
+    // (What the background's threads haven't unmapped yet, unmapped now on
+    // more: the program waits for it.)
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(AT_THE_END)
+        .min(lock(&UNMAPPING).len().div_ceil(BATCH));
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(unmap_queued);
+        }
+        unmap_queued();
+    });
+    for h in std::mem::take(&mut *lock(&RELEASING)) {
         let _ = h.join();
     }
 }
 
 /// [`release_all`], begun on threads of their own: the mappings given
 /// back while the program does what is left of its work (a large link's
-/// take seconds); [`release_all`] waits for them.
+/// take seconds); [`release_all`] waits for them, and unmaps those left.
 ///
 /// # Safety
 ///
 /// As [`release_all`]'s: no slice [`open_static`] returned is read after
 /// this, on any thread.
 pub unsafe fn release_all_in_background() {
-    let maps = std::mem::take(
-        &mut *STATIC_MAPS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    let h = std::thread::spawn(move || unmap(maps));
-    let mut releasing = RELEASING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(earlier) = releasing.replace(h) {
-        let _ = earlier.join();
+    queue_static_maps();
+    let mut releasing = lock(&RELEASING);
+    for _ in 0..IN_THE_BACKGROUND {
+        releasing.push(std::thread::spawn(unmap_queued));
     }
 }
 
-/// [`release_all_in_background`]'s thread, if it ran.
-static RELEASING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
-    std::sync::Mutex::new(None);
+/// How many threads unmap in the background. Unmapping a file's pages
+/// takes a lock of the system's page lists for each: on chrome.dll's link
+/// (16 GB of inputs), 8 threads spent 8 s of their 11 s waiting for it.
+/// Two take 6 s less of the processors; what they haven't done when the
+/// program ends, [`release_all`] does on more.
+const IN_THE_BACKGROUND: usize = 2;
 
-/// Drops `maps`, unmapping each.
-fn unmap(mut maps: Vec<Mmap>) {
-    // (Unmapped on 8 threads: a large link's take seconds of one. More
-    // contend for the process's working set: on chrome.dll, 1 thread took
-    // 29.7 s wall and 261 s CPU, 8 28.6 s and 267 s, 32 27.8 s and 274 s.)
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(8);
-    let each = maps.len().div_ceil(threads).max(64);
-    std::thread::scope(|scope| {
-        while maps.len() > each {
-            let part = maps.split_off(maps.len() - each);
-            scope.spawn(move || drop(part));
+/// The most threads that unmap at the end (more only wait for the lock).
+const AT_THE_END: usize = 8;
+
+/// How many mappings a thread takes from the queue at once.
+const BATCH: usize = 4;
+
+/// Mappings given back, waiting to be unmapped.
+static UNMAPPING: std::sync::Mutex<Vec<Mmap>> = std::sync::Mutex::new(Vec::new());
+
+/// The background's unmapping threads ([`release_all_in_background`]).
+static RELEASING: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// `m`, locked (if a holder panicked, as it was).
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Every mapping [`open_static`] made, queued to be unmapped.
+fn queue_static_maps() {
+    let maps = std::mem::take(&mut *lock(&STATIC_MAPS));
+    lock(&UNMAPPING).extend(maps);
+}
+
+/// Unmaps queued mappings, a few at a time, until none are left.
+fn unmap_queued() {
+    loop {
+        let batch = {
+            let mut q = lock(&UNMAPPING);
+            let at = q.len().saturating_sub(BATCH);
+            q.split_off(at)
+        };
+        if batch.is_empty() {
+            return;
         }
-        drop(maps);
-    });
+        drop(batch);
+    }
 }
 
 impl Deref for Mmap {

@@ -786,7 +786,8 @@ impl Linker {
             }
             let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
             let attributes = s.characteristics & !IGNORED;
-            if seen.contains(&(base, attributes)) {
+            // (The attributes compared first: they differ more cheaply.)
+            if seen.iter().any(|&(b, a)| a == attributes && b == base) {
                 continue;
             }
             seen.push((base, attributes));
@@ -1799,7 +1800,7 @@ impl Linker {
     }
 
     /// Whether `g` still wants a definition a library could give.
-    fn wanted(&self, g: &Global) -> bool {
+    fn wanted(g: &Global) -> bool {
         match g.def {
             Def::Undefined => match g.weak {
                 // A weak external that searches no library takes its
@@ -1867,8 +1868,13 @@ impl Linker {
                 // Members are parsed ahead, on the other threads, while the
                 // walk goes on: all the list needs now, then what each
                 // parsed member's undefined symbols lead to in the library.
+                // (Which are still wanted found on every core.)
                 let mut pending = std::mem::take(&mut self.pending);
-                pending.retain(|&g| self.wanted(&self.globals[g as usize]));
+                let globals = &self.globals;
+                let keep =
+                    turbonop_par::map(&pending, 1 << 14, |&g| Self::wanted(&globals[g as usize]));
+                let mut k = keep.iter();
+                pending.retain(|_| k.next().copied().unwrap_or(false));
                 self.pending = pending;
                 // (Searched for the first time, a name wanted (not only
                 // one the link looks for itself, `_load_config_used`): its
@@ -1902,19 +1908,25 @@ impl Linker {
                 let waited = std::time::Instant::now();
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
+                // Each pending name's member, if the library has it: looked
+                // up on every core, once (the walk takes them from here).
+                let members: Vec<Option<u64>> = {
+                    let index = &self.libraries[lib].index.built;
+                    let (globals, hashes) = (&self.globals, &self.hashes);
+                    turbonop_par::map(&self.pending, 1 << 14, |&g| {
+                        index
+                            .get_hashed(hashes[g as usize], globals[g as usize].name)
+                            .copied()
+                    })
+                };
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];
                     let mut seen = Set::default();
-                    self.pending
+                    members
                         .iter()
-                        .filter_map(|&g| {
-                            library
-                                .index
-                                .built
-                                .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                                .copied()
-                        })
-                        .filter(|m| !library.loaded.contains(m) && seen.insert(*m))
+                        .flatten()
+                        .filter(|m| !library.loaded.contains(m) && seen.insert(**m))
+                        .copied()
                         .collect()
                 };
                 if first.is_empty() {
@@ -1943,7 +1955,7 @@ impl Linker {
                     done,
                 });
                 let index = library.index.built.clone();
-                self.walk(lib, &index, prefetch, &mut loaded_any);
+                self.walk(lib, &index, &members, prefetch, &mut loaded_any);
                 self.libraries[lib].parsed = prefetch.end();
             }
             if !loaded_any && !self.resolve_aliases() {
@@ -1977,11 +1989,13 @@ impl Linker {
     }
 
     /// One walk of library `lib` (its index `index`, taken out of it for
-    /// the walk), its members parsed by `prefetch`.
+    /// the walk), its members parsed by `prefetch`. (`members`: the first
+    /// pending names' members, looked up already.)
     fn walk(
         &mut self,
         lib: usize,
         index: &turbonop_hash::Names<'static, u64>,
+        members: &[Option<u64>],
         prefetch: &Prefetch,
         loaded_any: &mut bool,
     ) {
@@ -1990,12 +2004,16 @@ impl Linker {
         while i < self.pending.len() {
             let g = self.pending[i];
             i += 1;
-            if !self.wanted(&self.globals[g as usize]) {
+            if !Self::wanted(&self.globals[g as usize]) {
                 continue;
             }
-            let Some(&member) =
-                index.get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-            else {
+            let found = match members.get(i - 1) {
+                Some(&m) => m,
+                None => index
+                    .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                    .copied(),
+            };
+            let Some(member) = found else {
                 continue;
             };
             if self.libraries[lib].loaded.contains(&member) {

@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use turbonop_isa::{Encode, EncodeError, Fixup, Isa, Resolver, Symbolizer};
+use turbonop_isa::{Encode, EncodeError, Fixup, Isa, Reference, Resolver, Symbolizer};
 use turbonop_isa_any::{AnyField, AnyIsa};
 
 use crate::{AssembleError, Code, DataRelocation, Relocation, Section};
@@ -102,6 +102,7 @@ fn any_fields<F: Copy>(section: Section<F>, field: fn(F) -> AnyField) -> Section
     Section {
         bytes: section.bytes,
         labels: section.labels,
+        items: section.items,
         relocations: section
             .relocations
             .into_iter()
@@ -192,6 +193,109 @@ pub trait AnyEncode: Encode {
 
     /// `code`, if it is this instruction set's.
     fn code(code: &AnyCode) -> Option<&Code<Self>>;
+
+    /// `code`, if it is this instruction set's, to change.
+    fn code_mut(code: &mut AnyCode) -> Option<&mut Code<Self>>;
+
+    /// The instruction set's canonical unconditional jump to `target`, a
+    /// direct one (x86's `jmp`, which relaxes from 2 bytes to 5; ARM64's,
+    /// A32's, T32's, LoongArch's and PowerPC's `b`; RISC-V's
+    /// `jal zero`), as a machine instruction: what code adds where control
+    /// no longer falls through. `None` for an instruction set none can be
+    /// added to so: MIPS's (its jumps have a delay slot), WebAssembly's
+    /// and CIL's (structured, or methods' bodies).
+    fn jump(&self, target: Reference) -> Option<Self::MachineInstruction>;
+}
+
+/// The machine instruction `template` (a direct jump's bytes, at 0) is,
+/// its target `target`.
+fn from_template<I: Encode>(
+    isa: &I,
+    template: &[u8],
+    target: Reference,
+) -> Option<I::MachineInstruction> {
+    /// Every address is the target; no field holds a reference.
+    struct To(Reference);
+    impl Symbolizer for To {
+        fn number(&self, _: u64, _: i64) -> Option<Reference> {
+            None
+        }
+        fn address(&self, _: u64) -> Reference {
+            self.0
+        }
+    }
+    let cx = isa.context(template, 0);
+    let i = isa.decode(&cx, template, 0).ok()?;
+    (I::len(&i) == template.len()).then(|| isa.machine_instruction(&cx, &i, 0, &To(target)))
+}
+
+/// x86's `jmp`: `jmp $` (`EB FE`), canonical, so that it relaxes.
+fn jump_x86(
+    isa: &turbonop_x86::X86,
+    target: Reference,
+) -> Option<turbonop_x86::MachineInstruction> {
+    from_template(isa, &[0xEB, 0xFE], target).map(turbonop_x86::MachineInstruction::canonical)
+}
+
+/// ARM64's `b` (`b .`).
+fn jump_arm64(
+    isa: &turbonop_arm64::Arm64,
+    target: Reference,
+) -> Option<turbonop_arm64::MachineInstruction> {
+    from_template(isa, &0x1400_0000u32.to_le_bytes(), target)
+}
+
+/// A32's `b` (`b .`, always).
+fn jump_a32(
+    isa: &turbonop_arm32::A32,
+    target: Reference,
+) -> Option<turbonop_arm32::MachineInstruction> {
+    from_template(isa, &0xEAFF_FFFEu32.to_le_bytes(), target)
+}
+
+/// T32's `b.w` (`b.w .`: two halfwords, each little-endian).
+fn jump_t32(
+    isa: &turbonop_arm32::T32,
+    target: Reference,
+) -> Option<turbonop_arm32::MachineInstruction> {
+    from_template(isa, &[0xFF, 0xF7, 0xFE, 0xBF], target)
+}
+
+/// RISC-V's `jal zero, .`.
+fn jump_riscv(
+    isa: &turbonop_riscv::RiscV,
+    target: Reference,
+) -> Option<turbonop_riscv::MachineInstruction> {
+    from_template(isa, &0x0000_006Fu32.to_le_bytes(), target)
+}
+
+/// LoongArch's `b .`.
+fn jump_loongarch(
+    isa: &turbonop_loongarch::LoongArch,
+    target: Reference,
+) -> Option<turbonop_loongarch::MachineInstruction> {
+    from_template(isa, &0x5000_0000u32.to_le_bytes(), target)
+}
+
+/// PowerPC's `b .`, in its words' byte order.
+fn jump_powerpc(
+    isa: &turbonop_powerpc::PowerPc,
+    target: Reference,
+) -> Option<turbonop_powerpc::MachineInstruction> {
+    let word = 0x4800_0000u32;
+    let bytes = if isa.big_endian {
+        word.to_be_bytes()
+    } else {
+        word.to_le_bytes()
+    };
+    from_template(isa, &bytes, target)
+}
+
+/// None: MIPS's jumps have a delay slot; WebAssembly's and CIL's code
+/// isn't laid out in blocks so.
+#[allow(clippy::unnecessary_wraps)] // (One signature for every instruction set.)
+fn no_jump<I: Encode>(_: &I, _: Reference) -> Option<I::MachineInstruction> {
+    None
 }
 
 /// Code to run on whichever instruction set an [`AnyIsa`] is, with its
@@ -250,7 +354,7 @@ fn field_of<I: AnyEncode>(_: &I) -> fn(I::Field) -> AnyField {
 }
 
 macro_rules! any_encode {
-    ($($isa:ty => $field:ident, $code:ident),* $(,)?) => {
+    ($($isa:ty => $field:ident, $code:ident, $jump:expr),* $(,)?) => {
         $(impl AnyEncode for $isa {
             #[inline]
             fn any_field(field: Self::Field) -> AnyField {
@@ -277,21 +381,34 @@ macro_rules! any_encode {
                     _ => None,
                 }
             }
+
+            #[inline]
+            fn code_mut(code: &mut AnyCode) -> Option<&mut Code<Self>> {
+                match code {
+                    AnyCode::$code(c) => Some(c),
+                    _ => None,
+                }
+            }
+
+            #[inline]
+            fn jump(&self, target: Reference) -> Option<Self::MachineInstruction> {
+                $jump(self, target)
+            }
         })*
     };
 }
 
 any_encode! {
-    turbonop_x86::X86 => X86, X86,
-    turbonop_arm64::Arm64 => Arm64, Arm64,
-    turbonop_arm32::A32 => Arm32, A32,
-    turbonop_arm32::T32 => Arm32, T32,
-    turbonop_riscv::RiscV => RiscV, RiscV,
-    turbonop_loongarch::LoongArch => LoongArch, LoongArch,
-    turbonop_powerpc::PowerPc => PowerPc, PowerPc,
-    turbonop_mips::Mips => Mips, Mips,
-    turbonop_wasm_isa::Wasm => Wasm, Wasm,
-    turbonop_cil::Cil => Cil, Cil,
+    turbonop_x86::X86 => X86, X86, jump_x86,
+    turbonop_arm64::Arm64 => Arm64, Arm64, jump_arm64,
+    turbonop_arm32::A32 => Arm32, A32, jump_a32,
+    turbonop_arm32::T32 => Arm32, T32, jump_t32,
+    turbonop_riscv::RiscV => RiscV, RiscV, jump_riscv,
+    turbonop_loongarch::LoongArch => LoongArch, LoongArch, jump_loongarch,
+    turbonop_powerpc::PowerPc => PowerPc, PowerPc, jump_powerpc,
+    turbonop_mips::Mips => Mips, Mips, no_jump,
+    turbonop_wasm_isa::Wasm => Wasm, Wasm, no_jump,
+    turbonop_cil::Cil => Cil, Cil, no_jump,
 }
 
 /// `bytes`, `isa`'s code at `from`, at `to` instead: [`relocate`](crate::relocate)'s,

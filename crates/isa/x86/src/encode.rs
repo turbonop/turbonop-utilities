@@ -977,8 +977,10 @@ impl X86 {
         // Each form that takes the operands, by how it ranks: (a
         // reference in an immediate prefers the widest field: an address
         // may not fit a narrower one), then length, then order.
-        let mut ranked = [(false, 0u8, 0u8, false, 0u8, 0u16); MAX_FORMS];
+        let mut ranked: [Rank; MAX_FORMS] = [(false, 0, 0, false, 0, 0); MAX_FORMS];
         let mut n = 0;
+        // The first's plan (most often the one chosen).
+        let mut best: Option<(Rank, Plan)> = None;
         for (order, form) in forms(m.mnemonic()).enumerate() {
             if u.rules_out(form) {
                 continue;
@@ -990,8 +992,8 @@ impl X86 {
                     continue;
                 }
             };
-            match emit(&plan, &u.numbers, values, place) {
-                Ok(e) => {
+            match reaches(&plan, values, place) {
+                Ok(len) => {
                     // (Of equals, an immediate of a byte, sign-extended:
                     // `83 /0` before `05` for `add ax, imm`, as LLVM.)
                     let byte = !specs(&ENTRIES[usize::from(form)])
@@ -1005,11 +1007,14 @@ impl X86 {
                         *slot = (
                             evex,
                             u8::MAX - reference_width(&plan, values),
-                            e.len,
+                            len,
                             byte,
                             order as u8,
                             form,
                         );
+                        if best.as_ref().is_none_or(|(key, _)| *slot < *key) {
+                            best = Some((*slot, plan));
+                        }
                         n += 1;
                     }
                 }
@@ -1019,11 +1024,16 @@ impl X86 {
         let ranked = &mut ranked[..n];
         // (Of equals, the first in order of preference.)
         ranked.sort_unstable();
-        for &(_, _, _, _, _, form) in ranked.iter() {
+        for &key in ranked.iter() {
+            let form = key.5;
             // (A later plan of the form, where the first decodes as
             // another.)
             for nth in 0..4 {
-                let Ok(plan) = self.fit_nth(m, u, form, values, None, nth) else {
+                let plan = match &best {
+                    Some((k, p)) if nth == 0 && *k == key => Ok(*p),
+                    _ => self.fit_nth(m, u, form, values, None, nth),
+                };
+                let Ok(plan) = plan else {
                     break;
                 };
                 if let Ok(e) = emit(&plan, &u.numbers, values, place)
@@ -1178,6 +1188,16 @@ impl X86 {
                         _ => m.operand_size,
                     };
                     if (wanted != 0 && wanted != effective) || e.os & size_bit(os) == 0 {
+                        continue;
+                    }
+                    let vl: u16 = match scheme {
+                        Scheme::Legacy => 16,
+                        Scheme::Evex if embedded => 64,
+                        Scheme::Evex => 16 << l.min(2),
+                        _ => 16 << l,
+                    };
+                    let c = Context::of_sizes(os, asz, vl, w && is64);
+                    if !sizes_fit(e, u, &c, scheme == Scheme::Evex, is64) {
                         continue;
                     }
                     match self.fit_with(m, u, form, e, os, asz, l, w, has_66, values) {
@@ -1956,6 +1976,67 @@ impl X86 {
     }
 }
 
+/// How a form ranks in `select`, least first: whether it's EVEX, the
+/// widest reference field's width (from `u8::MAX`), length, whether it
+/// lacks a sign-extended byte immediate, order, and form.
+type Rank = (bool, u8, u8, bool, u8, u16);
+
+/// Whether `u`'s operands' registers and sizes can be what form `e` (of
+/// these sizes, `c`) has, as far as `fit_with` would look before it
+/// checks a number's range in a way that could fail otherwise: `false`
+/// only where it would find they can't ([`EncodeError::InvalidOperands`]).
+fn sizes_fit(e: &Entry, u: &Unpacked, c: &Context, is_evex: bool, is64: bool) -> bool {
+    let vectors = if is_evex { 32 } else { 16 };
+    // (A memory operand's size is checked after the operands, if none
+    // could fail otherwise.)
+    let mut memory_fits = true;
+    for (spec, op) in specs(e).iter().zip(u.operands.iter()) {
+        let fits = match (spec.loc, *op) {
+            (
+                Loc::GprRm | Loc::GprRmReg | Loc::GprReg | Loc::GprOpcode,
+                MachineOperand::Register(r),
+            ) => gpr(r, c.gpr_size(spec.size)).is_some(),
+            (Loc::GprVvvv, MachineOperand::Register(r)) => {
+                plain_gpr(r, c.gpr_size(spec.size)).is_some_and(|index| index < vectors)
+            }
+            (
+                Loc::VecReg | Loc::VecVvvv | Loc::VecRm | Loc::VecRmReg,
+                MachineOperand::Register(r),
+            ) => vector(r, c.vec_width(spec.size)).is_some_and(|index| index < vectors),
+            (Loc::VecIs4, MachineOperand::Register(r)) => vector(r, c.vec_width(spec.size))
+                .is_some_and(|index| index < if is64 { 16 } else { 8 }),
+            (Loc::FixedGpr, MachineOperand::Register(r)) => {
+                r == Register::gpr(c.gpr_size(spec.size), spec.fixed as u8, true)
+            }
+            (Loc::Imm | Loc::ImmSx8 | Loc::ImmSx | Loc::Imm2, MachineOperand::Immediate(i)) => {
+                let size = match spec.loc {
+                    Loc::Imm => c.gpr_size(spec.size),
+                    Loc::Imm2 => 1,
+                    _ => c.os,
+                };
+                // (Past an immediate of the right size, `fit_with` checks
+                // its value's range, which can fail otherwise.)
+                return i.size == size;
+            }
+            (Loc::Moffs | Loc::FarPtr, _) => return true,
+            (
+                Loc::GprRm | Loc::Mem | Loc::MmxRm | Loc::VecRm | Loc::KRm | Loc::BndRm | Loc::Vsib,
+                MachineOperand::Memory(mo),
+            ) => {
+                if !u.broadcast && mo.size != c.mem_size(spec.msize) {
+                    memory_fits = false;
+                }
+                true
+            }
+            _ => true,
+        };
+        if !fits {
+            return false;
+        }
+    }
+    memory_fits
+}
+
 /// Form `e`'s operand size as an instruction's meaning has it: its
 /// operand size, but a 64-bit-mode relative branch's 2 when an operand-size
 /// prefix truncates its target to 16 bits (its operand size is 8 anyway).
@@ -2450,18 +2531,15 @@ fn set_width(plan: &mut Plan, width: u8) -> Option<()> {
     Some(())
 }
 
-/// `plan`'s bytes at `place`, and its fixups (each reference's that
-/// `values` doesn't know, and each absolute one's).
-fn emit(
-    plan: &Plan,
-    numbers: &[Number; 2],
-    values: &Values,
-    place: u64,
-) -> Result<Encoded, EncodeError> {
-    let (vex, vex_len) = vex_bytes(plan);
-    let pieces = core::iter::once(&plan.displacement)
-        .chain(&plan.immediates[..usize::from(plan.immediate_count)]);
-    let len = usize::from(plan.legacy_len)
+/// `plan`'s length.
+fn plan_length(plan: &Plan) -> usize {
+    let vex_len = match plan.scheme {
+        Scheme::Legacy => 0,
+        Scheme::Vex if vex_bytes(plan).1 == 2 => 2,
+        Scheme::Vex | Scheme::Xop => 3,
+        Scheme::Evex => 4,
+    };
+    usize::from(plan.legacy_len)
         + usize::from(plan.rex != 0)
         + if plan.rex2.is_some() { 2 } else { 0 }
         + vex_len
@@ -2473,8 +2551,55 @@ fn emit(
         + 1
         + usize::from(plan.modrm.is_some())
         + usize::from(plan.sib.is_some())
-        + pieces.clone().map(|p| usize::from(p.size)).sum::<usize>()
-        + usize::from(plan.suffix.is_some());
+        + usize::from(plan.displacement.size)
+        + plan.immediates[..usize::from(plan.immediate_count)]
+            .iter()
+            .map(|p| usize::from(p.size))
+            .sum::<usize>()
+        + usize::from(plan.suffix.is_some())
+}
+
+/// `plan`'s length at `place`, if it can be encoded there (as [`emit`]
+/// finds: it fits, and the distances it holds reach their targets).
+fn reaches(plan: &Plan, values: &Values, place: u64) -> Result<u8, EncodeError> {
+    let len = plan_length(plan);
+    if len > crate::MAX_LENGTH {
+        return Err(EncodeError::InvalidOperands);
+    }
+    let len = len as u8;
+    let pieces = core::iter::once(&plan.displacement)
+        .chain(&plan.immediates[..usize::from(plan.immediate_count)]);
+    for piece in pieces {
+        if let Data::Relative { n, width } = piece.data
+            && piece.size != 0
+        {
+            let question = Question::Reaches {
+                end: len,
+                width,
+                size: piece.size,
+            };
+            if !values.ask(n, question, place) {
+                return Err(EncodeError::OutOfRange {
+                    operand: piece.field.map_or(0, |f| f.1),
+                });
+            }
+        }
+    }
+    Ok(len)
+}
+
+/// `plan`'s bytes at `place`, and its fixups (each reference's that
+/// `values` doesn't know, and each absolute one's).
+fn emit(
+    plan: &Plan,
+    numbers: &[Number; 2],
+    values: &Values,
+    place: u64,
+) -> Result<Encoded, EncodeError> {
+    let (vex, vex_len) = vex_bytes(plan);
+    let pieces = core::iter::once(&plan.displacement)
+        .chain(&plan.immediates[..usize::from(plan.immediate_count)]);
+    let len = plan_length(plan);
     if len > crate::MAX_LENGTH {
         return Err(EncodeError::InvalidOperands);
     }
@@ -2618,9 +2743,30 @@ fn machine_operands<S: Symbolizer + ?Sized>(
     place: u64,
     symbols: &S,
 ) -> ([MachineOperand; MAX_OPERANDS], usize) {
+    operands_named(i, place, symbols, true)
+}
+
+/// The same with [`Numeric`] (whose numbers are constants: where their
+/// fields are needn't be found).
+fn numeric_operands(i: &EncodedInstruction, place: u64) -> ([MachineOperand; MAX_OPERANDS], usize) {
+    operands_named(i, place, &Numeric, false)
+}
+
+/// [`machine_operands`]; `fields`: whether `symbols` is asked of numbers
+/// (else they are constants).
+fn operands_named<S: Symbolizer + ?Sized>(
+    i: &EncodedInstruction,
+    place: u64,
+    symbols: &S,
+    fields: bool,
+) -> ([MachineOperand; MAX_OPERANDS], usize) {
     let e = i.entry();
     let decoded = i.operands();
-    let (fields, _) = decode::number_fields(i);
+    let (fields, _) = if fields {
+        decode::number_fields(i)
+    } else {
+        ([(0, 0); 5], 0)
+    };
     let next = i.next_address(place);
     let at = |k: usize| place.wrapping_add(u64::from(fields[k].0));
     let mut ops = [MachineOperand::Register(Register::RAX); 5];
@@ -2765,7 +2911,7 @@ fn same_meaning(
     {
         return false;
     }
-    let (ops, count) = machine_operands(decoded, place, &Numeric);
+    let (ops, count) = numeric_operands(decoded, place);
     // (Operands a machine instruction can't hold make none.)
     let count = if numeric_numbers(&ops[..count]).is_some() {
         count
@@ -2969,7 +3115,7 @@ impl Encode for X86 {
     ) -> MachineInstruction {
         let mut m = raw_machine(i, place, symbols);
         // The numbers' values, as decoded.
-        let (ops, count) = machine_operands(i, place, &Numeric);
+        let (ops, count) = numeric_operands(i, place);
         let numeric = numeric_numbers(&ops[..count]).unwrap_or([Number::Constant(0); 2]);
         let mut values = [Value::default(); 2];
         for ((v, n), r) in values.iter_mut().zip(numeric).zip(m.numbers()) {

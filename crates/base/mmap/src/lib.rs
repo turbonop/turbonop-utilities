@@ -355,8 +355,12 @@ pub unsafe fn release_all() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    // (Unmapped on every core: a large link's take seconds of one.)
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    // (Unmapped on 8 threads: a large link's take seconds of one. More
+    // contend for the process's working set: on chrome.dll, 1 thread took
+    // 29.7 s wall and 261 s CPU, 8 28.6 s and 267 s, 32 27.8 s and 274 s.)
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(8);
     let each = maps.len().div_ceil(threads).max(64);
     std::thread::scope(|scope| {
         while maps.len() > each {

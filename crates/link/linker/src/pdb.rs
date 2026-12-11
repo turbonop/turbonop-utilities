@@ -1538,7 +1538,8 @@ fn natvis_sources(
 
 /// The type (`types`) and id (`ids`) indices, as `map` renumbers them, that
 /// a debug subsection (`kind`, `data`) holds: its symbols' and its inlinee
-/// lines'.
+/// lines'. (Not a simple type's, below 0x1000: no record, never a root;
+/// most of a function's locals'.)
 fn index_refs(
     kind: u32,
     data: &[u8],
@@ -1566,6 +1567,9 @@ fn index_refs(
                         continue;
                     };
                     let ti = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    if ti < 0x1000 {
+                        continue;
+                    }
                     let g = map.map(ti, r.id);
                     if r.id { ids.push(g) } else { types.push(g) }
                 }
@@ -1577,7 +1581,9 @@ fn index_refs(
             let mut at = 4usize;
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-                ids.push(map.map(ti, true));
+                if ti >= 0x1000 {
+                    ids.push(map.map(ti, true));
+                }
                 at += 12;
                 if extra && at + 4 <= data.len() {
                     let k = u32::from_le_bytes(data[at..at + 4].try_into().expect("4")) as usize;

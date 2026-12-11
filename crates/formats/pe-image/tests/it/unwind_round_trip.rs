@@ -4,8 +4,8 @@
 //! `.pdata` entry names in testdata's PE images, COFF objects, and
 //! libraries' members.
 //!
-//! (The same over the MSVC and UCRT libraries a Visual Studio install
-//! has is an extended test: it reads outside the repository.)
+//! (The same over any directories, such as the MSVC and UCRT libraries:
+//! the `unwind_round_trip` example.)
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

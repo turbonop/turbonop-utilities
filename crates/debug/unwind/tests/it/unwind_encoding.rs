@@ -10,8 +10,8 @@
 //! with the old information left in place, some must differ: the check
 //! sees a stale epilog offset.
 //!
-//! (The same over the MSVC and UCRT libraries a Visual Studio install has
-//! is an extended test: it reads outside the repository.)
+//! (The same over any directories, such as the MSVC and UCRT libraries:
+//! the `unwind_encoding_equivalence` example.)
 
 // Synthetic test data: small values, casts are exact.
 #![allow(clippy::cast_possible_truncation)]

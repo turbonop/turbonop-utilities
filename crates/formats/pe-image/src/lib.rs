@@ -55,10 +55,11 @@
 //! - Unwind information encoded back: `tests/it/unwind_round_trip.rs` (CI)
 //!   decodes and encodes every record testdata's images, objects, and
 //!   libraries' `.pdata` names, byte for byte
-//!   (`testdata_unwind_information_round_trips`), and, run once by hand,
-//!   the MSVC and UCRT libraries of a Visual Studio install (872 libraries
-//!   and objects of MSVC 14.29 to 14.52 and the 10.0.26100 SDK: 386,601 x64
-//!   records, 377,393 ARM64 ones, and 523,497 packed words, all the same);
+//!   (`testdata_unwind_information_round_trips`); the example
+//!   `unwind_round_trip` does the same over any directories, run by hand
+//!   over the MSVC and UCRT libraries (875 files of MSVC 14.29 to 14.52
+//!   and the 10.0.26100 SDK: 386,601 x64 records, 377,393 ARM64 ones, and
+//!   523,497 packed words, all the same);
 //!   `tests/it/unwind_encode.rs` (CI)
 //!   checks the forms the encoders choose; turbonop-unwind's
 //!   `tests/it/unwind_encoding.rs` (CI) that edited information unwinds

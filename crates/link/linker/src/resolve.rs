@@ -348,6 +348,14 @@ struct Library {
     /// (its first member's, found when it is first searched): then it is
     /// not searched (LNK4272), as link.exe skips it.
     foreign: Option<bool>,
+    /// The globals below this were looked up in its index by its last
+    /// walk (every one pending then: a name not pending then isn't again,
+    /// but as [`Linker::forget_lookups`] says): of them, only `found`'s
+    /// are in it.
+    looked_upto: u32,
+    /// The names its last walk found in it whose members weren't loaded,
+    /// with those members, by global.
+    found: Vec<(u32, u64)>,
 }
 
 /// The machine of an archive member: an object's, or an import object's
@@ -419,7 +427,7 @@ pub struct Resolved {
     /// The globals.
     pub globals: Vec<Global>,
     /// Each name's global.
-    pub names: turbonop_hash::Names<'static, u32>,
+    pub names: crate::global_names::GlobalNames,
     /// The entry point's global, if there is one.
     pub entry: Option<u32>,
     /// The configuration, with what the objects' directives added.
@@ -480,6 +488,50 @@ fn map(path: &Path) -> std::io::Result<&'static [u8]> {
     crate::inputs::read(path)
 }
 
+/// Where a library member's bytes are: in the library (the file at
+/// `library`) at the offset, or, a thin library's member, in its own file
+/// (named against the library's directory, as lld-link has it), at 0; or,
+/// a GNU thin archive's member of another archive, in that one.
+pub(crate) fn member_file(
+    archive: &Archive<'static>,
+    library: &str,
+    m: &turbonop_archive::Member<'static>,
+) -> (PathBuf, u64) {
+    if !archive.is_thin() {
+        return (PathBuf::from(library), m.data_offset);
+    }
+    let path = PathBuf::from(Archive::thin_member_path(library, &m.name));
+    let offset = m.origin.map_or(Some(0), |at| {
+        let other = Archive::parse(map(&path).ok()?).ok()?;
+        Some(other.member_at_offset(at)?.data_offset)
+    });
+    (path, offset.unwrap_or(0))
+}
+
+/// A library member's bytes: in the library (the file at `library`), or a
+/// thin library's member's own ([`member_file`]). Its file missing is
+/// LNK1181, as a missing input is.
+pub(crate) fn member_bytes(
+    archive: &Archive<'static>,
+    library: &str,
+    m: &turbonop_archive::Member<'static>,
+) -> Result<&'static [u8], LinkError> {
+    if !archive.is_thin() {
+        return Ok(m.data);
+    }
+    let path = Archive::thin_member_path(library, &m.name);
+    let data = map(Path::new(&path))
+        .map_err(|_| LinkError::error(1181, format!("cannot open input file '{path}'")))?;
+    let Some(at) = m.origin else {
+        return Ok(data);
+    };
+    Archive::parse(data)
+        .ok()
+        .and_then(|a| a.member_at_offset(at))
+        .map(|m| m.data)
+        .ok_or_else(|| LinkError::error(1136, format!("no member at offset {at:#x}")).about(&path))
+}
+
 /// What a file holds, by its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -526,7 +578,7 @@ struct Linker {
     section_attributes: Map<Vec<u8>, Vec<u32>>,
     files: Vec<File>,
     globals: Vec<Global>,
-    names: turbonop_hash::Names<'static, u32>,
+    names: crate::global_names::GlobalNames,
     /// Each global's name's hash ([`turbonop_hash::name_hash`]), by
     /// global: for the libraries' indexes.
     hashes: Vec<u32>,
@@ -585,6 +637,10 @@ struct Linker {
     /// files' symbols.
     t_index: std::time::Duration,
     t_members: std::time::Duration,
+    /// (For `/TIME+`: the libraries' walks, and the names they looked up.)
+    walks: usize,
+    walks_skipped: usize,
+    walk_lookups: usize,
     /// /FAILIFMISMATCH's keys: the first value each was given, and by
     /// which file.
     mismatch_keys: Map<String, (String, String)>,
@@ -613,7 +669,7 @@ impl Linker {
     fn intern_symbol(&mut self, name: &[u8]) -> u32 {
         let symbol = self.config.symbol(name);
         match self.names.get(&symbol[..]) {
-            Some(&g) => g,
+            Some(g) => g,
             None => self.intern(Box::leak(symbol.into_boxed_slice())),
         }
     }
@@ -622,8 +678,7 @@ impl Linker {
     /// ahead, as its object was read).
     fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> u32 {
         // (One lookup, whether it's new or not.)
-        let next = u32::try_from(self.globals.len()).expect("fewer than 4 billion symbols");
-        let (&g, found) = self.names.get_or_insert_with(hash, name, || next);
+        let (g, found) = self.names.get_or_insert(hash, name);
         if found {
             return g;
         }
@@ -693,9 +748,14 @@ impl Linker {
             for s in o
                 .sections
                 .iter()
-                .filter(|s| matches!(s.name, b".debug$T" | b".debug$P"))
+                .filter(|s| matches!(s.name, b".debug$T" | b".debug$P" | b".debug$S"))
             {
                 w.touch(s.data);
+                // (A symbols section's relocations, too: its records are
+                // relocated as the PDB is made.)
+                if s.name == b".debug$S" {
+                    w.touch_relocations(s.relocations);
+                }
                 if s.name == b".debug$P" {
                     w.hash_header(s.data);
                 }
@@ -732,14 +792,13 @@ impl Linker {
     /// messages), with its section's characteristics, as link.exe 14.52's.
     /// (Alignment and the COMDAT, info and remove flags don't count.)
     fn section_attributes_said(&mut self, object: &Object, name: &str) {
-        const IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
-        for s in &object.sections {
-            if s.characteristics & 0x800 != 0 {
-                continue;
-            }
-            let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
-            let attributes = s.characteristics & !IGNORED;
-            let known = self.section_attributes.entry(base.to_vec()).or_default();
+        // (Each name and attributes once, found as the object was read: an
+        // object has thousands of sections, of a few names.)
+        for &(base, attributes, characteristics) in &object.section_kinds {
+            let known = match self.section_attributes.get_mut(base) {
+                Some(k) => k,
+                None => self.section_attributes.entry(base.to_vec()).or_default(),
+            };
             if known.contains(&attributes) {
                 continue;
             }
@@ -752,7 +811,7 @@ impl Linker {
                         format!(
                             "multiple '{}' sections found with different attributes ({:08X})",
                             String::from_utf8_lossy(base),
-                            s.characteristics
+                            characteristics
                         ),
                     )
                     .about(name),
@@ -861,7 +920,11 @@ impl Linker {
                     if !s.is_external() {
                         continue;
                     }
-                    if let SymbolKind::Defined { .. } = s.kind {
+                    // (An import library's descriptor objects' names start
+                    // `__` or 0x7F: other names aren't compared.)
+                    if let SymbolKind::Defined { .. } = s.kind
+                        && matches!(s.name.first(), Some(b'_' | 0x7f))
+                    {
                         if let Some(x) = s.name.strip_prefix(b"__IMPORT_DESCRIPTOR_") {
                             idata = Some(IdataPiece::Descriptor(x.to_vec()));
                         } else if s.name == b"__NULL_IMPORT_DESCRIPTOR" {
@@ -873,6 +936,16 @@ impl Linker {
                         {
                             idata = Some(IdataPiece::NullThunk(x.to_vec()));
                         }
+                    }
+                    // (What the next names' lookups read, ahead: see
+                    // `GlobalNames::warm`.)
+                    if external % WARM_RUN == 0
+                        && let Some(run) = hashes.get(external..)
+                    {
+                        let globals = &self.globals;
+                        self.names.warm(&run[..run.len().min(WARM_RUN)], |g| {
+                            u64::from(globals[g as usize].referenced_by)
+                        });
                     }
                     let hash = hashes
                         .get(external)
@@ -1308,6 +1381,8 @@ impl Linker {
             loaded: Set::default(),
             found_by: Vec::new(),
             parsed: Map::default(),
+            looked_upto: 0,
+            found: Vec::new(),
             ordinals: None,
             default,
             foreign: None,
@@ -1368,17 +1443,19 @@ impl Linker {
     fn load_whole(&mut self, lib: usize) {
         let library = &self.libraries[lib];
         let path = library.path.display().to_string();
-        let members: Vec<(u64, String, &'static [u8])> = library
-            .archive
+        let archive = library.archive;
+        let members: Vec<(u64, String, turbonop_archive::Member<'static>)> = archive
             .files()
             .filter(|m| !library.loaded.contains(&m.header_offset))
             .map(|m| {
                 let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
-                (m.header_offset, name, m.data)
+                (m.header_offset, name, m)
             })
             .collect();
         let start = std::time::Instant::now();
-        let parsed = turbonop_par::map(&members, 8, |(_, name, data)| load(data, name));
+        let parsed = turbonop_par::map(&members, 8, |(_, name, m)| {
+            member_bytes(&archive, &path, m).and_then(|data| load(data, name))
+        });
         self.t_members += start.elapsed();
         for ((offset, name, _), r) in members.into_iter().zip(parsed) {
             self.libraries[lib].loaded.insert(offset);
@@ -1465,7 +1542,7 @@ impl Linker {
             } else {
                 given.as_bytes().to_vec()
             };
-            let Some(&g) = self.names.get(&lookup[..]) else {
+            let Some(g) = self.names.get(&lookup[..]) else {
                 continue;
             };
             if self.globals[g as usize].def != Def::Undefined {
@@ -1545,12 +1622,16 @@ impl Linker {
         let place = crate::n32(self.files.len());
         let (file, offset) = match (self.loading_from, self.loading_member) {
             (Some(lib), Some(member)) => {
+                // (The member's file: the library's, or a thin library's
+                // member's own.)
                 let library = &self.libraries[lib as usize];
-                let offset = library
+                let at = library.path.display().to_string();
+                library
                     .archive
                     .member_at_offset(member)
-                    .map_or(0, |m| m.data_offset);
-                (library.path.clone(), offset)
+                    .map_or((library.path.clone(), 0), |m| {
+                        member_file(&library.archive, &at, &m)
+                    })
             }
             _ => (path.unwrap_or_else(|| PathBuf::from(&name)), 0),
         };
@@ -1699,6 +1780,7 @@ impl Linker {
         }
         self.want_named(entry);
         self.pending = (0..crate::n32(self.globals.len())).collect();
+        self.forget_lookups();
         self.search_libraries();
     }
 
@@ -1739,17 +1821,30 @@ impl Linker {
     }
 
     /// Whether `g` still wants a definition a library could give.
-    fn wanted(&self, g: &Global) -> bool {
+    fn wanted(g: &Global) -> bool {
         match g.def {
             Def::Undefined => match g.weak {
                 // A weak external that searches no library takes its
-                // default instead.
-                Some((_, _, 1)) => false,
+                // default instead: `IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY`
+                // (1), and `IMAGE_WEAK_EXTERN_SEARCH_ALIAS` (3), which
+                // link.exe doesn't search for either, even for a name
+                // other objects refer to plainly (clang-cl's `??_E`
+                // destructors alias `??_G` so; Chromium's chrome.dll).
+                Some((_, _, 1 | 3)) => false,
                 _ => g.referenced_by != NONE || g.optional,
             },
             // (An /ALTERNATENAME's source is still looked for.)
             Def::Alias(_) => g.alternate,
             _ => false,
+        }
+    }
+
+    /// Forgets what the libraries' walks looked up: for names pending
+    /// again (not only those pending then and new ones).
+    fn forget_lookups(&mut self) {
+        for library in &mut self.libraries {
+            library.looked_upto = 0;
+            library.found.clear();
         }
     }
 
@@ -1786,9 +1881,14 @@ impl Linker {
             // libraries in the order objects named them (a library named
             // during the search joins the end).
             let mut position = 0;
+            // (Sorted again only when a library is added: each addition, and
+            // nothing else, changes the order, and counts.)
+            let mut order: (u32, Vec<usize>) = (u32::MAX, Vec::new());
             loop {
-                let order = self.search_order();
-                let Some(&lib) = order.get(position) else {
+                if order.0 != self.next_library_order {
+                    order = (self.next_library_order, self.search_order());
+                }
+                let Some(&lib) = order.1.get(position) else {
                     break;
                 };
                 position += 1;
@@ -1799,7 +1899,7 @@ impl Linker {
                 // walk goes on: all the list needs now, then what each
                 // parsed member's undefined symbols lead to in the library.
                 let mut pending = std::mem::take(&mut self.pending);
-                pending.retain(|&g| self.wanted(&self.globals[g as usize]));
+                pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
                 self.pending = pending;
                 // (Searched for the first time, a name wanted (not only
                 // one the link looks for itself, `_load_config_used`): its
@@ -1811,10 +1911,13 @@ impl Linker {
                         .iter()
                         .any(|&g| !self.globals[g as usize].optional)
                 {
-                    let m = self.libraries[lib]
-                        .archive
-                        .files()
-                        .find_map(|m| member_machine(m.data));
+                    let library = &self.libraries[lib];
+                    let at = library.path.display().to_string();
+                    let m = library.archive.files().find_map(|m| {
+                        member_bytes(&library.archive, &at, &m)
+                            .ok()
+                            .and_then(member_machine)
+                    });
                     let foreign = match (self.config.machine, m) {
                         (Some(t), Some(m)) if !t.searches(m) => {
                             self.wrong_machine.push((crate::n32(lib), m));
@@ -1827,25 +1930,87 @@ impl Linker {
                 if self.libraries[lib].foreign == Some(true) {
                     continue;
                 }
+                // (Nothing named since its last walk, which left nothing to
+                // load: this one would find what that one did, all loaded.)
+                let library = &self.libraries[lib];
+                if library.looked_upto != 0
+                    && library.looked_upto as usize == self.globals.len()
+                    && library.found.is_empty()
+                {
+                    self.walks_skipped += 1;
+                    continue;
+                }
                 let waited = std::time::Instant::now();
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
+                self.walks += 1;
+                // (A small library's first walk: its names found among the
+                // link's, rather than every pending name looked for in it:
+                // what it has of them is the same.)
+                if self.libraries[lib].looked_upto == 0
+                    && self.libraries[lib].index.built.len() * 4 < self.pending.len()
+                {
+                    let mut found: Vec<(u32, u64)> = self.libraries[lib]
+                        .index
+                        .built
+                        .iter_hashed()
+                        .filter_map(|(h, name, &m)| self.names.get_hashed(h, name).map(|g| (g, m)))
+                        .collect();
+                    self.walk_lookups += self.libraries[lib].index.built.len();
+                    found.sort_unstable();
+                    let library = &mut self.libraries[lib];
+                    library.found = found;
+                    library.looked_upto = crate::n32(self.globals.len());
+                }
+                // Each pending name's member, if the library has it: looked
+                // up once (the walk takes them from here); not again for a
+                // name its last walk looked up. (Not on other cores: a
+                // library's walk is short, and threads started for each one
+                // cost more than the lookups.)
+                let members: Vec<Option<u64>> = {
+                    let library = &self.libraries[lib];
+                    let (index, upto, found) =
+                        (&library.index.built, library.looked_upto, &library.found);
+                    let mut lookups = 0usize;
+                    let members = self
+                        .pending
+                        .iter()
+                        .map(|&g| {
+                            if g < upto {
+                                found
+                                    .binary_search_by_key(&g, |e| e.0)
+                                    .ok()
+                                    .map(|k| found[k].1)
+                            } else {
+                                lookups += 1;
+                                index
+                                    .get_hashed(
+                                        self.hashes[g as usize],
+                                        self.globals[g as usize].name,
+                                    )
+                                    .copied()
+                            }
+                        })
+                        .collect();
+                    self.walk_lookups += lookups;
+                    members
+                };
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];
                     let mut seen = Set::default();
-                    self.pending
+                    members
                         .iter()
-                        .filter_map(|&g| {
-                            library
-                                .index
-                                .built
-                                .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                                .copied()
-                        })
-                        .filter(|m| !library.loaded.contains(m) && seen.insert(*m))
+                        .flatten()
+                        .filter(|m| !library.loaded.contains(m) && seen.insert(**m))
+                        .copied()
                         .collect()
                 };
                 if first.is_empty() {
+                    // (Every pending name looked up, none of a member not
+                    // loaded: none for the next walk.)
+                    let library = &mut self.libraries[lib];
+                    library.found.clear();
+                    library.looked_upto = crate::n32(self.globals.len());
                     continue;
                 }
                 start();
@@ -1871,8 +2036,19 @@ impl Linker {
                     done,
                 });
                 let index = library.index.built.clone();
-                self.walk(lib, &index, prefetch, &mut loaded_any);
+                let hits = self.walk(lib, &index, &members, prefetch, &mut loaded_any);
                 self.libraries[lib].parsed = prefetch.end();
+                // (What the walk found and didn't load, for the next one;
+                // every name now looked up.)
+                let library = &mut self.libraries[lib];
+                let mut found: Vec<(u32, u64)> = hits
+                    .into_iter()
+                    .filter(|(_, m)| !library.loaded.contains(m))
+                    .collect();
+                found.sort_unstable();
+                found.dedup_by_key(|e| e.0);
+                library.found = found;
+                library.looked_upto = crate::n32(self.globals.len());
             }
             if !loaded_any && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
@@ -1885,7 +2061,7 @@ impl Linker {
                 let cookie = self
                     .names
                     .get(&self.config.symbol(b"__security_cookie")[..])
-                    .is_some_and(|&g| self.globals[g as usize].def != Def::Undefined);
+                    .is_some_and(|g| self.globals[g as usize].def != Def::Undefined);
                 if !self.load_config_wanted
                     && self.stand_ins.is_empty()
                     && (cookie || self.config.guard_cf)
@@ -1896,6 +2072,7 @@ impl Linker {
                     global.optional = true;
                     if global.def == Def::Undefined {
                         self.pending.push(g);
+                        self.forget_lookups();
                         continue;
                     }
                 }
@@ -1905,27 +2082,40 @@ impl Linker {
     }
 
     /// One walk of library `lib` (its index `index`, taken out of it for
-    /// the walk), its members parsed by `prefetch`.
+    /// the walk), its members parsed by `prefetch`. (`members`: the first
+    /// pending names' members, looked up already.) Returns each name found
+    /// in it, with its member (every pending name looked up).
     fn walk(
         &mut self,
         lib: usize,
         index: &turbonop_hash::Names<'static, u64>,
+        members: &[Option<u64>],
         prefetch: &Prefetch,
         loaded_any: &mut bool,
-    ) {
+    ) -> Vec<(u32, u64)> {
         let mut logged = false;
+        let mut hits = Vec::new();
         let mut i = 0;
         while i < self.pending.len() {
             let g = self.pending[i];
             i += 1;
-            if !self.wanted(&self.globals[g as usize]) {
-                continue;
-            }
-            let Some(&member) =
-                index.get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-            else {
+            // (Looked up, wanted or not: the next walk knows it.)
+            let found = match members.get(i - 1) {
+                Some(&m) => m,
+                None => {
+                    self.walk_lookups += 1;
+                    index
+                        .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                        .copied()
+                }
+            };
+            let Some(member) = found else {
                 continue;
             };
+            hits.push((g, member));
+            if !Self::wanted(&self.globals[g as usize]) {
+                continue;
+            }
             if self.libraries[lib].loaded.contains(&member) {
                 continue;
             }
@@ -1958,6 +2148,7 @@ impl Linker {
             }
             *loaded_any = true;
         }
+        hits
     }
 
     /// Weak externals take their defaults; `/ALTERNATENAME`s their
@@ -2014,7 +2205,7 @@ impl Linker {
             let mut taken: Vec<(u32, &str)> = Vec::new();
             let mut seen: Set<u32> = Set::default();
             for (from, to) in &alternates {
-                let Some(&g) = self.names.get(from.as_bytes()) else {
+                let Some(g) = self.names.get(from.as_bytes()) else {
                     continue;
                 };
                 let global = &self.globals[g as usize];
@@ -2027,7 +2218,7 @@ impl Linker {
                 }
                 // (Not to an anti-dependency's alias: link.exe leaves the
                 // name undefined.)
-                if let Some(&t) = self.names.get(to.as_bytes()) {
+                if let Some(t) = self.names.get(to.as_bytes()) {
                     let t = &self.globals[t as usize];
                     if matches!(t.def, Def::Undefined | Def::Alias(_))
                         && matches!(t.weak, Some((_, _, 4)))
@@ -2142,7 +2333,7 @@ pub struct LtcgView<'a> {
     /// The globals.
     pub globals: &'a [Global],
     /// Each name's global.
-    pub names: &'a turbonop_hash::Names<'static, u32>,
+    pub names: &'a crate::global_names::GlobalNames,
     /// The entry point's global.
     pub entry: Option<u32>,
     /// The configuration, the objects' directives in it.
@@ -2246,15 +2437,20 @@ impl Prefetch {
             }
             Some(m) => {
                 let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
-                load(m.data, &name).map(|k| (name, k))
+                member_bytes(&archive, path, &m)
+                    .and_then(|data| load(data, &name))
+                    .map(|k| (name, k))
             }
         };
         let mut next = Vec::new();
         if let Ok((_, LoadedKind::Object(object))) = &parsed {
             let externals = object.symbols.iter().filter(|s| s.is_external());
             for (sym, &hash) in externals.zip(&object.hashes) {
-                if matches!(sym.kind, SymbolKind::Undefined | SymbolKind::Weak { .. })
-                    && let Some(&m) = index.get_hashed(hash, sym.name)
+                // (Not for a weak external that searches no library.)
+                if matches!(
+                    sym.kind,
+                    SymbolKind::Undefined | SymbolKind::Weak { search: 2 | 4, .. }
+                ) && let Some(&m) = index.get_hashed(hash, sym.name)
                 {
                     next.push(m);
                 }
@@ -2352,6 +2548,12 @@ impl Prefetch {
     }
 }
 
+/// How many of an object's names [`GlobalNames::warm`] touches at a time
+/// (in the cache, still, when they're looked up).
+///
+/// [`GlobalNames::warm`]: crate::global_names::GlobalNames::warm
+const WARM_RUN: usize = 128;
+
 /// Reads an object or import object.
 fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, LinkError> {
     let corrupt = |m: String| LinkError::error(1136, m).about(name);
@@ -2423,7 +2625,7 @@ pub fn resolve_with(
         section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
-        names: turbonop_hash::Names::default(),
+        names: crate::global_names::GlobalNames::default(),
         hashes: Vec::new(),
         libraries: Vec::new(),
         library_paths: Set::default(),
@@ -2450,6 +2652,9 @@ pub fn resolve_with(
         ltcg_address_taken: Vec::new(),
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
+        walks: 0,
+        walks_skipped: 0,
+        walk_lookups: 0,
         t_add: std::time::Duration::ZERO,
         mismatch_keys: Map::default(),
         disallowed: Vec::new(),
@@ -2457,10 +2662,12 @@ pub fn resolve_with(
         forced: false,
         wrong_machine: Vec::new(),
     };
-    // (A PDB's: its objects' type records touched as they load, while
-    // resolution leaves most processors idle.)
+    // (A PDB's: its objects' type and symbol records touched as they load,
+    // while resolution leaves most processors idle. On 2 threads: faults
+    // on more contend in the kernel, with resolution's own too; chrome.dll
+    // took 246 s of CPU with 8, 240 with 4, 234 with 2, 242 with 1.)
     if l.config.debug != crate::config::Debug::None {
-        l.warm = Some(crate::warm::Warm::start(8));
+        l.warm = Some(crate::warm::Warm::start(2));
     }
     let mut times = Vec::new();
     let mut lap = std::time::Instant::now();
@@ -2519,6 +2726,7 @@ pub fn resolve_with(
         .sum();
     l.globals.reserve(externals);
     l.hashes.reserve(externals);
+    l.names.reserve(externals);
     l.pending.reserve(externals);
     // The target machine, if /MACHINE doesn't give it: the first object's
     // (or import's), which decides how the linker's own names are
@@ -2674,6 +2882,16 @@ pub fn resolve_with(
         times.push(("  code generation, and the search after it", lap.elapsed()));
         lap = std::time::Instant::now();
     }
+    // A member that can't be read (corrupt, or a thin library's file gone)
+    // stops the link there, as an input does: link.exe's LNK1xxx are fatal,
+    // so no LNK2019 follows for what it would have defined.
+    if l.errors
+        .iter()
+        .any(|e| !e.warning && (1000..2000).contains(&e.code))
+    {
+        errors.append(&mut l.errors);
+        return None;
+    }
     // An entry point nothing defines by its name, once the libraries were
     // searched for it: the one symbol an object defines whose undecorated
     // name is the name given (`/ENTRY:f` takes `_f@4`, `@f@4`, `?f@@YAXXZ`
@@ -2730,7 +2948,7 @@ pub fn resolve_with(
     }
     l.resolve_exports();
     for &name in SYNTHETIC {
-        if let Some(&g) = l.names.get(&l.config.symbol(name)[..])
+        if let Some(g) = l.names.get(&l.config.symbol(name)[..])
             && l.globals[g as usize].def == Def::Undefined
         {
             // (With /GUARD:CF, the tables the layout builds.)
@@ -2742,7 +2960,7 @@ pub fn resolve_with(
     // __guard_flags without /GUARD:CF: "instrumented" (0x100) if an
     // object was compiled for it (@feat.00's 0x800), as link.exe sets it.
     if !l.config.guard_cf
-        && let Some(&g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
+        && let Some(g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
         && l.files.iter().any(|f| match &f.kind {
             FileKind::Object { object, .. } => object.feat_00.is_some_and(|v| v & 0x800 != 0),
@@ -2756,9 +2974,13 @@ pub fn resolve_with(
     times.push(("    of which: members parsed", l.t_members));
     if l.config.time {
         crate::tell(&format!(
-            "turbonop-link:     library members: {} parsed, {} loaded",
+            "turbonop-link:     library members: {} parsed, {} loaded; {} libraries, {} walks ({} skipped), {} names looked up",
             PARSED.load(std::sync::atomic::Ordering::Relaxed),
-            l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>()
+            l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>(),
+            l.libraries.len(),
+            l.walks,
+            l.walks_skipped,
+            l.walk_lookups
         ));
     }
     times.push(("  (all files' symbols added)", l.t_add));
@@ -2775,7 +2997,7 @@ pub fn resolve_with(
         }
         let by = global.referenced_by;
         if let Some(x) = global.name.strip_prefix(b"__imp_")
-            && let Some(&t) = l.names.get(x)
+            && let Some(t) = l.names.get(x)
         {
             let t = &mut l.globals[t as usize];
             if t.def == Def::Undefined && t.weak.is_some() && t.referenced_by == NONE {
@@ -2795,7 +3017,7 @@ pub fn resolve_with(
         let Some(x) = global.name.strip_prefix(b"__imp_") else {
             continue;
         };
-        let Some(&t) = l.names.get(x) else {
+        let Some(t) = l.names.get(x) else {
             continue;
         };
         // (Through aliases, to what defines it.)
@@ -2974,7 +3196,7 @@ pub fn resolve_with(
         let undefined = l
             .names
             .get(symbol.as_bytes())
-            .is_none_or(|&g| l.globals[g as usize].def == Def::Undefined);
+            .is_none_or(|g| l.globals[g as usize].def == Def::Undefined);
         // (A name with an `@` (decorated, as link.exe takes it) is left to
         // the export object, which refers to it: said with the objects'
         // unresolved symbols, below.)
@@ -3196,7 +3418,7 @@ pub fn resolve_with(
         let defined = |n: &str| {
             l.names
                 .get(n.as_bytes())
-                .is_some_and(|&g| l.globals[g as usize].def != Def::Undefined)
+                .is_some_and(|g| l.globals[g as usize].def != Def::Undefined)
         };
         if let Some(hint) = undecorated_hint(symbol).filter(|h| defined(h)) {
             unresolved.push(LinkError::note(
@@ -3442,7 +3664,7 @@ fn main_defined(l: &Linker, n: &str, is: impl Fn(&Global) -> bool) -> bool {
     };
     l.names
         .get(symbol.as_bytes())
-        .is_some_and(|&g| is(&l.globals[g as usize]))
+        .is_some_and(|g| is(&l.globals[g as usize]))
 }
 
 /// A symbol's undecorated name, as link.exe matches a name given without

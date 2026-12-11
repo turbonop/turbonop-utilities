@@ -301,7 +301,7 @@ pub struct Layout {
     pub delay_name_offsets: Map<u32, u32>,
     /// `/OPT:ICF`'s folds: each folded section (file, section) and the one
     /// it folded into (for the map's names in them).
-    pub folded: Map<(u32, u32), (u32, u32)>,
+    pub folded: crate::icf::Folds,
     /// `/GUARD:CF`'s tables' entries.
     pub guard: crate::guard::Tables,
     /// x86's SafeSEH handlers (each a chunk and an offset in it, in no
@@ -501,58 +501,73 @@ impl MarkGraph {
             }
         }
         base.push(total);
-        let parts = turbonop_par::map_range(n, 64, |f| {
-            let FileKind::Object { object, kept, .. } = &r.files[f].kind else {
-                return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            };
-            let m = object.sections.len();
-            let mut eligible = vec![false; m];
-            let mut first_child = vec![u32::MAX; m];
-            let mut next_sibling = vec![u32::MAX; m];
-            let mut frontier = Vec::new();
-            for (s, sec) in object.sections.iter().enumerate() {
-                if !kept[s] || !sec.is_image() || dropped(sec.name) {
+        // (Made in place: each file's stretch of the arrays filled on
+        // whichever core is free, its frontier beside it.)
+        let mut eligible = vec![false; total];
+        let mut first_child = vec![u32::MAX; total];
+        let mut next_sibling = vec![u32::MAX; total];
+        type Piece<'a> = (
+            usize,
+            &'a mut [bool],
+            &'a mut [u32],
+            &'a mut [u32],
+            Vec<u32>,
+        );
+        let mut pieces: Vec<Piece<'_>> = Vec::with_capacity(n);
+        {
+            let (mut e, mut c, mut x) = (
+                &mut eligible[..],
+                &mut first_child[..],
+                &mut next_sibling[..],
+            );
+            for f in 0..n {
+                let len = base[f + 1] - base[f];
+                let (e1, e2) = e.split_at_mut(len);
+                let (c1, c2) = c.split_at_mut(len);
+                let (x1, x2) = x.split_at_mut(len);
+                pieces.push((f, e1, c1, x1, Vec::new()));
+                (e, c, x) = (e2, c2, x2);
+            }
+        }
+        turbonop_par::for_each_chunk_mut(&mut pieces, 64, |part| {
+            for (f, eligible, first_child, next_sibling, frontier) in part.iter_mut() {
+                let f = *f;
+                let FileKind::Object { object, kept, .. } = &r.files[f].kind else {
                     continue;
-                }
-                let i = base[f] + s;
-                eligible[s] = true;
-                match sec.comdat {
-                    Some((Selection::Associative(parent), _)) => {
-                        let p = parent as usize;
-                        if p < m {
-                            next_sibling[s] = first_child[p];
-                            first_child[p] = crate::n32(i);
-                        }
+                };
+                let m = object.sections.len();
+                for (s, sec) in object.sections.iter().enumerate() {
+                    if !kept[s] || !sec.is_image() || dropped(sec.name) {
+                        continue;
                     }
-                    Some(_) if gc => {}
-                    _ => frontier.push(crate::n32(i)),
+                    let i = base[f] + s;
+                    eligible[s] = true;
+                    match sec.comdat {
+                        Some((Selection::Associative(parent), _)) => {
+                            let p = parent as usize;
+                            if p < m {
+                                next_sibling[s] = first_child[p];
+                                first_child[p] = crate::n32(i);
+                            }
+                        }
+                        Some(_) if gc => {}
+                        _ => frontier.push(crate::n32(i)),
+                    }
                 }
             }
-            (eligible, first_child, next_sibling, frontier)
         });
-        let mut graph = MarkGraph {
+        let frontier: Vec<u32> = pieces.into_iter().flat_map(|p| p.4).collect();
+        MarkGraph {
             base,
-            eligible: Vec::with_capacity(total),
-            first_child: Vec::with_capacity(total),
-            next_sibling: Vec::with_capacity(total),
-            frontier: Vec::new(),
-        };
-        for (e, c, s, f) in parts {
-            graph.eligible.extend(e);
-            graph.first_child.extend(c);
-            graph.next_sibling.extend(s);
-            graph.frontier.extend(f);
+            eligible,
+            first_child,
+            next_sibling,
+            frontier,
         }
-        graph
     }
 }
 
-fn mark(
-    r: &Resolved,
-    graph: &MarkGraph,
-    roots: &[u32],
-    folded: &Map<(u32, u32), (u32, u32)>,
-) -> Live {
+fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Folds) -> Live {
     use std::sync::atomic::{AtomicBool, Ordering};
     let gc = r.config.gc_sections();
     let n = r.files.len();
@@ -568,7 +583,7 @@ fn mark(
     if !folded.is_empty() {
         redirect = (0..crate::n32(total)).collect();
         let e = eligible.to_mut();
-        for (&(f, s), &(lf, ls)) in folded {
+        for ((f, s), (lf, ls)) in folded.iter() {
             let i = base[f as usize] + s as usize;
             redirect[i] = crate::n32(base[lf as usize] + ls as usize);
             e[i] = false;
@@ -776,15 +791,12 @@ pub fn layout(
     };
     let graph = MarkGraph::new(r);
     note("mark's graph");
-    let mut live = mark(r, &graph, roots, &Map::default());
+    let mut live = mark(r, &graph, roots, &crate::icf::Folds::default());
     note("mark");
     // /OPT:ICF: each folded section's leader (which comes before it); then
     // the mark again, without the folded copies (what only they referred
     // to isn't kept, as link.exe doesn't keep it).
-    let crate::icf::Folds {
-        folded,
-        leaders: class_align,
-    } = if config.icf() {
+    let folded = if config.icf() {
         let f = crate::icf::fold(r, &live.sections);
         note("ICF");
         f
@@ -881,8 +893,6 @@ pub fn layout(
 
     let mut section_chunks: Vec<Vec<u32>> = Vec::with_capacity(r.files.len());
     let mut empty_groups: Vec<(&'static [u8], u32)> = Vec::new();
-    // The sections /OPT:REF discarded: (name, characteristics, alignment).
-    let mut discarded: Vec<(&'static [u8], u32, u32)> = Vec::new();
     let mut dll_index: Map<&'static [u8], u32> = Map::default();
     let mut dlls: Vec<Dll> = Vec::new();
     let mut import_slots = Map::default();
@@ -908,7 +918,7 @@ pub fn layout(
         let mut fates = Vec::new();
         for (s, sec) in object.sections.iter().enumerate() {
             let key = (crate::n32(f), crate::n32(s));
-            if folded.contains_key(&key) {
+            if folded.contains(key.0, key.1) {
                 // Folded: its symbols are its leader's (once every file's
                 // chunks are known: the leader may come later). Its group
                 // stays, as a discarded section's does (all of .text$yd
@@ -941,8 +951,8 @@ pub fn layout(
                 continue;
             }
             if let Some((Selection::Associative(parent), _)) = sec.comdat
-                && folded.contains_key(&(key.0, parent))
-                && !class_align.contains_key(&key)
+                && folded.contains(key.0, parent)
+                && folded.leader_align(key.0, key.1).is_none()
             {
                 // A folded section's unwind data goes with it (unless other
                 // copies' unwind data was folded into it).
@@ -950,7 +960,7 @@ pub fn layout(
             }
             if !folded.is_empty()
                 && sec.name == b".pdata"
-                && pdata_function(r, f, s).is_some_and(|t| folded.contains_key(&t))
+                && pdata_function(r, f, s).is_some_and(|t| folded.contains(t.0, t.1))
             {
                 // The .pdata of a function folded into another (a C++
                 // funclet, .text$x, whose parent isn't folded): link.exe
@@ -959,7 +969,7 @@ pub fn layout(
             }
             let align = sec
                 .alignment()
-                .max(class_align.get(&key).copied().unwrap_or(1));
+                .max(folded.leader_align(key.0, key.1).unwrap_or(1));
             fates.push(Fate::Chunk(
                 crate::n32(s),
                 align,
@@ -968,6 +978,29 @@ pub fn layout(
         }
         fates
     });
+    // The sections /OPT:REF discarded: each name and characteristics'
+    // largest alignment (every discarded section's fate is taken once,
+    // below: found here on every core, by stretches of the files).
+    const FILES: usize = 256;
+    let reduced: Vec<Map<(&'static [u8], u32), u32>> =
+        turbonop_par::map_range(fates.len().div_ceil(FILES), 1, |k| {
+            let mut m: Map<(&'static [u8], u32), u32> = Map::default();
+            let end = ((k + 1) * FILES).min(fates.len());
+            for fate in fates[k * FILES..end].iter().flatten() {
+                if let Fate::Discarded(name, chars, align) = *fate {
+                    let a = m.entry((name, chars)).or_insert(1);
+                    *a = (*a).max(align);
+                }
+            }
+            m
+        });
+    let mut discarded: Map<(&'static [u8], u32), u32> = Map::default();
+    for m in reduced {
+        for (key, align) in m {
+            let a = discarded.entry(key).or_insert(1);
+            *a = (*a).max(align);
+        }
+    }
     // The files in order, but the code generated for /GL objects in two
     // parts, as link.exe lays it out: its code first (where the /GL
     // objects were), the rest where it joined the link (after the files
@@ -1032,7 +1065,8 @@ pub fn layout(
                         continue;
                     }
                     match *fate {
-                        Fate::Discarded(name, chars, align) => discarded.push((name, chars, align)),
+                        // (Gathered from the fates at once, above.)
+                        Fate::Discarded(..) => {}
                         Fate::EmptyGroup(name, chars) => empty_groups.push((name, chars)),
                         Fate::Chunk(s, align, hash) => {
                             hint.set(Some(hash));
@@ -1266,7 +1300,7 @@ pub fn layout(
     }
     note("chunks: inputs'");
     // The folded sections: each one's chunk is its leader's.
-    for (&(f, s), &(lf, ls)) in &folded {
+    for ((f, s), (lf, ls)) in folded.iter() {
         let c = section_chunks[lf as usize][ls as usize];
         section_chunks[f as usize][s as usize] = c;
     }
@@ -1964,7 +1998,7 @@ pub fn layout(
     // 32 bytes though nothing kept in it wants more than 16).
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();
-    for (name, chars, align) in discarded {
+    for ((name, chars), align) in discarded {
         let chars = crate::merge::output_characteristics(name, chars, x86);
         match partial_index.get(&(name, chars)) {
             Some(&p) => {
@@ -2547,7 +2581,7 @@ pub fn layout(
         };
         for e in config.exports.iter().filter(|e| !e.data) {
             let name = crate::exports::target(e);
-            let Some(&g) = r.names.get(name.as_bytes()) else {
+            let Some(g) = r.names.get(name.as_bytes()) else {
                 continue;
             };
             let Def::Section { file, section, .. } = r.globals[g as usize].def else {
@@ -3141,46 +3175,58 @@ fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32, u32)>> {
         }
     };
     let x86 = r.config.target_machine().is_x86();
-    for (c, chunk) in chunks.iter().enumerate() {
-        // (x86's own code holds addresses too: an import's thunk `jmp
-        // [slot]` at 2, a delay-load thunk's `mov eax, slot` at 1, a tail
-        // merge's `push descriptor` at 4; link.exe moves them on as any
-        // piece.)
-        let own = match chunk.kind {
-            ChunkKind::Thunk(_) if x86 => Some(2),
-            ChunkKind::DelayThunk(_) if x86 => Some(1),
-            ChunkKind::TailMerge(_) if x86 => Some(crate::n32(X86_TAIL_MERGE_DESCRIPTOR)),
-            _ => None,
-        };
-        if let Some(at) = own {
-            out.insert(crate::n32(c), vec![(at, 4)]);
-            continue;
-        }
-        let ChunkKind::Input(f, s) = chunk.kind else {
-            continue;
-        };
-        let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-            continue;
-        };
-        let Some(section) = object.sections.get(s as usize) else {
-            continue;
-        };
-        let align = chunk.align.max(1);
-        let mut places = Vec::new();
-        for rel in section.relocations {
-            let width = match rel.kind.get() {
-                k if k == addr64 => 8,
-                k if k == addr32 => 4,
-                _ => continue,
+    // (By stretches of the chunks, on every core.)
+    const STRETCH: usize = 1 << 14;
+    // (Each chunk's places, by chunk.)
+    type Found = Vec<(u32, Vec<(u32, u32)>)>;
+    let stretches: Vec<Found> = turbonop_par::map_range(chunks.len().div_ceil(STRETCH), 1, |k| {
+        let mut found = Vec::new();
+        let end = ((k + 1) * STRETCH).min(chunks.len());
+        for (c, chunk) in chunks.iter().enumerate().take(end).skip(k * STRETCH) {
+            // (x86's own code holds addresses too: an import's thunk `jmp
+            // [slot]` at 2, a delay-load thunk's `mov eax, slot` at 1, a tail
+            // merge's `push descriptor` at 4; link.exe moves them on as any
+            // piece.)
+            let own = match chunk.kind {
+                ChunkKind::Thunk(_) if x86 => Some(2),
+                ChunkKind::DelayThunk(_) if x86 => Some(1),
+                ChunkKind::TailMerge(_) if x86 => Some(crate::n32(X86_TAIL_MERGE_DESCRIPTOR)),
+                _ => None,
             };
-            let at = rel.virtual_address.get();
-            if align < width || at % align > align - width {
-                places.push((at, width));
+            if let Some(at) = own {
+                found.push((crate::n32(c), vec![(at, 4)]));
+                continue;
+            }
+            let ChunkKind::Input(f, s) = chunk.kind else {
+                continue;
+            };
+            let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
+                continue;
+            };
+            let Some(section) = object.sections.get(s as usize) else {
+                continue;
+            };
+            let align = chunk.align.max(1);
+            let mut places = Vec::new();
+            for rel in section.relocations {
+                let width = match rel.kind.get() {
+                    k if k == addr64 => 8,
+                    k if k == addr32 => 4,
+                    _ => continue,
+                };
+                let at = rel.virtual_address.get();
+                if align < width || at % align > align - width {
+                    places.push((at, width));
+                }
+            }
+            if !places.is_empty() {
+                found.push((crate::n32(c), places));
             }
         }
-        if !places.is_empty() {
-            out.insert(crate::n32(c), places);
-        }
+        found
+    });
+    for (c, places) in stretches.into_iter().flatten() {
+        out.insert(c, places);
     }
     out
 }

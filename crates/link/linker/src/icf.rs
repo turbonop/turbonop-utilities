@@ -68,16 +68,70 @@ impl Hash2 {
     }
 }
 
-/// What `/OPT:ICF` folds (see [`fold`]).
+/// What `/OPT:ICF` folds (see [`fold`]): each folded section's leader,
+/// the section it is folded into, and each leader's class's largest
+/// alignment. (Found by the section's number, without hashing: each
+/// file's sections numbered from `base[file]`.)
 #[derive(Default)]
 pub struct Folds {
-    /// Each folded section's leader, the section it is folded into (both
-    /// as (file, section)).
-    pub folded: Map<(u32, u32), (u32, u32)>,
-    /// Each leader's class's largest alignment: the leader's (as link.exe
-    /// places main's unwind data on 8 bytes when handlers.obj's, aligned
-    /// on 8, is folded into it).
-    pub leaders: Map<(u32, u32), u32>,
+    /// Each file's first section's number; the number of sections last.
+    base: Vec<usize>,
+    /// Each section's candidate (by its number), or `u32::MAX`.
+    index: Vec<u32>,
+    /// The candidates: (file, section).
+    candidates: Vec<(u32, u32)>,
+    /// Each candidate's leader (a candidate), or `u32::MAX` for one not
+    /// folded.
+    leader: Vec<u32>,
+    /// Each leader's class's largest alignment (as link.exe places main's
+    /// unwind data on 8 bytes when handlers.obj's, aligned on 8, is folded
+    /// into it); 0 for a candidate that leads no class.
+    align: Vec<u32>,
+    /// How many sections are folded.
+    folded: usize,
+}
+
+impl Folds {
+    /// File `f`'s section `s`'s candidate, if it is one.
+    fn candidate(&self, f: u32, s: u32) -> Option<usize> {
+        let (&b, &e) = (self.base.get(f as usize)?, self.base.get(f as usize + 1)?);
+        let i = b + s as usize;
+        let c = *self.index.get(i).filter(|_| i < e)?;
+        (c != u32::MAX).then_some(c as usize)
+    }
+
+    /// Whether no section is folded.
+    pub fn is_empty(&self) -> bool {
+        self.folded == 0
+    }
+
+    /// The section file `f`'s section `s` is folded into (file, section),
+    /// if it is folded.
+    pub fn get(&self, f: u32, s: u32) -> Option<(u32, u32)> {
+        let l = self.leader[self.candidate(f, s)?];
+        (l != u32::MAX).then(|| self.candidates[l as usize])
+    }
+
+    /// Whether file `f`'s section `s` is folded.
+    pub fn contains(&self, f: u32, s: u32) -> bool {
+        self.get(f, s).is_some()
+    }
+
+    /// The largest alignment of the class file `f`'s section `s` leads, if
+    /// it leads one.
+    pub fn leader_align(&self, f: u32, s: u32) -> Option<u32> {
+        let a = self.align[self.candidate(f, s)?];
+        (a != 0).then_some(a)
+    }
+
+    /// Each folded section and its leader (both (file, section)).
+    pub fn iter(&self) -> impl Iterator<Item = ((u32, u32), (u32, u32))> + '_ {
+        self.leader
+            .iter()
+            .enumerate()
+            .filter(|&(_, &l)| l != u32::MAX)
+            .map(|(c, &l)| (self.candidates[c], self.candidates[l as usize]))
+    }
 }
 
 /// Whether an associative section is bookkeeping, not part of what its
@@ -625,8 +679,9 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         };
         // (In parallel only when there's much to do: a round is little work,
         // and a parallel step waits for its slowest thread, which on a busy
-        // machine costs more than the round.)
-        let split = turbonop_par::map(&runs, 1 << 16, |&(a, b)| {
+        // machine costs more than the round. On chrome.dll, rounds of tens
+        // of thousands of classes took 0.35 s on one thread.)
+        let split = turbonop_par::map(&runs, 1 << 13, |&(a, b)| {
             // (Most classes don't split: seen at a glance.)
             let members = &order[a as usize..b as usize];
             if members[1..].iter().all(|&i| same(i, members[0])) {
@@ -703,7 +758,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             FileKind::Import { .. } => &b""[..],
         }
     };
-    let mut classes: Vec<(u32, u32)> = Vec::new();
+    // (Each class of two or more: its run in `order`, and its number.)
+    let mut classes: Vec<(u32, u32, u32)> = Vec::new();
     let mut at = 0;
     while at < n {
         let c = class[order[at] as usize];
@@ -712,12 +768,12 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             end += 1;
         }
         if end - at >= 2 {
-            classes.push((crate::n32(at), crate::n32(end)));
+            classes.push((crate::n32(at), crate::n32(end), c));
         }
         at = end;
     }
     // (And its class's largest alignment.)
-    let leaders = turbonop_par::map(&classes, 64, |&(a, b)| {
+    let leaders = turbonop_par::map(&classes, 64, |&(a, b, _)| {
         let members = &order[a as usize..b as usize];
         let leader = members
             .iter()
@@ -731,17 +787,22 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             .unwrap_or(1);
         (leader, align)
     });
-    let mut folded =
-        turbonop_hash::map_with_capacity(classes.iter().map(|&(a, b)| (b - a) as usize).sum());
-    let mut leader_aligns = turbonop_hash::map_with_capacity(classes.len());
-    for (&(a, b), (leader, align)) in classes.iter().zip(leaders) {
-        leader_aligns.insert(candidates[leader as usize], align);
-        for &i in &order[a as usize..b as usize] {
-            if i != leader {
-                folded.insert(candidates[i as usize], candidates[leader as usize]);
-            }
-        }
+    // Each candidate's leader and alignment, by its class's (on every
+    // core).
+    let mut class_leader = vec![(u32::MAX, 0u32); n];
+    let mut folded = 0usize;
+    for (&(a, b, c), &(leader, align)) in classes.iter().zip(&leaders) {
+        class_leader[c as usize] = (leader, align);
+        folded += (b - a) as usize - 1;
     }
+    let leader: Vec<u32> = turbonop_par::map_range(n, 1 << 14, |i| {
+        let l = class_leader[class[i] as usize].0;
+        if l == crate::n32(i) { u32::MAX } else { l }
+    });
+    let align: Vec<u32> = turbonop_par::map_range(n, 1 << 14, |i| {
+        let (l, a) = class_leader[class[i] as usize];
+        if l == crate::n32(i) { a } else { 0 }
+    });
     if r.config.time {
         eprintln!(
             "turbonop-link:     ICF: {} candidates gathered {:.3} ms, hashed {:.3} ms, classes {:.3} ms, {rounds} rounds {:.3} ms, leaders {:.3} ms",
@@ -753,8 +814,15 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             (started.elapsed() - refined).as_secs_f64() * 1e3,
         );
     }
+    // (Millions of small vectors freed on a thread of their own: the link
+    // goes on.)
+    std::thread::spawn(move || drop((edges, scans, referrers, order, class)));
     Folds {
+        base,
+        index,
+        candidates,
+        leader,
+        align,
         folded,
-        leaders: leader_aligns,
     }
 }

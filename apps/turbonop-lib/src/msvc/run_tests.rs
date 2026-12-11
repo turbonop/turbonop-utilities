@@ -1729,3 +1729,186 @@ fn folding_keeps_the_entries_of_aliases_in_several_members() {
     .unwrap();
     assert!(report.passed(), "{}", report.text());
 }
+
+/// A thin library at `dir/at` of the files `names` (relative to its
+/// directory), as `llvm-lib /llvmlibthin` writes one: `!<thin>`, a `//`
+/// table of the names (each ended `/\n`), then a header for each, its
+/// file's size and no data. (No index: turbonop-lib makes its own.)
+fn thin_library(dir: &Path, at: &str, names: &[&str]) {
+    let lib = dir.join(at);
+    let base = lib.parent().unwrap().to_path_buf();
+    let mut table = String::new();
+    let mut offsets = Vec::new();
+    for n in names {
+        offsets.push(table.len());
+        table.push_str(n);
+        table.push_str("/\n");
+    }
+    let mut out = b"!<thin>\n".to_vec();
+    let size = table.len();
+    out.extend(
+        format!(
+            "{:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n",
+            "//", "", "", "", ""
+        )
+        .bytes(),
+    );
+    out.extend(table.bytes());
+    if size % 2 == 1 {
+        out.push(b'\n');
+    }
+    for (n, at) in names.iter().zip(offsets) {
+        let size = std::fs::metadata(base.join(n)).unwrap().len();
+        let name = format!("/{at}");
+        out.extend(
+            format!(
+                "{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n",
+                "0", "0", "0", "644"
+            )
+            .bytes(),
+        );
+    }
+    std::fs::write(lib, out).unwrap();
+}
+
+/// The loose objects in `dir/o`, a thin library of them in `dir/l` (its
+/// members named against its own directory, `../o/a.obj`), and the regular
+/// library llvm-lib makes of the same objects, so named, at
+/// `dir/objects.lib`.
+fn thin_dir(name: &str) -> PathBuf {
+    let dir = loose_dir(name);
+    std::fs::create_dir_all(dir.join("o")).unwrap();
+    std::fs::create_dir_all(dir.join("l")).unwrap();
+    for m in ["a", "b", "c"] {
+        std::fs::rename(dir.join(format!("{m}.obj")), dir.join(format!("o/{m}.obj"))).unwrap();
+    }
+    let names = ["../o/a.obj", "../o/b.obj", "../o/c.obj"];
+    thin_library(&dir, "l/thin.lib", &names);
+    let mut words = vec!["/out:../objects.lib"];
+    words.extend(names);
+    let o = run(Flavor::LlvmLib, &w(&words), &env_in(&dir.join("l")));
+    assert_eq!(o.exit, 0, "{o:?}");
+    dir
+}
+
+/// A thin library's members are read from their files, named against the
+/// library's directory (from another directory here): the library made of
+/// it is the one made of its members, its index made from their symbols.
+#[test]
+fn a_thin_library_is_read_from_its_members_files() {
+    let dir = thin_dir("thin");
+    let objects = std::fs::read(dir.join("objects.lib")).unwrap();
+    // llvm-lib: the same library, byte for byte.
+    let o = run(
+        Flavor::LlvmLib,
+        &w(&["/out:from-thin.lib", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    assert_eq!(std::fs::read(dir.join("from-thin.lib")).unwrap(), objects);
+    // lib.exe's way (members in the thin library's order, llvm-lib's
+    // reversed): the members (names and bytes) and the index of names.
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/Brepro", "/out:lib-from-thin.lib", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    let out = std::fs::read(dir.join("lib-from-thin.lib")).unwrap();
+    let out = turbonop_archive::Archive::parse(&out).unwrap();
+    assert!(!out.is_thin());
+    let regular = turbonop_archive::Archive::parse(&objects).unwrap();
+    let members = |a: &turbonop_archive::Archive<'_>| -> Vec<(Vec<u8>, Vec<u8>)> {
+        a.files()
+            .map(|m| (m.name.to_vec(), m.data.to_vec()))
+            .collect()
+    };
+    let mut reversed = members(&regular);
+    reversed.reverse();
+    assert_eq!(members(&out), reversed);
+    let names = |a: &turbonop_archive::Archive<'_>| -> Vec<Vec<u8>> {
+        let mut n: Vec<Vec<u8>> = a.symbols().iter().map(|s| s.name.to_vec()).collect();
+        n.sort();
+        n
+    };
+    assert!(!names(&out).is_empty());
+    assert_eq!(names(&out), names(&regular));
+    // /LIST and /EXTRACT too.
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/LIST", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.stdout, "../o/c.obj\n../o/b.obj\n../o/a.obj\n");
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/EXTRACT:../o/b.obj", "/OUT:b.obj", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    assert_eq!(
+        std::fs::read(dir.join("b.obj")).unwrap(),
+        std::fs::read(dir.join("o/b.obj")).unwrap()
+    );
+}
+
+/// A thin library compacted: the fold of its members, which verifies
+/// against the library lib.exe's way makes of them.
+#[test]
+fn a_thin_library_compacted() {
+    let dir = thin_dir("thin-compact");
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/Brepro", "/out:regular.lib", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    let env = Env {
+        lib_options: Some(lib_env("--compact")),
+        ..env_in(&dir)
+    };
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/Brepro", "/out:compact.lib", "l/thin.lib"]),
+        &env,
+    );
+    assert_eq!(o.exit, 0, "{o:?}");
+    let report = turbonop_verify::coff::library::verify(
+        &std::fs::read(dir.join("regular.lib")).unwrap(),
+        &std::fs::read(dir.join("compact.lib")).unwrap(),
+        &turbonop_verify::Options::default(),
+    )
+    .unwrap();
+    assert!(report.passed(), "{}", report.text());
+}
+
+/// A thin library's member whose file is gone is a missing input, as each
+/// tool reports one; nothing is written.
+#[test]
+fn a_thin_librarys_missing_member() {
+    let dir = thin_dir("thin-missing");
+    std::fs::remove_file(dir.join("o/b.obj")).unwrap();
+    let o = run(
+        Flavor::Lib,
+        &w(&["/nologo", "/out:x.lib", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 1181, "{o:?}");
+    assert!(
+        o.stdout
+            .contains("fatal error LNK1181: cannot open input file '")
+            && o.stdout.contains("b.obj'"),
+        "{o:?}"
+    );
+    let o = run(
+        Flavor::LlvmLib,
+        &w(&["/out:x.lib", "l/thin.lib"]),
+        &env_in(&dir),
+    );
+    assert_eq!(o.exit, 1, "{o:?}");
+    assert!(
+        o.stderr.ends_with("b.obj: no such file or directory\n"),
+        "{o:?}"
+    );
+    assert!(!dir.join("x.lib").exists());
+}

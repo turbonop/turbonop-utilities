@@ -147,14 +147,17 @@ pub fn tables(
         }
         None
     };
-    for (f, file) in r.files.iter().enumerate() {
+    // (Each file's tables' places found on every core, in order; then
+    // each place's first kept, in order.)
+    let found: Vec<Vec<(usize, Place)>> = turbonop_par::map_range(r.files.len(), 64, |f| {
+        let mut out = Vec::new();
         let FileKind::Object {
             object,
             globals,
             kept,
-        } = &file.kind
+        } = &r.files[f].kind
         else {
-            continue;
+            return out;
         };
         for (s, sec) in object.sections.iter().enumerate() {
             let which = match sec.name {
@@ -188,19 +191,23 @@ pub fn tables(
                         _ => None,
                     },
                 };
-                if place.is_some() && which == 2 {
-                    t.long_jumps_listed += 1;
+                if let Some(p) = place {
+                    out.push((which, p));
                 }
-                if let Some(p) = place
-                    && seen[which].insert(p)
-                {
-                    match which {
-                        0 => t.functions.push(p),
-                        1 => t.imports.push(p),
-                        2 => t.long_jumps.push(p),
-                        _ => t.eh_continuations.push(p),
-                    }
-                }
+            }
+        }
+        out
+    });
+    for (which, p) in found.into_iter().flatten() {
+        if which == 2 {
+            t.long_jumps_listed += 1;
+        }
+        if seen[which].insert(p) {
+            match which {
+                0 => t.functions.push(p),
+                1 => t.imports.push(p),
+                2 => t.long_jumps.push(p),
+                _ => t.eh_continuations.push(p),
             }
         }
     }
@@ -214,11 +221,7 @@ pub fn tables(
     // The entry point is a valid target too; and with delay loading, its
     // helper (x64's tail merges call it; not ARM64's, whose `bl` it is).
     let helper = (!delay_thunks.is_empty() && !r.config.target_machine().is_arm64())
-        .then(|| {
-            r.names
-                .get(r.config.target_machine().delay_load_helper())
-                .copied()
-        })
+        .then(|| r.names.get(r.config.target_machine().delay_load_helper()))
         .flatten();
     for p in r.entry.into_iter().chain(helper).filter_map(global) {
         if seen[0].insert(p) {
@@ -232,7 +235,7 @@ pub fn tables(
             continue;
         }
         let name = e.internal.as_deref().unwrap_or(&e.name);
-        if let Some(&g) = r.names.get(name.as_bytes())
+        if let Some(g) = r.names.get(name.as_bytes())
             && let Some(p) = global(g)
             && seen[0].insert(p)
         {
@@ -245,7 +248,7 @@ pub fn tables(
     // function is in it, as link.exe's (the CRT's riscchandler.obj names
     // `__C_specific_handler`, which no table lists).
     for name in &r.config.guard_symbols {
-        if let Some(&g) = r.names.get(name.as_bytes())
+        if let Some(g) = r.names.get(name.as_bytes())
             && let Some(p) = global(g)
         {
             *t.function_flags.entry(p).or_default() |= 1;

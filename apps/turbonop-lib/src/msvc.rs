@@ -13,3 +13,4 @@ mod run;
 
 pub use args::Flavor;
 pub use run::{Env, run};
+pub(crate) use run::{Thin, open_thin};

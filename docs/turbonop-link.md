@@ -34,6 +34,13 @@ as the rest of this repository is.
   what needs its output, and everything else (native objects, libraries,
   the PDB's types from native objects) goes on meanwhile.
 - **No PGO in the first version.**
+- **Thin libraries** (`!<thin>`, as `llvm-lib /llvmlibthin` writes them,
+  and Chromium builds every library) are read as lld-link reads them:
+  each member from its file, named against the library's directory, and
+  the link is the one the regular library of those members gives. (link.exe
+  can't read them: LNK1107.) A member's file missing is LNK1181, and stops
+  the link. Incremental relinks never trust a thin library's time stamp:
+  its members change without it, so they are hashed each time.
 - **Incremental linking:** `/INCREMENTAL` is accepted and ignored, as
   lld-link does, for now. The plan is a real incremental link for debug
   builds, proven equivalent to a full link by a tester and a fuzzer
@@ -571,7 +578,8 @@ lists every COFF group with its address and size) and by experiment:
   - `/IGNORE` and `/WX`: each number from 4000 to 4999 (LNK1147), the
     first not empty (LNK1146). `/TLBID` outside 1–65535 is LNK4220,
     `/CGTHREADS` outside 1–64 LNK4271, `/PDBPAGESIZE` not a power of 2
-    from 4096 to 32768 LNK1399.
+    from 4096 to 32768 LNK1399; one that is, the PDB's block size (an
+    incremental link's last PDB of another written anew).
   - `/ALIGN` not a power of 2: LNK4043, the default; one that is,
     LNK4108 (without `/DRIVER`), and LNK1164 for the first input section
     aligned more. The file alignment then defaults to the smaller of

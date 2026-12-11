@@ -140,3 +140,164 @@ pub fn write_updates(
     }
     f.flush()
 }
+
+/// A file written by parts, unbuffered, on every core: each worker with a
+/// handle of its own and a buffer aligned for unbuffered writes, filling a
+/// part into it and writing it at its offset. Written beside its place and
+/// renamed into it ([`PartWriter::finish`]).
+///
+/// Through a mapping (as [`write_by`] writes), each of the file's pages
+/// is a fault, then a modified page written back: 6 GB took 39 s of CPU,
+/// 37 of them the kernel's; written so, 3.5 s, in the same time (a
+/// ThreadRipper's ReFS Dev Drive, 2026-12-10).
+pub struct PartWriter {
+    temp: std::path::PathBuf,
+    path: std::path::PathBuf,
+    first: std::fs::File,
+    len: usize,
+    part: usize,
+}
+
+/// The alignment of an unbuffered write's offset, length and buffer: a
+/// page's, a multiple of every disk's sector.
+const UNBUFFERED_ALIGN: usize = 4096;
+
+impl PartWriter {
+    /// A new file of `len` bytes for `path`, to be written in parts of
+    /// `part` bytes (a multiple of 4096, as `len` must be).
+    pub fn create(path: &Path, len: usize, part: usize) -> io::Result<PartWriter> {
+        if !len.is_multiple_of(UNBUFFERED_ALIGN) || !part.is_multiple_of(UNBUFFERED_ALIGN) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
+        let temp = path.with_file_name(name);
+        let _ = std::fs::remove_file(&temp);
+        let first = Self::open(&temp, true)?;
+        let writer = PartWriter {
+            temp,
+            path: path.to_path_buf(),
+            first,
+            len,
+            part,
+        };
+        writer.first.set_len(len as u64)?;
+        Ok(writer)
+    }
+
+    #[cfg(windows)]
+    fn open(path: &Path, create: bool) -> io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_FLAG_NO_BUFFERING`.
+        const NO_BUFFERING: u32 = 0x2000_0000;
+        let mut o = std::fs::File::options();
+        o.write(true).custom_flags(NO_BUFFERING);
+        if create {
+            o.create_new(true);
+        }
+        o.open(path)
+    }
+
+    #[cfg(not(windows))]
+    fn open(_: &Path, _: bool) -> io::Result<std::fs::File> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// Writes the parts `which` (all of them, if `None`), on every core:
+    /// `fill(i, dst)` writes part `i`'s bytes into `dst`, its length.
+    pub fn write(
+        &self,
+        which: Option<&[usize]>,
+        fill: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) -> io::Result<()> {
+        let count = which.map_or(self.len.div_ceil(self.part), <[usize]>::len);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism()
+            .map_or(8, std::num::NonZero::get)
+            .min(count);
+        let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    if let Err(e) = self.work(which, &next, count, fill) {
+                        *failed
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
+                    }
+                });
+            }
+        });
+        match failed
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// One worker's share of [`PartWriter::write`]: parts taken one by
+    /// one until none are left.
+    #[cfg(windows)]
+    fn work(
+        &self,
+        which: Option<&[usize]>,
+        next: &std::sync::atomic::AtomicUsize,
+        count: usize,
+        fill: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        let handle = Self::open(&self.temp, false)?;
+        let mut raw = vec![0u8; self.part + UNBUFFERED_ALIGN];
+        let skip = raw.as_ptr().align_offset(UNBUFFERED_ALIGN);
+        let buffer = &mut raw[skip..skip + self.part];
+        loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k >= count {
+                return Ok(());
+            }
+            let i = which.map_or(k, |w| w[k]);
+            let at = i * self.part;
+            let len = self.part.min(self.len - at);
+            let dst = &mut buffer[..len];
+            fill(i, dst);
+            let mut done = 0;
+            while done < len {
+                let n = handle.seek_write(&dst[done..], (at + done) as u64)?;
+                if n == 0 {
+                    return Err(io::Error::from(io::ErrorKind::WriteZero));
+                }
+                done += n;
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn work(
+        &self,
+        _: Option<&[usize]>,
+        _: &std::sync::atomic::AtomicUsize,
+        _: usize,
+        _: &(dyn Fn(usize, &mut [u8]) + Sync),
+    ) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// The file put in its place.
+    pub fn finish(self) -> io::Result<()> {
+        let PartWriter {
+            temp, path, first, ..
+        } = self;
+        drop(first);
+        std::fs::rename(&temp, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
+    }
+
+    /// The file given up (its temporary removed).
+    pub fn abandon(self) {
+        let PartWriter { temp, first, .. } = self;
+        drop(first);
+        let _ = std::fs::remove_file(&temp);
+    }
+}

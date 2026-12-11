@@ -283,10 +283,7 @@ fn is_anonymous(name: &[u8]) -> bool {
 /// name (`record` whole); `None` for other records.
 pub fn tag(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     let (props, name, rest) = tag_parts(record)?;
-    let unique = rest
-        .iter()
-        .position(|&b| b == 0)
-        .map_or(&[][..], |e| &rest[..e]);
+    let unique = memchr::memchr(0, rest).map_or(&[][..], |e| &rest[..e]);
     Some((props, name, unique))
 }
 
@@ -314,7 +311,7 @@ fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
         turbonop_codeview::types::read_numeric(&mut r).ok()?;
     }
     let rest = r.remaining();
-    let end = rest.iter().position(|&b| b == 0)?;
+    let end = memchr::memchr(0, rest)?;
     Some((props, &rest[..end], &rest[end + 1..]))
 }
 

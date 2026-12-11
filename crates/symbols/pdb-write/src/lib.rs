@@ -42,6 +42,9 @@ pub struct Input {
     pub section_headers: Vec<u8>,
     /// The public symbols.
     pub publics: Vec<gsi::Public>,
+    /// The GSI, built already ([`gsi::build_with`]): then `publics` is
+    /// empty (and `globals` are those it was built of).
+    pub gsi_built: Option<gsi::Built>,
     /// The global symbols: buffers (a module's, say) of whole records, one
     /// after another ([`gsi::records`]).
     pub globals: Vec<Vec<u8>>,
@@ -208,6 +211,40 @@ impl Written {
                 v[at - *o] = b;
             }
         }
+    }
+
+    /// The file's bytes part by part ([`PART`] bytes each, the last
+    /// shorter), for a writer that fills a buffer of its own for each part
+    /// and writes it (unbuffered, say): see [`Filler`]. The GUID is in
+    /// place if it was given; else, once each part is hashed
+    /// ([`part_hash`]), [`Written::set_content_guid`] gives it, and the
+    /// parts it is in are filled and written again.
+    pub fn filler(&self) -> Filler<'_> {
+        let pieces = self.parts.pieces();
+        let starts = msf::piece_starts(&pieces);
+        Filler {
+            plan: &self.plan,
+            pieces,
+            starts,
+            guid: self.given.then_some((self.guid, self.guid_at)),
+        }
+    }
+
+    /// Whether the GUID is the content's, to be known once every part is
+    /// hashed (not given).
+    pub fn guid_from_content(&self) -> bool {
+        !self.given
+    }
+
+    /// The content's GUID, from each part's [`part_hash`], in order: the
+    /// PDB's from now on (as [`Written::write_into`] gives it). Returns the
+    /// parts it is in (to fill and write again).
+    pub fn set_content_guid(&mut self, part_hashes: &[u64]) -> Vec<usize> {
+        self.guid = guid_of_parts(part_hashes.len(), |i| part_hashes[i]);
+        self.given = true;
+        let mut parts: Vec<usize> = self.guid_at.iter().map(|&at| at / PART).collect();
+        parts.dedup();
+        parts
     }
 
     /// The file, built in memory.
@@ -469,6 +506,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         sections,
         section_headers,
         publics,
+        gsi_built,
         globals,
         names,
         ec_names,
@@ -509,7 +547,10 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     };
     lap("tpi");
     let gsi = if gsi {
-        gsi::build(publics, &globals)
+        match gsi_built {
+            Some(built) => built,
+            None => gsi::build(publics, &globals),
+        }
     } else {
         gsi::Built::default()
     };
@@ -609,6 +650,45 @@ fn content_guid_of(len: usize, views: &[(usize, &mut [u8])]) -> [u8; 16] {
 /// The part size of [`content_guid`].
 const GUID_CHUNK: usize = 1 << 20;
 
+/// The size of [`Written::filler`]'s parts: the content GUID's (1 MB, a
+/// multiple of every block size).
+pub const PART: usize = GUID_CHUNK;
+
+/// A PDB's bytes, by [`PART`]s ([`Written::filler`]).
+pub struct Filler<'a> {
+    plan: &'a msf::Plan,
+    pieces: Vec<msf::Pieces<'a>>,
+    starts: Vec<Vec<usize>>,
+    /// The GUID and its places, if known.
+    guid: Option<([u8; 16], [usize; 16])>,
+}
+
+impl Filler<'_> {
+    /// How many parts the file has.
+    pub fn parts(&self) -> usize {
+        self.plan.size().div_ceil(PART)
+    }
+
+    /// Part `i`'s length.
+    pub fn part_len(&self, i: usize) -> usize {
+        PART.min(self.plan.size() - i * PART)
+    }
+
+    /// Writes part `i`'s bytes into `dst` (its [`Filler::part_len`]
+    /// bytes): every byte; the GUID's in place if it is known.
+    pub fn fill(&self, i: usize, dst: &mut [u8]) {
+        let at = i * PART;
+        self.plan.fill(&self.pieces, &self.starts, at, dst);
+        if let Some((guid, places)) = &self.guid {
+            for (&p, &b) in places.iter().zip(guid) {
+                if (at..at + dst.len()).contains(&p) {
+                    dst[p - at] = b;
+                }
+            }
+        }
+    }
+}
+
 /// A GUID from `bytes` (a 128-bit hash of them, in parallel chunks, with
 /// the version and variant bits of a version 4 GUID).
 pub fn content_guid(bytes: &[u8]) -> [u8; 16] {
@@ -620,8 +700,10 @@ pub fn content_guid(bytes: &[u8]) -> [u8; 16] {
     })
 }
 
-/// The hash of [`content_guid`]'s part `i`, `c`.
-fn part_hash(i: usize, c: &[u8]) -> u64 {
+/// The hash of [`content_guid`]'s part `i`, `c`; and of a [`Filler`]'s
+/// part (filled before the GUID is known), for
+/// [`Written::set_content_guid`].
+pub fn part_hash(i: usize, c: &[u8]) -> u64 {
     let mut h = 0x243F_6A88_85A3_08D3u64 ^ i as u64;
     let (words, rest) = c.as_chunks::<8>();
     for w in words {

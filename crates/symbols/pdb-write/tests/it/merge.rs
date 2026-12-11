@@ -532,3 +532,63 @@ fn a_type_servers_fixed_indices_merge_as_looked_up() {
     // (Something new in both spaces.)
     assert!(!looked_up.types.records.is_empty() && !looked_up.ids.records.is_empty());
 }
+
+/// Many sources (hashed and binned in batches of them): each record's
+/// index its first occurrence's, in source order, as with a few; and the
+/// same with some of them hashed beforehand (a batch with sources it
+/// doesn't hash).
+#[test]
+fn many_sources_merge_in_order_of_first_occurrence() {
+    // Source s: a pointer to simple type a(s), one to b(s), and an argument
+    // list of its first pointer.
+    let a = |s: u32| 0x10 + s % 37;
+    let b = |s: u32| 0x40 + (s * 7) % 53;
+    let n = 5000u32;
+    let records: Vec<[Vec<u8>; 3]> = (0..n)
+        .map(|s| [ptr(a(s)), ptr(b(s)), arglist(&[0x1000])])
+        .collect();
+    let source = |s: usize| Source::Object(records[s].iter().map(Vec::as_slice).collect());
+    // The expected indices: each distinct record's first occurrence.
+    #[derive(PartialEq, Eq, Hash, Clone, Copy)]
+    enum Key {
+        Ptr(u32),
+        Args(u32),
+    }
+    let mut first: std::collections::HashMap<Key, u32> = std::collections::HashMap::new();
+    let mut expected: Vec<[u32; 3]> = Vec::new();
+    for s in 0..n {
+        let mut index = |k: Key| {
+            let next = 0x1000 + u32::try_from(first.len()).unwrap();
+            *first.entry(k).or_insert(next)
+        };
+        expected.push([
+            index(Key::Ptr(a(s))),
+            index(Key::Ptr(b(s))),
+            index(Key::Args(a(s))),
+        ]);
+    }
+    let sources: Vec<Source<'_>> = (0..n as usize).map(source).collect();
+    let plain = merge(&sources, keep_all);
+    assert_eq!(plain.types.offsets.len(), first.len());
+    for (s, want) in expected.iter().enumerate() {
+        assert!(plain.maps[s].error.is_none());
+        assert_eq!(plain.maps[s].types, want, "source {s}");
+    }
+    // Some hashed beforehand: every 97th.
+    let mixed = prepare_inputs(
+        (0..n as usize)
+            .map(|s| {
+                if s % 97 == 5 {
+                    SourceOrPrehashed::Prehashed(std::sync::Arc::new(Prehashed::new(source(s))))
+                } else {
+                    SourceOrPrehashed::Source(source(s))
+                }
+            })
+            .collect(),
+    )
+    .finish(keep_all);
+    assert_eq!(mixed.types.records, plain.types.records);
+    for s in 0..n as usize {
+        assert_eq!(mixed.maps[s].types, plain.maps[s].types, "source {s}");
+    }
+}

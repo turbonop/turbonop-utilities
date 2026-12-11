@@ -289,6 +289,61 @@ fn trim(field: &[u8]) -> &[u8] {
     &field[..end]
 }
 
+/// Paths as the host has them, for [`Archive::thin_member_path`] (the
+/// crate is `no_std`: text, not `std::path`).
+mod path {
+    /// The host's separator.
+    pub(crate) const SEPARATOR: char = if cfg!(windows) { '\\' } else { '/' };
+
+    /// Whether `c` separates a path's parts: `/`, and on Windows `\` too.
+    pub(crate) fn is_separator(c: char) -> bool {
+        c == '/' || (cfg!(windows) && c == '\\')
+    }
+
+    /// The length of `p`'s drive (`C:`), on Windows.
+    fn drive(p: &str) -> usize {
+        let b = p.as_bytes();
+        if cfg!(windows) && b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// Whether `p` is absolute: on Windows a drive and a separator, or two
+    /// separators (a share); elsewhere a leading `/`.
+    pub(crate) fn is_absolute(p: &str) -> bool {
+        let starts_separated = |s: &str| s.starts_with(is_separator);
+        if cfg!(windows) {
+            let d = drive(p);
+            (d == 2 && starts_separated(&p[2..]))
+                || (starts_separated(p) && starts_separated(&p[1..]))
+        } else {
+            p.starts_with('/')
+        }
+    }
+
+    /// `p`'s directory (LLVM's `parent_path`): `p` without its last part
+    /// and the separators before it, the root (`/`, `C:\`) or the drive
+    /// (`C:`) kept; none if `p` is only a name.
+    pub(crate) fn parent(p: &str) -> Option<&str> {
+        let d = drive(p);
+        let rest = &p[d..];
+        match rest.rfind(is_separator) {
+            Some(at) => {
+                let end = rest[..at].trim_end_matches(is_separator).len();
+                if end == 0 {
+                    Some(&p[..d + 1])
+                } else {
+                    Some(&p[..d + end])
+                }
+            }
+            None if d > 0 => Some(&p[..d]),
+            None => None,
+        }
+    }
+}
+
 fn decimal(field: &[u8]) -> Option<u64> {
     let t = trim(field);
     if t.is_empty() {
@@ -329,6 +384,30 @@ impl<'data> Archive<'data> {
     /// Whether this is a thin archive.
     pub fn is_thin(&self) -> bool {
         self.thin
+    }
+
+    /// Where the file of a thin archive's member named `name` is, the
+    /// archive being the file at `archive`: the name against the archive's
+    /// directory, unless it's absolute (LLVM's `getFullName`). Absolute is
+    /// the host's notion, as LLVM's is: a drive and a separator (`C:\`) or a
+    /// share (`\\server`) on Windows, a leading `/` elsewhere. They're
+    /// joined as LLVM's `append` joins: with the host's separator, unless
+    /// the directory ends with one (the name's leading ones then dropped)
+    /// or the name starts with one.
+    pub fn thin_member_path(archive: &str, name: &[u8]) -> alloc::string::String {
+        use alloc::string::ToString;
+        let name = alloc::string::String::from_utf8_lossy(name);
+        if path::is_absolute(&name) {
+            return name.into_owned();
+        }
+        match path::parent(archive) {
+            Some(dir) if dir.ends_with(path::is_separator) => {
+                alloc::format!("{dir}{}", name.trim_start_matches(path::is_separator))
+            }
+            Some(dir) if name.starts_with(path::is_separator) => alloc::format!("{dir}{name}"),
+            Some(dir) => alloc::format!("{dir}{}{name}", path::SEPARATOR),
+            None => name.to_string(),
+        }
     }
 
     /// Every member, tables included, in order.

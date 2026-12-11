@@ -208,6 +208,42 @@ fn thin_archive() {
     assert_eq!(&*files[1].name, b"b.o");
 }
 
+/// A thin member's file, against the archive's directory (LLVM's
+/// `getFullName` and `append`), as the host has paths.
+#[test]
+fn thin_member_paths() {
+    let p = Archive::thin_member_path;
+    // The archive only a name: the member's name as it is.
+    assert_eq!(p("x.lib", b"a/b.obj"), "a/b.obj");
+    #[cfg(not(windows))]
+    {
+        assert_eq!(p("out/x.a", b"a/b.o"), "out/a/b.o");
+        assert_eq!(p("/x.a", b"b.o"), "/b.o");
+        assert_eq!(p("out//x.a", b"b.o"), "out/b.o");
+        // An absolute name as it is.
+        assert_eq!(p("out/x.a", b"/abs/b.o"), "/abs/b.o");
+        // A backslash is part of a name.
+        assert_eq!(p("out\\x.a", b"b.o"), "b.o");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(p("obj\\c\\x.lib", b"c/b.obj"), "obj\\c\\c/b.obj");
+        assert_eq!(p("obj/c/x.lib", b"b.obj"), "obj/c\\b.obj");
+        assert_eq!(p("C:\\x.lib", b"b.obj"), "C:\\b.obj");
+        assert_eq!(p("C:x.lib", b"b.obj"), "C:\\b.obj");
+        assert_eq!(
+            p("\\\\server\\share\\x.lib", b"b.obj"),
+            "\\\\server\\share\\b.obj"
+        );
+        // Absolute names (a drive and a separator, or a share) as they are.
+        assert_eq!(p("obj\\x.lib", b"D:\\abs\\b.obj"), "D:\\abs\\b.obj");
+        assert_eq!(p("obj\\x.lib", b"//s/b.obj"), "//s/b.obj");
+        // Rooted without a drive isn't absolute: joined, no separator added.
+        assert_eq!(p("obj\\x.lib", b"\\b.obj"), "obj\\b.obj");
+        assert_eq!(p("C:\\x.lib", b"\\b.obj"), "C:\\b.obj");
+    }
+}
+
 #[test]
 fn damaged_archives() {
     assert!(Archive::parse(b"not an archive").is_err());

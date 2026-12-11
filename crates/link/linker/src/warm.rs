@@ -14,6 +14,8 @@ pub type HeaderHashes = Arc<Mutex<turbonop_hash::Map<u32, Vec<(u128, u8)>>>>;
 enum Job {
     /// Touch these bytes, a page at a time.
     Touch(&'static [u8]),
+    /// Touch these relocations, a page at a time.
+    TouchRelocations(&'static [turbonop_coff::raw::Relocation]),
     /// Hash this `.debug$P` section's records.
     Header(&'static [u8]),
 }
@@ -21,9 +23,19 @@ enum Job {
 /// The threads that do what they're sent; stopped when given up (what was
 /// sent is done first).
 pub struct Warm {
-    send: mpsc::Sender<Job>,
+    /// Each thread's jobs.
+    sends: Vec<mpsc::Sender<Job>>,
     headers: HeaderHashes,
+    /// The thread the next header goes to (they go round: their users
+    /// wait for them).
+    next_header: std::sync::atomic::AtomicUsize,
 }
+
+/// The span of a leaf page table (512 pages of 4 KB): a fault takes its
+/// table's lock, and faults under one table on several threads wait for
+/// each other. A touch is cut at these bounds, each piece touched by the
+/// thread its span falls to: no two threads touch under one table.
+const SPAN: usize = 2 << 20;
 
 /// A page's size, as the touches step.
 const PAGE: usize = 4096;
@@ -48,23 +60,27 @@ pub fn join_all() {
 impl Warm {
     /// `threads` threads doing what's sent.
     pub fn start(threads: usize) -> Warm {
-        let (send, take) = mpsc::channel::<Job>();
-        let take = Arc::new(Mutex::new(take));
         let headers: HeaderHashes = Arc::default();
+        let mut sends = Vec::new();
         for _ in 0..threads.max(1) {
-            let take = Arc::clone(&take);
+            let (send, take) = mpsc::channel::<Job>();
+            sends.push(send);
             let headers = Arc::clone(&headers);
             let handle = std::thread::spawn(move || {
                 loop {
-                    let next = match take.lock() {
-                        Ok(t) => t.recv(),
-                        Err(_) => return,
-                    };
-                    match next {
+                    match take.recv() {
                         Ok(Job::Touch(bytes)) => {
                             let mut sum = 0u8;
                             for at in (0..bytes.len()).step_by(PAGE) {
                                 sum = sum.wrapping_add(bytes[at]);
+                            }
+                            std::hint::black_box(sum);
+                        }
+                        Ok(Job::TouchRelocations(relocations)) => {
+                            let step = PAGE / std::mem::size_of::<turbonop_coff::raw::Relocation>();
+                            let mut sum = 0u32;
+                            for r in relocations.iter().step_by(step) {
+                                sum = sum.wrapping_add(r.virtual_address.get());
                             }
                             std::hint::black_box(sum);
                         }
@@ -88,13 +104,31 @@ impl Warm {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(handle);
         }
-        Warm { send, headers }
+        Warm {
+            sends,
+            headers,
+            next_header: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     /// `bytes` touched, a page at a time, on the threads.
-    pub fn touch(&self, bytes: &'static [u8]) {
-        if !bytes.is_empty() {
-            let _ = self.send.send(Job::Touch(bytes));
+    pub fn touch(&self, mut bytes: &'static [u8]) {
+        while !bytes.is_empty() {
+            let at = bytes.as_ptr() as usize;
+            let n = (SPAN - at % SPAN).min(bytes.len());
+            let (piece, rest) = bytes.split_at(n);
+            let _ = self.sends[at / SPAN % self.sends.len()].send(Job::Touch(piece));
+            bytes = rest;
+        }
+    }
+
+    /// `relocations` touched, a page at a time, on the threads (by the
+    /// thread of their span, as [`Warm::touch`]'s).
+    pub fn touch_relocations(&self, relocations: &'static [turbonop_coff::raw::Relocation]) {
+        if let Some(r) = relocations.first() {
+            let at = std::ptr::from_ref(r) as usize;
+            let _ =
+                self.sends[at / SPAN % self.sends.len()].send(Job::TouchRelocations(relocations));
         }
     }
 
@@ -102,7 +136,10 @@ impl Warm {
     /// threads (see [`Warm::headers`]).
     pub fn hash_header(&self, section: &'static [u8]) {
         if !section.is_empty() {
-            let _ = self.send.send(Job::Header(section));
+            let k = self
+                .next_header
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = self.sends[k % self.sends.len()].send(Job::Header(section));
         }
     }
 

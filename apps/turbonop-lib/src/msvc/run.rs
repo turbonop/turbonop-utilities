@@ -254,6 +254,121 @@ pub(super) fn read_input(
     })
 }
 
+/// A thin library's member's bytes: its file, mapped (or, a GNU thin
+/// archive's member of another archive, its part of that archive).
+pub(crate) struct Thin {
+    map: turbonop_mmap::Mmap,
+    range: std::ops::Range<usize>,
+}
+
+/// Why a thin member's bytes couldn't be had.
+enum ThinFailure {
+    /// Its file couldn't be opened.
+    Missing,
+    /// The archive it's a member of has no member where it says.
+    Corrupt,
+}
+
+impl ThinFailure {
+    /// What's said of it, the member's file being at `path`: as of an
+    /// input missing or corrupt.
+    fn diag(self, flavor: Flavor, path: &str) -> Diag {
+        match (self, flavor) {
+            (Self::Missing, Flavor::Lib) => {
+                Diag::fatal(1181, format!("cannot open input file '{path}'"))
+            }
+            (Self::Missing, Flavor::LlvmLib) => {
+                Diag::llvm(Kind::Fatal, "no such file or directory").on(path.to_string())
+            }
+            (Self::Corrupt, _) => Diag::fatal(1107, "invalid or corrupt file").on(path.to_string()),
+        }
+    }
+}
+
+impl Thin {
+    /// The member at `path` (its file's name, [`Archive::thin_member_path`]),
+    /// or the member at header offset `origin` of the archive there.
+    ///
+    /// [`Archive::thin_member_path`]: turbonop_archive::Archive::thin_member_path
+    fn open(path: &str, origin: Option<u64>) -> Result<Self, ThinFailure> {
+        let map = turbonop_mmap::Mmap::open(Path::new(path)).map_err(|_| ThinFailure::Missing)?;
+        let range = match origin {
+            None => 0..map.len(),
+            Some(at) => {
+                let archive =
+                    turbonop_archive::Archive::parse(&map).map_err(|_| ThinFailure::Corrupt)?;
+                let m = archive.member_at_offset(at).ok_or(ThinFailure::Corrupt)?;
+                let start = usize::try_from(m.data_offset).map_err(|_| ThinFailure::Corrupt)?;
+                start..start + m.data.len()
+            }
+        };
+        Ok(Self { map, range })
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.map[self.range.clone()]
+    }
+}
+
+/// Member `m` of the thin library at `archive`, from its file; or why not.
+pub(crate) fn open_thin(archive: &str, m: &turbonop_archive::Member<'_>) -> Result<Thin, String> {
+    let path = turbonop_archive::Archive::thin_member_path(archive, &m.name);
+    Thin::open(&path, m.origin).map_err(|f| match f {
+        ThinFailure::Missing => format!("{path}: cannot be opened"),
+        ThinFailure::Corrupt => format!("{path}: no member where the thin library says"),
+    })
+}
+
+/// Each input's thin members' bytes, in the order of its `files()` (none
+/// for other inputs), mapped on many threads. Neither tool has an answer
+/// to copy (measured 2026-12-10): lib.exe can't read a thin library
+/// (LNK1107; `/LIST` lists nothing), and making a library of one, llvm-lib
+/// crashes, and `lld-link /lib` crashes (Chromium's LLD 24) or indexes
+/// almost none of the members' symbols (LLVM at c74b358f44c3). Members keep
+/// their names; a member that can't be read is reported as a missing input
+/// is, the first in order.
+pub(super) fn map_thin(flavor: Flavor, read: &[Read]) -> Result<Vec<Vec<Thin>>, Diag> {
+    let mut wanted: Vec<(usize, String, Option<u64>)> = Vec::new();
+    for (i, input) in read.iter().enumerate() {
+        let Ok(archive) = turbonop_archive::Archive::parse(&input.data) else {
+            continue;
+        };
+        if !archive.is_thin() {
+            continue;
+        }
+        let at = input.path.to_string_lossy();
+        for m in archive.files() {
+            let path = turbonop_archive::Archive::thin_member_path(&at, &m.name);
+            wanted.push((i, path, m.origin));
+        }
+    }
+    let opened = turbonop_par::map(&wanted, 8, |(_, path, origin)| Thin::open(path, *origin));
+    let mut thin: Vec<Vec<Thin>> = read.iter().map(|_| Vec::new()).collect();
+    for ((i, path, _), t) in wanted.iter().zip(opened) {
+        thin[*i].push(t.map_err(|f| f.diag(flavor, path))?);
+    }
+    Ok(thin)
+}
+
+/// A library's file members, a thin one's bytes `thin`'s (from
+/// [`map_thin`]).
+pub(super) fn files_of<'d>(
+    archive: turbonop_archive::Archive<'d>,
+    thin: &'d [Thin],
+) -> Vec<turbonop_archive::Member<'d>> {
+    if !archive.is_thin() {
+        return archive.files().collect();
+    }
+    archive
+        .files()
+        .zip(thin)
+        .map(|(mut m, t)| {
+            m.data = t.bytes();
+            m
+        })
+        .collect()
+}
+
 /// A member's name as text (names are bytes; lib.exe writes them in the
 /// code page it runs under, and llvm-lib in UTF-8).
 fn text(name: &[u8]) -> String {
@@ -354,7 +469,20 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
                 n.rsplit(['\\', '/']).next().unwrap_or(&n).to_string()
             }
         };
-        if write_file(&resolve(&env.cwd, &to), member.data).is_err() {
+        // (A thin library's member from its file.)
+        let held;
+        let data = if archive.is_thin() {
+            let at = input.path.to_string_lossy();
+            let path = turbonop_archive::Archive::thin_member_path(&at, &member.name);
+            held = match Thin::open(&path, member.origin) {
+                Ok(t) => t,
+                Err(f) => return r.report(f.diag(flavor, &path)),
+            };
+            held.bytes()
+        } else {
+            member.data
+        };
+        if write_file(&resolve(&env.cwd, &to), data).is_err() {
             return r.report(Diag::fatal(1104, format!("cannot open file '{to}'")));
         }
     }
@@ -416,10 +544,31 @@ fn build(
     if lone && !folding {
         return copy_lone(opts, env, read, r);
     }
+    // Thin libraries' members, from their files; then each library's
+    // members, with their bytes.
+    let thin = match map_thin(flavor, &read) {
+        Ok(t) => t,
+        Err(d) => return r.report(d),
+    };
+    let members_of: Vec<Vec<turbonop_archive::Member<'_>>> = read
+        .iter()
+        .zip(&thin)
+        .map(|(i, t)| {
+            turbonop_archive::Archive::parse(&i.data)
+                .map(|a| files_of(a, t))
+                .unwrap_or_default()
+        })
+        .collect();
+    clock.lap("thin members");
     // The threads to run: with others' turbonop-lib processes in mind (see
     // `slots`), unless a number was given.
     let mut slots = crate::slots::Slots::default();
-    let total: u64 = read.iter().map(|i| i.data.len() as u64).sum();
+    let total: u64 = read.iter().map(|i| i.data.len() as u64).sum::<u64>()
+        + thin
+            .iter()
+            .flatten()
+            .map(|t| t.bytes().len() as u64)
+            .sum::<u64>();
     let sharing = settings.threads.is_none();
     if sharing {
         crate::slots::share(&mut slots, total);
@@ -427,7 +576,7 @@ fn build(
     let mut check = MachineCheck::new(opts.machine.map(options::Machine::coff), flavor);
     let mut inputs = Vec::new();
     let mut kinds = Vec::new();
-    for i in &read {
+    for (i, files) in read.iter().zip(&members_of) {
         let kind = match inputs::classify(flavor, &i.name, &i.data) {
             Ok(k) => k,
             Err(d) => return r.report(d),
@@ -442,11 +591,8 @@ fn build(
             inputs.push(Input::Object(i.name.clone()));
             continue;
         }
-        let Ok(archive) = turbonop_archive::Archive::parse(&i.data) else {
-            unreachable!("classified as a library")
-        };
         let mut names = Vec::new();
-        for m in archive.files() {
+        for m in files {
             let name = text(&m.name);
             if flavor == Flavor::LlvmLib {
                 let checked =
@@ -478,19 +624,7 @@ fn build(
     };
     if flavor == Flavor::Lib {
         // Library members' machines: see `members_for_machine`.
-        let archives: Vec<Option<turbonop_archive::Archive<'_>>> = read
-            .iter()
-            .zip(&kinds)
-            .map(|(i, k)| {
-                (*k == InputKind::Library)
-                    .then(|| turbonop_archive::Archive::parse(&i.data).ok())
-                    .flatten()
-            })
-            .collect();
-        let files: Vec<Vec<turbonop_archive::Member<'_>>> = archives
-            .iter()
-            .map(|a| a.map(|a| a.files().collect()).unwrap_or_default())
-            .collect();
+        let files = &members_of;
         let machine_of = |source: order::Source| match source {
             order::Source::Member(i, m) => inputs::classify(flavor, "", files[i][m].data)
                 .ok()
@@ -549,19 +683,6 @@ fn build(
         Flavor::Lib => Style::LibExe { time: now() },
         Flavor::LlvmLib => Style::LlvmLib,
     };
-    let archives: Vec<Option<turbonop_archive::Archive<'_>>> = read
-        .iter()
-        .zip(&kinds)
-        .map(|(i, k)| {
-            (*k == InputKind::Library)
-                .then(|| turbonop_archive::Archive::parse(&i.data).ok())
-                .flatten()
-        })
-        .collect();
-    let members_of: Vec<Vec<turbonop_archive::Member<'_>>> = archives
-        .iter()
-        .map(|a| a.map(|a| a.files().collect()).unwrap_or_default())
-        .collect();
     let mut members: Vec<Placed<'_>> = Vec::with_capacity(ordered.members.len());
     for &source in &ordered.members {
         members.push(match source {
@@ -994,7 +1115,7 @@ fn build(
         drop(folded);
         drop(members);
         drop(members_of);
-        drop(archives);
+        drop(thin);
         return copy_lone(opts, env, read, r);
     }
     if folded.is_none() || fell_back.is_some() || unchanged || not_smaller.is_some() {
@@ -1053,7 +1174,7 @@ fn build(
             std::mem::forget(folded);
             std::mem::forget(members);
             std::mem::forget(members_of);
-            std::mem::forget(archives);
+            std::mem::forget(thin);
             std::mem::forget(read);
         }
         Some(temp) => {
@@ -1061,7 +1182,7 @@ fn build(
             drop(folded);
             drop(members);
             drop(members_of);
-            drop(archives);
+            drop(thin);
             drop(read);
             if let Err(e) = temp.replace(&path) {
                 return cannot(r, &out, &e);

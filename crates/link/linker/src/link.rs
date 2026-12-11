@@ -77,7 +77,7 @@ fn function_order(
     let text = crate::args::decode_text(&text);
     let mut order = turbonop_hash::Map::default();
     for name in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let place = r.names.get(name.as_bytes()).and_then(|&g| {
+        let place = r.names.get(name.as_bytes()).and_then(|g| {
             let mut g = g;
             for _ in 0..64 {
                 match r.globals[g as usize].def {
@@ -501,13 +501,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         // call it.)
         .chain(own.iter().map(Vec::as_slice))
     {
-        if let Some(&g) = resolved.names.get(name) {
+        if let Some(g) = resolved.names.get(name) {
             roots.push(g);
         }
     }
     for e in &resolved.config.exports {
         let name = exports::target(e);
-        if let Some(&g) = resolved.names.get(name.as_bytes()) {
+        if let Some(g) = resolved.names.get(name.as_bytes()) {
             roots.push(g);
         }
     }
@@ -578,7 +578,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         let defined = resolved
             .names
             .get(&name[..])
-            .is_some_and(|&g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+            .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
         if !defined {
             out.diagnostics.push(LinkError::warning(
                 4266,
@@ -707,7 +707,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .turbonop
         .incremental
         .then_some(pdb_path.as_path())
-        .filter(|p| p.is_file());
+        .filter(|p| p.is_file())
+        // (One of another `/PDBPAGESIZE` is written anew.)
+        .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
     let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
     let resolved_ref = &resolved;
     let (layout, (bytes, problems), pdb, ilk, map_body) = std::thread::scope(|scope| {
@@ -962,7 +964,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         && !resolved
             .names
             .get(&resolved.config.symbol(b"_load_config_used")[..])
-            .is_some_and(|&g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
+            .is_some_and(|g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
     {
         out.diagnostics.push(LinkError {
             code: 4266,
@@ -1003,7 +1005,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         && resolved
                             .names
                             .get(sym.name)
-                            .is_some_and(|&g| image_now.global_place(g).1.is_some())
+                            .is_some_and(|g| image_now.global_place(g).1.is_some())
                 })
             })
         })
@@ -1022,7 +1024,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             resolved
                                 .names
                                 .get(sym.name)
-                                .is_some_and(|&g| image_now.global_place(g).0 != p.target)
+                                .is_some_and(|g| image_now.global_place(g).0 != p.target)
                         })
                 })
             })
@@ -1353,8 +1355,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             written.set_guid(guid);
                         }
                         let len = written.len();
-                        let result = crate::output::write_by(&pdb_path, len, &mut |views| {
-                            written.write_into(views);
+                        // (By parts, unbuffered; where that can't be, through
+                        // a mapping.)
+                        let result = write_pdb_by_parts(&pdb_path, written).or_else(|_| {
+                            crate::output::write_by(&pdb_path, len, &mut |views| {
+                                written.write_into(views);
+                            })
                         });
                         if !resolved.config.repro
                             && let Some(at) = guid_at
@@ -1578,7 +1584,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
 /// that failed.
 pub(crate) fn export_table(
     config: &crate::config::Config,
-    names: &turbonop_hash::Names<'static, u32>,
+    names: &crate::global_names::GlobalNames,
     globals: &[resolve::Global],
     path: &std::path::Path,
     unresolved_too: bool,
@@ -1591,7 +1597,7 @@ pub(crate) fn export_table(
     let defined = |n: &str| {
         names
             .get(n.as_bytes())
-            .is_some_and(|&g| globals[g as usize].def != resolve::Def::Undefined)
+            .is_some_and(|g| globals[g as usize].def != resolve::Def::Undefined)
     };
     let mut forwarders = Vec::with_capacity(list.len());
     let mut targets = Vec::with_capacity(list.len());
@@ -1602,7 +1608,7 @@ pub(crate) fn export_table(
             u32::MAX
         } else {
             match names.get(target.as_bytes()) {
-                Some(&g) if globals[g as usize].def != resolve::Def::Undefined => g,
+                Some(g) if globals[g as usize].def != resolve::Def::Undefined => g,
                 _ if unresolved_too => u32::MAX,
                 _ => return Err(format!("unresolved external symbol {target} (an export)")),
             }
@@ -1776,4 +1782,55 @@ pub fn base_from_file(text: &str, key: &str) -> Option<(u64, Option<u64>)> {
         let base = crate::config::parse_number(words.next()?)?;
         Some((base, words.next().and_then(crate::config::parse_number)))
     })
+}
+
+/// The block size an MSF (a PDB) at `path` gives in its header (after the
+/// 32-byte magic), if it can be read.
+fn pdb_page_size(path: &std::path::Path) -> Option<u32> {
+    use std::io::Read;
+    let mut header = [0u8; 36];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    turbonop_core::u32_le_at(&header, 32)
+}
+
+/// Writes the PDB `written` to `path` by parts, unbuffered (see
+/// [`crate::output::PartWriter`]): its content's GUID, unless it was given
+/// one, from the parts' hashes as they are written, and the parts it is in
+/// written again.
+fn write_pdb_by_parts(
+    path: &std::path::Path,
+    written: &mut turbonop_pdb_write::Written,
+) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use turbonop_pdb_write::{PART, part_hash};
+    let writer = crate::output::PartWriter::create(path, written.len(), PART)?;
+    let content = written.guid_from_content();
+    let mut written_all = || -> std::io::Result<()> {
+        let filler = written.filler();
+        let hashes: Vec<AtomicU64> = (0..filler.parts()).map(|_| AtomicU64::new(0)).collect();
+        writer.write(None, &|i, dst| {
+            filler.fill(i, dst);
+            if content {
+                hashes[i].store(part_hash(i, dst), Ordering::Relaxed);
+            }
+        })?;
+        drop(filler);
+        if content {
+            let hashes: Vec<u64> = hashes.into_iter().map(AtomicU64::into_inner).collect();
+            let again = written.set_content_guid(&hashes);
+            let filler = written.filler();
+            writer.write(Some(&again), &|i, dst| filler.fill(i, dst))?;
+        }
+        Ok(())
+    };
+    match written_all() {
+        Ok(()) => writer.finish(),
+        Err(e) => {
+            writer.abandon();
+            Err(e)
+        }
+    }
 }

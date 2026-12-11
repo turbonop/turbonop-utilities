@@ -6830,12 +6830,14 @@ fn an_import_librarys_descriptor_objects_are_one_module() {
 /// LNK1223, as link.exe's on ARM64 and x64: an object's `.pdata` entries
 /// whose functions are not in strictly increasing order (a function given
 /// twice too) are a fatal error; separate `.pdata` sections are each
-/// checked alone.
+/// checked alone. A function given as its section's symbol and an offset
+/// (clang's in a named section) is at that offset.
 #[test]
 fn unordered_function_tables_are_link_exes_lnk1223() {
     let dir = scratch("lnk1223");
     // `main` and `f1` at 0, `f2` at 0x10; one `.pdata` section per order
-    // given, its entries for those functions (symbols main, f1, f2, xd).
+    // given, its entries for those functions (symbols main, f1, f2, xd;
+    // 10 and 11: `.text` and 0, `.text` and 0x10).
     let object = |machine: u16, orders: &[&[u32]]| -> Vec<u8> {
         let arm64 = machine == 0xAA64;
         let (code, xdata) = if arm64 {
@@ -6862,16 +6864,23 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
             let mut relocations = Vec::new();
             for &f in *order {
                 let at = n32(data.len());
+                let (symbol, offset) = if f >= 10 {
+                    (0, (f - 10) * 0x10)
+                } else {
+                    (first + f, 0)
+                };
                 if arm64 {
                     // Begin (ADDR32NB), packed unwind data (one instruction).
-                    data.extend_from_slice(&0u32.to_le_bytes());
+                    data.extend_from_slice(&offset.to_le_bytes());
                     data.extend_from_slice(&0x0020_0005u32.to_le_bytes());
-                    relocations.push((at, first + f, 2));
+                    relocations.push((at, symbol, 2));
                 } else {
                     // Begin, end, unwind data (ADDR32NB).
-                    data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
-                    relocations.push((at, first + f, 3));
-                    relocations.push((at + 4, first + f, 3));
+                    data.extend_from_slice(&offset.to_le_bytes());
+                    data.extend_from_slice(&(offset + 1).to_le_bytes());
+                    data.extend_from_slice(&[0, 0, 0, 0]);
+                    relocations.push((at, symbol, 3));
+                    relocations.push((at + 4, symbol, 3));
                     relocations.push((at + 8, first + 3, 3));
                 }
             }
@@ -6897,6 +6906,7 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
             (&[&[2, 1][..]][..], true),
             (&[&[1, 1][..]][..], true),
             (&[&[2][..], &[1][..]][..], false),
+            (&[&[10, 11][..]][..], false),
         ]
         .into_iter()
         .enumerate()
@@ -8138,4 +8148,242 @@ fn the_subsystem_version_is_link_exes() {
     );
     assert_eq!(link("POSIX"), (none.clone(), "0.0".into(), "19.90".into()));
     assert_eq!(link("BOOT_APPLICATION"), (none, "0.0".into(), "1.0".into()));
+}
+
+/// A thin library (as `llvm-lib /llvmlibthin` writes one: `!<thin>`, a GNU
+/// index of big-endian header offsets, a `//` table of the names, then a
+/// header for each member, its file's size and no data) of `members`, each
+/// a file's name against the library's directory and the names it
+/// defines; the files are `dir`'s.
+fn thin_archive(dir: &Path, at: &str, members: &[(&str, &[&str])]) -> Vec<u8> {
+    let base = dir.join(at);
+    let base = base.parent().unwrap();
+    let header = |name: &str, fields: [&str; 4], size: usize| {
+        let [date, uid, gid, mode] = fields;
+        format!("{name:<16}{date:<12}{uid:<6}{gid:<6}{mode:<8}{size:<10}`\n").into_bytes()
+    };
+    let pad = |n: usize| n + (n & 1);
+    let symbols: Vec<(usize, &str)> = members
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, names))| names.iter().map(move |n| (i, *n)))
+        .collect();
+    let index_size =
+        4 + 4 * symbols.len() + symbols.iter().map(|(_, n)| n.len() + 1).sum::<usize>();
+    let mut table = String::new();
+    let mut names = Vec::new();
+    for (file, _) in members {
+        names.push(format!("/{}", table.len()));
+        table.push_str(file);
+        table.push_str("/\n");
+    }
+    let first = 8 + 60 + pad(index_size) + 60 + pad(table.len());
+    let offsets: Vec<u32> = (0..members.len()).map(|i| n32(first + 60 * i)).collect();
+    let mut a = b"!<thin>\n".to_vec();
+    a.extend(header("/", ["0", "0", "0", "0"], index_size));
+    a.extend_from_slice(&n32(symbols.len()).to_be_bytes());
+    for (i, _) in &symbols {
+        a.extend_from_slice(&offsets[*i].to_be_bytes());
+    }
+    for (_, n) in &symbols {
+        a.extend_from_slice(n.as_bytes());
+        a.push(0);
+    }
+    if a.len() % 2 == 1 {
+        a.push(b'\n');
+    }
+    a.extend(header("//", ["", "", "", ""], table.len()));
+    a.extend_from_slice(table.as_bytes());
+    if a.len() % 2 == 1 {
+        a.push(b'\n');
+    }
+    for ((file, _), name) in members.iter().zip(&names) {
+        let size = std::fs::metadata(base.join(file)).unwrap().len();
+        a.extend(header(
+            name,
+            ["0", "0", "0", "644"],
+            usize::try_from(size).unwrap(),
+        ));
+    }
+    a
+}
+
+/// A thin library's members are read from their files (named against the
+/// library's directory): its link is the regular library's, and so with
+/// `/WHOLEARCHIVE`; a member's file gone is LNK1181.
+#[test]
+fn a_thin_library_links_as_its_members() {
+    let dir = scratch("thin");
+    std::fs::create_dir_all(dir.join("o")).unwrap();
+    std::fs::create_dir_all(dir.join("l")).unwrap();
+    // `main` calls f and g; h is defined but not wanted.
+    let main = object(
+        &[0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4), (6, 2, 4)],
+        &[Sym("main", 1), Sym("f", 0), Sym("g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let h = object(&[0x90, 0xC3], &[], &[Sym("h", 1)]);
+    let files = [("f", defining("f")), ("g", defining("g")), ("h", h)];
+    for (n, data) in &files {
+        std::fs::write(dir.join(format!("o/{n}.obj")), data).unwrap();
+    }
+    let members: [(&str, &[&str]); 3] = [
+        ("../o/f.obj", &["f"]),
+        ("../o/g.obj", &["g"]),
+        ("../o/h.obj", &["h"]),
+    ];
+    std::fs::write(
+        dir.join("l/thin.lib"),
+        thin_archive(&dir, "l/thin.lib", &members),
+    )
+    .unwrap();
+    let regular: Vec<(&str, Vec<u8>, &[&str])> = files
+        .iter()
+        .zip(&members)
+        .map(|((_, data), (name, defined))| (*name, data.clone(), *defined))
+        .collect();
+    std::fs::write(dir.join("regular.lib"), archive(&regular)).unwrap();
+    let words = |lib: &'static str, whole: bool| {
+        let mut w = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/Brepro",
+        ];
+        if whole {
+            w.push("/WHOLEARCHIVE");
+        }
+        w.extend(["main.obj", lib]);
+        w
+    };
+    for whole in [false, true] {
+        let thin = run(&dir, &words("l/thin.lib", whole)).expect("the thin library links");
+        let regular = run(&dir, &words("regular.lib", whole)).expect("the regular one links");
+        assert_eq!(thin, regular, "/WHOLEARCHIVE {whole}");
+    }
+    assert_ne!(
+        run(&dir, &words("l/thin.lib", false)).unwrap(),
+        run(&dir, &words("l/thin.lib", true)).unwrap(),
+        "h only with /WHOLEARCHIVE"
+    );
+    // (Inputs are mapped for the process's life: a library of its own, its
+    // member's file never read before.)
+    std::fs::write(dir.join("o/gone.obj"), defining("g")).unwrap();
+    let gone: [(&str, &[&str]); 2] = [("../o/f.obj", &["f"]), ("../o/gone.obj", &["g"])];
+    std::fs::write(
+        dir.join("l/gone.lib"),
+        thin_archive(&dir, "l/gone.lib", &gone),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("o/gone.obj")).unwrap();
+    assert_eq!(run(&dir, &words("l/gone.lib", false)), Err(vec![1181]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An object whose `main` calls `alias`, a weak external (`search` its
+/// characteristics) whose default is `target`, which the object defines.
+fn weak_alias(search: u32) -> Vec<u8> {
+    let function = |name, value| Typed {
+        name,
+        section: 1,
+        value,
+        ty: 0x20,
+        class: 2,
+    };
+    let weak = Typed {
+        name: "alias",
+        section: 0,
+        value: 0,
+        ty: 0,
+        class: 105,
+    };
+    let mut o = object_typed(
+        &[0xE8, 0, 0, 0, 0, 0xC3, 0xC3],
+        &[(1, 2, 4)],
+        &[function("main", 0), function("target", 5), weak],
+    );
+    // `alias`'s auxiliary record: the default's index, the characteristics.
+    let symbols_at = usize::try_from(u32::from_le_bytes(o[8..12].try_into().unwrap())).unwrap();
+    o[symbols_at + 2 * 18 + 17] = 1;
+    o[12..16].copy_from_slice(&4u32.to_le_bytes());
+    let mut aux = [0u8; 18];
+    aux[..4].copy_from_slice(&1u32.to_le_bytes());
+    aux[4..8].copy_from_slice(&search.to_le_bytes());
+    let strings_at = symbols_at + 3 * 18;
+    o.splice(strings_at..strings_at, aux);
+    o
+}
+
+/// A weak external that is an alias (`IMAGE_WEAK_EXTERN_SEARCH_ALIAS`,
+/// clang-cl's `??_E` destructors) has no library searched for its name,
+/// even where another object refers to the name plainly: link.exe takes
+/// the default, and the member that defines the name (and the default, as
+/// Chromium's do) isn't loaded.
+#[test]
+fn an_alias_weak_external_searches_no_library() {
+    let dir = scratch("weak-alias");
+    std::fs::write(dir.join("main.obj"), weak_alias(3)).unwrap();
+    // `other` refers to alias plainly.
+    let other = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("other", 1), Sym("alias", 0)],
+    );
+    std::fs::write(dir.join("other.obj"), other).unwrap();
+    let m = object(&[0xC3, 0xC3], &[], &[Sym("alias", 1), Sym("target", 1)]);
+    std::fs::write(
+        dir.join("m.lib"),
+        archive(&[("m.obj", m, &["alias", "target"])]),
+    )
+    .unwrap();
+    let options = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/Brepro",
+    ];
+    let link = |inputs: &[&'static str]| {
+        let mut w = options.to_vec();
+        w.extend(inputs);
+        run(&dir, &w)
+    };
+    let alone = link(&["main.obj"]).expect("the default is taken");
+    assert_eq!(link(&["main.obj", "m.lib"]), Ok(alone));
+    for inputs in [
+        ["/INCLUDE:other", "main.obj", "other.obj", "m.lib"],
+        ["/INCLUDE:other", "other.obj", "main.obj", "m.lib"],
+    ] {
+        assert!(link(&inputs).is_ok(), "{inputs:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/PDBPAGESIZE`, as link.exe's: the PDB's block size (its MSF header's,
+/// after the 32-byte magic); 4096 without it.
+#[test]
+fn pdb_page_size_is_the_pdbs_block_size() {
+    let dir = scratch("pdbpagesize");
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    for (option, size) in [
+        (None, 4096u32),
+        (Some("/PDBPAGESIZE:8192"), 8192),
+        (Some("/PDBPAGESIZE:16384"), 16384),
+        (Some("/PDBPAGESIZE:32768"), 32768),
+        (Some("/PDBPAGESIZE:4096"), 4096),
+    ] {
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+        ];
+        words.extend(option);
+        words.push("main.obj");
+        run(&dir, &words).expect("links");
+        let pdb = std::fs::read(dir.join("out.pdb")).unwrap();
+        assert_eq!(u32_at(&pdb, 32), size, "{option:?}");
+        assert_eq!(pdb.len() % usize::try_from(size).unwrap(), 0, "{option:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

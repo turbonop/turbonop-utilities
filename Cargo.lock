@@ -1573,6 +1573,7 @@ dependencies = [
 name = "turbonop-pdb-write"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "turbonop-codeview",
  "turbonop-core",
  "turbonop-global-alloc",

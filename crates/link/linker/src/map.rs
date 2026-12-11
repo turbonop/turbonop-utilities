@@ -290,7 +290,7 @@ impl Image<'_> {
             .collect();
         for name in &absolutes {
             let name = &name[..];
-            let target = r.names.get(name).map(|&g| self.global(g));
+            let target = r.names.get(name).map(|g| self.global(g));
             if let Some(super::Target::Rva(rva)) = target {
                 // (A /GUARD table: where it is.)
                 publics.push(at(
@@ -308,7 +308,7 @@ impl Image<'_> {
             let unreferenced = r
                 .names
                 .get(name)
-                .is_none_or(|&g| r.globals[g as usize].referenced_by == NONE);
+                .is_none_or(|g| r.globals[g as usize].referenced_by == NONE);
             let value = match target {
                 Some(super::Target::Absolute(0)) | None
                     if unreferenced
@@ -335,7 +335,7 @@ impl Image<'_> {
         // lists `_load_config_used` at the image base, its own.
         let load_config = machine.symbol(b"_load_config_used");
         if r.config.guard_cf
-            && let Some(&g) = r.names.get(&load_config[..])
+            && let Some(g) = r.names.get(&load_config[..])
             && r.globals[g as usize].def == Def::Undefined
         {
             publics.push(Entry {
@@ -1082,7 +1082,7 @@ impl Image<'_> {
         if let Some(c) = own(f, s) {
             return Some(c);
         }
-        if let Some(&(lf, ls)) = self.l.folded.get(&(f, s)) {
+        if let Some((lf, ls)) = self.l.folded.get(f, s) {
             return own(lf, ls);
         }
         // An associative section of a folded function: the leader's
@@ -1094,7 +1094,7 @@ impl Image<'_> {
         let Some((Selection::Associative(parent), _)) = sec.comdat else {
             return None;
         };
-        let &(lf, lp) = self.l.folded.get(&(f, parent))?;
+        let (lf, lp) = self.l.folded.get(f, parent)?;
         let kids = |file: u32, parent: u32, name: &[u8]| -> Vec<u32> {
             match &self.r.files[file as usize].kind {
                 FileKind::Object { object, .. } => (0..crate::n32(object.sections.len()))

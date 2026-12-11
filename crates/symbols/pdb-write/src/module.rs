@@ -11,8 +11,9 @@ use turbonop_codeview::type_refs::Ref;
 /// A module being built.
 #[derive(Debug, Default)]
 pub struct ModuleStream {
-    /// The symbols (the stream's first 4 bytes, the signature, aside:
-    /// offsets here are the stream's minus 4).
+    /// The stream's start: its signature (once there is anything), then
+    /// the symbols: offsets here are the stream's. (The C13 subsections
+    /// are added after them in place when it's finished.)
     symbols: Vec<u8>,
     /// The C13 subsections.
     c13: Vec<u8>,
@@ -21,6 +22,8 @@ pub struct ModuleStream {
     pub globals: Vec<u8>,
     /// Open scopes: each one's record offset (in the stream).
     scopes: Vec<u32>,
+    /// Each S_FILESTATIC's record offset (in the stream), in order.
+    file_statics: Vec<u32>,
     /// Kinds seen that are neither known to have no index fields nor
     /// known to have them (left as they were).
     pub unknown_kinds: Vec<u16>,
@@ -55,7 +58,22 @@ fn put32(b: &mut [u8], o: usize, v: u32) {
 impl ModuleStream {
     /// The offset (in the stream) the next record will have.
     fn next(&self) -> u32 {
-        4 + u32::try_from(self.symbols.len()).expect("a module under 4 GB")
+        u32::try_from(self.symbols.len().max(4)).expect("a module under 4 GB")
+    }
+
+    /// Room for `symbols` more bytes of symbol records and `c13` of C13
+    /// subsections, made at once (a module's, known before it's built).
+    pub fn reserve(&mut self, symbols: usize, c13: usize) {
+        self.started().reserve(symbols);
+        self.c13.reserve(c13);
+    }
+
+    /// The symbols, the signature first.
+    fn started(&mut self) -> &mut Vec<u8> {
+        if self.symbols.is_empty() {
+            self.symbols.extend_from_slice(&4u32.to_le_bytes());
+        }
+        &mut self.symbols
     }
 
     /// Adds the symbol records `data` (a `DEBUG_S_SYMBOLS` subsection's),
@@ -64,20 +82,12 @@ impl ModuleStream {
     /// Rewrites each S_FILESTATIC's module file name (an offset into the
     /// object's string table) by `f` (to the PDB's `/names`).
     pub fn remap_file_statics(&mut self, f: &mut dyn FnMut(u32) -> u32) {
-        let mut at = 0usize;
-        while at + 4 <= self.symbols.len() {
-            let len = usize::from(u16_at(&self.symbols, at));
-            if len < 2 {
-                break;
-            }
-            let kind = u16_at(&self.symbols, at + 2);
-            // S_FILESTATIC: type, the file name's offset, flags, name.
-            if kind == 0x1153 && at + 12 <= self.symbols.len() {
-                let field = &mut self.symbols[at + 8..at + 12];
-                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
-                field.copy_from_slice(&f(old).to_le_bytes());
-            }
-            at += 2 + len;
+        // S_FILESTATIC: type, the file name's offset, flags, name. (Each
+        // one's offset kept as it was added: at least 12 bytes there.)
+        for &at in &self.file_statics {
+            let field = &mut self.symbols[at as usize + 8..at as usize + 12];
+            let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+            field.copy_from_slice(&f(old).to_le_bytes());
         }
     }
 
@@ -88,8 +98,26 @@ impl ModuleStream {
         func_type: &dyn Fn(u32) -> u32,
         module: u16,
     ) {
+        self.add_symbols_patched(data, &|_, _| {}, map, func_type, module);
+    }
+
+    /// [`Self::add_symbols`], each record's copy first patched by `patch`
+    /// (given its offset in `data`): relocated, as the records are read
+    /// from an object's section and its relocations.
+    pub fn add_symbols_patched(
+        &mut self,
+        data: &[u8],
+        patch: &dyn Fn(usize, &mut [u8]),
+        map: &dyn Fn(u32, bool) -> u32,
+        func_type: &dyn Fn(u32) -> u32,
+        module: u16,
+    ) {
         let mut at = 0usize;
         let mut refs: Vec<Ref> = Vec::new();
+        // (The records grow only by their padding, a few by more.)
+        self.started().reserve(data.len());
+        // (Each record's copy, in one buffer.)
+        let mut rec: Vec<u8> = Vec::with_capacity(256);
         while at + 4 <= data.len() {
             let len = usize::from(u16_at(data, at));
             let end = (at + 2 + len).min(data.len());
@@ -97,7 +125,9 @@ impl ModuleStream {
                 break;
             }
             let kind = u16_at(data, at + 2);
-            let mut rec = data[at..end].to_vec();
+            rec.clear();
+            rec.extend_from_slice(&data[at..end]);
+            patch(at, &mut rec);
             at = end;
             // Renumbered.
             refs.clear();
@@ -116,11 +146,13 @@ impl ModuleStream {
             // import library's descriptor objects': C11's S_OBJNAME_ST and
             // S_COMPILE2_ST) become those with NUL-terminated ones, as
             // link.exe writes them.
-            let (kind, rec) = match st_to_sz(kind, &rec) {
-                Some(r) => (u16::from_le_bytes([r[2], r[3]]), r),
-                None => (kind, rec),
+            let kind = match st_to_sz(kind, &rec) {
+                Some(r) => {
+                    rec = r;
+                    u16::from_le_bytes([rec[2], rec[3]])
+                }
+                None => kind,
             };
-            let mut rec = rec;
             // A procedure named by its id (S_GPROC32_ID) becomes one named
             // by its type, and S_PROC_ID_END an S_END, as link.exe writes
             // them (DIA reads only those).
@@ -185,8 +217,10 @@ impl ModuleStream {
             } else if closes_scope(kind)
                 && let Some(open) = self.scopes.pop()
             {
-                let o = (open - 4) as usize;
-                put32(&mut self.symbols, o + 8, offset);
+                put32(&mut self.symbols, open as usize + 8, offset);
+            }
+            if kind == S_FILESTATIC && rec.len() >= 12 {
+                self.file_statics.push(offset);
             }
             self.symbols.extend_from_slice(&rec);
         }
@@ -207,7 +241,10 @@ impl ModuleStream {
     pub fn add_record(&mut self, kind: u16, body: &[u8]) {
         let n = (4 + body.len()).next_multiple_of(4);
         let l = u16::try_from(n - 2).expect("small");
-        self.symbols.extend_from_slice(&l.to_le_bytes());
+        if kind == S_FILESTATIC && n >= 12 {
+            self.file_statics.push(self.next());
+        }
+        self.started().extend_from_slice(&l.to_le_bytes());
         self.symbols.extend_from_slice(&kind.to_le_bytes());
         self.symbols.extend_from_slice(body);
         while !self.symbols.len().is_multiple_of(4) {
@@ -217,7 +254,7 @@ impl ModuleStream {
 
     /// Whether the module has nothing for a stream.
     pub fn is_empty(&self) -> bool {
-        self.symbols.is_empty() && self.c13.is_empty()
+        self.symbols.len() <= 4 && self.c13.is_empty()
     }
 
     /// The symbols' size, with the signature (`SymByteSize`).
@@ -232,11 +269,11 @@ impl ModuleStream {
 
     /// The stream: signature (4, C13), symbols, C13 subsections, and an
     /// empty global references list.
-    pub fn finish(self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + self.symbols.len() + self.c13.len());
-        out.extend_from_slice(&4u32.to_le_bytes());
-        out.extend_from_slice(&self.symbols);
-        out.extend_from_slice(&self.c13);
+    pub fn finish(mut self) -> Vec<u8> {
+        let c13 = std::mem::take(&mut self.c13);
+        let mut out = std::mem::take(self.started());
+        out.reserve_exact(c13.len() + 4);
+        out.extend_from_slice(&c13);
         out.extend_from_slice(&0u32.to_le_bytes());
         out
     }

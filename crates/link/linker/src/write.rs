@@ -969,7 +969,7 @@ impl<'a> Image<'a> {
                 .r
                 .names
                 .get(self.r.config.target_machine().delay_load_helper())
-                .map(|&g| self.global(g));
+                .map(|g| self.global(g));
             if let Some(Target::Rva(h)) = helper {
                 put(
                     amd64::REL32,
@@ -1140,7 +1140,16 @@ impl<'a> Image<'a> {
                     .iter()
                     .filter(|rel| rel.virtual_address.get() % entry == 0)
                     .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                        Target::Rva(t) => Some((rel.virtual_address.get(), t)),
+                        // (With the addend: clang's functions of a named
+                        // section are entries against its section symbol.)
+                        Target::Rva(t) => {
+                            let at = rel.virtual_address.get();
+                            let addend = usize::try_from(at)
+                                .ok()
+                                .and_then(|at| turbonop_core::u32_le_at(input.data, at))
+                                .unwrap_or(0);
+                            Some((at, t.wrapping_add(addend)))
+                        }
                         _ => None,
                     })
                     .collect();
@@ -1703,7 +1712,7 @@ impl<'a> Image<'a> {
                     .r
                     .names
                     .get(self.r.config.target_machine().delay_load_helper())
-                    .map_or(Target::None, |&g| self.global(g));
+                    .map_or(Target::None, |g| self.global(g));
                 match helper {
                     Target::Rva(h) => {
                         let at = X86_TAIL_MERGE_HELPER;
@@ -1728,7 +1737,7 @@ impl<'a> Image<'a> {
                         .r
                         .names
                         .get(self.r.config.target_machine().delay_load_helper())
-                        .map_or(Target::None, |&g| self.global(g));
+                        .map_or(Target::None, |g| self.global(g));
                     if helper == Target::None {
                         problems.push("__delayLoadHelper2 is not defined (delayimp.lib)".into());
                     }
@@ -1749,7 +1758,7 @@ impl<'a> Image<'a> {
                     .r
                     .names
                     .get(self.r.config.target_machine().delay_load_helper())
-                    .map(|&g| self.global(g));
+                    .map(|g| self.global(g));
                 let helper = match helper {
                     Some(Target::Rva(h)) => h,
                     _ => {
@@ -2059,6 +2068,106 @@ impl<'a> Image<'a> {
         out
     }
 
+    /// What [`Image::relocated`] changes in input section `s` of file `f`,
+    /// as patches (the section itself not copied): for each relocation,
+    /// the bytes of its field it changes. Applied to a copy of any part of
+    /// the section ([`Patches::apply`]), that part as `relocated` gives it.
+    pub fn relocation_patches(&self, f: u32, s: u32) -> Patches {
+        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+            return Patches::default();
+        };
+        let sec = &object.sections[s as usize];
+        // (The thread-local records matter only to a SECREL to the TLS
+        // template: elsewhere, its offset in its section either way. Found
+        // only then, as they need every record read.)
+        let debug_s = sec.name.starts_with(b".debug$S");
+        let thread = std::cell::OnceCell::new();
+        let in_thread_record = |at: usize| {
+            let ranges: &Vec<std::ops::Range<usize>> =
+                thread.get_or_init(|| Self::thread_records(sec.data));
+            let i = ranges.partition_point(|r| r.end <= at);
+            ranges.get(i).is_some_and(|r| r.contains(&at))
+        };
+        let tls = self.relocator.tls;
+        let secrel = self.relocator.types.secrel();
+        // (Each byte changed, (offset, byte), in the order changed: a field
+        // relocated twice, the second relocation applied to the first's
+        // result, as `relocated` applies them in turn. `end`: past the
+        // last changed byte, while they're in order.)
+        let mut changed: Vec<(u32, u8)> = Vec::new();
+        let mut end = 0usize;
+        let mut ordered = true;
+        for rel in sec.relocations {
+            let at = rel.virtual_address.get() as usize;
+            let Some(len) = sec.data.len().checked_sub(at).filter(|&n| n > 0) else {
+                continue;
+            };
+            let w = len.min(8);
+            // The field as it is now: the section's bytes, with what earlier
+            // relocations changed among them.
+            let mut field = [0u8; 8];
+            field[..w].copy_from_slice(&sec.data[at..at + w]);
+            if !ordered || at < end {
+                for &(o, b) in &changed {
+                    if let Some(k) = (o as usize).checked_sub(at).filter(|&k| k < w) {
+                        field[k] = b;
+                    }
+                }
+            }
+            let before = field;
+            let target = self.symbol(f, rel.symbol_table_index.get());
+            if rel.kind.get() == secrel
+                && let Target::Rva(rva) = target
+                && w >= 4
+                && !(debug_s
+                    && tls.is_some_and(|(lo, hi)| rva >= lo && rva < hi)
+                    && in_thread_record(at))
+            {
+                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+                let v = old.wrapping_add(self.section_offset(rva).1);
+                field[..4].copy_from_slice(&v.to_le_bytes());
+            } else {
+                // (At 0 of the field's copy, its place the same: `rva` is
+                // the field's offset in the section, where `relocated`
+                // gives 0 and `at`.)
+                let _ = self.relocate(&mut field[..w], 0, rel.kind.get(), target, crate::n32(at));
+            }
+            for k in 0..w {
+                if field[k] != before[k] {
+                    let o = at + k;
+                    if o < end {
+                        ordered = false;
+                    }
+                    end = end.max(o + 1);
+                    changed.push((crate::n32(o), field[k]));
+                }
+            }
+        }
+        // (By offset, each byte's last value.)
+        if !ordered {
+            changed.sort_by_key(|&(o, _)| o);
+        }
+        // (Runs of changed bytes, up to 8 to a patch.)
+        let mut patches: Vec<(u32, u8, [u8; 8])> = Vec::new();
+        for (o, b) in changed {
+            match patches.last_mut() {
+                Some((at, n, bytes)) if *at + u32::from(*n) - 1 == o => {
+                    bytes[usize::from(*n) - 1] = b;
+                }
+                Some((at, n, bytes)) if *at + u32::from(*n) == o && *n < 8 => {
+                    bytes[usize::from(*n)] = b;
+                    *n += 1;
+                }
+                _ => {
+                    let mut bytes = [0u8; 8];
+                    bytes[0] = b;
+                    patches.push((o, 1, bytes));
+                }
+            }
+        }
+        Patches(patches)
+    }
+
     /// The byte ranges of a `.debug$S` section's thread-local records
     /// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
     pub(crate) fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
@@ -2225,7 +2334,7 @@ impl<'a> Image<'a> {
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.
         if let Some(g) = self.r.names.get(&self.r.config.symbol(b"_tls_used")[..])
-            && let Some(rva) = self.rva_of(*g)
+            && let Some(rva) = self.rva_of(g)
         {
             let align = self
                 .l
@@ -2250,7 +2359,7 @@ impl<'a> Image<'a> {
                 .r
                 .names
                 .get(&self.r.config.symbol(b"_load_config_used")[..])
-            && let Some(rva) = self.rva_of(*g)
+            && let Some(rva) = self.rva_of(g)
         {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
             let offset = if is64 { 0x4E } else { 0x36 };
@@ -2589,7 +2698,6 @@ impl<'a> Image<'a> {
             self.r
                 .names
                 .get(name)
-                .copied()
                 .filter(|&g| self.r.globals[g as usize].def != Def::Undefined)
         };
         if let Some(g) = find(&c.symbol(b"_tls_used"))
@@ -2935,5 +3043,104 @@ mod tests {
         for (feat, counts) in measured {
             assert_eq!(vc_feature_counts(None, feat), counts, "{feat:x?}");
         }
+    }
+
+    /// Patches applied to copies taken in order are those applied to each
+    /// copy alone (a patch across two copies, in both).
+    #[test]
+    fn patches_in_order_are_patches() {
+        let patches = Patches(
+            (0..40u32)
+                .map(|k| {
+                    (
+                        k * 7 + 3,
+                        if k % 3 == 0 { 8 } else { 4 },
+                        [u8::try_from(k).unwrap() + 1; 8],
+                    )
+                })
+                .collect(),
+        );
+        let section: Vec<u8> = vec![0; 300];
+        let pieces = [
+            (0, 5),
+            (5, 13),
+            (13, 14),
+            (30, 70),
+            (70, 71),
+            (100, 260),
+            (260, 300),
+        ];
+        for start in [0usize, 5, 30] {
+            let next = std::cell::Cell::new(patches.first_after(start));
+            for &(a, b) in pieces.iter().filter(|p| p.0 >= start) {
+                let mut alone = section[a..b].to_vec();
+                patches.apply(a, &mut alone);
+                let mut in_order = section[a..b].to_vec();
+                patches.apply_in_order(&next, a, &mut in_order);
+                assert_eq!(alone, in_order, "{a}..{b} from {start}");
+            }
+        }
+    }
+}
+
+/// An input section's relocations as patches ([`Image::relocation_patches`]):
+/// (offset, length, the bytes), by offset, not overlapping.
+#[derive(Clone, Debug, Default)]
+pub struct Patches(Vec<(u32, u8, [u8; 8])>);
+
+impl Patches {
+    /// Applies the patches to `dst`, a copy of the section's bytes from
+    /// `from`.
+    pub fn apply(&self, from: usize, dst: &mut [u8]) {
+        self.apply_at(self.first_after(from), from, dst);
+    }
+
+    /// The first patch that ends after `from`.
+    pub fn first_after(&self, from: usize) -> usize {
+        self.0
+            .partition_point(|&(o, n, _)| (o as usize + usize::from(n)) <= from)
+    }
+
+    /// [`Self::apply`], for copies taken in order (each one's `from` at or
+    /// after the last one's): `next`, the first patch that ends after the
+    /// last copy's start ([`Self::first_after`] it, at first), moves on
+    /// past those that end before this one, and is kept for the next.
+    pub fn apply_in_order(&self, next: &std::cell::Cell<usize>, from: usize, dst: &mut [u8]) {
+        let mut first = next.get();
+        while self
+            .0
+            .get(first)
+            .is_some_and(|&(o, n, _)| (o as usize + usize::from(n)) <= from)
+        {
+            first += 1;
+        }
+        next.set(first);
+        self.apply_at(first, from, dst);
+    }
+
+    /// The patches from the `first` on applied to `dst`, a copy from `from`.
+    fn apply_at(&self, first: usize, from: usize, dst: &mut [u8]) {
+        let end = from + dst.len();
+        for &(o, n, bytes) in &self.0[first..] {
+            let o = o as usize;
+            if o >= end {
+                break;
+            }
+            for (k, &b) in bytes[..usize::from(n)].iter().enumerate() {
+                if let Some(d) = (o + k).checked_sub(from).and_then(|i| dst.get_mut(i)) {
+                    *d = b;
+                }
+            }
+        }
+    }
+
+    /// Whether any patch is in `range` of the section.
+    pub fn any_in(&self, range: std::ops::Range<usize>) -> bool {
+        let first = self
+            .0
+            .partition_point(|&(o, n, _)| (o as usize + usize::from(n)) <= range.start);
+        self.0
+            .get(first)
+            .is_some_and(|&(o, _, _)| (o as usize) < range.end)
     }
 }

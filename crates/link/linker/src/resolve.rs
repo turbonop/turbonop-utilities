@@ -1963,6 +1963,11 @@ impl Linker {
                         .collect()
                 };
                 if first.is_empty() {
+                    // (Every pending name looked up, none of a member not
+                    // loaded: none for the next walk.)
+                    let library = &mut self.libraries[lib];
+                    library.found.clear();
+                    library.looked_upto = crate::n32(self.globals.len());
                     continue;
                 }
                 start();

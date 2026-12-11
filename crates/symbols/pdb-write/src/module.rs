@@ -98,12 +98,13 @@ impl ModuleStream {
         func_type: &dyn Fn(u32) -> u32,
         module: u16,
     ) {
-        self.add_symbols_patched(data, &|_, _| {}, map, func_type, module);
+        self.add_symbols_patched(data, &|_, _| {}, map, func_type, module, &|_| true);
     }
 
     /// [`Self::add_symbols`], each record's copy first patched by `patch`
     /// (given its offset in `data`): relocated, as the records are read
-    /// from an object's section and its relocations.
+    /// from an object's section and its relocations; of its global
+    /// typedefs (S_UDT), only those `typedef_kept` says go to the globals.
     pub fn add_symbols_patched(
         &mut self,
         data: &[u8],
@@ -111,6 +112,7 @@ impl ModuleStream {
         map: &dyn Fn(u32, bool) -> u32,
         func_type: &dyn Fn(u32) -> u32,
         module: u16,
+        typedef_kept: &dyn Fn(&[u8]) -> bool,
     ) {
         let mut at = 0usize;
         let mut refs: Vec<Ref> = Vec::new();
@@ -185,7 +187,13 @@ impl ModuleStream {
                     self.globals.extend_from_slice(&rec);
                     continue;
                 }
-                S_UDT | S_CONSTANT if depth == 0 => {
+                S_UDT if depth == 0 => {
+                    if typedef_kept(&rec) {
+                        self.globals.extend_from_slice(&rec);
+                    }
+                    continue;
+                }
+                S_CONSTANT if depth == 0 => {
                     self.globals.extend_from_slice(&rec);
                     continue;
                 }

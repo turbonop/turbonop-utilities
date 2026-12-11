@@ -178,6 +178,12 @@ impl<'a> ObjectRecords<'a> {
         self
     }
 
+    /// Whether the records came with clang's hashes
+    /// ([`ObjectRecords::with_global_hashes`]).
+    pub fn has_global_hashes(&self) -> bool {
+        self.global_hashes().is_some()
+    }
+
     /// Clang's hashes of the records ([`ObjectRecords::with_global_hashes`]),
     /// and their flags, if they came with them.
     fn global_hashes(&self) -> Option<(&'a [u8], &[u8])> {
@@ -391,6 +397,86 @@ pub struct Merged {
     pub known: [u32; 2],
 }
 
+/// The hash a merge keys records by: one for all of its sources. Records
+/// alike hash alike either way: the merge's order, and its output, are
+/// the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TypeHash {
+    /// Ours: 128 bits, two lanes of folded multiplies; fast to make.
+    #[default]
+    Folded,
+    /// Clang's global type hashes ([`crate::ghash`]; 64 bits, widened):
+    /// an object's `.debug$H` taken as it is, not made again. BLAKE3's,
+    /// slower to make than ours: for links whose records mostly come with
+    /// them.
+    Global,
+}
+
+impl TypeHash {
+    /// The hash for a merge whose objects' records are `with` those that
+    /// came with clang's hashes and `without` the others: clang's where at
+    /// least three in four did (each of the rest made, at BLAKE3's cost).
+    pub fn for_records(with: usize, without: usize) -> TypeHash {
+        if with > 0 && with >= without.saturating_mul(3) {
+            TypeHash::Global
+        } else {
+            TypeHash::Folded
+        }
+    }
+}
+
+/// A 128-bit hash, two lanes of folded multiplies.
+#[derive(Clone, Copy)]
+struct Hasher {
+    a: u64,
+    b: u64,
+}
+
+const K: [u64; 4] = [
+    0x9E37_79B9_7F4A_7C15,
+    0xC2B2_AE3D_27D4_EB4F,
+    0x1656_67B1_9E37_79F9,
+    0xD6E8_FEB8_6659_FD93,
+];
+
+fn fold(x: u64, y: u64) -> u64 {
+    let p = u128::from(x) * u128::from(y);
+    crate::lo(p) ^ crate::hi(p)
+}
+
+impl Hasher {
+    fn new(kind: u16, len: usize) -> Hasher {
+        let s = u64::from(kind) | ((len as u64) << 16);
+        Hasher {
+            a: fold(s ^ K[0], K[1]),
+            b: fold(s ^ K[2], K[3]),
+        }
+    }
+
+    fn word(&mut self, w: u64) {
+        self.a = fold(self.a ^ w, K[1]);
+        self.b = fold(self.b ^ w.rotate_left(29), K[3]);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for w in words {
+            self.word(u64::from_le_bytes(*w));
+        }
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.word(u64::from_le_bytes(last) ^ (rest.len() as u64) << 59);
+        }
+    }
+
+    fn finish(self) -> u128 {
+        let a = fold(self.a ^ K[2], self.b ^ K[0]);
+        let b = fold(self.b ^ K[1], self.a ^ K[3]);
+        (u128::from(a) << 64) | u128::from(b)
+    }
+}
+
 /// A record's hash as the merge keeps it: clang's (its global type
 /// hash, [`crate::ghash`]: the low half, so that a `.debug$H`'s are taken
 /// as they are), and a mix of it (the high half, the tables' hash and
@@ -400,10 +486,23 @@ fn widened(global: u64) -> u128 {
     (u128::from(crate::lo(p) ^ crate::hi(p)) << 64) | u128::from(global)
 }
 
-/// One record's hash ([`widened`] clang's): its kind, its bytes, and in
-/// place of each index its target's hash (`hash_of`: the hash of a
-/// non-simple index's record).
+/// One record's hash, of `kind`: its kind, its bytes, and in place of
+/// each index its target's hash (`hash_of`: the hash of a non-simple
+/// index's record).
 fn record_hash(
+    record: &[u8],
+    refs: &mut Vec<Ref>,
+    hash_of: impl Fn(u32, bool) -> Option<u128>,
+    kind: TypeHash,
+) -> Result<u128, String> {
+    match kind {
+        TypeHash::Folded => folded_hash(record, refs, hash_of),
+        TypeHash::Global => global_hash(record, refs, hash_of),
+    }
+}
+
+/// One record's [`TypeHash::Global`] hash ([`widened`] clang's).
+fn global_hash(
     record: &[u8],
     refs: &mut Vec<Ref>,
     hash_of: impl Fn(u32, bool) -> Option<u128>,
@@ -413,6 +512,41 @@ fn record_hash(
         let kind = u16::from_le_bytes([record[2], record[3]]);
         format!("a type record (kind {kind:#06x}) refers to a record not before it")
     })
+}
+
+/// One record's [`TypeHash::Folded`] hash: its kind, its bytes, and in place of each index
+/// its target's hash (`hash_of`: the hash of a non-simple index's record).
+fn folded_hash(
+    record: &[u8],
+    refs: &mut Vec<Ref>,
+    hash_of: impl Fn(u32, bool) -> Option<u128>,
+) -> Result<u128, String> {
+    if record.len() < 4 {
+        return Err("a truncated type record".into());
+    }
+    let kind = u16::from_le_bytes([record[2], record[3]]);
+    let body = &record[4..];
+    refs.clear();
+    type_refs::refs(kind, body, refs).map_err(|e| e.to_string())?;
+    let mut h = Hasher::new(kind, body.len());
+    let mut at = 0usize;
+    for r in refs.iter() {
+        let o = r.offset as usize;
+        h.bytes(&body[at..o]);
+        let ti = u32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]);
+        if ti < 0x1000 {
+            h.word(u64::from(ti) | (1 << 63));
+        } else {
+            let t = hash_of(ti, r.id).ok_or_else(|| {
+                format!("a type record (kind {kind:#06x}) refers to {ti:#x}, not an earlier record")
+            })?;
+            h.word(crate::hi(t));
+            h.word(crate::lo(t));
+        }
+        at = o + 4;
+    }
+    h.bytes(&body[at..]);
+    Ok(h.finish())
 }
 
 /// A table of records' hashes, and each one's flags ([`ID`], [`DROPPED`]),
@@ -519,8 +653,8 @@ fn share_prefixes(maps: &mut [IndexMap], pre: &[Option<&Prehashed<'_>>]) {
     }
 }
 
-/// Hashes a source's records (or says why they can't be).
-fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
+/// Hashes a source's records (or says why they can't be), by `kind`.
+fn hash_source(source: &Source<'_>, kind: TypeHash) -> Result<HashedSource, String> {
     let mut refs = Vec::new();
     match source {
         Source::Prefixed { .. } => {
@@ -528,11 +662,11 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         }
         Source::Object(records) => {
             let mut out = HashedTable::with_capacity(records.len());
-            match records.global_hashes() {
+            match records.global_hashes().filter(|_| kind == TypeHash::Global) {
                 Some((hashes, flags)) => {
                     take_object_hashes(records, hashes, flags, &mut out, &mut refs)?;
                 }
-                None => hash_object(records.iter(), &mut out, &mut refs)?,
+                None => hash_object(records.iter(), &mut out, &mut refs, kind)?,
             }
             Ok((out, HashedTable::default()))
         }
@@ -540,19 +674,17 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         Source::Pdb { types, ids, .. } => {
             let mut t = HashedTable::with_capacity(types.len());
             for r in types.iter() {
-                let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti))?;
+                let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti), kind)?;
                 t.push(hash, 0);
             }
             let mut d = HashedTable::with_capacity(ids.len());
             for r in ids.iter() {
-                let hash =
-                    record_hash(
-                        r,
-                        &mut refs,
-                        |ti, id| {
-                            if id { d.hash_of(ti) } else { t.hash_of(ti) }
-                        },
-                    )?;
+                let hash = record_hash(
+                    r,
+                    &mut refs,
+                    |ti, id| if id { d.hash_of(ti) } else { t.hash_of(ti) },
+                    kind,
+                )?;
                 d.push(hash, ID);
             }
             Ok((t, d))
@@ -561,11 +693,12 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
 }
 
 /// An object's `records` hashed in order onto `out` (which may hold the
-/// hashes of records before them: a precompiled header's).
+/// hashes of records before them: a precompiled header's), by `kind`.
 fn hash_object<'r>(
     records: impl IntoIterator<Item = &'r [u8]>,
     out: &mut HashedTable,
     refs: &mut Vec<Ref>,
+    hashing: TypeHash,
 ) -> Result<(), String> {
     for r in records {
         let kind = if r.len() >= 4 {
@@ -577,7 +710,7 @@ fn hash_object<'r>(
             out.push(0, DROPPED);
             continue;
         }
-        let hash = record_hash(r, refs, |ti, _| out.hash_of(ti))?;
+        let hash = record_hash(r, refs, |ti, _| out.hash_of(ti), hashing)?;
         out.push(hash, if is_id_kind(kind) { ID } else { 0 });
     }
     Ok(())
@@ -602,7 +735,7 @@ fn take_object_hashes(
             widened(global)
         } else {
             let r = records.get(i).ok_or("a record past the end")?;
-            record_hash(r, refs, |ti, _| out.hash_of(ti))?
+            global_hash(r, refs, |ti, _| out.hash_of(ti))?
         };
         out.push(hash, f);
     }
@@ -621,11 +754,11 @@ fn flags_of(kind: u16) -> u8 {
 }
 
 /// The hashes and flags (see [`Prehashed::with_prefix`]) of an object's
-/// `records`, hashed as [`merge`] hashes them: a precompiled header's, to
-/// be kept for its users.
-pub fn hash_records(records: &[&[u8]]) -> Result<Vec<(u128, u8)>, String> {
+/// `records`, hashed by `kind` as a merge hashes them: a precompiled
+/// header's, to be kept for its users.
+pub fn hash_records(records: &[&[u8]], kind: TypeHash) -> Result<Vec<(u128, u8)>, String> {
     let mut out = HashedTable::with_capacity(records.len());
-    hash_object(records.iter().copied(), &mut out, &mut Vec::new())?;
+    hash_object(records.iter().copied(), &mut out, &mut Vec::new(), kind)?;
     Ok(out.hashes.into_iter().zip(out.flags).collect())
 }
 
@@ -699,8 +832,8 @@ impl Bins {
 }
 
 /// A source's records hashed and binned (or why they can't be).
-fn hash_and_bin(src: &Source<'_>) -> (Result<HashedSource, String>, Bins) {
-    let mut h = hash_source(src);
+fn hash_and_bin(src: &Source<'_>, kind: TypeHash) -> (Result<HashedSource, String>, Bins) {
+    let mut h = hash_source(src, kind);
     let bins = match &mut h {
         Ok(hashed) => bin(hashed, &NO_FIXED, 0),
         Err(_) => Bins::default(),
@@ -828,9 +961,10 @@ pub trait KnownIndices: Sync + Send {
 }
 
 impl<'a> Prehashed<'a> {
-    /// `source`, its records hashed.
-    pub fn new(source: Source<'a>) -> Prehashed<'a> {
-        let (hashed, bins) = hash_and_bin(&source);
+    /// `source`, its records hashed by `kind` (the merges' it takes part
+    /// in).
+    pub fn new(source: Source<'a>, kind: TypeHash) -> Prehashed<'a> {
+        let (hashed, bins) = hash_and_bin(&source, kind);
         Prehashed {
             source,
             hashed,
@@ -847,18 +981,19 @@ impl<'a> Prehashed<'a> {
     /// indices (0 for none) in the merge's known source, which they map to
     /// without being looked up (the caller's to prove they're that
     /// source's: a precompiled header's records as the last link numbered
-    /// them, in the PDB it updates).
+    /// them, in the PDB it updates). Hashed by `kind`, `prefix`'s.
     pub fn with_prefix(
         records: impl Into<ObjectRecords<'a>>,
         prefix: &[(u128, u8)],
         fixed: Vec<u32>,
+        kind: TypeHash,
     ) -> Prehashed<'a> {
         let records = records.into();
         let fixed = [fixed, Vec::new()];
         let mut out = HashedTable::with_capacity(records.len());
         out.extend_from(&prefix[..prefix.len().min(records.len())]);
         let start = out.len();
-        let hashed = hash_object(records.iter().skip(start), &mut out, &mut Vec::new())
+        let hashed = hash_object(records.iter().skip(start), &mut out, &mut Vec::new(), kind)
             .map(|()| (out, HashedTable::default()));
         let mut hashed = hashed;
         let bins = match &mut hashed {
@@ -880,12 +1015,14 @@ impl<'a> Prehashed<'a> {
     /// records they are (a precompiled header's, its records once for all
     /// its users). They aren't binned again: their indices are that
     /// source's. So that a link's indices are as if each user had its
-    /// own, `from` comes right before the first of them.
+    /// own, `from` comes right before the first of them. Hashed by `kind`,
+    /// `prefix`'s.
     pub fn with_shared_prefix(
         head: std::sync::Arc<[&'a [u8]]>,
         own: impl Into<ObjectRecords<'a>>,
         prefix: &[(u128, u8)],
         from: usize,
+        hashing: TypeHash,
     ) -> Prehashed<'a> {
         let own = own.into();
         // (Nothing of the prefix: its hashes are read from `prefix` as the
@@ -909,13 +1046,18 @@ impl<'a> Prehashed<'a> {
                     out.push(0, DROPPED);
                     continue;
                 }
-                let hash = record_hash(r, &mut refs, |ti, _| {
-                    let i = ti.checked_sub(0x1000)? as usize;
-                    match prefix[..n].get(i) {
-                        Some(&(h, f)) => (f & DROPPED == 0).then_some(h),
-                        None => out.hash_of(ti),
-                    }
-                })?;
+                let hash = record_hash(
+                    r,
+                    &mut refs,
+                    |ti, _| {
+                        let i = ti.checked_sub(0x1000)? as usize;
+                        match prefix[..n].get(i) {
+                            Some(&(h, f)) => (f & DROPPED == 0).then_some(h),
+                            None => out.hash_of(ti),
+                        }
+                    },
+                    hashing,
+                )?;
                 out.push(hash, if is_id_kind(kind) { ID } else { 0 });
             }
             Ok(())
@@ -941,13 +1083,14 @@ impl<'a> Prehashed<'a> {
     /// kept for the next. `fixed`: the first records' indices (types', ids';
     /// 0 for none) in the merge's known source, which they map to without
     /// being looked up (the caller's to prove they're that source's). `None`
-    /// if `source` isn't a PDB's.
+    /// if `source` isn't a PDB's. Hashed by `kind`, `types`' and `ids`'.
     #[allow(clippy::type_complexity)]
     pub fn pdb_with_prefix(
         source: Source<'a>,
         types: &[u128],
         ids: &[u128],
         fixed: [Vec<u32>; 2],
+        kind: TypeHash,
     ) -> Option<(Prehashed<'a>, Result<[Vec<u128>; 2], String>)> {
         let Source::Pdb {
             types: tr, ids: dr, ..
@@ -962,7 +1105,7 @@ impl<'a> Prehashed<'a> {
                 t.push(h, 0);
             }
             for r in tr.iter().skip(t.len()) {
-                let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti))?;
+                let hash = record_hash(r, &mut refs, |ti, _| t.hash_of(ti), kind)?;
                 t.push(hash, 0);
             }
             let mut d = HashedTable::with_capacity(dr.len());
@@ -970,14 +1113,12 @@ impl<'a> Prehashed<'a> {
                 d.push(h, ID);
             }
             for r in dr.iter().skip(d.len()) {
-                let hash =
-                    record_hash(
-                        r,
-                        &mut refs,
-                        |ti, id| {
-                            if id { d.hash_of(ti) } else { t.hash_of(ti) }
-                        },
-                    )?;
+                let hash = record_hash(
+                    r,
+                    &mut refs,
+                    |ti, id| if id { d.hash_of(ti) } else { t.hash_of(ti) },
+                    kind,
+                )?;
                 d.push(hash, ID);
             }
             Ok((t, d))
@@ -1179,13 +1320,20 @@ impl<'a> Held<'_, 'a> {
     }
 }
 
-/// The merge's first part ([`Prepared`]), of sources it is lent.
+/// The merge's first part ([`Prepared`]), of sources it is lent (their
+/// records hashed by [`TypeHash::Folded`]).
 pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
+    prepare_hashed_by(sources, TypeHash::Folded)
+}
+
+/// [`prepare`], the records hashed by `kind`.
+pub fn prepare_hashed_by<'s, 'a>(sources: &'s [Source<'a>], kind: TypeHash) -> Prepared<'s, 'a> {
     let refs: Vec<&Source<'a>> = sources.iter().collect();
     let (ty, id, maps, hashes, base) = number(
         &refs,
         &vec![None; sources.len()],
         (0..sources.len()).map(|_| None).collect(),
+        kind,
     );
     Prepared {
         sources: Held::Lent(sources),
@@ -1200,12 +1348,19 @@ pub fn prepare<'s, 'a>(sources: &'s [Source<'a>]) -> Prepared<'s, 'a> {
 /// The merge's first part ([`Prepared`]), of sources it keeps (and frees
 /// with it).
 pub fn prepare_owned<'a>(sources: Vec<Source<'a>>) -> Prepared<'a, 'a> {
-    prepare_inputs(sources.into_iter().map(SourceOrPrehashed::Source).collect())
+    prepare_inputs(
+        sources.into_iter().map(SourceOrPrehashed::Source).collect(),
+        TypeHash::Folded,
+    )
 }
 
 /// The merge's first part ([`Prepared`]), of inputs it keeps (and frees
-/// with it): those hashed already aren't hashed again.
-pub fn prepare_inputs<'a>(mut inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a, 'a> {
+/// with it): those hashed already aren't hashed again (by `kind`, as the
+/// rest are hashed: the caller's to see).
+pub fn prepare_inputs<'a>(
+    mut inputs: Vec<SourceOrPrehashed<'a>>,
+    kind: TypeHash,
+) -> Prepared<'a, 'a> {
     // (The bins of the hashed sources this merge alone has: taken, and
     // freed shard by shard as they're numbered. Those another holds too,
     // to merge again, lent.)
@@ -1221,7 +1376,7 @@ pub fn prepare_inputs<'a>(mut inputs: Vec<SourceOrPrehashed<'a>>) -> Prepared<'a
     let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
     let pre: Vec<Option<&Prehashed<'_>>> =
         inputs.iter().map(SourceOrPrehashed::prehashed).collect();
-    let (ty, id, maps, hashes, base) = number(&refs, &pre, taken);
+    let (ty, id, maps, hashes, base) = number(&refs, &pre, taken, kind);
     Prepared {
         sources: Held::Own(inputs),
         ty,
@@ -1245,6 +1400,7 @@ fn number(
     sources: &[&Source<'_>],
     pre: &[Option<&Prehashed<'_>>],
     taken: Vec<Option<Bins>>,
+    kind: TypeHash,
 ) -> (
     Vec<Winner>,
     Vec<Winner>,
@@ -1288,7 +1444,7 @@ fn number(
         turbonop_par::map_balanced(&batch_ids, 1, |&b| {
             let range = b * per..sources.len().min((b + 1) * per);
             let mut hashed: Vec<Option<Result<HashedSource, String>>> = range
-                .map(|s| pre[s].is_none().then(|| hash_source(sources[s])))
+                .map(|s| pre[s].is_none().then(|| hash_source(sources[s], kind)))
                 .collect();
             let none = NO_FIXED;
             let mut run: Vec<Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>> = hashed

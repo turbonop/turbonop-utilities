@@ -188,12 +188,15 @@ fn prehashed_sources_merge_as_sources() {
     };
     let object = || Source::Object(obj.iter().map(Vec::as_slice).collect());
     let plain = merge(&[object(), pdb()], keep_all);
-    let kept = std::sync::Arc::new(Prehashed::new(pdb()));
+    let kept = std::sync::Arc::new(Prehashed::new(pdb(), TypeHash::Folded));
     for _ in 0..2 {
-        let m = prepare_inputs(vec![
-            SourceOrPrehashed::Source(object()),
-            SourceOrPrehashed::Prehashed(std::sync::Arc::clone(&kept)),
-        ])
+        let m = prepare_inputs(
+            vec![
+                SourceOrPrehashed::Source(object()),
+                SourceOrPrehashed::Prehashed(std::sync::Arc::clone(&kept)),
+            ],
+            TypeHash::Folded,
+        )
         .finish(keep_all);
         assert_eq!(m.types.records, plain.types.records);
         assert_eq!(m.ids.records, plain.ids.records);
@@ -244,10 +247,13 @@ fn a_merges_kept_hashes_are_its_pdbs() {
     let plain = merge(&[last(), object()], keep_all);
     let kept = Prehashed::from_hashes(last(), first.hashes[0].clone(), first.hashes[1].clone())
         .expect("as many hashes as records");
-    let m = prepare_inputs(vec![
-        SourceOrPrehashed::Prehashed(std::sync::Arc::new(kept)),
-        SourceOrPrehashed::Source(object()),
-    ])
+    let m = prepare_inputs(
+        vec![
+            SourceOrPrehashed::Prehashed(std::sync::Arc::new(kept)),
+            SourceOrPrehashed::Source(object()),
+        ],
+        TypeHash::Folded,
+    )
     .finish(keep_all);
     assert_eq!(m.types.records, plain.types.records);
     assert_eq!(m.ids.records, plain.ids.records);
@@ -295,10 +301,13 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
         first.hashes[1].clone(),
     )
     .expect("as many hashes as records");
-    let appended = prepare_inputs(vec![
-        SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
-        SourceOrPrehashed::Source(object()),
-    ])
+    let appended = prepare_inputs(
+        vec![
+            SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
+            SourceOrPrehashed::Source(object()),
+        ],
+        TypeHash::Folded,
+    )
     .finish(keep_all);
     assert_eq!(
         appended.known,
@@ -373,10 +382,13 @@ fn a_merge_appends_to_a_known_table_what_a_whole_merge_would() {
     let (n, m) = (first.types.offsets.len(), first.ids.offsets.len());
     let (n32, m32) = (u32::try_from(n).unwrap(), u32::try_from(m).unwrap());
     let known = Prehashed::known(n32, m32, Box::new(Table::of(&first.hashes)));
-    let appended = prepare_inputs(vec![
-        SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
-        SourceOrPrehashed::Source(object()),
-    ])
+    let appended = prepare_inputs(
+        vec![
+            SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
+            SourceOrPrehashed::Source(object()),
+        ],
+        TypeHash::Folded,
+    )
     .finish_all();
     assert_eq!(appended.known, [n32, m32]);
     let tail = |s: &turbonop_pdb_write::merge::Stream, k: usize| {
@@ -425,6 +437,7 @@ fn a_merge_keeping_all_is_one_rooted_in_every_record() {
             .into_iter()
             .map(SourceOrPrehashed::Source)
             .collect(),
+        TypeHash::Folded,
     )
     .finish_all();
     assert_eq!(records_of(&all.types), records_of(&rooted.types));
@@ -444,11 +457,14 @@ fn an_object_with_its_headers_hashes_kept_merges_as_one_hashed_whole() {
     let own = [ptr(0x1002), func_id(0x1002, "f")];
     let records: Vec<&[u8]> = pch.iter().chain(&own).map(Vec::as_slice).collect();
     let header: Vec<&[u8]> = pch.iter().map(Vec::as_slice).collect();
-    let prefix = hash_records(&header).unwrap();
+    let prefix = hash_records(&header, TypeHash::Folded).unwrap();
     let whole = merge(&[Source::Object(records.clone().into())], keep_all);
-    let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(
-        Prehashed::with_prefix(records, &prefix, Vec::new()),
-    ))])
+    let kept = prepare_inputs(
+        vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(
+            Prehashed::with_prefix(records, &prefix, Vec::new(), TypeHash::Folded),
+        ))],
+        TypeHash::Folded,
+    )
     .finish(keep_all);
     assert_eq!(records_of(&kept.types), records_of(&whole.types));
     assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
@@ -479,8 +495,14 @@ fn a_type_server_hashed_on_from_kept_hashes_merges_as_one_hashed_whole() {
         names: None,
     };
     let whole = merge(&[server()], keep_all);
-    let (_, all) =
-        Prehashed::pdb_with_prefix(server(), &[], &[], [Vec::new(), Vec::new()]).unwrap();
+    let (_, all) = Prehashed::pdb_with_prefix(
+        server(),
+        &[],
+        &[],
+        [Vec::new(), Vec::new()],
+        TypeHash::Folded,
+    )
+    .unwrap();
     let all = all.unwrap();
     for (k, m) in [(0, 0), (2, 1), (all[0].len(), all[1].len())] {
         let (p, again) = Prehashed::pdb_with_prefix(
@@ -488,11 +510,15 @@ fn a_type_server_hashed_on_from_kept_hashes_merges_as_one_hashed_whole() {
             &all[0][..k],
             &all[1][..m],
             [Vec::new(), Vec::new()],
+            TypeHash::Folded,
         )
         .unwrap();
         assert_eq!(again.unwrap(), all);
-        let kept = prepare_inputs(vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))])
-            .finish(keep_all);
+        let kept = prepare_inputs(
+            vec![SourceOrPrehashed::Prehashed(std::sync::Arc::new(p))],
+            TypeHash::Folded,
+        )
+        .finish(keep_all);
         assert_eq!(records_of(&kept.types), records_of(&whole.types));
         assert_eq!(records_of(&kept.ids), records_of(&whole.ids));
         assert_eq!(kept.hashes, whole.hashes);
@@ -541,11 +567,15 @@ fn a_type_servers_fixed_indices_merge_as_looked_up() {
     let (n32, m32) = (u32::try_from(n).unwrap(), u32::try_from(m).unwrap());
     let run = |fixed: [Vec<u32>; 2]| {
         let known = Prehashed::known(n32, m32, Box::new(Table::of(&first.hashes)));
-        let (p, _) = Prehashed::pdb_with_prefix(server(), &[], &[], fixed).unwrap();
-        prepare_inputs(vec![
-            SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
-            SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)),
-        ])
+        let (p, _) =
+            Prehashed::pdb_with_prefix(server(), &[], &[], fixed, TypeHash::Folded).unwrap();
+        prepare_inputs(
+            vec![
+                SourceOrPrehashed::Prehashed(std::sync::Arc::new(known)),
+                SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)),
+            ],
+            TypeHash::Folded,
+        )
         .finish_all()
     };
     let looked_up = run([Vec::new(), Vec::new()]);
@@ -615,12 +645,16 @@ fn many_sources_merge_in_order_of_first_occurrence() {
         (0..n as usize)
             .map(|s| {
                 if s % 97 == 5 {
-                    SourceOrPrehashed::Prehashed(std::sync::Arc::new(Prehashed::new(source(s))))
+                    SourceOrPrehashed::Prehashed(std::sync::Arc::new(Prehashed::new(
+                        source(s),
+                        TypeHash::Folded,
+                    )))
                 } else {
                     SourceOrPrehashed::Source(source(s))
                 }
             })
             .collect(),
+        TypeHash::Folded,
     )
     .finish(keep_all);
     assert_eq!(mixed.types.records, plain.types.records);
@@ -653,35 +687,49 @@ fn records_with_clangs_hashes_merge_as_records_hashed() {
         &[Source::Object(a.iter().map(Vec::as_slice).collect())],
         keep_all,
     );
-    let both = merge(
-        &[
-            Source::Object(a.iter().map(Vec::as_slice).collect()),
-            Source::Object(ObjectRecords::of_section(&section).with_global_hashes(&debug_h)),
-        ],
-        keep_all,
-    );
-    assert_eq!(both.types.records, hashed.types.records);
-    assert_eq!(both.ids.records, hashed.ids.records);
-    assert_eq!(both.maps[1].types, both.maps[0].types);
+    let sources = [
+        Source::Object(a.iter().map(Vec::as_slice).collect()),
+        Source::Object(ObjectRecords::of_section(&section).with_global_hashes(&debug_h)),
+    ];
+    // (Clang's hashes, taken; and ours, made: the same.)
+    for kind in [TypeHash::Global, TypeHash::Folded] {
+        let both = prepare_hashed_by(&sources, kind).finish(keep_all);
+        assert_eq!(both.types.records, hashed.types.records);
+        assert_eq!(both.ids.records, hashed.ids.records);
+        assert_eq!(both.maps[1].types, both.maps[0].types);
+    }
     // (Hashes for fewer records than it has: not taken; the same.)
     let short = &debug_h[..debug_h.len() - 8];
-    let one = merge(
+    let one = prepare_hashed_by(
         &[Source::Object(
             ObjectRecords::of_section(&section).with_global_hashes(short),
         )],
-        keep_all,
-    );
+        TypeHash::Global,
+    )
+    .finish(keep_all);
     assert_eq!(one.types.records, hashed.types.records);
     // (A hash taken as it is: a wrong one, a record not the same as its
     // twin, kept apart.)
     let mut wrong = debug_h.clone();
     wrong[8] ^= 1;
-    let apart = merge(
+    let apart = prepare_hashed_by(
         &[
             Source::Object(a.iter().map(Vec::as_slice).collect()),
             Source::Object(ObjectRecords::of_section(&section).with_global_hashes(&wrong)),
         ],
-        keep_all,
-    );
+        TypeHash::Global,
+    )
+    .finish(keep_all);
     assert!(apart.types.records.len() > hashed.types.records.len());
+}
+
+/// Clang's hashes for a merge whose records mostly came with them; else
+/// ours.
+#[test]
+fn clangs_hashes_where_most_records_have_them() {
+    assert_eq!(TypeHash::for_records(0, 0), TypeHash::Folded);
+    assert_eq!(TypeHash::for_records(0, 10), TypeHash::Folded);
+    assert_eq!(TypeHash::for_records(29, 10), TypeHash::Folded);
+    assert_eq!(TypeHash::for_records(30, 10), TypeHash::Global);
+    assert_eq!(TypeHash::for_records(10, 0), TypeHash::Global);
 }

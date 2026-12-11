@@ -955,6 +955,21 @@ pub fn types_of(
             (types, header)
         });
     lap("type sources: records found");
+    // (The merge's hash: clang's, for a link whose objects' records mostly
+    // came with theirs (`.debug$H`), and that keeps nothing for a next
+    // link (whose kept hashes are ours); else ours, faster to make.)
+    let hashing = if ilk.is_none() && last_pdb.is_none() {
+        let (with, without) = records.iter().fold((0usize, 0usize), |(w, wo), (t, _)| {
+            if t.has_global_hashes() {
+                (w + t.len(), wo)
+            } else {
+                (w, wo + t.len())
+            }
+        });
+        merge::TypeHash::for_records(with, without)
+    } else {
+        merge::TypeHash::Folded
+    };
     for (_, p) in &records {
         if !p.is_empty() {
             let recs = p.clone();
@@ -996,10 +1011,17 @@ pub fn types_of(
             if let Some(h) = cached.get(&keys[i]) {
                 return Some((h.clone(), false));
             }
-            let early = ahead.lock().ok().and_then(|m| m.get(&sigs[i]).cloned());
+            // (Those hashed early are ours.)
+            let early = ahead
+                .lock()
+                .ok()
+                .filter(|_| hashing == merge::TypeHash::Folded)
+                .and_then(|m| m.get(&sigs[i]).cloned());
             match early {
                 Some(h) => Some((h, true)),
-                None => merge::hash_records(&pch[&sigs[i]]).ok().map(|h| (h, true)),
+                None => merge::hash_records(&pch[&sigs[i]], hashing)
+                    .ok()
+                    .map(|h| (h, true)),
             }
         });
     if let Some(side) = &cache_side
@@ -1118,7 +1140,8 @@ pub fn types_of(
                 let fixed = kept
                     .filter(|_| indices_kept)
                     .map_or([Vec::new(), Vec::new()], |k| k.indices.clone());
-                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed) {
+                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed, hashing)
+                {
                     Some((p, Ok(all_hashes))) => (
                         Ok((path, SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)))),
                         Some((key, now.with_hashes(all_hashes))),
@@ -1300,7 +1323,12 @@ pub fn types_of(
             let prefix = &all[..count.min(all.len())];
             // (The header's own source: its records alone.)
             if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
-                return Some(merge::Prehashed::with_prefix(own, prefix, Vec::new()));
+                return Some(merge::Prehashed::with_prefix(
+                    own,
+                    prefix,
+                    Vec::new(),
+                    hashing,
+                ));
             }
             // (A user of a header merged once: the header's records not
             // copied, one list for all its users.)
@@ -1314,6 +1342,7 @@ pub fn types_of(
                     own,
                     prefix,
                     from,
+                    hashing,
                 ));
             }
             // (Else its header's records, then its own.)
@@ -1325,6 +1354,7 @@ pub fn types_of(
                 recs,
                 prefix,
                 fixed_for(sig, count).unwrap_or_default(),
+                hashing,
             ))
         },
     );
@@ -1335,7 +1365,7 @@ pub fn types_of(
         }
     }
     lap("type sources");
-    let prepared = merge::prepare_inputs(sources);
+    let prepared = merge::prepare_inputs(sources, hashing);
     lap("types numbered");
     TypeWork {
         types,

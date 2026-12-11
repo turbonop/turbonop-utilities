@@ -1,0 +1,474 @@
+# Raising: from objects and images to a program model, and back
+
+A design and plan for step 8 of [isa-encoding.md](isa-encoding.md#plan):
+raising a binary's sections into a model where every address is a
+[`Reference`](isa-encoding.md#references), transforming that model, and
+lowering it back to bytes. COFF objects come first, then ELF objects,
+then PE images. The test program is a basic-block shuffler, described
+[below](#the-test-program-a-basic-block-shuffler).
+
+Read [isa-encoding.md](isa-encoding.md) first. This builds on its
+machine instructions, references, `Code`, `disassemble`, and `assemble`,
+and on [isa.md](isa.md)'s rules.
+
+## What we want
+
+1. **Exact round trip.** Raising an object and lowering it back, with
+   nothing changed, gives the same bytes. Nothing is dropped or
+   re-derived unless the original is reproduced.
+2. **Addresses become references.** Every address and offset the
+   format's relocations or symbols describe becomes a typed
+   `Reference`, in code and in data. Every branch inside a section
+   becomes a reference to a `Label`. After raising, nothing in the model
+   depends on where anything is placed.
+3. **Correct after any edit.** Debug information is preserved, and
+   unwind information (`.pdata`/`.xdata`) and exception-handling tables
+   are generated correctly for whatever the code has become: moved,
+   split, or reordered. Nothing is dropped.
+4. **What isn't understood stays bytes, pinned.** A region that doesn't
+   decode, or doesn't re-encode exactly, is kept as bytes. Moving those
+   bytes is refused when they hold an address we couldn't account for.
+   Raising never guesses silently: every inferred reference says
+   `Certainty::Inferred`.
+5. **One model for every format.** COFF, ELF, and later PE share the
+   model. What one format has that the model doesn't interpret is kept
+   verbatim, so it still round-trips.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| raise | a binary's sections, symbols, and relocations → a module, with its addresses as references; a module's code → functions of blocks |
+| module | the program model: sections of code and data, symbols, groups, all named by typed handles |
+| lower | the reverse, through each layer: functions of blocks → code; a module → the format's bytes, with code assembled, sections laid out, and unresolved references made relocations |
+| relocation map | per format and machine: a relocation type ↔ an ISA `Field` (in code) or a data width (in data), plus a `Relation` and a `Part` |
+
+*Lower* is used for every layer, downward: from the semantics IR to
+machine instructions ([isa.md](isa.md#goals)), and from the module to
+bytes here. *Raise* is its opposite at every layer.
+
+## Where things live
+
+| What | Where |
+|---|---|
+| the module, raising, lowering | new crate `crates/analysis/raise` (`turbonop-raise`) |
+| functions and blocks over a module's code | `turbonop-raise`, on `turbonop-flow`'s control flow |
+| the editable COFF object | `turbonop-coff-object` (exists: round-trips byte for byte, renumbers references on edits) |
+| the editable ELF object | `turbonop-elf-object` (exists: REL, RELA, CREL; written back unchanged, or laid out afresh) |
+| code: disassemble and assemble | `turbonop-isa-code`, through `turbonop-isa-any` (step 7) |
+| relocation maps | `turbonop-raise`, as checked-in tables; the format crates don't depend on the ISA crates, and the ISA crates don't depend on the format crates |
+| unwind information: decode and encode | `turbonop-pe-image::exception` decodes today; the encoders (x64 `UNWIND_INFO`, ARM64 `.xdata`) are new, beside the decoders |
+| C++ EH and SEH tables: decode and encode | `turbonop-pe-image`'s `eh`/`eh4` decode today; encoders are new |
+| CodeView records | `turbonop-codeview` (exists: reads and writes records, `.debug$S` subsections, and line tables) |
+| the shuffler | `apps/turbonop-shuffle` (proposed name) |
+
+`turbonop-raise` depends on the format models and on `turbonop-isa-code`.
+Nothing in the ISA or format layers depends on it.
+
+**turbonop-link is untouched.** It keeps its own zero-copy input model
+(`crates/link/linker/src/object.rs`), and nothing here may slow it down
+by a nanosecond. These models are built separately. If they become fast
+enough for turbonop-link to use with no loss, it may adopt them later,
+measured, but that is not a goal of this work.
+
+## The layers
+
+Raising goes up one layer at a time, and lowering comes back down the
+same layers. Each boundary is its own round trip, tested on its own.
+
+| Layer | What it holds | Raise up to it | Lower back down |
+|---|---|---|---|
+| **0. Bytes** | the `.obj` file | — | — |
+| **1. Format model** (`turbonop-coff-object`) | headers; sections with raw bytes; symbol records; relocations as `(offset, symbol, type)` records | parse | write (exists; byte-exact) |
+| **2. Module** (`turbonop-raise`) | sections of code (machine instructions, labels, and data items with references) or of data with references; symbols bound to labels; groups | the relocation map turns `(type, bytes)` into `(Field or width, Reference)`; code is disassembled with a symbolizer that answers from the relocations; branches become labels; what doesn't re-encode exactly stays bytes | code is assembled, and its fixups go through the map in reverse to give relocation types; data references become relocations; the format model is rebuilt |
+| **3. Functions of blocks** (`turbonop-raise`) | functions: an entry block and blocks, each ending in its terminator, with successors and fall-through edges; each function's metadata (unwind operations, EH states, CodeView records) as ranges over labels | split each function's code at block boundaries; interpret `.pdata`/`.xdata`, the EH tables, and `.debug$S` against labels | place blocks in an order, add jumps where a fall-through no longer falls through, join them back into code, and regenerate the metadata sections from the labels |
+| **4. Semantics IR** (later) | instructions as expressions | lift | lower |
+
+Inside layer 2, the ISA layers do the same for each instruction: bytes ↔
+`EncodedInstruction` ↔ `MachineInstruction` ↔ `Code`.
+
+A transform works at the lowest layer that has the concepts it needs:
+
+- renaming a symbol is a layer 2 edit;
+- reordering blocks is a layer 3 edit;
+- an optimisation would work at layer 4.
+
+Everything below the transform is lowered mechanically.
+
+Each boundary has its own check:
+
+- **Layer 1** round-trips byte for byte, as it does today.
+- **Layer 2:** raise to it and lower back, and the bytes are the same.
+- **Layer 3:** raise to it and lower in the original order. The output
+  is byte-exact wherever the compiler's own encodings are reproduced,
+  and means the same everywhere else.
+- **The shuffler** checks layer 3's regeneration when the layout really
+  changes.
+
+## The module
+
+```rust
+pub struct Module {
+    pub machine: Machine,            // with the ISA mode (x64, A32/T32, ...)
+    pub sections: Vec<Section>,      // indexed by SectionId
+    pub symbols: Vec<Symbol>,        // indexed by SymbolId
+    pub groups: Vec<Group>,          // COMDATs and ELF groups: members and selection
+    pub labels: u32,                 // the next Label: unique across the module
+    pub format: FormatData,          // what the module doesn't interpret, kept for the round trip
+}
+
+pub struct Section {
+    pub name: Name,
+    pub kind: SectionKind,           // Code, Data, ReadOnly, Uninitialized, Debug, Unwind, Other
+    pub alignment: u32,
+    pub flags: u64,                  // the format's characteristics or flags, verbatim
+    pub contents: Contents,
+}
+
+pub enum Contents {
+    Code(AnyCode),                   // isa-code's Code, behind isa-any's dispatch
+    Data(Data),
+    Uninitialized(u64),
+}
+
+/// Bytes with references in them: a pointer table, a jump table,
+/// `.pdata`, CodeView records.
+pub struct Data {
+    pub bytes: Vec<u8>,
+    pub references: Vec<DataReference>,  // sorted by offset; fields don't overlap
+    pub labels: Vec<(Label, u32)>,       // offsets other things refer to
+}
+
+pub struct DataReference {
+    pub offset: u32,
+    pub width: u8,                   // 1, 2, 4, 8
+    pub reference: Reference,        // Relation: Address, ImageRelative, SectionRelative, SectionIndex, Difference, ...
+}
+
+pub struct Symbol {
+    pub name: Name,
+    pub binding: Binding,            // Local, Global, Weak { default }
+    pub definition: Definition,      // Label(SectionId, Label), Undefined, Common { size, alignment }, Absolute(u64)
+    pub format: SymbolFormat,        // storage class, aux records, ELF type and visibility: verbatim
+}
+```
+
+- **Symbols point at labels, not offsets.** A symbol defined in code is
+  bound to a `Label` there, so it moves with the code. The same goes for
+  symbols in data, and for any data offset that a reference targets.
+- **Handles are isa/core's.** `SectionId`, `SymbolId`, `DataId`, and
+  `Label` index the module. A `Reference` to `Referent::Symbol(id)` with
+  addend 8 means `symbol + 8`, wherever the symbol ends up.
+- **Code and data in one section.** isa-code's `Item::Bytes` today holds
+  data without references, but a code section can contain data that does
+  (for example, a switch's jump table in `.text`). isa-code gets a data
+  item that carries references, so one `Code` can hold both.
+- **`FormatData`** holds what the module doesn't interpret: COFF's
+  header fields, the string table order, the `@feat.00` and `@comp.id`
+  symbols as they were, aux records, and ELF section headers it doesn't
+  model. Lowering starts from it.
+
+## Functions and blocks
+
+The second layer of raising works on a module's code:
+
+- **Functions** come from symbols, `.pdata`, and the debug information.
+  In an object these agree. Where they don't, the raise fails and says
+  where.
+- **Blocks** come from control flow: `turbonop-flow`'s sweep and blocks,
+  over machine instructions with references.
+  - **Branch targets** are labels.
+  - **Jump tables** are data whose entries reference block labels. In an
+    object they are found through their relocations.
+  - **A block that falls through** records its successor, so lowering
+    knows where a jump must be added if the successor is no longer next.
+  - **A call's return** is a fall-through too.
+  - **An indirect jump whose targets aren't known** ends a region that is
+    kept whole.
+- **Each function's metadata** is raised, so it can be regenerated for
+  any layout rather than copied:
+  - its unwind information: the prologue's operations and the epilogues;
+  - its exception-handling state: C++ FH3/FH4 IP-to-state maps, try
+    blocks, and SEH scope tables, as label ranges;
+  - its debug information: CodeView procedure records, line tables,
+    inline sites, and variable ranges, as label ranges.
+
+Lowering a function places its blocks in a given order (in v1 inside the
+function, the entry block first; later anywhere in the program) and
+regenerates the jumps, unwind information, EH tables, and debug records
+from the labels.
+
+## Raising a COFF object
+
+COFF objects come first. Every address a COFF object holds is covered
+by a relocation, or is a PC-relative branch inside one section, so
+raising one is exact: every reference is `Certain`.
+
+1. **Read** the object with `turbonop-coff-object`.
+2. **Symbols:** one `Symbol` per symbol record. Its aux records and
+   storage class go in its `format`. A defined symbol gets a label at its
+   offset.
+3. **Relocations to references:** each relocation's type, looked up in
+   the relocation map for the machine, gives:
+   - in a code section, the ISA `Field` its bytes are, and the `Relation`
+     and `Part`. For example, `IMAGE_REL_AMD64_REL32_1` gives
+     `RipRelative { after: 1 }` with `Address`, and
+     `IMAGE_REL_ARM64_PAGEBASE_REL21` gives `Page21` with `Address` and
+     `Part::Page`;
+   - in a data section, its width and `Relation`. For example,
+     `ADDR32NB` gives width 4 with `ImageRelative`, `SECREL` gives
+     width 4 with `SectionRelative`, and `SECTION` gives width 2 with
+     `SectionIndex`.
+
+   The referent is `Symbol(id)`. The addend is the bytes' own value (COFF
+   relocations are REL: the addend is in the bytes), which is read and
+   then zeroed in the model.
+4. **Code sections:** `disassemble` gets a symbolizer that answers
+   `number(at, value)` from the relocation at `at` and makes PC-relative
+   targets labels. What it decodes is then checked: each instruction must
+   re-encode, at its place with its references resolved as they were, to
+   its own bytes. Bytes that don't re-encode, and bytes covered by a
+   data-width relocation (jump tables in `.text`), become data items with
+   their references. The check is done before the module is used, not
+   left to lowering.
+5. **Data sections**, `.pdata`, `.xdata`, `.debug$S`, and `.debug$T`
+   become `Data` with their relocations as references. The functions and
+   blocks layer then interprets `.pdata`, `.xdata`, the EH tables, and
+   `.debug$S` per function.
+6. **Groups:** the COMDAT sections, their selection, and their
+   associations become `Group`s naming `SectionId`s.
+
+**The relocation map** is a checked-in table per machine: AMD64, ARM64,
+I386, and later ARMNT. Each row is `(relocation type, code field or data
+width, Relation, Part)`, read in both directions: raising looks up a
+type, and lowering looks up a fixup. A type with no row fails the raise
+and names the type. It is never guessed.
+
+## Lowering to a COFF object
+
+1. **Assemble** each code section with `turbonop-isa-code`. A reference
+   to the section's own label resolves in place. Every other reference
+   (a symbol, another section's label) becomes a fixup. The fixup's
+   `Field`, `Relation`, and `Part` give the relocation type, through the
+   map read backwards, and the addend is written into the bytes.
+2. **Data:** each `DataReference` becomes a relocation in the same way,
+   its addend written into its bytes.
+3. **Rebuild** `turbonop-coff-object`'s `Object` from the module and its
+   `FormatData`: sections in order, symbols in order with their aux
+   records, and section definitions' lengths and checksums recomputed only
+   when a section's bytes changed. Then `write()`.
+
+**Exactness.** A COFF relocation must name a symbol. A reference to a
+label inside the same section is resolved by `assemble`. A reference to
+a label in another section is written as relative to that section's
+symbol plus an addend, as compilers do: the section symbol is a symbol
+like any other, and lowering uses it when the original object did.
+
+Encoding choices make the round trip exact. Each machine instruction
+records how its bytes differ from the canonical encoding. `assemble`'s
+relaxation starts from the shortest lengths, but those choices hold, so
+an unchanged instruction's bytes come back the same.
+
+## Debug, unwind, and exception information
+
+All of it is preserved, and it is correct for whatever layout lowering
+produces. An unchanged function's records come back byte for byte. A
+function whose blocks moved has its records regenerated from its
+labels. In v1 a function's blocks stay inside the function, and the
+entry block, which holds the prologue, stays first.
+
+- **`.pdata` and `.xdata`.**
+  - `.pdata` keeps one entry per function, with the same start and the
+    end at the function's last byte.
+  - **x64:** the prologue doesn't move, so its unwind codes stay.
+    Version 1 unwind information has nothing else to change, because x64
+    recognises epilogues from the code. Version 2's epilogue offsets are
+    regenerated.
+  - **ARM64:** epilogue scopes' start offsets are regenerated. Packed
+    unwind data, which assumes one epilogue at the end, is re-expressed
+    as full `.xdata` when the epilogue moves.
+
+  The ARM64 `.xdata` encoder, and the x64 one for version 2, are new.
+  They sit beside the decoders in `turbonop-pe-image::exception`. Each
+  is tested by decoding what it encodes, and by our unwinders
+  (`turbonop-unwind`) walking through every block.
+- **C++ EH and SEH tables.**
+  - The FH3 and FH4 IP-to-state maps are regenerated from label ranges.
+  - Try blocks and catch handlers keep their labels.
+  - `__C_specific_handler`'s scope tables get one entry per contiguous
+    piece of each scope.
+- **CodeView.**
+  - Line tables are regenerated and re-sorted by offset.
+  - Inline-site annotations and def-ranges are rewritten over the
+    pieces. Def-ranges have gaps, which describe this exactly.
+  - Procedure records keep their range: the function is still
+    contiguous.
+  - `S_BLOCK32` (a lexical block) holds one range. A block whose pieces
+    are no longer contiguous widens to cover them, and lowering reports
+    where it did.
+
+  `turbonop-codeview` already reads and writes these records, and knows
+  where their index and offset fields are.
+- **`.debug$T`** has no code references. It round-trips as data.
+
+Moving blocks across functions comes later. It needs:
+
+- chained x64 unwind information and ARM64 fragments;
+- `S_SEPCODE` records;
+- one block per COMDAT, placed by an `/ORDER` file.
+
+## The test program: a basic-block shuffler
+
+`turbonop-shuffle` raises each object to functions of blocks, shuffles
+each function's blocks (the entry block first, the rest in a seeded
+random order), and lowers it again. The program is silly, but it needs
+every layer to work, and a shuffled program that still runs its tests
+shows that they do:
+
+- **Control flow:**
+  - every block found;
+  - jump tables;
+  - a fall-through made a jump, including after a call;
+  - branches widened when they reach further.
+- **Unwind information:** correct for every block, wherever epilogues
+  ended up.
+- **EH tables:** regenerated. A C++ exception or a Rust panic thrown
+  through shuffled code must still be caught.
+- **CodeView:** lines and inline frames at the moved addresses. A
+  debugger must still step through the program and walk its stack.
+
+**How it works.** It reads the link's inputs, archive members included,
+writes shuffled objects, and links them with turbonop-link and with
+link.exe. The seed makes every run reproducible.
+
+**Checks.**
+
+- **Every program's own tests pass shuffled:**
+  - the workspace's Rust tools (turbonop-link, for one, linking its own
+    test corpus);
+  - C++ test programs that throw and catch through shuffled code;
+  - SEH programs that fault and recover.
+- **Unwinding:**
+  - our unwinder (`turbonop-unwind`) walks every block's stack the same
+    as the original's;
+  - WinDbg (`k`) and dbghelp agree.
+- **Debug information:** every line, local, and inline frame that the
+  original's PDB gives at an address, the shuffled PDB gives at the
+  moved address.
+- **No shuffle:** with the identity order, the output is byte-identical
+  to the original link. That checks the whole pipeline with nothing
+  moved.
+
+**Later:** across functions, as above, and on images once PE images can
+be raised (8.6).
+
+## Checks, overall
+
+- **Object round trip:** raise, then lower with nothing changed, must
+  give the same bytes, across every object we have:
+  - the testdata COFF objects;
+  - the members of the MSVC and UCRT static libraries (`libcmt.lib`,
+    `libucrt.lib`, `libvcruntime.lib`, ...);
+  - the workspace's own Rust crates built for the MSVC target;
+  - clang-cl and LLVM objects.
+
+  It runs in parallel over members, across every core.
+- **Link equivalence:** link the lowered objects with turbonop-link, and
+  the image and PDB must be byte-identical to linking the originals.
+  turbonop-link's own byte-identity with link.exe makes this cheap, and
+  stronger than the object round trip alone: it checks that nothing
+  changed meaning.
+- **Regenerated metadata:** raise functions, then lower them with their
+  blocks in the original order and their metadata regenerated rather
+  than kept. The output must decode to the same unwind, EH, and debug
+  meaning as the original (byte-identical where the compiler's choices
+  are reproduced).
+- **The shuffler**, as above.
+- **Fuzz:** a `raise` target in apps/fuzz runs on bytes as an object.
+  Raising must not panic, and when it succeeds, lowering gives back the
+  same bytes.
+- **Throughput:** raising and lowering are measured per MB of objects,
+  with every core busy.
+
+## ELF objects
+
+ELF objects come later, through the same module. They differ from COFF
+in three ways:
+
+- **RELA relocations carry their addend.** The addend goes into the
+  reference, and the section bytes keep what was there (usually 0).
+- **Section symbols, groups, and `SHF_MERGE` strings.** References into a
+  merge section keep their addends; the strings are not split in v1.
+- **More `Part` and `Relation` cases:**
+  - RISC-V's `%pcrel_hi`/`%pcrel_lo` pairs (`PcRelativeLow(Label)`);
+  - GOT and PLT relations;
+  - TLS models;
+  - PowerPC's TOC;
+  - MIPS's GP.
+
+  The relocation maps grow by a table per machine, generated where
+  `turbonop-elf`'s relocation constants already are, from LLVM's `.def`
+  files.
+
+Their unwind and debug information is `.eh_frame` and DWARF: CIEs and
+FDEs per piece, DWARF line programs, and `DW_AT_ranges` for split
+functions. `turbonop-fold` already rewrites DWARF line programs and
+`.eh_frame`; the parts this needs move into a reusable crate when this
+step comes.
+
+## PE images (later)
+
+[rtti-strip.md](rtti-strip.md#phase-3-the-rewriter-and-compact-mode)
+describes the image rewriter. It belongs to this model, with these
+differences from objects:
+
+- **Raising needs inference.**
+  - **Certain:** the PDB's `/DEBUGTYPE:FIXUP` stream, which turbonop-link
+    already emits, gives every relocation the linker applied, and makes
+    raising an image almost as exact as raising an object.
+  - **Fallbacks, each reference `Inferred`:** without that stream,
+    raising uses base relocations, `.pdata`, the load config, exports,
+    imports, TLS, and the debug directory, with RIP-relative and ADRP
+    operands found by decoding.
+
+  A pinned-bytes region can't move.
+- **An editable PE model of our own,** built separately from
+  turbonop-link's `Layout` and writer, as the object models are.
+- **The PDB** is rewritten through the same CodeView regeneration as
+  objects, or through OMAP first, as rtti-strip.md says.
+
+This gets its own section of this doc, or its own doc, when objects are
+done.
+
+## Plan
+
+In order. Each step is a PR, merged after green CI.
+
+| # | Piece | Agent time | What gates it |
+|---|---|---|---|
+| 8.0 | `turbonop-raise`: the module types; isa-code's data item with references; the COFF relocation maps (AMD64, ARM64, I386) with a test that every type's row round-trips through its ISA's `Field` | ½–1 day | step 7 (`Code` through isa-any) |
+| 8.1 | COFF: raise and lower; the object round trip over the corpus; link equivalence through turbonop-link | 1–2 days | jump tables and other data inside `.text`; odd objects (`/GL`, which stays opaque; `.drectve`; `.sxdata`) |
+| 8.2 | Functions and blocks: raise from the module's code; lower in any order, with fall-through jumps | 1 day | indirect jumps with unknown targets |
+| 8.3 | Unwind information: x64 and ARM64 `.xdata` decode to operations and encode back, with epilogues where blocks put them; the regenerated-metadata check | 1 day | ARM64 packed forms and epilogue scopes |
+| 8.4 | EH tables (FH3, FH4, SEH scope tables) and CodeView (lines, inline sites, def-ranges, lexical blocks): raise and lower over moved blocks | 2–3 days | FH4's compressed maps; inline-site annotations |
+| 8.5 | `turbonop-shuffle` within functions: the checks above, on x64 then ARM64 | 1 day | whatever 8.0–8.4 missed |
+| 8.5b | Across functions: chained x64 unwind information, ARM64 fragments, `S_SEPCODE`, one block per COMDAT with `/ORDER` | 1–2 days | 8.5 |
+| 8.6 | PE images: its own design, on the FIXUP stream first | — | 8.5 |
+| 8.7 | ELF objects: raise and lower; relocation maps from LLVM's `.def` files; `.eh_frame` and DWARF per piece | 2 days | RELA and section-symbol subtleties |
+
+## Decided (2026-12-10)
+
+- **Names:** `crates/analysis/raise` (`turbonop-raise`); the model is the
+  *module*; *raise*, and *lower* for every layer downward (no new verb).
+- **turbonop-link** is untouched and must not get a nanosecond slower.
+  These models are our own, built separately. turbonop-link may use them
+  later only if they cost it nothing.
+- **The v1 bar:** a byte-identical object round trip, and byte-identical
+  links of the lowered objects.
+- **Debug information is preserved, and `.pdata`/`.xdata` are correct**
+  for any layout. EH tables and CodeView are regenerated, not cut back.
+- **The test program** is a basic-block shuffler: within each function
+  first (objects before images), across functions later.
+- **Layers:** raising and lowering go one layer at a time (bytes, format
+  model, module, functions of blocks, later the semantics IR), each
+  boundary a round trip tested on its own.

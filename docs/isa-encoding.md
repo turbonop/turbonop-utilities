@@ -41,9 +41,10 @@ checked in, no panics, an oracle for everything).
 
 ## Terms
 
-[isa.md](isa.md#goals) reserves *lift* and *lower* for the semantics
-layer's IR (instructions as expressions), so this layer uses other
-words:
+*Lift* is the semantics layer's ([isa.md](isa.md#goals)): instructions
+as IR expressions. *Raise* and *lower* go between layers, in both
+directions ([raising.md](raising.md#terms)). Within this layer, the
+words are:
 
 | Term | Meaning |
 |---|---|
@@ -1086,7 +1087,7 @@ agent time.
 | 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` (built: see [As built](#as-built-step-5-2026-12-09); the full 2³² A32 run is the ThreadRipper's) | 1–2 days | IT-block context |
 | 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` (built: see [As built](#as-built-step-6-2026-12-09)) | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
-| 8 | Raising and the program model | its own design doc | 0–2 |
+| 8 | Raising and the program model: see [raising.md](raising.md) | its own design doc | 0–2, 7 |
 
 3a and 4 are independent and can run side by side once 1 has settled
 the trait. The real bottlenecks are oracle triage (every llvm-mc

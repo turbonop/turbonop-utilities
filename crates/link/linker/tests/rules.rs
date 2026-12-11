@@ -8271,9 +8271,9 @@ fn a_thin_library_links_as_its_members() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An object whose `main` calls `foo`, a weak external (`search` its
-/// characteristics) whose default is `bar`, which the object defines.
-fn weak_foo(search: u32) -> Vec<u8> {
+/// An object whose `main` calls `alias`, a weak external (`search` its
+/// characteristics) whose default is `target`, which the object defines.
+fn weak_alias(search: u32) -> Vec<u8> {
     let function = |name, value| Typed {
         name,
         section: 1,
@@ -8281,8 +8281,8 @@ fn weak_foo(search: u32) -> Vec<u8> {
         ty: 0x20,
         class: 2,
     };
-    let foo = Typed {
-        name: "foo",
+    let weak = Typed {
+        name: "alias",
         section: 0,
         value: 0,
         ty: 0,
@@ -8291,9 +8291,9 @@ fn weak_foo(search: u32) -> Vec<u8> {
     let mut o = object_typed(
         &[0xE8, 0, 0, 0, 0, 0xC3, 0xC3],
         &[(1, 2, 4)],
-        &[function("main", 0), function("bar", 5), foo],
+        &[function("main", 0), function("target", 5), weak],
     );
-    // `foo`'s auxiliary record: the default's index, the characteristics.
+    // `alias`'s auxiliary record: the default's index, the characteristics.
     let symbols_at = usize::try_from(u32::from_le_bytes(o[8..12].try_into().unwrap())).unwrap();
     o[symbols_at + 2 * 18 + 17] = 1;
     o[12..16].copy_from_slice(&4u32.to_le_bytes());
@@ -8313,16 +8313,20 @@ fn weak_foo(search: u32) -> Vec<u8> {
 #[test]
 fn an_alias_weak_external_searches_no_library() {
     let dir = scratch("weak-alias");
-    std::fs::write(dir.join("main.obj"), weak_foo(3)).unwrap();
-    // `other` refers to foo plainly.
+    std::fs::write(dir.join("main.obj"), weak_alias(3)).unwrap();
+    // `other` refers to alias plainly.
     let other = object(
         &[0xE8, 0, 0, 0, 0, 0xC3],
         &[(1, 1, 4)],
-        &[Sym("other", 1), Sym("foo", 0)],
+        &[Sym("other", 1), Sym("alias", 0)],
     );
     std::fs::write(dir.join("other.obj"), other).unwrap();
-    let m = object(&[0xC3, 0xC3], &[], &[Sym("foo", 1), Sym("bar", 1)]);
-    std::fs::write(dir.join("m.lib"), archive(&[("m.obj", m, &["foo", "bar"])])).unwrap();
+    let m = object(&[0xC3, 0xC3], &[], &[Sym("alias", 1), Sym("target", 1)]);
+    std::fs::write(
+        dir.join("m.lib"),
+        archive(&[("m.obj", m, &["alias", "target"])]),
+    )
+    .unwrap();
     let options = [
         "/NODEFAULTLIB",
         "/ENTRY:main",

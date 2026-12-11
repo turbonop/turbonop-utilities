@@ -210,6 +210,8 @@ fn main() -> ExitCode {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);
+        // (One link, then the exit: its inputs may be given back early.)
+        turbonop_linker::inputs::allow_giving_back_early();
         let code = run(argv);
         // (The sign to the parent, last on each: its output is all written;
         // the inputs given back before it, so that the build may rewrite

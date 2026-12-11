@@ -1319,10 +1319,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     // inputs.)
     let unordered = image.unordered_function_table();
     // (The inputs given back now, while the PDB and the image are written,
-    // where nothing after reads them: no map (its header waits for the
+    // in a process that links once, where nothing after reads them: no map (its header waits for the
     // PDB's GUID), no incremental state. Unmapping a large link's takes
     // seconds: chrome.dll's 3.2 s, when last.)
-    if resolved.config.map.is_none()
+    if crate::inputs::may_give_back_early()
+        && resolved.config.map.is_none()
         && state_file.is_none()
         && patch_plan.is_none()
         && ilk.is_none()

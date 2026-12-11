@@ -19,6 +19,23 @@ pub fn quiesce() {
     crate::warm::join_all();
 }
 
+/// Whether a link may give its inputs back before it ends
+/// ([`give_back_early`]): only in a process that links once and then
+/// exits ([`allow_giving_back_early`]); not where links share the
+/// process's mappings (tests, a library's caller).
+static EARLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets the link give its inputs back as soon as it reads them no more:
+/// for a process that does one link, then [`exit_given_back`].
+pub fn allow_giving_back_early() {
+    EARLY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`allow_giving_back_early`] was called.
+pub fn may_give_back_early() -> bool {
+    EARLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Begins giving the inputs back (on threads of their own), once the link
 /// reads none of them again: [`exit_given_back`] waits for them.
 ///

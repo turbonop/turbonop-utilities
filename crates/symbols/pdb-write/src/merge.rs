@@ -692,6 +692,33 @@ fn hash_source(source: &Source<'_>, kind: TypeHash) -> Result<HashedSource, Stri
     }
 }
 
+/// [`hash_source`], but an object's that came with clang's hashes, all
+/// of them (none zero), not taken yet: its table's flags alone, and the
+/// hashes (its `.debug$H`'s), for [`bin_run`] to take as it bins them.
+fn hash_source_deferred<'a>(
+    source: &Source<'a>,
+    kind: TypeHash,
+) -> (Result<HashedSource, String>, Option<&'a [u8]>) {
+    if let Source::Object(records) = source
+        && kind == TypeHash::Global
+        && let Some((hashes, flags)) = records.global_hashes()
+        && hashes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(flags)
+            .all(|(h, &f)| f & DROPPED != 0 || *h != [0; 8])
+    {
+        let table = HashedTable {
+            hashes: Vec::new(),
+            flags: flags.to_vec(),
+            skipped: 0,
+        };
+        return (Ok((table, HashedTable::default())), Some(hashes));
+    }
+    (hash_source(source, kind), None)
+}
+
 /// An object's `records` hashed in order onto `out` (which may hold the
 /// hashes of records before them: a precompiled header's), by `kind`.
 fn hash_object<'r>(
@@ -791,6 +818,43 @@ impl std::hash::Hasher for PassThrough {
 /// A shard's map: a record's hash to its slot.
 type HashMap = std::collections::HashMap<u128, u32, std::hash::BuildHasherDefault<PassThrough>>;
 
+/// A shard's map of a merge's hashes to their slots ([`HashMap`]); a
+/// merge by clang's hashes, by their halves that are clang's alone (the
+/// other half is made from it: see [`widened`]): its entries half the
+/// size, and so the misses.
+enum ShardMap {
+    Global(hashbrown::HashTable<(u64, u32)>),
+    Wide(HashMap),
+}
+
+impl ShardMap {
+    fn with_capacity(kind: TypeHash, n: usize) -> ShardMap {
+        match kind {
+            TypeHash::Global => ShardMap::Global(hashbrown::HashTable::with_capacity(n)),
+            TypeHash::Folded => {
+                ShardMap::Wide(HashMap::with_capacity_and_hasher(n, Default::default()))
+            }
+        }
+    }
+
+    /// `hash`'s slot: the one it has, or `new()`'s, if it has none.
+    #[inline]
+    fn slot(&mut self, hash: u128, new: impl FnOnce() -> u32) -> u32 {
+        match self {
+            ShardMap::Global(table) => {
+                let global = crate::lo(hash);
+                let mixed = |g: u64| crate::hi(widened(g));
+                table
+                    .entry(mixed(global), |e| e.0 == global, |e| mixed(e.0))
+                    .or_insert_with(|| (global, new()))
+                    .get()
+                    .1
+            }
+            ShardMap::Wide(map) => *map.entry(hash).or_insert_with(new),
+        }
+    }
+}
+
 fn shard(h: u128) -> usize {
     (h as usize) % SHARDS
 }
@@ -829,6 +893,16 @@ impl Bins {
             _ => (&[], &[]),
         }
     }
+
+    /// Shard `k`'s bin of the run's source `j`: its entries alone (its
+    /// hashes may be freed: see [`number`]).
+    fn entries_of(&self, k: usize, j: usize) -> &[u32] {
+        let at = k * self.sources + j;
+        match (self.starts.get(at), self.starts.get(at + 1)) {
+            (Some(&a), Some(&b)) => &self.entries[a as usize..b as usize],
+            _ => &[],
+        }
+    }
 }
 
 /// A source's records hashed and binned (or why they can't be).
@@ -851,28 +925,45 @@ const NO_FIXED: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
 /// `skip` of the first table, another source's: see
 /// [`Prehashed::with_shared_prefix`]).
 fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
-    bin_run(&mut [Some((h, fixed, skip))])
+    bin_run(&mut [Some((h, fixed, skip, None))])
 }
+
+/// A source of a run to bin ([`bin_run`]): its hashes, its fixed indices,
+/// how many first records skipped, and its first table's hashes, if they
+/// are clang's, not made (its `.debug$H`'s: [`widened`] as they are
+/// binned, not copied to the table first).
+type RunSource<'r> = (
+    &'r mut HashedSource,
+    &'r [Vec<u32>; 2],
+    usize,
+    Option<&'r [u8]>,
+);
 
 /// A run of sources' records binned by shard, as [`bin`] bins one's (a
 /// source that is `None`: none).
-#[allow(clippy::type_complexity)]
-fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bins {
+fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     // (Sorted by shard and source, counted first: each record binned in one
     // place, with two allocations for all the shards and sources.)
     fn binned<'l>(
         list: &'l HashedTable,
         fixed: &'l [u32],
         skip: usize,
+        global: Option<&'l [u8]>,
     ) -> impl Iterator<Item = (usize, u128)> + 'l {
         // (A table whose first records aren't hashed here: those
         // skipped, its hashes the rest's.)
         let from = list.skipped;
-        list.hashes
+        let global = global.map(|g| g.as_chunks::<8>().0);
+        list.flags
             .iter()
-            .zip(&list.flags)
             .enumerate()
-            .map(move |(j, (&hash, &f))| (from + j, hash, f))
+            .map(move |(j, &f)| {
+                let hash = match global {
+                    Some(g) => widened(u64::from_le_bytes(g[j])),
+                    None => list.hashes[j],
+                };
+                (from + j, hash, f)
+            })
             .filter(move |&(i, _, f)| {
                 i >= skip && f & DROPPED == 0 && fixed.get(i).is_none_or(|&v| v == 0)
             })
@@ -880,23 +971,23 @@ fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bi
     }
     let m = run.len();
     // Each source's tables: (table, its list, its fixed indices, how many
-    // first records skipped).
+    // first records skipped, its hashes if clang's).
     #[allow(clippy::type_complexity)]
     fn lists<'r>(
-        run: &'r [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>],
+        run: &'r [Option<RunSource<'_>>],
         j: usize,
-    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize)> {
+    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
         let mut out = Vec::new();
-        if let Some((h, fixed, skip)) = &run[j] {
-            out.push((0, &h.0, &fixed[0][..], *skip));
-            out.push((1, &h.1, &fixed[1][..], 0));
+        if let Some((h, fixed, skip, global)) = &run[j] {
+            out.push((0, &h.0, &fixed[0][..], *skip, *global));
+            out.push((1, &h.1, &fixed[1][..], 0, None));
         }
         out
     }
     let mut starts = vec![0u32; SHARDS * m + 1];
     for j in 0..m {
-        for (_, list, fixed, skip) in lists(run, j) {
-            for (_, hash) in binned(list, fixed, skip) {
+        for (_, list, fixed, skip, global) in lists(run, j) {
+            for (_, hash) in binned(list, fixed, skip, global) {
                 starts[shard(hash) * m + j + 1] += 1;
             }
         }
@@ -909,8 +1000,8 @@ fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bi
     let mut entries = vec![0u32; n];
     let mut at = starts.clone();
     for j in 0..m {
-        for (t, list, fixed, skip) in lists(run, j) {
-            for (i, hash) in binned(list, fixed, skip) {
+        for (t, list, fixed, skip, global) in lists(run, j) {
+            for (i, hash) in binned(list, fixed, skip, global) {
                 assert!(i < 1 << 31, "fewer than 2 billion records in a source");
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
@@ -921,7 +1012,7 @@ fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bi
         }
     }
     // (The bins have the hashes now: only the flags stay.)
-    for (h, _, _) in run.iter_mut().flatten() {
+    for (h, _, _, _) in run.iter_mut().flatten() {
         h.0.hashes = Vec::new();
         h.1.hashes = Vec::new();
     }
@@ -1246,10 +1337,8 @@ struct Shard {
     winners: Vec<Place>,
     /// Each winner's hash.
     hashes: Vec<u128>,
+    /// Each bin entry's slot (then its new index), in the bins' order.
     slots: Vec<u32>,
-    /// Each bin entry (its table and index), beside its slot: the bins'
-    /// hashes aren't kept.
-    entries: Vec<u32>,
     starts: Vec<usize>,
 }
 
@@ -1466,24 +1555,31 @@ fn number(
     let batches: Vec<(Vec<Option<Result<HashedSource, String>>>, Bins)> =
         turbonop_par::map_balanced(&batch_ids, 1, |&b| {
             let range = b * per..sources.len().min((b + 1) * per);
-            let mut hashed: Vec<Option<Result<HashedSource, String>>> = range
-                .map(|s| pre[s].is_none().then(|| hash_source(sources[s], kind)))
-                .collect();
+            let (mut hashed, globals): (Vec<Option<Result<HashedSource, String>>>, Vec<_>) = range
+                .map(|s| match pre[s] {
+                    None => {
+                        let (h, global) = hash_source_deferred(sources[s], kind);
+                        (Some(h), global)
+                    }
+                    Some(_) => (None, None),
+                })
+                .unzip();
             let none = NO_FIXED;
-            let mut run: Vec<Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>> = hashed
+            let mut run: Vec<Option<RunSource<'_>>> = hashed
                 .iter_mut()
-                .map(|h| match h {
-                    Some(Ok(h)) => Some((h, &none, 0)),
+                .zip(globals)
+                .map(|(h, global)| match h {
+                    Some(Ok(h)) => Some((h, &none, 0, global)),
                     _ => None,
                 })
                 .collect();
             let bins = bin_run(&mut run);
             (hashed, bins)
         });
-    let (fresh, batch_bins): (Vec<Vec<Option<Result<HashedSource, String>>>>, Vec<Bins>) =
+    let (fresh, mut batch_bins): (Vec<Vec<Option<Result<HashedSource, String>>>>, Vec<Bins>) =
         batches.into_iter().unzip();
     let fresh: Vec<Option<Result<HashedSource, String>>> = fresh.into_iter().flatten().collect();
-    let owned: Vec<Option<Bins>> = taken;
+    let mut owned: Vec<Option<Bins>> = taken;
     let hashed: Vec<&Result<HashedSource, String>> = fresh
         .iter()
         .zip(pre)
@@ -1520,7 +1616,7 @@ fn number(
         if t == 0 { a } else { b }
     };
     // 3. Each shard's first occurrences, in (source, record) order (the
-    // keys are hashes already: their high half is the map's hash), and the
+    // keys are hashes already: see `ShardMap`), and the
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
         let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
@@ -1528,16 +1624,14 @@ fn number(
         // repeat (chrome.dll's: 24.1 of 87.3 million). A table's inserts
         // touch all its pages: one made for every record, four times the
         // faults; it grows, if they repeat less.)
-        let mut map = HashMap::with_capacity_and_hasher(n / 4, Default::default());
+        let mut map = ShardMap::with_capacity(kind, n / 4);
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
-        let mut entries: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(bins_of.len());
         for (s, &(bins, j)) in bins_of.iter().enumerate() {
             starts.push(slots.len());
             let (bin_hashes, bin_entries) = bins.get(k, j);
-            entries.extend_from_slice(bin_entries);
             for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
                 let (t, i) = bin_entry(e);
                 // (A known record: its index, never a winner.)
@@ -1545,7 +1639,7 @@ fn number(
                     slots.push(KNOWN_SLOT | (known - 0x1000));
                     continue;
                 }
-                let slot = *map.entry(hash).or_insert_with(|| {
+                let slot = map.slot(hash, || {
                     winners.push((u32::try_from(s).expect("few sources"), t, i));
                     hashes.push(hash);
                     u32::try_from(winners.len() - 1).expect("small")
@@ -1557,10 +1651,21 @@ fn number(
             winners,
             hashes,
             slots,
-            entries,
             starts,
         }
     });
+    // (The bins' hashes done with: freed, the entries kept for the maps.
+    // Not those a prehashed source holds: kept for its next merge.)
+    for bins in batch_bins.iter_mut().chain(owned.iter_mut().flatten()) {
+        bins.hashes = Vec::new();
+    }
+    let bins_of: Vec<(&Bins, usize)> = (0..sources.len())
+        .map(|s| match (pre[s], &owned[s]) {
+            (None, _) => (&batch_bins[s / per], s % per),
+            (Some(_), Some(bins)) => (bins, 0),
+            (Some(p), None) => (&p.bins, 0),
+        })
+        .collect();
     if timing {
         let winners: usize = shards.iter().map(|s| s.winners.len()).sum();
         eprintln!("  merge: {winners} records unique");
@@ -1652,6 +1757,25 @@ fn number(
     });
     let (ty, id): (Vec<Vec<Winner>>, Vec<Vec<Winner>>) = per_source.into_iter().unzip();
     let (ty, id) = turbonop_par::join(|| ty.concat(), || id.concat());
+    // (Each shard's slots made the new indices they stand for, shard by
+    // shard: each reads its own new indices alone, in cache, where each
+    // source's map would read every shard's, a miss for each record.)
+    let mut shards = shards;
+    {
+        let mut work: Vec<(usize, &mut Shard)> = shards.iter_mut().enumerate().collect();
+        turbonop_par::for_each_chunk_mut(&mut work, 1, |part| {
+            for (k, sh) in part.iter_mut() {
+                let new = &new_index[*k];
+                for slot in &mut sh.slots {
+                    *slot = if *slot & KNOWN_SLOT != 0 {
+                        0x1000 + (*slot & !KNOWN_SLOT)
+                    } else {
+                        new[*slot as usize].load(Ordering::Relaxed)
+                    };
+                }
+            }
+        });
+    }
     lap("order");
     // 5. Each source's map, in parallel: each record's new index, from the
     // slot its shard found for it.
@@ -1668,16 +1792,13 @@ fn number(
             let skip = a.skipped;
             let mut types = vec![0u32; a.len() - skip];
             let mut ids = vec![0u32; b.len()];
+            let (bins, j) = bins_of[s];
             for (k, sh) in shards.iter().enumerate() {
                 let end = sh.starts.get(s + 1).copied().unwrap_or(sh.slots.len());
                 let from = sh.starts[s];
-                for (&e, &slot) in sh.entries[from..end].iter().zip(&sh.slots[from..end]) {
+                // (Each slot its new index now: see above.)
+                for (&e, &v) in bins.entries_of(k, j).iter().zip(&sh.slots[from..end]) {
                     let (t, i) = bin_entry(e);
-                    let v = if slot & KNOWN_SLOT != 0 {
-                        0x1000 + (slot & !KNOWN_SLOT)
-                    } else {
-                        new_index[k][slot as usize].load(Ordering::Relaxed)
-                    };
                     if t == 0 {
                         types[i as usize - skip] = v;
                     } else {
@@ -1712,12 +1833,12 @@ fn number(
     let mut maps = maps;
     share_prefixes(&mut maps, pre);
     // (The slots and bin entries done with: freed.)
-    let mut shards = shards;
     for sh in &mut shards {
         sh.slots = Vec::new();
-        sh.entries = Vec::new();
         sh.starts = Vec::new();
     }
+    drop(bins_of);
+    drop(batch_bins);
     drop(hashed);
     drop(fresh);
     lap("maps");
@@ -1823,14 +1944,20 @@ impl Prepared<'_, '_> {
         };
         use std::sync::atomic::{AtomicBool, Ordering};
         // (Each record kept if `reached`, but source lines: written apart.)
-        let kept = |list: &[(Place, u32, u32)], reached: &(dyn Fn(usize) -> bool + Sync)| {
-            turbonop_par::map_range(list.len(), 4096, |g| {
-                reached(g) && {
-                    let r = record(&list[g].0);
-                    !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
-                }
-            })
-        };
+        // (A type's record is read only if it is a PDB's: an object's
+        // records are types or ids by their kinds, and source lines are ids;
+        // a PDB's TPI stream might hold one.)
+        let kept =
+            |list: &[(Place, u32, u32)], ids: bool, reached: &(dyn Fn(usize) -> bool + Sync)| {
+                turbonop_par::map_range(list.len(), 4096, |g| {
+                    let p = &list[g].0;
+                    reached(g)
+                        && (!ids && !matches!(sources[p.0 as usize], Source::Pdb { .. }) || {
+                            let r = record(p);
+                            !matches!(u16::from_le_bytes([r[2], r[3]]), 0x1606 | 0x1607)
+                        })
+                })
+            };
         let (keep_t, keep_i) = if let Some(roots) = roots {
             // Each forward reference's definitions (by tag key, in order), found
             // while the roots are (the keys worked out in parallel). (Each key's
@@ -1907,13 +2034,13 @@ impl Prepared<'_, '_> {
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).
-            let keep_t = kept(&ty, &|g| seen_t[g].load(Ordering::Relaxed));
-            let keep_i = kept(&id, &|g| seen_i[g].load(Ordering::Relaxed));
+            let keep_t = kept(&ty, false, &|g| seen_t[g].load(Ordering::Relaxed));
+            let keep_i = kept(&id, true, &|g| seen_i[g].load(Ordering::Relaxed));
             drop((seen_t, seen_i));
             lap("reach: walk");
             (keep_t, keep_i)
         } else {
-            (kept(&ty, &|_| true), kept(&id, &|_| true))
+            (kept(&ty, false, &|_| true), kept(&id, true, &|_| true))
         };
         // Source lines of kept UDTs, one each (the first source's): each
         // id's found in stretches on every core, then the first of each

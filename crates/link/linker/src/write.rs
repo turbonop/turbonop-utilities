@@ -2077,16 +2077,26 @@ impl<'a> Image<'a> {
             return Patches::default();
         };
         let sec = &object.sections[s as usize];
-        let thread = if sec.name.starts_with(b".debug$S") {
-            Self::thread_records(sec.data)
-        } else {
-            Vec::new()
+        // (The thread-local records matter only to a SECREL to the TLS
+        // template: elsewhere, its offset in its section either way. Found
+        // only then, as they need every record read.)
+        let debug_s = sec.name.starts_with(b".debug$S");
+        let thread = std::cell::OnceCell::new();
+        let in_thread_record = |at: usize| {
+            let ranges: &Vec<std::ops::Range<usize>> =
+                thread.get_or_init(|| Self::thread_records(sec.data));
+            let i = ranges.partition_point(|r| r.end <= at);
+            ranges.get(i).is_some_and(|r| r.contains(&at))
         };
+        let tls = self.relocator.tls;
         let secrel = self.relocator.types.secrel();
-        // (Each byte changed, by offset: a field relocated twice, the second
-        // relocation applied to the first's result, as `relocated` applies
-        // them in turn.)
-        let mut changed: std::collections::BTreeMap<u32, u8> = std::collections::BTreeMap::new();
+        // (Each byte changed, (offset, byte), in the order changed: a field
+        // relocated twice, the second relocation applied to the first's
+        // result, as `relocated` applies them in turn. `end`: past the
+        // last changed byte, while they're in order.)
+        let mut changed: Vec<(u32, u8)> = Vec::new();
+        let mut end = 0usize;
+        let mut ordered = true;
         for rel in sec.relocations {
             let at = rel.virtual_address.get() as usize;
             let Some(len) = sec.data.len().checked_sub(at).filter(|&n| n > 0) else {
@@ -2097,15 +2107,21 @@ impl<'a> Image<'a> {
             // relocations changed among them.
             let mut field = [0u8; 8];
             field[..w].copy_from_slice(&sec.data[at..at + w]);
-            for (&o, &b) in changed.range(crate::n32(at)..crate::n32(at + w)) {
-                field[o as usize - at] = b;
+            if !ordered || at < end {
+                for &(o, b) in &changed {
+                    if let Some(k) = (o as usize).checked_sub(at).filter(|&k| k < w) {
+                        field[k] = b;
+                    }
+                }
             }
             let before = field;
             let target = self.symbol(f, rel.symbol_table_index.get());
             if rel.kind.get() == secrel
-                && !thread.iter().any(|r| r.contains(&at))
                 && let Target::Rva(rva) = target
                 && w >= 4
+                && !(debug_s
+                    && tls.is_some_and(|(lo, hi)| rva >= lo && rva < hi)
+                    && in_thread_record(at))
             {
                 let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
                 let v = old.wrapping_add(self.section_offset(rva).1);
@@ -2118,14 +2134,26 @@ impl<'a> Image<'a> {
             }
             for k in 0..w {
                 if field[k] != before[k] {
-                    changed.insert(crate::n32(at + k), field[k]);
+                    let o = at + k;
+                    if o < end {
+                        ordered = false;
+                    }
+                    end = end.max(o + 1);
+                    changed.push((crate::n32(o), field[k]));
                 }
             }
+        }
+        // (By offset, each byte's last value.)
+        if !ordered {
+            changed.sort_by_key(|&(o, _)| o);
         }
         // (Runs of changed bytes, up to 8 to a patch.)
         let mut patches: Vec<(u32, u8, [u8; 8])> = Vec::new();
         for (o, b) in changed {
             match patches.last_mut() {
+                Some((at, n, bytes)) if *at + u32::from(*n) - 1 == o => {
+                    bytes[usize::from(*n) - 1] = b;
+                }
                 Some((at, n, bytes)) if *at + u32::from(*n) == o && *n < 8 => {
                     bytes[usize::from(*n)] = b;
                     *n += 1;

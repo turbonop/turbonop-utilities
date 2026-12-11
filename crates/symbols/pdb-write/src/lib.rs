@@ -42,6 +42,9 @@ pub struct Input {
     pub section_headers: Vec<u8>,
     /// The public symbols.
     pub publics: Vec<gsi::Public>,
+    /// The publics' part of the GSI, made already ([`gsi::publics_made`]):
+    /// then `publics` is empty.
+    pub publics_made: Option<gsi::PublicsMade>,
     /// The global symbols: buffers (a module's, say) of whole records, one
     /// after another ([`gsi::records`]).
     pub globals: Vec<Vec<u8>>,
@@ -503,6 +506,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         sections,
         section_headers,
         publics,
+        publics_made,
         globals,
         names,
         ec_names,
@@ -543,7 +547,10 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     };
     lap("tpi");
     let gsi = if gsi {
-        gsi::build(publics, &globals)
+        match publics_made {
+            Some(made) => gsi::build_with(made, &globals),
+            None => gsi::build(publics, &globals),
+        }
     } else {
         gsi::Built::default()
     };

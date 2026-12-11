@@ -1635,6 +1635,183 @@ fn previous_identity(path: &Path) -> Option<([u8; 16], u32)> {
     Some((info.guid(), info.age()))
 }
 
+/// The publics: every external definition in the image (`files`: every
+/// file's number), the thunks, and the import address table's entries.
+fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -> Vec<Public> {
+    // 7. Publics: every external definition in the image, the thunks,
+    // and the import address table's entries.
+    let code_section = |seg: u16| {
+        l.sections
+            .get(usize::from(seg).wrapping_sub(1))
+            .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
+    };
+    // (Each file's, on every core, in the files' order.)
+    let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(files, 16, |&f| {
+        let file = &r.files[f];
+        let mut publics = Vec::new();
+        match &file.kind {
+            FileKind::Object {
+                object,
+                globals: gl,
+                ..
+            } => {
+                for (i, s) in object.symbols.iter().enumerate() {
+                    let SymbolKind::Defined { section, value } = s.kind else {
+                        continue;
+                    };
+                    let g = gl[i];
+                    if g == crate::resolve::NONE {
+                        continue;
+                    }
+                    let mine = matches!(r.globals[g as usize].def, Def::Section { file, section: sec, value: v } if file as usize == f && sec == section && v == value);
+                    if !mine {
+                        continue;
+                    }
+                    let Some(rva) = image.rva_of(g) else { continue };
+                    let (segment, offset) = image.section_offset(rva);
+                    let flags = if s.ty & 0xF0 == 0x20 {
+                        2
+                    } else if code_section(segment) {
+                        1
+                    } else {
+                        0
+                    };
+                    publics.push(Public {
+                        name: s.name.to_vec(),
+                        flags,
+                        segment,
+                        offset,
+                    });
+                }
+            }
+            FileKind::Import { address, thunk, .. } => {
+                for (g, flags) in [(Some(*address), 0), (*thunk, 2)] {
+                    let Some(g) = g else { continue };
+                    if let Some(rva) = image.rva_of(g) {
+                        let (segment, offset) = image.section_offset(rva);
+                        publics.push(Public {
+                            name: r.globals[g as usize].name.to_vec(),
+                            flags,
+                            segment,
+                            offset,
+                        });
+                    }
+                }
+            }
+        }
+        publics
+    });
+    let mut publics: Vec<Public> = per_file.concat();
+    // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
+    // at their targets'; absolute symbols, in the section after the last
+    // (as link.exe lists them: `__guard_flags`).
+    let absolute = u16::try_from(l.sections.len() + 1).unwrap_or(u16::MAX);
+    // link.exe's own absolute zero.
+    let absolute_zero = r.config.symbol(b"__AbsoluteZero");
+    if !r.names.contains_key(&absolute_zero[..])
+        && r.names
+            .get(&r.config.symbol(b"_load_config_used")[..])
+            .is_some_and(|&g| image.rva_of(g).is_some())
+    {
+        publics.push(Public {
+            name: absolute_zero,
+            flags: 0,
+            segment: absolute,
+            offset: 0,
+        });
+    }
+    for (g, global) in r.globals.iter().enumerate() {
+        let g32 = crate::n32(g);
+        match global.def {
+            Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) => {
+                if let Some(rva) = image.rva_of(g32) {
+                    let (segment, offset) = image.section_offset(rva);
+                    let flags = if code_section(segment) { 2 } else { 0 };
+                    publics.push(Public {
+                        name: global.name.to_vec(),
+                        flags,
+                        segment,
+                        offset,
+                    });
+                }
+            }
+            Def::Absolute(v) => publics.push(Public {
+                name: global.name.to_vec(),
+                flags: 0,
+                segment: absolute,
+                offset: u32::try_from(v).unwrap_or(u32::MAX),
+            }),
+            // (ARM64 has no volatile metadata: what refers to it, the load
+            // configuration, finds an absolute 0, as link.exe lists it.)
+            Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
+                if global.referenced_by != crate::resolve::NONE
+                    && r.config.target_machine().is_arm64() =>
+            {
+                publics.push(Public {
+                    name: global.name.to_vec(),
+                    flags: 0,
+                    segment: absolute,
+                    offset: 0,
+                });
+            }
+            Def::Synthetic(crate::resolve::Synthetic::Zero)
+                if global.referenced_by != crate::resolve::NONE =>
+            {
+                publics.push(Public {
+                    name: global.name.to_vec(),
+                    flags: 0,
+                    segment: absolute,
+                    offset: 0,
+                });
+            }
+            _ => {}
+        }
+    }
+    // The import descriptors' symbols, as an import library's descriptor
+    // objects define them: each DLL's directory entry, the null entry, and
+    // each DLL's address table's last (null) entry.
+    if let Some(dir) = l
+        .chunks
+        .iter()
+        .find(|c| c.kind == ChunkKind::ImportDirectory)
+    {
+        let mut push = |name: Vec<u8>, rva: u32| {
+            let (segment, offset) = image.section_offset(rva);
+            publics.push(Public {
+                name,
+                flags: 0,
+                segment,
+                offset,
+            });
+        };
+        for (d, dll) in l.dlls.iter().enumerate() {
+            let stem = match dll.name.iter().rposition(|&b| b == b'.') {
+                Some(p) => &dll.name[..p],
+                None => dll.name,
+            };
+            push(
+                [b"__IMPORT_DESCRIPTOR_".as_slice(), stem].concat(),
+                dir.rva + 20 * crate::n32(d),
+            );
+            if let Some(iat) = l
+                .chunks
+                .iter()
+                .find(|c| c.kind == ChunkKind::ImportAddresses(crate::n32(d)))
+            {
+                push(
+                    [b"\x7f".as_slice(), stem, b"_NULL_THUNK_DATA"].concat(),
+                    iat.rva + 8 * crate::n32(dll.imports.len()),
+                );
+            }
+        }
+        push(
+            b"__NULL_IMPORT_DESCRIPTOR".to_vec(),
+            dir.rva + 20 * crate::n32(l.dlls.len()),
+        );
+    }
+    publics
+}
+
 /// Builds the PDB for the image `image` (laid out as `l`), its types begun
 /// (`work`, [`types`]). Returns the file, its GUID and age, and warnings.
 pub fn build(
@@ -1676,6 +1853,17 @@ pub fn build(
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
     let files: Vec<usize> = (0..n).collect();
+    // The publics, and (but for an update of the last PDB's GSI) their
+    // part of the GSI, made on a thread of their own while the rest is.
+    let incremental = r.config.turbonop.incremental;
+    let publics = image_publics(r, l, image, &files);
+    let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
+    let (publics, publics_made) = if ilk.is_none() || last_pdb.is_none() {
+        let made = std::thread::spawn(move || turbonop_pdb_write::gsi::publics_made(publics));
+        (Vec::new(), Some(made))
+    } else {
+        (publics, None)
+    };
     // (Each module copied from the last PDB: its module there, and its
     // stream. Not an import library's own pieces: the linker writes their
     // modules' symbols itself. Decided once: a copied module's debug
@@ -1842,7 +2030,6 @@ pub fn build(
     // The merge keeps only what the image's symbols refer to (as link.exe
     // prunes): the indices each object's symbols and inlinee lines hold,
     // found on every core once the sources' maps exist.
-    let incremental = r.config.turbonop.incremental;
     // (And, as link.exe keeps them, the types of what /OPT:REF or /OPT:ICF
     // left out: the symbols of a COMDAT that won but isn't in the image
     // name types the PDB keeps, though its symbols aren't in its module.)
@@ -2065,17 +2252,16 @@ pub fn build(
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut gsi_modules: Vec<GsiModule> = Vec::new();
     let mut unknown = Vec::new();
-    // (Each module's names, made on every core: their full paths.)
-    let mut keys: Vec<Option<(Vec<u8>, Vec<u8>)>> = turbonop_par::map_range(built.len(), 64, |f| {
-        (module_of[f].is_some() && lead[f] == f).then(|| module_key(&r.files[f].name))
-    });
     for (f, b) in built.into_iter().enumerate() {
         let Some(m) = module_of[f] else { continue };
         // (A merged module's other objects: in its lead's.)
         if lead[f] != f {
             continue;
         }
-        let (module_name, obj_name) = keys[f].take().expect("a module's names");
+        // (Its names: made at the start, but for an import's.)
+        let (module_name, obj_name) = keys[f]
+            .clone()
+            .unwrap_or_else(|| module_key(&r.files[f].name));
         let mut info = ModuleInfo {
             name: module_name,
             obj: obj_name,
@@ -2595,177 +2781,6 @@ pub fn build(
     modules.push((linker_info, Some(linker.finish())));
 
     lap("names, DLL modules, contributions, linker module");
-    // 7. Publics: every external definition in the image, the thunks,
-    // and the import address table's entries.
-    let code_section = |seg: u16| {
-        l.sections
-            .get(usize::from(seg).wrapping_sub(1))
-            .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
-    };
-    // (Each file's, on every core, in the files' order.)
-    let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(&files, 16, |&f| {
-        let file = &r.files[f];
-        let mut publics = Vec::new();
-        match &file.kind {
-            FileKind::Object {
-                object,
-                globals: gl,
-                ..
-            } => {
-                for (i, s) in object.symbols.iter().enumerate() {
-                    let SymbolKind::Defined { section, value } = s.kind else {
-                        continue;
-                    };
-                    let g = gl[i];
-                    if g == crate::resolve::NONE {
-                        continue;
-                    }
-                    let mine = matches!(r.globals[g as usize].def, Def::Section { file, section: sec, value: v } if file as usize == f && sec == section && v == value);
-                    if !mine {
-                        continue;
-                    }
-                    let Some(rva) = image.rva_of(g) else { continue };
-                    let (segment, offset) = image.section_offset(rva);
-                    let flags = if s.ty & 0xF0 == 0x20 {
-                        2
-                    } else if code_section(segment) {
-                        1
-                    } else {
-                        0
-                    };
-                    publics.push(Public {
-                        name: s.name.to_vec(),
-                        flags,
-                        segment,
-                        offset,
-                    });
-                }
-            }
-            FileKind::Import { address, thunk, .. } => {
-                for (g, flags) in [(Some(*address), 0), (*thunk, 2)] {
-                    let Some(g) = g else { continue };
-                    if let Some(rva) = image.rva_of(g) {
-                        let (segment, offset) = image.section_offset(rva);
-                        publics.push(Public {
-                            name: r.globals[g as usize].name.to_vec(),
-                            flags,
-                            segment,
-                            offset,
-                        });
-                    }
-                }
-            }
-        }
-        publics
-    });
-    let mut publics: Vec<Public> = per_file.concat();
-    // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
-    // at their targets'; absolute symbols, in the section after the last
-    // (as link.exe lists them: `__guard_flags`).
-    let absolute = u16::try_from(l.sections.len() + 1).unwrap_or(u16::MAX);
-    // link.exe's own absolute zero.
-    let absolute_zero = r.config.symbol(b"__AbsoluteZero");
-    if !r.names.contains_key(&absolute_zero[..])
-        && r.names
-            .get(&r.config.symbol(b"_load_config_used")[..])
-            .is_some_and(|&g| image.rva_of(g).is_some())
-    {
-        publics.push(Public {
-            name: absolute_zero,
-            flags: 0,
-            segment: absolute,
-            offset: 0,
-        });
-    }
-    for (g, global) in r.globals.iter().enumerate() {
-        let g32 = crate::n32(g);
-        match global.def {
-            Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) => {
-                if let Some(rva) = image.rva_of(g32) {
-                    let (segment, offset) = image.section_offset(rva);
-                    let flags = if code_section(segment) { 2 } else { 0 };
-                    publics.push(Public {
-                        name: global.name.to_vec(),
-                        flags,
-                        segment,
-                        offset,
-                    });
-                }
-            }
-            Def::Absolute(v) => publics.push(Public {
-                name: global.name.to_vec(),
-                flags: 0,
-                segment: absolute,
-                offset: u32::try_from(v).unwrap_or(u32::MAX),
-            }),
-            // (ARM64 has no volatile metadata: what refers to it, the load
-            // configuration, finds an absolute 0, as link.exe lists it.)
-            Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
-                if global.referenced_by != crate::resolve::NONE
-                    && r.config.target_machine().is_arm64() =>
-            {
-                publics.push(Public {
-                    name: global.name.to_vec(),
-                    flags: 0,
-                    segment: absolute,
-                    offset: 0,
-                });
-            }
-            Def::Synthetic(crate::resolve::Synthetic::Zero)
-                if global.referenced_by != crate::resolve::NONE =>
-            {
-                publics.push(Public {
-                    name: global.name.to_vec(),
-                    flags: 0,
-                    segment: absolute,
-                    offset: 0,
-                });
-            }
-            _ => {}
-        }
-    }
-    // The import descriptors' symbols, as an import library's descriptor
-    // objects define them: each DLL's directory entry, the null entry, and
-    // each DLL's address table's last (null) entry.
-    if let Some(dir) = l
-        .chunks
-        .iter()
-        .find(|c| c.kind == ChunkKind::ImportDirectory)
-    {
-        let mut push = |name: Vec<u8>, rva: u32| {
-            let (segment, offset) = image.section_offset(rva);
-            publics.push(Public {
-                name,
-                flags: 0,
-                segment,
-                offset,
-            });
-        };
-        for (d, dll) in l.dlls.iter().enumerate() {
-            let stem = match dll.name.iter().rposition(|&b| b == b'.') {
-                Some(p) => &dll.name[..p],
-                None => dll.name,
-            };
-            push(
-                [b"__IMPORT_DESCRIPTOR_".as_slice(), stem].concat(),
-                dir.rva + 20 * crate::n32(d),
-            );
-            if let Some(iat) = l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::ImportAddresses(crate::n32(d)))
-            {
-                push(
-                    [b"\x7f".as_slice(), stem, b"_NULL_THUNK_DATA"].concat(),
-                    iat.rva + 8 * crate::n32(dll.imports.len()),
-                );
-            }
-        }
-        push(
-            b"__NULL_IMPORT_DESCRIPTOR".to_vec(),
-            dir.rva + 20 * crate::n32(l.dlls.len()),
-        );
-    }
 
     // 8. The section headers, as the image's.
     let mut headers = Vec::with_capacity(40 * l.sections.len());
@@ -2788,7 +2803,6 @@ pub fn build(
     // The globals and publics: as changes to the last PDB's, if its GSI
     // state is at hand; else made afresh (and their state worked out from
     // where they land, below).
-    let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
     let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
         (Some(st), Some(old)) => {
             lap("publics");
@@ -2845,6 +2859,8 @@ pub fn build(
         sections,
         section_headers: headers,
         publics,
+        publics_made: publics_made
+            .map(|made| made.join().unwrap_or_else(|e| std::panic::resume_unwind(e))),
         globals,
         names,
         ec_names,
@@ -4017,6 +4033,7 @@ pub fn build_patch(
             new_fpo,
             debug_streams: Vec::new(),
             gsi_update: None,
+            publics_made: None,
             file_info: kept_files,
             named_streams,
         };
@@ -4097,6 +4114,7 @@ pub fn build_patch(
         new_fpo,
         debug_streams: Vec::new(),
         gsi_update: Some(gsi_update),
+        publics_made: None,
         file_info: kept_files,
         named_streams,
     };

@@ -3852,25 +3852,28 @@ impl GsiState {
     }
 }
 
-/// The hash of `publics` (each one's name, flags, section and offset, in
-/// order): hashed by stretches of a fixed size on every core, then those
-/// hashes.
+/// The hash of `publics` (each one's name, flags, section and offset), in
+/// any order: the sum of each one's ([`public_id`]). (A full link lists
+/// them in the image's order, a relink the last PDB's; the same publics
+/// are the same hash, and a relink's change to them changes it by the
+/// hashes of those changed alone.) Summed by stretches on every core.
 pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
     const STRETCH: usize = 1 << 15;
     let parts: Vec<Id> = turbonop_par::map_range(publics.len().div_ceil(STRETCH), 1, |k| {
         let list = &publics[k * STRETCH..((k + 1) * STRETCH).min(publics.len())];
-        let mut bytes = Vec::with_capacity(list.iter().map(|p| p.name.len() + 14).sum());
-        for p in list {
-            bytes.extend_from_slice(&crate::n32(p.name.len()).to_le_bytes());
-            bytes.extend_from_slice(&p.name);
-            bytes.extend_from_slice(&p.flags.to_le_bytes());
-            bytes.extend_from_slice(&p.segment.to_le_bytes());
-            bytes.extend_from_slice(&p.offset.to_le_bytes());
-        }
-        stable_id(&[&bytes])
+        list.iter()
+            .fold(0u128, |sum, p| sum.wrapping_add(public_id(p)))
     });
-    let joined: Vec<u8> = parts.iter().flat_map(|h| h.to_le_bytes()).collect();
-    stable_id(&[&joined, &crate::n32(publics.len()).to_le_bytes()])
+    parts.iter().fold(0u128, |a, &b| a.wrapping_add(b))
+}
+
+/// One public's hash, a term of [`publics_hash`]'s sum.
+pub fn public_id(p: &turbonop_pdb_write::gsi::Public) -> Id {
+    let mut place = [0u8; 10];
+    place[..4].copy_from_slice(&p.flags.to_le_bytes());
+    place[4..6].copy_from_slice(&p.segment.to_le_bytes());
+    place[6..].copy_from_slice(&p.offset.to_le_bytes());
+    stable_id(&[&p.name, &place])
 }
 
 /// The GSI state in `side`, if it is the PDB at `pdb`'s (its GUID and age

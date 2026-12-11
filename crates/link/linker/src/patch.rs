@@ -3139,6 +3139,19 @@ pub fn relink(
             writes.push((at, buf));
         }
     }
+    // (A symbol placed again where it was hasn't moved: left out, so that
+    // what follows from a move (the publics made again, other objects
+    // relocated) isn't done for nothing. A changed object's sections,
+    // patched in their room, are mostly where they were.)
+    {
+        let added = &patcher.added_symbols;
+        patcher.moved_symbols.retain(|name, &mut rva| {
+            added.contains_key(name)
+                || syms
+                    .place(name)
+                    .is_none_or(|p| p.target != crate::write::Target::Rva(rva))
+        });
+    }
     // What other objects reach directly (a datum, or a function without a
     // stub) that moved: those objects' sections that refer to it relocated
     // again where they are (they're not changed themselves). Only the

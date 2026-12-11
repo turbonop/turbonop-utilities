@@ -2715,6 +2715,7 @@ pub fn resolve_with(
         };
         Ok((opened, input))
     });
+    times.push(("    of which: objects read", lap.elapsed()));
     // (Room for the objects' names at once, rather than growing to it: a
     // bound, from their external symbols, that touches no memory.)
     let externals: usize = read

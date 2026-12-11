@@ -2761,10 +2761,6 @@ pub fn resolve_with(
     // /LIBPATH, then in LIB's directories): `kernel32.lib`.
     let inputs = l.config.inputs.clone();
     let (lib_paths, lib_env) = (l.config.lib_paths.clone(), l.lib_env.clone());
-    // (The read objects' external symbols, counted as they're read: room
-    // for their names made ahead of them, rather than grown to.)
-    let externals_read = std::sync::atomic::AtomicUsize::new(0);
-    let mut externals_room = 0usize;
     let read_input = |path: &String| -> Result<(PathBuf, Input), LinkError> {
         let mut p = PathBuf::from(path);
         if !p.is_file()
@@ -2789,12 +2785,8 @@ pub fn resolve_with(
                 let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
                 let shown = full.display().to_string();
                 let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
-                let loaded = load(data, path)?;
-                if let LoadedKind::Object(o) = &loaded {
-                    externals_read.fetch_add(o.hashes.len(), std::sync::atomic::Ordering::Relaxed);
-                }
                 Input::Loaded(
-                    match loaded {
+                    match load(data, path)? {
                         LoadedKind::Il { data, .. } => LoadedKind::Il {
                             data,
                             path: Some(p),
@@ -2815,15 +2807,6 @@ pub fn resolve_with(
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
     turbonop_par::map_streamed(&inputs, read_input, |i, r| {
-        let read = externals_read.load(std::sync::atomic::Ordering::Relaxed);
-        if read > externals_room {
-            externals_room = read;
-            let more = read.saturating_sub(l.globals.len());
-            l.globals.reserve(more);
-            l.hashes.reserve(more);
-            l.names.reserve(more);
-            l.pending.reserve(more);
-        }
         if !machine_known {
             let decides = matches!(
                 &r,

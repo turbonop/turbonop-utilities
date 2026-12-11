@@ -391,13 +391,13 @@ impl PartWriter {
     }
 }
 
-#[cfg(test)]
+// (Unbuffered writes: Windows'.)
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     /// A large file written straight from its (aligned) bytes, its length
     /// no multiple of a page: the file is its bytes, over one there was.
-    #[cfg(windows)]
     #[test]
     fn a_large_file_written_unbuffered_is_its_bytes() {
         let dir = std::env::temp_dir().join(format!("turbonop-link-output-{}", std::process::id()));

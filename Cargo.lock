@@ -939,6 +939,7 @@ dependencies = [
  "turbonop-hash",
  "turbonop-mmap",
  "turbonop-par",
+ "turbonop-pdb",
 ]
 
 [[package]]

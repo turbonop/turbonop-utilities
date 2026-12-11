@@ -23,3 +23,4 @@ turbonop-archive.workspace = true
 turbonop-mmap.workspace = true
 turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
+turbonop-pdb.workspace = true

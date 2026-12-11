@@ -5506,6 +5506,53 @@ fn link_in_a_process_of_its_own() {
     println!("patch={patch} errors={errors:?}");
 }
 
+/// An incremental link keeps the imports apart, in `.idata`: one section,
+/// with the import library's characteristics (its null descriptor's, read
+/// and write), the directory's null entry right after the DLLs' (it once
+/// went to a second `.idata` of its own, leaving the directory unended).
+#[test]
+fn an_incremental_links_import_directory_ends_with_its_null_entry() {
+    let dir = scratch("incremental-idata");
+    std::fs::write(dir.join("x.obj"), object(&[0xC3], &[], &[Sym("f", 1)])).unwrap();
+    run(
+        &dir,
+        &["/NODEFAULTLIB", "/NOENTRY", "/DLL", "/EXPORT:f", "x.obj"],
+    )
+    .expect("the DLL links");
+    std::fs::rename(dir.join("out.lib"), dir.join("x.lib")).unwrap();
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4)], // REL32 to __imp_f
+        &[Sym("main", 1), Sym("__imp_f", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/TURBONOP:incremental",
+            "main.obj",
+            "x.lib",
+        ],
+    )
+    .expect("links");
+    let idata: Vec<(String, u32)> = section_characteristics(&image)
+        .into_iter()
+        .filter(|s| s.0 == ".idata")
+        .collect();
+    assert_eq!(idata, [(".idata".to_owned(), 0xC000_0040)]);
+    let (rva, size) = directory(&image, 1);
+    assert_eq!(size, 2 * 20, "x.dll's entry and the null one");
+    assert_eq!(at_rva(&image, rva + 20, 20), [0; 20], "the null entry");
+    assert_eq!(
+        import_names(&image),
+        [("out.img".to_owned(), vec!["f".to_owned()])]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An incremental link's contributions carry their sections' CRCs as a
 /// full link's do (an incremental link folds nothing: the CRC-32 of each
 /// one's bytes), and a patch relink works out a changed section's afresh.

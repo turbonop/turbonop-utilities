@@ -941,12 +941,35 @@ pub fn types_of(
             if copied.get(f).copied().unwrap_or(false) {
                 return (merge::ObjectRecords::default(), header);
             }
+            // (With clang's hashes of them, if it has them: not hashed
+            // again.)
             let types = find(b".debug$T")
-                .map(|s| merge::ObjectRecords::of_section(s.data))
+                .map(|s| {
+                    let records = merge::ObjectRecords::of_section(s.data);
+                    match find(b".debug$H") {
+                        Some(h) => records.with_global_hashes(h.data),
+                        None => records,
+                    }
+                })
                 .unwrap_or_default();
             (types, header)
         });
     lap("type sources: records found");
+    // (The merge's hash: clang's, for a link whose objects' records mostly
+    // came with theirs (`.debug$H`), and that keeps nothing for a next
+    // link (whose kept hashes are ours); else ours, faster to make.)
+    let hashing = if ilk.is_none() && last_pdb.is_none() {
+        let (with, without) = records.iter().fold((0usize, 0usize), |(w, wo), (t, _)| {
+            if t.has_global_hashes() {
+                (w + t.len(), wo)
+            } else {
+                (w, wo + t.len())
+            }
+        });
+        merge::TypeHash::for_records(with, without)
+    } else {
+        merge::TypeHash::Folded
+    };
     for (_, p) in &records {
         if !p.is_empty() {
             let recs = p.clone();
@@ -988,10 +1011,17 @@ pub fn types_of(
             if let Some(h) = cached.get(&keys[i]) {
                 return Some((h.clone(), false));
             }
-            let early = ahead.lock().ok().and_then(|m| m.get(&sigs[i]).cloned());
+            // (Those hashed early are ours.)
+            let early = ahead
+                .lock()
+                .ok()
+                .filter(|_| hashing == merge::TypeHash::Folded)
+                .and_then(|m| m.get(&sigs[i]).cloned());
             match early {
                 Some(h) => Some((h, true)),
-                None => merge::hash_records(&pch[&sigs[i]]).ok().map(|h| (h, true)),
+                None => merge::hash_records(&pch[&sigs[i]], hashing)
+                    .ok()
+                    .map(|h| (h, true)),
             }
         });
     if let Some(side) = &cache_side
@@ -1110,7 +1140,8 @@ pub fn types_of(
                 let fixed = kept
                     .filter(|_| indices_kept)
                     .map_or([Vec::new(), Vec::new()], |k| k.indices.clone());
-                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed) {
+                match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed, hashing)
+                {
                     Some((p, Ok(all_hashes))) => (
                         Ok((path, SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)))),
                         Some((key, now.with_hashes(all_hashes))),
@@ -1292,7 +1323,12 @@ pub fn types_of(
             let prefix = &all[..count.min(all.len())];
             // (The header's own source: its records alone.)
             if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
-                return Some(merge::Prehashed::with_prefix(own, prefix, Vec::new()));
+                return Some(merge::Prehashed::with_prefix(
+                    own,
+                    prefix,
+                    Vec::new(),
+                    hashing,
+                ));
             }
             // (A user of a header merged once: the header's records not
             // copied, one list for all its users.)
@@ -1306,6 +1342,7 @@ pub fn types_of(
                     own,
                     prefix,
                     from,
+                    hashing,
                 ));
             }
             // (Else its header's records, then its own.)
@@ -1317,6 +1354,7 @@ pub fn types_of(
                 recs,
                 prefix,
                 fixed_for(sig, count).unwrap_or_default(),
+                hashing,
             ))
         },
     );
@@ -1327,7 +1365,7 @@ pub fn types_of(
         }
     }
     lap("type sources");
-    let prepared = merge::prepare_inputs(sources);
+    let prepared = merge::prepare_inputs(sources, hashing);
     lap("types numbered");
     TypeWork {
         types,
@@ -1500,7 +1538,8 @@ fn natvis_sources(
 
 /// The type (`types`) and id (`ids`) indices, as `map` renumbers them, that
 /// a debug subsection (`kind`, `data`) holds: its symbols' and its inlinee
-/// lines'.
+/// lines'. (Not a simple type's, below 0x1000: no record, never a root;
+/// most of a function's locals'.)
 fn index_refs(
     kind: u32,
     data: &[u8],
@@ -1528,6 +1567,9 @@ fn index_refs(
                         continue;
                     };
                     let ti = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    if ti < 0x1000 {
+                        continue;
+                    }
                     let g = map.map(ti, r.id);
                     if r.id { ids.push(g) } else { types.push(g) }
                 }
@@ -1539,7 +1581,9 @@ fn index_refs(
             let mut at = 4usize;
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-                ids.push(map.map(ti, true));
+                if ti >= 0x1000 {
+                    ids.push(map.map(ti, true));
+                }
                 at += 12;
                 if extra && at + 4 <= data.len() {
                     let k = u32::from_le_bytes(data[at..at + 4].try_into().expect("4")) as usize;

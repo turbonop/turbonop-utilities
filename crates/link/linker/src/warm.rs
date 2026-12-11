@@ -89,8 +89,10 @@ impl Warm {
                             let Some(sig) = crate::pdb::header_signature(&recs) else {
                                 continue;
                             };
-                            if let Ok(h) = turbonop_pdb_write::merge::hash_records(&recs)
-                                && let Ok(mut m) = headers.lock()
+                            if let Ok(h) = turbonop_pdb_write::merge::hash_records(
+                                &recs,
+                                turbonop_pdb_write::merge::TypeHash::Folded,
+                            ) && let Ok(mut m) = headers.lock()
                             {
                                 m.insert(sig, h);
                             }

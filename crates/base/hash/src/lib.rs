@@ -249,6 +249,11 @@ impl<'a, V> Names<'a, V> {
     pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &V)> {
         self.table.iter().map(|e| (e.1, &e.2))
     }
+
+    /// The names, each with its hash ([`name_hash`]) and value, in no order.
+    pub fn iter_hashed(&self) -> impl Iterator<Item = (u32, &'a [u8], &V)> {
+        self.table.iter().map(|e| (e.0, e.1, &e.2))
+    }
 }
 
 impl<V> std::ops::Index<&[u8]> for Names<'_, V> {

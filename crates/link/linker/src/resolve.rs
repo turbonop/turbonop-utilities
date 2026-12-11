@@ -1919,6 +1919,24 @@ impl Linker {
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
                 self.walks += 1;
+                // (A small library's first walk: its names found among the
+                // link's, rather than every pending name looked for in it:
+                // what it has of them is the same.)
+                if self.libraries[lib].looked_upto == 0
+                    && self.libraries[lib].index.built.len() * 4 < self.pending.len()
+                {
+                    let mut found: Vec<(u32, u64)> = self.libraries[lib]
+                        .index
+                        .built
+                        .iter_hashed()
+                        .filter_map(|(h, name, &m)| self.names.get_hashed(h, name).map(|&g| (g, m)))
+                        .collect();
+                    self.walk_lookups += self.libraries[lib].index.built.len();
+                    found.sort_unstable();
+                    let library = &mut self.libraries[lib];
+                    library.found = found;
+                    library.looked_upto = crate::n32(self.globals.len());
+                }
                 // Each pending name's member, if the library has it: looked
                 // up once (the walk takes them from here); not again for a
                 // name its last walk looked up. (Not on other cores: a

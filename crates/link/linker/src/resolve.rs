@@ -1868,13 +1868,8 @@ impl Linker {
                 // Members are parsed ahead, on the other threads, while the
                 // walk goes on: all the list needs now, then what each
                 // parsed member's undefined symbols lead to in the library.
-                // (Which are still wanted found on every core.)
                 let mut pending = std::mem::take(&mut self.pending);
-                let globals = &self.globals;
-                let keep =
-                    turbonop_par::map(&pending, 1 << 14, |&g| Self::wanted(&globals[g as usize]));
-                let mut k = keep.iter();
-                pending.retain(|_| k.next().copied().unwrap_or(false));
+                pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
                 self.pending = pending;
                 // (Searched for the first time, a name wanted (not only
                 // one the link looks for itself, `_load_config_used`): its
@@ -1909,15 +1904,19 @@ impl Linker {
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
                 // Each pending name's member, if the library has it: looked
-                // up on every core, once (the walk takes them from here).
+                // up once (the walk takes them from here). (Not on other
+                // cores: a library's walk is short, and threads started for
+                // each one cost more than the lookups.)
                 let members: Vec<Option<u64>> = {
                     let index = &self.libraries[lib].index.built;
-                    let (globals, hashes) = (&self.globals, &self.hashes);
-                    turbonop_par::map(&self.pending, 1 << 14, |&g| {
-                        index
-                            .get_hashed(hashes[g as usize], globals[g as usize].name)
-                            .copied()
-                    })
+                    self.pending
+                        .iter()
+                        .map(|&g| {
+                            index
+                                .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                                .copied()
+                        })
+                        .collect()
                 };
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];

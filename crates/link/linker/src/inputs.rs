@@ -19,6 +19,20 @@ pub fn quiesce() {
     crate::warm::join_all();
 }
 
+/// Begins giving the inputs back (on threads of their own), once the link
+/// reads none of them again: [`exit_given_back`] waits for them.
+///
+/// # Safety
+///
+/// Nothing reads an input's bytes after this, on any thread (threads
+/// that might are joined first, as by [`quiesce`]).
+#[allow(unsafe_code, reason = "the inputs' mappings given up early")]
+pub unsafe fn give_back_early() {
+    quiesce();
+    // SAFETY: the caller's promise; the threads that read inputs joined.
+    unsafe { turbonop_mmap::release_all_in_background() };
+}
+
 /// Ends the process with `code`, the link done: its inputs given back first
 /// (unmapped and closed, so that a build may rewrite them as soon as it
 /// hears), then `mark` written to its output and error output (the sign a

@@ -636,7 +636,7 @@ impl Unpacked {
             return true;
         }
         for (s, o) in specs.iter().zip(self.operands.iter()) {
-            if !kind_fits(s.loc, o) {
+            if !kind_fits(s.loc, o) || !class_fits(s.loc, o) {
                 return true;
             }
             if matches!(
@@ -716,6 +716,30 @@ fn kind_fits(loc: Loc, o: &MachineOperand) -> bool {
         ),
         M::Target(_) => matches!(loc, Loc::Rel | Loc::Abs64),
         M::Far { .. } => loc == Loc::FarPtr,
+    }
+}
+
+/// Whether an operand of this kind can be at `loc` as far as its
+/// register class (or a `moffs`'s lack of registers) goes.
+fn class_fits(loc: Loc, o: &MachineOperand) -> bool {
+    use MachineOperand as M;
+    let class = |class: RegisterClass, count: u8| match o {
+        M::Register(r) => class_index(*r, class, count).is_ok(),
+        _ => true,
+    };
+    match loc {
+        Loc::SegReg => class(RegisterClass::Segment, 6),
+        Loc::CrReg => class(RegisterClass::Control, 16),
+        Loc::DrReg => class(RegisterClass::Debug, 16),
+        Loc::TrReg => class(RegisterClass::Test, 8),
+        Loc::KReg | Loc::KRm | Loc::KRmReg | Loc::KVvvv => class(RegisterClass::Mask, 8),
+        Loc::TmmReg | Loc::TmmRmReg | Loc::TmmVvvv => class(RegisterClass::Tmm, 8),
+        Loc::BndReg | Loc::BndRm => class(RegisterClass::Bound, 4),
+        Loc::Moffs => match o {
+            M::Memory(mo) => mo.base.is_none() && mo.index.is_none() && mo.broadcast == 0,
+            _ => true,
+        },
+        _ => true,
     }
 }
 
@@ -973,6 +997,28 @@ impl X86 {
         values: &Values,
         place: u64,
     ) -> Result<(Encoded, Plan), EncodeError> {
+        // (Forms of the other mode, or that the CPU lacks, can't take
+        // them: past them first; but where none can, their errors are
+        // among the error's.)
+        let (result, passed) = self.select_forms(m, u, values, place, true);
+        if result.is_err() && passed {
+            return self.select_forms(m, u, values, place, false).0;
+        }
+        result
+    }
+
+    /// `select`, past forms of the other mode or that the CPU lacks if
+    /// `past_unsupported`; and whether it passed any.
+    fn select_forms(
+        &self,
+        m: &MachineInstruction,
+        u: &Unpacked,
+        values: &Values,
+        place: u64,
+        past_unsupported: bool,
+    ) -> (Result<(Encoded, Plan), EncodeError>, bool) {
+        let mut passed = false;
+        let is64 = self.mode == Mode::Bits64;
         let mut error = EncodeError::InvalidOperands;
         // Each form that takes the operands, by how it ranks: (a
         // reference in an immediate prefers the widest field: an address
@@ -983,6 +1029,16 @@ impl X86 {
         let mut best: Option<(Rank, Plan)> = None;
         for (order, form) in forms(m.mnemonic()).enumerate() {
             if u.rules_out(form) {
+                continue;
+            }
+            if past_unsupported
+                && ENTRIES.get(usize::from(form)).is_some_and(|e| {
+                    (e.mode == 1 && !is64)
+                        || (e.mode == 2 && is64)
+                        || !self.config.allows_some_variant(e)
+                })
+            {
+                passed = true;
                 continue;
             }
             let plan = match self.fit(m, u, form, values, None) {
@@ -1039,11 +1095,11 @@ impl X86 {
                 if let Ok(e) = emit(&plan, &u.numbers, values, place)
                     && self.verify(m, u, &plan, &e, place)
                 {
-                    return Ok((e, plan));
+                    return (Ok((e, plan)), passed);
                 }
             }
         }
-        Err(error)
+        (Err(error), passed)
     }
 
     /// Whether `e`, `plan`'s encoding of `m` at `place`, decodes to the

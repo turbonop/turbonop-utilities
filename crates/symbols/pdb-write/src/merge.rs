@@ -1159,6 +1159,20 @@ fn number(
     lap("shards");
     // 4. The winners in order, types and ids apart; their new indices.
     let is_id = |&(s, t, i): &Place| table(s as usize, t).flags_at(i as usize) & ID != 0;
+    // (Where each source's winners start in each shard's, found in one
+    // pass over each: not searched for, source by source.)
+    let source_starts: Vec<Vec<u32>> = turbonop_par::map_range(SHARDS, 1, |k| {
+        let w = &shards[k].winners;
+        let mut starts = Vec::with_capacity(sources.len() + 1);
+        let mut i = 0usize;
+        for s in 0..=sources.len() {
+            while i < w.len() && (w[i].0 as usize) < s {
+                i += 1;
+            }
+            starts.push(crate::n32(i));
+        }
+        starts
+    });
     // Each shard's winners are in source order: each source gathers its
     // own from every shard, in parallel, and puts them in record order:
     // each one placed by its record's index (no sort: one source can hold
@@ -1175,8 +1189,10 @@ fn number(
         let mut at = [vec![NONE; a.len() - skip[0]], vec![NONE; b.len() - skip[1]]];
         for (k, sh) in shards.iter().enumerate() {
             let w = &sh.winners;
-            let from = w.partition_point(|p| p.0 < s32);
-            let to = w.partition_point(|p| p.0 <= s32);
+            let (from, to) = (
+                source_starts[k][s] as usize,
+                source_starts[k][s + 1] as usize,
+            );
             for (slot, p) in w[from..to].iter().enumerate() {
                 let t = usize::from(p.1);
                 at[t][p.2 as usize - skip[t]] = (crate::n32(k), crate::n32(from + slot));

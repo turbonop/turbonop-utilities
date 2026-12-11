@@ -301,7 +301,7 @@ pub struct Layout {
     pub delay_name_offsets: Map<u32, u32>,
     /// `/OPT:ICF`'s folds: each folded section (file, section) and the one
     /// it folded into (for the map's names in them).
-    pub folded: Map<(u32, u32), (u32, u32)>,
+    pub folded: crate::icf::Folds,
     /// `/GUARD:CF`'s tables' entries.
     pub guard: crate::guard::Tables,
     /// x86's SafeSEH handlers (each a chunk and an offset in it, in no
@@ -547,12 +547,7 @@ impl MarkGraph {
     }
 }
 
-fn mark(
-    r: &Resolved,
-    graph: &MarkGraph,
-    roots: &[u32],
-    folded: &Map<(u32, u32), (u32, u32)>,
-) -> Live {
+fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Folds) -> Live {
     use std::sync::atomic::{AtomicBool, Ordering};
     let gc = r.config.gc_sections();
     let n = r.files.len();
@@ -568,7 +563,7 @@ fn mark(
     if !folded.is_empty() {
         redirect = (0..crate::n32(total)).collect();
         let e = eligible.to_mut();
-        for (&(f, s), &(lf, ls)) in folded {
+        for ((f, s), (lf, ls)) in folded.iter() {
             let i = base[f as usize] + s as usize;
             redirect[i] = crate::n32(base[lf as usize] + ls as usize);
             e[i] = false;
@@ -776,15 +771,12 @@ pub fn layout(
     };
     let graph = MarkGraph::new(r);
     note("mark's graph");
-    let mut live = mark(r, &graph, roots, &Map::default());
+    let mut live = mark(r, &graph, roots, &crate::icf::Folds::default());
     note("mark");
     // /OPT:ICF: each folded section's leader (which comes before it); then
     // the mark again, without the folded copies (what only they referred
     // to isn't kept, as link.exe doesn't keep it).
-    let crate::icf::Folds {
-        folded,
-        leaders: class_align,
-    } = if config.icf() {
+    let folded = if config.icf() {
         let f = crate::icf::fold(r, &live.sections);
         note("ICF");
         f
@@ -908,7 +900,7 @@ pub fn layout(
         let mut fates = Vec::new();
         for (s, sec) in object.sections.iter().enumerate() {
             let key = (crate::n32(f), crate::n32(s));
-            if folded.contains_key(&key) {
+            if folded.contains(key.0, key.1) {
                 // Folded: its symbols are its leader's (once every file's
                 // chunks are known: the leader may come later). Its group
                 // stays, as a discarded section's does (all of .text$yd
@@ -941,8 +933,8 @@ pub fn layout(
                 continue;
             }
             if let Some((Selection::Associative(parent), _)) = sec.comdat
-                && folded.contains_key(&(key.0, parent))
-                && !class_align.contains_key(&key)
+                && folded.contains(key.0, parent)
+                && folded.leader_align(key.0, key.1).is_none()
             {
                 // A folded section's unwind data goes with it (unless other
                 // copies' unwind data was folded into it).
@@ -950,7 +942,7 @@ pub fn layout(
             }
             if !folded.is_empty()
                 && sec.name == b".pdata"
-                && pdata_function(r, f, s).is_some_and(|t| folded.contains_key(&t))
+                && pdata_function(r, f, s).is_some_and(|t| folded.contains(t.0, t.1))
             {
                 // The .pdata of a function folded into another (a C++
                 // funclet, .text$x, whose parent isn't folded): link.exe
@@ -959,7 +951,7 @@ pub fn layout(
             }
             let align = sec
                 .alignment()
-                .max(class_align.get(&key).copied().unwrap_or(1));
+                .max(folded.leader_align(key.0, key.1).unwrap_or(1));
             fates.push(Fate::Chunk(
                 crate::n32(s),
                 align,
@@ -1266,7 +1258,7 @@ pub fn layout(
     }
     note("chunks: inputs'");
     // The folded sections: each one's chunk is its leader's.
-    for (&(f, s), &(lf, ls)) in &folded {
+    for ((f, s), (lf, ls)) in folded.iter() {
         let c = section_chunks[lf as usize][ls as usize];
         section_chunks[f as usize][s as usize] = c;
     }

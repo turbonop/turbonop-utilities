@@ -1082,7 +1082,7 @@ impl Image<'_> {
         if let Some(c) = own(f, s) {
             return Some(c);
         }
-        if let Some(&(lf, ls)) = self.l.folded.get(&(f, s)) {
+        if let Some((lf, ls)) = self.l.folded.get(f, s) {
             return own(lf, ls);
         }
         // An associative section of a folded function: the leader's
@@ -1094,7 +1094,7 @@ impl Image<'_> {
         let Some((Selection::Associative(parent), _)) = sec.comdat else {
             return None;
         };
-        let &(lf, lp) = self.l.folded.get(&(f, parent))?;
+        let (lf, lp) = self.l.folded.get(f, parent)?;
         let kids = |file: u32, parent: u32, name: &[u8]| -> Vec<u32> {
             match &self.r.files[file as usize].kind {
                 FileKind::Object { object, .. } => (0..crate::n32(object.sections.len()))

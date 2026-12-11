@@ -1540,7 +1540,15 @@ pub fn layout(
                 _ => None,
             });
     if !dlls.is_empty() {
-        let data = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
+        // (Merged into `.rdata`, the tables take its characteristics. Kept
+        // apart, as the incremental layout keeps them, they take the null
+        // import descriptor's, as the import libraries' own tables have
+        // them: with other characteristics its `.idata$3` would be a section
+        // of its own, and the directory would have no null entry after it.)
+        let data = match null_descriptor {
+            Some((_, chars)) if output_section(b".idata$2", config) == b".idata" => chars,
+            _ => scn::CNT_INITIALIZED_DATA | scn::MEM_READ,
+        };
         // (In the incremental layout, null slots after each DLL's entries:
         // room for the imports a patch adds; the loader stops at the first
         // null.)

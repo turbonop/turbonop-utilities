@@ -187,6 +187,12 @@ pub struct PartWriter {
     part: usize,
 }
 
+/// The most parts written at once: a disk is as busy with these (16 of
+/// 8 MB: chrome.dll's 6.7 GB PDB in 1.95 s on 16, as on 128), and more
+/// only contend in the drivers below (BitLocker's, 7.7 s of the system's
+/// processors spinning for a lock with 128).
+const MOST_WRITERS: usize = 16;
+
 /// The alignment of an unbuffered write's offset, length and buffer: a
 /// page's, a multiple of every disk's sector.
 const UNBUFFERED_ALIGN: usize = 4096;
@@ -243,6 +249,7 @@ impl PartWriter {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let workers = std::thread::available_parallelism()
             .map_or(8, std::num::NonZero::get)
+            .min(MOST_WRITERS)
             .min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
         std::thread::scope(|s| {
@@ -311,6 +318,7 @@ impl PartWriter {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let workers = std::thread::available_parallelism()
             .map_or(8, std::num::NonZero::get)
+            .min(MOST_WRITERS)
             .min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
         let work = || -> io::Result<()> {

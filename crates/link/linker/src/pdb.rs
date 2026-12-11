@@ -586,14 +586,15 @@ fn finish_module(
 
 /// A module built afresh from its object's debug information (`d`): its
 /// symbols' and subsections' type indices renumbered by `map` (ids'
-/// function types by `func_type`), as module `m`; its globals filtered by
-/// `filtered`.
+/// function types by `func_type`), as module `m`; its typedefs among the
+/// globals kept where `typedef_kept` says (filtered as they are added: no
+/// copy of them all after).
 fn module_built(
     d: &ObjectDebug,
     map: &IndexMap,
     func_type: &(dyn Fn(u32) -> u32 + Sync),
     m: u16,
-    filtered: &dyn Fn(&[u8]) -> Vec<u8>,
+    typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
     let mut stream = ModuleStream::default();
     let mut strings = Vec::new();
@@ -601,18 +602,21 @@ fn module_built(
     let mut frames = Vec::new();
     let remap = |ti: u32, id: bool| map.map(ti, id);
     // (The stream's room made once: the records grow only by their padding,
-    // the subsections by their headers and padding.)
+    // and leave for the globals (on chrome.dll, 2.5 of 3.8 GB stay; the
+    // globals kept, 0.7 GB, are under a quarter in most modules); the
+    // subsections grow by their headers and padding.)
     let (mut symbols, mut c13) = (0usize, 0usize);
     for (kind, _, range) in &d.subsections {
         match *kind {
-            sub::SYMBOLS => symbols += range.len() + range.len() / 8,
+            sub::SYMBOLS => symbols += range.len(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS | sub::INLINEE_LINES => {
                 c13 += range.len() + 12;
             }
             _ => {}
         }
     }
-    stream.reserve(symbols, c13);
+    stream.reserve(symbols + symbols / 64, c13);
+    stream.globals.reserve(symbols / 4);
     for (kind, s, range) in &d.subsections {
         let (kind, (section, patches)) = (*kind, &d.sections[*s]);
         let data = &section[range.clone()];
@@ -638,6 +642,7 @@ fn module_built(
                 &remap,
                 &func_type,
                 m,
+                typedef_kept,
             ),
             sub::STRINGS if strings.is_empty() => strings = patched().into_owned(),
             sub::CHECKSUMS if checksums.is_empty() => checksums = patched().into_owned(),
@@ -677,7 +682,6 @@ fn module_built(
             _ => {}
         }
     }
-    stream.globals = filtered(&stream.globals);
     Built {
         stream,
         strings,
@@ -2290,7 +2294,9 @@ pub fn build(
             });
         }
         let d = debug[f].as_ref()?;
-        Some(module_built(d, map_of(f), &func_type, m, &filtered))
+        Some(module_built(d, map_of(f), &func_type, m, &|g| {
+            lookups.wanted(g)
+        }))
     });
 
     lap("modules");
@@ -3503,7 +3509,6 @@ pub fn build_patch(
     let msf = last.msf();
     let lookups = TypeLookups::new(&merged, Some(msf));
     let func_type = |id: u32| lookups.func_type(id);
-    let filtered = |buffer: &[u8]| lookups.filtered(buffer);
     let none = IndexMap::default();
     // The last PDB's modules, by key.
     let by_key: turbonop_hash::Map<(Vec<u8>, Vec<u8>), usize> = dbi
@@ -3657,7 +3662,7 @@ pub fn build_patch(
             Types::Source(s) | Types::Server(s) => &merged.maps[s],
             Types::None => &none,
         };
-        let mut b = module_built(&d, map, &func_type, m, &filtered);
+        let mut b = module_built(&d, map, &func_type, m, &|g| lookups.wanted(g));
         let mut info = ModuleInfo {
             name,
             obj,

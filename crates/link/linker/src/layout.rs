@@ -596,9 +596,18 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     // Section `i`'s file, by its number.
     let file_of = |i: usize| base.partition_point(|&b| b <= i) - 1;
     // Claims section `i` if it can be in the image and isn't yet live.
+    // (Read first: most are live already, and a read leaves the line
+    // shared where a swap takes it from every other core: a section
+    // everything refers to was taken back and forth by all of them.)
     let claim = |i: usize| {
         let i = redirect(i);
-        eligible[i] && !live[i].swap(true, Ordering::Relaxed)
+        eligible[i] && !live[i].load(Ordering::Relaxed) && !live[i].swap(true, Ordering::Relaxed)
+    };
+    // Sets `flag` (read first, as `claim`).
+    let set = |flag: &AtomicBool| {
+        if !flag.load(Ordering::Relaxed) {
+            flag.store(true, Ordering::Relaxed);
+        }
     };
     // What global `g` keeps: a section (pushed to `next` if newly
     // claimed), a common, an import.
@@ -621,12 +630,12 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
                     return;
                 }
                 Def::ImportAddress(f) => {
-                    imports[f as usize].store(true, Ordering::Relaxed);
+                    set(&imports[f as usize]);
                     return;
                 }
                 Def::ImportThunk(f) => {
-                    imports[f as usize].store(true, Ordering::Relaxed);
-                    thunks[f as usize].store(true, Ordering::Relaxed);
+                    set(&imports[f as usize]);
+                    set(&thunks[f as usize]);
                     return;
                 }
                 _ => return,

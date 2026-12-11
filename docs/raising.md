@@ -538,7 +538,8 @@ In order. Each step is a PR, merged after green CI.
   (link.exe's PDBs differ from run to run even from the same objects.)
   Throughput, x64 MSVC + UCRT (607 MiB, 8 threads): raise 22 MB/s,
   lower 27 MB/s; x86's encoder and decoder (about 5 µs an instruction
-  each) are most of it. The `raise` fuzz target replays its seeds
+  each) were most of it. With the encoder's replay (2026-12-10, see
+  isa-encoding.md): raise 193–328 MB/s, raise and lower 172–267 MB/s. The `raise` fuzz target replays its seeds
   clean.
 
 **As built, 8.3** (the encoders; the regenerated-metadata check comes

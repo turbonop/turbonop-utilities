@@ -22,6 +22,8 @@ pub struct ModuleStream {
     pub globals: Vec<u8>,
     /// Open scopes: each one's record offset (in the stream).
     scopes: Vec<u32>,
+    /// Each S_FILESTATIC's record offset (in the stream), in order.
+    file_statics: Vec<u32>,
     /// Kinds seen that are neither known to have no index fields nor
     /// known to have them (left as they were).
     pub unknown_kinds: Vec<u16>,
@@ -80,20 +82,12 @@ impl ModuleStream {
     /// Rewrites each S_FILESTATIC's module file name (an offset into the
     /// object's string table) by `f` (to the PDB's `/names`).
     pub fn remap_file_statics(&mut self, f: &mut dyn FnMut(u32) -> u32) {
-        let mut at = 4usize;
-        while at + 4 <= self.symbols.len() {
-            let len = usize::from(u16_at(&self.symbols, at));
-            if len < 2 {
-                break;
-            }
-            let kind = u16_at(&self.symbols, at + 2);
-            // S_FILESTATIC: type, the file name's offset, flags, name.
-            if kind == 0x1153 && at + 12 <= self.symbols.len() {
-                let field = &mut self.symbols[at + 8..at + 12];
-                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
-                field.copy_from_slice(&f(old).to_le_bytes());
-            }
-            at += 2 + len;
+        // S_FILESTATIC: type, the file name's offset, flags, name. (Each
+        // one's offset kept as it was added: at least 12 bytes there.)
+        for &at in &self.file_statics {
+            let field = &mut self.symbols[at as usize + 8..at as usize + 12];
+            let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+            field.copy_from_slice(&f(old).to_le_bytes());
         }
     }
 
@@ -225,6 +219,9 @@ impl ModuleStream {
             {
                 put32(&mut self.symbols, open as usize + 8, offset);
             }
+            if kind == S_FILESTATIC && rec.len() >= 12 {
+                self.file_statics.push(offset);
+            }
             self.symbols.extend_from_slice(&rec);
         }
     }
@@ -244,6 +241,9 @@ impl ModuleStream {
     pub fn add_record(&mut self, kind: u16, body: &[u8]) {
         let n = (4 + body.len()).next_multiple_of(4);
         let l = u16::try_from(n - 2).expect("small");
+        if kind == S_FILESTATIC && n >= 12 {
+            self.file_statics.push(self.next());
+        }
         self.started().extend_from_slice(&l.to_le_bytes());
         self.symbols.extend_from_slice(&kind.to_le_bytes());
         self.symbols.extend_from_slice(body);

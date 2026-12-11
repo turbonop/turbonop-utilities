@@ -2065,14 +2065,17 @@ pub fn build(
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut gsi_modules: Vec<GsiModule> = Vec::new();
     let mut unknown = Vec::new();
+    // (Each module's names, made on every core: their full paths.)
+    let mut keys: Vec<Option<(Vec<u8>, Vec<u8>)>> = turbonop_par::map_range(built.len(), 64, |f| {
+        (module_of[f].is_some() && lead[f] == f).then(|| module_key(&r.files[f].name))
+    });
     for (f, b) in built.into_iter().enumerate() {
         let Some(m) = module_of[f] else { continue };
         // (A merged module's other objects: in its lead's.)
         if lead[f] != f {
             continue;
         }
-        let file = &r.files[f];
-        let (module_name, obj_name) = module_key(&file.name);
+        let (module_name, obj_name) = keys[f].take().expect("a module's names");
         let mut info = ModuleInfo {
             name: module_name,
             obj: obj_name,

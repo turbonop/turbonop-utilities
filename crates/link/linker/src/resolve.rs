@@ -2662,10 +2662,12 @@ pub fn resolve_with(
         forced: false,
         wrong_machine: Vec::new(),
     };
-    // (A PDB's: its objects' type records touched as they load, while
-    // resolution leaves most processors idle.)
+    // (A PDB's: its objects' type and symbol records touched as they load,
+    // while resolution leaves most processors idle. On 2 threads: faults
+    // on more contend in the kernel, with resolution's own too; chrome.dll
+    // took 255 s of CPU with 8, 240 with 4, 234 with 2, 242 with 1.)
     if l.config.debug != crate::config::Debug::None {
-        l.warm = Some(crate::warm::Warm::start(1));
+        l.warm = Some(crate::warm::Warm::start(2));
     }
     let mut times = Vec::new();
     let mut lap = std::time::Instant::now();

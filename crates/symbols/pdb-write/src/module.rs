@@ -88,6 +88,20 @@ impl ModuleStream {
         func_type: &dyn Fn(u32) -> u32,
         module: u16,
     ) {
+        self.add_symbols_patched(data, &|_, _| {}, map, func_type, module);
+    }
+
+    /// [`Self::add_symbols`], each record's copy first patched by `patch`
+    /// (given its offset in `data`): relocated, as the records are read
+    /// from an object's section and its relocations.
+    pub fn add_symbols_patched(
+        &mut self,
+        data: &[u8],
+        patch: &dyn Fn(usize, &mut [u8]),
+        map: &dyn Fn(u32, bool) -> u32,
+        func_type: &dyn Fn(u32) -> u32,
+        module: u16,
+    ) {
         let mut at = 0usize;
         let mut refs: Vec<Ref> = Vec::new();
         while at + 4 <= data.len() {
@@ -98,6 +112,7 @@ impl ModuleStream {
             }
             let kind = u16_at(data, at + 2);
             let mut rec = data[at..end].to_vec();
+            patch(at, &mut rec);
             at = end;
             // Renumbered.
             refs.clear();

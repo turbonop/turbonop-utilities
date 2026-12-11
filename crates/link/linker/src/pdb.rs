@@ -18,7 +18,8 @@ use turbonop_pdb_write::{Input, StringTable};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::{Object, Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, IdataPiece, Resolved};
-use crate::write::Image;
+use crate::write::{Image, Patches};
+use std::borrow::Cow;
 
 /// The PDB's path: `/PDB`, or the output's with `.pdb`.
 pub fn pdb_path(r: &Resolved, out: &Path) -> PathBuf {
@@ -62,26 +63,30 @@ fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool
 
 /// An object's debug information: its `.debug$S` sections the link keeps
 /// (`placed`: whether a section is in the image), each relocated
-/// (`relocated`), and their subsections; and its kept `.debug$F` sections'
-/// FPO records (x86's), relocated.
+/// (`relocated`: its bytes, and patches that relocate them), and their
+/// subsections; and its kept `.debug$F` sections' FPO records (x86's),
+/// relocated.
 fn object_debug(
     object: &Object,
     placed: &dyn Fn(usize) -> bool,
-    relocated: &dyn Fn(usize) -> Vec<u8>,
+    relocated: &dyn Fn(usize) -> (Cow<'static, [u8]>, Patches),
 ) -> ObjectDebug {
     let mut subs = Vec::new();
     let mut sections = Vec::new();
     let mut fpo = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
         if sec.name == b".debug$F" && kept_debug(object, placed, s) {
-            let relocated = relocated(s);
-            fpo.extend(relocated.as_chunks::<16>().0.iter().flatten());
+            let (data, patches) = relocated(s);
+            let mut data = data.into_owned();
+            patches.apply(0, &mut data);
+            fpo.extend(data.as_chunks::<16>().0.iter().flatten());
         } else if sec.name == b".debug$S" && kept_debug(object, placed, s) {
-            // (The subsections are ranges of it, not copies.)
+            // (The subsections are ranges of it, not copies; relocations
+            // change none of their kinds or lengths.)
             let relocated = relocated(s);
             let at = sections.len();
             subs.extend(
-                subsections(&relocated)
+                subsections(&relocated.0)
                     .into_iter()
                     .map(|(kind, range)| (kind, at, range)),
             );
@@ -606,16 +611,35 @@ fn module_built(
     let mut checksums = Vec::new();
     let mut frames = Vec::new();
     let remap = |ti: u32, id: bool| map.map(ti, id);
-    for (kind, data) in d.subs() {
+    for (kind, s, range) in &d.subsections {
+        let (kind, (section, patches)) = (*kind, &d.sections[*s]);
+        let data = &section[range.clone()];
+        // (The subsection relocated: patched, as a copy, where any patch
+        // falls in it.)
+        let patched = || -> Cow<'_, [u8]> {
+            if patches.any_in(range.clone()) {
+                let mut v = data.to_vec();
+                patches.apply(range.start, &mut v);
+                Cow::Owned(v)
+            } else {
+                Cow::Borrowed(data)
+            }
+        };
         match kind {
-            sub::SYMBOLS => stream.add_symbols(data, &remap, &func_type, m),
-            sub::STRINGS if strings.is_empty() => strings = data.to_vec(),
-            sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
+            sub::SYMBOLS => stream.add_symbols_patched(
+                data,
+                &|at, rec| patches.apply(range.start + at, rec),
+                &remap,
+                &func_type,
+                m,
+            ),
+            sub::STRINGS if strings.is_empty() => strings = patched().into_owned(),
+            sub::CHECKSUMS if checksums.is_empty() => checksums = patched().into_owned(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
-                stream.add_subsection(kind, data);
+                stream.add_subsection(kind, &patched());
             }
             sub::INLINEE_LINES => {
-                let mut v = data.to_vec();
+                let mut v = patched().into_owned();
                 if v.len() >= 4 {
                     let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
                     let mut at = 4usize;
@@ -636,6 +660,7 @@ fn module_built(
             // then FRAMEDATA records (32 bytes) whose start is relative to
             // it; the records, at their addresses.
             sub::FRAMEDATA if data.len() >= 4 => {
+                let data = patched();
                 let base = u32::from_le_bytes(data[0..4].try_into().expect("4"));
                 for rec in data[4..].as_chunks::<32>().0 {
                     let start = u32::from_le_bytes(rec[0..4].try_into().expect("4"));
@@ -659,11 +684,11 @@ fn module_built(
     }
 }
 
-/// What one object gives the PDB, read in parallel: its relocated
-/// subsections.
+/// What one object gives the PDB, read in parallel: its subsections, and
+/// the patches that relocate them.
 struct ObjectDebug {
-    /// The relocated sections.
-    sections: Vec<Vec<u8>>,
+    /// The sections: each its bytes and the patches that relocate them.
+    sections: Vec<(Cow<'static, [u8]>, Patches)>,
     /// Each subsection: its kind, its section, where it is in that.
     subsections: Vec<(u32, usize, std::ops::Range<usize>)>,
     /// FPO records (`FPO_DATA`, 16 bytes each) from `.debug$F`, relocated.
@@ -671,11 +696,12 @@ struct ObjectDebug {
 }
 
 impl ObjectDebug {
-    /// The subsections, in order: (kind, data).
+    /// The subsections, in order: (kind, data), not relocated (their
+    /// type indices as they were).
     fn subs(&self) -> impl Iterator<Item = (u32, &[u8])> {
         self.subsections
             .iter()
-            .map(|(kind, s, r)| (*kind, &self.sections[*s][r.clone()]))
+            .map(|(kind, s, r)| (*kind, &self.sections[*s].0[r.clone()]))
     }
 }
 
@@ -1680,7 +1706,8 @@ pub fn build(
         }
         last = std::time::Instant::now();
     };
-    // 1. Each object's debug sections, relocated, in parallel.
+    // 1. Each object's debug sections, and the patches that relocate them,
+    // in parallel.
     let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let FileKind::Object { object, .. } = &r.files[f].kind else {
             return None;
@@ -1692,7 +1719,21 @@ pub fn build(
         Some(object_debug(
             object,
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
-            &|s| image.relocated(crate::n32(f), crate::n32(s)),
+            &|s| {
+                let FileKind::Object { object, .. } = &r.files[f].kind else {
+                    return (Cow::Borrowed(&[][..]), Patches::default());
+                };
+                let data = object.sections[s].data;
+                let patches = image.relocation_patches(crate::n32(f), crate::n32(s));
+                // (Checked, in a debug build: the patches relocate it as
+                // `relocated` does.)
+                if cfg!(debug_assertions) {
+                    let mut patched = data.to_vec();
+                    patches.apply(0, &mut patched);
+                    assert_eq!(patched, image.relocated(crate::n32(f), crate::n32(s)));
+                }
+                (Cow::Borrowed(data), patches)
+            },
         ))
     });
 
@@ -3473,7 +3514,12 @@ pub fn build_patch(
         let d = object_debug(
             object,
             &|s| places.get(s).is_some_and(Option::is_some),
-            &|s| patcher.relocated(object, &places, s),
+            &|s| {
+                (
+                    Cow::Owned(patcher.relocated(object, &places, s)),
+                    Patches::default(),
+                )
+            },
         );
         let map = match types[f] {
             Types::Source(s) | Types::Server(s) => &merged.maps[s],

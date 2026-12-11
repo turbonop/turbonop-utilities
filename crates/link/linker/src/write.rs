@@ -2068,6 +2068,78 @@ impl<'a> Image<'a> {
         out
     }
 
+    /// What [`Image::relocated`] changes in input section `s` of file `f`,
+    /// as patches (the section itself not copied): for each relocation,
+    /// the bytes of its field it changes. Applied to a copy of any part of
+    /// the section ([`Patches::apply`]), that part as `relocated` gives it.
+    pub fn relocation_patches(&self, f: u32, s: u32) -> Patches {
+        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+            return Patches::default();
+        };
+        let sec = &object.sections[s as usize];
+        let thread = if sec.name.starts_with(b".debug$S") {
+            Self::thread_records(sec.data)
+        } else {
+            Vec::new()
+        };
+        let secrel = self.relocator.types.secrel();
+        // (Each byte changed, by offset: a field relocated twice, the second
+        // relocation applied to the first's result, as `relocated` applies
+        // them in turn.)
+        let mut changed: std::collections::BTreeMap<u32, u8> = std::collections::BTreeMap::new();
+        for rel in sec.relocations {
+            let at = rel.virtual_address.get() as usize;
+            let Some(len) = sec.data.len().checked_sub(at).filter(|&n| n > 0) else {
+                continue;
+            };
+            let w = len.min(8);
+            // The field as it is now: the section's bytes, with what earlier
+            // relocations changed among them.
+            let mut field = [0u8; 8];
+            field[..w].copy_from_slice(&sec.data[at..at + w]);
+            for (&o, &b) in changed.range(crate::n32(at)..crate::n32(at + w)) {
+                field[o as usize - at] = b;
+            }
+            let before = field;
+            let target = self.symbol(f, rel.symbol_table_index.get());
+            if rel.kind.get() == secrel
+                && !thread.iter().any(|r| r.contains(&at))
+                && let Target::Rva(rva) = target
+                && w >= 4
+            {
+                let old = u32::from_le_bytes([field[0], field[1], field[2], field[3]]);
+                let v = old.wrapping_add(self.section_offset(rva).1);
+                field[..4].copy_from_slice(&v.to_le_bytes());
+            } else {
+                // (At 0 of the field's copy, its place the same: `rva` is
+                // the field's offset in the section, where `relocated`
+                // gives 0 and `at`.)
+                let _ = self.relocate(&mut field[..w], 0, rel.kind.get(), target, crate::n32(at));
+            }
+            for k in 0..w {
+                if field[k] != before[k] {
+                    changed.insert(crate::n32(at + k), field[k]);
+                }
+            }
+        }
+        // (Runs of changed bytes, up to 8 to a patch.)
+        let mut patches: Vec<(u32, u8, [u8; 8])> = Vec::new();
+        for (o, b) in changed {
+            match patches.last_mut() {
+                Some((at, n, bytes)) if *at + u32::from(*n) == o && *n < 8 => {
+                    bytes[usize::from(*n)] = b;
+                    *n += 1;
+                }
+                _ => {
+                    let mut bytes = [0u8; 8];
+                    bytes[0] = b;
+                    patches.push((o, 1, bytes));
+                }
+            }
+        }
+        Patches(patches)
+    }
+
     /// The byte ranges of a `.debug$S` section's thread-local records
     /// (S_LTHREAD32, S_GTHREAD32) in its symbol subsections.
     pub(crate) fn thread_records(data: &[u8]) -> Vec<std::ops::Range<usize>> {
@@ -2944,5 +3016,42 @@ mod tests {
         for (feat, counts) in measured {
             assert_eq!(vc_feature_counts(None, feat), counts, "{feat:x?}");
         }
+    }
+}
+
+/// An input section's relocations as patches ([`Image::relocation_patches`]):
+/// (offset, length, the bytes), by offset, not overlapping.
+#[derive(Clone, Debug, Default)]
+pub struct Patches(Vec<(u32, u8, [u8; 8])>);
+
+impl Patches {
+    /// Applies the patches to `dst`, a copy of the section's bytes from
+    /// `from`.
+    pub fn apply(&self, from: usize, dst: &mut [u8]) {
+        let end = from + dst.len();
+        let first = self
+            .0
+            .partition_point(|&(o, n, _)| (o as usize + usize::from(n)) <= from);
+        for &(o, n, bytes) in &self.0[first..] {
+            let o = o as usize;
+            if o >= end {
+                break;
+            }
+            for (k, &b) in bytes[..usize::from(n)].iter().enumerate() {
+                if let Some(d) = (o + k).checked_sub(from).and_then(|i| dst.get_mut(i)) {
+                    *d = b;
+                }
+            }
+        }
+    }
+
+    /// Whether any patch is in `range` of the section.
+    pub fn any_in(&self, range: std::ops::Range<usize>) -> bool {
+        let first = self
+            .0
+            .partition_point(|&(o, n, _)| (o as usize + usize::from(n)) <= range.start);
+        self.0
+            .get(first)
+            .is_some_and(|&(o, _, _)| (o as usize) < range.end)
     }
 }

@@ -2017,7 +2017,7 @@ turbonop-link: incremental patch: {}",
 }
 
 /// The record hashes file's first bytes (and its format's version).
-const HASHES_MAGIC: &[u8; 8] = b"TNHSH003";
+const HASHES_MAGIC: &[u8; 8] = b"TNHSH004";
 
 /// The kept globals file's first bytes (and its format's version).
 const GLOBALS_MAGIC: &[u8; 8] = b"TNGLB003";
@@ -3331,7 +3331,7 @@ pub fn write_moved(side: &Side, entries: &[(usize, u32)]) -> std::io::Result<()>
 }
 
 /// The precompiled headers' hashes side file's first bytes.
-const PCH_MAGIC: &[u8; 8] = b"TNPCH001";
+const PCH_MAGIC: &[u8; 8] = b"TNPCH002";
 
 /// Writes each precompiled header's records' hashes and flags (see
 /// `merge::hash_records`), by its records' hash, to `path`.
@@ -3377,7 +3377,7 @@ pub fn load_pch_hashes(side: &Side) -> Map<Id, Vec<(u128, u8)>> {
 }
 
 /// The type servers' hashes side file's first bytes.
-const TSH_MAGIC: &[u8; 8] = b"TNTSH003";
+const TSH_MAGIC: &[u8; 8] = b"TNTSH004";
 
 /// How many of a type server's records one of [`ServerHashes`]' chunk
 /// ids is of: each chunk's bytes hashed apart, on every core.
@@ -3447,7 +3447,7 @@ pub fn save_server_hashes(
 }
 
 /// The precompiled headers' indices side's first bytes.
-const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI001";
+const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI002";
 
 /// Writes each precompiled header's records' indices in the PDB `guid`
 /// (by its records' hash; 0 for a record not numbered): its users' records

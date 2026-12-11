@@ -628,3 +628,60 @@ fn many_sources_merge_in_order_of_first_occurrence() {
         assert_eq!(mixed.maps[s].types, plain.maps[s].types, "source {s}");
     }
 }
+
+/// An object's records with clang's hashes (`.debug$H`) merge as the same
+/// records hashed: one object's of each, every record the other's.
+#[test]
+fn records_with_clangs_hashes_merge_as_records_hashed() {
+    let a = [
+        ptr(0x74),
+        arglist(&[0x1000]),
+        procedure(0x74, 0x1001),
+        func_id(0x1002, "f"),
+    ];
+    let mut section = 4u32.to_le_bytes().to_vec();
+    for r in &a {
+        section.extend_from_slice(r);
+    }
+    let global = turbonop_pdb_write::ghash::of_object(a.iter().map(Vec::as_slice)).unwrap();
+    let mut debug_h = turbonop_pdb_write::ghash::MAGIC.to_le_bytes().to_vec();
+    debug_h.extend_from_slice(&[0, 0, 2, 0]);
+    for h in &global {
+        debug_h.extend_from_slice(&h.to_le_bytes());
+    }
+    let hashed = merge(
+        &[Source::Object(a.iter().map(Vec::as_slice).collect())],
+        keep_all,
+    );
+    let both = merge(
+        &[
+            Source::Object(a.iter().map(Vec::as_slice).collect()),
+            Source::Object(ObjectRecords::of_section(&section).with_global_hashes(&debug_h)),
+        ],
+        keep_all,
+    );
+    assert_eq!(both.types.records, hashed.types.records);
+    assert_eq!(both.ids.records, hashed.ids.records);
+    assert_eq!(both.maps[1].types, both.maps[0].types);
+    // (Hashes for fewer records than it has: not taken; the same.)
+    let short = &debug_h[..debug_h.len() - 8];
+    let one = merge(
+        &[Source::Object(
+            ObjectRecords::of_section(&section).with_global_hashes(short),
+        )],
+        keep_all,
+    );
+    assert_eq!(one.types.records, hashed.types.records);
+    // (A hash taken as it is: a wrong one, a record not the same as its
+    // twin, kept apart.)
+    let mut wrong = debug_h.clone();
+    wrong[8] ^= 1;
+    let apart = merge(
+        &[
+            Source::Object(a.iter().map(Vec::as_slice).collect()),
+            Source::Object(ObjectRecords::of_section(&section).with_global_hashes(&wrong)),
+        ],
+        keep_all,
+    );
+    assert!(apart.types.records.len() > hashed.types.records.len());
+}

@@ -100,7 +100,13 @@ impl Records<'_> {
 #[derive(Clone, Debug)]
 pub enum ObjectRecords<'a> {
     Slices(Vec<&'a [u8]>),
-    Packed { data: &'a [u8], starts: Vec<u32> },
+    /// `hashes`: clang's of them (its `.debug$H`'s, 8 bytes a record;
+    /// empty if it has none: see [`ObjectRecords::with_global_hashes`]).
+    Packed {
+        data: &'a [u8],
+        starts: Vec<u32>,
+        hashes: &'a [u8],
+    },
 }
 
 impl Default for ObjectRecords<'_> {
@@ -132,7 +138,34 @@ impl<'a> ObjectRecords<'a> {
         // after another; the second pass reads what the first brought in.)
         let mut out = Vec::with_capacity(starts().count());
         out.extend(starts());
-        ObjectRecords::Packed { data, starts: out }
+        ObjectRecords::Packed {
+            data,
+            starts: out,
+            hashes: &[],
+        }
+    }
+
+    /// The records with clang's hashes of them: `section`, the object's
+    /// `.debug$H`, if it is BLAKE3's and has one for each record (else
+    /// they're hashed as others are: the same hashes).
+    #[must_use]
+    pub fn with_global_hashes(mut self, section: &'a [u8]) -> ObjectRecords<'a> {
+        if let ObjectRecords::Packed { starts, hashes, .. } = &mut self
+            && let Some(h) = crate::ghash::of_section(section)
+            && h.len() == starts.len() * 8
+        {
+            *hashes = h;
+        }
+        self
+    }
+
+    /// Clang's hashes of the records ([`ObjectRecords::with_global_hashes`]),
+    /// if they came with them.
+    fn global_hashes(&self) -> Option<&'a [u8]> {
+        match self {
+            ObjectRecords::Packed { hashes, .. } if !hashes.is_empty() => Some(hashes),
+            _ => None,
+        }
     }
 
     /// How many records.
@@ -153,7 +186,7 @@ impl<'a> ObjectRecords<'a> {
     pub fn get(&self, i: usize) -> Option<&'a [u8]> {
         match self {
             ObjectRecords::Slices(v) => v.get(i).copied(),
-            ObjectRecords::Packed { data, starts } => {
+            ObjectRecords::Packed { data, starts, .. } => {
                 let at = *starts.get(i)? as usize;
                 let len = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?])) + 2;
                 data.get(at..at + len)
@@ -165,7 +198,7 @@ impl<'a> ObjectRecords<'a> {
     pub fn iter(&self) -> ObjectRecordsIter<'_, 'a> {
         match self {
             ObjectRecords::Slices(v) => ObjectRecordsIter::Slices(v.iter()),
-            ObjectRecords::Packed { data, starts } => ObjectRecordsIter::Packed {
+            ObjectRecords::Packed { data, starts, .. } => ObjectRecordsIter::Packed {
                 data,
                 starts: starts.iter(),
             },
@@ -337,91 +370,28 @@ pub struct Merged {
     pub known: [u32; 2],
 }
 
-/// A 128-bit hash, two lanes of folded multiplies.
-#[derive(Clone, Copy)]
-struct Hasher {
-    a: u64,
-    b: u64,
+/// A record's hash as the merge keeps it: clang's (its global type
+/// hash, [`crate::ghash`]: the low half, so that a `.debug$H`'s are taken
+/// as they are), and a mix of it (the high half, the tables' hash and
+/// shard: clang's are BLAKE3's, but evenly spread whatever made them).
+fn widened(global: u64) -> u128 {
+    let p = u128::from(global ^ 0x9E37_79B9_7F4A_7C15) * u128::from(0xC2B2_AE3D_27D4_EB4F_u64);
+    (u128::from(crate::lo(p) ^ crate::hi(p)) << 64) | u128::from(global)
 }
 
-const K: [u64; 4] = [
-    0x9E37_79B9_7F4A_7C15,
-    0xC2B2_AE3D_27D4_EB4F,
-    0x1656_67B1_9E37_79F9,
-    0xD6E8_FEB8_6659_FD93,
-];
-
-fn fold(x: u64, y: u64) -> u64 {
-    let p = u128::from(x) * u128::from(y);
-    crate::lo(p) ^ crate::hi(p)
-}
-
-impl Hasher {
-    fn new(kind: u16, len: usize) -> Hasher {
-        let s = u64::from(kind) | ((len as u64) << 16);
-        Hasher {
-            a: fold(s ^ K[0], K[1]),
-            b: fold(s ^ K[2], K[3]),
-        }
-    }
-
-    fn word(&mut self, w: u64) {
-        self.a = fold(self.a ^ w, K[1]);
-        self.b = fold(self.b ^ w.rotate_left(29), K[3]);
-    }
-
-    fn bytes(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        for w in words {
-            self.word(u64::from_le_bytes(*w));
-        }
-        if !rest.is_empty() {
-            let mut last = [0u8; 8];
-            last[..rest.len()].copy_from_slice(rest);
-            self.word(u64::from_le_bytes(last) ^ (rest.len() as u64) << 59);
-        }
-    }
-
-    fn finish(self) -> u128 {
-        let a = fold(self.a ^ K[2], self.b ^ K[0]);
-        let b = fold(self.b ^ K[1], self.a ^ K[3]);
-        (u128::from(a) << 64) | u128::from(b)
-    }
-}
-
-/// One record's hash: its kind, its bytes, and in place of each index
-/// its target's hash (`hash_of`: the hash of a non-simple index's record).
+/// One record's hash ([`widened`] clang's): its kind, its bytes, and in
+/// place of each index its target's hash (`hash_of`: the hash of a
+/// non-simple index's record).
 fn record_hash(
     record: &[u8],
     refs: &mut Vec<Ref>,
     hash_of: impl Fn(u32, bool) -> Option<u128>,
 ) -> Result<u128, String> {
-    if record.len() < 4 {
-        return Err("a truncated type record".into());
-    }
-    let kind = u16::from_le_bytes([record[2], record[3]]);
-    let body = &record[4..];
-    refs.clear();
-    type_refs::refs(kind, body, refs).map_err(|e| e.to_string())?;
-    let mut h = Hasher::new(kind, body.len());
-    let mut at = 0usize;
-    for r in refs.iter() {
-        let o = r.offset as usize;
-        h.bytes(&body[at..o]);
-        let ti = u32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]);
-        if ti < 0x1000 {
-            h.word(u64::from(ti) | (1 << 63));
-        } else {
-            let t = hash_of(ti, r.id).ok_or_else(|| {
-                format!("a type record (kind {kind:#06x}) refers to {ti:#x}, not an earlier record")
-            })?;
-            h.word(crate::hi(t));
-            h.word(crate::lo(t));
-        }
-        at = o + 4;
-    }
-    h.bytes(&body[at..]);
-    Ok(h.finish())
+    let global = crate::ghash::record(record, refs, |ti, id| hash_of(ti, id).map(crate::lo))?;
+    global.map(widened).ok_or_else(|| {
+        let kind = u16::from_le_bytes([record[2], record[3]]);
+        format!("a type record (kind {kind:#06x}) refers to a record not before it")
+    })
 }
 
 /// A table of records' hashes, and each one's flags ([`ID`], [`DROPPED`]),
@@ -537,7 +507,10 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         }
         Source::Object(records) => {
             let mut out = HashedTable::with_capacity(records.len());
-            hash_object(records.iter(), &mut out, &mut refs)?;
+            match records.global_hashes() {
+                Some(hashes) => take_object_hashes(records, hashes, &mut out, &mut refs)?,
+                None => hash_object(records.iter(), &mut out, &mut refs)?,
+            }
             Ok((out, HashedTable::default()))
         }
         Source::Known { .. } => Err("a known PDB's records come with their hashes".to_owned()),
@@ -582,6 +555,34 @@ fn hash_object<'r>(
             continue;
         }
         let hash = record_hash(r, refs, |ti, _| out.hash_of(ti))?;
+        out.push(hash, if is_id_kind(kind) { ID } else { 0 });
+    }
+    Ok(())
+}
+
+/// [`hash_object`] for an object whose records came with clang's hashes
+/// (`hashes`, one each): taken, not made (but one clang gave none, all
+/// zeros: made, as [`hash_object`] would).
+fn take_object_hashes(
+    records: &ObjectRecords<'_>,
+    hashes: &[u8],
+    out: &mut HashedTable,
+    refs: &mut Vec<Ref>,
+) -> Result<(), String> {
+    for (i, r) in records.iter().enumerate() {
+        let kind = if r.len() >= 4 {
+            u16::from_le_bytes([r[2], r[3]])
+        } else {
+            0
+        };
+        if is_dropped_kind(kind) {
+            out.push(0, DROPPED);
+            continue;
+        }
+        let hash = match crate::ghash::at(hashes, i) {
+            Some(g) if g != 0 => widened(g),
+            _ => record_hash(r, refs, |ti, _| out.hash_of(ti))?,
+        };
         out.push(hash, if is_id_kind(kind) { ID } else { 0 });
     }
     Ok(())

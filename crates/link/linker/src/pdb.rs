@@ -941,8 +941,16 @@ pub fn types_of(
             if copied.get(f).copied().unwrap_or(false) {
                 return (merge::ObjectRecords::default(), header);
             }
+            // (With clang's hashes of them, if it has them: not hashed
+            // again.)
             let types = find(b".debug$T")
-                .map(|s| merge::ObjectRecords::of_section(s.data))
+                .map(|s| {
+                    let records = merge::ObjectRecords::of_section(s.data);
+                    match find(b".debug$H") {
+                        Some(h) => records.with_global_hashes(h.data),
+                        None => records,
+                    }
+                })
                 .unwrap_or_default();
             (types, header)
         });

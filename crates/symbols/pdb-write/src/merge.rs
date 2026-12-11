@@ -1105,6 +1105,14 @@ fn number(
     }
     let columns: Vec<std::sync::Mutex<Vec<BinOf<'_>>>> =
         columns.into_iter().map(std::sync::Mutex::new).collect();
+    if timing {
+        let records: usize = hashed
+            .iter()
+            .filter_map(|h| h.as_ref().ok())
+            .map(|(a, b)| a.len() + b.len())
+            .sum();
+        eprintln!("  merge: {} sources, {records} records", sources.len());
+    }
     lap("hash");
     // 2. Each source's records, by shard (records that are dropped, or of
     // a source that failed, take no part).
@@ -1156,6 +1164,10 @@ fn number(
             starts,
         }
     });
+    if timing {
+        let winners: usize = shards.iter().map(|s| s.winners.len()).sum();
+        eprintln!("  merge: {winners} records unique");
+    }
     lap("shards");
     // 4. The winners in order, types and ids apart; their new indices.
     let is_id = |&(s, t, i): &Place| table(s as usize, t).flags_at(i as usize) & ID != 0;

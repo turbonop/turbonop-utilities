@@ -582,10 +582,29 @@ impl TreeView {
             // A function's callers (inverted) or callees: its keys (one a
             // process) as one, at the root.
             Some(id) => {
+                let key_at = |k: usize| keys.get(KeyId(u32::try_from(k).expect("a key")));
+                // (An inlined function: every site it was inlined at, by its
+                // name, as `query functions` counts it.)
+                let inlined = (0..keys.len()).find_map(|k| match key_at(k) {
+                    key @ Key::Inline { image, site }
+                        if function_id(trace, key, spec.frames).as_deref() == Some(id.as_str()) =>
+                    {
+                        Some((
+                            trace.images[image.index()].file_name(),
+                            symbols.inline_name(trace, image, site)?,
+                        ))
+                    }
+                    _ => None,
+                });
                 let focus: Vec<bool> = (0..keys.len())
-                    .map(|k| {
-                        let key = keys.get(KeyId(u32::try_from(k).expect("a key")));
-                        function_id(trace, key, spec.frames).as_deref() == Some(id.as_str())
+                    .map(|k| match (key_at(k), &inlined) {
+                        (Key::Inline { image, site }, Some((file, name))) => {
+                            trace.images[image.index()].file_name() == *file
+                                && symbols.inline_name(trace, image, site).as_ref() == Some(name)
+                        }
+                        (key, _) => {
+                            function_id(trace, key, spec.frames).as_deref() == Some(id.as_str())
+                        }
                     })
                     .collect();
                 match focus.iter().position(|&f| f) {

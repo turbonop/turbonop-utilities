@@ -43,6 +43,11 @@ impl GlobalNames {
         (u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
     }
 
+    /// Room for `n` more names (their slots are made as they come).
+    pub fn reserve(&mut self, n: usize) {
+        self.names.reserve(n);
+    }
+
     /// How many names.
     pub fn len(&self) -> usize {
         self.names.len()
@@ -141,7 +146,10 @@ impl GlobalNames {
             let s = self.slots[self.start(h)];
             if s != 0 && (s >> 32) as u32 == h {
                 let g = s as u32 - 1;
-                t ^= u64::from(self.names[g as usize].first().copied().unwrap_or(0));
+                // (Its first and last bytes: a long name's lines, both.)
+                let name = self.names[g as usize];
+                t ^= u64::from(name.first().copied().unwrap_or(0));
+                t ^= u64::from(name.last().copied().unwrap_or(0));
                 t ^= touch(g);
             }
         }

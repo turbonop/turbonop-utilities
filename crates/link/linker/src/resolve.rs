@@ -2707,6 +2707,7 @@ pub fn resolve_with(
         .sum();
     l.globals.reserve(externals);
     l.hashes.reserve(externals);
+    l.names.reserve(externals);
     l.pending.reserve(externals);
     // The target machine, if /MACHINE doesn't give it: the first object's
     // (or import's), which decides how the linker's own names are

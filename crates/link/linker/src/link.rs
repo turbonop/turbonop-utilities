@@ -1313,6 +1313,32 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         drop(syms);
     }
     let image = Image::new(&resolved, &layout);
+    // An object's `.pdata` entries out of order: LNK1223 (fatal, once the
+    // map is written; under /Brepro its time stamp is then all ones, as
+    // link.exe's, the image's hash never taken). (Found now: it reads the
+    // inputs.)
+    let unordered = image.unordered_function_table();
+    // (The inputs given back now, while the PDB and the image are written,
+    // in a process that links once, where nothing after reads them: no map (its header waits for the
+    // PDB's GUID), no incremental state. Unmapping a large link's takes
+    // seconds: chrome.dll's 3.2 s, when last.)
+    if crate::inputs::may_give_back_early()
+        && resolved.config.map.is_none()
+        && state_file.is_none()
+        && patch_plan.is_none()
+        && ilk.is_none()
+    {
+        #[allow(unsafe_code, reason = "the inputs given back early")]
+        // SAFETY: from here, the link reads only what it made: the PDB's
+        // streams (owned: the merged records copied), the image's bytes,
+        // the export table (owned names), the files' names (owned).
+        // Without a map or incremental state, nothing else reads input
+        // bytes (`unordered` found above). Dropping what borrows them
+        // reads none.
+        unsafe {
+            crate::inputs::give_back_early();
+        }
+    }
     lap("write (and PDB)", &mut out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     if let Some(pdb) = pdb {
@@ -1442,10 +1468,6 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }),
         }
     }
-    // An object's `.pdata` entries out of order: LNK1223 (fatal, once the
-    // map is written; under /Brepro its time stamp is then all ones, as
-    // link.exe's, the image's hash never taken).
-    let unordered = image.unordered_function_table();
     if let Some(map) = &resolved.config.map {
         let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
         let mut text = if unordered.is_some() && resolved.config.repro {

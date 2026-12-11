@@ -350,11 +350,52 @@ pub fn open_static(path: impl AsRef<Path>) -> io::Result<&'static [u8]> {
 /// thread: the bytes are gone. A program calls it at its end, its work
 /// done and its threads finished, before it exits.
 pub unsafe fn release_all() {
-    let mut maps = std::mem::take(
+    let maps = std::mem::take(
         &mut *STATIC_MAPS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
+    unmap(maps);
+    // (Those given back in the background, before: done before this
+    // returns.)
+    let releasing = RELEASING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(h) = releasing {
+        let _ = h.join();
+    }
+}
+
+/// [`release_all`], begun on threads of their own: the mappings given
+/// back while the program does what is left of its work (a large link's
+/// take seconds); [`release_all`] waits for them.
+///
+/// # Safety
+///
+/// As [`release_all`]'s: no slice [`open_static`] returned is read after
+/// this, on any thread.
+pub unsafe fn release_all_in_background() {
+    let maps = std::mem::take(
+        &mut *STATIC_MAPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let h = std::thread::spawn(move || unmap(maps));
+    let mut releasing = RELEASING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(earlier) = releasing.replace(h) {
+        let _ = earlier.join();
+    }
+}
+
+/// [`release_all_in_background`]'s thread, if it ran.
+static RELEASING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+/// Drops `maps`, unmapping each.
+fn unmap(mut maps: Vec<Mmap>) {
     // (Unmapped on 8 threads: a large link's take seconds of one. More
     // contend for the process's working set: on chrome.dll, 1 thread took
     // 29.7 s wall and 261 s CPU, 8 28.6 s and 267 s, 32 27.8 s and 274 s.)
@@ -772,6 +813,29 @@ mod tests {
         }
         // SAFETY: `bytes` isn't read again (nor is any other slice from
         // `open_static`: no other test makes one).
+        unsafe { release_all() };
+        std::fs::write(&p, b"rewritten").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"rewritten");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Given back in the background: rewritable once [`release_all`]
+    /// returns.
+    #[test]
+    fn a_static_mapping_is_given_back_in_the_background() {
+        let dir = std::env::temp_dir().join(format!(
+            "turbonop-mmap-static-background-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("in.bin");
+        std::fs::write(&p, b"input bytes").unwrap();
+        let bytes = open_static(&p).unwrap();
+        assert_eq!(bytes, b"input bytes");
+        // SAFETY: `bytes` isn't read again (the other test's slice is its
+        // own, and given back by it).
+        unsafe { release_all_in_background() };
+        // SAFETY: as above.
         unsafe { release_all() };
         std::fs::write(&p, b"rewritten").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"rewritten");

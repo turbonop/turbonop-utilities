@@ -8358,3 +8358,32 @@ fn an_alias_weak_external_searches_no_library() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `/PDBPAGESIZE`, as link.exe's: the PDB's block size (its MSF header's,
+/// after the 32-byte magic); 4096 without it.
+#[test]
+fn pdb_page_size_is_the_pdbs_block_size() {
+    let dir = scratch("pdbpagesize");
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    for (option, size) in [
+        (None, 4096u32),
+        (Some("/PDBPAGESIZE:8192"), 8192),
+        (Some("/PDBPAGESIZE:16384"), 16384),
+        (Some("/PDBPAGESIZE:32768"), 32768),
+        (Some("/PDBPAGESIZE:4096"), 4096),
+    ] {
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+        ];
+        words.extend(option);
+        words.push("main.obj");
+        run(&dir, &words).expect("links");
+        let pdb = std::fs::read(dir.join("out.pdb")).unwrap();
+        assert_eq!(u32_at(&pdb, 32), size, "{option:?}");
+        assert_eq!(pdb.len() % usize::try_from(size).unwrap(), 0, "{option:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

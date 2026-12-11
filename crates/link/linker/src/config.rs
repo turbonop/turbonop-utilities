@@ -692,6 +692,9 @@ pub struct Config {
     pub pdb_alt_path: Option<String>,
     /// `/PDBSTRIPPED`.
     pub pdb_stripped: Option<PathBuf>,
+    /// `/PDBPAGESIZE`: the PDB's block size (4096, 8192, 16384 or
+    /// 32768; 4096 by default).
+    pub pdb_page_size: u32,
     /// `/NATVIS` files.
     pub natvis: Vec<PathBuf>,
     /// `/SOURCELINK`.
@@ -908,6 +911,7 @@ impl Default for Config {
             pdb: None,
             pdb_alt_path: None,
             pdb_stripped: None,
+            pdb_page_size: 4096,
             natvis: Vec::new(),
             source_link: None,
             map: None,
@@ -1715,7 +1719,6 @@ const IGNORED: &[&str] = &[
     "noassembly",
     "novcfeature",
     "nocoffgrpinfo",
-    "pdbpagesize",
     "pdbthreads",
     "tlbid",
     "tlbout",
@@ -2674,7 +2677,8 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         // aren't done; another value, LNK1117.)
         "winmd" | "winmddelaysign" if value.is_some_and(|v| v.eq_ignore_ascii_case("no")) => {}
         "winmd" if value.is_some_and(|v| !v.eq_ignore_ascii_case("only")) => bad(d),
-        // (Options otherwise ignored whose values link.exe checks.)
+        // (Options otherwise ignored whose values link.exe checks; and
+        // `/PDBPAGESIZE`.)
         "tlbid" | "cgthreads" | "pdbpagesize" | "pdbthreads" => {
             let v = value.unwrap_or_default();
             let (first, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
@@ -2703,6 +2707,10 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                     ));
                 }
                 "pdbpagesize" if more => extra(d),
+                "pdbpagesize" => {
+                    c.pdb_page_size = n32;
+                    return;
+                }
                 _ => {}
             }
             d.push(Diagnostic::Ignored(arg.to_string()));

@@ -707,7 +707,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .turbonop
         .incremental
         .then_some(pdb_path.as_path())
-        .filter(|p| p.is_file());
+        .filter(|p| p.is_file())
+        // (One of another `/PDBPAGESIZE` is written anew.)
+        .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
     let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
     let resolved_ref = &resolved;
     let (layout, (bytes, problems), pdb, ilk, map_body) = std::thread::scope(|scope| {
@@ -1776,4 +1778,16 @@ pub fn base_from_file(text: &str, key: &str) -> Option<(u64, Option<u64>)> {
         let base = crate::config::parse_number(words.next()?)?;
         Some((base, words.next().and_then(crate::config::parse_number)))
     })
+}
+
+/// The block size an MSF (a PDB) at `path` gives in its header (after the
+/// 32-byte magic), if it can be read.
+fn pdb_page_size(path: &std::path::Path) -> Option<u32> {
+    use std::io::Read;
+    let mut header = [0u8; 36];
+    std::fs::File::open(path)
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    turbonop_core::u32_le_at(&header, 32)
 }

@@ -578,7 +578,8 @@ lists every COFF group with its address and size) and by experiment:
   - `/IGNORE` and `/WX`: each number from 4000 to 4999 (LNK1147), the
     first not empty (LNK1146). `/TLBID` outside 1–65535 is LNK4220,
     `/CGTHREADS` outside 1–64 LNK4271, `/PDBPAGESIZE` not a power of 2
-    from 4096 to 32768 LNK1399.
+    from 4096 to 32768 LNK1399; one that is, the PDB's block size (an
+    incremental link's last PDB of another written anew).
   - `/ALIGN` not a power of 2: LNK4043, the default; one that is,
     LNK4108 (without `/DRIVER`), and LNK1164 for the first input section
     aligned more. The file alignment then defaults to the smaller of

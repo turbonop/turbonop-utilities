@@ -2795,7 +2795,8 @@ pub fn build(
     let written = match &last_pdb {
         Some(old) => PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept)?),
         None => {
-            let mut whole = turbonop_pdb_write::write(input, 4096).map_err(|e| e.0)?;
+            let mut whole =
+                turbonop_pdb_write::write(input, r.config.pdb_page_size).map_err(|e| e.0)?;
             if !r.config.repro
                 && let Some((guid, _)) = previous
             {

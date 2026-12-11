@@ -95,16 +95,42 @@ fn publics_stream(publics: &[Public], offsets: &[u32], table: Vec<u8>) -> Vec<u8
     out
 }
 
+/// `publics` in order of name, then section and offset, on every core.
+///
+/// (Sorted as keys, each a name's first 16 bytes, big-endian, padded with
+/// zeros, and its place: integers compared in the cache, the names read
+/// only where those are the same. The keys' order is the names': a name
+/// that ends first is less, as its zeros are. Comparing the names
+/// themselves, each in its own allocation, missed the cache: 2.7 s of
+/// CPU on chrome.dll's.)
+fn by_name(publics: Vec<Public>) -> Vec<Public> {
+    let mut keys: Vec<(u128, u32)> = turbonop_par::map_range(publics.len(), 4096, |i| {
+        let name = &publics[i].name;
+        let mut first = [0u8; 16];
+        let n = name.len().min(16);
+        first[..n].copy_from_slice(&name[..n]);
+        (u128::from_be_bytes(first), crate::n32(i))
+    });
+    turbonop_par::sort_by(&mut keys, |a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            let (x, y) = (&publics[a.1 as usize], &publics[b.1 as usize]);
+            x.name
+                .cmp(&y.name)
+                .then(x.segment.cmp(&y.segment))
+                .then(x.offset.cmp(&y.offset))
+        })
+    });
+    let mut slots: Vec<Option<Public>> = publics.into_iter().map(Some).collect();
+    keys.iter()
+        .map(|&(_, i)| slots[i as usize].take().expect("each public once"))
+        .collect()
+}
+
 /// The publics' records (to be put at `base` in the symbol record stream)
 /// and their stream (see [`build`]): the publics of an update whose
 /// globals stay where they are.
-pub fn publics_at(mut publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
-    turbonop_par::sort_by(&mut publics, |a, b| {
-        a.name
-            .cmp(&b.name)
-            .then(a.segment.cmp(&b.segment))
-            .then(a.offset.cmp(&b.offset))
-    });
+pub fn publics_at(publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
+    let publics = by_name(publics);
     let made: Vec<Vec<u8>> = turbonop_par::map(&publics, 4096, public_record);
     let mut records = Vec::with_capacity(made.iter().map(Vec::len).sum());
     let mut offsets = Vec::with_capacity(publics.len());
@@ -137,13 +163,8 @@ pub struct PublicsReused {
     pub dead: u64,
 }
 
-pub fn publics_reused(mut publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
-    turbonop_par::sort_by(&mut publics, |a, b| {
-        a.name
-            .cmp(&b.name)
-            .then(a.segment.cmp(&b.segment))
-            .then(a.offset.cmp(&b.offset))
-    });
+pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> PublicsReused {
+    let publics = by_name(publics);
     // (The old records by name, then place, on every core: walked beside
     // the publics, sorted by name too. Each public takes its name's first
     // record of its length not taken yet.)
@@ -486,15 +507,10 @@ fn lapper() -> impl FnMut(&str) {
 }
 
 /// The publics' part of the GSI for `publics`.
-pub fn publics_made(mut publics: Vec<Public>) -> PublicsMade {
+pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
     let mut lap = lapper();
     // Publics by name (each name's records in a stable order).
-    turbonop_par::sort_by(&mut publics, |a, b| {
-        a.name
-            .cmp(&b.name)
-            .then(a.segment.cmp(&b.segment))
-            .then(a.offset.cmp(&b.offset))
-    });
+    let publics = by_name(publics);
     // (Their places first, then their records made into stretches of one
     // buffer at once: not a buffer each, gathered one after another.)
     let mut pub_offsets = Vec::with_capacity(publics.len());
@@ -641,5 +657,54 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
         globals: globals_table,
         publics: publics_stream,
         offsets,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`by_name`]'s order is the names' (then section, offset): names the
+    /// same for 16 bytes and more, one ending where another goes on (with
+    /// a zero byte, too), one name twice; more than a core's share.
+    #[test]
+    fn publics_by_name_are_in_the_names_order() {
+        let mut names: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"a".to_vec(),
+            b"a\0".to_vec(),
+            b"a\0b".to_vec(),
+            b"?f@@YAXXZ".to_vec(),
+            b"??$g@H@@YAXH@Z_long_enough_to_pass".to_vec(),
+            b"??$g@H@@YAXH@Z_long_enough_to_pas".to_vec(),
+            b"??$g@H@@YAXH@Z_long_enough_to_pasz".to_vec(),
+            b"0123456789abcdef".to_vec(),
+            b"0123456789abcdef0".to_vec(),
+            b"0123456789abcdee\xff".to_vec(),
+        ];
+        for i in 0..50_000u32 {
+            names.push(format!("??$name_{:07}@@", (i * 7919) % 50_000).into_bytes());
+        }
+        let mut publics: Vec<Public> = Vec::new();
+        for (i, n) in names.iter().enumerate() {
+            for segment in [2u16, 1] {
+                publics.push(Public {
+                    name: n.clone(),
+                    flags: 0,
+                    segment,
+                    offset: u32::try_from(i % 3).unwrap(),
+                });
+            }
+        }
+        let mut expected: Vec<(Vec<u8>, u16, u32)> = publics
+            .iter()
+            .map(|p| (p.name.clone(), p.segment, p.offset))
+            .collect();
+        expected.sort();
+        let got: Vec<(Vec<u8>, u16, u32)> = by_name(publics)
+            .into_iter()
+            .map(|p| (p.name, p.segment, p.offset))
+            .collect();
+        assert!(got == expected);
     }
 }

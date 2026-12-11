@@ -101,11 +101,13 @@ impl Records<'_> {
 pub enum ObjectRecords<'a> {
     Slices(Vec<&'a [u8]>),
     /// `hashes`: clang's of them (its `.debug$H`'s, 8 bytes a record;
-    /// empty if it has none: see [`ObjectRecords::with_global_hashes`]).
+    /// empty if it has none: see [`ObjectRecords::with_global_hashes`]);
+    /// `flags`, with them, each record's ([`ID`], [`DROPPED`]).
     Packed {
         data: &'a [u8],
         starts: Vec<u32>,
         hashes: &'a [u8],
+        flags: Vec<u8>,
     },
 }
 
@@ -142,6 +144,7 @@ impl<'a> ObjectRecords<'a> {
             data,
             starts: out,
             hashes: &[],
+            flags: Vec::new(),
         }
     }
 
@@ -149,21 +152,39 @@ impl<'a> ObjectRecords<'a> {
     /// `.debug$H`, if it is BLAKE3's and has one for each record (else
     /// they're hashed as others are: the same hashes).
     #[must_use]
+    ///
+    /// (Each record's flags found now, as its kind is read where its start
+    /// was just found, while the section is in the cache: not read again
+    /// by the merge, which then reads none of the records to hash them.)
     pub fn with_global_hashes(mut self, section: &'a [u8]) -> ObjectRecords<'a> {
-        if let ObjectRecords::Packed { starts, hashes, .. } = &mut self
+        if let ObjectRecords::Packed {
+            data,
+            starts,
+            hashes,
+            flags,
+        } = &mut self
             && let Some(h) = crate::ghash::of_section(section)
             && h.len() == starts.len() * 8
         {
             *hashes = h;
+            *flags = starts
+                .iter()
+                .map(|&at| {
+                    let at = at as usize;
+                    flags_of(u16::from_le_bytes([data[at + 2], data[at + 3]]))
+                })
+                .collect();
         }
         self
     }
 
     /// Clang's hashes of the records ([`ObjectRecords::with_global_hashes`]),
-    /// if they came with them.
-    fn global_hashes(&self) -> Option<&'a [u8]> {
+    /// and their flags, if they came with them.
+    fn global_hashes(&self) -> Option<(&'a [u8], &[u8])> {
         match self {
-            ObjectRecords::Packed { hashes, .. } if !hashes.is_empty() => Some(hashes),
+            ObjectRecords::Packed { hashes, flags, .. } if !hashes.is_empty() => {
+                Some((hashes, flags))
+            }
             _ => None,
         }
     }
@@ -508,7 +529,9 @@ fn hash_source(source: &Source<'_>) -> Result<HashedSource, String> {
         Source::Object(records) => {
             let mut out = HashedTable::with_capacity(records.len());
             match records.global_hashes() {
-                Some(hashes) => take_object_hashes(records, hashes, &mut out, &mut refs)?,
+                Some((hashes, flags)) => {
+                    take_object_hashes(records, hashes, flags, &mut out, &mut refs)?;
+                }
                 None => hash_object(records.iter(), &mut out, &mut refs)?,
             }
             Ok((out, HashedTable::default()))
@@ -561,31 +584,40 @@ fn hash_object<'r>(
 }
 
 /// [`hash_object`] for an object whose records came with clang's hashes
-/// (`hashes`, one each): taken, not made (but one clang gave none, all
-/// zeros: made, as [`hash_object`] would).
+/// (`hashes`, one each) and their `flags`: taken, not made, no record
+/// read (but one clang gave none, all zeros: made, as [`hash_object`]
+/// would).
 fn take_object_hashes(
     records: &ObjectRecords<'_>,
     hashes: &[u8],
+    flags: &[u8],
     out: &mut HashedTable,
     refs: &mut Vec<Ref>,
 ) -> Result<(), String> {
-    for (i, r) in records.iter().enumerate() {
-        let kind = if r.len() >= 4 {
-            u16::from_le_bytes([r[2], r[3]])
-        } else {
+    for (i, (global, &f)) in hashes.as_chunks::<8>().0.iter().zip(flags).enumerate() {
+        let global = u64::from_le_bytes(*global);
+        let hash = if f & DROPPED != 0 {
             0
+        } else if global != 0 {
+            widened(global)
+        } else {
+            let r = records.get(i).ok_or("a record past the end")?;
+            record_hash(r, refs, |ti, _| out.hash_of(ti))?
         };
-        if is_dropped_kind(kind) {
-            out.push(0, DROPPED);
-            continue;
-        }
-        let hash = match crate::ghash::at(hashes, i) {
-            Some(g) if g != 0 => widened(g),
-            _ => record_hash(r, refs, |ti, _| out.hash_of(ti))?,
-        };
-        out.push(hash, if is_id_kind(kind) { ID } else { 0 });
+        out.push(hash, f);
     }
     Ok(())
+}
+
+/// A record's flags, by its kind ([`ID`], [`DROPPED`]).
+fn flags_of(kind: u16) -> u8 {
+    if is_dropped_kind(kind) {
+        DROPPED
+    } else if is_id_kind(kind) {
+        ID
+    } else {
+        0
+    }
 }
 
 /// The hashes and flags (see [`Prehashed::with_prefix`]) of an object's

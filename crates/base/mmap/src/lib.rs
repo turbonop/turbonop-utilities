@@ -795,10 +795,17 @@ fn open_named_read_only(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
 
+    /// Held by the tests that give the static mappings back: each gives
+    /// back every one, the other's too.
+    static STATIC_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A file [`open_static`] mapped reads as its bytes; on Windows it
     /// can't be rewritten until [`release_all`], and can be after.
     #[test]
     fn a_static_mapping_is_given_back() {
+        let _one = STATIC_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("turbonop-mmap-static-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("in.bin");
@@ -812,7 +819,7 @@ mod tests {
             );
         }
         // SAFETY: `bytes` isn't read again (nor is any other slice from
-        // `open_static`: no other test makes one).
+        // `open_static`: the other test that makes one waits).
         unsafe { release_all() };
         std::fs::write(&p, b"rewritten").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"rewritten");
@@ -823,6 +830,9 @@ mod tests {
     /// returns.
     #[test]
     fn a_static_mapping_is_given_back_in_the_background() {
+        let _one = STATIC_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!(
             "turbonop-mmap-static-background-{}",
             std::process::id()
@@ -832,8 +842,8 @@ mod tests {
         std::fs::write(&p, b"input bytes").unwrap();
         let bytes = open_static(&p).unwrap();
         assert_eq!(bytes, b"input bytes");
-        // SAFETY: `bytes` isn't read again (the other test's slice is its
-        // own, and given back by it).
+        // SAFETY: `bytes` isn't read again (the other test's slice is
+        // given back before this one starts).
         unsafe { release_all_in_background() };
         // SAFETY: as above.
         unsafe { release_all() };

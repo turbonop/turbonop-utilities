@@ -246,55 +246,6 @@ pub fn map_balanced<T: Sync, R: Send>(
     out
 }
 
-/// `f` of each item, on other threads (started in order, one item at a
-/// time as each thread is free), each result handed to `take` on this
-/// thread, in order, as soon as it and those before it are done: the
-/// caller's work on the first overlaps the rest's.
-pub fn map_streamed<T: Sync, R: Send>(
-    items: &[T],
-    f: impl Fn(&T) -> R + Sync,
-    mut take: impl FnMut(usize, R),
-) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    // (This thread takes: the others make.)
-    let threads = threads().saturating_sub(1).min(items.len());
-    if threads < 1 {
-        for (i, item) in items.iter().enumerate() {
-            take(i, f(item));
-        }
-        return;
-    }
-    let next = AtomicUsize::new(0);
-    let (f, next) = (&f, &next);
-    let (send, done) = std::sync::mpsc::channel::<(usize, R)>();
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            let send = send.clone();
-            spawn(scope, move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(i) else { break };
-                    // (The taker gone, a panic: no more.)
-                    if send.send((i, f(item))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(send);
-        // (Those done out of order, until those before them are.)
-        let mut early: std::collections::BTreeMap<usize, R> = std::collections::BTreeMap::new();
-        let mut want = 0;
-        for (i, r) in done {
-            early.insert(i, r);
-            while let Some(r) = early.remove(&want) {
-                take(want, r);
-                want += 1;
-            }
-        }
-    });
-}
-
 /// `f` of each index of `0..len`, in order, for work whose cost `cost`
 /// estimates: threads take the dearest first, one at a time as they
 /// finish (so one large item, met last, doesn't leave the others idle).
@@ -557,39 +508,6 @@ mod tests {
         LIMIT_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Every item's result is taken, in order, on the caller's thread,
-    /// whatever order they finish in.
-    #[test]
-    fn streamed_results_are_taken_in_order() {
-        let items: Vec<u64> = (0..500).collect();
-        let caller = std::thread::current().id();
-        let mut taken = Vec::new();
-        map_streamed(
-            &items,
-            |&x| {
-                // (Some finish late.)
-                if x % 7 == 0 {
-                    std::thread::sleep(std::time::Duration::from_micros(200));
-                }
-                x * 3
-            },
-            |i, r| {
-                assert_eq!(std::thread::current().id(), caller);
-                taken.push((i, r));
-            },
-        );
-        assert_eq!(
-            taken,
-            items
-                .iter()
-                .map(|&x| (x as usize, x * 3))
-                .collect::<Vec<_>>()
-        );
-        let mut none = 0;
-        map_streamed(&[] as &[u8], |_| (), |_, ()| none += 1);
-        assert_eq!(none, 0);
     }
 
     /// Every worker has the starting thread's [`inherited`] value, the

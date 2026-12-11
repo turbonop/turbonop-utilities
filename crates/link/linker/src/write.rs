@@ -2097,6 +2097,27 @@ impl<'a> Image<'a> {
         let mut changed: Vec<(u32, u8)> = Vec::new();
         let mut end = 0usize;
         let mut ordered = true;
+        // (While no field starts before the last changed byte's end, as is
+        // usual, the bytes go straight into the patches: `streaming`. Once
+        // one does, the patches are bytes again and go the long way.)
+        let mut streaming = true;
+        let mut patches: Vec<(u32, u8, [u8; 8])> = Vec::new();
+        // (Byte `b` at `o`, after every patch's bytes: joined to the last
+        // patch if it follows it and has room.)
+        let put = |patches: &mut Vec<(u32, u8, [u8; 8])>, o: u32, b: u8| match patches.last_mut() {
+            Some((at, n, bytes)) if *at + u32::from(*n) - 1 == o => {
+                bytes[usize::from(*n) - 1] = b;
+            }
+            Some((at, n, bytes)) if *at + u32::from(*n) == o && *n < 8 => {
+                bytes[usize::from(*n)] = b;
+                *n += 1;
+            }
+            _ => {
+                let mut bytes = [0u8; 8];
+                bytes[0] = b;
+                patches.push((o, 1, bytes));
+            }
+        };
         for rel in sec.relocations {
             let at = rel.virtual_address.get() as usize;
             let Some(len) = sec.data.len().checked_sub(at).filter(|&n| n > 0) else {
@@ -2107,7 +2128,16 @@ impl<'a> Image<'a> {
             // relocations changed among them.
             let mut field = [0u8; 8];
             field[..w].copy_from_slice(&sec.data[at..at + w]);
-            if !ordered || at < end {
+            if streaming && at < end {
+                streaming = false;
+                changed = patches
+                    .drain(..)
+                    .flat_map(|(o, n, bytes)| {
+                        (0..n).map(move |k| (o + u32::from(k), bytes[usize::from(k)]))
+                    })
+                    .collect();
+            }
+            if !streaming && (!ordered || at < end) {
                 for &(o, b) in &changed {
                     if let Some(k) = (o as usize).checked_sub(at).filter(|&k| k < w) {
                         field[k] = b;
@@ -2139,31 +2169,24 @@ impl<'a> Image<'a> {
                         ordered = false;
                     }
                     end = end.max(o + 1);
-                    changed.push((crate::n32(o), field[k]));
+                    if streaming {
+                        put(&mut patches, crate::n32(o), field[k]);
+                    } else {
+                        changed.push((crate::n32(o), field[k]));
+                    }
                 }
             }
+        }
+        if streaming {
+            return Patches(patches);
         }
         // (By offset, each byte's last value.)
         if !ordered {
             changed.sort_by_key(|&(o, _)| o);
         }
         // (Runs of changed bytes, up to 8 to a patch.)
-        let mut patches: Vec<(u32, u8, [u8; 8])> = Vec::new();
         for (o, b) in changed {
-            match patches.last_mut() {
-                Some((at, n, bytes)) if *at + u32::from(*n) - 1 == o => {
-                    bytes[usize::from(*n) - 1] = b;
-                }
-                Some((at, n, bytes)) if *at + u32::from(*n) == o && *n < 8 => {
-                    bytes[usize::from(*n)] = b;
-                    *n += 1;
-                }
-                _ => {
-                    let mut bytes = [0u8; 8];
-                    bytes[0] = b;
-                    patches.push((o, 1, bytes));
-                }
-            }
+            put(&mut patches, o, b);
         }
         Patches(patches)
     }

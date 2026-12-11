@@ -501,49 +501,69 @@ impl MarkGraph {
             }
         }
         base.push(total);
-        let parts = turbonop_par::map_range(n, 64, |f| {
-            let FileKind::Object { object, kept, .. } = &r.files[f].kind else {
-                return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            };
-            let m = object.sections.len();
-            let mut eligible = vec![false; m];
-            let mut first_child = vec![u32::MAX; m];
-            let mut next_sibling = vec![u32::MAX; m];
-            let mut frontier = Vec::new();
-            for (s, sec) in object.sections.iter().enumerate() {
-                if !kept[s] || !sec.is_image() || dropped(sec.name) {
+        // (Made in place: each file's stretch of the arrays filled on
+        // whichever core is free, its frontier beside it.)
+        let mut eligible = vec![false; total];
+        let mut first_child = vec![u32::MAX; total];
+        let mut next_sibling = vec![u32::MAX; total];
+        type Piece<'a> = (
+            usize,
+            &'a mut [bool],
+            &'a mut [u32],
+            &'a mut [u32],
+            Vec<u32>,
+        );
+        let mut pieces: Vec<Piece<'_>> = Vec::with_capacity(n);
+        {
+            let (mut e, mut c, mut x) = (
+                &mut eligible[..],
+                &mut first_child[..],
+                &mut next_sibling[..],
+            );
+            for f in 0..n {
+                let len = base[f + 1] - base[f];
+                let (e1, e2) = e.split_at_mut(len);
+                let (c1, c2) = c.split_at_mut(len);
+                let (x1, x2) = x.split_at_mut(len);
+                pieces.push((f, e1, c1, x1, Vec::new()));
+                (e, c, x) = (e2, c2, x2);
+            }
+        }
+        turbonop_par::for_each_chunk_mut(&mut pieces, 64, |part| {
+            for (f, eligible, first_child, next_sibling, frontier) in part.iter_mut() {
+                let f = *f;
+                let FileKind::Object { object, kept, .. } = &r.files[f].kind else {
                     continue;
-                }
-                let i = base[f] + s;
-                eligible[s] = true;
-                match sec.comdat {
-                    Some((Selection::Associative(parent), _)) => {
-                        let p = parent as usize;
-                        if p < m {
-                            next_sibling[s] = first_child[p];
-                            first_child[p] = crate::n32(i);
-                        }
+                };
+                let m = object.sections.len();
+                for (s, sec) in object.sections.iter().enumerate() {
+                    if !kept[s] || !sec.is_image() || dropped(sec.name) {
+                        continue;
                     }
-                    Some(_) if gc => {}
-                    _ => frontier.push(crate::n32(i)),
+                    let i = base[f] + s;
+                    eligible[s] = true;
+                    match sec.comdat {
+                        Some((Selection::Associative(parent), _)) => {
+                            let p = parent as usize;
+                            if p < m {
+                                next_sibling[s] = first_child[p];
+                                first_child[p] = crate::n32(i);
+                            }
+                        }
+                        Some(_) if gc => {}
+                        _ => frontier.push(crate::n32(i)),
+                    }
                 }
             }
-            (eligible, first_child, next_sibling, frontier)
         });
-        let mut graph = MarkGraph {
+        let frontier: Vec<u32> = pieces.into_iter().flat_map(|p| p.4).collect();
+        MarkGraph {
             base,
-            eligible: Vec::with_capacity(total),
-            first_child: Vec::with_capacity(total),
-            next_sibling: Vec::with_capacity(total),
-            frontier: Vec::new(),
-        };
-        for (e, c, s, f) in parts {
-            graph.eligible.extend(e);
-            graph.first_child.extend(c);
-            graph.next_sibling.extend(s);
-            graph.frontier.extend(f);
+            eligible,
+            first_child,
+            next_sibling,
+            frontier,
         }
-        graph
     }
 }
 
@@ -873,8 +893,6 @@ pub fn layout(
 
     let mut section_chunks: Vec<Vec<u32>> = Vec::with_capacity(r.files.len());
     let mut empty_groups: Vec<(&'static [u8], u32)> = Vec::new();
-    // The sections /OPT:REF discarded: (name, characteristics, alignment).
-    let mut discarded: Vec<(&'static [u8], u32, u32)> = Vec::new();
     let mut dll_index: Map<&'static [u8], u32> = Map::default();
     let mut dlls: Vec<Dll> = Vec::new();
     let mut import_slots = Map::default();
@@ -960,6 +978,29 @@ pub fn layout(
         }
         fates
     });
+    // The sections /OPT:REF discarded: each name and characteristics'
+    // largest alignment (every discarded section's fate is taken once,
+    // below: found here on every core, by stretches of the files).
+    const FILES: usize = 256;
+    let reduced: Vec<Map<(&'static [u8], u32), u32>> =
+        turbonop_par::map_range(fates.len().div_ceil(FILES), 1, |k| {
+            let mut m: Map<(&'static [u8], u32), u32> = Map::default();
+            let end = ((k + 1) * FILES).min(fates.len());
+            for fate in fates[k * FILES..end].iter().flatten() {
+                if let Fate::Discarded(name, chars, align) = *fate {
+                    let a = m.entry((name, chars)).or_insert(1);
+                    *a = (*a).max(align);
+                }
+            }
+            m
+        });
+    let mut discarded: Map<(&'static [u8], u32), u32> = Map::default();
+    for m in reduced {
+        for (key, align) in m {
+            let a = discarded.entry(key).or_insert(1);
+            *a = (*a).max(align);
+        }
+    }
     // The files in order, but the code generated for /GL objects in two
     // parts, as link.exe lays it out: its code first (where the /GL
     // objects were), the rest where it joined the link (after the files
@@ -1024,7 +1065,8 @@ pub fn layout(
                         continue;
                     }
                     match *fate {
-                        Fate::Discarded(name, chars, align) => discarded.push((name, chars, align)),
+                        // (Gathered from the fates at once, above.)
+                        Fate::Discarded(..) => {}
                         Fate::EmptyGroup(name, chars) => empty_groups.push((name, chars)),
                         Fate::Chunk(s, align, hash) => {
                             hint.set(Some(hash));
@@ -1956,28 +1998,7 @@ pub fn layout(
     // 32 bytes though nothing kept in it wants more than 16).
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();
-    // (Each name and characteristics' largest alignment first, on every
-    // core: millions of discarded sections, of a few names.)
-    const STRETCH: usize = 1 << 16;
-    let reduced: Vec<Map<(&'static [u8], u32), u32>> =
-        turbonop_par::map_range(discarded.len().div_ceil(STRETCH), 1, |k| {
-            let mut m: Map<(&'static [u8], u32), u32> = Map::default();
-            let end = ((k + 1) * STRETCH).min(discarded.len());
-            for &(name, chars, align) in &discarded[k * STRETCH..end] {
-                let a = m.entry((name, chars)).or_insert(1);
-                *a = (*a).max(align);
-            }
-            m
-        });
-    drop(discarded);
-    let mut most: Map<(&'static [u8], u32), u32> = Map::default();
-    for m in reduced {
-        for (key, align) in m {
-            let a = most.entry(key).or_insert(1);
-            *a = (*a).max(align);
-        }
-    }
-    for ((name, chars), align) in most {
+    for ((name, chars), align) in discarded {
         let chars = crate::merge::output_characteristics(name, chars, x86);
         match partial_index.get(&(name, chars)) {
             Some(&p) => {

@@ -2,7 +2,7 @@
 //! before it is a call that returns there.
 
 use turbonop_core::Arch;
-use turbonop_flow::{Flow, Mode, decode_in};
+use turbonop_isa_code::{Flow, Mode, decode_in};
 use turbonop_target::AddressSpace;
 
 /// The most bytes an x86 call takes (`call qword ptr [rip+disp32]` with

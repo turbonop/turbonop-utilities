@@ -971,7 +971,7 @@ fn arm32(data: &[u8], _: &Scratch) {
             let _ = turbonop_arm32::format::branch_target(&inst, at);
         }
     }
-    let _ = turbonop_flow::sweep(turbonop_flow::Arch::Arm, data, 1);
+    let _ = turbonop_isa_code::sweep(turbonop_isa_code::Arch::Arm, data, 1);
 }
 
 /// What `turbonop_isa`'s traits ask of `i` (at `address`), as `isa`
@@ -1061,7 +1061,7 @@ fn tablegen(data: &[u8], _: &Scratch) {
         }
     }
     // Their code's flow, as each reads it.
-    use turbonop_flow::{Arch, Mode};
+    use turbonop_isa_code::{Arch, Mode};
     for (arch, mode) in [
         (Arch::RiscV64, Mode::default()),
         (Arch::LoongArch64, Mode::default()),
@@ -1075,7 +1075,7 @@ fn tablegen(data: &[u8], _: &Scratch) {
         ),
         (Arch::Mips64, Mode::endian(false)),
     ] {
-        let _ = turbonop_flow::sweep_in(arch, mode, data, 0x1000);
+        let _ = turbonop_isa_code::sweep_in(arch, mode, data, 0x1000);
     }
 }
 

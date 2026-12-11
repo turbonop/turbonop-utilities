@@ -17,20 +17,43 @@
 //!   `jmp`'s 2 or 5 bytes) are relaxed until the layout holds; alignment is
 //!   [`Encode::padding`]; every reference it can't resolve (and every
 //!   absolute one) is a [`Relocation`].
+//! - [`relocate`] moves code: disassembled at one place and assembled at
+//!   another, each reference held (to its own instructions, moved with
+//!   them; to anything else, the same address).
+//!
+//! For a caller that knows only an architecture ([`turbonop_core::Arch`]),
+//! [`AnyCode`] and [`any::relocate`] do the same through
+//! [`turbonop_isa_any`], which picks the instruction set once per buffer.
+//!
+//! And sweeps ([`sweep`], [`decode`]): code decoded in order, each
+//! instruction's length and flow ([`InstructionFlow`]), for any
+//! architecture [`turbonop_isa_any`] reads. Control flow over them (basic
+//! blocks, graphs) is `turbonop-flow`'s.
 
 #![no_std]
 #![warn(missing_docs)]
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
 
 use turbonop_isa::{
-    Encode, EncodeError, Fixup, Label, Reference, Referent, Relation, Resolver, Symbolizer,
+    Encode, EncodeError, Fixup, Label, Numeric, Reference, Referent, Relation, Resolver, Symbolizer,
 };
+
+pub mod any;
+mod sweep;
+
+pub use any::AnyCode;
+pub use sweep::{
+    Flow, InstructionFlow, Mode, decode, decode_in, decodes, delay_slots, isa, sweep, sweep_in,
+};
+/// The architectures sweeps read.
+pub use turbonop_core::Arch;
 
 /// One item of code.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -125,16 +148,38 @@ impl<I: Encode> Code<I> {
     }
 }
 
-/// The labels of instructions within the code being disassembled: what a
-/// target there is, before the caller's symbolizer is asked.
+/// The labels of the code being disassembled: what an address in it is,
+/// before the caller's symbolizer is asked.
 struct Within<'a, S: ?Sized> {
     place: u64,
+    /// How many bytes the code has.
+    size: u64,
     /// Each instruction's offset, in order.
     starts: &'a [u64],
-    /// Each instruction's label, once something targets it.
+    /// Each instruction's length.
+    lengths: &'a [u32],
+    /// Each instruction's label, once something refers to it.
     labels: RefCell<Vec<Option<Label>>>,
+    /// The labels of the offsets in bytes that didn't decode (or at the
+    /// end) something refers to.
+    data: RefCell<BTreeMap<u64, Label>>,
     next: RefCell<u32>,
     caller: &'a S,
+}
+
+impl<S: ?Sized> Within<'_, S> {
+    fn new_label(&self) -> Label {
+        let mut next = self.next.borrow_mut();
+        let l = Label(*next);
+        *next += 1;
+        l
+    }
+
+    /// Instruction `k`'s label.
+    fn instruction(&self, k: usize) -> Label {
+        let mut labels = self.labels.borrow_mut();
+        *labels[k].get_or_insert_with(|| self.new_label())
+    }
 }
 
 impl<S: Symbolizer + ?Sized> Symbolizer for Within<'_, S> {
@@ -144,28 +189,39 @@ impl<S: Symbolizer + ?Sized> Symbolizer for Within<'_, S> {
 
     fn address(&self, address: u64) -> Reference {
         let offset = address.wrapping_sub(self.place);
+        if offset > self.size {
+            return self.caller.address(address);
+        }
         match self.starts.binary_search(&offset) {
-            Ok(k) => {
-                let mut labels = self.labels.borrow_mut();
-                let label = *labels[k].get_or_insert_with(|| {
-                    let mut next = self.next.borrow_mut();
-                    let l = Label(*next);
-                    *next += 1;
-                    l
-                });
-                Reference::to(label)
+            Ok(k) => Reference::to(self.instruction(k)),
+            // (Inside an instruction: its label, and how far in.)
+            Err(k) if k > 0 && offset - self.starts[k - 1] < u64::from(self.lengths[k - 1]) => {
+                Reference {
+                    addend: i64::from(offset_in(offset, self.starts[k - 1])),
+                    ..Reference::to(self.instruction(k - 1))
+                }
             }
-            Err(_) => self.caller.address(address),
+            Err(_) => {
+                let mut data = self.data.borrow_mut();
+                Reference::to(*data.entry(offset).or_insert_with(|| self.new_label()))
+            }
         }
     }
+}
+
+/// How far `offset` is past `start` (less than an instruction's length).
+#[allow(clippy::cast_possible_truncation)] // (Less than a u32 length.)
+fn offset_in(offset: u64, start: u64) -> u32 {
+    (offset - start) as u32
 }
 
 /// `bytes`, at `place`, as code: its instructions in order (from the
 /// start, as they decode), what doesn't decode as bytes (an
 /// [`ALIGNMENT`](turbonop_isa::Isa::ALIGNMENT)'s worth at a time, joined),
-/// and a label before each instruction something in it targets. Labels
-/// are numbered from `first_label`; other numbers are what `symbols`
-/// says.
+/// and a label wherever something in it refers to it: before an
+/// instruction (one inside an instruction is its label and how far in),
+/// in bytes, or at the end. Labels are numbered from `first_label`; other
+/// numbers are what `symbols` says.
 pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
     isa: &I,
     cx: &I::Context,
@@ -198,10 +254,17 @@ pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
         }
     }
     let starts: Vec<u64> = decoded.iter().map(|d| d.0).collect();
+    let lengths: Vec<u32> = decoded
+        .iter()
+        .map(|d| u32::try_from(I::len(&d.1).max(1)).unwrap_or(u32::MAX))
+        .collect();
     let within = Within {
         place,
+        size: bytes.len() as u64,
         starts: &starts,
+        lengths: &lengths,
         labels: RefCell::new(vec![None; starts.len()]),
+        data: RefCell::new(BTreeMap::new()),
         next: RefCell::new(first_label),
         caller: symbols,
     };
@@ -210,13 +273,15 @@ pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
         .map(|(offset, i)| isa.machine_instruction(cx, i, place.wrapping_add(*offset), &within))
         .collect();
     let labels = within.labels.into_inner();
+    let data: Vec<(u64, Label)> = within.data.into_inner().into_iter().collect();
     let mut code = Code::new(within.next.into_inner());
+    let mut data = data.into_iter().peekable();
     let mut runs = runs.into_iter().peekable();
     for ((offset, _), (m, label)) in decoded.iter().zip(machines.into_iter().zip(labels)) {
         while let Some(&(start, end)) = runs.peek()
             && (start as u64) < *offset
         {
-            code.bytes(&bytes[start..end]);
+            run(&mut code, bytes, start, end, &mut data);
             runs.next();
         }
         if let Some(l) = label {
@@ -225,9 +290,39 @@ pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
         code.push(m);
     }
     for (start, end) in runs {
-        code.bytes(&bytes[start..end]);
+        run(&mut code, bytes, start, end, &mut data);
+    }
+    // (At the end.)
+    for (_, l) in data {
+        code.bind(l);
     }
     code
+}
+
+/// Bytes `start..end`, with the labels in them bound where they are.
+fn run<I: Encode>(
+    code: &mut Code<I>,
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    labels: &mut core::iter::Peekable<alloc::vec::IntoIter<(u64, Label)>>,
+) {
+    let mut from = start;
+    while let Some(&(at, l)) = labels.peek()
+        && at < end as u64
+    {
+        // (Labels are only in runs, or at the end: `at` is in this one.)
+        let at = usize::try_from(at).unwrap_or(end).clamp(from, end);
+        if at > from {
+            code.bytes(&bytes[from..at]);
+            from = at;
+        }
+        code.bind(l);
+        labels.next();
+    }
+    if end > from {
+        code.bytes(&bytes[from..end]);
+    }
 }
 
 /// A reference assembling couldn't resolve (or an absolute one, which an
@@ -270,6 +365,8 @@ pub enum AssembleError {
         /// Which item.
         item: usize,
     },
+    /// The code is another instruction set's ([`AnyCode::assemble`]).
+    InstructionSet,
 }
 
 impl fmt::Display for AssembleError {
@@ -278,6 +375,7 @@ impl fmt::Display for AssembleError {
             AssembleError::Encode { item, error } => write!(f, "item {item}: {error}"),
             AssembleError::Rebound(l) => write!(f, "label {} bound twice", l.0),
             AssembleError::Alignment { item } => write!(f, "item {item}: bad alignment"),
+            AssembleError::InstructionSet => f.write_str("the code is another instruction set's"),
         }
     }
 }
@@ -400,6 +498,67 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
             );
         }
     }
+}
+
+/// How many times [`assemble_in_own_context`] assembles code, each time in
+/// the context its last bytes give, before it takes the last.
+const CONTEXT_PASSES: usize = 8;
+
+/// [`assemble`], in the context the code's own bytes give at `place`
+/// ([`Isa::context`](turbonop_isa::Isa::context)): T32's IT blocks are
+/// keyed by address, so code moved or built has its context only once it
+/// is laid out. Assembled first in `context`, then again in the context
+/// of its bytes until they hold (once, if the instruction set has no
+/// context).
+///
+/// # Errors
+///
+/// As [`assemble`]'s.
+pub fn assemble_in_own_context<I: Encode, R: Resolver + ?Sized>(
+    isa: &I,
+    context: I::Context,
+    code: &Code<I>,
+    place: u64,
+    resolver: &R,
+) -> Result<Section<I::Field>, AssembleError> {
+    let mut section = assemble(isa, &context, code, place, resolver)?;
+    if size_of::<I::Context>() == 0 {
+        return Ok(section);
+    }
+    for _ in 1..CONTEXT_PASSES {
+        let again = assemble(
+            isa,
+            &isa.context(&section.bytes, place),
+            code,
+            place,
+            resolver,
+        )?;
+        if again.bytes == section.bytes {
+            return Ok(again);
+        }
+        section = again;
+    }
+    Ok(section)
+}
+
+/// `bytes`, code at `from`, at `to` instead: disassembled, each reference
+/// held ([`Numeric`]'s: to its own instructions, labels that move with
+/// them; to anything else, the same address), and assembled at `to`, in
+/// the context its bytes give there. `from == to` is the round trip: the
+/// bytes, exactly.
+///
+/// # Errors
+///
+/// [`AssembleError`]: an instruction doesn't encode at `to` (a branch out
+/// of the code no longer reaches its target).
+pub fn relocate<I: Encode>(
+    isa: &I,
+    bytes: &[u8],
+    from: u64,
+    to: u64,
+) -> Result<Section<I::Field>, AssembleError> {
+    let code = disassemble(isa, &isa.context(bytes, from), bytes, from, 0, &Numeric);
+    assemble_in_own_context(isa, isa.context(bytes, to), &code, to, &Numeric)
 }
 
 /// Where each item and each label is, with these lengths.

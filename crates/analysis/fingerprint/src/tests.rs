@@ -4,7 +4,7 @@
 )]
 
 use super::*;
-use turbonop_flow::Mode;
+use turbonop_isa_code::Mode;
 
 /// Nodes as `[start, end)` ranges.
 struct Nodes(Vec<(u64, u64)>);

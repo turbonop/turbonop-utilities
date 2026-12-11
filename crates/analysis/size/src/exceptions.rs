@@ -478,18 +478,10 @@ fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end
         // (Thumb-2: a call through a register, or to what isn't a
         // function's start.)
         Arch::Arm => {
-            let mut at = 0usize;
-            while at < code.len() {
-                let pc = start + at as u64;
-                let Some(i) = turbonop_flow::decode_arm32(&code[at..], pc, true) else {
-                    return false;
-                };
-                if i.flow == turbonop_flow::Flow::Call && i.target.is_none_or(|t| !known(t & !1)) {
-                    return true;
-                }
-                at += usize::from(i.len).max(2);
-            }
-            false
+            let (instructions, _) = turbonop_isa_code::sweep(Arch::Arm, code, start | 1);
+            instructions.iter().any(|i| {
+                i.flow == turbonop_isa_code::Flow::Call && i.target.is_none_or(|t| !known(t & !1))
+            })
         }
         _ => false,
     }

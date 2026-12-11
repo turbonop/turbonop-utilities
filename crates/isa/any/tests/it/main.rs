@@ -3,18 +3,49 @@
 use turbonop_global_alloc as _;
 
 use turbonop_core::Arch;
-use turbonop_isa::FlowKind;
-use turbonop_isa_any::{AnyIsa, Capabilities, Config, Visit};
+use turbonop_isa::{Encode, FlowKind, Numeric};
+use turbonop_isa_any::{AnyField, AnyIsa, Capabilities, Config, Visit, VisitEncode};
 
 /// The first instruction's length and how control leaves it.
 struct First<'a>(&'a [u8]);
 
-impl Visit for First<'_> {
+impl VisitEncode for First<'_> {
     type Output = Option<(usize, FlowKind)>;
-    fn visit<I: Capabilities>(self, isa: &I) -> Self::Output {
+    fn visit<I: Encode>(self, isa: &I) -> Self::Output {
         let cx = isa.context(self.0, 0x1000);
         let i = isa.decode(&cx, self.0, 0x1000).ok()?;
         Some((I::len(&i), isa.flow(&cx, &i, 0x1000).kind))
+    }
+}
+
+/// How many operands the first instruction has in the common form: a
+/// capability only some have.
+struct Operands<'a>(&'a [u8]);
+
+impl Visit for Operands<'_> {
+    type Output = Option<usize>;
+    fn visit<I: Capabilities>(self, isa: &I) -> Self::Output {
+        let cx = isa.context(self.0, 0x1000);
+        let i = isa.decode(&cx, self.0, 0x1000).ok()?;
+        Some(isa.operands(&cx, &i, 0x1000).count())
+    }
+}
+
+/// The first instruction encoded again where it was: its bytes.
+struct Again<'a>(&'a [u8]);
+
+impl VisitEncode for Again<'_> {
+    type Output = Vec<u8>;
+    fn visit<I: Encode>(self, isa: &I) -> Self::Output {
+        let cx = isa.context(self.0, 0x1000);
+        let i = isa.decode(&cx, self.0, 0x1000).unwrap();
+        let m = isa.machine_instruction(&cx, &i, 0x1000, &Numeric);
+        let mut out = vec![0; 64];
+        let e = isa
+            .encode(&cx, &m, 0x1000, &Numeric, &mut out, |_| {})
+            .unwrap();
+        out.truncate(I::len(&e));
+        out
     }
 }
 
@@ -29,7 +60,11 @@ fn each_architecture_s_decoder() {
         big_endian: true,
         ..Config::default()
     };
-    let cases: [Case; 9] = [
+    let thumb = Config {
+        thumb: true,
+        ..Config::default()
+    };
+    let cases: [Case; 13] = [
         (Arch::X64, &le, &[0xC3], (1, FlowKind::Return)),
         (Arch::X86, &le, &[0xE8, 0, 0, 0, 0], (5, FlowKind::Call)),
         (
@@ -69,12 +104,39 @@ fn each_architecture_s_decoder() {
             &[0x08, 0x00, 0xe0, 0x03],
             (4, FlowKind::Return),
         ),
+        // (bx lr: A32's, and T32's.)
+        (
+            Arch::Arm,
+            &le,
+            &[0x1e, 0xff, 0x2f, 0xe1],
+            (4, FlowKind::Return),
+        ),
+        (Arch::Arm, &thumb, &[0x70, 0x47], (2, FlowKind::Return)),
+        (Arch::Wasm32, &le, &[0x0f], (1, FlowKind::Return)),
+        (Arch::Cil, &le, &[0x2a], (1, FlowKind::Return)),
     ];
     for (arch, config, bytes, want) in cases {
         let isa = AnyIsa::new(arch, config).unwrap();
-        assert_eq!(isa.visit(First(bytes)), Some(want), "{arch:?}");
+        assert_eq!(isa.visit_encode(First(bytes)), Some(want), "{arch:?}");
+        // Every one encodes: the bytes again.
+        assert_eq!(isa.visit_encode(Again(bytes)), bytes, "{arch:?}");
+        // Every capability: all but A32, T32, WebAssembly and CIL.
+        let all = !matches!(
+            isa,
+            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Cil(_)
+        );
+        assert_eq!(isa.visit(Operands(bytes)).is_some(), all, "{arch:?}");
     }
-    assert!(AnyIsa::new(Arch::Wasm32, &le).is_none());
+    assert!(AnyIsa::new(Arch::Sparc, &le).is_none());
+    // A field of any instruction set.
+    let field = AnyField::Arm64(turbonop_arm64::Field::Branch26);
+    assert_ne!(
+        field,
+        AnyField::Arm32(turbonop_arm32::Field::Move {
+            high: false,
+            thumb: true
+        })
+    );
 }
 
 /// microMIPS, as its image's flags say.
@@ -87,5 +149,8 @@ fn mips_flags() {
     };
     let isa = AnyIsa::new(Arch::Mips, &config).unwrap();
     // (jrc $ra: 16 bits.)
-    assert_eq!(isa.visit(First(&[0x45, 0xbf])), Some((2, FlowKind::Return)));
+    assert_eq!(
+        isa.visit_encode(First(&[0x45, 0xbf])),
+        Some((2, FlowKind::Return))
+    );
 }

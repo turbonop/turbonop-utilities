@@ -31,7 +31,7 @@ turbonop-bitcode-embedded.workspace = true
 turbonop-llvm-ir.workspace = true
 turbonop-clr.workspace = true
 turbonop-cil = { workspace = true, features = ["metadata"] }
-turbonop-flow.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-image.workspace = true
 turbonop-demangle.workspace = true

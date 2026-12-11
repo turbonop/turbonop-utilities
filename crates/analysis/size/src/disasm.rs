@@ -209,7 +209,9 @@ impl turbonop_isa::Names for Targets {
 }
 
 /// How control moves: turbonop-flow's, which builds the blocks.
-pub use turbonop_flow::{Block, Edge, Flow};
+pub use turbonop_flow::{Block, Edge};
+/// How control leaves an instruction: turbonop-isa-code's.
+pub use turbonop_isa_code::Flow;
 
 /// How the labels of a listing are named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,8 +278,8 @@ fn riscv_features(f: &Function<'_>) -> turbonop_riscv::Features {
 
 /// How an image's code is read: its byte order, and, for a MIPS ELF
 /// image, its flags.
-pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_flow::Mode {
-    turbonop_flow::Mode {
+pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mode {
+    turbonop_isa_code::Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image
             .elf()
@@ -340,13 +342,13 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             } else {
                 turbonop_x86::Mode::Bits64
             };
+            let x86 = turbonop_x86::X86::new(mode, turbonop_x86::Features::default());
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
                 let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode) else {
                     break;
                 };
-                let insn = turbonop_flow::decode(f.isa, &f.code[rest..], pc);
-                let flow = insn.map_or(Flow::Next, |c| c.flow);
+                let flow = Flow::of(turbonop_isa::Isa::flow(&x86, &(), &i, pc));
                 let target = i.branch_target(pc);
                 insts.push(Decoded {
                     pc,
@@ -371,9 +373,8 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 let record = Targets(Default::default());
                 turbonop_arm64::format_with(&i, pc, &record);
                 let named = record.0.into_inner();
-                let insn = turbonop_flow::decode(Arch::Arm64, w, pc);
-                let flow = insn.map_or(Flow::Next, |c| c.flow);
-                let target = insn.and_then(|c| c.target);
+                let arm64_flow = turbonop_isa::Isa::flow(&turbonop_arm64::Arm64, &(), &i, pc);
+                let (flow, target) = (Flow::of(arm64_flow), arm64_flow.direct_target());
                 insts.push(Decoded {
                     pc,
                     len: 4,
@@ -393,22 +394,29 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 .data
                 .and_then(|d| usize::try_from(d.checked_sub(f.address)?).ok())
                 .map_or(f.code.len(), |d| d.min(f.code.len()));
+            // (IT blocks are followed here, below: each instruction is
+            // decoded as if outside one.)
+            let outside = turbonop_arm32::Context::new();
             while rest < stop {
+                use turbonop_isa::Isa;
                 let pc = f.address + rest as u64;
-                let Some(c) = turbonop_flow::decode_arm32(&f.code[rest..], pc, f.thumb) else {
-                    break;
-                };
                 let bytes = &f.code[rest..];
-                let i = if f.thumb {
-                    let first = u16::from_le_bytes([bytes[0], bytes[1]]);
-                    let second = (c.len == 4).then(|| u16::from_le_bytes([bytes[2], bytes[3]]));
-                    turbonop_arm32::decode_t32(first, second)
+                let decoded = if f.thumb {
+                    turbonop_arm32::T32
+                        .decode(&outside, bytes, pc)
+                        .map(|i| (i, turbonop_arm32::T32.flow(&outside, &i, pc)))
                 } else {
-                    turbonop_arm32::decode_a32(u32::from_le_bytes([
-                        bytes[0], bytes[1], bytes[2], bytes[3],
-                    ]))
+                    turbonop_arm32::A32
+                        .decode(&(), bytes, pc)
+                        .map(|i| (i, turbonop_arm32::A32.flow(&(), &i, pc)))
                 };
-                let Some(i) = i else { break };
+                let Ok((i, arm32_flow)) = decoded else { break };
+                let c = turbonop_isa_code::InstructionFlow {
+                    address: pc,
+                    len: i.size(),
+                    flow: Flow::of(arm32_flow),
+                    target: arm32_flow.direct_target(),
+                };
                 let cond = if it.is_empty() {
                     None
                 } else {
@@ -535,9 +543,9 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
     let starts_inst =
         |t: &u64| *t >= f.address && *t < end && insts.binary_search_by_key(t, |i| i.pc).is_ok();
     // The blocks (turbonop-flow's), and where they start.
-    let mut insns: Vec<turbonop_flow::Insn> = insts
+    let mut insns: Vec<turbonop_isa_code::InstructionFlow> = insts
         .iter()
-        .map(|d| turbonop_flow::Insn {
+        .map(|d| turbonop_isa_code::InstructionFlow {
             address: d.pc,
             len: u8::try_from(d.len).unwrap_or(u8::MAX),
             flow: d.flow,
@@ -546,7 +554,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         .collect();
     // (A delayed branch takes effect after its delay slot.)
     let delayed: Vec<bool> = insts.iter().map(|d| d.delayed).collect();
-    turbonop_flow::delay_slots(&mut insns, &delayed);
+    turbonop_isa_code::delay_slots(&mut insns, &delayed);
     let branched = turbonop_flow::branch_targets(&insns);
     let blocks = turbonop_flow::blocks(&insns);
     let starts: Vec<u64> = blocks.iter().map(|b| insns[b.first].address).collect();
@@ -725,7 +733,7 @@ pub fn references_in_image(
     // (Its callers' code is x86-64's and ARM64's: little-endian.)
     turbonop_xref::scan_image(
         arch,
-        turbonop_flow::Mode::default(),
+        turbonop_isa_code::Mode::default(),
         code,
         address,
         image_base,
@@ -932,7 +940,7 @@ mod tests {
         assert_eq!(l.blocks[0].successors, [(0, Edge::Jump)]);
         // ARM64: conditional, test, and compare branches; calls; returns.
         let arm64 = |w: u32| {
-            turbonop_flow::decode(Arch::Arm64, &w.to_le_bytes(), 0x1000)
+            turbonop_isa_code::decode(Arch::Arm64, &w.to_le_bytes(), 0x1000)
                 .unwrap()
                 .flow
         };

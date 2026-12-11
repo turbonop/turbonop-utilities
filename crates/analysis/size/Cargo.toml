@@ -32,6 +32,7 @@ turbonop-x86.workspace = true
 turbonop-arm64.workspace = true
 turbonop-xref.workspace = true
 turbonop-flow.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-arm32.workspace = true
 turbonop-riscv.workspace = true
 turbonop-loongarch.workspace = true

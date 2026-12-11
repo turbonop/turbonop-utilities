@@ -2603,6 +2603,89 @@ const SYNTHETIC: &[&[u8]] = &[
     b"__CHPEMetadata",
 ];
 
+/// The target machine, if /MACHINE doesn't give it, from the inputs
+/// `read` (up to the first object or import, its), and the names the
+/// linker defines, decorated as that machine has them.
+fn the_linkers_names(l: &mut Linker, read: &[Result<(PathBuf, Input), LinkError>]) {
+    // The target machine, if /MACHINE doesn't give it: the first object's
+    // (or import's), which decides how the linker's own names are
+    // decorated (x86's `___ImageBase`).
+    if l.config.machine.is_none() {
+        l.config.machine = read
+            .iter()
+            .find_map(|r| match r {
+                Ok((_, Input::Loaded(LoadedKind::Object(o), _))) => Some(o.machine),
+                Ok((_, Input::Loaded(LoadedKind::Import(i), _))) => Some(i.machine),
+                _ => None,
+            })
+            .filter(|&m| m != turbonop_coff::Machine::UNKNOWN)
+            .and_then(crate::config::Machine::of_coff);
+    }
+    let image_base = l.intern_symbol(b"__ImageBase");
+    l.globals[image_base as usize].def = Def::Synthetic(Synthetic::ImageBase);
+    let volatile = l.intern_symbol(b"__volatile_metadata");
+    l.globals[volatile as usize].def = Def::Synthetic(Synthetic::VolatileMetadata);
+    // What the linker defines when nothing else does (after the libraries
+    // were searched: a library's definition wins, as the CRT's of
+    // __guard_xfg_check_icall_fptr).
+    for &name in SYNTHETIC {
+        let g = l.intern_symbol(name);
+        l.globals[g as usize].optional = true;
+    }
+    // x86's SafeSEH table and its count (the load configuration's), which
+    // the layout makes (named alike on every machine: `___safe_se_...`).
+    if l.config.target_machine().is_x86() {
+        for (name, what) in [
+            (&b"___safe_se_handler_table"[..], Synthetic::SafeSehTable),
+            (b"___safe_se_handler_count", Synthetic::SafeSehCount),
+        ] {
+            let g = l.intern(name);
+            l.globals[g as usize].def = Def::Synthetic(what);
+        }
+    }
+}
+
+/// Input `path` (as `r`, read) added: an object or import, a library, or
+/// resources. `seen`: the objects added (one named twice is taken once).
+fn add_input(
+    l: &mut Linker,
+    path: &str,
+    r: Result<(PathBuf, Input), LinkError>,
+    seen: &mut Set<String>,
+) {
+    // (Noted for a repro case, in the command line's order, as found.)
+    let r = r.map(|(opened, input)| {
+        if let Some(reads) = &l.config.reads {
+            reads.note(crate::repro::Read::Input { path: opened });
+        }
+        input
+    });
+    match r {
+        Ok(Input::Loaded(kind, shown)) => {
+            if !seen.insert(shown.to_ascii_lowercase()) {
+                l.errors.push(
+                    LinkError::warning(
+                        4042,
+                        "object specified more than once; extras ignored".to_owned(),
+                    )
+                    .about(&shown),
+                );
+                return;
+            }
+            l.add(path.to_owned(), kind);
+        }
+        Ok(Input::Library(p)) => {
+            if let Some(lib) = l.add_library(p, false)
+                && l.whole(path, lib)
+            {
+                l.load_whole(lib);
+            }
+        }
+        Ok(Input::Resources(data)) => l.resources.push((path.to_owned(), data)),
+        Err(e) => l.errors.push(e),
+    }
+}
+
 /// Loads the inputs and resolves their symbols.
 pub fn resolve(config: Config, errors: &mut Vec<LinkError>) -> Option<Resolved> {
     resolve_with(config, None, errors)
@@ -2671,19 +2754,20 @@ pub fn resolve_with(
     }
     let mut times = Vec::new();
     let mut lap = std::time::Instant::now();
-    // The command line's inputs: objects are read in parallel, then added
-    // in order; libraries are searched later, in their order.
+    // The command line's inputs: objects read in parallel, and added in
+    // order as each one (and those before it) is read; libraries are
+    // searched later, in their order.
     // A file not found as named is looked for as libraries are (in each
     // /LIBPATH, then in LIB's directories): `kernel32.lib`.
     let inputs = l.config.inputs.clone();
-    let (lib_paths, lib_env) = (&l.config.lib_paths, &l.lib_env);
-    let read = turbonop_par::map_balanced(&inputs, 1, |path| {
+    let (lib_paths, lib_env) = (l.config.lib_paths.clone(), l.lib_env.clone());
+    let read_input = |path: &String| -> Result<(PathBuf, Input), LinkError> {
         let mut p = PathBuf::from(path);
         if !p.is_file()
             && p.is_relative()
             && let Some(found) = lib_paths
                 .iter()
-                .chain(lib_env)
+                .chain(&lib_env)
                 .map(|d| d.join(path))
                 .find(|c| c.is_file())
         {
@@ -2714,91 +2798,38 @@ pub fn resolve_with(
             }
         };
         Ok((opened, input))
-    });
-    times.push(("    of which: objects read", lap.elapsed()));
-    // (Room for the objects' names at once, rather than growing to it: a
-    // bound, from their external symbols, that touches no memory.)
-    let externals: usize = read
-        .iter()
-        .map(|r| match r {
-            Ok((_, Input::Loaded(LoadedKind::Object(o), _))) => o.hashes.len(),
-            _ => 0,
-        })
-        .sum();
-    l.globals.reserve(externals);
-    l.hashes.reserve(externals);
-    l.names.reserve(externals);
-    l.pending.reserve(externals);
-    // The target machine, if /MACHINE doesn't give it: the first object's
-    // (or import's), which decides how the linker's own names are
-    // decorated (x86's `___ImageBase`).
-    if l.config.machine.is_none() {
-        l.config.machine = read
-            .iter()
-            .find_map(|r| match r {
-                Ok((_, Input::Loaded(LoadedKind::Object(o), _))) => Some(o.machine),
-                Ok((_, Input::Loaded(LoadedKind::Import(i), _))) => Some(i.machine),
-                _ => None,
-            })
-            .filter(|&m| m != turbonop_coff::Machine::UNKNOWN)
-            .and_then(crate::config::Machine::of_coff);
-    }
-    let image_base = l.intern_symbol(b"__ImageBase");
-    l.globals[image_base as usize].def = Def::Synthetic(Synthetic::ImageBase);
-    let volatile = l.intern_symbol(b"__volatile_metadata");
-    l.globals[volatile as usize].def = Def::Synthetic(Synthetic::VolatileMetadata);
-    // What the linker defines when nothing else does (after the libraries
-    // were searched: a library's definition wins, as the CRT's of
-    // __guard_xfg_check_icall_fptr).
-    for &name in SYNTHETIC {
-        let g = l.intern_symbol(name);
-        l.globals[g as usize].optional = true;
-    }
-    // x86's SafeSEH table and its count (the load configuration's), which
-    // the layout makes (named alike on every machine: `___safe_se_...`).
-    if l.config.target_machine().is_x86() {
-        for (name, what) in [
-            (&b"___safe_se_handler_table"[..], Synthetic::SafeSehTable),
-            (b"___safe_se_handler_count", Synthetic::SafeSehCount),
-        ] {
-            let g = l.intern(name);
-            l.globals[g as usize].def = Def::Synthetic(what);
-        }
-    }
+    };
+    // (The inputs read before the first object (or import), which decides
+    // the target machine: added once it is read, and the linker's own
+    // names made.)
+    let mut before: Vec<Result<(PathBuf, Input), LinkError>> = Vec::new();
+    let mut machine_known = false;
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
-    for (path, r) in inputs.iter().zip(read) {
-        // (Noted for a repro case, in the command line's order, as found.)
-        let r = r.map(|(opened, input)| {
-            if let Some(reads) = &l.config.reads {
-                reads.note(crate::repro::Read::Input { path: opened });
+    turbonop_par::map_streamed(&inputs, read_input, |i, r| {
+        if !machine_known {
+            let decides = matches!(
+                &r,
+                Ok((
+                    _,
+                    Input::Loaded(LoadedKind::Object(_) | LoadedKind::Import(_), _)
+                ))
+            );
+            before.push(r);
+            if !decides && i + 1 < inputs.len() {
+                return;
             }
-            input
-        });
-        match r {
-            Ok(Input::Loaded(kind, shown)) => {
-                if !objects_seen.insert(shown.to_ascii_lowercase()) {
-                    l.errors.push(
-                        LinkError::warning(
-                            4042,
-                            "object specified more than once; extras ignored".to_owned(),
-                        )
-                        .about(&shown),
-                    );
-                    continue;
-                }
-                l.add(path.clone(), kind);
+            machine_known = true;
+            the_linkers_names(&mut l, &before);
+            for (k, r) in std::mem::take(&mut before).into_iter().enumerate() {
+                add_input(&mut l, &inputs[k], r, &mut objects_seen);
             }
-            Ok(Input::Library(p)) => {
-                if let Some(lib) = l.add_library(p, false)
-                    && l.whole(path, lib)
-                {
-                    l.load_whole(lib);
-                }
-            }
-            Ok(Input::Resources(data)) => l.resources.push((path.clone(), data)),
-            Err(e) => l.errors.push(e),
+            return;
         }
+        add_input(&mut l, &inputs[i], r, &mut objects_seen);
+    });
+    if !machine_known {
+        the_linkers_names(&mut l, &before);
     }
     // A `/WHOLEARCHIVE:lib` no input is: one, after them.
     let whole_archive = l.config.whole_archive.clone();

@@ -14,6 +14,7 @@
 use turbonop_global_alloc as _;
 
 pub mod dbi;
+pub mod ghash;
 pub mod gsi;
 pub mod merge;
 pub mod module;

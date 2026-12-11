@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
 memchr.workspace = true
 turbonop-codeview.workspace = true
 turbonop-core.workspace = true

@@ -2665,7 +2665,7 @@ pub fn resolve_with(
     // (A PDB's: its objects' type records touched as they load, while
     // resolution leaves most processors idle.)
     if l.config.debug != crate::config::Debug::None {
-        l.warm = Some(crate::warm::Warm::start(4));
+        l.warm = Some(crate::warm::Warm::start(2));
     }
     let mut times = Vec::new();
     let mut lap = std::time::Instant::now();

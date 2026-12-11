@@ -639,6 +639,7 @@ struct Linker {
     t_members: std::time::Duration,
     /// (For `/TIME+`: the libraries' walks, and the names they looked up.)
     walks: usize,
+    walks_skipped: usize,
     walk_lookups: usize,
     /// /FAILIFMISMATCH's keys: the first value each was given, and by
     /// which file.
@@ -1924,6 +1925,16 @@ impl Linker {
                 if self.libraries[lib].foreign == Some(true) {
                     continue;
                 }
+                // (Nothing named since its last walk, which left nothing to
+                // load: this one would find what that one did, all loaded.)
+                let library = &self.libraries[lib];
+                if library.looked_upto != 0
+                    && library.looked_upto as usize == self.globals.len()
+                    && library.found.is_empty()
+                {
+                    self.walks_skipped += 1;
+                    continue;
+                }
                 let waited = std::time::Instant::now();
                 self.libraries[lib].index.get();
                 self.t_index += waited.elapsed();
@@ -2637,6 +2648,7 @@ pub fn resolve_with(
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
         walks: 0,
+        walks_skipped: 0,
         walk_lookups: 0,
         t_add: std::time::Duration::ZERO,
         mismatch_keys: Map::default(),
@@ -2955,11 +2967,12 @@ pub fn resolve_with(
     times.push(("    of which: members parsed", l.t_members));
     if l.config.time {
         crate::tell(&format!(
-            "turbonop-link:     library members: {} parsed, {} loaded; {} libraries, {} walks, {} names looked up",
+            "turbonop-link:     library members: {} parsed, {} loaded; {} libraries, {} walks ({} skipped), {} names looked up",
             PARSED.load(std::sync::atomic::Ordering::Relaxed),
             l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>(),
             l.libraries.len(),
             l.walks,
+            l.walks_skipped,
             l.walk_lookups
         ));
     }

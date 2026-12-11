@@ -288,6 +288,190 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
     }
 }
 
+/// What [`publics_changed`] makes.
+pub struct PublicsChanged {
+    pub reused: PublicsReused,
+    /// Each public moved: as it was, and as it is.
+    pub moved: Vec<(Public, Public)>,
+}
+
+/// [`publics_reused`]'s result made from the last PDB's publics stream
+/// (`stream`; its symbol record stream `records`) and what changed alone:
+/// the publics named in `moved` (each one's name, section and offset; a
+/// name no public has is no public's, and left out) at their new places,
+/// and the `added` ones (named as no public is). The records kept, those
+/// moved rewritten in place, those added after `base`; each added or
+/// moved one put in its place in its bucket and the address map, as a
+/// stream made afresh orders them. `old_bytes` is the publics' records'
+/// bytes before. `None` if the publics are better made afresh: a name two
+/// publics have, an added name a public has, or too many changes.
+pub fn publics_changed(
+    stream: &[u8],
+    records: &[u8],
+    base: u32,
+    moved: &[(&[u8], u16, u32)],
+    added: &[Public],
+    old_bytes: u64,
+) -> Option<PublicsChanged> {
+    // (Each change is a search of a bucket and of the address map, and an
+    // insertion in the map: past some thousands, a stream made afresh.)
+    const MOST: usize = 4096;
+    if moved.len() + added.len() > MOST {
+        return None;
+    }
+    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    };
+    let table_len = u32_at(stream, 0)? as usize;
+    let map_len = u32_at(stream, 4)? as usize;
+    let header = stream.get(8..28)?;
+    let mut buckets = read_buckets(stream.get(28..28 + table_len)?)?;
+    let mut map: Vec<u32> = stream
+        .get(28 + table_len..28 + table_len + map_len)?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|o| u32::from_le_bytes(*o))
+        .collect();
+    let record_at = |o: u32| -> Option<&[u8]> {
+        let start = o as usize;
+        let len = usize::from(u16::from_le_bytes(
+            records.get(start..start + 2)?.try_into().ok()?,
+        ));
+        records.get(start..start + 2 + len)
+    };
+    // (An S_PUB32: flags, offset, section, name.)
+    let public_at = |o: u32| -> Option<Public> {
+        let r = record_at(o)?;
+        if r.len() < 14 || u16::from_le_bytes([r[2], r[3]]) != 0x110E {
+            return None;
+        }
+        Some(Public {
+            name: name_of(r).to_vec(),
+            flags: u32_at(r, 4)?,
+            offset: u32_at(r, 8)?,
+            segment: u16::from_le_bytes([r[12], r[13]]),
+        })
+    };
+    // The old publics named `name`: their offsets (searched in their bucket).
+    let named = |buckets: &Buckets, name: &[u8]| -> Vec<u32> {
+        buckets[hash_v1(name) as usize % BUCKETS]
+            .iter()
+            .copied()
+            .filter(|&o| record_at(o).is_some_and(|r| name_of(r) == name))
+            .collect()
+    };
+    // Those moved: rewritten in place.
+    let mut edits: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut now_at: turbonop_hash::Map<u32, Public> = turbonop_hash::Map::default();
+    let mut moved_out = Vec::new();
+    for &(name, segment, offset) in moved {
+        let o = match named(&buckets, name)[..] {
+            [] => continue,
+            [o] => o,
+            _ => return None,
+        };
+        let was = public_at(o)?;
+        if (was.segment, was.offset) == (segment, offset) {
+            continue;
+        }
+        let now = Public {
+            segment,
+            offset,
+            ..was.clone()
+        };
+        edits.push((o, public_record(&now)));
+        now_at.insert(o, now.clone());
+        moved_out.push((was, now));
+    }
+    // Those added: after the last records, each in its bucket.
+    let mut tail: Vec<u8> = Vec::new();
+    let mut put: Vec<(&[u8], u32)> = Vec::with_capacity(added.len());
+    for p in added {
+        if !named(&buckets, &p.name).is_empty() {
+            return None;
+        }
+        let o = base + u32::try_from(tail.len()).ok()?;
+        put_public(p, &mut tail);
+        now_at.insert(o, p.clone());
+        put.push((&p.name, o));
+    }
+    let name_at = |o: u32| -> Option<Vec<u8>> {
+        match o.checked_sub(base) {
+            Some(t) => {
+                let r = tail.get(t as usize..)?;
+                let len = usize::from(u16::from_le_bytes(r.get(..2)?.try_into().ok()?));
+                Some(name_of(r.get(..2 + len)?).to_vec())
+            }
+            None => Some(name_of(record_at(o)?).to_vec()),
+        }
+    };
+    update_buckets(&mut buckets, &turbonop_hash::Set::default(), &put, &name_at);
+    // The address map: those moved taken out, then each moved or added one
+    // put in its place, by (section, offset, name).
+    if now_at.is_empty() {
+        return Some(PublicsChanged {
+            reused: PublicsReused {
+                edits,
+                records: tail,
+                stream: stream.to_vec(),
+                bytes: old_bytes,
+                dead: 0,
+            },
+            moved: moved_out,
+        });
+    }
+    let key = |o: u32| -> Option<(u16, u32, Vec<u8>)> {
+        match now_at.get(&o) {
+            Some(p) => Some((p.segment, p.offset, p.name.clone())),
+            None => public_at(o).map(|p| (p.segment, p.offset, p.name)),
+        }
+    };
+    map.retain(|o| !now_at.contains_key(o));
+    let mut placed: Vec<(u16, u32, Vec<u8>, u32)> = now_at
+        .iter()
+        .map(|(&o, p)| (p.segment, p.offset, p.name.clone(), o))
+        .collect();
+    placed.sort();
+    for (segment, offset, name, o) in placed {
+        let mine = (segment, offset, name);
+        let mut bad = false;
+        let at = map.partition_point(|&x| match key(x) {
+            Some(k) => k <= mine,
+            None => {
+                bad = true;
+                false
+            }
+        });
+        if bad {
+            return None;
+        }
+        map.insert(at, o);
+    }
+    let table = hash_stream(&buckets);
+    let mut out = Vec::with_capacity(28 + table.len() + 4 * map.len());
+    out.extend_from_slice(&u32::try_from(table.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(map.len() * 4).ok()?.to_le_bytes());
+    out.extend_from_slice(header);
+    out.extend_from_slice(&table);
+    for o in &map {
+        out.extend_from_slice(&o.to_le_bytes());
+    }
+    Some(PublicsChanged {
+        reused: PublicsReused {
+            edits: {
+                edits.sort_unstable_by_key(|e| e.0);
+                edits
+            },
+            bytes: old_bytes + tail.len() as u64,
+            records: tail,
+            stream: out,
+            dead: 0,
+        },
+        moved: moved_out,
+    })
+}
+
 /// The public records a publics stream (`stream`, of a PDB whose symbol
 /// record stream is `records`) lists: each one's offset and bytes, by its
 /// address map.

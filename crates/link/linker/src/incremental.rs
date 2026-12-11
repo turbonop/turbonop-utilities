@@ -100,8 +100,24 @@ impl Eq for Places {}
 
 impl Places {
     /// The places, sorted (and each identity's first kept).
-    pub fn new(mut v: Vec<(Id, Place)>) -> Places {
-        turbonop_par::sort_by(&mut v, |a, b| a.0.cmp(&b.0));
+    pub fn new(v: Vec<(Id, Place)>) -> Places {
+        // (The identities are hashes, spread evenly: put in 256 parts by
+        // their top bytes, in order, each part sorted on its own, stably,
+        // on every core; the parts then in order. No merges, whose last
+        // ones are a core's alone: on chrome.dll's 14 million, most of 7 s.)
+        const PARTS: usize = 256;
+        let mut parts: Vec<Vec<(Id, Place)>> = (0..PARTS)
+            .map(|_| Vec::with_capacity(v.len() / PARTS + v.len() / PARTS / 8 + 16))
+            .collect();
+        for p in v {
+            parts[(p.0 >> 120) as usize].push(p);
+        }
+        turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
+            for part in ps.iter_mut() {
+                part.sort_by_key(|p| p.0);
+            }
+        });
+        let mut v = parts.concat();
         v.dedup_by_key(|p| p.0);
         Places(PlacesData::Made(v))
     }
@@ -2141,7 +2157,10 @@ impl KnownTable {
     /// The table at `path` of the PDB `key`; `None` if it is another
     /// PDB's (or none, or damaged).
     pub fn open(side: &Side, key: PdbKey) -> Option<KnownTable> {
-        let map = side.read_whole()?;
+        // (Not read whole: a relink looks up its changed objects' records'
+        // hashes alone; a page touched for each, of hundreds of thousands,
+        // is CPU for nothing when the file is in the cache.)
+        let map = side.read()?;
         let mut r = Reader {
             data: side_contents(&map, HASHES_MAGIC, key)?,
         };
@@ -2419,7 +2438,9 @@ impl KeptGlobals {
 /// The modules' globals at `path`, of the PDB `key`; `None` if they are
 /// another PDB's (or none, or damaged).
 pub fn load_globals(side: &Side, key: PdbKey) -> Option<KeptGlobals> {
-    let map = side.read_whole()?;
+    // (Not read whole: its keys are read here, and the records of a
+    // relink's changed modules alone after.)
+    let map = side.read()?;
     let mut r = Reader {
         data: side_contents(&map, GLOBALS_MAGIC, key)?,
     };
@@ -2701,7 +2722,15 @@ impl References {
                 .map(|f| f.1)
                 .collect();
             let ids = section_identities(&file.name, object);
-            let index = |id: &Id| ids.iter().position(|x| x == id);
+            // (Each identity's section, the first that has it: found by a
+            // map, not a search of all of them for each, as an object can
+            // have tens of thousands.)
+            let mut by_id: Map<Id, usize> = Map::default();
+            by_id.reserve(ids.len());
+            for (i, &id) in ids.iter().enumerate() {
+                by_id.entry(id).or_insert(i);
+            }
+            let index = |id: &Id| by_id.get(id).copied();
             let kept = sections
                 .iter()
                 .map(|(id, _)| index(id).is_none_or(|i| kept.get(i).copied().unwrap_or(true)))
@@ -3852,25 +3881,28 @@ impl GsiState {
     }
 }
 
-/// The hash of `publics` (each one's name, flags, section and offset, in
-/// order): hashed by stretches of a fixed size on every core, then those
-/// hashes.
+/// The hash of `publics` (each one's name, flags, section and offset), in
+/// any order: the sum of each one's ([`public_id`]). (A full link lists
+/// them in the image's order, a relink the last PDB's; the same publics
+/// are the same hash, and a relink's change to them changes it by the
+/// hashes of those changed alone.) Summed by stretches on every core.
 pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
     const STRETCH: usize = 1 << 15;
     let parts: Vec<Id> = turbonop_par::map_range(publics.len().div_ceil(STRETCH), 1, |k| {
         let list = &publics[k * STRETCH..((k + 1) * STRETCH).min(publics.len())];
-        let mut bytes = Vec::with_capacity(list.iter().map(|p| p.name.len() + 14).sum());
-        for p in list {
-            bytes.extend_from_slice(&crate::n32(p.name.len()).to_le_bytes());
-            bytes.extend_from_slice(&p.name);
-            bytes.extend_from_slice(&p.flags.to_le_bytes());
-            bytes.extend_from_slice(&p.segment.to_le_bytes());
-            bytes.extend_from_slice(&p.offset.to_le_bytes());
-        }
-        stable_id(&[&bytes])
+        list.iter()
+            .fold(0u128, |sum, p| sum.wrapping_add(public_id(p)))
     });
-    let joined: Vec<u8> = parts.iter().flat_map(|h| h.to_le_bytes()).collect();
-    stable_id(&[&joined, &crate::n32(publics.len()).to_le_bytes()])
+    parts.iter().fold(0u128, |a, &b| a.wrapping_add(b))
+}
+
+/// One public's hash, a term of [`publics_hash`]'s sum.
+pub fn public_id(p: &turbonop_pdb_write::gsi::Public) -> Id {
+    let mut place = [0u8; 10];
+    place[..4].copy_from_slice(&p.flags.to_le_bytes());
+    place[4..6].copy_from_slice(&p.segment.to_le_bytes());
+    place[6..].copy_from_slice(&p.offset.to_le_bytes());
+    stable_id(&[&p.name, &place])
 }
 
 /// The GSI state in `side`, if it is the PDB at `pdb`'s (its GUID and age

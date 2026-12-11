@@ -2044,11 +2044,14 @@ pub fn relink(
             shifted: changes.shifted,
         });
     }
-    for (p, st) in &last.inputs {
+    // (Each input's stamp read on every core: a file system's metadata
+    // read for each, tens of thousands of them.)
+    let stamps: Vec<Option<crate::incremental::Stamp>> =
+        turbonop_par::map(&last.inputs, 256, |(p, _)| stamp(&path_of(p), started));
+    for ((p, st), now) in last.inputs.iter().zip(stamps) {
         if removed_object.as_ref() == Some(p) {
             continue;
         }
-        let now = stamp(&path_of(p), started);
         if st.is_some() && now == *st {
             continue;
         }
@@ -3138,6 +3141,19 @@ pub fn relink(
             buf[sec.data.len()..].fill(patcher.gap_fill(p.rva));
             writes.push((at, buf));
         }
+    }
+    // (A symbol placed again where it was hasn't moved: left out, so that
+    // what follows from a move (the publics made again, other objects
+    // relocated) isn't done for nothing. A changed object's sections,
+    // patched in their room, are mostly where they were.)
+    {
+        let added = &patcher.added_symbols;
+        patcher.moved_symbols.retain(|name, &mut rva| {
+            added.contains_key(name)
+                || syms
+                    .place(name)
+                    .is_none_or(|p| p.target != crate::write::Target::Rva(rva))
+        });
     }
     // What other objects reach directly (a datum, or a function without a
     // stub) that moved: those objects' sections that refer to it relocated

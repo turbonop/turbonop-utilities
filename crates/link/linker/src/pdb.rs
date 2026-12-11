@@ -2912,7 +2912,15 @@ pub fn build(
     let (gsi_update, gsi_state, publics, globals) = match (last_gsi, &last_pdb) {
         (Some(st), Some(old)) => {
             lap("publics");
-            let (u, st) = update_gsi(st, Some(publics), &globals, &gsi_modules, old, false)?;
+            let (u, st) = update_gsi(
+                st,
+                Some(PublicsChange::Whole(publics)),
+                &|| unreachable!("all the publics are given"),
+                &globals,
+                &gsi_modules,
+                old,
+                false,
+            )?;
             lap("the GSI updated");
             (Some(u), Some(st), Vec::new(), Vec::new())
         }
@@ -3049,6 +3057,64 @@ pub fn build(
     })
 }
 
+/// How a relink's publics change from the last PDB's.
+enum PublicsChange {
+    /// What moved and what was added alone (see
+    /// [`turbonop_pdb_write::gsi::publics_changed`]): each moved symbol's
+    /// name, section and offset (a public's or not), and the publics added.
+    Delta {
+        moved: Vec<(Vec<u8>, u16, u32)>,
+        added: Vec<Public>,
+    },
+    /// All of them (see [`publics_moved`]).
+    Whole(Vec<Public>),
+}
+
+/// The symbols in `moved` (by name: each one's RVA) at their sections and
+/// offsets (by `headers`, the image's section headers), those `added`
+/// (with their flags) as publics: a relink's change to the publics, when
+/// none were removed.
+fn publics_delta(
+    headers: &[u8],
+    moved: &turbonop_hash::Map<Vec<u8>, u32>,
+    added: &turbonop_hash::Map<Vec<u8>, u32>,
+) -> Result<PublicsChange, String> {
+    let mut m = Vec::new();
+    let mut a = Vec::new();
+    for (name, &rva) in moved {
+        let (segment, offset) = place_in(headers, rva)?;
+        match added.get(name) {
+            Some(&flags) => a.push(Public {
+                name: name.clone(),
+                flags,
+                segment,
+                offset,
+            }),
+            None => m.push((name.clone(), segment, offset)),
+        }
+    }
+    if a.len() != added.len() {
+        return Err("an added public without an address".to_owned());
+    }
+    Ok(PublicsChange::Delta { moved: m, added: a })
+}
+
+/// The section (1-based) and offset of `rva`, by `headers` (the image's
+/// section headers).
+fn place_in(headers: &[u8], rva: u32) -> Result<(u16, u32), String> {
+    headers
+        .as_chunks::<40>()
+        .0
+        .iter()
+        .enumerate()
+        .find_map(|(i, h)| {
+            let at = u32::from_le_bytes(h[12..16].try_into().expect("4"));
+            let size = u32::from_le_bytes(h[8..12].try_into().expect("4"));
+            (rva >= at && rva < at + size.max(1)).then(|| (crate::n16(i + 1), rva - at))
+        })
+        .ok_or_else(|| "a moved public outside every section".to_owned())
+}
+
 /// The last PDB's (`last`'s) publics, those named in `moved` at their new
 /// addresses (RVAs; their sections by `headers`, the image's section
 /// headers); and those `added` names (with their flags), at theirs; but
@@ -3133,7 +3199,8 @@ type GsiModule = (Vec<u8>, u16, Option<Option<usize>>);
 /// their buffers.
 fn update_gsi(
     mut st: crate::incremental::GsiState,
-    publics: Option<Vec<Public>>,
+    publics: Option<PublicsChange>,
+    whole: &dyn Fn() -> Result<Vec<Public>, String>,
     globals: &[Vec<u8>],
     modules: &[GsiModule],
     old: &[u8],
@@ -3161,9 +3228,68 @@ fn update_gsi(
     let mut tail: Vec<u8> = Vec::new();
     // (Where each record added starts in `tail`.)
     let mut added: Vec<u32> = Vec::new();
+    const PUBLICS: u32 = 9;
+    let mut record_edits: Vec<(u32, Vec<u8>)> = Vec::new();
+    // What changed alone, if that is all that is needed: those moved
+    // rewritten in place, those added after the last records, each put in
+    // its place in the stream (else, all of them, below).
+    let mut publics = publics;
+    let mut changed_stream = None;
+    if let Some(PublicsChange::Delta { moved, added }) = &publics {
+        let old_records = msf.stream(RECORDS).map_err(|e| e.to_string())?;
+        let old_stream = msf.stream(PUBLICS).map_err(|e| e.to_string())?;
+        let moved: Vec<(&[u8], u16, u32)> = moved
+            .iter()
+            .map(|(n, s, o)| (n.as_slice(), *s, *o))
+            .collect();
+        let changed = gsi::publics_changed(
+            &old_stream,
+            &old_records,
+            base,
+            &moved,
+            added,
+            u64::from(st.publics_bytes),
+        );
+        lap(&format!(
+            "the publics changed ({} moved, {} added){}",
+            changed.as_ref().map_or(0, |c| c.moved.len()),
+            added.len(),
+            if changed.is_some() {
+                ""
+            } else {
+                ": made afresh"
+            }
+        ));
+        if let Some(c) = changed {
+            use crate::incremental::public_id;
+            let mut hash = st.publics;
+            for (was, now) in &c.moved {
+                hash = hash
+                    .wrapping_sub(public_id(was))
+                    .wrapping_add(public_id(now));
+            }
+            for p in added {
+                hash = hash.wrapping_add(public_id(p));
+            }
+            let r = c.reused;
+            st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
+            st.publics_bytes = u32::try_from(r.bytes).unwrap_or(u32::MAX);
+            st.publics = hash;
+            tail.extend_from_slice(&r.records);
+            record_edits = r.edits;
+            changed_stream = Some(r.stream);
+            publics = None;
+        } else {
+            publics = Some(PublicsChange::Whole(whole()?));
+        }
+    }
     // The publics: kept if they are the last link's (`None`: known to be,
     // a patch's); else made again, after the last records.
     let publics = publics
+        .map(|p| match p {
+            PublicsChange::Whole(p) => p,
+            PublicsChange::Delta { .. } => unreachable!("a delta is made above"),
+        })
         .map(|p| {
             let h = crate::incremental::publics_hash(&p);
             (p, h)
@@ -3173,9 +3299,9 @@ fn update_gsi(
     // (Their records the last PDB's where they still are, moved ones' in
     // place; only those added after the last records, so the GSI isn't
     // left mostly dead: a public moved shouldn't make it all again.)
-    let mut record_edits: Vec<(u32, Vec<u8>)> = Vec::new();
-    let publics_stream = if let Some((publics, hash)) = publics {
-        const PUBLICS: u32 = 9;
+    let publics_stream = if changed_stream.is_some() {
+        changed_stream
+    } else if let Some((publics, hash)) = publics {
         let old_records = msf.stream(RECORDS).map_err(|e| e.to_string())?;
         lap(&format!(
             "the records read ({} MB)",
@@ -4185,20 +4311,41 @@ pub fn build_patch(
         .collect();
     // (The publics kept, but the moved symbols': all made again, those at
     // their new addresses.)
-    let moved_publics = if patcher.moved_symbols.is_empty() && patcher.removed_names.is_empty() {
-        None
-    } else {
-        Some(publics_moved(
+    let whole = || {
+        publics_moved(
             &last,
             &headers,
             &patcher.moved_symbols,
             &patcher.added_symbols,
             &patcher.removed_names,
-        )?)
+        )
     };
-    lap("the publics moved");
-    let (gsi_update, gsi_state) =
-        update_gsi(st, moved_publics, &globals, &gsi_modules, &old, timing)?;
+    let moved_publics = if patcher.moved_symbols.is_empty() && patcher.removed_names.is_empty() {
+        None
+    } else if patcher.removed_names.is_empty() {
+        Some(publics_delta(
+            &headers,
+            &patcher.moved_symbols,
+            &patcher.added_symbols,
+        )?)
+    } else {
+        Some(PublicsChange::Whole(whole()?))
+    };
+    lap(&format!(
+        "the publics moved ({} moved, {} added, {} removed)",
+        patcher.moved_symbols.len(),
+        patcher.added_symbols.len(),
+        patcher.removed_names.len()
+    ));
+    let (gsi_update, gsi_state) = update_gsi(
+        st,
+        moved_publics,
+        &whole,
+        &globals,
+        &gsi_modules,
+        &old,
+        timing,
+    )?;
     shared.extend(
         touched
             .iter()

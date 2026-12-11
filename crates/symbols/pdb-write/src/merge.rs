@@ -829,6 +829,16 @@ impl Bins {
             _ => (&[], &[]),
         }
     }
+
+    /// Shard `k`'s bin of the run's source `j`: its entries alone (its
+    /// hashes may be freed: see [`number`]).
+    fn entries_of(&self, k: usize, j: usize) -> &[u32] {
+        let at = k * self.sources + j;
+        match (self.starts.get(at), self.starts.get(at + 1)) {
+            (Some(&a), Some(&b)) => &self.entries[a as usize..b as usize],
+            _ => &[],
+        }
+    }
 }
 
 /// A source's records hashed and binned (or why they can't be).
@@ -1246,10 +1256,8 @@ struct Shard {
     winners: Vec<Place>,
     /// Each winner's hash.
     hashes: Vec<u128>,
+    /// Each bin entry's slot (then its new index), in the bins' order.
     slots: Vec<u32>,
-    /// Each bin entry (its table and index), beside its slot: the bins'
-    /// hashes aren't kept.
-    entries: Vec<u32>,
     starts: Vec<usize>,
 }
 
@@ -1480,10 +1488,10 @@ fn number(
             let bins = bin_run(&mut run);
             (hashed, bins)
         });
-    let (fresh, batch_bins): (Vec<Vec<Option<Result<HashedSource, String>>>>, Vec<Bins>) =
+    let (fresh, mut batch_bins): (Vec<Vec<Option<Result<HashedSource, String>>>>, Vec<Bins>) =
         batches.into_iter().unzip();
     let fresh: Vec<Option<Result<HashedSource, String>>> = fresh.into_iter().flatten().collect();
-    let owned: Vec<Option<Bins>> = taken;
+    let mut owned: Vec<Option<Bins>> = taken;
     let hashed: Vec<&Result<HashedSource, String>> = fresh
         .iter()
         .zip(pre)
@@ -1532,12 +1540,10 @@ fn number(
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
-        let mut entries: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(bins_of.len());
         for (s, &(bins, j)) in bins_of.iter().enumerate() {
             starts.push(slots.len());
             let (bin_hashes, bin_entries) = bins.get(k, j);
-            entries.extend_from_slice(bin_entries);
             for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
                 let (t, i) = bin_entry(e);
                 // (A known record: its index, never a winner.)
@@ -1557,10 +1563,21 @@ fn number(
             winners,
             hashes,
             slots,
-            entries,
             starts,
         }
     });
+    // (The bins' hashes done with: freed, the entries kept for the maps.
+    // Not those a prehashed source holds: kept for its next merge.)
+    for bins in batch_bins.iter_mut().chain(owned.iter_mut().flatten()) {
+        bins.hashes = Vec::new();
+    }
+    let bins_of: Vec<(&Bins, usize)> = (0..sources.len())
+        .map(|s| match (pre[s], &owned[s]) {
+            (None, _) => (&batch_bins[s / per], s % per),
+            (Some(_), Some(bins)) => (bins, 0),
+            (Some(p), None) => (&p.bins, 0),
+        })
+        .collect();
     if timing {
         let winners: usize = shards.iter().map(|s| s.winners.len()).sum();
         eprintln!("  merge: {winners} records unique");
@@ -1687,11 +1704,12 @@ fn number(
             let skip = a.skipped;
             let mut types = vec![0u32; a.len() - skip];
             let mut ids = vec![0u32; b.len()];
-            for sh in &shards {
+            let (bins, j) = bins_of[s];
+            for (k, sh) in shards.iter().enumerate() {
                 let end = sh.starts.get(s + 1).copied().unwrap_or(sh.slots.len());
                 let from = sh.starts[s];
                 // (Each slot its new index now: see above.)
-                for (&e, &v) in sh.entries[from..end].iter().zip(&sh.slots[from..end]) {
+                for (&e, &v) in bins.entries_of(k, j).iter().zip(&sh.slots[from..end]) {
                     let (t, i) = bin_entry(e);
                     if t == 0 {
                         types[i as usize - skip] = v;
@@ -1729,9 +1747,10 @@ fn number(
     // (The slots and bin entries done with: freed.)
     for sh in &mut shards {
         sh.slots = Vec::new();
-        sh.entries = Vec::new();
         sh.starts = Vec::new();
     }
+    drop(bins_of);
+    drop(batch_bins);
     drop(hashed);
     drop(fresh);
     lap("maps");

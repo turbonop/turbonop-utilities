@@ -1413,16 +1413,29 @@ impl Prepared<'_, '_> {
                         }
                         _ => None,
                     });
+                    // (Each stretch's records by part, in order: each part
+                    // then reads its own alone, not every key.)
+                    const STRETCH: usize = 1 << 16;
+                    let by_part: Vec<Vec<Vec<u32>>> =
+                        turbonop_par::map_range(keys.len().div_ceil(STRETCH), 1, |c| {
+                            let mut parts = vec![Vec::new(); DEFINITION_SHARDS];
+                            let end = ((c + 1) * STRETCH).min(keys.len());
+                            for (g, k) in keys.iter().enumerate().take(end).skip(c * STRETCH) {
+                                if let Some((_, _, at)) = *k {
+                                    parts[at].push(crate::n32(g));
+                                }
+                            }
+                            parts
+                        });
                     turbonop_par::map_range(DEFINITION_SHARDS, 1, |part| {
                         let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-                        for (g, k) in keys.iter().enumerate() {
-                            if let Some((class, key, at)) = *k
-                                && at == part
-                            {
+                        defs.reserve(by_part.iter().map(|p| p[part].len()).sum());
+                        for &g in by_part.iter().flat_map(|p| &p[part]) {
+                            if let Some((class, key, _)) = keys[g as usize] {
                                 defs.entry((class, key))
                                     .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
                                     .1
-                                    .push(crate::n32(g));
+                                    .push(g);
                             }
                         }
                         defs

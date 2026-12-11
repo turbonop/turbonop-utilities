@@ -729,6 +729,9 @@ Other addresses (static locals, other functions) are left alone.
 **Other records.** Every other record with an address in the function's
 code, found by `symbol_refs::fields`, has it mapped as a point. This
 covers labels, call sites, heap allocation sites and annotations.
+`S_FRAMEREG`, which MSVC writes in ARM64 funclets, holds a register and
+no address, so it is kept. `rebuild` knows this itself: teaching
+`symbol_refs` the kind would change what the linker does with it.
 
 **What isn't moved.** A function with any of these records is an error
 (`Unsupported`), and the caller keeps its code in place. The identity
@@ -738,8 +741,7 @@ map always succeeds.
 - thunks, trampolines, procedures and COFF groups inside a function;
 - HLSL and DPC def-ranges;
 - kinds whose fields `symbol_refs` doesn't know. In testdata's PDBs that
-  is 4 functions with `S_FRAMEREG` and 1 with
-  `S_DEFRANGE_CONSTVAL_ON_ENTRY`;
+  is 1 function, with `S_DEFRANGE_CONSTVAL_ON_ENTRY`;
 - annotations of columns, line ends, range kinds, or a code offset base.
   None of the runs below met one.
 
@@ -766,7 +768,7 @@ target `codeview-rebuild` rebuilds each `.debug$S` of mutated objects.
 | Run | Functions | Identity exact | Permutations | Blocks widened | Failures |
 |---|---|---|---|---|---|
 | testdata objects (90) | 901 | 901 | 2,697 | 720 | 0 |
-| testdata PDBs (63, 2,345 modules) | 6,462 | 6,462 | 6,452 | 309 | 0 |
+| testdata PDBs (63, 2,345 modules) | 6,462 | 6,462 | 6,456 | 309 | 0 |
 | MSVC 14.52 x64 and UCRT 10.0.26100 libraries (18,603 objects) | 229,765 | 229,765 | 459,486 | 50,521 | 0 |
 
 In the MSVC and UCRT run, every one of the 529,114 inline sites

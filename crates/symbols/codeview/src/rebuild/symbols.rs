@@ -135,6 +135,19 @@ fn def_range_header(kind: u16) -> Option<usize> {
     }
 }
 
+/// Kinds that [`symbol_refs`] doesn't know but that hold no address, so
+/// they stay as they are:
+///
+/// - `S_FRAMEREG`: MSVC's, in ARM64 funclets. Its 4-byte body is a
+///   register, the frame register the funclet's `S_REGREL32` records use
+///   (74 in testdata's `vtables-arm64.pdb`).
+///
+/// (They are known here rather than in [`symbol_refs`], whose callers
+/// include the linker: what it does with them doesn't change.)
+fn without_addresses(kind: u16) -> bool {
+    kind == S_FRAMEREG
+}
+
 /// Kinds whose code this doesn't move, when it is in the function: their
 /// reason.
 fn unsupported(kind: u16) -> Option<&'static str> {
@@ -368,6 +381,7 @@ impl<C: FunctionContext> Function<'_, C> {
                 }
                 Ok(Outcome::Bodies(bodies, None))
             }
+            k if without_addresses(k) => Ok(Outcome::Keep),
             _ => {
                 let mut addresses: Vec<(u32, u32)> = Vec::new();
                 symbol_refs::fields(r.kind, r.data, |f| {

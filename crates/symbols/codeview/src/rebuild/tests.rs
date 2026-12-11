@@ -832,3 +832,17 @@ fn debug_s_not_found() {
         Err(Error::NotFound { at: 4 })
     );
 }
+
+#[test]
+fn frame_register_kept() {
+    // MSVC's ARM64 funclets: S_FRAMEREG, a register (74), no address.
+    let p = procedure(10, (0, 10), BASE);
+    let frame_register = 74u32.to_le_bytes();
+    let records = [
+        record(S_GPROC32, &p),
+        record(S_FRAMEREG, &frame_register),
+        record(S_END, &[]),
+    ];
+    let moved = rebuild_function(&records, &swapped(), &InCode).unwrap();
+    assert_eq!(&*moved.records[1].body, &frame_register[..]);
+}

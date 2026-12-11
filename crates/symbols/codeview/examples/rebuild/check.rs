@@ -719,9 +719,14 @@ fn check_moved(
     st: &mut Stats,
 ) {
     let name = || f.name.clone();
-    // Every record well-formed; annotations whole.
+    // Every record changed well-formed (one kept as it was may be of a
+    // kind whose layout isn't known); annotations whole.
     for r in &records.records {
-        if symbol_refs::fields(r.kind, &r.body, |_| {}).is_err() {
+        let kept = f
+            .records
+            .get(r.source)
+            .is_some_and(|o| o.kind == r.kind && o.data == &*r.body);
+        if !kept && symbol_refs::fields(r.kind, &r.body, |_| {}).is_err() {
             st.fail(format!("moved: {} malformed", sk::name(r.kind)), name);
             return;
         }

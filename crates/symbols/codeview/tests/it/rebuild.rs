@@ -12,6 +12,18 @@ fn testdata() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata")
 }
 
+/// A file's name for the checks, which seeds their random moves: its path
+/// under `testdata`, with `/` between components, the same on every
+/// platform and checkout.
+fn name(path: &std::path::Path) -> String {
+    let relative = path.strip_prefix(testdata()).unwrap_or(path);
+    let parts: Vec<String> = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
 fn files(dir: &std::path::Path, extension: &str, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -45,7 +57,7 @@ fn objects() {
     let mut st = Stats::default();
     for p in &paths {
         let data = std::fs::read(p).unwrap();
-        check_object(&data, &p.display().to_string(), 3, 1, &mut st);
+        check_object(&data, &name(p), 3, 1, &mut st);
     }
     crate::rebuild_check::report(&st);
     assert_clean(&st);
@@ -64,7 +76,7 @@ fn pdbs() {
     let mut st = Stats::default();
     for p in &paths {
         let data = std::fs::read(p).unwrap();
-        check_pdb(&data, &p.display().to_string(), 1, 1, &mut st);
+        check_pdb(&data, &name(p), 1, 1, &mut st);
     }
     crate::rebuild_check::report(&st);
     assert_clean(&st);

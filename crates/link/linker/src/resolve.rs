@@ -777,13 +777,23 @@ impl Linker {
     /// (Alignment and the COMDAT, info and remove flags don't count.)
     fn section_attributes_said(&mut self, object: &Object, name: &str) {
         const IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
+        // (Each name and attributes once: an object has thousands of
+        // sections, of a few names.)
+        let mut seen: Vec<(&[u8], u32)> = Vec::new();
         for s in &object.sections {
             if s.characteristics & 0x800 != 0 {
                 continue;
             }
             let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
             let attributes = s.characteristics & !IGNORED;
-            let known = self.section_attributes.entry(base.to_vec()).or_default();
+            if seen.contains(&(base, attributes)) {
+                continue;
+            }
+            seen.push((base, attributes));
+            let known = match self.section_attributes.get_mut(base) {
+                Some(k) => k,
+                None => self.section_attributes.entry(base.to_vec()).or_default(),
+            };
             if known.contains(&attributes) {
                 continue;
             }
@@ -1840,9 +1850,14 @@ impl Linker {
             // libraries in the order objects named them (a library named
             // during the search joins the end).
             let mut position = 0;
+            // (Sorted again only when a library is added: each addition, and
+            // nothing else, changes the order, and counts.)
+            let mut order: (u32, Vec<usize>) = (u32::MAX, Vec::new());
             loop {
-                let order = self.search_order();
-                let Some(&lib) = order.get(position) else {
+                if order.0 != self.next_library_order {
+                    order = (self.next_library_order, self.search_order());
+                }
+                let Some(&lib) = order.1.get(position) else {
                     break;
                 };
                 position += 1;

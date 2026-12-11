@@ -1652,6 +1652,25 @@ fn number(
     });
     let (ty, id): (Vec<Vec<Winner>>, Vec<Vec<Winner>>) = per_source.into_iter().unzip();
     let (ty, id) = turbonop_par::join(|| ty.concat(), || id.concat());
+    // (Each shard's slots made the new indices they stand for, shard by
+    // shard: each reads its own new indices alone, in cache, where each
+    // source's map would read every shard's, a miss for each record.)
+    let mut shards = shards;
+    {
+        let mut work: Vec<(usize, &mut Shard)> = shards.iter_mut().enumerate().collect();
+        turbonop_par::for_each_chunk_mut(&mut work, 1, |part| {
+            for (k, sh) in part.iter_mut() {
+                let new = &new_index[*k];
+                for slot in &mut sh.slots {
+                    *slot = if *slot & KNOWN_SLOT != 0 {
+                        0x1000 + (*slot & !KNOWN_SLOT)
+                    } else {
+                        new[*slot as usize].load(Ordering::Relaxed)
+                    };
+                }
+            }
+        });
+    }
     lap("order");
     // 5. Each source's map, in parallel: each record's new index, from the
     // slot its shard found for it.
@@ -1668,16 +1687,12 @@ fn number(
             let skip = a.skipped;
             let mut types = vec![0u32; a.len() - skip];
             let mut ids = vec![0u32; b.len()];
-            for (k, sh) in shards.iter().enumerate() {
+            for sh in &shards {
                 let end = sh.starts.get(s + 1).copied().unwrap_or(sh.slots.len());
                 let from = sh.starts[s];
-                for (&e, &slot) in sh.entries[from..end].iter().zip(&sh.slots[from..end]) {
+                // (Each slot its new index now: see above.)
+                for (&e, &v) in sh.entries[from..end].iter().zip(&sh.slots[from..end]) {
                     let (t, i) = bin_entry(e);
-                    let v = if slot & KNOWN_SLOT != 0 {
-                        0x1000 + (slot & !KNOWN_SLOT)
-                    } else {
-                        new_index[k][slot as usize].load(Ordering::Relaxed)
-                    };
                     if t == 0 {
                         types[i as usize - skip] = v;
                     } else {
@@ -1712,7 +1727,6 @@ fn number(
     let mut maps = maps;
     share_prefixes(&mut maps, pre);
     // (The slots and bin entries done with: freed.)
-    let mut shards = shards;
     for sh in &mut shards {
         sh.slots = Vec::new();
         sh.entries = Vec::new();

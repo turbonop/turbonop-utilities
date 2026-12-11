@@ -26,7 +26,8 @@ Options:
   -invert                          Callers: innermost frames first.
   -focus <function>                Only this function's callees (its callers with -invert),
                                    from it: a function's ID as `query functions` gives it
-                                   (module|offset); the grouping columns don't apply.
+                                   (module|offset), or name:<label> for every function
+                                   so labeled; the grouping columns don't apply.
   -depth <n>                       Levels to print (6).
   -top <n>                         Children to print under each node (5).
   -hot                             Print the hot path under the heaviest child instead.

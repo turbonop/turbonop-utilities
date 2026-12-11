@@ -596,8 +596,16 @@ impl TreeView {
                     }
                     _ => None,
                 });
+                // (`name:<label>`: every function so labeled: steady from one
+                // run to the next, where inline sites' numbers may not be.)
+                let by_name = id.strip_prefix("name:");
                 let focus: Vec<bool> = (0..keys.len())
                     .map(|k| match (key_at(k), &inlined) {
+                        (key @ (Key::Frame { .. } | Key::Inline { .. }), _)
+                            if let Some(name) = by_name =>
+                        {
+                            label(trace, key, symbols) == name
+                        }
                         (Key::Inline { image, site }, Some((file, name))) => {
                             trace.images[image.index()].file_name() == *file
                                 && symbols.inline_name(trace, image, site).as_ref() == Some(name)

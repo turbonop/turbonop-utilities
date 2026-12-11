@@ -2665,7 +2665,7 @@ pub fn resolve_with(
     // (A PDB's: its objects' type and symbol records touched as they load,
     // while resolution leaves most processors idle. On 2 threads: faults
     // on more contend in the kernel, with resolution's own too; chrome.dll
-    // took 255 s of CPU with 8, 240 with 4, 234 with 2, 242 with 1.)
+    // took 246 s of CPU with 8, 240 with 4, 234 with 2, 242 with 1.)
     if l.config.debug != crate::config::Debug::None {
         l.warm = Some(crate::warm::Warm::start(2));
     }

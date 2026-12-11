@@ -57,7 +57,9 @@ fn same_coff(a: &turbonop_coff_object::Object<'_>, b: &turbonop_coff_object::Obj
 }
 
 /// COFF objects raised into a module: never a panic; and one that
-/// raises, lowered, the bytes it was.
+/// raises, lowered, the bytes it was. Raised on to functions of blocks:
+/// never a panic; lowered in the original order, the bytes it was; and
+/// shuffled, it lowers or says why.
 pub(crate) fn raise(data: &[u8], _: &crate::Scratch) {
     let Ok(module) = turbonop_raise::coff::raise(data) else {
         return;
@@ -65,6 +67,25 @@ pub(crate) fn raise(data: &[u8], _: &crate::Scratch) {
     match turbonop_raise::coff::lower(&module) {
         Ok(out) => same_bytes("raised and lowered", &out, data),
         Err(e) => panic!("raised, but didn't lower: {e}"),
+    }
+    let Ok(functions) = turbonop_raise::function::raise(module) else {
+        return;
+    };
+    match functions.lower(&functions.identity()) {
+        Ok(lowered) => match turbonop_raise::coff::lower(&lowered.module) {
+            Ok(out) => same_bytes("raised to blocks and lowered in order", &out, data),
+            Err(e) => panic!("raised to blocks, but didn't lower: {e}"),
+        },
+        Err(e) => panic!("raised to blocks, but didn't lower in order: {e}"),
+    }
+    let orders: Vec<Vec<usize>> = functions
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| turbonop_raise::function::shuffle(f, i as u64))
+        .collect();
+    if let Ok(lowered) = functions.lower(&orders) {
+        let _ = turbonop_raise::coff::lower(&lowered.module);
     }
 }
 

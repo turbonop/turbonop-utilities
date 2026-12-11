@@ -15,6 +15,10 @@
 //! - [`coff`]: COFF objects, raised ([`coff::raise`]) and lowered
 //!   ([`coff::lower`]): a module raised and not changed lowers to the
 //!   bytes it was raised from.
+//! - [`function`]: layer 3, a module's code as functions of basic blocks
+//!   ([`function::raise`]), lowered with each function's blocks in any
+//!   order ([`function::FunctionModule::lower`]), jumps added where
+//!   control no longer falls through.
 //!
 //! # Evidence
 //!
@@ -36,6 +40,7 @@ extern crate alloc;
 mod code;
 pub mod coff;
 mod error;
+pub mod function;
 mod module;
 pub mod relocation;
 

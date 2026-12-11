@@ -142,6 +142,23 @@ pub enum LowerError {
     },
     /// The object didn't write.
     Write(turbonop_core::Error),
+    /// An order of a function's blocks isn't one: not each block once,
+    /// the entry not first, or a pinned region split or reordered.
+    Order {
+        /// The function's index.
+        function: usize,
+    },
+    /// Control must jump where it fell through, and the instruction set
+    /// has no jump to add.
+    NoJump,
+    /// A displaced reference in an instruction doesn't take its new
+    /// addend.
+    Reference {
+        /// The section.
+        section: SectionId,
+        /// The instruction's item.
+        item: usize,
+    },
 }
 
 impl fmt::Display for LowerError {
@@ -186,6 +203,15 @@ impl fmt::Display for LowerError {
                 write!(f, "symbol {symbol}: its label isn't bound")
             }
             LowerError::Write(e) => write!(f, "{e}"),
+            LowerError::Order { function } => {
+                write!(f, "function {function}: not an order of its blocks")
+            }
+            LowerError::NoJump => f.write_str("a jump is needed, and the instruction set has none"),
+            LowerError::Reference { section, item } => write!(
+                f,
+                "section {} item {item}: a displaced reference doesn't take its new addend",
+                section.0 + 1
+            ),
         }
     }
 }

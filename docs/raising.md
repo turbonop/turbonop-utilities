@@ -498,7 +498,7 @@ In order. Each step is a PR, merged after green CI.
 |---|---|---|---|
 | 8.0 | `turbonop-raise`: the module types; isa-code's data item with references; the COFF relocation maps (AMD64, ARM64, I386) with a test that every type's row round-trips through its ISA's `Field` | ½–1 day | step 7 (`Code` through isa-any) — **done**, see *As built* below |
 | 8.1 | COFF: raise and lower; the object round trip over the corpus; link equivalence through turbonop-link | 1–2 days | jump tables and other data inside `.text`; odd objects (`/GL`, which stays opaque; `.drectve`; `.sxdata`) — **done**, see *As built* below |
-| 8.2 | Functions and blocks: raise from the module's code; lower in any order, with fall-through jumps | 1 day | indirect jumps with unknown targets |
+| 8.2 | Functions and blocks: raise from the module's code; lower in any order, with fall-through jumps | 1 day | indirect jumps with unknown targets — **done**, see *As built* below |
 | 8.3 | Unwind information: x64 and ARM64 `.xdata` decode to operations and encode back, with epilogues where blocks put them; the regenerated-metadata check | 1 day | ARM64 packed forms and epilogue scopes |
 | 8.4 | EH tables (FH3, FH4, SEH scope tables) and CodeView (lines, inline sites, def-ranges, lexical blocks): raise and lower over moved blocks | 2–3 days | FH4's compressed maps; inline-site annotations |
 | 8.5 | `turbonop-shuffle` within functions: the checks above, on x64 then ARM64 | 1 day | whatever 8.0–8.4 missed |
@@ -506,7 +506,7 @@ In order. Each step is a PR, merged after green CI.
 | 8.6 | PE images: its own design, on the FIXUP stream first | — | 8.5 |
 | 8.7 | ELF objects: raise and lower; relocation maps from LLVM's `.def` files; `.eh_frame` and DWARF per piece | 2 days | RELA and section-symbol subtleties |
 
-### As built: 8.0 and 8.1
+### As built: 8.0, 8.1 and 8.2
 
 - **8.0.** The module types are in [The module](#the-module) above.
   isa-code gained `Item::Data` (`Data`, `DataReference`, `DataField`,
@@ -540,6 +540,93 @@ In order. Each step is a PR, merged after green CI.
   lower 27 MB/s; x86's encoder and decoder (about 5 µs an instruction
   each) are most of it. The `raise` fuzz target replays its seeds
   clean.
+- **8.2.** `function::raise` and `FunctionModule::lower`, in
+  `src/function/`. The types (`mod.rs`):
+  - `FunctionModule`: the module, each code section's layout (`Piece`s:
+    items outside any function, and functions, in order), the functions,
+    and the *displaced references* (a symbol plus a nonzero addend that
+    lands in code: held as a label plus an offset, and written back with
+    the new layout's addend).
+  - `Function`: its section, symbols, entry and end labels, items,
+    blocks, pinned regions, `Unwind` (its `.pdata` entry, its unwind
+    information, and the handler that information names, with the
+    handler data reachable from it, all as `DataRange`s), and
+    `DebugRecords` (its `S_*PROC32*` records, found through their SECREL
+    relocations, and its line subsections). 8.3 and 8.4 plug in there.
+  - `Block`: label, items, `Terminator`, successors (labels),
+    fall-through (a label), pinned region, and the `DataItem`s it holds.
+
+  **Functions** come from function symbols, COMDAT leaders and `.pdata`
+  (x64's 12-byte entries; ARM64's 8-byte ones, with the length from the
+  packed word or the `.xdata` header). A function symbol inside a
+  `.pdata` range is an extra entry point (MSVC's ARM64EC catch funclets),
+  so a block, not a function. Overlapping `.pdata` ranges, and a
+  function boundary inside an instruction, fail the raise and say where.
+  **Blocks** start at every symbol, branch target and jump-table target,
+  and after jumps, returns, calls, unconditional traps and data.
+
+  **Data in a function's range stays where the compiler put it**: in the
+  block it follows (a jump table after its `jmp`, an ARM64 literal pool
+  after its `ret`), moving with that block. When a section is laid out
+  anew, each such item, with the labels just before it, gets an
+  `Item::Align` of the largest power of two dividing its original offset
+  (at most 16). Why: the block that owns the data is the one that reads
+  it, the item keeps whatever alignment the compiler gave it, and
+  nothing in the function has to be re-pointed; moving all data to the
+  function's end would only add distance. Pinned regions keep their own
+  distances: no alignment items there.
+
+  **Pinned regions** keep blocks together in their order. In v1 a pin
+  covers the whole function, for one of these reasons (`Pin`):
+  `IndirectJump` (no jump-table targets can be tied to it, or the
+  function holds bytes with no references: a table of distances only
+  the code knows), `FallsIntoData`, `StartsWithData`,
+  `BranchIntoInstruction`, `DelaySlot`, `NoJump` (the instruction set
+  has no jump to add: MIPS, Wasm, CIL), and `Distance`: the section's
+  layout must stay as it is, because data holds a distance to it through
+  a field relative to itself with an addend (clang's REL32 jump tables in
+  `.rdata`), an instruction computes an address past the section or
+  inside an instruction (bytes in code that decode as instructions), or
+  an instruction reads another function's bytes with no references.
+
+  **Lowering** takes, per function, a permutation of its blocks (entry
+  first, pinned regions whole, checked) and adds the instruction set's
+  canonical jump (`AnyEncode::jump`, from a template: x86, ARM64, A32,
+  T32, RISC-V, LoongArch, PowerPC) wherever a fall-through, including
+  after a conditional branch or a call, is no longer next. It never
+  drops an original instruction. Relaxation widens branches (a test
+  moves an x64 `je` out of short range: it becomes 6 bytes). The
+  identity order gives byte-identical objects. `shuffle(function, seed)`
+  gives a seeded permutation (SplitMix64, Fisher–Yates over pinned
+  regions and single blocks, the entry's first).
+
+  **Checks** (`tests/it/check.rs`, shared with `examples/roundtrip.rs
+  --blocks --shuffle N`): the shuffled object is raised again, and every
+  original instruction is found once, encoding to the same bytes and
+  fixups at its new place with references mapped through the new
+  layout; every fall-through edge is found, directly or through an added
+  jump; every data reference (jump tables, `.pdata`, `.xdata`, `.debug$S`)
+  still points at its target; and the new object round-trips. Results
+  (three seeds):
+
+  | Corpus | Modules to blocks | Identical in order | Functions | Blocks | Pinned | Shuffle-checked modules | Instructions checked | Jumps added | Failures |
+  |---|---|---|---|---|---|---|---|---|---|
+  | testdata | 506 of 506 | 506 | 3,660 | 22,694 | 56 (32 FallsIntoData, 24 IndirectJump) | 506 | 229,191 | 32,624 | 0 |
+  | MSVC 14.52 + UCRT, every 16th member shuffled | 102,515 of 102,549 | 102,515 | 1,483,231 | 10,758,074 | 90,252 (69,735 IndirectJump, 13,400 FallsIntoData, 6,537 Distance, 580 StartsWithData) | 6,407 | 7,294,311 | 1,138,445 | 0 |
+
+  The 34 modules not raised are `/clr` objects (`msvcmrt*.lib`, x64 and
+  ARM64): their code sections hold MSIL, so symbols fall inside what
+  decodes as machine instructions. Throughput, x64 MSVC + UCRT (607 MiB,
+  8 threads, per thread-second times threads): raise to blocks (from the
+  module) 11.3 MB/s, lower in order 552 MB/s, lower shuffled 11.7 MB/s.
+  Raising decodes each instruction's references once more (x86's
+  decoder again), and lowering a shuffled function assembles its
+  section to relax the added jumps.
+
+  Left for later: ARM64's short branches (`tbz`, `cbz`, `b.cond`) aren't
+  relaxed, so a block moved out of their reach fails to lower; gaps
+  between functions don't keep a function's alignment; a pin covers the
+  whole function rather than the blocks it needs.
 
 **As built, 8.3** (the encoders; the regenerated-metadata check comes
 with 8.5):

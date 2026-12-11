@@ -676,6 +676,21 @@ pub(crate) struct Lowered {
     pub kind: u16,
 }
 
+/// `code`, `isa`'s, of `section`, assembled at 0: references to its own
+/// labels and to the section resolved, every other one a fixup.
+pub(crate) fn assemble<I: AnyEncode>(
+    isa: &I,
+    code: &Code<I>,
+    section: SectionId,
+) -> Result<turbonop_isa_code::Section<I::Field>, turbonop_isa_code::AssembleError> {
+    let own = Own {
+        section,
+        first: 0,
+        offsets: &[],
+    };
+    turbonop_isa_code::assemble_in_own_context(isa, Default::default(), code, 0, &own)
+}
+
 /// A section, lowered: its bytes, its labels' offsets, and its
 /// relocations, sorted by offset.
 pub(crate) struct LoweredSection {
@@ -694,14 +709,8 @@ pub(crate) fn lower<I: AnyEncode>(
     map: &RelocationMap,
     choices: &[KindChoice],
 ) -> Result<LoweredSection, LowerError> {
-    let own = Own {
-        section,
-        first: 0,
-        offsets: &[],
-    };
     let assembled =
-        turbonop_isa_code::assemble_in_own_context(isa, Default::default(), code, 0, &own)
-            .map_err(|error| LowerError::Assemble { section, error })?;
+        assemble(isa, code, section).map_err(|error| LowerError::Assemble { section, error })?;
     let chosen = chosen(choices, &assembled.labels);
     let mut bytes = assembled.bytes;
     let mut relocations =

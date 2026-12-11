@@ -41,9 +41,10 @@ checked in, no panics, an oracle for everything).
 
 ## Terms
 
-[isa.md](isa.md#goals) reserves *lift* and *lower* for the semantics
-layer's IR (instructions as expressions), so this layer uses other
-words:
+*Lift* is the semantics layer's ([isa.md](isa.md#goals)): instructions
+as IR expressions. *Raise* and *lower* go between layers, in both
+directions ([raising.md](raising.md#terms)). Within this layer, the
+words are:
 
 | Term | Meaning |
 |---|---|

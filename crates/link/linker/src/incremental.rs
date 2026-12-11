@@ -100,8 +100,24 @@ impl Eq for Places {}
 
 impl Places {
     /// The places, sorted (and each identity's first kept).
-    pub fn new(mut v: Vec<(Id, Place)>) -> Places {
-        turbonop_par::sort_by(&mut v, |a, b| a.0.cmp(&b.0));
+    pub fn new(v: Vec<(Id, Place)>) -> Places {
+        // (The identities are hashes, spread evenly: put in 256 parts by
+        // their top bytes, in order, each part sorted on its own, stably,
+        // on every core; the parts then in order. No merges, whose last
+        // ones are a core's alone: on chrome.dll's 14 million, most of 7 s.)
+        const PARTS: usize = 256;
+        let mut parts: Vec<Vec<(Id, Place)>> = (0..PARTS)
+            .map(|_| Vec::with_capacity(v.len() / PARTS + v.len() / PARTS / 8 + 16))
+            .collect();
+        for p in v {
+            parts[(p.0 >> 120) as usize].push(p);
+        }
+        turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
+            for part in ps.iter_mut() {
+                part.sort_by_key(|p| p.0);
+            }
+        });
+        let mut v = parts.concat();
         v.dedup_by_key(|p| p.0);
         Places(PlacesData::Made(v))
     }
@@ -2706,7 +2722,15 @@ impl References {
                 .map(|f| f.1)
                 .collect();
             let ids = section_identities(&file.name, object);
-            let index = |id: &Id| ids.iter().position(|x| x == id);
+            // (Each identity's section, the first that has it: found by a
+            // map, not a search of all of them for each, as an object can
+            // have tens of thousands.)
+            let mut by_id: Map<Id, usize> = Map::default();
+            by_id.reserve(ids.len());
+            for (i, &id) in ids.iter().enumerate() {
+                by_id.entry(id).or_insert(i);
+            }
+            let index = |id: &Id| by_id.get(id).copied();
             let kept = sections
                 .iter()
                 .map(|(id, _)| index(id).is_none_or(|i| kept.get(i).copied().unwrap_or(true)))

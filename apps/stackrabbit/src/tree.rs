@@ -24,6 +24,9 @@ Options:
   -tags <file.xml>                 Stack tags, in WPA's format, for -group tag.
   -frames <function|module|address> How frames are told apart (function).
   -invert                          Callers: innermost frames first.
+  -focus <function>                Only this function's callees (its callers with -invert),
+                                   from it: a function's ID as `query functions` gives it
+                                   (module|offset); the grouping columns don't apply.
   -depth <n>                       Levels to print (6).
   -top <n>                         Children to print under each node (5).
   -hot                             Print the hot path under the heaviest child instead.
@@ -96,6 +99,7 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
                     views::parse_frames(v).ok_or_else(|| format!("-frames: unknown '{v}'"))?;
             }
             "-invert" => o.spec.invert = true,
+            "-focus" => o.spec.focus = Some(a.value(arg)?.to_string()),
             "-depth" => o.depth = a.number(arg)?,
             "-top" => o.top = a.number(arg)?,
             "-hot" => o.hot = true,

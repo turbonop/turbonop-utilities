@@ -162,10 +162,63 @@ impl<'a> ObjectRecords<'a> {
     }
 
     /// The records, in order.
-    pub fn iter(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
-        (0..self.len()).map_while(|i| self.get(i))
+    pub fn iter(&self) -> ObjectRecordsIter<'_, 'a> {
+        match self {
+            ObjectRecords::Slices(v) => ObjectRecordsIter::Slices(v.iter()),
+            ObjectRecords::Packed { data, starts } => ObjectRecordsIter::Packed {
+                data,
+                starts: starts.iter(),
+            },
+        }
     }
 }
+
+/// [`ObjectRecords::iter`]'s iterator.
+pub enum ObjectRecordsIter<'s, 'a> {
+    Slices(std::slice::Iter<'s, &'a [u8]>),
+    Packed {
+        data: &'a [u8],
+        starts: std::slice::Iter<'s, u32>,
+    },
+}
+
+impl<'a> Iterator for ObjectRecordsIter<'_, 'a> {
+    type Item = &'a [u8];
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a [u8]> {
+        match self {
+            ObjectRecordsIter::Slices(i) => i.next().copied(),
+            ObjectRecordsIter::Packed { data, starts } => {
+                let at = *starts.next()? as usize;
+                // (Each start found where a whole record was: it fits.)
+                let len = usize::from(u16::from_le_bytes([data[at], data[at + 1]])) + 2;
+                Some(&data[at..at + len])
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            ObjectRecordsIter::Slices(i) => i.size_hint(),
+            ObjectRecordsIter::Packed { starts, .. } => starts.size_hint(),
+        }
+    }
+
+    fn nth(&mut self, n: usize) -> Option<&'a [u8]> {
+        match self {
+            ObjectRecordsIter::Slices(i) => i.nth(n).copied(),
+            ObjectRecordsIter::Packed { starts, .. } => {
+                if n > 0 {
+                    starts.nth(n - 1)?;
+                }
+                self.next()
+            }
+        }
+    }
+}
+
+impl ExactSizeIterator for ObjectRecordsIter<'_, '_> {}
 
 impl<'a> FromIterator<&'a [u8]> for ObjectRecords<'a> {
     fn from_iter<I: IntoIterator<Item = &'a [u8]>>(records: I) -> Self {

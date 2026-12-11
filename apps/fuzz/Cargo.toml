@@ -58,6 +58,7 @@ turbonop-ne.workspace = true
 turbonop-lx.workspace = true
 turbonop-pdb.workspace = true
 turbonop-coff-object.workspace = true
+turbonop-raise.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-query.workspace = true
 turbonop-signature.workspace = true

@@ -78,7 +78,7 @@ fn item(code: &AnyCode, e: AssembleError) -> String {
 }
 
 fn instructions(code: &AnyCode) -> usize {
-    fn count<M>(items: &[turbonop_isa_code::Item<M>]) -> usize {
+    fn count<M, F>(items: &[turbonop_isa_code::Item<M, F>]) -> usize {
         items
             .iter()
             .filter(|i| matches!(i, turbonop_isa_code::Item::Instruction(_)))

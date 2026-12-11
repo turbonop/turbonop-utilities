@@ -107,51 +107,77 @@ Each boundary has its own check:
 
 ## The module
 
+As built (8.0):
+
 ```rust
-pub struct Module {
-    pub machine: Machine,            // with the ISA mode (x64, A32/T32, ...)
-    pub sections: Vec<Section>,      // indexed by SectionId
-    pub symbols: Vec<Symbol>,        // indexed by SymbolId
-    pub groups: Vec<Group>,          // COMDATs and ELF groups: members and selection
+pub struct Module<'data> {
+    pub isa: Option<AnyIsa>,         // the instruction set and mode; None for a machine raising has no map for
+    pub sections: Vec<Section<'data>>,   // indexed by SectionId
+    pub symbols: Vec<Symbol<'data>>,     // indexed by SymbolId
+    pub groups: Vec<Group>,          // COMDATs: selection, leader symbol, member sections
     pub labels: u32,                 // the next Label: unique across the module
-    pub format: FormatData,          // what the module doesn't interpret, kept for the round trip
+    pub format: FormatData<'data>,   // what the module doesn't interpret, kept for the round trip
 }
 
-pub struct Section {
-    pub name: Name,
+pub struct Section<'data> {
+    pub name: Cow<'data, [u8]>,
     pub kind: SectionKind,           // Code, Data, ReadOnly, Uninitialized, Debug, Unwind, Other
     pub alignment: u32,
     pub flags: u64,                  // the format's characteristics or flags, verbatim
     pub contents: Contents,
+    pub format: SectionFormat<'data>,    // New, or Coff: name record, line numbers, relocation order, kind choices
 }
 
 pub enum Contents {
     Code(AnyCode),                   // isa-code's Code, behind isa-any's dispatch
-    Data(Data),
-    Uninitialized(u64),
+    Data(Data<AnyField>),            // isa-code's Data
+    Uninitialized(Uninitialized),    // { size, labels: Vec<(Label, u64)> }
 }
 
-/// Bytes with references in them: a pointer table, a jump table,
-/// `.pdata`, CodeView records.
-pub struct Data {
-    pub bytes: Vec<u8>,
-    pub references: Vec<DataReference>,  // sorted by offset; fields don't overlap
-    pub labels: Vec<(Label, u32)>,       // offsets other things refer to
+// In turbonop-isa-code (data.rs): one kind of Code item, and a data
+// section's contents.
+pub struct Data<F> {
+    pub bytes: Vec<u8>,              // a reference's field holds 0
+    pub references: Vec<DataReference<F>>,  // sorted by offset; fields don't overlap
+    pub labels: Vec<(Label, u32)>,   // labels bound in the bytes
 }
 
-pub struct DataReference {
+pub struct DataReference<F> {
     pub offset: u32,
-    pub width: u8,                   // 1, 2, 4, 8
-    pub reference: Reference,        // Relation: Address, ImageRelative, SectionRelative, SectionIndex, Difference, ...
+    pub field: DataField<F>,         // Width(1|2|4|8), Relative(w) (value - end of field), Instruction(F)
+    pub reference: Reference,        // Relation: Address, ImageRelative, SectionRelative, SectionIndex, ...
 }
 
-pub struct Symbol {
-    pub name: Name,
-    pub binding: Binding,            // Local, Global, Weak { default }
-    pub definition: Definition,      // Label(SectionId, Label), Undefined, Common { size, alignment }, Absolute(u64)
-    pub format: SymbolFormat,        // storage class, aux records, ELF type and visibility: verbatim
+pub struct Symbol<'data> {
+    pub name: Cow<'data, [u8]>,
+    pub binding: Binding,            // Local, Global, Weak { default: Option<SymbolId> }
+    pub definition: Definition,      // Label { section, label }, Undefined, Common { size, alignment }, Absolute(u64), Format
+    pub format: SymbolFormat<'data>, // New, or Coff: the record as read (storage class, aux records)
+}
+
+pub struct Group {
+    pub selection: Selection,        // NoDuplicates, Any, SameSize, ExactMatch, Largest, Newest
+    pub symbol: Option<SymbolId>,    // the COMDAT symbol
+    pub sections: Vec<SectionId>,    // the leader, then its associates
 }
 ```
+
+- **`DataField::Instruction`** holds an instruction kept as data (one
+  that doesn't re-encode exactly): its reference is written by the ISA's
+  `patch`, as an instruction's would be. `DataField::Relative` is a
+  PC-relative datum (ARM64's `REL32`).
+- **`Definition::Format`** is a symbol the module doesn't interpret
+  (a debug-section number, `@feat.00`'s value): its record says.
+- **`Code::lengths`** (isa-code): each item's disassembled length.
+  `assemble` relaxes from those lengths rather than from the shortest,
+  so unchanged code keeps its layout. (A long x86 `jae` whose target
+  would be in reach if it were short is canonical where it is; relaxing
+  from the shortest finds the other fixed point, where it's short.)
+- **Kind choices** (`coff::SectionFormat::kinds`): where the relocation
+  map read backwards gives another type than the object had (clang's
+  `REL32` before an immediate, where `REL32_4` would do; ARM64's
+  `PAGEOFFSET_12A` on a byte load, where `PAGEOFFSET_12L` would do), the
+  type is recorded by label and offset, and lowering uses it.
 
 - **Symbols point at labels, not offsets.** A symbol defined in code is
   bound to a `Label` there, so it moves with the code. The same goes for
@@ -161,8 +187,8 @@ pub struct Symbol {
   addend 8 means `symbol + 8`, wherever the symbol ends up.
 - **Code and data in one section.** isa-code's `Item::Bytes` today holds
   data without references, but a code section can contain data that does
-  (for example, a switch's jump table in `.text`). isa-code gets a data
-  item that carries references, so one `Code` can hold both.
+  (for example, a switch's jump table in `.text`). isa-code's
+  `Item::Data` carries references, so one `Code` holds both.
 - **`FormatData`** holds what the module doesn't interpret: COFF's
   header fields, the string table order, the `@feat.00` and `@comp.id`
   symbols as they were, aux records, and ELF section headers it doesn't
@@ -244,6 +270,29 @@ width, Relation, Part)`, read in both directions: raising looks up a
 type, and lowering looks up a fixup. A type with no row fails the raise
 and names the type. It is never guessed.
 
+As built (`src/relocation.rs`): each row is a `Mapping` of the type, its
+fields (in code an ISA field, in data a width; ARM64's `PAGEOFFSET_12L`
+lists one field per access size), the `Relation` and `Part`, how its
+addend is stored in the bytes, and, for x86's `REL32_x`, how many bytes
+follow the field (an addend in the model is what the instruction means;
+the bytes hold it less `after`'s difference from the instruction's own).
+Rows: AMD64 `ADDR64`, `ADDR32`, `ADDR32NB`, `REL32` to `REL32_5`,
+`SECTION`, `SECREL`, `SECREL7`, `TOKEN`; I386 `DIR16`, `REL16`, `DIR32`,
+`DIR32NB`, `SECTION`, `SECREL`, `TOKEN`, `SECREL7`, `REL32`; ARM64
+`ADDR32`, `ADDR32NB`, `BRANCH26`, `PAGEBASE_REL21`, `REL21`,
+`PAGEOFFSET_12A`, `PAGEOFFSET_12L`, `SECREL`, `SECREL_LOW12A`,
+`SECREL_HIGH12A`, `SECREL_LOW12L`, `TOKEN`, `SECTION`, `ADDR64`,
+`BRANCH19`, `BRANCH14`, `REL32`. Without rows, so failing the raise:
+`ABSOLUTE`, AMD64 `SREL32`, `PAIR`, `SSPAN32`, I386 `SEG12`; ARMNT
+objects aren't raised. A test writes a value through every row in both
+directions, through the ISA's `patch` and the decoder's `number`.
+
+**The check** is lowering itself: a code section is raised, then
+lowered on its own, and kept as code only if its bytes and relocations
+come back the same; otherwise the spans that didn't (data-width
+relocations inside a run) are retried as data, up to three passes, and
+then the whole section is kept as data.
+
 ## Lowering to a COFF object
 
 1. **Assemble** each code section with `turbonop-isa-code`. A reference
@@ -266,8 +315,9 @@ like any other, and lowering uses it when the original object did.
 
 Encoding choices make the round trip exact. Each machine instruction
 records how its bytes differ from the canonical encoding. `assemble`'s
-relaxation starts from the shortest lengths, but those choices hold, so
-an unchanged instruction's bytes come back the same.
+relaxation starts from the lengths disassembly recorded (`Code::lengths`),
+and those choices hold, so an unchanged instruction's bytes come back the
+same.
 
 ## Debug, unwind, and exception information
 
@@ -446,8 +496,8 @@ In order. Each step is a PR, merged after green CI.
 
 | # | Piece | Agent time | What gates it |
 |---|---|---|---|
-| 8.0 | `turbonop-raise`: the module types; isa-code's data item with references; the COFF relocation maps (AMD64, ARM64, I386) with a test that every type's row round-trips through its ISA's `Field` | ½–1 day | step 7 (`Code` through isa-any) |
-| 8.1 | COFF: raise and lower; the object round trip over the corpus; link equivalence through turbonop-link | 1–2 days | jump tables and other data inside `.text`; odd objects (`/GL`, which stays opaque; `.drectve`; `.sxdata`) |
+| 8.0 | `turbonop-raise`: the module types; isa-code's data item with references; the COFF relocation maps (AMD64, ARM64, I386) with a test that every type's row round-trips through its ISA's `Field` | ½–1 day | step 7 (`Code` through isa-any) — **done**, see *As built* below |
+| 8.1 | COFF: raise and lower; the object round trip over the corpus; link equivalence through turbonop-link | 1–2 days | jump tables and other data inside `.text`; odd objects (`/GL`, which stays opaque; `.drectve`; `.sxdata`) — **done**, see *As built* below |
 | 8.2 | Functions and blocks: raise from the module's code; lower in any order, with fall-through jumps | 1 day | indirect jumps with unknown targets |
 | 8.3 | Unwind information: x64 and ARM64 `.xdata` decode to operations and encode back, with epilogues where blocks put them; the regenerated-metadata check | 1 day | ARM64 packed forms and epilogue scopes |
 | 8.4 | EH tables (FH3, FH4, SEH scope tables) and CodeView (lines, inline sites, def-ranges, lexical blocks): raise and lower over moved blocks | 2–3 days | FH4's compressed maps; inline-site annotations |
@@ -455,6 +505,41 @@ In order. Each step is a PR, merged after green CI.
 | 8.5b | Across functions: chained x64 unwind information, ARM64 fragments, `S_SEPCODE`, one block per COMDAT with `/ORDER` | 1–2 days | 8.5 |
 | 8.6 | PE images: its own design, on the FIXUP stream first | — | 8.5 |
 | 8.7 | ELF objects: raise and lower; relocation maps from LLVM's `.def` files; `.eh_frame` and DWARF per piece | 2 days | RELA and section-symbol subtleties |
+
+### As built: 8.0 and 8.1
+
+- **8.0.** The module types are in [The module](#the-module) above.
+  isa-code gained `Item::Data` (`Data`, `DataReference`, `DataField`,
+  in `data.rs`), `Section::data_relocations`, `Code::lengths` (where
+  relaxation starts), and `AnyEncode`/`VisitCode`/`visit`/`patch` in
+  `any.rs` (code of any instruction set, generically). The relocation
+  maps are `turbonop-raise`'s `relocation.rs`; `tests/it/relocation.rs`
+  writes a value through every row and reads it back, both directions.
+- **8.1.** `coff::raise` and `coff::lower`. Every reference is
+  `Certain`; code is raised only where lowering it gives its bytes and
+  relocations back (else that span, then the section, is data). Objects
+  `/GL` made, and import objects, are `RaiseError::Opaque`. Results
+  (`examples/roundtrip.rs`, every object and library member):
+
+  | Corpus | Raised | Identical | Code sections as code | Instructions | Opaque |
+  |---|---|---|---|---|---|
+  | testdata | 506 | 506 | all | — | 564 import, 8 `/GL` |
+  | MSVC 14.52 + UCRT, x64, x86, ARM64 (2.2 GB, 175,271 files) | 74,393 (AMD64 31,461; I386 12,971; ARM64EC 10,287; ARM64 9,258; machine 0 10,416) | 74,393 | 923,017 of 923,017 | 28.3 M | 100,878 import |
+  | the workspace's Rust objects and rlibs | 1,957 | 1,957 | 57,574 of 57,574 | 6.35 M | 3 import |
+
+  No raise errors and no lower errors. Of 111 MB of code, 136 KB stays
+  plain bytes (padding, bytes that don't decode) and 445 KB data with
+  references (jump tables, instructions that don't re-encode exactly);
+  10,988 relocations keep a type the map wouldn't choose.
+  Link equivalence: a four-file C++ program (`tools/turbonop-lib/loose`)
+  built three ways (cl `/O2 /Gy`, cl `/Od`, clang-cl `/O2`), linked from
+  its lowered objects and from its originals, with link.exe and with
+  turbonop-link: the images are identical, and turbonop-link's PDBs too.
+  (link.exe's PDBs differ from run to run even from the same objects.)
+  Throughput, x64 MSVC + UCRT (607 MiB, 8 threads): raise 22 MB/s,
+  lower 27 MB/s; x86's encoder and decoder (about 5 µs an instruction
+  each) are most of it. The `raise` fuzz target replays its seeds
+  clean.
 
 **As built, 8.3** (the encoders; the regenerated-metadata check comes
 with 8.5):

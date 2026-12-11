@@ -1,0 +1,33 @@
+[package]
+name = "turbonop-raise"
+description = "Raising binaries into a program model where every address is a reference (sections of code and data, symbols bound to labels, groups), and lowering it back: COFF objects, byte for byte"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-isa.workspace = true
+turbonop-isa-any.workspace = true
+turbonop-isa-code.workspace = true
+turbonop-x86.workspace = true
+turbonop-arm64.workspace = true
+
+# (No unit tests: their build of the crate would be wasted. The workspace's
+# tests check that a target marked so has none.)
+[lib]
+test = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true
+turbonop-archive.workspace = true
+turbonop-mmap.workspace = true
+turbonop-par.workspace = true

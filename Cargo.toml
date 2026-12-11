@@ -118,6 +118,7 @@ turbonop-fingerprint = { path = "crates/analysis/fingerprint" }
 turbonop-query = { path = "crates/analysis/query" }
 turbonop-flow = { path = "crates/analysis/flow" }
 turbonop-program = { path = "crates/analysis/program" }
+turbonop-raise = { path = "crates/analysis/raise" }
 turbonop-etl = { path = "crates/formats/etl" }
 turbonop-etw = { path = "crates/trace/etw" }
 turbonop-trace = { path = "crates/trace/trace" }

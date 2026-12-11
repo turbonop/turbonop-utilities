@@ -1215,6 +1215,7 @@ dependencies = [
  "turbonop-pe-image",
  "turbonop-powerpc",
  "turbonop-query",
+ "turbonop-raise",
  "turbonop-riscv",
  "turbonop-signature",
  "turbonop-size",
@@ -1636,6 +1637,24 @@ version = "0.0.7"
 dependencies = [
  "regex",
  "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-raise"
+version = "0.0.7"
+dependencies = [
+ "turbonop-archive",
+ "turbonop-arm64",
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-isa-code",
+ "turbonop-mmap",
+ "turbonop-par",
+ "turbonop-x86",
 ]
 
 [[package]]

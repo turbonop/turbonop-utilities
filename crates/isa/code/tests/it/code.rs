@@ -1,7 +1,9 @@
 //! Disassembling and assembling code, through the mini instruction set.
 
 use turbonop_isa::{Label, Numeric, Reference, Referent, Relation, Resolver, Unresolved};
-use turbonop_isa_code::{AssembleError, Code, Item, assemble, disassemble};
+use turbonop_isa_code::{
+    AssembleError, Code, Data, DataField, DataReference, Item, assemble, disassemble,
+};
 
 use crate::mini::{Field, Machine, Mini, Value};
 
@@ -174,4 +176,117 @@ fn errors() {
         assemble(&Mini, &(), &code, 0, &Numeric),
         Err(AssembleError::Encode { item: 1, .. })
     ));
+}
+
+/// Data among instructions: its references written where they resolve
+/// (an absolute one relocated all the same), left as data relocations
+/// where they don't; its labels bound at their offsets in it.
+#[test]
+fn data() {
+    let mut code: Code<Mini> = Code::new(0);
+    let top = code.label();
+    let inner = code.label();
+    code.bind(top);
+    code.push(Machine::Nop);
+    code.data(Data {
+        bytes: vec![0; 13],
+        references: vec![
+            // (The label's own offset: 1 + 4.)
+            DataReference {
+                offset: 0,
+                field: DataField::Width(4),
+                reference: Reference::address(Referent::Label(inner), 0),
+            },
+            // The top, from just past the field: 0 - (1 + 4 + 2) = -7.
+            DataReference {
+                offset: 4,
+                field: DataField::Relative(2),
+                reference: Reference::to(top),
+            },
+            // Nothing knows label 99.
+            DataReference {
+                offset: 6,
+                field: DataField::Instruction(Field::Relative32),
+                reference: Reference::to(Label(99)),
+            },
+        ],
+        labels: vec![(inner, 4)],
+    });
+    code.push(Machine::Return);
+    let s = assemble(&Mini, &(), &code, 0x1000, &Numeric).unwrap();
+    assert_eq!(s.bytes.len(), 1 + 13 + 1);
+    assert_eq!(&s.bytes[1..5], &0x1005u32.to_le_bytes());
+    assert_eq!(&s.bytes[5..7], &(-7i16).to_le_bytes());
+    assert_eq!(&s.bytes[7..14], &[0; 7]);
+    assert_eq!(label_offset(&s.labels, inner), 5);
+    assert!(s.relocations.is_empty());
+    let at: Vec<_> = s
+        .data_relocations
+        .iter()
+        .map(|r| (r.offset, r.field))
+        .collect();
+    assert_eq!(
+        at,
+        [
+            (1, DataField::Width(4)),
+            (7, DataField::Instruction(Field::Relative32))
+        ]
+    );
+}
+
+/// A label bound twice, once in data, is an error.
+#[test]
+fn data_label_rebound() {
+    let mut code: Code<Mini> = Code::new(0);
+    let l = code.label();
+    code.bind(l);
+    code.data(Data {
+        bytes: vec![0; 4],
+        references: Vec::new(),
+        labels: vec![(l, 2)],
+    });
+    assert_eq!(
+        assemble(&Mini, &(), &code, 0, &Numeric),
+        Err(AssembleError::Rebound(l))
+    );
+}
+
+fn two_jumps(lengths: Option<Vec<u32>>) -> Vec<u8> {
+    let mut code: Code<Mini> = Code::new(0);
+    let top = code.label();
+    let far = code.label();
+    code.bind(top);
+    code.bytes(&[0; 122]);
+    code.push(Machine::jump(Reference::to(far)));
+    code.push(Machine::jump(Reference::to(top)));
+    code.bytes(&[0; 124]);
+    code.bind(far);
+    code.push(Machine::Return);
+    if let Some(lengths) = lengths {
+        assert_eq!(lengths.len(), code.items.len());
+        code.lengths = lengths;
+    }
+    assemble(&Mini, &(), &code, 0, &Numeric).unwrap().bytes
+}
+
+/// Lengths given with the code are where relaxing starts: two jumps,
+/// each in reach only while the other is short, are both short relaxed
+/// from the shortest and both long relaxed from long, as disassembled
+/// code would have them.
+#[test]
+fn lengths_hint() {
+    let short = two_jumps(None);
+    assert_eq!(short.len(), 122 + 2 + 2 + 124 + 1);
+    assert_eq!(&short[122..126], &[0xEB, 126, 0xEB, (-126i8) as u8]);
+    let long = two_jumps(Some(vec![0, 122, 5, 5, 124, 0, 1]));
+    assert_eq!(long.len(), 122 + 5 + 5 + 124 + 1);
+    assert_eq!(long[122], 0xE9);
+    assert_eq!(long[127], 0xE9);
+    // Disassembled, the long layout comes back as it was.
+    let code = disassemble(&Mini, &(), &long, 0, 0, &Numeric);
+    assert_eq!(code.lengths.len(), code.items.len());
+    assert_eq!(
+        assemble(&Mini, &(), &code, 0, &Numeric).unwrap().bytes,
+        long
+    );
 }

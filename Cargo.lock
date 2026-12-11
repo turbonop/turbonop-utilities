@@ -778,9 +778,9 @@ dependencies = [
  "turbonop-core",
  "turbonop-etl",
  "turbonop-etw",
- "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
@@ -1113,10 +1113,10 @@ dependencies = [
  "rustc-hash",
  "turbonop-arm32",
  "turbonop-core",
- "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-isa-any",
+ "turbonop-isa-code",
  "turbonop-par",
  "turbonop-xref",
 ]
@@ -1125,13 +1125,8 @@ dependencies = [
 name = "turbonop-flow"
 version = "0.0.7"
 dependencies = [
- "turbonop-arm32",
- "turbonop-arm64",
- "turbonop-core",
  "turbonop-global-alloc",
- "turbonop-isa",
- "turbonop-isa-any",
- "turbonop-mips",
+ "turbonop-isa-code",
 ]
 
 [[package]]
@@ -1163,9 +1158,9 @@ dependencies = [
  "turbonop-abi",
  "turbonop-core",
  "turbonop-debuginfo",
- "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
@@ -1198,10 +1193,10 @@ dependencies = [
  "turbonop-elf-object",
  "turbonop-etl",
  "turbonop-etw",
- "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-isa",
+ "turbonop-isa-code",
  "turbonop-linkerlog",
  "turbonop-linkmap",
  "turbonop-llvm-ir",
@@ -1278,7 +1273,9 @@ dependencies = [
 name = "turbonop-isa-any"
 version = "0.0.7"
 dependencies = [
+ "turbonop-arm32",
  "turbonop-arm64",
+ "turbonop-cil",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
@@ -1286,6 +1283,7 @@ dependencies = [
  "turbonop-mips",
  "turbonop-powerpc",
  "turbonop-riscv",
+ "turbonop-wasm-isa",
  "turbonop-x86",
 ]
 
@@ -1294,12 +1292,21 @@ name = "turbonop-isa-code"
 version = "0.0.7"
 dependencies = [
  "turbonop-arm32",
+ "turbonop-arm64",
  "turbonop-cil",
  "turbonop-clr",
+ "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-image",
  "turbonop-isa",
+ "turbonop-isa-any",
+ "turbonop-loongarch",
+ "turbonop-mips",
+ "turbonop-powerpc",
+ "turbonop-riscv",
  "turbonop-wasm",
  "turbonop-wasm-isa",
+ "turbonop-x86",
 ]
 
 [[package]]
@@ -1543,6 +1550,7 @@ dependencies = [
  "turbonop-flow",
  "turbonop-frames",
  "turbonop-global-alloc",
+ "turbonop-isa-code",
  "turbonop-program",
  "turbonop-target",
  "turbonop-x86",
@@ -1678,6 +1686,7 @@ dependencies = [
  "turbonop-hash",
  "turbonop-image",
  "turbonop-isa",
+ "turbonop-isa-code",
  "turbonop-linkmap",
  "turbonop-loongarch",
  "turbonop-macho",
@@ -1853,10 +1862,10 @@ dependencies = [
  "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-core",
- "turbonop-flow",
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-isa-any",
+ "turbonop-isa-code",
  "turbonop-loongarch",
  "turbonop-mips",
  "turbonop-par",

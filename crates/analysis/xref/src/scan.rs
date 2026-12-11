@@ -41,7 +41,7 @@
 /// PowerPC, and MIPS code is scanned; others have no references found).
 pub use turbonop_core::Arch;
 /// How code is read (its words' byte order, MIPS's image's flags).
-pub use turbonop_flow::Mode;
+pub use turbonop_isa_code::Mode;
 
 /// How code refers to an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

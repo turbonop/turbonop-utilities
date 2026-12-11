@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-flow"
-description = "Control flow independent of the instruction set: instructions' flow, and functions' basic blocks"
+description = "Control flow independent of the instruction set: functions' basic blocks and the edges between them, from turbonop-isa-code's sweeps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,12 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-turbonop-core.workspace = true
-turbonop-isa.workspace = true
-turbonop-isa-any.workspace = true
-turbonop-arm64.workspace = true
-turbonop-arm32.workspace = true
-turbonop-mips.workspace = true
+turbonop-isa-code.workspace = true
 
 [lints]
 workspace = true

@@ -90,7 +90,7 @@ pub struct Xref {
     /// The instruction set of the image's code.
     pub arch: Arch,
     /// How its code is read (its words' byte order, MIPS's flags).
-    pub mode: turbonop_flow::Mode,
+    pub mode: turbonop_isa_code::Mode,
     pub graph: Graph,
     /// Each node's name (its first symbol's, or a group's in brackets).
     pub names: Vec<String>,

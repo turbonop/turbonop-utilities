@@ -19,7 +19,7 @@ turbonop-riscv.workspace = true
 turbonop-loongarch.workspace = true
 turbonop-powerpc.workspace = true
 turbonop-mips.workspace = true
-turbonop-flow.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-arm64.workspace = true
 
 [lints]

@@ -68,8 +68,8 @@ operation.
 |---|---|---|
 | `Encode`, `EncodeError`, `Reference`, `Referent`, handles, `Label` | `crates/isa/core` (`turbonop-isa`) | `Isa`, `DecodeError` |
 | each instruction set's encoder (`encode.rs`) and `MachineInstruction` | its crate, `crates/isa/<isa>` | its `decode.rs` |
-| dispatch over every instruction set, both directions | `crates/isa/any` | (the same crate) |
-| code, `disassemble` and `assemble` (labels, relaxation, padding, relocations out) | `crates/isa/code` (`turbonop-isa-code`), proposed | (the same crate) |
+| dispatch over every instruction set, both directions (`AnyIsa`, `AnyField`) | `crates/isa/any` | (the same crate) |
+| code, `disassemble` and `assemble` (labels, relaxation, padding, relocations out), `relocate`, `AnyCode`; sweeps (`sweep`, `decode`, `InstructionFlow`) | `crates/isa/code` (`turbonop-isa-code`) | (the same crate) |
 | control-flow graphs and blocks | `crates/analysis/flow` (`turbonop-flow`; was `crates/analysis/code`) | |
 | raising: a format's relocations and symbols to references; the program model | analysis layer (its own design doc, to come) | `crates/analysis/program` |
 
@@ -1050,6 +1050,122 @@ the `Isa` interface first.
 
 No bytes: not an `Encode` implementor.
 
+### Any instruction set
+
+`turbonop-isa-any` dispatches; `turbonop-isa-code` holds code and sweeps
+of any.
+
+#### As built (step 7, 2026-12-10)
+
+- **Two levels of dispatch, one enum.** `AnyIsa` has every instruction
+  set that encodes: x86 (every mode), ARM64, `A32` and `T32`, RISC-V,
+  LoongArch, PowerPC, MIPS, WebAssembly and CIL (LLVM IR has no bytes).
+  `Capabilities` is every trait, `Encode` now among them: `Encode +
+  Assignments + Operands + Format`. Only x86, ARM64 and the TableGen
+  family have them all, so a `Visit` (generic over `I: Capabilities`)
+  runs through `AnyIsa::visit`, which returns `None` for the others; a
+  `VisitEncode` (generic over `I: Encode`) runs on any through
+  `AnyIsa::visit_encode`. Both pick the compiled copy once per buffer.
+  `AnyField` is any instruction set's `Encode::Field` (A32's and T32's
+  are one), for relocations out of code of any.
+- **Configuration.** `Config::thumb` picks T32 for `Arch::Arm` (else
+  A32); `Arch::Wasm32` and `Arch::Wasm64` are WebAssembly; `Arch::Cil` is
+  new in turbonop-core (an image's machine doesn't say CIL: its CLI
+  header does).
+- **Sweeps moved.** turbonop-flow's `Flow`, `Insn` (now
+  `InstructionFlow`), `Mode`, `decodes`, `decode`, `decode_in`, `isa`,
+  `sweep`, `sweep_in` and `delay_slots` are turbonop-isa-code's
+  (`src/sweep.rs`), over `VisitEncode`. Flow's own 32-bit ARM paths
+  (`decode_arm32`, `arm32_flow`, the odd-address special case in
+  `sweep_in`) are gone: `isa(arch, mode, address)` makes A32 or T32 by
+  the address's low bit, as ELF symbols say, and the sweep is the same
+  generic code as every other's. What stays in turbonop-flow is control
+  flow: `Edge`, `Block`, `blocks`, `branch_targets`. A sweep reads the
+  code's context once (T32's IT blocks: an instruction in one is now
+  conditional; WebAssembly's blocks; CIL's `switch` tables); one
+  instruction alone (`decode`) has an empty context, as flow's had for
+  T32. A delayed branch's flow moves to its slot as the sweep goes (no
+  second array). The flow tests moved with their expectations
+  (`tests/it/sweep.rs`); `decodes(Wasm32)` is now true, and a T32 sweep's
+  stop address is even.
+- **Callers.** fingerprint, xref, size, the debugger's frames and paths,
+  stackrabbit and the fuzzer take `Mode`, `Flow`, `InstructionFlow`,
+  `decode` and `sweep` from turbonop-isa-code; fingerprint's and xref's
+  generic paths now see A32/T32/WebAssembly/CIL (`visit` is `None`, the
+  match arm returns `false`) and keep their own Thumb scanners. size's
+  listing asks each instruction set's own flow where it already holds
+  the decoded instruction (x86, ARM64, A32/T32), instead of a second
+  decode through the dispatcher per instruction. hexcavator,
+  binary-diff and link verify call no sweep (their x86 and ARM64
+  operand comparisons are their own); they build against the changes
+  through size and xref.
+- **Code of any instruction set.** `AnyCode` is one `Code<I>` per
+  variant: `AnyCode::disassemble(&AnyIsa, bytes, place, first_label,
+  symbols)` (in the context the bytes give) and `AnyCode::assemble(&AnyIsa,
+  place, resolver)` (`Section<AnyField>`; another instruction set's
+  code is `AssembleError::InstructionSet`), so a caller with an `Arch`
+  and bytes round-trips without naming a type.
+- **Moving code.** `relocate(isa, bytes, from, to)` (generic, and
+  `any::relocate` through `AnyIsa`): disassembled with `Numeric`, so
+  each reference holds (to the code's own instructions and bytes,
+  labels that move with it; to anything else, the same address), and
+  assembled at `to`. `from == to` is the round trip. T32's context is
+  keyed by address, so `assemble_in_own_context` assembles again in the
+  context of its own bytes until they hold (at most 8 times; once where
+  the context is `()`).
+- **`disassemble` labels every address in the code**, not only
+  instructions' starts: one inside an instruction is its label and how
+  far in (`addend`), one in bytes that didn't decode (a literal pool)
+  splits them there, and the end has one. Before, a literal load from a
+  pool that didn't decode kept the pool's absolute address and didn't
+  move with the code.
+- **Round trips through `AnyIsa`** (`tests/it/any.rs`): every code
+  section of 22 testdata images (x86 and x64 PE and ELF, ARM64 both byte
+  orders, A32, T32 ELF and PE, RISC-V 32 and 64, LoongArch 32 and 64,
+  PowerPC 32, 64 and 64le, MIPS, mipsel, MIPS64el, microMIPS both byte
+  orders, PIC MIPS), every function body of testdata/wasm, every method
+  body of testdata/clr: assembled where it was, exactly; relocated in
+  place, exactly; moved (by a page; 32-bit ARM's by 64 bytes, as a
+  literal load's pool in another section stays in reach; WebAssembly's
+  and CIL's by 64 KiB), the same length, the same instructions and flow,
+  branches into the code moved with it and others where they were. T32
+  code with an IT block moved to three places gives its bytes.
+- **Throughput** (`examples/sweep_throughput.rs`: every code section
+  of 13 testdata images swept, restarted past each stop, about 4 million
+  instructions a round, best of 5 rounds; the old flow build and the new
+  alternated 6 times on the laptop; ns per instruction, best and median
+  of the 6): every one as fast or faster: the second array
+  of delay-slot flags gone, and 32-bit ARM on the generic path (T32's
+  now reading its IT blocks too). Sweeps run one buffer per thread, as
+  before; their callers (size's listings, xref's and fingerprint's
+  passes) spread functions over the cores.
+
+  | Image | Instruction set | before (best, median) | after (best, median) |
+  |---|---|---|---|
+  | binary-diff/incremental/inc.exe | x64 | 52.97, 55.22 | 51.67, 54.53 |
+  | SizeBenchV2...Tests.Zig.exe | x64 | 59.40, 62.26 | 58.70, 61.72 |
+  | x86fpo/frames-fp.exe | x86 | 56.61, 59.70 | 55.97, 58.35 |
+  | arm32/program.exe | T32 | 16.26, 17.21 | 12.95, 13.42 |
+  | elf/program-thumb-linux-gnueabihf | T32 | 17.35, 18.37 | 16.03, 16.69 |
+  | elf/program-arm-linux-gnueabihf | A32 | 19.53, 20.28 | 16.33, 17.07 |
+  | elf/program-aarch64-linux-gnu | ARM64 | 34.37, 35.12 | 31.25, 32.36 |
+  | elf/program-riscv64-linux-gnu | RV64 | 153.12, 160.45 | 151.70, 158.48 |
+  | elf/program-loongarch64-linux-gnu | LA64 | 57.71, 61.02 | 57.42, 60.74 |
+  | elf/program-powerpc64-linux-gnu | PPC64 | 281.60, 296.18 | 277.20, 288.19 |
+  | elf/program-powerpc64le-linux-gnu | PPC64LE | 239.60, 252.60 | 236.93, 245.20 |
+  | elf/program-mips-linux-gnu | MIPS32 | 52.46, 55.59 | 43.72, 45.52 |
+  | elf/program-mipsel-micromips-linux-gnu | microMIPS | 56.64, 59.22 | 47.78, 49.74 |
+
+  (The small images' sweeps stop often, at data: their numbers include
+  each restart's allocation and context, which is why RISC-V's and
+  PowerPC's are high.)
+- **Not done**: no recursive (control-flow-following) sweep: flow had
+  only the linear one. hexcavator's `/disasm`, binary-diff's and link
+  verify's x86/ARM64 comparisons, and size's listings still match on
+  the architecture for their text and operands (they need no sweep);
+  xref's and fingerprint's Thumb scanners still read encodings by name,
+  until 32-bit ARM has `Assignments`.
+
 ## Testing, shared
 
 A test-support module in `turbonop-isa` (behind a `testing` feature):
@@ -1086,7 +1202,7 @@ agent time.
 | 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` (built: see [As built](#as-built-step-4-2026-12-08); the full 2³² runs are the ThreadRipper's) | 1–2 days | exhaustive runs |
 | 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` (built: see [As built](#as-built-step-5-2026-12-09); the full 2³² A32 run is the ThreadRipper's) | 1–2 days | IT-block context |
 | 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` (built: see [As built](#as-built-step-6-2026-12-09)) | 1 day | |
-| 7 | `turbonop-isa-any`: `Encode` in `Capabilities` | hours | all of the above |
+| 7 | `turbonop-isa-any`: `Encode` in `Capabilities`; the sweeps into `turbonop-isa-code` (built: see [As built](#as-built-step-7-2026-12-10)) | hours | all of the above |
 | 8 | Raising and the program model: see [raising.md](raising.md) | its own design doc | 0–2, 7 |
 
 3a and 4 are independent and can run side by side once 1 has settled

@@ -1088,11 +1088,10 @@ In this order:
    - CIL's `Registers`, `Memory`, `Operands`, and `Assignments`: a stack
      machine's arguments and locals (up to 65,535 of each) as registers
      need a register set other than a `BitSet`; the evaluation stack has
-     no names. And CIL in `turbonop-isa-any` (an image's `Arch` doesn't say
-     CIL: a managed image's CLI header does).
-   - WebAssembly's decoder (`turbonop-wasm-isa`) is still not on the
-     interface; its `br_table` is the other instruction longer than its
-     head, which the interface now allows.
+     no names. (CIL is in `turbonop-isa-any` as `Arch::Cil`, with
+     WebAssembly, A32 and T32: decoding and encoding, not the other
+     capabilities. An image's `Arch` doesn't say CIL: a managed image's
+     CLI header does.)
    - hexcavator prints no IL (`dump`, `symbols`, disassembly of managed
      code: above, `.NET`), nor LLVM IR as text (llvm-dis's).
 9. **Names.** Done (2026-11-29). One term, one meaning; what mirrors a

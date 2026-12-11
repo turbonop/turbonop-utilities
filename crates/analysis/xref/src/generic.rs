@@ -5,24 +5,11 @@
 //! function's start; and its base registers.
 
 use turbonop_core::Arch;
-use turbonop_flow::Mode;
-use turbonop_isa_any::{AnyIsa, Config};
+use turbonop_isa_any::AnyIsa;
+use turbonop_isa_code::Mode;
 
 use crate::scan::{CodeRef, Memory};
 use crate::sweep::{Options, sweep};
-
-/// The decoder `mode` says `arch`'s code is read with, if one reads it.
-pub(crate) fn isa(arch: Arch, mode: Mode) -> Option<AnyIsa> {
-    AnyIsa::new(
-        arch,
-        &Config {
-            big_endian: mode.big,
-            mips_flags: mode.mips_flags,
-            riscv_features: None,
-            x86_features: None,
-        },
-    )
-}
 
 /// The references of `code` (at `address`), for an instruction set the
 /// generic sweep reads; `false` (and nothing found) for another.
@@ -38,7 +25,7 @@ pub(crate) fn scan(
     out: &mut Vec<CodeRef>,
     parts: Option<&mut Vec<crate::scan::Part>>,
 ) -> bool {
-    let Some(decoder) = isa(arch, mode) else {
+    let Some(decoder) = turbonop_isa_code::isa(arch, mode, address) else {
         return false;
     };
     let wide = matches!(
@@ -150,6 +137,8 @@ pub(crate) fn scan(
             );
             sweep(&isa, code, address, &o, out, parts);
         }
+        // (Without assignments: not the generic sweep's.)
+        AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Cil(_) => return false,
     }
     true
 }

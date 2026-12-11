@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-isa-code"
-description = "Code: machine instructions, labels between them, and data; disassembled from bytes and assembled into them (labels, relaxation, padding, relocations), for any instruction set that encodes"
+description = "Code: machine instructions, labels between them, and data; disassembled from bytes and assembled into them (labels, relaxation, padding, relocations), and moved; and sweeps, each instruction's length and flow; for any instruction set, or any architecture through turbonop-isa-any"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,18 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-core.workspace = true
 turbonop-isa.workspace = true
+turbonop-isa-any.workspace = true
+turbonop-x86.workspace = true
+turbonop-arm64.workspace = true
+turbonop-arm32.workspace = true
+turbonop-riscv.workspace = true
+turbonop-loongarch.workspace = true
+turbonop-powerpc.workspace = true
+turbonop-mips.workspace = true
+turbonop-wasm-isa.workspace = true
+turbonop-cil.workspace = true
 
 # (No unit tests: their build of the crate would be wasted. The workspace's
 # tests check that a target marked so has none.)
@@ -21,8 +32,6 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
-turbonop-arm32.workspace = true
-turbonop-cil.workspace = true
 turbonop-clr.workspace = true
 turbonop-wasm.workspace = true
-turbonop-wasm-isa.workspace = true
+turbonop-image.workspace = true

@@ -117,7 +117,7 @@ pub fn assembly(
         .ok_or_else(|| format!("{module}: the function's bytes aren't in the file"))?;
     let arch = image.arch();
     // The names of what it calls and jumps to, for the listing.
-    let (insns, _) = turbonop_flow::sweep(arch, code, start);
+    let (insns, _) = turbonop_isa_code::sweep(arch, code, start);
     let mut names: Vec<(u64, String)> = insns
         .iter()
         .filter_map(|i| i.target)

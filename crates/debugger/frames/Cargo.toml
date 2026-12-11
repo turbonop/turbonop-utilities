@@ -15,7 +15,7 @@ test = false
 
 [dependencies]
 turbonop-abi.workspace = true
-turbonop-flow.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-image.workspace = true

@@ -20,7 +20,7 @@ test = false
 
 [dependencies]
 turbonop-global-alloc.workspace = true
-turbonop-flow.workspace = true
+turbonop-isa-code.workspace = true
 turbonop-core.workspace = true
 turbonop-image.workspace = true
 turbonop-par.workspace = true

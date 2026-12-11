@@ -30,8 +30,9 @@ use std::collections::{BTreeSet, VecDeque};
 
 use turbonop_abi::Abi;
 use turbonop_core::Arch;
-use turbonop_flow::{Block, Edge, Flow, Insn};
+use turbonop_flow::{Block, Edge};
 use turbonop_frames::{FrameRegisters, RegState};
+use turbonop_isa_code::{Flow, InstructionFlow};
 use turbonop_target::AddressSpace;
 use turbonop_x86::{EncodedInstruction, Mode, Operand};
 
@@ -150,7 +151,7 @@ pub fn analyze(
     }
     let mut code = vec![0u8; usize::try_from(avail).map_err(|_| Unanalyzable::NoCode)?];
     space.read(start, &mut code).ok_or(Unanalyzable::NoCode)?;
-    let (insns, _) = turbonop_flow::sweep(arch, &code, start);
+    let (insns, _) = turbonop_isa_code::sweep(arch, &code, start);
     let decoded: Vec<Option<EncodedInstruction>> = insns
         .iter()
         .map(|i| {
@@ -357,7 +358,7 @@ fn count_paths(kept: &[Vec<usize>], live: &[bool], pc_block: usize) -> Paths {
 fn by_values(
     space: &AddressSpace<'_>,
     abi: Abi,
-    insns: &[Insn],
+    insns: &[InstructionFlow],
     decoded: &[Option<EncodedInstruction>],
     blocks: &[Block],
     bi: usize,

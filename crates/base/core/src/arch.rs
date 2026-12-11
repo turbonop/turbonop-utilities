@@ -56,6 +56,8 @@ pub enum Arch {
     M68k,
     /// EFI byte code.
     Ebc,
+    /// CIL: .NET's bytecode (Common Intermediate Language).
+    Cil,
     /// One a format names that isn't any of these.
     Unknown,
 }
@@ -86,6 +88,7 @@ impl Arch {
         Arch::SuperH,
         Arch::M68k,
         Arch::Ebc,
+        Arch::Cil,
         Arch::Unknown,
     ];
 
@@ -115,6 +118,7 @@ impl Arch {
             Arch::SuperH => "sh",
             Arch::M68k => "m68k",
             Arch::Ebc => "ebc",
+            Arch::Cil => "cil",
             Arch::Unknown => "unknown",
         }
     }
@@ -145,7 +149,7 @@ impl Arch {
             | Arch::Sparc64
             | Arch::Ia64
             | Arch::Alpha64 => 64,
-            Arch::Ebc | Arch::Unknown => return None,
+            Arch::Ebc | Arch::Cil | Arch::Unknown => return None,
         })
     }
 

@@ -106,7 +106,7 @@ pub fn data(bytes: &[u8], size: u64, pointers: &[(u64, u32, Option<u32>)]) -> It
 /// each one's slot and the address there), sorted by slot.
 pub fn code(
     arch: Arch,
-    mode: turbonop_flow::Mode,
+    mode: turbonop_isa_code::Mode,
     code: &[u8],
     start: u64,
     image_base: Option<u64>,
@@ -116,7 +116,7 @@ pub fn code(
     let mut refs = Vec::new();
     // (Every instruction set on the interface: once, over its traits; with
     // the instructions that hold an address's parts.)
-    if let Some(isa) = turbonop_flow::isa(arch, mode) {
+    if let Some(isa) = turbonop_isa_code::isa(arch, mode, start) {
         let mut parts = Vec::new();
         turbonop_xref::scan_parts(
             arch,
@@ -129,14 +129,18 @@ pub fn code(
             &mut refs,
             &mut parts,
         );
-        return isa.visit(generic::Code {
+        // (`None`: an instruction set without every capability, which
+        // the generic scan doesn't read either.)
+        if let Some(item) = isa.visit(generic::Code {
             code,
             start,
             refs: &refs,
             parts: &parts,
             absolute,
             resolve,
-        });
+        }) {
+            return item;
+        }
     }
     turbonop_xref::scan_image(arch, mode, code, start, image_base, &mut refs);
     let end = start + code.len() as u64;
@@ -268,9 +272,10 @@ fn take_refs<'a>(refs: &'a [CodeRef], r: &mut usize, pc: u64) -> &'a [CodeRef] {
 ///   or 32), and its registers.
 /// - RISC-V: each instruction's operation (a compressed one's full form's:
 ///   `c.addi` and `addi` alike) and its registers.
-pub fn shape(arch: Arch, mode: turbonop_flow::Mode, code: &[u8]) -> Option<u64> {
-    if let Some(isa) = turbonop_flow::isa(arch, mode) {
-        let (shape, count) = isa.visit(generic::Shape { code });
+pub fn shape(arch: Arch, mode: turbonop_isa_code::Mode, code: &[u8]) -> Option<u64> {
+    if let Some(isa) = turbonop_isa_code::isa(arch, mode, 0)
+        && let Some((shape, count)) = isa.visit(generic::Shape { code })
+    {
         let mut h = hasher(b's');
         h.write_u64(shape);
         h.write_usize(count);

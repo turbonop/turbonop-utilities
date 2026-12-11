@@ -56,6 +56,18 @@ fn same_coff(a: &turbonop_coff_object::Object<'_>, b: &turbonop_coff_object::Obj
         })
 }
 
+/// COFF objects raised into a module: never a panic; and one that
+/// raises, lowered, the bytes it was.
+pub(crate) fn raise(data: &[u8], _: &crate::Scratch) {
+    let Ok(module) = turbonop_raise::coff::raise(data) else {
+        return;
+    };
+    match turbonop_raise::coff::lower(&module) {
+        Ok(out) => same_bytes("raised and lowered", &out, data),
+        Err(e) => panic!("raised, but didn't lower: {e}"),
+    }
+}
+
 /// COFF objects into the model: written back unchanged, the same bytes;
 /// as a skeleton, the same bytes; laid out afresh, read back the same,
 /// and written again the same; to the other header and back, what the

@@ -1499,6 +1499,9 @@ fn members_too(data: &[u8], s: &Scratch, each: fn(&[u8], &Scratch)) {
 fn coff_model(data: &[u8], s: &Scratch) {
     members_too(data, s, models::coff_model);
 }
+fn raise(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::raise);
+}
 fn elf_model(data: &[u8], s: &Scratch) {
     members_too(data, s, models::elf_model);
 }
@@ -1734,6 +1737,12 @@ pub const TARGETS: &[Target] = &[
         about: "the COFF object model and import objects: read, written back the same, laid out afresh, converted",
         seeds: is_coff_or_archive,
         run: coff_model,
+    },
+    Target {
+        name: "raise",
+        about: "COFF objects raised into turbonop-raise's module, and lowered back the same",
+        seeds: is_coff_or_archive,
+        run: raise,
     },
     Target {
         name: "elf-model",

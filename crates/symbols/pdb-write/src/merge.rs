@@ -818,6 +818,43 @@ impl std::hash::Hasher for PassThrough {
 /// A shard's map: a record's hash to its slot.
 type HashMap = std::collections::HashMap<u128, u32, std::hash::BuildHasherDefault<PassThrough>>;
 
+/// A shard's map of a merge's hashes to their slots ([`HashMap`]); a
+/// merge by clang's hashes, by their halves that are clang's alone (the
+/// other half is made from it: see [`widened`]): its entries half the
+/// size, and so the misses.
+enum ShardMap {
+    Global(hashbrown::HashTable<(u64, u32)>),
+    Wide(HashMap),
+}
+
+impl ShardMap {
+    fn with_capacity(kind: TypeHash, n: usize) -> ShardMap {
+        match kind {
+            TypeHash::Global => ShardMap::Global(hashbrown::HashTable::with_capacity(n)),
+            TypeHash::Folded => {
+                ShardMap::Wide(HashMap::with_capacity_and_hasher(n, Default::default()))
+            }
+        }
+    }
+
+    /// `hash`'s slot: the one it has, or `new()`'s, if it has none.
+    #[inline]
+    fn slot(&mut self, hash: u128, new: impl FnOnce() -> u32) -> u32 {
+        match self {
+            ShardMap::Global(table) => {
+                let global = crate::lo(hash);
+                let mixed = |g: u64| crate::hi(widened(g));
+                table
+                    .entry(mixed(global), |e| e.0 == global, |e| mixed(e.0))
+                    .or_insert_with(|| (global, new()))
+                    .get()
+                    .1
+            }
+            ShardMap::Wide(map) => *map.entry(hash).or_insert_with(new),
+        }
+    }
+}
+
 fn shard(h: u128) -> usize {
     (h as usize) % SHARDS
 }
@@ -1579,7 +1616,7 @@ fn number(
         if t == 0 { a } else { b }
     };
     // 3. Each shard's first occurrences, in (source, record) order (the
-    // keys are hashes already: their high half is the map's hash), and the
+    // keys are hashes already: see `ShardMap`), and the
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
         let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
@@ -1587,7 +1624,7 @@ fn number(
         // repeat (chrome.dll's: 24.1 of 87.3 million). A table's inserts
         // touch all its pages: one made for every record, four times the
         // faults; it grows, if they repeat less.)
-        let mut map = HashMap::with_capacity_and_hasher(n / 4, Default::default());
+        let mut map = ShardMap::with_capacity(kind, n / 4);
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
@@ -1602,7 +1639,7 @@ fn number(
                     slots.push(KNOWN_SLOT | (known - 0x1000));
                     continue;
                 }
-                let slot = *map.entry(hash).or_insert_with(|| {
+                let slot = map.slot(hash, || {
                     winners.push((u32::try_from(s).expect("few sources"), t, i));
                     hashes.push(hash);
                     u32::try_from(winners.len() - 1).expect("small")

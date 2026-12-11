@@ -1663,8 +1663,10 @@ impl Prepared<'_, '_> {
             let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
             let claim = |(is_id, g): (bool, u32)| {
                 let seen = if is_id { &seen_i } else { &seen_t };
+                // (Read first: most are claimed already, and a read leaves
+                // the line shared where a swap takes it.)
                 seen.get(g as usize)
-                    .is_some_and(|b| !b.swap(true, Ordering::Relaxed))
+                    .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
             };
             // (Each part's roots claimed at once: those claimed first start the
             // walk; the rest are duplicates, of which there are millions.)
@@ -1708,6 +1710,7 @@ impl Prepared<'_, '_> {
                     && let Some((true, class, key)) = tag_key(r)
                     && let Some((walked, list)) =
                         defs[definition_shard(class, key)].get(&(class, key))
+                    && !walked.load(Ordering::Relaxed)
                     && !walked.swap(true, Ordering::Relaxed)
                 {
                     for &d in list {

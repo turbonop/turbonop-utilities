@@ -32,3 +32,7 @@ turbonop-x86.workspace = true
 turbonop-arm64.workspace = true
 turbonop-arm32.workspace = true
 turbonop-pdb.workspace = true
+turbonop-archive.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
+turbonop-par.workspace = true

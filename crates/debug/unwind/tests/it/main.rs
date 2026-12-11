@@ -10,6 +10,7 @@ mod apple_compact;
 mod arm_ehabi;
 mod arm_ehabi_readobj;
 mod dwarf_cfi;
+mod unwind_encoding;
 mod windows_arm32;
 mod windows_arm64;
 mod windows_x64;

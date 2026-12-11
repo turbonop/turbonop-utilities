@@ -1644,6 +1644,7 @@ name = "turbonop-pdb-write"
 version = "0.0.7"
 dependencies = [
  "blake3",
+ "hashbrown",
  "memchr",
  "turbonop-codeview",
  "turbonop-core",

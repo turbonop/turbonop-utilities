@@ -1253,22 +1253,40 @@ struct Shard {
     starts: Vec<usize>,
 }
 
-/// Each tag key's definitions (winners' indices), and whether a forward
-/// reference has reached them yet.
-type Definitions<'a> =
-    turbonop_hash::Map<(u16, &'a [u8]), (std::sync::atomic::AtomicBool, Vec<u32>)>;
+/// One part of the tag keys' definitions ([`find_definitions`]): each key's,
+/// found by its hash ([`key_hash`]) and its first definition's record.
+struct Definitions {
+    table: hashbrown::HashTable<Definition>,
+}
+
+/// A tag key's definitions (winners' indices, in order), and whether a
+/// forward reference has reached them yet.
+struct Definition {
+    /// The key's hash.
+    hash: u64,
+    /// Its first definition (whose record has the key).
+    first: u32,
+    walked: std::sync::atomic::AtomicBool,
+    list: Vec<u32>,
+}
 
 /// How many parts [`Definitions`] are made in, each on its own core.
 const DEFINITION_SHARDS: usize = 64;
 
-/// The part of the [`Definitions`] a tag key is in.
-fn definition_shard(class: u16, key: &[u8]) -> usize {
+/// A tag key's hash (`class`, `key`).
+fn key_hash(class: u16, key: &[u8]) -> u64 {
     let h = key
         .iter()
         .fold(u64::from(class) ^ 0x9E37_79B9_7F4A_7C15, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
         });
-    usize::try_from(h % DEFINITION_SHARDS as u64).unwrap_or(0)
+    // (Mixed: the table reads its top bits, the parts its low.)
+    (h ^ (h >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (h >> 32)
+}
+
+/// The part of the [`Definitions`] a tag key (by its [`key_hash`]) is in.
+fn definition_shard(hash: u64) -> usize {
+    usize::try_from(hash % DEFINITION_SHARDS as u64).unwrap_or(0)
 }
 
 /// Merges `sources`' records. `roots` gives what the image refers to (the
@@ -1295,6 +1313,9 @@ pub struct Prepared<'s, 'a> {
     /// How many types and ids a known table ([`Prehashed::known`]) has:
     /// numbered first, the winners after them.
     base: [u32; 2],
+    /// The forward references' definitions, if found ahead
+    /// ([`Prepared::find_definitions`]).
+    definitions: Option<Vec<Definitions>>,
 }
 
 /// The sources a [`Prepared`] merge has: lent it, or its own.
@@ -1342,6 +1363,7 @@ pub fn prepare_hashed_by<'s, 'a>(sources: &'s [Source<'a>], kind: TypeHash) -> P
         maps,
         hashes,
         base,
+        definitions: None,
     }
 }
 
@@ -1384,6 +1406,7 @@ pub fn prepare_inputs<'a>(
         maps,
         hashes,
         base,
+        definitions: None,
     }
 }
 
@@ -1722,6 +1745,13 @@ impl Prepared<'_, '_> {
 
     /// The rest of the merge: `roots` gives what the image refers to (see
     /// [`merge`]).
+    /// Finds what [`Prepared::finish`] needs first of the records alone (not
+    /// of the roots): each forward reference's definitions. A link does it
+    /// while it lays out the image, before it knows the roots.
+    pub fn find_definitions(&mut self) {
+        self.definitions = Some(find_definitions(&self.sources.get(), &self.ty));
+    }
+
     pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
         self.finish_with(Some(roots))
     }
@@ -1745,6 +1775,7 @@ impl Prepared<'_, '_> {
             maps,
             hashes,
             base,
+            definitions,
         } = self;
         let sources = held.get();
         let timing = crate::timing();
@@ -1805,46 +1836,12 @@ impl Prepared<'_, '_> {
             // while the roots are (the keys worked out in parallel). (Each key's
             // definitions with whether they have been reached yet: a key's list
             // is walked once, however many forward references name it.)
-            let (defs, found) = turbonop_par::join(
-                || {
-                    // (In parts by key, each part on its own core, each
-                    // key's list in order.)
-                    let keys = turbonop_par::map(&ty, 1024, |(p, _, _)| match tag_key(record(p)) {
-                        Some((false, class, key)) => {
-                            Some((class, key, definition_shard(class, key)))
-                        }
-                        _ => None,
-                    });
-                    // (Each stretch's records by part, in order: each part
-                    // then reads its own alone, not every key.)
-                    const STRETCH: usize = 1 << 16;
-                    let by_part: Vec<Vec<Vec<u32>>> =
-                        turbonop_par::map_range(keys.len().div_ceil(STRETCH), 1, |c| {
-                            let mut parts = vec![Vec::new(); DEFINITION_SHARDS];
-                            let end = ((c + 1) * STRETCH).min(keys.len());
-                            for (g, k) in keys.iter().enumerate().take(end).skip(c * STRETCH) {
-                                if let Some((_, _, at)) = *k {
-                                    parts[at].push(crate::n32(g));
-                                }
-                            }
-                            parts
-                        });
-                    turbonop_par::map_range(DEFINITION_SHARDS, 1, |part| {
-                        let mut defs: Definitions<'_> = turbonop_hash::Map::default();
-                        defs.reserve(by_part.iter().map(|p| p[part].len()).sum());
-                        for &g in by_part.iter().flat_map(|p| &p[part]) {
-                            if let Some((class, key, _)) = keys[g as usize] {
-                                defs.entry((class, key))
-                                    .or_insert_with(|| (AtomicBool::new(false), Vec::new()))
-                                    .1
-                                    .push(g);
-                            }
-                        }
-                        defs
-                    })
-                },
-                || roots(&maps),
-            );
+            // (Found ahead, while the image was laid out, if they were:
+            // [`Prepared::find_definitions`].)
+            let (defs, found) = match definitions {
+                Some(defs) => (defs, roots(&maps)),
+                None => turbonop_par::join(|| find_definitions(&sources, &ty), || roots(&maps)),
+            };
             lap("reach: definitions");
             // Everything the roots reach, by whichever thread is free (the result
             // is the same in any order).
@@ -1897,12 +1894,11 @@ impl Prepared<'_, '_> {
                 }
                 if !is_id
                     && let Some((true, class, key)) = tag_key(r)
-                    && let Some((walked, list)) =
-                        defs[definition_shard(class, key)].get(&(class, key))
-                    && !walked.load(Ordering::Relaxed)
-                    && !walked.swap(true, Ordering::Relaxed)
+                    && let Some(d) = definitions_of(&defs, &sources, &ty, class, key)
+                    && !d.walked.load(Ordering::Relaxed)
+                    && !d.walked.swap(true, Ordering::Relaxed)
                 {
-                    for &d in list {
+                    for &d in &d.list {
                         if claim((false, d)) {
                             more.push((false, d));
                         }
@@ -2184,6 +2180,88 @@ fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
             .collect::<Vec<T>>()
     })
     .concat()
+}
+
+/// Each forward reference's definitions among the type winners `ty` (of
+/// `sources`), by tag key, in order: made in parts (by key), each part on
+/// its own core, each key's list in order.
+fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<Definitions> {
+    let keys = turbonop_par::map(ty, 1024, |(p, _, _)| {
+        match tag_key(winner_record(sources, p)) {
+            Some((false, class, key)) => Some((class, key, key_hash(class, key))),
+            _ => None,
+        }
+    });
+    // (Each stretch's records by part, in order: each part then reads its
+    // own alone, not every key.)
+    const STRETCH: usize = 1 << 16;
+    let by_part: Vec<Vec<Vec<u32>>> =
+        turbonop_par::map_range(keys.len().div_ceil(STRETCH), 1, |c| {
+            let mut parts = vec![Vec::new(); DEFINITION_SHARDS];
+            let end = ((c + 1) * STRETCH).min(keys.len());
+            for (g, k) in keys.iter().enumerate().take(end).skip(c * STRETCH) {
+                if let Some((_, _, h)) = *k {
+                    parts[definition_shard(h)].push(crate::n32(g));
+                }
+            }
+            parts
+        });
+    turbonop_par::map_range(DEFINITION_SHARDS, 1, |part| {
+        let mut table = hashbrown::HashTable::<Definition>::new();
+        table.reserve(by_part.iter().map(|p| p[part].len()).sum(), |d| d.hash);
+        for &g in by_part.iter().flat_map(|p| &p[part]) {
+            if let Some((class, key, hash)) = keys[g as usize] {
+                let same = |d: &Definition| {
+                    d.hash == hash
+                        && keys[d.first as usize].is_some_and(|(c, k, _)| (c, k) == (class, key))
+                };
+                match table.entry(hash, same, |d| d.hash) {
+                    hashbrown::hash_table::Entry::Occupied(mut e) => e.get_mut().list.push(g),
+                    hashbrown::hash_table::Entry::Vacant(e) => {
+                        e.insert(Definition {
+                            hash,
+                            first: g,
+                            walked: std::sync::atomic::AtomicBool::new(false),
+                            list: vec![g],
+                        });
+                    }
+                }
+            }
+        }
+        Definitions { table }
+    })
+}
+
+/// The definitions of the tag key (`class`, `key`) of a forward reference
+/// (if any): found in `defs` by the key's hash, each candidate's key read
+/// from its first definition's record (a winner of `ty`, of `sources`).
+fn definitions_of<'d>(
+    defs: &'d [Definitions],
+    sources: &[&Source<'_>],
+    ty: &[Winner],
+    class: u16,
+    key: &[u8],
+) -> Option<&'d Definition> {
+    let hash = key_hash(class, key);
+    defs[definition_shard(hash)].table.find(hash, |d| {
+        d.hash == hash
+            && tag_key(winner_record(sources, &ty[d.first as usize].0))
+                .is_some_and(|(_, c, k)| (c, k) == (class, key))
+    })
+}
+
+/// The record of winner `p` (of `sources`).
+fn winner_record<'s>(sources: &[&'s Source<'_>], &(s, t, i): &Place) -> &'s [u8] {
+    match sources[s as usize] {
+        Source::Object(_) | Source::Prefixed { .. } => {
+            object_record(sources[s as usize], i as usize).expect("a winner's record")
+        }
+        // (Written already: no references to follow, and never emitted.)
+        Source::Known { .. } => KNOWN_RECORD,
+        Source::Pdb { types, ids, .. } => if t == 0 { types } else { ids }
+            .get(i as usize)
+            .expect("a winner's record"),
+    }
 }
 
 /// The tag key a forward reference and its definitions share: kind

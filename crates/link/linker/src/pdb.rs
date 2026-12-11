@@ -843,7 +843,7 @@ pub fn types(
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
-    types_of(
+    let mut work = types_of(
         &all,
         r.config.time_detail,
         last_pdb,
@@ -855,7 +855,20 @@ pub fn types(
             maps: &r.config.pdb_maps,
             reads: r.config.reads.as_ref(),
         },
-    )
+    );
+    // (What the merge's pruning needs of the records alone, found while
+    // the image is laid out: an incremental link keeps every record.)
+    if !r.config.turbonop.incremental {
+        let started = std::time::Instant::now();
+        work.prepared.find_definitions();
+        if r.config.time_detail {
+            eprintln!(
+                "pdb: definitions found: {:.1} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+    work
 }
 
 /// A precompiled header's records' hashes and flags, and whether they were

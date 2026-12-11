@@ -25,6 +25,12 @@
 //! out), and the libraries are searched again for what the code refers to,
 //! as link.exe does. Nothing loaded before is unloaded, as with link.exe.
 
+/// The pending names' members in a library, as a walk starts: (position,
+/// member) for those it has, by position, among the first `upto`.
+struct Members {
+    hits: Vec<(u32, u64)>,
+    upto: usize,
+}
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
@@ -1884,6 +1890,10 @@ impl Linker {
             // (Sorted again only when a library is added: each addition, and
             // nothing else, changes the order, and counts.)
             let mut order: (u32, Vec<usize>) = (u32::MAX, Vec::new());
+            // (The files there were when the pending names were last cut to
+            // those still wanted: only a file added since (or an alias, or
+            // the load configuration, between rounds) makes one unwanted.)
+            let mut cut_at_files = usize::MAX;
             loop {
                 if order.0 != self.next_library_order {
                     order = (self.next_library_order, self.search_order());
@@ -1898,9 +1908,12 @@ impl Linker {
                 // Members are parsed ahead, on the other threads, while the
                 // walk goes on: all the list needs now, then what each
                 // parsed member's undefined symbols lead to in the library.
-                let mut pending = std::mem::take(&mut self.pending);
-                pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
-                self.pending = pending;
+                if cut_at_files != self.files.len() {
+                    cut_at_files = self.files.len();
+                    let mut pending = std::mem::take(&mut self.pending);
+                    pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
+                    self.pending = pending;
+                }
                 // (Searched for the first time, a name wanted (not only
                 // one the link looks for itself, `_load_config_used`): its
                 // machine, its first member's. Of another than the target's, it
@@ -1967,42 +1980,62 @@ impl Linker {
                 // name its last walk looked up. (Not on other cores: a
                 // library's walk is short, and threads started for each one
                 // cost more than the lookups.)
-                let members: Vec<Option<u64>> = {
+                // (The pending names' members, where the library has them:
+                // (position, member), by position. Those looked up by its
+                // last walk are among `found`: when the names are in order,
+                // as names joining the list are new ones, found there, not
+                // each name looked for in it.)
+                let members: Members = {
                     let library = &self.libraries[lib];
                     let (index, upto, found) =
                         (&library.index.built, library.looked_upto, &library.found);
+                    let pending = &self.pending;
+                    let mut hits: Vec<(u32, u64)> = Vec::new();
+                    let cut = if pending.is_sorted_by(|a, b| a < b) {
+                        let cut = pending.partition_point(|&g| g < upto);
+                        let old = &pending[..cut];
+                        hits.extend(found.iter().filter_map(|&(g, m)| {
+                            old.binary_search(&g).ok().map(|p| (crate::n32(p), m))
+                        }));
+                        cut
+                    } else {
+                        hits.extend(pending.iter().enumerate().filter_map(|(p, &g)| {
+                            (g < upto)
+                                .then(|| found.binary_search_by_key(&g, |e| e.0).ok())
+                                .flatten()
+                                .map(|k| (crate::n32(p), found[k].1))
+                        }));
+                        0
+                    };
                     let mut lookups = 0usize;
-                    let members = self
-                        .pending
-                        .iter()
-                        .map(|&g| {
-                            if g < upto {
-                                found
-                                    .binary_search_by_key(&g, |e| e.0)
-                                    .ok()
-                                    .map(|k| found[k].1)
-                            } else {
-                                lookups += 1;
-                                index
-                                    .get_hashed(
-                                        self.hashes[g as usize],
-                                        self.globals[g as usize].name,
-                                    )
-                                    .copied()
-                            }
-                        })
-                        .collect();
+                    for (p, &g) in pending.iter().enumerate().skip(cut) {
+                        if g < upto {
+                            continue;
+                        }
+                        lookups += 1;
+                        if let Some(&m) =
+                            index.get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                        {
+                            hits.push((crate::n32(p), m));
+                        }
+                    }
+                    if cut == 0 {
+                        hits.sort_unstable_by_key(|h| h.0);
+                    }
                     self.walk_lookups += lookups;
-                    members
+                    Members {
+                        hits,
+                        upto: pending.len(),
+                    }
                 };
                 let first: Vec<u64> = {
                     let library = &self.libraries[lib];
                     let mut seen = Set::default();
                     members
+                        .hits
                         .iter()
-                        .flatten()
-                        .filter(|m| !library.loaded.contains(m) && seen.insert(**m))
-                        .copied()
+                        .map(|h| h.1)
+                        .filter(|m| !library.loaded.contains(m) && seen.insert(*m))
                         .collect()
                 };
                 if first.is_empty() {
@@ -2089,26 +2122,39 @@ impl Linker {
         &mut self,
         lib: usize,
         index: &turbonop_hash::Names<'static, u64>,
-        members: &[Option<u64>],
+        members: &Members,
         prefetch: &Prefetch,
         loaded_any: &mut bool,
     ) -> Vec<(u32, u64)> {
         let mut logged = false;
         let mut hits = Vec::new();
+        let mut next = 0;
         let mut i = 0;
         while i < self.pending.len() {
+            // (Those looked up already: from one with a member to the next.
+            // Then those the walk adds, looked up as it reaches them.)
+            let found = if i < members.upto {
+                match members.hits.get(next) {
+                    Some(&(p, m)) => {
+                        next += 1;
+                        i = p as usize;
+                        Some(m)
+                    }
+                    None => {
+                        i = members.upto;
+                        continue;
+                    }
+                }
+            } else {
+                let g = self.pending[i];
+                self.walk_lookups += 1;
+                index
+                    .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                    .copied()
+            };
             let g = self.pending[i];
             i += 1;
             // (Looked up, wanted or not: the next walk knows it.)
-            let found = match members.get(i - 1) {
-                Some(&m) => m,
-                None => {
-                    self.walk_lookups += 1;
-                    index
-                        .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                        .copied()
-                }
-            };
             let Some(member) = found else {
                 continue;
             };

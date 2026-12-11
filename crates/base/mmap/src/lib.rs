@@ -350,10 +350,21 @@ pub fn open_static(path: impl AsRef<Path>) -> io::Result<&'static [u8]> {
 /// thread: the bytes are gone. A program calls it at its end, its work
 /// done and its threads finished, before it exits.
 pub unsafe fn release_all() {
-    STATIC_MAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    let mut maps = std::mem::take(
+        &mut *STATIC_MAPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    // (Unmapped on every core: a large link's take seconds of one.)
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let each = maps.len().div_ceil(threads).max(64);
+    std::thread::scope(|scope| {
+        while maps.len() > each {
+            let part = maps.split_off(maps.len() - each);
+            scope.spawn(move || drop(part));
+        }
+        drop(maps);
+    });
 }
 
 impl Deref for Mmap {

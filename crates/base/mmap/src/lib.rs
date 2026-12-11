@@ -388,7 +388,11 @@ pub unsafe fn release_all_in_background() {
 /// takes a lock of the system's page lists for each: on chrome.dll's link
 /// (16 GB of inputs), 8 threads spent 8 s of their 11 s waiting for it.
 /// Two take 6 s less of the processors; what they haven't done when the
-/// program ends, [`release_all`] does on more.
+/// program ends, [`release_all`] does on more. Measured on that link, the
+/// threads here against the wall, the processors' time and what is left
+/// at the end: 2: 17.8 s, 211 s, 0.95 s; 4: 17.5 s, 214 s, 0.65 s;
+/// 6: 17.2 s, 217 s, 0.3 s; 8: 17.0 s, 216 s, 0.1 s. Two, for the
+/// processors' time; the wall's 0.8 s is better won by unmapping less.
 const IN_THE_BACKGROUND: usize = 2;
 
 /// The most threads that unmap at the end (more only wait for the lock).

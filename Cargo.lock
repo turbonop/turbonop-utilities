@@ -939,6 +939,7 @@ dependencies = [
  "turbonop-hash",
  "turbonop-mmap",
  "turbonop-par",
+ "turbonop-pdb",
 ]
 
 [[package]]
@@ -1183,6 +1184,7 @@ dependencies = [
  "turbonop-bitcode-embedded",
  "turbonop-cil",
  "turbonop-clr",
+ "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",

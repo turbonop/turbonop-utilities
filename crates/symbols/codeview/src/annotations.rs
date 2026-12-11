@@ -298,6 +298,274 @@ pub fn rewrite_files(
     fits.then_some(())
 }
 
+/// One line entry of an inline site: its code (offsets from the enclosing
+/// function's start) and where it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its code's start.
+    pub start: u32,
+    /// Its code's end: its start plus the length an annotation gave, or
+    /// the next entry's start.
+    pub end: u32,
+    /// Its line, as a delta from the inlinee's first line.
+    pub line: i32,
+    /// Its file (a file checksum offset), if the annotations changed it
+    /// from the inlinee's.
+    pub file: Option<u32>,
+}
+
+/// How a compiler encodes an inline site's entries.
+///
+/// - **MSVC:** each entry's code offset is a delta from the previous
+///   entry's start. An entry followed by a gap gives its length with its
+///   jump (`BA_OP_ChangeCodeLengthAndCodeOffset`), after a
+///   `BA_OP_ChangeLineOffset` if its line changed; one that runs to the
+///   next is `BA_OP_ChangeCodeOffsetAndLineOffset` when the deltas fit (the
+///   code's in 4 bits, the line's, signed, in 3), else
+///   `BA_OP_ChangeLineOffset` (if the line changed) and
+///   `BA_OP_ChangeCodeOffset`.
+/// - **LLVM** (`MCCodeView::encodeInlineLineTable`): each entry starts the
+///   same way, but its delta is from the previous entry's start or, after
+///   a gap, the previous range's end; an entry followed by a gap ends with
+///   `BA_OP_ChangeCodeLength`.
+///
+/// Both put a `BA_OP_ChangeFile` first where the file changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// MSVC's.
+    Msvc,
+    /// LLVM's (clang's).
+    Llvm,
+}
+
+/// An inline site's entries, and the style they were encoded in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entries {
+    /// The entries, in order.
+    pub entries: Vec<Entry>,
+    /// Whether an annotation gave a length alone (`BA_OP_ChangeCodeLength`),
+    /// which LLVM writes and MSVC doesn't.
+    pub length_alone: bool,
+}
+
+impl Entries {
+    /// The style they were encoded in: LLVM's if an annotation gave a
+    /// length alone, else MSVC's.
+    pub fn style(&self) -> Style {
+        if self.length_alone {
+            Style::Llvm
+        } else {
+            Style::Msvc
+        }
+    }
+}
+
+/// Why an inline site's entries couldn't be read, or written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntriesError {
+    /// An annotation doesn't decode (an unknown opcode, an operand cut
+    /// short), an offset overflows, or bytes after `BA_OP_Invalid` aren't
+    /// zeros.
+    Malformed,
+    /// An annotation this doesn't interpret: a code offset base
+    /// (`BA_OP_ChangeCodeOffsetBase`), a line end, a range kind, or
+    /// columns.
+    Unsupported(u32),
+    /// Entries overlap, or go back.
+    Unordered,
+    /// An entry's file is the inlinee's own, after one of another file, and
+    /// the inlinee's file isn't known.
+    InlineeFile,
+    /// A value is too large to compress ([`MAX_COMPRESSED`]).
+    TooLarge,
+}
+
+impl core::fmt::Display for EntriesError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            EntriesError::Malformed => write!(f, "annotations that don't decode"),
+            EntriesError::Unsupported(op) => write!(f, "annotation opcode {op} isn't interpreted"),
+            EntriesError::Unordered => write!(f, "annotations' entries overlap or go back"),
+            EntriesError::InlineeFile => write!(f, "the inlinee's file isn't known"),
+            EntriesError::TooLarge => write!(f, "a value too large to compress"),
+        }
+    }
+}
+
+/// The entries of `annotations`, as [`decode`] reads them, every one: an
+/// annotation that doesn't decode, or one that changes what this doesn't
+/// interpret, is an error, as are entries that overlap or go back. Entries
+/// without code (the last, without a length) are kept.
+pub fn entries(annotations: &[u8]) -> Result<Entries, EntriesError> {
+    let bad = EntriesError::Malformed;
+    let add = |a: u32, b: u32| a.checked_add(b).ok_or(bad);
+    let mut r = Reader::new(annotations);
+    // Each entry's start, its length if one is given, its line and file.
+    let mut open: Vec<(u32, Option<u32>, i32, Option<u32>)> = Vec::new();
+    let mut offset: u32 = 0;
+    let mut line: i32 = 0;
+    let mut file: Option<u32> = None;
+    let mut length_alone = false;
+    while !r.is_empty() {
+        let code = uncompress(&mut r).ok_or(bad)?;
+        let mut operand = || uncompress(&mut r).ok_or(bad);
+        match code {
+            op::BA_OP_INVALID => {
+                if r.remaining().iter().any(|&b| b != 0) {
+                    return Err(bad);
+                }
+                break;
+            }
+            op::BA_OP_CODE_OFFSET => {
+                offset = operand()?;
+                open.push((offset, None, line, file));
+            }
+            op::BA_OP_CHANGE_CODE_OFFSET => {
+                offset = add(offset, operand()?)?;
+                open.push((offset, None, line, file));
+            }
+            op::BA_OP_CHANGE_CODE_OFFSET_AND_LINE_OFFSET => {
+                let v = operand()?;
+                offset = add(offset, v & CODE_DELTA_MASK)?;
+                line = line.checked_add(signed(v >> LINE_DELTA_SHIFT)).ok_or(bad)?;
+                open.push((offset, None, line, file));
+            }
+            op::BA_OP_CHANGE_CODE_LENGTH => {
+                let len = operand()?;
+                length_alone = true;
+                match open.last_mut() {
+                    Some((at, l @ None, ..)) => {
+                        *l = Some(len);
+                        offset = add(*at, len)?;
+                    }
+                    _ => offset = add(offset, len)?,
+                }
+            }
+            op::BA_OP_CHANGE_CODE_LENGTH_AND_CODE_OFFSET => {
+                let len = operand()?;
+                let d = operand()?;
+                offset = add(offset, d)?;
+                add(offset, len)?;
+                open.push((offset, Some(len), line, file));
+            }
+            op::BA_OP_CHANGE_LINE_OFFSET => {
+                line = line.checked_add(signed(operand()?)).ok_or(bad)?;
+            }
+            op::BA_OP_CHANGE_FILE => file = Some(operand()?),
+            op::BA_OP_CHANGE_CODE_OFFSET_BASE
+            | op::BA_OP_CHANGE_LINE_END_DELTA
+            | op::BA_OP_CHANGE_RANGE_KIND
+            | op::BA_OP_CHANGE_COLUMN_START
+            | op::BA_OP_CHANGE_COLUMN_END_DELTA
+            | op::BA_OP_CHANGE_COLUMN_END => {
+                operand()?;
+                return Err(EntriesError::Unsupported(code));
+            }
+            _ => return Err(bad),
+        }
+    }
+    let mut out = Vec::with_capacity(open.len());
+    let mut previous_end = 0u32;
+    for (i, &(start, len, line, file)) in open.iter().enumerate() {
+        // (A length was checked not to overflow as it was read.)
+        let end = match len {
+            Some(n) => start.saturating_add(n),
+            None => open.get(i + 1).map_or(start, |n| n.0),
+        };
+        if end < start || start < previous_end {
+            return Err(EntriesError::Unordered);
+        }
+        previous_end = end;
+        out.push(Entry {
+            start,
+            end,
+            line,
+            file,
+        });
+    }
+    Ok(Entries {
+        entries: out,
+        length_alone,
+    })
+}
+
+/// A signed value as compressed (the inverse of `signed`), if it fits.
+fn compress_signed(v: i64) -> Option<u32> {
+    let magnitude = u32::try_from(v.unsigned_abs()).ok()?;
+    let u = magnitude.checked_mul(2)? | u32::from(v < 0);
+    (u <= MAX_COMPRESSED).then_some(u)
+}
+
+/// Appends an annotation: its opcode and operands.
+fn push_annotation(out: &mut Vec<u8>, code: u32, operands: &[u32]) -> Result<(), EntriesError> {
+    compress(code, out).ok_or(EntriesError::TooLarge)?;
+    for &v in operands {
+        compress(v, out).ok_or(EntriesError::TooLarge)?;
+    }
+    Ok(())
+}
+
+/// Appends `entries` (in order and apart; an entry without code, which
+/// LLVM writes, is kept) as annotations in
+/// `style` (see [`Style`]). An entry back in the inlinee's own file, after
+/// one of another, changes to `inlinee_file` (its checksum offset). Of
+/// [`entries`] of what MSVC or clang wrote, this gives their bytes again.
+pub fn encode(
+    entries: &[Entry],
+    style: Style,
+    inlinee_file: Option<u32>,
+    out: &mut Vec<u8>,
+) -> Result<(), EntriesError> {
+    let mut cursor = 0u32;
+    let mut line = 0i32;
+    let mut file: Option<u32> = None;
+    let mut previous_end = 0u32;
+    for (i, e) in entries.iter().enumerate() {
+        if e.end < e.start || e.start < previous_end || e.start < cursor {
+            return Err(EntriesError::Unordered);
+        }
+        previous_end = e.end;
+        let runs_on = entries.get(i + 1).is_some_and(|n| n.start == e.end);
+        if e.file != file {
+            let to = e.file.or(inlinee_file).ok_or(EntriesError::InlineeFile)?;
+            push_annotation(out, op::BA_OP_CHANGE_FILE, &[to])?;
+            file = e.file;
+        }
+        let line_delta = i64::from(e.line) - i64::from(line);
+        let encoded_line = compress_signed(line_delta).ok_or(EntriesError::TooLarge)?;
+        let code_delta = e.start - cursor;
+        let length = e.end - e.start;
+        if style == Style::Msvc && !runs_on {
+            if line_delta != 0 {
+                push_annotation(out, op::BA_OP_CHANGE_LINE_OFFSET, &[encoded_line])?;
+            }
+            push_annotation(
+                out,
+                op::BA_OP_CHANGE_CODE_LENGTH_AND_CODE_OFFSET,
+                &[length, code_delta],
+            )?;
+        } else if encoded_line < 8 && code_delta <= CODE_DELTA_MASK {
+            push_annotation(
+                out,
+                op::BA_OP_CHANGE_CODE_OFFSET_AND_LINE_OFFSET,
+                &[encoded_line << LINE_DELTA_SHIFT | code_delta],
+            )?;
+        } else {
+            if line_delta != 0 {
+                push_annotation(out, op::BA_OP_CHANGE_LINE_OFFSET, &[encoded_line])?;
+            }
+            push_annotation(out, op::BA_OP_CHANGE_CODE_OFFSET, &[code_delta])?;
+        }
+        cursor = e.start;
+        if style == Style::Llvm && !runs_on {
+            push_annotation(out, op::BA_OP_CHANGE_CODE_LENGTH, &[length])?;
+            cursor = e.end;
+        }
+        line = e.line;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1748,6 +1748,207 @@ fn object_view(data: &[u8], s: &Scratch) {
     members_too(data, s, models::object_view);
 }
 
+/// Each `.debug$S` of a COFF object rebuilt over its functions' code
+/// moved: with every function's code where it was, and with seeded random
+/// permutations (each address taken as in its function's code). Neither
+/// may panic, and what is rebuilt must read again.
+fn codeview_rebuild_object(data: &[u8], _: &Scratch) {
+    use turbonop_codeview::c13;
+    use turbonop_codeview::lines::subsection;
+    use turbonop_codeview::rebuild::{self, CodeMap, MovedFunction, Piece};
+    use turbonop_codeview::symbols::kind as sk;
+    let Ok(object) = turbonop_coff_object::ObjectFile::parse(data) else {
+        return;
+    };
+    let secrel_kind = turbonop_coff::relocation::Types::of(object.machine())
+        .map(turbonop_coff::relocation::Types::secrel);
+    // Inlinees' files: clang lists them once, in the object's first
+    // `.debug$S`.
+    let mut inlinee_files: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for section in object.sections().iter().take(64) {
+        let at = section.pointer_to_raw_data.get() as usize;
+        let size = section.size_of_raw_data.get() as usize;
+        if object.section_name(section) != b".debug$S" {
+            continue;
+        }
+        let Some(Ok(subsections)) = data
+            .get(at..at.saturating_add(size))
+            .map(c13::section_subsections)
+        else {
+            continue;
+        };
+        for s in subsections {
+            if s.kind == subsection::DEBUG_S_INLINEELINES
+                && let Ok(l) = c13::InlineeLines::parse(s.data)
+            {
+                for e in l.entries {
+                    inlinee_files.entry(e.inlinee).or_insert(e.file);
+                }
+            }
+        }
+    }
+    // (A xorshift generator, from the input.)
+    let mut state = data.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3)
+    }) | 1;
+    let mut below = |n: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        if n == 0 {
+            0
+        } else {
+            u32::try_from(state % u64::from(n)).unwrap_or(0)
+        }
+    };
+    for section in object.sections().iter().take(64) {
+        if object.section_name(section) != b".debug$S" {
+            continue;
+        }
+        let at = section.pointer_to_raw_data.get() as usize;
+        let size = section.size_of_raw_data.get() as usize;
+        let Some(bytes) = data.get(at..at.saturating_add(size)) else {
+            continue;
+        };
+        let Ok(subsections) = c13::section_subsections(bytes) else {
+            continue;
+        };
+        // SECREL relocations: the symbol each field is against.
+        let secrel: std::collections::HashMap<u32, u32> = object
+            .relocations(section)
+            .iter()
+            .filter(|r| secrel_kind == Some(r.kind.get()))
+            .map(|r| (r.virtual_address.get(), r.symbol_table_index.get()))
+            .collect();
+        // The procedures (their offsets, lengths, ends, and symbols), and
+        // the line tables (their offsets, code sizes, and symbols), in
+        // order.
+        let mut procedures: Vec<(u32, u32, u32, Option<u32>)> = Vec::new();
+        let mut lines: Vec<(u32, u32, Option<u32>)> = Vec::new();
+        let mut pos = 4u32;
+        for s in &subsections {
+            let data_at = pos.saturating_add(8);
+            match s.kind {
+                subsection::DEBUG_S_SYMBOLS => {
+                    if let Ok(records) = c13::symbol_records(s.data) {
+                        for (i, r) in records.iter().enumerate() {
+                            let procedure = matches!(
+                                r.kind,
+                                sk::S_GPROC32 | sk::S_LPROC32 | sk::S_GPROC32_ID | sk::S_LPROC32_ID
+                            );
+                            if procedure
+                                && let Some(end) = rebuild::function_end(&records, i)
+                                && let Some(last) = records.get(end - 1)
+                                && let Some(len) = turbonop_core::u32_le_at(r.data, 12)
+                            {
+                                let at = data_at.saturating_add(r.offset);
+                                let end = data_at
+                                    .saturating_add(last.offset)
+                                    .saturating_add(4)
+                                    .saturating_add(
+                                        u32::try_from(last.data.len()).unwrap_or(u32::MAX),
+                                    );
+                                procedures.push((
+                                    at,
+                                    len,
+                                    end,
+                                    secrel.get(&at.saturating_add(32)).copied(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                subsection::DEBUG_S_LINES => {
+                    if let Ok(l) = c13::Lines::parse(s.data) {
+                        lines.push((pos, l.code_size, secrel.get(&data_at).copied()));
+                    }
+                }
+                _ => {}
+            }
+            let len = u32::try_from(s.data.len()).unwrap_or(u32::MAX);
+            pos = data_at
+                .saturating_add(len)
+                .saturating_add(len.wrapping_neg() & 3);
+        }
+        procedures.truncate(64);
+        // Each procedure takes the line table of its symbol, else the next
+        // of its length.
+        let mut taken = vec![false; lines.len()];
+        let lines_of: Vec<Option<u32>> = procedures
+            .iter()
+            .map(|&(_, len, _, symbol)| {
+                let k = (0..lines.len())
+                    .find(|&k| !taken[k] && symbol.is_some() && lines[k].2 == symbol)
+                    .or_else(|| (0..lines.len()).find(|&k| !taken[k] && lines[k].1 == len))?;
+                taken[k] = true;
+                Some(lines[k].0)
+            })
+            .collect();
+        for round in 0..3 {
+            let maps: Vec<CodeMap> = procedures
+                .iter()
+                .map(|&(_, len, _, _)| {
+                    if round == 0 || len == 0 || len > 1 << 20 {
+                        return CodeMap::identity(len);
+                    }
+                    let mut cuts: Vec<u32> = (0..below(6)).map(|_| below(len)).collect();
+                    cuts.extend([0, len]);
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                    let mut order: Vec<(u32, u32)> =
+                        cuts.windows(2).map(|w| (w[0], w[1])).collect();
+                    for i in (2..order.len()).rev() {
+                        let j = 1 + below(u32::try_from(i).unwrap_or(u32::MAX)) as usize;
+                        order.swap(i, j);
+                    }
+                    let mut new = 0u32;
+                    let mut pieces = Vec::new();
+                    for (s, e) in order {
+                        pieces.push(Piece {
+                            old_start: s,
+                            new_start: new,
+                            len: e - s,
+                        });
+                        new += e - s + below(3);
+                    }
+                    CodeMap::new(len, new, pieces).unwrap_or_else(|_| CodeMap::identity(len))
+                })
+                .collect();
+            let functions: Vec<MovedFunction<'_>> = procedures
+                .iter()
+                .zip(&lines_of)
+                .zip(&maps)
+                .map(|((&(procedure, ..), &lines), map)| MovedFunction {
+                    procedure,
+                    lines,
+                    map,
+                })
+                .collect();
+            // An address is in its function's code if it is relocated against
+            // the function's symbol.
+            let in_code = |at: u32| {
+                procedures
+                    .iter()
+                    .find(|p| (p.0..p.2).contains(&at))
+                    .is_some_and(|p| p.3.is_some() && secrel.get(&at).copied() == p.3)
+            };
+            let result = rebuild::rebuild_debug_s(bytes, &functions, in_code, |inlinee| {
+                inlinee_files.get(&inlinee).copied()
+            });
+            if let Ok(rebuilt) = result {
+                assert!(
+                    c13::section_subsections(&rebuilt.bytes).is_ok(),
+                    "a rebuilt .debug$S that doesn't read"
+                );
+            }
+        }
+    }
+}
+
+fn codeview_rebuild(data: &[u8], s: &Scratch) {
+    members_too(data, s, codeview_rebuild_object);
+}
+
 /// The harness's self-test target (not in [`TARGETS`]).
 pub const SELFTEST: Target = Target {
     name: "selftest",
@@ -1985,6 +2186,12 @@ pub const TARGETS: &[Target] = &[
         about: "COFF objects raised into turbonop-raise's module, and lowered back the same",
         seeds: is_coff_or_archive,
         run: raise,
+    },
+    Target {
+        name: "codeview-rebuild",
+        about: "CodeView rebuilt over moved code: each .debug$S, its functions' code in place and permuted",
+        seeds: is_coff_or_archive,
+        run: codeview_rebuild,
     },
     Target {
         name: "elf-model",

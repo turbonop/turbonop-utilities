@@ -24,8 +24,9 @@
 //! # Evidence
 //!
 //! Covers PE32 and PE32+ images of every machine, read in place, and the
-//! tables above. Leaves out: writing images (it reads them; an editable
-//! model is to come), objects (`turbonop-coff-object`'s), PDBs
+//! tables above; and x64 and ARM64 unwind information as values, decoded,
+//! edited, and encoded back ([`exception`]). Leaves out: writing images
+//! (it reads them; an editable model is to come), objects (`turbonop-coff-object`'s), PDBs
 //! (turbonop-pdb's), .NET metadata past the CLR header (turbonop-clr's),
 //! verifying signatures (turbonop-signature's), and typed kinds where the
 //! set is open (base relocation and debug directory types are numbers).
@@ -51,10 +52,23 @@
 //!   icons, version information) and API set schemas (versions 2, 4, 6).
 //! - Headers and RVA mapping: `tests/image_file.rs` (CI, a synthetic
 //!   image).
+//! - Unwind information encoded back: `tests/it/unwind_round_trip.rs` (CI)
+//!   decodes and encodes every record testdata's images, objects, and
+//!   libraries' `.pdata` names, byte for byte
+//!   (`testdata_unwind_information_round_trips`), and, run once by hand,
+//!   the MSVC and UCRT libraries of a Visual Studio install (872 libraries
+//!   and objects of MSVC 14.29 to 14.52 and the 10.0.26100 SDK: 386,601 x64
+//!   records, 377,393 ARM64 ones, and 523,497 packed words, all the same);
+//!   `tests/it/unwind_encode.rs` (CI)
+//!   checks the forms the encoders choose; turbonop-unwind's
+//!   `tests/it/unwind_encoding.rs` (CI) that edited information unwinds
+//!   as what it replaced, at every instruction.
 //! - Damage: `damaged_headers_do_not_panic`, `malformed_images` (CI), and
 //!   the `pe` (every dump, `size`, `info`, `checksec`, `signature`, `deps`),
-//!   `images` (every table, read directly), and `manifest` fuzz targets,
-//!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
+//!   `images` (every table, read directly), `manifest`, and
+//!   `unwind-encode` (unwind information decoded and encoded back) fuzz
+//!   targets, their fixed findings replayed by apps/fuzz's
+//!   `regressions` test (CI).
 
 #![no_std]
 

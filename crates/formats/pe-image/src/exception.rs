@@ -5,8 +5,27 @@
 //! either packed unwind data or the RVA of an `.xdata` record. ARM64EC
 //! images mix the two in one table, with the code range map deciding which
 //! kind each entry is.
+//!
+//! Besides reading unwind information in place, unwind information can be
+//! raised to a value that can be edited and encoded back:
+//! [`X64Unwind`] (x64 `UNWIND_INFO`, versions 1 and 2), [`Arm64Unwind`]
+//! (ARM64 `.xdata`), and [`Arm64PackedUnwind`] (ARM64 packed unwind data).
+//! A decoded value encodes to the bytes it was decoded from. The encoders
+//! own no relocations: where the record holds an image-relative reference
+//! (a handler, a chained function), [`UnwindReferences`] gives the field's
+//! offset, for the caller to attach one.
 
+use alloc::vec::Vec;
 use turbonop_core::{Reader, Rva};
+
+mod arm64_unwind;
+mod x64_unwind;
+
+pub use arm64_unwind::{Arm64Epilogs, Arm64Unwind};
+pub use x64_unwind::{
+    X64ChainedFunction, X64Epilogs, X64Frame, X64PrologOperation, X64Unwind, X64UnwindOperation,
+    X64UnwindTail,
+};
 
 use crate::ImageFile;
 use turbonop_coff::Machine;
@@ -692,7 +711,8 @@ pub enum Arm64UnwindCode {
     Custom {
         op: u8,
     },
-    /// A reserved code.
+    /// A reserved code. (0xF8 to 0xFB have one to four bytes after them,
+    /// which this leaves out.)
     Reserved {
         op: u8,
     },
@@ -860,5 +880,218 @@ impl Arm64UnwindCode {
             0xFC => (Self::PacSignLr, 1),
             _ => (Self::Reserved { op: b0 }, 1),
         })
+    }
+}
+
+/// Why unwind information can't be decoded to a value, or a value can't be
+/// encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwindDataError {
+    /// The bytes end inside the record.
+    Truncated,
+    /// The record holds something the value doesn't represent (this field
+    /// or value), so it couldn't be encoded back as it was.
+    Unsupported(&'static str),
+    /// A value doesn't fit the field it's encoded in (this one).
+    OutOfRange(&'static str),
+}
+
+impl core::fmt::Display for UnwindDataError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            UnwindDataError::Truncated => f.write_str("the unwind information is truncated"),
+            UnwindDataError::Unsupported(what) => {
+                write!(f, "unsupported unwind information: {what}")
+            }
+            UnwindDataError::OutOfRange(what) => write!(f, "out of range: {what}"),
+        }
+    }
+}
+
+/// A language-specific handler named by unwind information, and its data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnwindHandler {
+    /// The handler's RVA (in an object, the addend of the relocation at
+    /// its field: see [`UnwindReferences::handler`]).
+    pub routine: u32,
+    /// The handler's data, which follows the handler's RVA. Its length
+    /// depends on the handler, so a decoder takes as data whatever bytes it
+    /// is given after the RVA.
+    pub data: Vec<u8>,
+}
+
+/// Where an encoded record's image-relative references are: offsets from
+/// the record's start, for the caller to attach relocations to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnwindReferences {
+    /// The handler's RVA (four bytes).
+    pub handler: Option<usize>,
+    /// The handler's data.
+    pub handler_data: Option<usize>,
+    /// x64: the chained `RUNTIME_FUNCTION` (begin, end, and unwind RVAs,
+    /// four bytes each).
+    pub chained_function: Option<usize>,
+}
+
+impl Arm64UnwindCode {
+    /// The code's length in bytes, as encoded.
+    pub fn encoded_len(&self) -> usize {
+        match *self {
+            Self::AllocS { .. }
+            | Self::SaveR19R20X { .. }
+            | Self::SaveFpLr { .. }
+            | Self::SaveFpLrX { .. }
+            | Self::SetFp
+            | Self::Nop
+            | Self::End
+            | Self::EndC
+            | Self::SaveNext
+            | Self::PacSignLr
+            | Self::Custom { .. } => 1,
+            Self::AllocM { .. }
+            | Self::SaveRegp { .. }
+            | Self::SaveRegpX { .. }
+            | Self::SaveReg { .. }
+            | Self::SaveRegX { .. }
+            | Self::SaveLrpair { .. }
+            | Self::SaveFregp { .. }
+            | Self::SaveFregpX { .. }
+            | Self::SaveFreg { .. }
+            | Self::SaveFregX { .. }
+            | Self::AllocZ { .. }
+            | Self::AddFp { .. } => 2,
+            Self::SaveAnyReg { .. } => 3,
+            Self::AllocL { .. } => 4,
+            Self::Reserved { op, .. } => match op {
+                0xF8..=0xFB => usize::from(op - 0xF6),
+                _ => 1,
+            },
+        }
+    }
+
+    /// Appends the code's bytes (most significant first, as `.xdata` holds
+    /// them). The inverse of [`decode`](Self::decode); a value no code
+    /// holds is out of range.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), UnwindDataError> {
+        // A scaled field: `value / unit`, below `limit`.
+        fn scaled(
+            value: u32,
+            unit: u32,
+            limit: u32,
+            what: &'static str,
+        ) -> Result<u32, UnwindDataError> {
+            if value.is_multiple_of(unit) && value / unit < limit {
+                Ok(value / unit)
+            } else {
+                Err(UnwindDataError::OutOfRange(what))
+            }
+        }
+        // A writeback offset: `(z + 1) * 8`.
+        fn writeback(value: u32, limit: u32, what: &'static str) -> Result<u32, UnwindDataError> {
+            scaled(value, 8, limit + 1, what)?
+                .checked_sub(1)
+                .ok_or(UnwindDataError::OutOfRange(what))
+        }
+        fn register(reg: u8, limit: u8, what: &'static str) -> Result<u32, UnwindDataError> {
+            if reg < limit {
+                Ok(u32::from(reg))
+            } else {
+                Err(UnwindDataError::OutOfRange(what))
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let mut two = |word: u32| out.extend_from_slice(&[(word >> 8) as u8, word as u8]);
+        #[allow(clippy::cast_possible_truncation)]
+        match *self {
+            Self::AllocS { size } => out.push(scaled(size, 16, 32, "alloc_s size")? as u8),
+            Self::SaveR19R20X { offset } => {
+                out.push(0x20 | scaled(offset, 8, 32, "save_r19r20_x offset")? as u8);
+            }
+            Self::SaveFpLr { offset } => {
+                out.push(0x40 | scaled(offset, 8, 64, "save_fplr offset")? as u8);
+            }
+            Self::SaveFpLrX { offset } => {
+                out.push(0x80 | writeback(offset, 64, "save_fplr_x offset")? as u8);
+            }
+            Self::AllocM { size } => two(0xC000 | scaled(size, 16, 0x800, "alloc_m size")?),
+            Self::SaveRegp { reg, offset } => two(0xC800
+                | register(reg, 16, "save_regp register")? << 6
+                | scaled(offset, 8, 64, "save_regp offset")?),
+            Self::SaveRegpX { reg, offset } => two(0xCC00
+                | register(reg, 16, "save_regp_x register")? << 6
+                | writeback(offset, 64, "save_regp_x offset")?),
+            Self::SaveReg { reg, offset } => two(0xD000
+                | register(reg, 16, "save_reg register")? << 6
+                | scaled(offset, 8, 64, "save_reg offset")?),
+            Self::SaveRegX { reg, offset } => two(0xD400
+                | register(reg, 16, "save_reg_x register")? << 5
+                | writeback(offset, 32, "save_reg_x offset")?),
+            Self::SaveLrpair { reg, offset } => two(0xD600
+                | register(reg, 8, "save_lrpair register")? << 6
+                | scaled(offset, 8, 64, "save_lrpair offset")?),
+            Self::SaveFregp { reg, offset } => two(0xD800
+                | register(reg, 8, "save_fregp register")? << 6
+                | scaled(offset, 8, 64, "save_fregp offset")?),
+            Self::SaveFregpX { reg, offset } => two(0xDA00
+                | register(reg, 8, "save_fregp_x register")? << 6
+                | writeback(offset, 64, "save_fregp_x offset")?),
+            Self::SaveFreg { reg, offset } => two(0xDC00
+                | register(reg, 8, "save_freg register")? << 6
+                | scaled(offset, 8, 64, "save_freg offset")?),
+            Self::SaveFregX { reg, offset } => two(0xDE00
+                | register(reg, 8, "save_freg_x register")? << 5
+                | writeback(offset, 32, "save_freg_x offset")?),
+            Self::AllocZ { count } => two(0xDF00 | u32::from(count)),
+            Self::AllocL { size } => {
+                let x = scaled(size, 16, 1 << 24, "alloc_l size")?;
+                out.extend_from_slice(&[0xE0, (x >> 16) as u8, (x >> 8) as u8, x as u8]);
+            }
+            Self::SetFp => out.push(0xE1),
+            Self::AddFp { offset } => two(0xE200 | scaled(offset, 8, 256, "add_fp offset")?),
+            Self::Nop => out.push(0xE3),
+            Self::End => out.push(0xE4),
+            Self::EndC => out.push(0xE5),
+            Self::SaveNext => out.push(0xE6),
+            Self::SaveAnyReg { raw } => {
+                let [high, low] = raw.to_be_bytes();
+                out.extend_from_slice(&[0xE7, high, low]);
+            }
+            Self::Custom {
+                op: op @ 0xE8..=0xEC,
+            } => out.push(op),
+            Self::Custom { .. } => return Err(UnwindDataError::OutOfRange("custom code")),
+            Self::PacSignLr => out.push(0xFC),
+            // (Those with bytes after them, which the code leaves out, aren't
+            // encoded.)
+            Self::Reserved {
+                op: op @ (0xED..=0xF7 | 0xFD..=0xFF),
+            } => out.push(op),
+            Self::Reserved { .. } => return Err(UnwindDataError::OutOfRange("reserved code")),
+        }
+        Ok(())
+    }
+}
+
+impl Arm64PackedUnwind {
+    /// The packed unwind word (the `.pdata` entry's second word). The
+    /// inverse of [`decode`](Self::decode).
+    pub fn encode(&self) -> Result<u32, UnwindDataError> {
+        let field = |value: u32, unit: u32, bits: u32, what| {
+            if value.is_multiple_of(unit) && value / unit < 1 << bits {
+                Ok(value / unit)
+            } else {
+                Err(UnwindDataError::OutOfRange(what))
+            }
+        };
+        if !matches!(self.flag, 1 | 2) {
+            return Err(UnwindDataError::OutOfRange("packed unwind flag"));
+        }
+        Ok(u32::from(self.flag)
+            | field(self.function_length, 4, 11, "packed function length")? << 2
+            | field(u32::from(self.reg_f), 1, 3, "packed RegF")? << 13
+            | field(u32::from(self.reg_i), 1, 4, "packed RegI")? << 16
+            | u32::from(self.h) << 20
+            | field(u32::from(self.cr), 1, 2, "packed CR")? << 21
+            | field(self.frame_size, 16, 9, "packed frame size")? << 23)
     }
 }

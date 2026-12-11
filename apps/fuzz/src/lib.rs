@@ -138,6 +138,9 @@ fn is_object(p: &Path, d: &[u8]) -> bool {
 fn is_image(p: &Path, d: &[u8]) -> bool {
     is_pe(p, d) || is_elf(p, d) || is_macho(p, d) || is_wasm(p, d)
 }
+fn is_pe_or_coff(p: &Path, d: &[u8]) -> bool {
+    is_pe(p, d) || is_coff_object(p, d)
+}
 fn is_coff_or_archive(p: &Path, d: &[u8]) -> bool {
     is_coff_object(p, d) || is_archive(p, d)
 }
@@ -1173,6 +1176,128 @@ fn wasm_encode(data: &[u8], _: &Scratch) {
 /// CIL's encoder: every instruction of the bytes as a method's code
 /// encodes back to its bytes (a `switch` its targets too), elsewhere and
 /// unresolved too; built again from its operand, it is the same.
+/// Unwind information decoded to values and encoded back: x64
+/// `UNWIND_INFO` and ARM64 `.xdata` at every word of the input's first 64
+/// KB (and, in a PE image, every record its `.pdata` names), and every word
+/// as ARM64 packed unwind data. Each that decodes encodes back to its
+/// bytes; edited (epilogs moved, packed data as `.xdata`), each encodes and
+/// decodes to itself, or is refused.
+fn unwind_encode(data: &[u8], _: &Scratch) {
+    use turbonop_pe_image::exception::{
+        Arm64PackedUnwind, Arm64Unwind, RuntimeFunction, X64Unwind,
+    };
+    // (A record's bytes: up to 1 KB, its handler's data the rest.)
+    let record = |at: usize| &data[at..data.len().min(at + 1024)];
+    let mut x64 = Vec::new();
+    let mut arm64 = Vec::new();
+    for at in (0..data.len().min(64 << 10)).step_by(4) {
+        x64.push(at);
+        arm64.push(at);
+    }
+    if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
+        for entry in pe.runtime_functions().take(1 << 16) {
+            let (rva, x) = match entry.function {
+                RuntimeFunction::X64 { unwind, .. } => (unwind, true),
+                RuntimeFunction::Arm { unwind, .. } if unwind & 3 == 0 => {
+                    (turbonop_core::Rva(unwind), false)
+                }
+                RuntimeFunction::Arm { .. } => continue,
+            };
+            if let Some(at) = pe
+                .rva_to_offset(rva)
+                .and_then(|o| usize::try_from(o).ok())
+                .filter(|&o| o < data.len())
+            {
+                if x { x64.push(at) } else { arm64.push(at) }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for at in x64 {
+        let bytes = record(at);
+        let Ok(mut unwind) = X64Unwind::decode(bytes) else {
+            continue;
+        };
+        out.clear();
+        unwind
+            .encode(&mut out)
+            .unwrap_or_else(|e| panic!("x64 {bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(
+            Some(&out[..]),
+            bytes.get(..out.len()),
+            "x64 {unwind:?} encodes to other bytes"
+        );
+        // Its epilogs moved (version 2).
+        if let Some(epilogs) = &unwind.epilogs {
+            let length = 0x1000;
+            let starts: Vec<u32> = epilogs
+                .starts(length)
+                .iter()
+                .map(|s| s.wrapping_mul(7) % length)
+                .collect();
+            if unwind.set_epilog_starts(length, &starts).is_ok() {
+                out.clear();
+                if unwind.encode(&mut out).is_ok() {
+                    assert_eq!(X64Unwind::decode(&out).as_ref(), Ok(&unwind), "x64 moved");
+                }
+            }
+        }
+    }
+    for at in arm64 {
+        let bytes = record(at);
+        let Ok(mut unwind) = Arm64Unwind::decode(bytes) else {
+            continue;
+        };
+        out.clear();
+        unwind
+            .encode(&mut out)
+            .unwrap_or_else(|e| panic!("arm64 {bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(
+            Some(&out[..]),
+            bytes.get(..out.len()),
+            "arm64 {unwind:?} encodes to other bytes"
+        );
+        let _ = unwind.prolog_instructions();
+        // Its epilogs moved, and packed back into E where they can be.
+        if let Some(starts) = unwind.epilog_starts() {
+            let starts: Vec<u32> = starts
+                .iter()
+                .map(|s| s.0.wrapping_mul(3) & 0xF_FFFC)
+                .collect();
+            if unwind.set_epilog_start_offsets(&starts).is_ok() {
+                let _ = unwind.pack_single_epilog();
+                unwind.complete_layout();
+                out.clear();
+                if unwind.encode(&mut out).is_ok() {
+                    assert_eq!(
+                        Arm64Unwind::decode(&out).as_ref(),
+                        Ok(&unwind),
+                        "arm64 moved"
+                    );
+                }
+            }
+        }
+    }
+    for word in data.as_chunks::<4>().0.iter().take(1 << 16) {
+        let word = u32::from_le_bytes(*word);
+        let Some(packed) = Arm64PackedUnwind::decode(word) else {
+            continue;
+        };
+        assert_eq!(packed.encode(), Ok(word), "{packed:?}");
+        if let Ok(xdata) = packed.to_xdata() {
+            out.clear();
+            xdata
+                .encode(&mut out)
+                .unwrap_or_else(|e| panic!("{packed:?} as {xdata:?} doesn't encode: {e}"));
+            assert_eq!(
+                Arm64Unwind::decode(&out).as_ref(),
+                Ok(&xdata),
+                "{packed:?} as .xdata"
+            );
+        }
+    }
+}
+
 fn cil_encode(data: &[u8], _: &Scratch) {
     use turbonop_cil::{Cil, MachineInstruction, OperandKind};
     use turbonop_isa::{Encode, Isa, Numeric, Unresolved};
@@ -1561,6 +1686,12 @@ pub const TARGETS: &[Target] = &[
         about: "the CIL encoder: exact round trips (switch tables too), machine instructions built again",
         seeds: is_code,
         run: cil_encode,
+    },
+    Target {
+        name: "unwind-encode",
+        about: "x64 and ARM64 unwind information (and packed data): decoded and encoded back the same, edited and encoded",
+        seeds: is_pe_or_coff,
+        run: unwind_encode,
     },
     Target {
         name: "arm64",

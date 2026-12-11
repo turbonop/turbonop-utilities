@@ -159,20 +159,26 @@ pub(crate) fn header_signature(recs: &[&[u8]]) -> Option<u32> {
 
 /// The whole records of a `.debug$T` or `.debug$P` section.
 pub(crate) fn type_records(data: &'static [u8]) -> Vec<&'static [u8]> {
-    let mut out = Vec::new();
     if data.len() < 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 4 {
-        return out;
+        return Vec::new();
     }
-    let mut at = 4usize;
-    while at + 4 <= data.len() {
-        let len = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-        let end = at + 2 + len;
-        if len < 2 || end > data.len() {
-            break;
-        }
-        out.push(&data[at..end]);
-        at = end;
-    }
+    // Each record's end, in turn, while they fit.
+    let ends = || {
+        let mut at = 4usize;
+        std::iter::from_fn(move || {
+            let len = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+            let end = at + 2 + len;
+            if at + 4 > data.len() || len < 2 || end > data.len() {
+                return None;
+            }
+            let start = std::mem::replace(&mut at, end);
+            Some((start, end))
+        })
+    };
+    // (Counted first: one allocation, of the size, not one doubling after
+    // another; the second pass reads what the first brought in.)
+    let mut out = Vec::with_capacity(ends().count());
+    out.extend(ends().map(|(start, end)| &data[start..end]));
     out
 }
 
@@ -611,6 +617,19 @@ fn module_built(
     let mut checksums = Vec::new();
     let mut frames = Vec::new();
     let remap = |ti: u32, id: bool| map.map(ti, id);
+    // (The stream's room made once: the records grow only by their padding,
+    // the subsections by their headers and padding.)
+    let (mut symbols, mut c13) = (0usize, 0usize);
+    for (kind, _, range) in &d.subsections {
+        match *kind {
+            sub::SYMBOLS => symbols += range.len() + range.len() / 8,
+            sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS | sub::INLINEE_LINES => {
+                c13 += range.len() + 12;
+            }
+            _ => {}
+        }
+    }
+    stream.reserve(symbols, c13);
     for (kind, s, range) in &d.subsections {
         let (kind, (section, patches)) = (*kind, &d.sections[*s]);
         let data = &section[range.clone()];

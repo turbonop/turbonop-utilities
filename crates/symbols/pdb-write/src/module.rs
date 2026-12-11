@@ -59,6 +59,13 @@ impl ModuleStream {
         u32::try_from(self.symbols.len().max(4)).expect("a module under 4 GB")
     }
 
+    /// Room for `symbols` more bytes of symbol records and `c13` of C13
+    /// subsections, made at once (a module's, known before it's built).
+    pub fn reserve(&mut self, symbols: usize, c13: usize) {
+        self.started().reserve(symbols);
+        self.c13.reserve(c13);
+    }
+
     /// The symbols, the signature first.
     fn started(&mut self) -> &mut Vec<u8> {
         if self.symbols.is_empty() {

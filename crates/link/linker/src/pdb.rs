@@ -647,7 +647,11 @@ fn module_built(
         match kind {
             sub::SYMBOLS => stream.add_symbols_patched(
                 data,
-                &|at, rec| patches.apply(range.start + at, rec),
+                // (The records in order: their patches found in turn.)
+                &{
+                    let next = std::cell::Cell::new(patches.first_after(range.start));
+                    move |at, rec: &mut [u8]| patches.apply_in_order(&next, range.start + at, rec)
+                },
                 &remap,
                 &func_type,
                 m,

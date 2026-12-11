@@ -3044,6 +3044,29 @@ mod tests {
             assert_eq!(vc_feature_counts(None, feat), counts, "{feat:x?}");
         }
     }
+
+    /// Patches applied to copies taken in order are those applied to each
+    /// copy alone (a patch across two copies, in both).
+    #[test]
+    fn patches_in_order_are_patches() {
+        let patches = Patches(
+            (0..40u32)
+                .map(|k| (k * 7 + 3, if k % 3 == 0 { 8 } else { 4 }, [k as u8 + 1; 8]))
+                .collect(),
+        );
+        let section: Vec<u8> = vec![0; 300];
+        let pieces = [(0, 5), (5, 13), (13, 14), (30, 70), (70, 71), (100, 260), (260, 300)];
+        for start in [0usize, 5, 30] {
+            let next = std::cell::Cell::new(patches.first_after(start));
+            for &(a, b) in pieces.iter().filter(|p| p.0 >= start) {
+                let mut alone = section[a..b].to_vec();
+                patches.apply(a, &mut alone);
+                let mut in_order = section[a..b].to_vec();
+                patches.apply_in_order(&next, a, &mut in_order);
+                assert_eq!(alone, in_order, "{a}..{b} from {start}");
+            }
+        }
+    }
 }
 
 /// An input section's relocations as patches ([`Image::relocation_patches`]):
@@ -3055,10 +3078,35 @@ impl Patches {
     /// Applies the patches to `dst`, a copy of the section's bytes from
     /// `from`.
     pub fn apply(&self, from: usize, dst: &mut [u8]) {
-        let end = from + dst.len();
-        let first = self
+        self.apply_at(self.first_after(from), from, dst);
+    }
+
+    /// The first patch that ends after `from`.
+    pub fn first_after(&self, from: usize) -> usize {
+        self.0
+            .partition_point(|&(o, n, _)| (o as usize + usize::from(n)) <= from)
+    }
+
+    /// [`Self::apply`], for copies taken in order (each one's `from` at or
+    /// after the last one's): `next`, the first patch that ends after the
+    /// last copy's start ([`Self::first_after`] it, at first), moves on
+    /// past those that end before this one, and is kept for the next.
+    pub fn apply_in_order(&self, next: &std::cell::Cell<usize>, from: usize, dst: &mut [u8]) {
+        let mut first = next.get();
+        while self
             .0
-            .partition_point(|&(o, n, _)| (o as usize + usize::from(n)) <= from);
+            .get(first)
+            .is_some_and(|&(o, n, _)| (o as usize + usize::from(n)) <= from)
+        {
+            first += 1;
+        }
+        next.set(first);
+        self.apply_at(first, from, dst);
+    }
+
+    /// The patches from the `first` on applied to `dst`, a copy from `from`.
+    fn apply_at(&self, first: usize, from: usize, dst: &mut [u8]) {
+        let end = from + dst.len();
         for &(o, n, bytes) in &self.0[first..] {
             let o = o as usize;
             if o >= end {

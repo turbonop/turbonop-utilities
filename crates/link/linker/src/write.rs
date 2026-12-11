@@ -3051,7 +3051,13 @@ mod tests {
     fn patches_in_order_are_patches() {
         let patches = Patches(
             (0..40u32)
-                .map(|k| (k * 7 + 3, if k % 3 == 0 { 8 } else { 4 }, [k as u8 + 1; 8]))
+                .map(|k| {
+                    (
+                        k * 7 + 3,
+                        if k % 3 == 0 { 8 } else { 4 },
+                        [u8::try_from(k).unwrap() + 1; 8],
+                    )
+                })
                 .collect(),
         );
         let section: Vec<u8> = vec![0; 300];

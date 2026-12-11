@@ -29,6 +29,13 @@ impl Default for GlobalNames {
     }
 }
 
+/// The global in slot word `s` (not empty).
+#[inline]
+#[allow(clippy::cast_possible_truncation, reason = "a word's low half")]
+fn global_of(s: u64) -> u32 {
+    s as u32 - 1
+}
+
 /// A slot's word for `hash` and global `g`.
 #[inline]
 fn word(hash: u32, g: u32) -> u64 {
@@ -40,7 +47,13 @@ impl GlobalNames {
     #[inline]
     fn start(&self, hash: u32) -> usize {
         // (Fibonacci hashing: an odd multiplier carries every bit up.)
-        (u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
+        let at = u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift;
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "under the slots' count, a usize"
+        )]
+        let at = at as usize;
+        at
     }
 
     /// Room for `n` more names (their slots are made as they come).
@@ -69,7 +82,7 @@ impl GlobalNames {
                 return None;
             }
             if (s >> 32) as u32 == hash {
-                let g = s as u32 - 1;
+                let g = global_of(s);
                 if self.names[g as usize] == name {
                     return Some(g);
                 }
@@ -100,7 +113,7 @@ impl GlobalNames {
                 break;
             }
             if (s >> 32) as u32 == hash {
-                let g = s as u32 - 1;
+                let g = global_of(s);
                 if self.names[g as usize] == name {
                     return (g, true);
                 }
@@ -145,7 +158,7 @@ impl GlobalNames {
         for &h in hashes {
             let s = self.slots[self.start(h)];
             if s != 0 && (s >> 32) as u32 == h {
-                let g = s as u32 - 1;
+                let g = global_of(s);
                 // (Its first and last bytes: a long name's lines, both.)
                 let name = self.names[g as usize];
                 t ^= u64::from(name.first().copied().unwrap_or(0));

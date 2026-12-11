@@ -801,7 +801,7 @@ pub fn unwind(
                 offset.wrapping_sub(start) < 4 * instructions_with_ret(ops)
             });
             if let Some((start, ops)) = epilog {
-                let m = (offset - start) / 4;
+                let m = offset.wrapping_sub(start) / 4;
                 frame.position = Position::Epilog(m);
                 frame.handler = None;
                 skip(&ops, m)
@@ -823,7 +823,7 @@ pub fn unwind(
             let prolog_len = instructions(&prolog);
             // (Flag 2: code with no prolog or epilog.)
             if flag == 1 && offset.wrapping_sub(epilog_start) < 4 * epilog_len {
-                let m = (offset - epilog_start) / 4;
+                let m = offset.wrapping_sub(epilog_start) / 4;
                 frame.position = Position::Epilog(m);
                 skip(&epilog, m)
             } else if flag == 1 && k < prolog_len {

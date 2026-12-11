@@ -456,6 +456,33 @@ In order. Each step is a PR, merged after green CI.
 | 8.6 | PE images: its own design, on the FIXUP stream first | — | 8.5 |
 | 8.7 | ELF objects: raise and lower; relocation maps from LLVM's `.def` files; `.eh_frame` and DWARF per piece | 2 days | RELA and section-symbol subtleties |
 
+**As built, 8.3** (the encoders; the regenerated-metadata check comes
+with 8.5):
+
+- **Encoders**, in `turbonop-pe-image::exception`: x64 `UNWIND_INFO`
+  versions 1 and 2 (`X64Unwind`: settable epilogue offsets, chained
+  information, handlers) and ARM64 `.xdata` (`Arm64Unwind`: epilogue
+  scopes or the E bit, the extension word, settable epilogue offsets,
+  fragments), with packed ARM64 data re-expressed as `.xdata`. They own
+  no relocations: `encode` returns the offsets of the handler, its data,
+  and the chained function's entry.
+- **Round trip**, decoded and encoded back byte for byte: testdata's
+  545 files (4,699 x64, 155 ARM64 `.xdata`, 54 packed records), a test;
+  and the installed MSVC 14.29–14.52 and UCRT x64 and ARM64 libraries,
+  the `unwind_round_trip` example (875 files: 386,601 x64 records, 147
+  of them version 2; 377,393 ARM64 `.xdata`; 523,497 packed), none
+  unsupported or different.
+- **Unwinder equivalence** through `turbonop-unwind`, at every
+  instruction, with the blocks shuffled and the epilogues' new offsets
+  encoded: every packed form (421,888 functions) and testdata's
+  functions, tests; 4,000 synthetic x64 functions, a test; and the same
+  libraries, the `unwind_encoding_equivalence` example (608,149 ARM64
+  functions, 30.6 million instructions, 579,793 with epilogues moved;
+  147 x64 version 2 functions), no differences. With the old offsets
+  left in place, most moved functions unwind otherwise.
+- **Left:** ARM32 `.xdata`; x64 version 3; and the shapes fragments
+  take (8.5b decides how a function splits).
+
 ## Decided (2026-12-10)
 
 - **Names:** `crates/analysis/raise` (`turbonop-raise`); the model is the

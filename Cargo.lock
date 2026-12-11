@@ -1582,10 +1582,13 @@ dependencies = [
 name = "turbonop-pe-image"
 version = "0.0.7"
 dependencies = [
+ "turbonop-archive",
  "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mz",
+ "turbonop-par",
 ]
 
 [[package]]
@@ -1787,9 +1790,12 @@ dependencies = [
 name = "turbonop-unwind"
 version = "0.0.7"
 dependencies = [
+ "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-dwarf",
  "turbonop-elf",
@@ -1797,6 +1803,7 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-macho-image",
+ "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-x86",

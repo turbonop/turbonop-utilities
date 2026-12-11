@@ -1173,9 +1173,6 @@ fn wasm_encode(data: &[u8], _: &Scratch) {
     });
 }
 
-/// CIL's encoder: every instruction of the bytes as a method's code
-/// encodes back to its bytes (a `switch` its targets too), elsewhere and
-/// unresolved too; built again from its operand, it is the same.
 /// Unwind information decoded to values and encoded back: x64
 /// `UNWIND_INFO` and ARM64 `.xdata` at every word of the input's first 64
 /// KB (and, in a PE image, every record its `.pdata` names), and every word
@@ -1298,6 +1295,9 @@ fn unwind_encode(data: &[u8], _: &Scratch) {
     }
 }
 
+/// CIL's encoder: every instruction of the bytes as a method's code
+/// encodes back to its bytes (a `switch` its targets too), elsewhere and
+/// unresolved too; built again from its operand, it is the same.
 fn cil_encode(data: &[u8], _: &Scratch) {
     use turbonop_cil::{Cil, MachineInstruction, OperandKind};
     use turbonop_isa::{Encode, Isa, Numeric, Unresolved};

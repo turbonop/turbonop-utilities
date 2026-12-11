@@ -629,6 +629,9 @@ struct Linker {
     /// files' symbols.
     t_index: std::time::Duration,
     t_members: std::time::Duration,
+    /// (For `/TIME+`: the libraries' walks, and the names they looked up.)
+    walks: usize,
+    walk_lookups: usize,
     /// /FAILIFMISMATCH's keys: the first value each was given, and by
     /// which file.
     mismatch_keys: Map<String, (String, String)>,
@@ -1899,6 +1902,8 @@ impl Linker {
                 // up once (the walk takes them from here). (Not on other
                 // cores: a library's walk is short, and threads started for
                 // each one cost more than the lookups.)
+                self.walks += 1;
+                self.walk_lookups += self.pending.len();
                 let members: Vec<Option<u64>> = {
                     let index = &self.libraries[lib].index.built;
                     self.pending
@@ -2536,6 +2541,8 @@ pub fn resolve_with(
         ltcg_address_taken: Vec::new(),
         t_index: std::time::Duration::ZERO,
         t_members: std::time::Duration::ZERO,
+        walks: 0,
+        walk_lookups: 0,
         t_add: std::time::Duration::ZERO,
         mismatch_keys: Map::default(),
         disallowed: Vec::new(),
@@ -2852,9 +2859,12 @@ pub fn resolve_with(
     times.push(("    of which: members parsed", l.t_members));
     if l.config.time {
         crate::tell(&format!(
-            "turbonop-link:     library members: {} parsed, {} loaded",
+            "turbonop-link:     library members: {} parsed, {} loaded; {} libraries, {} walks, {} names looked up",
             PARSED.load(std::sync::atomic::Ordering::Relaxed),
-            l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>()
+            l.libraries.iter().map(|b| b.loaded.len()).sum::<usize>(),
+            l.libraries.len(),
+            l.walks,
+            l.walk_lookups
         ));
     }
     times.push(("  (all files' symbols added)", l.t_add));

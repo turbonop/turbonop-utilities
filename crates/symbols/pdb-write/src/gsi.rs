@@ -511,6 +511,7 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
     let mut lap = lapper();
     // Publics by name (each name's records in a stable order).
     let publics = by_name(publics);
+    lap("publics sorted");
     // (Their places first, then their records made into stretches of one
     // buffer at once: not a buffer each, gathered one after another.)
     let mut pub_offsets = Vec::with_capacity(publics.len());
@@ -528,13 +529,14 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
         }
         r
     });
+    lap("publics' records made");
     let records_len: usize = parts.iter().map(Vec::len).sum();
     debug_assert_eq!(records_len, total);
     let mut records = Vec::with_capacity(total);
     for part in &parts {
         records.extend_from_slice(part);
     }
-    lap("publics sorted and made");
+    lap("publics' records gathered");
     let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
     let pub_table = hash_table(&pub_names, &pub_offsets);
     lap("publics' hash table");

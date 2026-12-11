@@ -1714,28 +1714,20 @@ impl Prepared<'_, '_> {
                 .clone();
             maps[s].prefix = Some(new);
         }
-        let ty: Vec<(Place, u32, u32)> = ty
-            .into_iter()
-            .zip(&keep_t)
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| x)
-            .collect();
-        let id: Vec<(Place, u32, u32)> = id
-            .into_iter()
-            .zip(&keep_i)
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| x)
-            .collect();
+        let ty: Vec<(Place, u32, u32)> = kept_of(&ty, &keep_t);
+        let id: Vec<(Place, u32, u32)> = kept_of(&id, &keep_i);
         lap("reach");
         // 7. The kept records, rewritten, in parallel.
         // (Not what a known source has: it is written already.)
         let known = |s: u32| matches!(sources[s as usize], Source::Known { .. });
         let emit = |list: &[(Place, u32, u32)]| -> Stream {
-            let places: Vec<Place> = list.iter().map(|x| x.0).filter(|p| !known(p.0)).collect();
-            let sizes: Vec<u32> = places
-                .iter()
-                .map(|p| u32::try_from(record(p).len().next_multiple_of(4)).expect("small"))
-                .collect();
+            // (Found on every core: each size read from its source's record.)
+            let places: Vec<Place> = turbonop_par::map_chunks(list, 1 << 16, |part| {
+                part.iter().map(|x| x.0).filter(|p| !known(p.0)).collect()
+            });
+            let sizes: Vec<u32> = turbonop_par::map(&places, 1 << 14, |p| {
+                u32::try_from(record(p).len().next_multiple_of(4)).expect("small")
+            });
             let mut offsets = Vec::with_capacity(sizes.len());
             let mut total = 0u32;
             for &z in &sizes {
@@ -1809,18 +1801,24 @@ impl Prepared<'_, '_> {
                 sources: places.iter().map(|p| p.0).collect(),
             }
         };
-        let known_count =
-            |list: &[(Place, u32, u32)]| crate::n32(list.iter().filter(|x| known(x.0.0)).count());
+        let known_count = |list: &[(Place, u32, u32)]| {
+            crate::n32(
+                turbonop_par::map_chunks(list, 1 << 16, |part| {
+                    vec![part.iter().filter(|x| known(x.0.0)).count()]
+                })
+                .into_iter()
+                .sum::<usize>(),
+            )
+        };
         let known_counts = [known_count(&ty) + base[0], known_count(&id) + base[1]];
         let (types, ids) = turbonop_par::join(|| emit(&ty), || emit(&id));
         lap("emit");
         let [ty_hashes, id_hashes] = hashes;
         let kept_hashes = |h: Vec<u128>, keep: &[bool]| -> Vec<u128> {
-            h.into_iter()
-                .zip(keep)
-                .filter(|(_, k)| **k)
-                .map(|(h, _)| h)
-                .collect()
+            if h.is_empty() {
+                return h;
+            }
+            kept_of(&h, keep)
         };
         Merged {
             types,
@@ -1834,6 +1832,22 @@ impl Prepared<'_, '_> {
             known: known_counts,
         }
     }
+}
+
+/// The items of `list` that `keep` keeps (by place; none past its end), in
+/// order: found by stretches on every core.
+fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
+    const STRETCH: usize = 1 << 16;
+    turbonop_par::map_range(list.len().div_ceil(STRETCH), 1, |c| {
+        let r = c * STRETCH..((c + 1) * STRETCH).min(list.len());
+        list[r.clone()]
+            .iter()
+            .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
+            .filter(|(_, k)| **k)
+            .map(|(x, _)| *x)
+            .collect::<Vec<T>>()
+    })
+    .concat()
 }
 
 /// The tag key a forward reference and its definitions share: kind

@@ -1720,52 +1720,63 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             offset: 0,
         });
     }
-    for (g, global) in r.globals.iter().enumerate() {
-        let g32 = crate::n32(g);
-        match global.def {
-            Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) => {
-                if let Some(rva) = image.rva_of(g32) {
-                    let (segment, offset) = image.section_offset(rva);
-                    let flags = if code_section(segment) { 2 } else { 0 };
-                    publics.push(Public {
+    // (Each stretch of the globals' on every core, in order.)
+    const STRETCH: usize = 1 << 16;
+    let stretches: Vec<Vec<Public>> =
+        turbonop_par::map_range(r.globals.len().div_ceil(STRETCH), 1, |k| {
+            let mut publics = Vec::new();
+            let end = ((k + 1) * STRETCH).min(r.globals.len());
+            for (g, global) in r.globals.iter().enumerate().take(end).skip(k * STRETCH) {
+                let g32 = crate::n32(g);
+                match global.def {
+                    Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) => {
+                        if let Some(rva) = image.rva_of(g32) {
+                            let (segment, offset) = image.section_offset(rva);
+                            let flags = if code_section(segment) { 2 } else { 0 };
+                            publics.push(Public {
+                                name: global.name.to_vec(),
+                                flags,
+                                segment,
+                                offset,
+                            });
+                        }
+                    }
+                    Def::Absolute(v) => publics.push(Public {
                         name: global.name.to_vec(),
-                        flags,
-                        segment,
-                        offset,
-                    });
+                        flags: 0,
+                        segment: absolute,
+                        offset: u32::try_from(v).unwrap_or(u32::MAX),
+                    }),
+                    // (ARM64 has no volatile metadata: what refers to it, the load
+                    // configuration, finds an absolute 0, as link.exe lists it.)
+                    Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
+                        if global.referenced_by != crate::resolve::NONE
+                            && r.config.target_machine().is_arm64() =>
+                    {
+                        publics.push(Public {
+                            name: global.name.to_vec(),
+                            flags: 0,
+                            segment: absolute,
+                            offset: 0,
+                        });
+                    }
+                    Def::Synthetic(crate::resolve::Synthetic::Zero)
+                        if global.referenced_by != crate::resolve::NONE =>
+                    {
+                        publics.push(Public {
+                            name: global.name.to_vec(),
+                            flags: 0,
+                            segment: absolute,
+                            offset: 0,
+                        });
+                    }
+                    _ => {}
                 }
             }
-            Def::Absolute(v) => publics.push(Public {
-                name: global.name.to_vec(),
-                flags: 0,
-                segment: absolute,
-                offset: u32::try_from(v).unwrap_or(u32::MAX),
-            }),
-            // (ARM64 has no volatile metadata: what refers to it, the load
-            // configuration, finds an absolute 0, as link.exe lists it.)
-            Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
-                if global.referenced_by != crate::resolve::NONE
-                    && r.config.target_machine().is_arm64() =>
-            {
-                publics.push(Public {
-                    name: global.name.to_vec(),
-                    flags: 0,
-                    segment: absolute,
-                    offset: 0,
-                });
-            }
-            Def::Synthetic(crate::resolve::Synthetic::Zero)
-                if global.referenced_by != crate::resolve::NONE =>
-            {
-                publics.push(Public {
-                    name: global.name.to_vec(),
-                    flags: 0,
-                    segment: absolute,
-                    offset: 0,
-                });
-            }
-            _ => {}
-        }
+            publics
+        });
+    for s in stretches {
+        publics.extend(s);
     }
     // The import descriptors' symbols, as an import library's descriptor
     // objects define them: each DLL's directory entry, the null entry, and

@@ -6830,12 +6830,14 @@ fn an_import_librarys_descriptor_objects_are_one_module() {
 /// LNK1223, as link.exe's on ARM64 and x64: an object's `.pdata` entries
 /// whose functions are not in strictly increasing order (a function given
 /// twice too) are a fatal error; separate `.pdata` sections are each
-/// checked alone.
+/// checked alone. A function given as its section's symbol and an offset
+/// (clang's in a named section) is at that offset.
 #[test]
 fn unordered_function_tables_are_link_exes_lnk1223() {
     let dir = scratch("lnk1223");
     // `main` and `f1` at 0, `f2` at 0x10; one `.pdata` section per order
-    // given, its entries for those functions (symbols main, f1, f2, xd).
+    // given, its entries for those functions (symbols main, f1, f2, xd;
+    // 10 and 11: `.text` and 0, `.text` and 0x10).
     let object = |machine: u16, orders: &[&[u32]]| -> Vec<u8> {
         let arm64 = machine == 0xAA64;
         let (code, xdata) = if arm64 {
@@ -6862,16 +6864,23 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
             let mut relocations = Vec::new();
             for &f in *order {
                 let at = n32(data.len());
+                let (symbol, offset) = if f >= 10 {
+                    (0, (f - 10) * 0x10)
+                } else {
+                    (first + f, 0)
+                };
                 if arm64 {
                     // Begin (ADDR32NB), packed unwind data (one instruction).
-                    data.extend_from_slice(&0u32.to_le_bytes());
+                    data.extend_from_slice(&offset.to_le_bytes());
                     data.extend_from_slice(&0x0020_0005u32.to_le_bytes());
-                    relocations.push((at, first + f, 2));
+                    relocations.push((at, symbol, 2));
                 } else {
                     // Begin, end, unwind data (ADDR32NB).
-                    data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
-                    relocations.push((at, first + f, 3));
-                    relocations.push((at + 4, first + f, 3));
+                    data.extend_from_slice(&offset.to_le_bytes());
+                    data.extend_from_slice(&(offset + 1).to_le_bytes());
+                    data.extend_from_slice(&[0, 0, 0, 0]);
+                    relocations.push((at, symbol, 3));
+                    relocations.push((at + 4, symbol, 3));
                     relocations.push((at + 8, first + 3, 3));
                 }
             }
@@ -6897,6 +6906,7 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
             (&[&[2, 1][..]][..], true),
             (&[&[1, 1][..]][..], true),
             (&[&[2][..], &[1][..]][..], false),
+            (&[&[10, 11][..]][..], false),
         ]
         .into_iter()
         .enumerate()

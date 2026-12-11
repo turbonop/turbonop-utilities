@@ -1140,7 +1140,16 @@ impl<'a> Image<'a> {
                     .iter()
                     .filter(|rel| rel.virtual_address.get() % entry == 0)
                     .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                        Target::Rva(t) => Some((rel.virtual_address.get(), t)),
+                        // (With the addend: clang's functions of a named
+                        // section are entries against its section symbol.)
+                        Target::Rva(t) => {
+                            let at = rel.virtual_address.get();
+                            let addend = usize::try_from(at)
+                                .ok()
+                                .and_then(|at| turbonop_core::u32_le_at(input.data, at))
+                                .unwrap_or(0);
+                            Some((at, t.wrapping_add(addend)))
+                        }
                         _ => None,
                     })
                     .collect();

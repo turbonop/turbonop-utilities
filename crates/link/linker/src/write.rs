@@ -3055,7 +3055,15 @@ mod tests {
                 .collect(),
         );
         let section: Vec<u8> = vec![0; 300];
-        let pieces = [(0, 5), (5, 13), (13, 14), (30, 70), (70, 71), (100, 260), (260, 300)];
+        let pieces = [
+            (0, 5),
+            (5, 13),
+            (13, 14),
+            (30, 70),
+            (70, 71),
+            (100, 260),
+            (260, 300),
+        ];
         for start in [0usize, 5, 30] {
             let next = std::cell::Cell::new(patches.first_after(start));
             for &(a, b) in pieces.iter().filter(|p| p.0 >= start) {

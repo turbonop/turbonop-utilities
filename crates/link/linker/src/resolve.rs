@@ -748,9 +748,14 @@ impl Linker {
             for s in o
                 .sections
                 .iter()
-                .filter(|s| matches!(s.name, b".debug$T" | b".debug$P"))
+                .filter(|s| matches!(s.name, b".debug$T" | b".debug$P" | b".debug$S"))
             {
                 w.touch(s.data);
+                // (A symbols section's relocations, too: its records are
+                // relocated as the PDB is made.)
+                if s.name == b".debug$S" {
+                    w.touch_relocations(s.relocations);
+                }
                 if s.name == b".debug$P" {
                     w.hash_header(s.data);
                 }

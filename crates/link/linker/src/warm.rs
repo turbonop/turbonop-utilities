@@ -14,6 +14,8 @@ pub type HeaderHashes = Arc<Mutex<turbonop_hash::Map<u32, Vec<(u128, u8)>>>>;
 enum Job {
     /// Touch these bytes, a page at a time.
     Touch(&'static [u8]),
+    /// Touch these relocations, a page at a time.
+    TouchRelocations(&'static [turbonop_coff::raw::Relocation]),
     /// Hash this `.debug$P` section's records.
     Header(&'static [u8]),
 }
@@ -74,6 +76,14 @@ impl Warm {
                             }
                             std::hint::black_box(sum);
                         }
+                        Ok(Job::TouchRelocations(relocations)) => {
+                            let step = PAGE / std::mem::size_of::<turbonop_coff::raw::Relocation>();
+                            let mut sum = 0u32;
+                            for r in relocations.iter().step_by(step) {
+                                sum = sum.wrapping_add(r.virtual_address.get());
+                            }
+                            std::hint::black_box(sum);
+                        }
                         Ok(Job::Header(section)) => {
                             let recs = crate::pdb::type_records(section);
                             let Some(sig) = crate::pdb::header_signature(&recs) else {
@@ -109,6 +119,16 @@ impl Warm {
             let (piece, rest) = bytes.split_at(n);
             let _ = self.sends[at / SPAN % self.sends.len()].send(Job::Touch(piece));
             bytes = rest;
+        }
+    }
+
+    /// `relocations` touched, a page at a time, on the threads (by the
+    /// thread of their span, as [`Warm::touch`]'s).
+    pub fn touch_relocations(&self, relocations: &'static [turbonop_coff::raw::Relocation]) {
+        if let Some(r) = relocations.first() {
+            let at = std::ptr::from_ref(r) as usize;
+            let _ =
+                self.sends[at / SPAN % self.sends.len()].send(Job::TouchRelocations(relocations));
         }
     }
 

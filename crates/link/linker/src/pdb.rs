@@ -2576,123 +2576,144 @@ pub fn build(
         .unwrap_or(or)
     };
     let module_or = |f: Option<usize>, or: u16| f.and_then(|f| module_of[f]).unwrap_or(or);
-    let mut contribs = Vec::new();
-    // (Each input section's, for its contents' CRC: worked out below, on
-    // every core.)
-    let mut inputs: Vec<(u32, u32)> = Vec::new();
     // (Each chunk's pieces: offset in the chunk, size, module,
-    // characteristics; one buffer for all.)
-    let mut pieces: Vec<(u32, u32, u16, u32)> = Vec::new();
-    for (i, sec) in l.sections.iter().enumerate() {
-        let section = u16::try_from(i + 1).unwrap_or(u16::MAX);
-        for &c in &sec.chunks {
-            let chunk = &l.chunks[c as usize];
-            if chunk.size == 0 {
-                continue;
-            }
-            pieces.clear();
-            match chunk.kind {
-                ChunkKind::Input(f, s) => {
-                    let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-                        continue;
-                    };
-                    pieces.push((
-                        0,
-                        chunk.size,
-                        module_of[f as usize].unwrap_or(0xFFFF),
-                        object.sections[s as usize].characteristics,
-                    ));
+    // characteristics. Made on every core, by stretches of the chunks in
+    // order, each chunk's section with it.)
+    let order: Vec<(u16, u32)> = l
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(i, sec)| {
+            let section = u16::try_from(i + 1).unwrap_or(u16::MAX);
+            sec.chunks.iter().map(move |&c| (section, c))
+        })
+        .collect();
+    const STRETCH: usize = 1 << 15;
+    let made: Vec<(Vec<Contrib>, Vec<(u32, u32)>)> =
+        turbonop_par::map_range(order.len().div_ceil(STRETCH), 1, |k| {
+            let mut contribs = Vec::new();
+            // (Each input section's, for its contents' CRC: worked out
+            // below, on every core.)
+            let mut inputs: Vec<(u32, u32)> = Vec::new();
+            let mut pieces: Vec<(u32, u32, u16, u32)> = Vec::new();
+            for &(section, c) in &order[k * STRETCH..((k + 1) * STRETCH).min(order.len())] {
+                let sec = &l.sections[usize::from(section) - 1];
+                let chunk = &l.chunks[c as usize];
+                if chunk.size == 0 {
+                    continue;
                 }
-                ChunkKind::Thunk(f) => {
-                    let d = l.import_slots.get(&f).map_or(0, |s| s.0 as usize);
-                    pieces.push((0, chunk.size, import_module(d), 0x6010_1020));
-                }
-                // (Its entries and their terminator, not the null slots the
-                // incremental layout leaves after them for the imports a
-                // patch adds.)
-                ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
-                    let d = d as usize;
-                    let count = l.dlls.get(d).map_or(0, |dll| dll.imports.len());
-                    for k in 0..count {
-                        pieces.push((crate::n32(8 * k), 8, import_module(d), 0xC040_1040));
-                    }
-                    let thunk = piece(d, 1);
-                    let name: &[u8] = if matches!(chunk.kind, ChunkKind::ImportLookup(_)) {
-                        b".idata$4"
-                    } else {
-                        b".idata$5"
-                    };
-                    pieces.push((
-                        crate::n32(8 * count),
-                        8,
-                        module_or(thunk, dll_module.get(d).copied().unwrap_or(0xFFFF)),
-                        object_chars(thunk, name, 0xC040_0040),
-                    ));
-                }
-                ChunkKind::ImportDirectory => {
-                    for (slot, &d) in l.directory_order.iter().enumerate() {
-                        let d = d as usize;
+                pieces.clear();
+                let mut made_pieces = || match chunk.kind {
+                    ChunkKind::Input(f, s) => {
+                        let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
+                            return;
+                        };
                         pieces.push((
-                            crate::n32(20 * slot),
-                            20,
-                            dll_module[d],
-                            object_chars(piece(d, 0), b".idata$2", 0xC030_0040),
+                            0,
+                            chunk.size,
+                            module_of[f as usize].unwrap_or(0xFFFF),
+                            object.sections[s as usize].characteristics,
                         ));
                     }
-                }
-                ChunkKind::NullImportDescriptor => pieces.push((
-                    0,
-                    20,
-                    module_or(null_descriptor, crate::n16(linker_module)),
-                    object_chars(null_descriptor, b".idata$3", 0xC030_0040),
-                )),
-                ChunkKind::ImportNames => {
-                    for (d, dll) in l.dlls.iter().enumerate() {
-                        for &f in &dll.imports {
-                            let FileKind::Import { import, .. } = &r.files[f as usize].kind else {
-                                continue;
-                            };
-                            if let (Some(&at), Some(n)) =
-                                (l.name_offsets.get(&f), import.import_name())
-                            {
-                                let size = crate::n32((2 + n.len() + 1 + 1) & !1);
-                                pieces.push((at, size, import_module(d), 0xC020_1040));
-                            }
+                    ChunkKind::Thunk(f) => {
+                        let d = l.import_slots.get(&f).map_or(0, |s| s.0 as usize);
+                        pieces.push((0, chunk.size, import_module(d), 0x6010_1020));
+                    }
+                    // (Its entries and their terminator, not the null slots the
+                    // incremental layout leaves after them for the imports a
+                    // patch adds.)
+                    ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
+                        let d = d as usize;
+                        let count = l.dlls.get(d).map_or(0, |dll| dll.imports.len());
+                        for k in 0..count {
+                            pieces.push((crate::n32(8 * k), 8, import_module(d), 0xC040_1040));
                         }
-                        if let Some(&at) = l.dll_name_offsets.get(d) {
+                        let thunk = piece(d, 1);
+                        let name: &[u8] = if matches!(chunk.kind, ChunkKind::ImportLookup(_)) {
+                            b".idata$4"
+                        } else {
+                            b".idata$5"
+                        };
+                        pieces.push((
+                            crate::n32(8 * count),
+                            8,
+                            module_or(thunk, dll_module.get(d).copied().unwrap_or(0xFFFF)),
+                            object_chars(thunk, name, 0xC040_0040),
+                        ));
+                    }
+                    ChunkKind::ImportDirectory => {
+                        for (slot, &d) in l.directory_order.iter().enumerate() {
+                            let d = d as usize;
                             pieces.push((
-                                at,
-                                crate::n32((dll.name.len() + 1 + 1) & !1),
+                                crate::n32(20 * slot),
+                                20,
                                 dll_module[d],
-                                object_chars(piece(d, 0), b".idata$6", 0xC020_0040),
+                                object_chars(piece(d, 0), b".idata$2", 0xC030_0040),
                             ));
                         }
                     }
-                    pieces.sort_unstable_by_key(|p| p.0);
+                    ChunkKind::NullImportDescriptor => pieces.push((
+                        0,
+                        20,
+                        module_or(null_descriptor, crate::n16(linker_module)),
+                        object_chars(null_descriptor, b".idata$3", 0xC030_0040),
+                    )),
+                    ChunkKind::ImportNames => {
+                        for (d, dll) in l.dlls.iter().enumerate() {
+                            for &f in &dll.imports {
+                                let FileKind::Import { import, .. } = &r.files[f as usize].kind
+                                else {
+                                    continue;
+                                };
+                                if let (Some(&at), Some(n)) =
+                                    (l.name_offsets.get(&f), import.import_name())
+                                {
+                                    let size = crate::n32((2 + n.len() + 1 + 1) & !1);
+                                    pieces.push((at, size, import_module(d), 0xC020_1040));
+                                }
+                            }
+                            if let Some(&at) = l.dll_name_offsets.get(d) {
+                                pieces.push((
+                                    at,
+                                    crate::n32((dll.name.len() + 1 + 1) & !1),
+                                    dll_module[d],
+                                    object_chars(piece(d, 0), b".idata$6", 0xC020_0040),
+                                ));
+                            }
+                        }
+                        pieces.sort_unstable_by_key(|p| p.0);
+                    }
+                    _ => pieces.push((
+                        0,
+                        chunk.size,
+                        crate::n16(linker_module),
+                        sec.characteristics,
+                    )),
+                };
+                made_pieces();
+                for &(at, size, module, characteristics) in &pieces {
+                    inputs.push(match chunk.kind {
+                        ChunkKind::Input(f, s) => (f, s),
+                        _ => (u32::MAX, 0),
+                    });
+                    contribs.push(Contrib {
+                        section,
+                        offset: chunk.rva - sec.rva + at,
+                        size,
+                        characteristics,
+                        module,
+                        data_crc: 0,
+                        reloc_crc: 0,
+                    });
                 }
-                _ => pieces.push((
-                    0,
-                    chunk.size,
-                    crate::n16(linker_module),
-                    sec.characteristics,
-                )),
             }
-            for &(at, size, module, characteristics) in &pieces {
-                inputs.push(match chunk.kind {
-                    ChunkKind::Input(f, s) => (f, s),
-                    _ => (u32::MAX, 0),
-                });
-                contribs.push(Contrib {
-                    section,
-                    offset: chunk.rva - sec.rva + at,
-                    size,
-                    characteristics,
-                    module,
-                    data_crc: 0,
-                    reloc_crc: 0,
-                });
-            }
-        }
+            (contribs, inputs)
+        });
+    let mut contribs = Vec::with_capacity(made.iter().map(|m| m.0.len()).sum());
+    let mut inputs: Vec<(u32, u32)> = Vec::with_capacity(contribs.capacity());
+    for (c, i) in made {
+        contribs.extend(c);
+        inputs.extend(i);
     }
     for (c, crc) in contribs.iter_mut().zip(data_crcs(r, &inputs)) {
         c.data_crc = crc;

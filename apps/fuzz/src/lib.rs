@@ -1452,6 +1452,242 @@ fn sourcemap(data: &[u8], _: &Scratch) {
     let _ = turbonop_size::sourcemap::parse(data);
 }
 
+/// Exception-handling tables decoded to values and encoded back: at every
+/// byte of the input's first 16 KB, an FH3 `FuncInfo` and records, an FH4
+/// `FuncInfo4` and each FH4 table, and an SEH scope table; in a PE image,
+/// every function's tables its `.pdata` reaches, read whole. Each that
+/// decodes encodes back to its bytes. The bytes as code ranges and as
+/// scopes' pieces: a rebuilt IP-to-state map gives each range its state,
+/// and a rebuilt scope table puts each piece in its scope.
+fn eh_encode(data: &[u8], _: &Scratch) {
+    use turbonop_pe_image::eh_tables::{
+        EhReference, EhSource as _, EhTableError, Fh3CatchHandler, Fh3FuncInfo, Fh3IpState,
+        Fh3Tables, Fh3TryBlock, Fh4CatchHandler, Fh4FuncInfo, Fh4IpState, Fh4IpToState, Fh4Segment,
+        Fh4Tables, Fh4TryBlock, Fh4UnwindEntry, PlacedScope, ScopeTable, StateRange,
+        decode_fh3_records, encode_fh3_records, ip_to_state_transitions, state_at,
+    };
+    use turbonop_pe_image::exception::RuntimeFunction;
+
+    type Decode<T> = fn(&[u8]) -> Result<(T, usize), EhTableError>;
+    type Encode<'a> = &'a dyn Fn(&mut Vec<u8>) -> Result<Vec<EhReference>, EhTableError>;
+
+    fn same(bytes: &[u8], out: &[u8], what: &str) {
+        assert_eq!(
+            Some(out),
+            bytes.get(..out.len()),
+            "{what} {bytes:02x?} encodes to other bytes"
+        );
+    }
+    /// A table decoded with `decode` encodes back with `encode`.
+    fn table<T>(
+        bytes: &[u8],
+        what: &str,
+        decode: Decode<T>,
+        encode: fn(&T, &mut Vec<u8>) -> Result<Vec<EhReference>, EhTableError>,
+    ) {
+        if let Ok((value, len)) = decode(bytes) {
+            let mut out = Vec::new();
+            encode(&value, &mut out).unwrap_or_else(|e| panic!("{what} doesn't encode: {e}"));
+            assert_eq!(out.len(), len, "{what}'s length");
+            same(bytes, &out, what);
+        }
+    }
+    let mut out = Vec::new();
+    for at in 0..data.len().min(16 << 10) {
+        let bytes = &data[at..data.len().min(at + 4096)];
+        if let Ok(info) = Fh3FuncInfo::decode(bytes) {
+            out.clear();
+            info.encode(&mut out).expect("a FuncInfo encodes");
+            same(bytes, &out, "FuncInfo");
+        }
+        if let Ok(info) = Fh4FuncInfo::decode(bytes) {
+            out.clear();
+            info.encode(&mut out);
+            assert_eq!(out.len(), info.encoded_len());
+            same(bytes, &out, "FuncInfo4");
+        }
+        if let Ok(scopes) = ScopeTable::decode(bytes) {
+            out.clear();
+            scopes.encode(&mut out).expect("a scope table encodes");
+            same(bytes, &out, "a scope table");
+        }
+        table(
+            bytes,
+            "an FH4 unwind map",
+            Fh4UnwindEntry::decode_map,
+            |v, o| Fh4UnwindEntry::encode_map(v, o),
+        );
+        table(
+            bytes,
+            "an FH4 try block map",
+            Fh4TryBlock::decode_map,
+            |v, o| Fh4TryBlock::encode_map(v, o),
+        );
+        table(
+            bytes,
+            "an FH4 handler array",
+            Fh4CatchHandler::decode_array,
+            |v, o| Fh4CatchHandler::encode_array(v, o),
+        );
+        table(
+            bytes,
+            "an FH4 IP-to-state map",
+            Fh4IpState::decode_map,
+            |v, o| Fh4IpState::encode_map(v, o).map(|()| Vec::new()),
+        );
+        table(
+            bytes,
+            "an FH4 segment map",
+            Fh4Segment::decode_map,
+            |v, o| Fh4Segment::encode_map(v, o),
+        );
+        // FH3 records, as many as the first byte's low bits say.
+        if let Some((&n, rest)) = bytes.split_first() {
+            let n = u32::from(n & 7);
+            if let Ok(blocks) = decode_fh3_records::<Fh3TryBlock>(rest, n) {
+                out.clear();
+                encode_fh3_records(&blocks, &mut out).expect("try blocks encode");
+                same(rest, &out, "try blocks");
+            }
+            if let Ok(catches) = decode_fh3_records::<Fh3CatchHandler>(rest, n) {
+                out.clear();
+                encode_fh3_records(&catches, &mut out).expect("catches encode");
+                same(rest, &out, "catches");
+            }
+        }
+    }
+
+    // An image's functions' tables, read whole through `.pdata`.
+    if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
+        let word = |rva: u32| {
+            pe.bytes(turbonop_core::Rva(rva))
+                .and_then(|b| b.get(..4))
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let check = |place: turbonop_core::Rva, encode: Encode<'_>| {
+            let mut out = Vec::new();
+            encode(&mut out).unwrap_or_else(|e| panic!("a table at {place:?} doesn't encode: {e}"));
+            same(pe.bytes(place).unwrap_or(&[]), &out, "a table read whole");
+        };
+        for entry in pe.runtime_functions().take(1 << 14) {
+            let RuntimeFunction::X64 { unwind, .. } = entry.function else {
+                continue;
+            };
+            let Some(info) = pe.x64_unwind_info(unwind) else {
+                continue;
+            };
+            let Some(handler_data) = info.handler_data() else {
+                continue;
+            };
+            if let Some(b) = pe.bytes(handler_data)
+                && let Ok(scopes) = ScopeTable::decode(b)
+            {
+                check(handler_data, &|o| scopes.encode(o));
+            }
+            let Some(at) = word(handler_data.get()) else {
+                continue;
+            };
+            let at = turbonop_core::Rva(at);
+            if let Ok(t) = Fh3Tables::read(&pe, at) {
+                check(at, &|o| t.func_info.value.encode(o));
+                if let Some(m) = &t.unwind_map {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+                if let Some(m) = &t.try_block_map {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+                for m in t.handler_arrays.iter().flatten() {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+                if let Some(m) = &t.ip_to_state_map {
+                    check(m.place, &|o| encode_fh3_records::<Fh3IpState>(&m.value, o));
+                }
+                if let Some(m) = &t.exception_specification_types {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+            }
+            if let Ok(t) = Fh4Tables::read(&pe, at) {
+                check(at, &|o| Ok(t.func_info.value.encode(o)));
+                if let Some(m) = &t.unwind_map {
+                    check(m.place, &|o| Fh4UnwindEntry::encode_map(&m.value, o));
+                }
+                if let Some(m) = &t.try_block_map {
+                    check(m.place, &|o| Fh4TryBlock::encode_map(&m.value, o));
+                }
+                for m in &t.handler_arrays {
+                    check(m.place, &|o| Fh4CatchHandler::encode_array(&m.value, o));
+                }
+                let maps = match &t.ip_to_state {
+                    Fh4IpToState::Map(m) => std::slice::from_ref(m),
+                    Fh4IpToState::Separated { segment_map, maps } => {
+                        check(segment_map.place, &|o| {
+                            Fh4Segment::encode_map(&segment_map.value, o)
+                        });
+                        &maps[..]
+                    }
+                };
+                for m in maps {
+                    check(m.place, &|o| {
+                        Fh4IpState::encode_map(&m.value, o).map(|()| Vec::new())
+                    });
+                }
+            }
+        }
+    }
+
+    // The bytes as ranges of code and their states.
+    let ranges: Vec<StateRange> = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(4096)
+        .map(|&[a, b, length, state]| {
+            let start = u32::from(u16::from_le_bytes([a, b]));
+            StateRange {
+                start,
+                end: start + u32::from(length),
+                state: i32::from(state as i8),
+            }
+        })
+        .collect();
+    if let Ok(transitions) = ip_to_state_transitions(&ranges) {
+        assert!(
+            transitions
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 && w[0].1 != w[1].1),
+            "{transitions:?}"
+        );
+        for r in ranges.iter().filter(|r| r.start < r.end) {
+            for at in [r.start, r.end - 1] {
+                assert_eq!(state_at(transitions.iter().copied(), at), r.state, "{r:?}");
+            }
+        }
+    }
+    // And as scopes' pieces: each scope's handler is found in each of its
+    // pieces, behind only the scopes before it.
+    let scopes: Vec<PlacedScope> = ranges
+        .chunks(4)
+        .take(64)
+        .enumerate()
+        .map(|(i, pieces)| PlacedScope {
+            pieces: pieces.iter().map(|r| r.start..r.end).collect(),
+            handler: u32::try_from(i).unwrap_or(0),
+            jump_target: 0,
+        })
+        .collect();
+    let table = ScopeTable::from_pieces(&scopes).expect("a scope table");
+    for scope in &scopes {
+        for piece in scope.pieces.iter().filter(|p| p.start < p.end) {
+            assert!(
+                table
+                    .scopes_at(piece.start)
+                    .any(|s| s.handler == scope.handler),
+                "{piece:?} of {scope:?} in {table:?}"
+            );
+        }
+    }
+}
+
 /// The harness's own check (`turbonop-fuzz selftest`): an input's first
 /// byte says what to do wrong: panic, overflow the stack, allocate too
 /// much, or never return.
@@ -1713,6 +1949,12 @@ pub const TARGETS: &[Target] = &[
         about: "the AArch32 (A32 and T32) encoders: exact and canonical round trips; machine instructions moved, unresolved, and edited",
         seeds: is_code,
         run: arm32_encode,
+    },
+    Target {
+        name: "eh-encode",
+        about: "C++ EH (FH3, FH4) and SEH tables: decoded and encoded back the same; IP-to-state maps and scope tables rebuilt from ranges",
+        seeds: |p, d| is_pe(p, d) || is_coff_object(p, d),
+        run: eh_encode,
     },
     Target {
         name: "query",

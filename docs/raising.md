@@ -568,6 +568,67 @@ with 8.5):
 - **Left:** ARM32 `.xdata`; x64 version 3; and the shapes fragments
   take (8.5b decides how a function splits).
 
+**As built, 8.4 (EH tables)** (the encoders and rebuilds; CodeView, and
+raising the tables to label ranges, come with the rest of 8.4):
+
+- **Values and encoders**, in `turbonop-pe-image::eh_tables`, x64 and
+  ARM64:
+  - FH3: `Fh3FuncInfo` (VC6 to VC8) and the records of the tables it
+    names (unwind map, try blocks, catch handlers, IP-to-state map,
+    exception specification);
+  - FH4: `Fh4FuncInfo`, the unwind map (each entry's next state as a
+    state, not a distance), try blocks, catch handlers and their
+    continuations, IP-to-state maps (offsets, not deltas), and separated
+    functions' segment maps. Integers are compressed in the fewest bytes,
+    which is what MSVC writes: a decoded value encodes back to its bytes;
+  - SEH: `ScopeTable`.
+
+  Decoding is strict: what wouldn't encode back is refused. The encoders
+  own no relocations: each returns its image-relative fields' offsets and
+  what they refer to (`EhReference`). `Fh3Tables::read` and
+  `Fh4Tables::read` follow a `FuncInfo` to every table through an
+  `EhSource`: an image by RVA, or an object through its relocations.
+- **Round trip**, byte for byte, through `.pdata`, unwind information,
+  and the handler's data (an object's relocations, the handler named by
+  its symbol; in an image, by which reading fits all its functions'
+  data). In objects, every relocation inside a table is an `ADDR32NB` at
+  a field the encoder lists. None unsupported or different:
+  - testdata's 545 files: 72 FH3 `FuncInfo`s (240 tables), 129 FH4 (408),
+    189 scope tables; a test;
+  - the installed MSVC 14.29–14.52 (with ATL) and UCRT libraries, x64,
+    ARM64, and ARM64EC (1,840 files, 239,092 objects): 89,637 FH3
+    (260,165 tables), 42,180 FH4 (121,994), 4,212 scope tables; the
+    `eh_round_trip` example;
+  - System32's x64 images (6,483): 178,324 FH3 (577,369 tables), 1,200,099
+    FH4 (3,906,287; 7,198 separated), 88,676 scope tables; the same
+    example.
+- **Rebuilds:** `ip_to_state_transitions` builds an FH3 or FH4
+  IP-to-state map from code ranges and their states, merging adjacent
+  ranges in one state; `ScopeTable::from_pieces` gives each contiguous
+  piece of each scope an entry, keeping the scopes' order. Checked:
+  - with synthetic functions shuffled (entry block first, jumps added
+    where a block no longer falls through), the rebuilt maps, encoded and
+    decoded, give every instruction's new address the state the original
+    gives its old one, and the rebuilt scope tables the same scopes in the
+    same order; a test, 4,000 functions;
+  - with System32's maps and scope tables cut at every transition (and
+    elsewhere) and shuffled: 1,338,460 maps and 88,555 scope tables, every
+    byte (5.25 billion) the same; the example. Rebuilt in place, 1,339,869
+    of 1,369,586 maps come back as they were; the other 29,717 repeat a
+    state, a transition MSVC writes that changes nothing, and come back
+    without it.
+- **Left:**
+  - x86's tables (FH3's 32-bit layout, `_except_handler3`/`4` scope
+    tables): code, not `.pdata`, reaches them;
+  - not yet checked, but likely: a local unwind (`goto` out of a nested
+    `__try`) to a target in another piece of an enclosing `__finally`'s
+    scope would run that `__finally` early, if `__C_specific_handler`
+    takes a target outside the entry's range as leaving the scope. If so,
+    lowering must keep such a target's piece with the jump's, or not
+    split the scope; 8.5's SEH programs will tell;
+  - in images, handlers are found by which reading fits their functions'
+    data; with a PDB they would be named.
+
 ## Decided (2026-12-10)
 
 - **Names:** `crates/analysis/raise` (`turbonop-raise`); the model is the

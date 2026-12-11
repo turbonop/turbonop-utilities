@@ -8,7 +8,8 @@
 //! - `__GSHandlerCheck`: a GS cookie offset (and, for `__GSHandlerCheck_EH`
 //!   and `_SEH`, the C++ or SEH data before it).
 //!
-//! (`__CxxFrameHandler4` data is compressed; it is not decoded here yet.)
+//! (`__CxxFrameHandler4`'s compressed data is [`crate::eh4`]'s. As values
+//! that encode back, all of them are [`crate::eh_tables`]'.)
 //! All offsets are RVAs; this is the 64-bit (x64 and ARM64) layout.
 
 use turbonop_core::{I32Le, Rva, U32Le, pod};

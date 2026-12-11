@@ -8,7 +8,8 @@
 //! exports ([`exports`]), base relocations and dynamic relocations
 //! ([`relocation`]), the load config (Guard CF, CHPE and ARM64EC metadata,
 //! volatile metadata, enclaves: [`load_config`]), exception and unwind
-//! data ([`exception`]), C++ EH and SEH handler data ([`eh`], [`eh4`]),
+//! data ([`exception`]), C++ EH and SEH handler data ([`eh`], [`eh4`];
+//! as values that encode back, [`eh_tables`]),
 //! TLS ([`tls`]), the debug directory (CodeView, POGO, `/Brepro`), the
 //! Rich header, certificates, the CLR header, bound imports, and the
 //! overlay ([`extras`]), resources and their contents ([`resources`],
@@ -24,8 +25,10 @@
 //! # Evidence
 //!
 //! Covers PE32 and PE32+ images of every machine, read in place, and the
-//! tables above; and x64 and ARM64 unwind information as values, decoded,
-//! edited, and encoded back ([`exception`]). Leaves out: writing images
+//! tables above; x64 and ARM64 unwind information as values, decoded,
+//! edited, and encoded back ([`exception`]); and C++ EH (FH3, FH4) and SEH
+//! tables as values, decoded, rebuilt for moved code, and encoded back
+//! ([`eh_tables`]). Leaves out: x86's EH tables as values, writing images
 //! (it reads them; an editable model is to come), objects (`turbonop-coff-object`'s), PDBs
 //! (turbonop-pdb's), .NET metadata past the CLR header (turbonop-clr's),
 //! verifying signatures (turbonop-signature's), and typed kinds where the
@@ -64,12 +67,24 @@
 //!   checks the forms the encoders choose; turbonop-unwind's
 //!   `tests/it/unwind_encoding.rs` (CI) that edited information unwinds
 //!   as what it replaced, at every instruction.
+//! - EH tables encoded back: `tests/it/eh_round_trip.rs` (CI) decodes and
+//!   encodes every FH3, FH4, and SEH table testdata's images, objects, and
+//!   libraries' `.pdata` reaches, byte for byte, every object relocation
+//!   in them at a listed reference (`testdata_eh_tables_round_trip`); the
+//!   example `eh_round_trip` does the same over any directories, run by
+//!   hand over the MSVC, ATL, and UCRT libraries (239,092 objects: 89,637
+//!   FH3, 42,180 FH4, 4,212 scope tables) and System32 (6,483 images:
+//!   178,324 FH3, 1,200,099 FH4, 88,676 scope tables), all the same.
+//!   `tests/it/eh_encode.rs` (CI) reads built tables back whole;
+//!   `tests/it/eh_rebuild.rs` (CI) checks that rebuilt IP-to-state maps
+//!   and scope tables give shuffled functions' instructions the states and
+//!   scopes they had (and the example, System32's, cut and shuffled).
 //! - Damage: `damaged_headers_do_not_panic`, `malformed_images` (CI), and
 //!   the `pe` (every dump, `size`, `info`, `checksec`, `signature`, `deps`),
-//!   `images` (every table, read directly), `manifest`, and
-//!   `unwind-encode` (unwind information decoded and encoded back) fuzz
-//!   targets, their fixed findings replayed by apps/fuzz's
-//!   `regressions` test (CI).
+//!   `images` (every table, read directly), `manifest`, `unwind-encode`
+//!   (unwind information decoded and encoded back), and `eh-encode`
+//!   (EH tables decoded and encoded back, and rebuilt) fuzz targets,
+//!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 
@@ -83,6 +98,7 @@ mod debug;
 mod definitions;
 pub mod eh;
 pub mod eh4;
+pub mod eh_tables;
 pub mod exception;
 pub mod exports;
 pub mod extras;

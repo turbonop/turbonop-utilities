@@ -4,10 +4,10 @@
 
 use alloc::vec::Vec;
 
-use turbonop_isa::{Encode, Isa, Resolver, Symbolizer};
+use turbonop_isa::{Encode, EncodeError, Fixup, Isa, Resolver, Symbolizer};
 use turbonop_isa_any::{AnyField, AnyIsa};
 
-use crate::{AssembleError, Code, Relocation, Section};
+use crate::{AssembleError, Code, DataRelocation, Relocation, Section};
 
 /// Code ([`Code`]) of one of the instruction sets an [`AnyIsa`] can be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +115,15 @@ fn any_fields<F: Copy>(section: Section<F>, field: fn(F) -> AnyField) -> Section
                 },
             })
             .collect::<Vec<_>>(),
+        data_relocations: section
+            .data_relocations
+            .into_iter()
+            .map(|r| DataRelocation {
+                offset: r.offset,
+                field: r.field.map(field),
+                reference: r.reference,
+            })
+            .collect::<Vec<_>>(),
     }
 }
 
@@ -169,39 +178,120 @@ impl AnyCode {
     }
 }
 
-/// How an instruction set's fields are [`AnyField`]s.
-trait FieldOf: Encode {
+/// An instruction set an [`AnyIsa`] can be: its code an [`AnyCode`], and
+/// its fields [`AnyField`]s.
+pub trait AnyEncode: Encode {
     /// `field`, as any's.
-    fn any(field: Self::Field) -> AnyField;
+    fn any_field(field: Self::Field) -> AnyField;
+
+    /// `field`, if it is this instruction set's.
+    fn field(field: AnyField) -> Option<Self::Field>;
+
+    /// `code`, as any's.
+    fn any_code(code: Code<Self>) -> AnyCode;
+
+    /// `code`, if it is this instruction set's.
+    fn code(code: &AnyCode) -> Option<&Code<Self>>;
+}
+
+/// Code to run on whichever instruction set an [`AnyIsa`] is, with its
+/// code and fields as any's ([`AnyEncode`]): generic, compiled once for
+/// each.
+pub trait VisitCode {
+    /// What it returns.
+    type Output;
+
+    /// Runs on `isa`.
+    fn visit<I: AnyEncode>(self, isa: &I) -> Self::Output;
+}
+
+/// Runs `v` on the instruction set `isa` is.
+pub fn visit<V: VisitCode>(isa: &AnyIsa, v: V) -> V::Output {
+    each_isa!(isa, |isa| v.visit(isa))
+}
+
+/// Writes `value` into `fixup`'s field of the instruction at `place` whose
+/// bytes are `bytes`, as `isa`'s [`Encode::patch`] does.
+///
+/// # Errors
+///
+/// [`EncodeError`]: as `patch`'s; and
+/// [`EncodeError::InvalidOperands`] if the field isn't `isa`'s.
+pub fn patch(
+    isa: &AnyIsa,
+    fixup: &Fixup<AnyField>,
+    place: u64,
+    value: i64,
+    bytes: &mut [u8],
+) -> Result<(), EncodeError> {
+    each_isa!(isa, |isa| patch_in(isa, fixup, place, value, bytes))
+}
+
+fn patch_in<I: AnyEncode>(
+    isa: &I,
+    fixup: &Fixup<AnyField>,
+    place: u64,
+    value: i64,
+    bytes: &mut [u8],
+) -> Result<(), EncodeError> {
+    let field = I::field(fixup.field).ok_or(EncodeError::InvalidOperands)?;
+    let fixup = Fixup {
+        offset: fixup.offset,
+        field,
+        operand: fixup.operand,
+        reference: fixup.reference,
+    };
+    isa.patch(&fixup, place, value, bytes)
 }
 
 /// `I`'s fields, as any's.
-fn field_of<I: FieldOf>(_: &I) -> fn(I::Field) -> AnyField {
-    I::any
+fn field_of<I: AnyEncode>(_: &I) -> fn(I::Field) -> AnyField {
+    I::any_field
 }
 
-macro_rules! field_of {
-    ($($isa:ty => $variant:ident),* $(,)?) => {
-        $(impl FieldOf for $isa {
+macro_rules! any_encode {
+    ($($isa:ty => $field:ident, $code:ident),* $(,)?) => {
+        $(impl AnyEncode for $isa {
             #[inline]
-            fn any(field: Self::Field) -> AnyField {
-                AnyField::$variant(field)
+            fn any_field(field: Self::Field) -> AnyField {
+                AnyField::$field(field)
+            }
+
+            #[inline]
+            fn field(field: AnyField) -> Option<Self::Field> {
+                match field {
+                    AnyField::$field(f) => Some(f),
+                    _ => None,
+                }
+            }
+
+            #[inline]
+            fn any_code(code: Code<Self>) -> AnyCode {
+                AnyCode::$code(code)
+            }
+
+            #[inline]
+            fn code(code: &AnyCode) -> Option<&Code<Self>> {
+                match code {
+                    AnyCode::$code(c) => Some(c),
+                    _ => None,
+                }
             }
         })*
     };
 }
 
-field_of! {
-    turbonop_x86::X86 => X86,
-    turbonop_arm64::Arm64 => Arm64,
-    turbonop_arm32::A32 => Arm32,
-    turbonop_arm32::T32 => Arm32,
-    turbonop_riscv::RiscV => RiscV,
-    turbonop_loongarch::LoongArch => LoongArch,
-    turbonop_powerpc::PowerPc => PowerPc,
-    turbonop_mips::Mips => Mips,
-    turbonop_wasm_isa::Wasm => Wasm,
-    turbonop_cil::Cil => Cil,
+any_encode! {
+    turbonop_x86::X86 => X86, X86,
+    turbonop_arm64::Arm64 => Arm64, Arm64,
+    turbonop_arm32::A32 => Arm32, A32,
+    turbonop_arm32::T32 => Arm32, T32,
+    turbonop_riscv::RiscV => RiscV, RiscV,
+    turbonop_loongarch::LoongArch => LoongArch, LoongArch,
+    turbonop_powerpc::PowerPc => PowerPc, PowerPc,
+    turbonop_mips::Mips => Mips, Mips,
+    turbonop_wasm_isa::Wasm => Wasm, Wasm,
+    turbonop_cil::Cil => Cil, Cil,
 }
 
 /// `bytes`, `isa`'s code at `from`, at `to` instead: [`relocate`](crate::relocate)'s,

@@ -7,6 +7,10 @@
 //! instruction keeps its encoding choices, and what didn't decode is kept
 //! as data.
 //!
+//! Data in code may hold references ([`Data`]: a switch's jump table in
+//! `.text`, an instruction kept as bytes with its relocation): assembling
+//! writes what it can resolve and gives the rest as [`DataRelocation`]s.
+//!
 //! - [`disassemble`] sweeps bytes in order. A branch's (or any PC-relative)
 //!   target that is an instruction of the same code becomes a [`Label`]
 //!   bound before it; every other number is what the caller's
@@ -46,24 +50,28 @@ use turbonop_isa::{
 };
 
 pub mod any;
+mod data;
 mod sweep;
 
 pub use any::AnyCode;
+pub use data::{Data, DataField, DataReference, DataRelocation};
 pub use sweep::{
     Flow, InstructionFlow, Mode, decode, decode_in, decodes, delay_slots, isa, sweep, sweep_in,
 };
 /// The architectures sweeps read.
 pub use turbonop_core::Arch;
 
-/// One item of code.
+/// One item of code: of machine instructions `M`, whose fields are `F`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Item<M> {
+pub enum Item<M, F> {
     /// A machine instruction.
     Instruction(M),
     /// A label, bound here: to what follows.
     Label(Label),
     /// Bytes, as they are: data, or what didn't decode.
     Bytes(Vec<u8>),
+    /// Data with references (and labels) in it.
+    Data(Data<F>),
     /// Padding, to the next multiple of this many bytes from the code's
     /// place.
     Align(u32),
@@ -72,7 +80,17 @@ pub enum Item<M> {
 /// Code: machine instructions, labels between them, and data.
 pub struct Code<I: Encode> {
     /// Its items, in order.
-    pub items: Vec<Item<I::MachineInstruction>>,
+    pub items: Vec<Item<I::MachineInstruction, I::Field>>,
+    /// Each item's length when it was disassembled (an instruction's
+    /// bytes; a label's 0), or none: [`assemble`] relaxes from them
+    /// rather than from each instruction's shortest, so that code
+    /// assembled unchanged keeps its layout. (Which length of a branch is
+    /// canonical depends on the layout: a long `jae` that would be short
+    /// if it were is canonical where it is, and relaxing from the shortest
+    /// finds the layout where it's short.) Used only while there is one per
+    /// item; one that no longer fits its item costs only that the layout
+    /// found may not be the shortest.
+    pub lengths: Vec<u32>,
     next_label: u32,
 }
 
@@ -80,6 +98,7 @@ impl<I: Encode> Clone for Code<I> {
     fn clone(&self) -> Self {
         Code {
             items: self.items.clone(),
+            lengths: self.lengths.clone(),
             next_label: self.next_label,
         }
     }
@@ -111,6 +130,7 @@ impl<I: Encode> Code<I> {
     pub fn new(first_label: u32) -> Self {
         Code {
             items: Vec::new(),
+            lengths: Vec::new(),
             next_label: first_label,
         }
     }
@@ -140,6 +160,11 @@ impl<I: Encode> Code<I> {
     /// Appends bytes.
     pub fn bytes(&mut self, bytes: &[u8]) {
         self.items.push(Item::Bytes(bytes.to_vec()));
+    }
+
+    /// Appends data with references.
+    pub fn data(&mut self, data: Data<I::Field>) {
+        self.items.push(Item::Data(data));
     }
 
     /// Pads to the next multiple of `to` bytes.
@@ -277,7 +302,11 @@ pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
     let mut code = Code::new(within.next.into_inner());
     let mut data = data.into_iter().peekable();
     let mut runs = runs.into_iter().peekable();
-    for ((offset, _), (m, label)) in decoded.iter().zip(machines.into_iter().zip(labels)) {
+    for (((offset, _), length), (m, label)) in decoded
+        .iter()
+        .zip(&lengths)
+        .zip(machines.into_iter().zip(labels))
+    {
         while let Some(&(start, end)) = runs.peek()
             && (start as u64) < *offset
         {
@@ -288,6 +317,8 @@ pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
             code.bind(l);
         }
         code.push(m);
+        code.lengths.resize(code.items.len() - 1, 0);
+        code.lengths.push(*length);
     }
     for (start, end) in runs {
         run(&mut code, bytes, start, end, &mut data);
@@ -296,6 +327,8 @@ pub fn disassemble<I: Encode, S: Symbolizer + ?Sized>(
     for (_, l) in data {
         code.bind(l);
     }
+    // (Labels' and bytes' lengths are their own.)
+    code.lengths.resize(code.items.len(), 0);
     code
 }
 
@@ -343,8 +376,10 @@ pub struct Section<F> {
     pub bytes: Vec<u8>,
     /// Each label bound in it, and its offset.
     pub labels: Vec<(Label, u64)>,
-    /// What's left to resolve.
+    /// What's left to resolve in its instructions.
     pub relocations: Vec<Relocation<F>>,
+    /// What's left to resolve in its data.
+    pub data_relocations: Vec<DataRelocation<F>>,
 }
 
 /// Why code didn't assemble.
@@ -430,32 +465,32 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
     // The labels bound here, by number from the least.
     let (first, last) = items
         .iter()
-        .filter_map(|i| match i {
-            Item::Label(l) => Some(l.0),
-            _ => None,
-        })
-        .fold((u32::MAX, 0u32), |(a, b), n| (a.min(n), b.max(n)));
+        .flat_map(bound_labels)
+        .fold((u32::MAX, 0u32), |(a, b), l| (a.min(l.0), b.max(l.0)));
     let span = if first == u32::MAX {
         0
     } else {
         (last - first) as usize + 1
     };
     let mut bound = vec![false; span];
-    for i in items {
-        if let Item::Label(l) = i {
-            let k = (l.0 - first) as usize;
-            if bound[k] {
-                return Err(AssembleError::Rebound(*l));
-            }
-            bound[k] = true;
+    for l in items.iter().flat_map(bound_labels) {
+        let k = (l.0 - first) as usize;
+        if bound[k] {
+            return Err(AssembleError::Rebound(l));
         }
+        bound[k] = true;
     }
-    // Each instruction's length, to start: its shortest.
+    // Each instruction's length, to start: as it was disassembled, else
+    // its shortest.
+    let hinted = code.lengths.len() == items.len();
     let mut lengths: Vec<u64> = items
         .iter()
-        .map(|i| match i {
+        .enumerate()
+        .map(|(k, i)| match i {
+            Item::Instruction(_) if hinted => u64::from(code.lengths[k]),
             Item::Instruction(m) => u64::from(isa.lengths(cx, m).shortest),
             Item::Bytes(b) => b.len() as u64,
+            Item::Data(d) => d.bytes.len() as u64,
             _ => 0,
         })
         .collect();
@@ -498,6 +533,16 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
             );
         }
     }
+}
+
+/// The labels an item binds: a label, or those in data.
+fn bound_labels<M, F>(item: &Item<M, F>) -> impl Iterator<Item = Label> + '_ {
+    let (one, data): (Option<Label>, &[(Label, u32)]) = match item {
+        Item::Label(l) => (Some(*l), &[]),
+        Item::Data(d) => (None, &d.labels),
+        _ => (None, &[]),
+    };
+    one.into_iter().chain(data.iter().map(|(l, _)| *l))
 }
 
 /// How many times [`assemble_in_own_context`] assembles code, each time in
@@ -567,8 +612,8 @@ struct Offsets {
     labels: Vec<Option<u64>>,
 }
 
-fn layout<M>(
-    items: &[Item<M>],
+fn layout<M, F>(
+    items: &[Item<M, F>],
     lengths: &[u64],
     place: u64,
     first: u32,
@@ -583,6 +628,12 @@ fn layout<M>(
         out.items.push(at);
         match item {
             Item::Label(l) => out.labels[(l.0 - first) as usize] = Some(at),
+            Item::Data(d) => {
+                for (l, offset) in &d.labels {
+                    out.labels[(l.0 - first) as usize] = Some(at + u64::from(*offset));
+                }
+                at += lengths[k];
+            }
             Item::Align(to) => at += padding_to(place, at, *to, k)?,
             _ => at += lengths[k],
         }
@@ -627,7 +678,7 @@ fn encode_into<I: Encode, R: Resolver + ?Sized>(
 fn emit<I: Encode, R: Resolver + ?Sized>(
     isa: &I,
     cx: &I::Context,
-    items: &[Item<I::MachineInstruction>],
+    items: &[Item<I::MachineInstruction, I::Field>],
     lengths: &[u64],
     offsets: &Offsets,
     place: u64,
@@ -638,12 +689,43 @@ fn emit<I: Encode, R: Resolver + ?Sized>(
         bytes: Vec::new(),
         labels: Vec::new(),
         relocations: Vec::new(),
+        data_relocations: Vec::new(),
     };
     for (k, item) in items.iter().enumerate() {
         let offset = offsets.items[k];
         match item {
             Item::Label(l) => section.labels.push((*l, offset)),
             Item::Bytes(b) => section.bytes.extend_from_slice(b),
+            Item::Data(d) => {
+                let start = section.bytes.len();
+                section.bytes.extend_from_slice(&d.bytes);
+                for (l, at) in &d.labels {
+                    section.labels.push((*l, offset + u64::from(*at)));
+                }
+                for r in &d.references {
+                    let at = offset + u64::from(r.offset);
+                    let bytes = section
+                        .bytes
+                        .get_mut(start + r.offset as usize..)
+                        .unwrap_or_default();
+                    let written = data::write(
+                        isa,
+                        r.field,
+                        &r.reference,
+                        place.wrapping_add(at),
+                        resolve,
+                        bytes,
+                    )
+                    .map_err(|error| AssembleError::Encode { item: k, error })?;
+                    if !written || data::absolute(r.field, &r.reference) {
+                        section.data_relocations.push(DataRelocation {
+                            offset: at,
+                            field: r.field,
+                            reference: r.reference,
+                        });
+                    }
+                }
+            }
             Item::Align(to) => {
                 let n = padding_to(place, offset, *to, k)? as usize;
                 pad(isa, cx, &mut section.bytes, n, k)?;

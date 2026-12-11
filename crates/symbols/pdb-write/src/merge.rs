@@ -692,6 +692,33 @@ fn hash_source(source: &Source<'_>, kind: TypeHash) -> Result<HashedSource, Stri
     }
 }
 
+/// [`hash_source`], but an object's that came with clang's hashes, all
+/// of them (none zero), not taken yet: its table's flags alone, and the
+/// hashes (its `.debug$H`'s), for [`bin_run`] to take as it bins them.
+fn hash_source_deferred<'a>(
+    source: &Source<'a>,
+    kind: TypeHash,
+) -> (Result<HashedSource, String>, Option<&'a [u8]>) {
+    if let Source::Object(records) = source
+        && kind == TypeHash::Global
+        && let Some((hashes, flags)) = records.global_hashes()
+        && hashes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(flags)
+            .all(|(h, &f)| f & DROPPED != 0 || *h != [0; 8])
+    {
+        let table = HashedTable {
+            hashes: Vec::new(),
+            flags: flags.to_vec(),
+            skipped: 0,
+        };
+        return (Ok((table, HashedTable::default())), Some(hashes));
+    }
+    (hash_source(source, kind), None)
+}
+
 /// An object's `records` hashed in order onto `out` (which may hold the
 /// hashes of records before them: a precompiled header's), by `kind`.
 fn hash_object<'r>(
@@ -861,28 +888,45 @@ const NO_FIXED: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
 /// `skip` of the first table, another source's: see
 /// [`Prehashed::with_shared_prefix`]).
 fn bin(h: &mut HashedSource, fixed: &[Vec<u32>; 2], skip: usize) -> Bins {
-    bin_run(&mut [Some((h, fixed, skip))])
+    bin_run(&mut [Some((h, fixed, skip, None))])
 }
+
+/// A source of a run to bin ([`bin_run`]): its hashes, its fixed indices,
+/// how many first records skipped, and its first table's hashes, if they
+/// are clang's, not made (its `.debug$H`'s: [`widened`] as they are
+/// binned, not copied to the table first).
+type RunSource<'r> = (
+    &'r mut HashedSource,
+    &'r [Vec<u32>; 2],
+    usize,
+    Option<&'r [u8]>,
+);
 
 /// A run of sources' records binned by shard, as [`bin`] bins one's (a
 /// source that is `None`: none).
-#[allow(clippy::type_complexity)]
-fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bins {
+fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     // (Sorted by shard and source, counted first: each record binned in one
     // place, with two allocations for all the shards and sources.)
     fn binned<'l>(
         list: &'l HashedTable,
         fixed: &'l [u32],
         skip: usize,
+        global: Option<&'l [u8]>,
     ) -> impl Iterator<Item = (usize, u128)> + 'l {
         // (A table whose first records aren't hashed here: those
         // skipped, its hashes the rest's.)
         let from = list.skipped;
-        list.hashes
+        let global = global.map(|g| g.as_chunks::<8>().0);
+        list.flags
             .iter()
-            .zip(&list.flags)
             .enumerate()
-            .map(move |(j, (&hash, &f))| (from + j, hash, f))
+            .map(move |(j, &f)| {
+                let hash = match global {
+                    Some(g) => widened(u64::from_le_bytes(g[j])),
+                    None => list.hashes[j],
+                };
+                (from + j, hash, f)
+            })
             .filter(move |&(i, _, f)| {
                 i >= skip && f & DROPPED == 0 && fixed.get(i).is_none_or(|&v| v == 0)
             })
@@ -890,23 +934,23 @@ fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bi
     }
     let m = run.len();
     // Each source's tables: (table, its list, its fixed indices, how many
-    // first records skipped).
+    // first records skipped, its hashes if clang's).
     #[allow(clippy::type_complexity)]
     fn lists<'r>(
-        run: &'r [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>],
+        run: &'r [Option<RunSource<'_>>],
         j: usize,
-    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize)> {
+    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
         let mut out = Vec::new();
-        if let Some((h, fixed, skip)) = &run[j] {
-            out.push((0, &h.0, &fixed[0][..], *skip));
-            out.push((1, &h.1, &fixed[1][..], 0));
+        if let Some((h, fixed, skip, global)) = &run[j] {
+            out.push((0, &h.0, &fixed[0][..], *skip, *global));
+            out.push((1, &h.1, &fixed[1][..], 0, None));
         }
         out
     }
     let mut starts = vec![0u32; SHARDS * m + 1];
     for j in 0..m {
-        for (_, list, fixed, skip) in lists(run, j) {
-            for (_, hash) in binned(list, fixed, skip) {
+        for (_, list, fixed, skip, global) in lists(run, j) {
+            for (_, hash) in binned(list, fixed, skip, global) {
                 starts[shard(hash) * m + j + 1] += 1;
             }
         }
@@ -919,8 +963,8 @@ fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bi
     let mut entries = vec![0u32; n];
     let mut at = starts.clone();
     for j in 0..m {
-        for (t, list, fixed, skip) in lists(run, j) {
-            for (i, hash) in binned(list, fixed, skip) {
+        for (t, list, fixed, skip, global) in lists(run, j) {
+            for (i, hash) in binned(list, fixed, skip, global) {
                 assert!(i < 1 << 31, "fewer than 2 billion records in a source");
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
@@ -931,7 +975,7 @@ fn bin_run(run: &mut [Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>]) -> Bi
         }
     }
     // (The bins have the hashes now: only the flags stay.)
-    for (h, _, _) in run.iter_mut().flatten() {
+    for (h, _, _, _) in run.iter_mut().flatten() {
         h.0.hashes = Vec::new();
         h.1.hashes = Vec::new();
     }
@@ -1474,14 +1518,21 @@ fn number(
     let batches: Vec<(Vec<Option<Result<HashedSource, String>>>, Bins)> =
         turbonop_par::map_balanced(&batch_ids, 1, |&b| {
             let range = b * per..sources.len().min((b + 1) * per);
-            let mut hashed: Vec<Option<Result<HashedSource, String>>> = range
-                .map(|s| pre[s].is_none().then(|| hash_source(sources[s], kind)))
-                .collect();
+            let (mut hashed, globals): (Vec<Option<Result<HashedSource, String>>>, Vec<_>) = range
+                .map(|s| match pre[s] {
+                    None => {
+                        let (h, global) = hash_source_deferred(sources[s], kind);
+                        (Some(h), global)
+                    }
+                    Some(_) => (None, None),
+                })
+                .unzip();
             let none = NO_FIXED;
-            let mut run: Vec<Option<(&mut HashedSource, &[Vec<u32>; 2], usize)>> = hashed
+            let mut run: Vec<Option<RunSource<'_>>> = hashed
                 .iter_mut()
-                .map(|h| match h {
-                    Some(Ok(h)) => Some((h, &none, 0)),
+                .zip(globals)
+                .map(|(h, global)| match h {
+                    Some(Ok(h)) => Some((h, &none, 0, global)),
                     _ => None,
                 })
                 .collect();

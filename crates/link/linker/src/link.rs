@@ -1355,8 +1355,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             written.set_guid(guid);
                         }
                         let len = written.len();
-                        let result = crate::output::write_by(&pdb_path, len, &mut |views| {
-                            written.write_into(views);
+                        // (By parts, unbuffered; where that can't be, through
+                        // a mapping.)
+                        let result = write_pdb_by_parts(&pdb_path, written).or_else(|_| {
+                            crate::output::write_by(&pdb_path, len, &mut |views| {
+                                written.write_into(views);
+                            })
                         });
                         if !resolved.config.repro
                             && let Some(at) = guid_at
@@ -1790,4 +1794,43 @@ fn pdb_page_size(path: &std::path::Path) -> Option<u32> {
         .read_exact(&mut header)
         .ok()?;
     turbonop_core::u32_le_at(&header, 32)
+}
+
+/// Writes the PDB `written` to `path` by parts, unbuffered (see
+/// [`crate::output::PartWriter`]): its content's GUID, unless it was given
+/// one, from the parts' hashes as they are written, and the parts it is in
+/// written again.
+fn write_pdb_by_parts(
+    path: &std::path::Path,
+    written: &mut turbonop_pdb_write::Written,
+) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use turbonop_pdb_write::{PART, part_hash};
+    let writer = crate::output::PartWriter::create(path, written.len(), PART)?;
+    let content = written.guid_from_content();
+    let mut written_all = || -> std::io::Result<()> {
+        let filler = written.filler();
+        let hashes: Vec<AtomicU64> = (0..filler.parts()).map(|_| AtomicU64::new(0)).collect();
+        writer.write(None, &|i, dst| {
+            filler.fill(i, dst);
+            if content {
+                hashes[i].store(part_hash(i, dst), Ordering::Relaxed);
+            }
+        })?;
+        drop(filler);
+        if content {
+            let hashes: Vec<u64> = hashes.into_iter().map(AtomicU64::into_inner).collect();
+            let again = written.set_content_guid(&hashes);
+            let filler = written.filler();
+            writer.write(Some(&again), &|i, dst| filler.fill(i, dst))?;
+        }
+        Ok(())
+    };
+    match written_all() {
+        Ok(()) => writer.finish(),
+        Err(e) => {
+            writer.abandon();
+            Err(e)
+        }
+    }
 }

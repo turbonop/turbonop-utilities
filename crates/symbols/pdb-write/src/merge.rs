@@ -1172,7 +1172,11 @@ fn number(
     // slot each entry found (so that no hash is looked up again).
     let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
         let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
-        let mut map = HashMap::with_capacity_and_hasher(n, Default::default());
+        // (Room for a quarter of them: the unique ones, as links' records
+        // repeat (chrome.dll's: 24.1 of 87.3 million). A table's inserts
+        // touch all its pages: one made for every record, four times the
+        // faults; it grows, if they repeat less.)
+        let mut map = HashMap::with_capacity_and_hasher(n / 4, Default::default());
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);

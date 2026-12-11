@@ -2715,7 +2715,7 @@ pub fn resolve_with(
         };
         Ok((opened, input))
     });
-    times.push(("    of which: objects read", lap.elapsed()));
+    let objects_read = lap.elapsed();
     // (Room for the objects' names at once, rather than growing to it: a
     // bound, from their external symbols, that touches no memory.)
     let externals: usize = read
@@ -2845,6 +2845,7 @@ pub fn resolve_with(
         return None;
     }
     times.push(("  inputs (objects read, added)", lap.elapsed()));
+    times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
     let cmdline_defaults = l.config.default_libs.clone();
     for lib in &cmdline_defaults {

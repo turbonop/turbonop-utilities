@@ -118,8 +118,8 @@ impl ModuleStream {
         let mut refs: Vec<Ref> = Vec::new();
         // (The records grow only by their padding, a few by more.)
         self.started().reserve(data.len());
-        // (Each record's copy, in one buffer.)
-        let mut rec: Vec<u8> = Vec::with_capacity(256);
+        // (Each record copied to the stream's end and changed there: those
+        // that go to the globals alone taken back off.)
         while at + 4 <= data.len() {
             let len = usize::from(u16_at(data, at));
             let end = (at + 2 + len).min(data.len());
@@ -127,31 +127,34 @@ impl ModuleStream {
                 break;
             }
             let kind = u16_at(data, at + 2);
-            rec.clear();
-            rec.extend_from_slice(&data[at..end]);
-            patch(at, &mut rec);
+            let start = self.symbols.len();
+            let offset = u32::try_from(start).expect("a module under 4 GB");
+            self.symbols.extend_from_slice(&data[at..end]);
+            patch(at, &mut self.symbols[start..]);
             at = end;
             // Renumbered.
             refs.clear();
             // (A kind whose layout isn't known is kept as it was.)
-            if symbol_refs::refs(kind, &rec[4..], &mut refs).is_err()
+            if symbol_refs::refs(kind, &self.symbols[start + 4..], &mut refs).is_err()
                 && !self.unknown_kinds.contains(&kind)
             {
                 self.unknown_kinds.push(kind);
             }
             for r in &refs {
-                let o = 4 + r.offset as usize;
-                let ti = u32::from_le_bytes([rec[o], rec[o + 1], rec[o + 2], rec[o + 3]]);
-                put32(&mut rec, o, map(ti, r.id));
+                let o = start + 4 + r.offset as usize;
+                let s = &self.symbols;
+                let ti = u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
+                put32(&mut self.symbols, o, map(ti, r.id));
             }
             // An old object's records with length-prefixed names (an
             // import library's descriptor objects': C11's S_OBJNAME_ST and
             // S_COMPILE2_ST) become those with NUL-terminated ones, as
             // link.exe writes them.
-            let kind = match st_to_sz(kind, &rec) {
+            let kind = match st_to_sz(kind, &self.symbols[start..]) {
                 Some(r) => {
-                    rec = r;
-                    u16::from_le_bytes([rec[2], rec[3]])
+                    self.symbols.truncate(start);
+                    self.symbols.extend_from_slice(&r);
+                    u16_at(&self.symbols, start + 2)
                 }
                 None => kind,
             };
@@ -159,53 +162,63 @@ impl ModuleStream {
             // by its type, and S_PROC_ID_END an S_END, as link.exe writes
             // them (DIA reads only those).
             let kind = match kind {
-                S_GPROC32_ID | S_LPROC32_ID | S_LPROC32_DPC_ID if rec.len() >= 32 => {
-                    let id = u32::from_le_bytes([rec[28], rec[29], rec[30], rec[31]]);
-                    put32(&mut rec, 28, func_type(id));
+                S_GPROC32_ID | S_LPROC32_ID | S_LPROC32_DPC_ID
+                    if self.symbols.len() - start >= 32 =>
+                {
+                    let id = u32::from_le_bytes(
+                        self.symbols[start + 28..start + 32].try_into().expect("4"),
+                    );
+                    put32(&mut self.symbols, start + 28, func_type(id));
                     let k = match kind {
                         S_GPROC32_ID => S_GPROC32,
                         S_LPROC32_ID => S_LPROC32,
                         _ => S_LPROC32_DPC,
                     };
-                    rec[2..4].copy_from_slice(&k.to_le_bytes());
+                    self.symbols[start + 2..start + 4].copy_from_slice(&k.to_le_bytes());
                     k
                 }
                 S_PROC_ID_END => {
-                    rec[2..4].copy_from_slice(&S_END.to_le_bytes());
+                    self.symbols[start + 2..start + 4].copy_from_slice(&S_END.to_le_bytes());
                     S_END
                 }
                 k => k,
             };
             // Aligned to 4, the length with it.
-            let n = rec.len().next_multiple_of(4);
-            rec.resize(n, 0);
+            let n = (self.symbols.len() - start).next_multiple_of(4);
+            self.symbols.resize(start + n, 0);
             let l = u16::try_from(n - 2).expect("a record under 64 KB");
-            rec[..2].copy_from_slice(&l.to_le_bytes());
+            self.symbols[start..start + 2].copy_from_slice(&l.to_le_bytes());
             let depth = self.scopes.len();
+            let rec = start..start + n;
             match kind {
-                S_GDATA32 | S_GTHREAD32 | S_PROCREF | S_LPROCREF | S_DATAREF if depth == 0 => {
-                    self.globals.extend_from_slice(&rec);
+                S_GDATA32 | S_GTHREAD32 | S_PROCREF | S_LPROCREF | S_DATAREF | S_CONSTANT
+                    if depth == 0 =>
+                {
+                    self.globals.extend_from_slice(&self.symbols[rec]);
+                    self.symbols.truncate(start);
                     continue;
                 }
                 S_UDT if depth == 0 => {
-                    if typedef_kept(&rec) {
-                        self.globals.extend_from_slice(&rec);
+                    if typedef_kept(&self.symbols[rec.clone()]) {
+                        self.globals.extend_from_slice(&self.symbols[rec]);
                     }
+                    self.symbols.truncate(start);
                     continue;
                 }
-                S_CONSTANT if depth == 0 => {
-                    self.globals.extend_from_slice(&rec);
-                    continue;
+                S_LDATA32 | S_LTHREAD32 if depth == 0 => {
+                    self.globals.extend_from_slice(&self.symbols[rec.clone()]);
                 }
-                S_LDATA32 | S_LTHREAD32 if depth == 0 => self.globals.extend_from_slice(&rec),
                 _ => {}
             }
-            let offset = self.next();
-            if opens_scope(kind) && rec.len() >= 12 {
-                put32(&mut rec, 4, self.scopes.last().copied().unwrap_or(0));
-                put32(&mut rec, 8, 0);
-                if has_next(kind) && rec.len() >= 16 {
-                    put32(&mut rec, 12, 0);
+            if opens_scope(kind) && n >= 12 {
+                put32(
+                    &mut self.symbols,
+                    start + 4,
+                    self.scopes.last().copied().unwrap_or(0),
+                );
+                put32(&mut self.symbols, start + 8, 0);
+                if has_next(kind) && n >= 16 {
+                    put32(&mut self.symbols, start + 12, 0);
                 }
                 if depth == 0
                     && matches!(
@@ -218,8 +231,8 @@ impl ModuleStream {
                             | S_LPROC32_DPC_ID
                     )
                 {
-                    self.globals
-                        .extend_from_slice(&procref(&rec, kind, offset, module));
+                    let r = procref(&self.symbols[rec], kind, offset, module);
+                    self.globals.extend_from_slice(&r);
                 }
                 self.scopes.push(offset);
             } else if closes_scope(kind)
@@ -227,10 +240,9 @@ impl ModuleStream {
             {
                 put32(&mut self.symbols, open as usize + 8, offset);
             }
-            if kind == S_FILESTATIC && rec.len() >= 12 {
+            if kind == S_FILESTATIC && n >= 12 {
                 self.file_statics.push(offset);
             }
-            self.symbols.extend_from_slice(&rec);
         }
     }
 

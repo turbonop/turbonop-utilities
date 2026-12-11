@@ -776,21 +776,9 @@ impl Linker {
     /// messages), with its section's characteristics, as link.exe 14.52's.
     /// (Alignment and the COMDAT, info and remove flags don't count.)
     fn section_attributes_said(&mut self, object: &Object, name: &str) {
-        const IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
-        // (Each name and attributes once: an object has thousands of
-        // sections, of a few names.)
-        let mut seen: Vec<(&[u8], u32)> = Vec::new();
-        for s in &object.sections {
-            if s.characteristics & 0x800 != 0 {
-                continue;
-            }
-            let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
-            let attributes = s.characteristics & !IGNORED;
-            // (The attributes compared first: they differ more cheaply.)
-            if seen.iter().any(|&(b, a)| a == attributes && b == base) {
-                continue;
-            }
-            seen.push((base, attributes));
+        // (Each name and attributes once, found as the object was read: an
+        // object has thousands of sections, of a few names.)
+        for &(base, attributes, characteristics) in &object.section_kinds {
             let known = match self.section_attributes.get_mut(base) {
                 Some(k) => k,
                 None => self.section_attributes.entry(base.to_vec()).or_default(),
@@ -807,7 +795,7 @@ impl Linker {
                         format!(
                             "multiple '{}' sections found with different attributes ({:08X})",
                             String::from_utf8_lossy(base),
-                            s.characteristics
+                            characteristics
                         ),
                     )
                     .about(name),
@@ -916,7 +904,11 @@ impl Linker {
                     if !s.is_external() {
                         continue;
                     }
-                    if let SymbolKind::Defined { .. } = s.kind {
+                    // (An import library's descriptor objects' names start
+                    // `__` or 0x7F: other names aren't compared.)
+                    if let SymbolKind::Defined { .. } = s.kind
+                        && matches!(s.name.first(), Some(b'_' | 0x7f))
+                    {
                         if let Some(x) = s.name.strip_prefix(b"__IMPORT_DESCRIPTOR_") {
                             idata = Some(IdataPiece::Descriptor(x.to_vec()));
                         } else if s.name == b"__NULL_IMPORT_DESCRIPTOR" {

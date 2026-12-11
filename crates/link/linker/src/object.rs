@@ -179,7 +179,17 @@ pub struct Object {
     /// `@comp.id`'s value: the tool that made the object (its product
     /// in the high 16 bits, its build in the low), for the Rich header.
     pub comp_id: Option<u32>,
+    /// Each name (without its `$` suffix) and attributes its sections have
+    /// (but those LNK4078 ignores: [`SECTION_ATTRIBUTES_IGNORED`]), once,
+    /// in order, with the characteristics of the first section of them;
+    /// not a `.drectve`'s or other `LNK_INFO` section's. Worked out as the
+    /// object is read, for LNK4078.
+    pub section_kinds: Vec<(&'static [u8], u32, u32)>,
 }
+
+/// The characteristics LNK4078 doesn't compare: alignment, `LNK_COMDAT`,
+/// `LNK_INFO`, `LNK_REMOVE`.
+pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
 
 /// An object that can't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +381,21 @@ impl Object {
             .filter(|s| s.is_external())
             .map(|s| turbonop_hash::name_hash(s.name))
             .collect();
+        let mut section_kinds: Vec<(&'static [u8], u32, u32)> = Vec::new();
+        for s in &sections {
+            if s.characteristics & 0x800 != 0 {
+                continue;
+            }
+            let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
+            let attributes = s.characteristics & !SECTION_ATTRIBUTES_IGNORED;
+            // (The attributes compared first: they differ more cheaply.)
+            if !section_kinds
+                .iter()
+                .any(|&(b, a, _)| a == attributes && b == base)
+            {
+                section_kinds.push((base, attributes, s.characteristics));
+            }
+        }
         Ok(Object {
             machine: file.machine(),
             sections,
@@ -380,6 +405,7 @@ impl Object {
             directives,
             feat_00,
             comp_id,
+            section_kinds,
         })
     }
 }

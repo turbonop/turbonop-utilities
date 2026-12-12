@@ -1599,8 +1599,7 @@ fn index_refs(
     data: &[u8],
     map: &IndexMap,
     refs: &mut Vec<turbonop_codeview::type_refs::Ref>,
-    types: &mut Vec<u32>,
-    ids: &mut Vec<u32>,
+    found: &mut dyn FnMut(u32, bool),
 ) {
     match kind {
         sub::SYMBOLS => {
@@ -1624,8 +1623,7 @@ fn index_refs(
                     if ti < 0x1000 {
                         continue;
                     }
-                    let g = map.map(ti, r.id);
-                    if r.id { ids.push(g) } else { types.push(g) }
+                    found(map.map(ti, r.id), r.id);
                 }
                 at = end;
             }
@@ -1636,7 +1634,7 @@ fn index_refs(
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
                 if ti >= 0x1000 {
-                    ids.push(map.map(ti, true));
+                    found(map.map(ti, true), true);
                 }
                 at += 12;
                 if extra && at + 4 <= data.len() {
@@ -2142,21 +2140,22 @@ pub fn build(
     // (And, as link.exe keeps them, the types of what /OPT:REF or /OPT:ICF
     // left out: the symbols of a COMDAT that won but isn't in the image
     // name types the PDB keeps, though its symbols aren't in its module.)
-    let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
+    // (Each index claimed as it's found: only its first finding kept.)
+    let roots = |maps: &[IndexMap], claim: &merge::Claim| -> Vec<Vec<(bool, u32)>> {
         let none = IndexMap::default();
         turbonop_par::map_balanced(&files, 1, |&f| {
-            let mut t = Vec::new();
-            let mut i = Vec::new();
+            let mut claimed = Vec::new();
             let Some(d) = debug[f].as_ref() else {
-                return (t, i);
+                return claimed;
             };
+            let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
             let map = match types[f] {
                 Types::Source(s) | Types::Server(s) => &maps[s],
                 Types::None => &none,
             };
             let mut refs = Vec::new();
             for (kind, data) in d.subs() {
-                index_refs(kind, data, map, &mut refs, &mut t, &mut i);
+                index_refs(kind, data, map, &mut refs, &mut found);
             }
             if let FileKind::Object { object, kept, .. } = &r.files[f].kind {
                 let chunks = &l.section_chunks[f];
@@ -2173,11 +2172,11 @@ pub fn build(
                     }
                     // (Not relocated: only their index fields are read.)
                     for (kind, range) in subsections(sec.data) {
-                        index_refs(kind, &sec.data[range], map, &mut refs, &mut t, &mut i);
+                        index_refs(kind, &sec.data[range], map, &mut refs, &mut found);
                     }
                 }
             }
-            (t, i)
+            claimed
         })
     };
     // (In the incremental layout, nothing is pruned: every record is kept,
@@ -2185,7 +2184,7 @@ pub fn build(
     let mut merged = if incremental {
         prepared.finish_all()
     } else {
-        prepared.finish(roots)
+        prepared.finish_claiming(roots)
     };
     lap("merge");
     // (Each record's hash, for the next incremental link's merge; else

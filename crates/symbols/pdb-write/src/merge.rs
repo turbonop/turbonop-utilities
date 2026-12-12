@@ -1945,6 +1945,37 @@ fn number(
     (ty, id, maps, hashes, base)
 }
 
+/// What a merge's roots reach from: each record (a winner, types' and
+/// ids' apart) claimed once, by whichever finding comes first
+/// ([`Prepared::finish_claiming`]).
+pub struct Claim {
+    /// Each type winner's, each id winner's: whether it is claimed.
+    seen: [Vec<std::sync::atomic::AtomicBool>; 2],
+    /// How many types and ids a known table has (written already: never
+    /// claimed).
+    base: [u32; 2],
+}
+
+impl Claim {
+    /// The record a merged index `ti` (an id's if `id`) names, if this is
+    /// its first claim: (whether it is an id, its winner); `None` if
+    /// claimed already, or not a merged record's.
+    pub fn claim(&self, ti: u32, id: bool) -> Option<(bool, u32)> {
+        let g = ti.checked_sub(0x1000 + self.base[usize::from(id)])?;
+        self.claim_winner(id, g).then_some((id, g))
+    }
+
+    /// Whether winner `g` (of the ids if `id`) is claimed now, by this.
+    fn claim_winner(&self, id: bool, g: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        // (Read first: most are claimed already, and a read leaves the
+        // line shared where a swap takes it.)
+        self.seen[usize::from(id)]
+            .get(g as usize)
+            .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
+    }
+}
+
 impl Prepared<'_, '_> {
     /// Each source's map (its records' indices before what nothing refers
     /// to is left out).
@@ -1967,6 +1998,26 @@ impl Prepared<'_, '_> {
     }
 
     pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
+        self.finish_claiming(|maps, claim| {
+            roots(maps)
+                .iter()
+                .map(|(types, ids)| {
+                    let types = types.iter().filter_map(|&t| claim.claim(t, false));
+                    let ids = ids.iter().filter_map(|&t| claim.claim(t, true));
+                    types.chain(ids).collect()
+                })
+                .collect()
+        })
+    }
+
+    /// [`Prepared::finish`], the roots claimed as they're found: `roots`
+    /// gives each index it finds to `claim` ([`Claim::claim`]) and keeps
+    /// only what that gives back (an index's first finding: the rest,
+    /// millions in a link, need never be held).
+    pub fn finish_claiming(
+        self,
+        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
+    ) -> Merged {
         self.finish_with(Some(roots))
     }
 
@@ -1975,12 +2026,12 @@ impl Prepared<'_, '_> {
     /// roots, without walking them (an incremental link's, whose records
     /// keep their indices from one link to the next).
     pub fn finish_all(self) -> Merged {
-        self.finish_with(None::<fn(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>>)
+        self.finish_with(None::<fn(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>)
     }
 
     fn finish_with(
         self,
-        roots: Option<impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>>,
+        roots: Option<impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>,
     ) -> Merged {
         let Prepared {
             sources: held,
@@ -2058,38 +2109,28 @@ impl Prepared<'_, '_> {
             // is walked once, however many forward references name it.)
             // (Found ahead, while the image was laid out, if they were:
             // [`Prepared::find_definitions`].)
+            // Everything the roots reach, by whichever thread is free (the result
+            // is the same in any order): each record claimed once.
+            let claims = Claim {
+                seen: [
+                    (0..ty.len()).map(|_| AtomicBool::new(false)).collect(),
+                    (0..id.len()).map(|_| AtomicBool::new(false)).collect(),
+                ],
+                base,
+            };
+            let claim = |(is_id, g): (bool, u32)| claims.claim_winner(is_id, g);
             let (defs, found) = match definitions {
-                Some(defs) => (defs, roots(&maps)),
-                None => turbonop_par::join(|| find_definitions(&sources, &ty), || roots(&maps)),
+                Some(defs) => (defs, roots(&maps, &claims)),
+                None => turbonop_par::join(
+                    || find_definitions(&sources, &ty),
+                    || roots(&maps, &claims),
+                ),
             };
             lap("reach: definitions");
-            // Everything the roots reach, by whichever thread is free (the result
-            // is the same in any order).
-            let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
-            let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
-            let claim = |(is_id, g): (bool, u32)| {
-                let seen = if is_id { &seen_i } else { &seen_t };
-                // (Read first: most are claimed already, and a read leaves
-                // the line shared where a swap takes it.)
-                seen.get(g as usize)
-                    .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
-            };
-            // (Each part's roots claimed at once: those claimed first start the
-            // walk; the rest are duplicates, of which there are millions.)
-            let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
-                types
-                    .iter()
-                    .filter(|&&t| t >= 0x1000 + base[0])
-                    .map(|&t| (false, t - 0x1000 - base[0]))
-                    .chain(
-                        ids.iter()
-                            .filter(|&&t| t >= 0x1000 + base[1])
-                            .map(|&t| (true, t - 0x1000 - base[1])),
-                    )
-                    .filter(|&x| claim(x))
-                    .collect::<Vec<_>>()
-            })
-            .concat();
+            // (Each part's roots claimed as they were found: those claimed
+            // first start the walk; the rest were duplicates, of which
+            // there are millions.)
+            let roots: Vec<(bool, u32)> = found.concat();
             drop(found);
             let parallel = ty.len() + id.len() >= 4096;
             turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
@@ -2127,9 +2168,10 @@ impl Prepared<'_, '_> {
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).
+            let [seen_t, seen_i] = &claims.seen;
             let keep_t = kept(&ty, false, &|g| seen_t[g].load(Ordering::Relaxed));
             let keep_i = kept(&id, true, &|g| seen_i[g].load(Ordering::Relaxed));
-            drop((seen_t, seen_i));
+            drop(claims);
             lap("reach: walk");
             (keep_t, keep_i)
         } else {

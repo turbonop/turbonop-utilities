@@ -1808,8 +1808,21 @@ fn number(
                         &ats[at[1]..at[1] + b.len() - skip[1]],
                     ];
                     let s32 = u32::try_from(s).expect("few sources");
-                    let mut types: Vec<Winner> = Vec::new();
-                    let mut ids: Vec<Winner> = Vec::new();
+                    // (Counted first: each list made at its size, not grown.)
+                    let mut n_ids = 0usize;
+                    let mut n = 0usize;
+                    for (t, list) in lists.iter().enumerate() {
+                        let first = skip[t];
+                        let t = u8::try_from(t).expect("two tables");
+                        for (i, &(k, _)) in list.iter().enumerate() {
+                            if k != u32::MAX {
+                                n += 1;
+                                n_ids += usize::from(is_id(&(s32, t, crate::n32(first + i))));
+                            }
+                        }
+                    }
+                    let mut types: Vec<Winner> = Vec::with_capacity(n - n_ids);
+                    let mut ids: Vec<Winner> = Vec::with_capacity(n_ids);
                     for (t, list) in lists.iter().enumerate() {
                         let first = skip[t];
                         let t = u8::try_from(t).expect("two tables");

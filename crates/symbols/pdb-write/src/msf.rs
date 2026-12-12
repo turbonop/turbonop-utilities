@@ -35,13 +35,37 @@ fn is_fpm(block: u32, bs: u32) -> bool {
     m == 1 || m == 2
 }
 
+/// The `i`th of the blocks a stream may have (from 0): the file's blocks
+/// but the superblock and the free block maps', in order (3, 4, ...,
+/// `bs`, `bs + 3`, ...).
+pub fn data_block(block_size: u32, i: u32) -> u32 {
+    let per = block_size - 2;
+    (i / per) * block_size + 3 + i % per
+}
+
+/// A stream written ahead of the rest of its file ([`crate::Ahead`]): its
+/// length, and its blocks, the [`data_block`]s from `first`, as many as
+/// it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub first: u32,
+    pub len: usize,
+}
+
+impl Placed {
+    /// How many blocks it has.
+    pub fn block_count(&self, block_size: u32) -> u32 {
+        crate::n32(self.len.div_ceil(block_size as usize))
+    }
+}
+
 /// A stream's bytes: pieces, one after another (a stream's header and its
 /// records, say, without copying them together first).
 pub type Pieces<'a> = Vec<&'a [u8]>;
 
 /// Copies the bytes of `pieces` from `at` into `dst`, as many as it
 /// holds (`starts`: where each piece starts in the stream).
-fn copy_from(pieces: &[&[u8]], starts: &[usize], mut at: usize, dst: &mut [u8]) {
+pub(crate) fn copy_from(pieces: &[&[u8]], starts: &[usize], mut at: usize, dst: &mut [u8]) {
     let mut k = starts.partition_point(|&s| s <= at).saturating_sub(1);
     let mut done = 0;
     while done < dst.len() && k < pieces.len() {
@@ -70,6 +94,8 @@ enum Block {
     Directory(usize),
     /// The directory's block map.
     Map,
+    /// A stream's block written already ([`Placed`]): left as it is.
+    Ahead,
 }
 
 /// The MSF file for streams of given lengths: where each block goes, the
@@ -92,8 +118,23 @@ impl Plan {
     /// larger for files over 4 GB of blocks... the directory's block map
     /// must fit one block).
     pub fn new(lens: &[usize], block_size: u32) -> Result<Plan, TooLarge> {
+        Plan::with_placed(lens, &[], 0, block_size)
+    }
+
+    /// [`Plan::new`], some streams written already (`placed`, by stream:
+    /// those `Some`), in the first `used` data blocks ([`data_block`]):
+    /// the others' blocks after them.
+    pub fn with_placed(
+        lens: &[usize],
+        placed: &[Option<Placed>],
+        used: u32,
+        block_size: u32,
+    ) -> Result<Plan, TooLarge> {
         let bs = block_size;
-        let mut next = 3u32;
+        if bs < 3 {
+            return Err(TooLarge(format!("a block size of {bs}")));
+        }
+        let mut next = data_block(bs, used);
         let mut alloc = |n: usize| -> Vec<u32> {
             let mut v = Vec::with_capacity(n);
             while v.len() < n {
@@ -105,7 +146,16 @@ impl Plan {
             v
         };
         let per = |len: usize| len.div_ceil(bs as usize);
-        let stream_blocks: Vec<Vec<u32>> = lens.iter().map(|&len| alloc(per(len))).collect();
+        let stream_blocks: Vec<Vec<u32>> = lens
+            .iter()
+            .enumerate()
+            .map(|(s, &len)| match placed.get(s).copied().flatten() {
+                Some(p) => (p.first..p.first + p.block_count(bs))
+                    .map(|i| data_block(bs, i))
+                    .collect(),
+                None => alloc(per(len)),
+            })
+            .collect();
         let total_blocks: usize = stream_blocks.iter().map(Vec::len).sum();
         let mut directory = Vec::with_capacity(4 + 4 * lens.len() + 4 * total_blocks);
         let n = u32::try_from(lens.len()).map_err(|_| TooLarge("too many streams".into()))?;
@@ -138,8 +188,13 @@ impl Plan {
             }
         }
         for (s, bl) in stream_blocks.iter().enumerate() {
+            let ahead = placed.get(s).copied().flatten().is_some();
             for (i, &b) in bl.iter().enumerate() {
-                blocks[b as usize] = Block::Stream(crate::n32(s), i * bs as usize);
+                blocks[b as usize] = if ahead {
+                    Block::Ahead
+                } else {
+                    Block::Stream(crate::n32(s), i * bs as usize)
+                };
             }
         }
         for (i, &b) in dir_blocks.iter().enumerate() {
@@ -168,9 +223,30 @@ impl Plan {
         self.blocks.len() * self.block_size as usize
     }
 
+    /// The block size.
+    pub fn block_size(&self) -> u32 {
+        self.block_size
+    }
+
     /// Where each stream went.
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// The runs of blocks (first, count) not written already: every block
+    /// but those of streams placed ahead.
+    pub fn unwritten_runs(&self) -> Vec<(usize, usize)> {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (b, what) in self.blocks.iter().enumerate() {
+            if matches!(what, Block::Ahead) {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((first, n)) if *first + *n == b => *n += 1,
+                _ => runs.push((b, 1)),
+            }
+        }
+        runs
     }
 
     /// Writes the file's bytes from `offset` (a multiple of the block size)
@@ -239,6 +315,7 @@ impl Plan {
                     dst[..self.map.len()].copy_from_slice(&self.map);
                     self.map.len()
                 }
+                Block::Ahead => continue,
             };
             dst[n..].fill(0);
         }

@@ -256,16 +256,16 @@ impl Object {
             .symbols()
             .map_err(|_| bad("symbol table"))?
             .unwrap_or_default();
-        let mut symbols = vec![
-            Symbol {
-                name: b"",
-                kind: SymbolKind::Aux,
-                ty: 0,
-                class: StorageClass::NULL,
-                aux: 0,
-            };
-            table.len()
-        ];
+        // (Each written once, in order: an auxiliary record's in its place,
+        // as it's passed.)
+        const AUX: Symbol = Symbol {
+            name: b"",
+            kind: SymbolKind::Aux,
+            ty: 0,
+            class: StorageClass::NULL,
+            aux: 0,
+        };
+        let mut symbols = Vec::with_capacity(table.len());
         let mut comdat_leaders = vec![u32::MAX; sections.len()];
         // Sections whose definition has been seen, and whose leader not yet.
         let mut awaiting_leader = vec![false; sections.len()];
@@ -368,14 +368,16 @@ impl Object {
                 awaiting_leader[section as usize] = false;
                 comdat_leaders[section as usize] = u32::try_from(index).unwrap_or(u32::MAX);
             }
-            symbols[index] = Symbol {
+            symbols.resize(index, AUX);
+            symbols.push(Symbol {
                 name,
                 kind,
                 ty: s.kind,
                 class: s.storage_class,
                 aux: u8::try_from(s.aux_count()).unwrap_or(u8::MAX),
-            };
+            });
         }
+        symbols.resize(table.len(), AUX);
         let hashes = symbols
             .iter()
             .filter(|s| s.is_external())

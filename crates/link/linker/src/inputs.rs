@@ -58,6 +58,7 @@ pub unsafe fn give_back_early() {
 #[allow(unsafe_code, reason = "the inputs' mappings given up at the end")]
 pub fn exit_given_back(code: i32, mark: &[u8]) -> ! {
     use std::io::Write;
+    turbonop_global_alloc::memstat::dump();
     quiesce();
     // SAFETY: the link is over: `run` returned (every frame that read an
     // input gone), the threads that read inputs joined (`quiesce`; a

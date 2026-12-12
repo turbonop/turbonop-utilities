@@ -71,10 +71,14 @@ type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 /// (`relocated`: its bytes, and patches that relocate them), and their
 /// subsections; and its kept `.debug$F` sections' FPO records (x86's),
 /// relocated.
+/// (With `later` (object `f`'s), its `.debug$S` sections' patches are
+/// made once its module is built ([`ObjectDebug::relocated`]), not held
+/// for every object at once: chrome.dll's are 0.7 GB.)
 fn object_debug(
     object: &Object,
     placed: &dyn Fn(usize) -> bool,
     relocated: &Relocated<'_>,
+    later: Option<u32>,
 ) -> ObjectDebug {
     let mut subs = Vec::new();
     let mut sections = Vec::new();
@@ -95,10 +99,14 @@ fn object_debug(
             // (The subsections are ranges of it, not copies; relocations
             // change none of their kinds or lengths.)
             let first = crate::n32(patches.len());
-            let data = relocated(s, &mut patches);
+            let data = match later {
+                Some(_) => Cow::Borrowed(object.sections[s].data),
+                None => relocated(s, &mut patches),
+            };
             let at = sections.len();
             subs.extend(subsections(&data).map(|(kind, range)| (kind, at, range)));
-            sections.push((data, first..crate::n32(patches.len())));
+            let origin = later.map(|f| (f, crate::n32(s)));
+            sections.push((data, first..crate::n32(patches.len()), origin));
         }
     }
     ObjectDebug {
@@ -872,9 +880,12 @@ fn module_built_in(
 
 /// What one object gives the PDB, read in parallel: its subsections, and
 /// the patches that relocate them.
+#[derive(Clone)]
 struct ObjectDebug {
-    /// The sections: each its bytes and its patches' run of `patches`.
-    sections: Vec<(Cow<'static, [u8]>, std::ops::Range<u32>)>,
+    /// The sections: each its bytes, its patches' run of `patches`, and
+    /// (if its patches are made later) its object and its index there.
+    #[allow(clippy::type_complexity)]
+    sections: Vec<(Cow<'static, [u8]>, std::ops::Range<u32>, Option<(u32, u32)>)>,
     /// The patches that relocate the sections, one run for each.
     patches: Vec<Patch>,
     /// Each subsection: its kind, its section, where it is in that.
@@ -886,11 +897,39 @@ struct ObjectDebug {
 impl ObjectDebug {
     /// Section `s`: its bytes, and the patches that relocate them.
     fn section(&self, s: usize) -> (&[u8], PatchList<'_>) {
-        let (data, run) = &self.sections[s];
+        let (data, run, _) = &self.sections[s];
         (
             data,
             PatchList(&self.patches[run.start as usize..run.end as usize]),
         )
+    }
+
+    /// It with its sections' patches made (`patches_into(f, s, list)`: the
+    /// patches of object `f`'s section `s`, added to `list`), where
+    /// [`object_debug`] left them for later.
+    fn relocated(&self, patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>)) -> Cow<'_, ObjectDebug> {
+        if self.sections.iter().all(|x| x.2.is_none()) {
+            return Cow::Borrowed(self);
+        }
+        let mut patches = self.patches.clone();
+        let sections = self
+            .sections
+            .iter()
+            .map(|(data, run, origin)| match *origin {
+                Some((f, s)) => {
+                    let first = crate::n32(patches.len());
+                    patches_into(f, s, &mut patches);
+                    (data.clone(), first..crate::n32(patches.len()), None)
+                }
+                None => (data.clone(), run.clone(), None),
+            })
+            .collect();
+        Cow::Owned(ObjectDebug {
+            sections,
+            patches,
+            subsections: self.subsections.clone(),
+            fpo: Vec::new(),
+        })
     }
 
     /// The subsections, in order: (kind, data), not relocated (their
@@ -2225,8 +2264,22 @@ pub fn build(
         }
         last = std::time::Instant::now();
     };
-    // 1. Each object's debug sections, and the patches that relocate them,
-    // in parallel.
+    // (The patches that relocate object `f`'s section `s`.)
+    let patches_into = |f: u32, s: u32, patches: &mut Vec<Patch>| {
+        let first = patches.len();
+        image.relocation_patches_into(f, s, patches);
+        // (Checked, in a debug build: the patches relocate it as
+        // `relocated` does.)
+        if cfg!(debug_assertions)
+            && let FileKind::Object { object, .. } = &r.files[f as usize].kind
+        {
+            let mut patched = object.sections[s as usize].data.to_vec();
+            PatchList(&patches[first..]).apply(0, &mut patched);
+            assert_eq!(patched, image.relocated(f, s));
+        }
+    };
+    // 1. Each object's debug sections (their patches made as each module
+    // is built), in parallel.
     let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
         let FileKind::Object { object, .. } = &r.files[f].kind else {
             return None;
@@ -2239,21 +2292,10 @@ pub fn build(
             object,
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
             &|s, patches| {
-                let FileKind::Object { object, .. } = &r.files[f].kind else {
-                    return Cow::Borrowed(&[][..]);
-                };
-                let data = object.sections[s].data;
-                let first = patches.len();
-                image.relocation_patches_into(crate::n32(f), crate::n32(s), patches);
-                // (Checked, in a debug build: the patches relocate it as
-                // `relocated` does.)
-                if cfg!(debug_assertions) {
-                    let mut patched = data.to_vec();
-                    PatchList(&patches[first..]).apply(0, &mut patched);
-                    assert_eq!(patched, image.relocated(crate::n32(f), crate::n32(s)));
-                }
-                Cow::Borrowed(data)
+                patches_into(crate::n32(f), crate::n32(s), patches);
+                Cow::Borrowed(object.sections[s].data)
             },
+            Some(crate::n32(f)),
         ))
     });
 
@@ -2337,7 +2379,14 @@ pub fn build(
                     .into_iter()
                     .map(|(k, s, r)| (k, s + base, r)),
             );
-            d.sections.extend(more.sections);
+            // (Their patches' runs, after the lead's.)
+            let at = crate::n32(d.patches.len());
+            d.sections.extend(
+                more.sections
+                    .into_iter()
+                    .map(|(data, run, origin)| (data, run.start + at..run.end + at, origin)),
+            );
+            d.patches.extend(more.patches);
         }
     }
     // The merge keeps only what the image's symbols refer to (as link.exe
@@ -2579,8 +2628,8 @@ pub fn build(
                 in_gsi,
             });
         }
-        let d = debug[f].as_ref()?;
-        Some(module_built(d, map_of(f), &func_type, m, &|g| {
+        let d = debug[f].as_ref()?.relocated(&patches_into);
+        Some(module_built(&d, map_of(f), &func_type, m, &|g| {
             lookups.wanted(g)
         }))
     };
@@ -4098,6 +4147,7 @@ pub fn build_patch(
             object,
             &|s| places.get(s).is_some_and(Option::is_some),
             &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
+            None,
         );
         let map = match types[f] {
             Types::Source(s) | Types::Server(s) => &merged.maps[s],

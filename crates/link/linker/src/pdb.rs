@@ -600,23 +600,25 @@ fn module_built(
     // buffer per module, none given back to grow it or to shrink it,
     // which left the allocator's freed blocks (on chrome.dll, 6 GB made
     // and given back) committed but scattered.)
-    thread_local! {
-        static SCRATCH: std::cell::RefCell<ModuleStream> =
-            std::cell::RefCell::new(ModuleStream::default());
-    }
     SCRATCH.with_borrow_mut(|stream| {
         stream.clear();
-        let built = module_built_in(stream, d, map, func_type, m, typedef_kept);
-        // (A rare huge module's room not kept past it.)
-        if stream.capacity() > SCRATCH_MOST {
-            *stream = ModuleStream::default();
-        }
-        built
+        module_built_in(stream, d, map, func_type, m, typedef_kept)
     })
 }
 
-/// The most room a thread's scratch module stream keeps between modules.
-const SCRATCH_MOST: usize = 64 << 20;
+thread_local! {
+    /// Each thread's module stream to build in ([`module_built`]): its
+    /// room kept from module to module, and given back once all are built
+    /// ([`scratch_given_back`]).
+    static SCRATCH: std::cell::RefCell<ModuleStream> =
+        std::cell::RefCell::new(ModuleStream::default());
+}
+
+/// Every thread's scratch module stream's room given back: the modules
+/// are built.
+fn scratch_given_back() {
+    turbonop_par::on_every_thread(|| SCRATCH.with_borrow_mut(|s| *s = ModuleStream::default()));
+}
 
 /// [`module_built`], in `stream` (empty, its room reused).
 fn module_built_in(
@@ -2350,6 +2352,7 @@ pub fn build(
         }))
     });
 
+    scratch_given_back();
     lap("modules");
     // 4. File checksums' names into /names (in order), and each module's
     // source files.

@@ -837,6 +837,25 @@ impl ShardMap {
         }
     }
 
+    /// `kept` emptied, with room for `n` (its room kept: no table made
+    /// and given back for each shard), or a new one if it is none or of
+    /// another kind.
+    fn reused(kept: Option<ShardMap>, kind: TypeHash, n: usize) -> ShardMap {
+        match (kept, kind) {
+            (Some(ShardMap::Global(mut table)), TypeHash::Global) => {
+                table.clear();
+                table.reserve(n, |e| crate::hi(widened(e.0)));
+                ShardMap::Global(table)
+            }
+            (Some(ShardMap::Wide(mut map)), TypeHash::Folded) => {
+                map.clear();
+                map.reserve(n);
+                ShardMap::Wide(map)
+            }
+            _ => ShardMap::with_capacity(kind, n),
+        }
+    }
+
     /// `hash`'s slot: the one it has, or `new()`'s, if it has none.
     #[inline]
     fn slot(&mut self, hash: u128, new: impl FnOnce() -> u32) -> u32 {
@@ -865,6 +884,13 @@ type Place = (u32, u8, u32);
 
 /// A winner: its place, its shard, its slot there.
 type Winner = (Place, u32, u32);
+
+thread_local! {
+    /// Each thread's winner places for [`number`]'s groups, one after
+    /// another: its room kept from group to group, given back after.
+    static ATS: std::cell::RefCell<Vec<(u32, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// A run of sources' records by shard (one source's, or a batch's), by
 /// shard and then by source, one after another: each one's hash, and its
@@ -1646,13 +1672,13 @@ fn number(
     // 3. Each shard's first occurrences, in (source, record) order (the
     // keys are hashes already: see `ShardMap`), and the
     // slot each entry found (so that no hash is looked up again).
-    let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
+    let shard_of = |k: usize, kept: &mut Option<ShardMap>| -> Shard {
         let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
         // (Room for a quarter of them: the unique ones, as links' records
         // repeat (chrome.dll's: 24.1 of 87.3 million). A table's inserts
         // touch all its pages: one made for every record, four times the
         // faults; it grows, if they repeat less.)
-        let mut map = ShardMap::with_capacity(kind, n / 4);
+        let mut map = ShardMap::reused(kept.take(), kind, n / 4);
         // (The winners: room for a little more than the unique quarter,
         // so that a shard with a few more than its share doesn't double.)
         let unique = n * 5 / 16;
@@ -1681,12 +1707,20 @@ fn number(
                 }
             }
         }
+        *kept = Some(map);
         Shard {
             winners,
             hashes,
             slots,
             starts,
         }
+    };
+    // (Each thread's shards in turn, one map's room reused for them all:
+    // not a table made and given back for each shard.)
+    let shard_ids: Vec<usize> = (0..SHARDS).collect();
+    let shards: Vec<Shard> = turbonop_par::map_chunks(&shard_ids, 1, |ks| {
+        let mut kept = None;
+        ks.iter().map(|&k| shard_of(k, &mut kept)).collect()
     });
     // (The bins' hashes done with: freed, the entries kept for the maps.
     // Not those a prehashed source holds: kept for its next merge.)
@@ -1744,10 +1778,6 @@ fn number(
                 .collect();
             // (All the group's lists in one, this thread's, its room kept
             // from group to group: each list where `at_of` says.)
-            thread_local! {
-                static ATS: std::cell::RefCell<Vec<(u32, u32)>> =
-                    const { std::cell::RefCell::new(Vec::new()) };
-            }
             let mut at_of: Vec<[usize; 2]> = Vec::with_capacity(end - first);
             let mut total = 0usize;
             for (s, skip) in (first..end).zip(&skips) {
@@ -1798,15 +1828,14 @@ fn number(
                     (types, ids)
                 })
                 .collect::<Vec<_>>();
-            // (Not a rare huge group's room: given back.)
-            if ats.capacity() <= 1 << 22 {
-                ATS.with_borrow_mut(|kept| *kept = ats);
-            }
+            ATS.with_borrow_mut(|kept| *kept = ats);
             out
         })
         .into_iter()
         .flatten()
         .collect();
+    // (The threads' lists given back: the step is done.)
+    turbonop_par::on_every_thread(|| ATS.with_borrow_mut(|kept| *kept = Vec::new()));
     // Each source's winners are numbered on from the sources' before it:
     // each source numbers its own, at once.
     use std::sync::atomic::{AtomicU32, Ordering};

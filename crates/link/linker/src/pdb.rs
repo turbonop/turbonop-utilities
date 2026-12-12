@@ -478,13 +478,13 @@ impl<'a> TypeLookups<'a> {
             return true;
         }
         let ti = u32::from_le_bytes([g[4], g[5], g[6], g[7]]);
-        let name = &g[8..];
-        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
         let Some(i) = ti.checked_sub(0x1000) else {
             return true;
         };
         // (A known type: the last PDB's record, whole.)
         let Some(i) = i.checked_sub(self.merged.known[0]) else {
+            let name = &g[8..];
+            let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
             let whole = self.last_tpi.as_ref().and_then(|s| {
                 s.with_record(turbonop_codeview::types::TypeIndex(ti), |r| {
                     let mut w = Vec::with_capacity(4 + r.data.len());
@@ -506,8 +506,7 @@ impl<'a> TypeLookups<'a> {
         let len = records
             .get(..2)
             .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
-        turbonop_pdb_write::streams::tag_name(records.get(..len).unwrap_or(records))
-            .is_none_or(|n| n != name)
+        !turbonop_pdb_write::streams::tag_named(records.get(..len).unwrap_or(records), &g[8..])
     }
 
     /// The records of `buffer` (a module's globals) kept (see

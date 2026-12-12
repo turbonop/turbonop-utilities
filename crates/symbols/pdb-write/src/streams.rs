@@ -293,8 +293,56 @@ pub fn tag_name(record: &[u8]) -> Option<&[u8]> {
     tag_parts(record).map(|(_, name, _)| name)
 }
 
-/// A tag record's properties, name, and what follows the name.
-fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+/// Whether `record` (whole) is a class, structure, union, or enum whose
+/// name, as [`tag_name`] would give it, is the one `name` starts with (up
+/// to its first NUL, or all of it if it has none). Compared without first
+/// looking for either name's end.
+pub fn tag_named(record: &[u8], name: &[u8]) -> bool {
+    tag_props_and_rest(record).is_some_and(|(_, rest)| same_name(name, rest))
+}
+
+/// Whether the name `a` starts with (up to its first NUL, or all of it)
+/// is the one `b` starts with (up to its first NUL; none if `b` has no
+/// NUL): eight bytes at a time.
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let (mut a, mut b) = (a, b);
+    while let (Some((x, a_rest)), Some((y, b_rest))) =
+        (a.split_first_chunk::<8>(), b.split_first_chunk::<8>())
+    {
+        let (x, y) = (u64::from_le_bytes(*x), u64::from_le_bytes(*y));
+        // The lowest set bit is exactly the first NUL's (higher ones may
+        // be false).
+        let zeros = x.wrapping_sub(ONES) & !x & HIGHS;
+        if x != y {
+            // Equal only if both ended (at the same NUL) before they
+            // differ.
+            return zeros != 0 && zeros.trailing_zeros() < (x ^ y).trailing_zeros();
+        }
+        if zeros != 0 {
+            return true;
+        }
+        (a, b) = (a_rest, b_rest);
+    }
+    let mut i = 0;
+    loop {
+        let x = a.get(i).copied().unwrap_or(0);
+        let Some(&y) = b.get(i) else {
+            return false;
+        };
+        if x != y {
+            return false;
+        }
+        if x == 0 {
+            return true;
+        }
+        i += 1;
+    }
+}
+
+/// A tag record's properties and its bytes from its name on.
+fn tag_props_and_rest(record: &[u8]) -> Option<(u16, &[u8])> {
     use turbonop_codeview::types::leaf;
     let kind = u16::from_le_bytes([*record.get(2)?, *record.get(3)?]);
     let body = &record[4..];
@@ -310,7 +358,12 @@ fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     if kind != leaf::LF_ENUM {
         turbonop_codeview::types::read_numeric(&mut r).ok()?;
     }
-    let rest = r.remaining();
+    Some((props, r.remaining()))
+}
+
+/// A tag record's properties, name, and what follows the name.
+fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+    let (props, rest) = tag_props_and_rest(record)?;
     let end = memchr::memchr(0, rest)?;
     Some((props, &rest[..end], &rest[end + 1..]))
 }
@@ -461,4 +514,54 @@ pub fn tpi_streams(
         out.extend_from_slice(&v.to_le_bytes());
     }
     (out, hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_name;
+
+    /// The plain definition `same_name` is compared with.
+    fn slow(a: &[u8], b: &[u8]) -> bool {
+        let a = &a[..a.iter().position(|&c| c == 0).unwrap_or(a.len())];
+        b.iter()
+            .position(|&c| c == 0)
+            .is_some_and(|end| &b[..end] == a)
+    }
+
+    #[test]
+    fn same_name_is_the_plain_comparison() {
+        // Every pair of short strings over a few bytes (NUL among them),
+        // at lengths around the eight-byte steps.
+        let alphabet = [0u8, b'a', b'b', 0x80, 0xFF];
+        let mut cases: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for len in 1..=19 {
+            for _ in 0..40 {
+                let v = (0..len)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        alphabet[(state % 5) as usize]
+                    })
+                    .collect();
+                cases.push(v);
+            }
+        }
+        // And equal names, with and without what follows.
+        for len in [0, 1, 7, 8, 9, 15, 16, 17] {
+            let name: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
+            let mut z = name.clone();
+            z.push(0);
+            cases.push(name.clone());
+            cases.push(z.clone());
+            z.extend_from_slice(b"\xF3\xF2\xF1");
+            cases.push(z);
+        }
+        for a in &cases {
+            for b in &cases {
+                assert_eq!(same_name(a, b), slow(a, b), "{a:?} {b:?}");
+            }
+        }
+    }
 }

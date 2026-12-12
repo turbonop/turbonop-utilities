@@ -47,7 +47,9 @@ pub fn may_give_back_early() -> bool {
 pub unsafe fn give_back_early() {
     quiesce();
     // SAFETY: the caller's promise; the threads that read inputs joined.
-    unsafe { turbonop_mmap::release_all_in_background() };
+    if std::env::var_os("TURBONOP_TMP_NOUNMAP").is_none() {
+        unsafe { turbonop_mmap::release_all_in_background() };
+    }
 }
 
 /// Ends the process with `code`, the link done: its inputs given back first
@@ -64,7 +66,9 @@ pub fn exit_given_back(code: i32, mark: &[u8]) -> ! {
     // library's index build joined when its library was dropped; the
     // rest scoped, or joined by the link). After this, nothing reads an
     // input: the mark's writes, then the exit (no destructors run).
-    unsafe { turbonop_mmap::release_all() };
+    if std::env::var_os("TURBONOP_TMP_NOUNMAP").is_none() {
+        unsafe { turbonop_mmap::release_all() };
+    }
     let _ = std::io::stdout().lock().write_all(mark);
     let _ = std::io::stdout().lock().flush();
     let _ = std::io::stderr().lock().write_all(mark);

@@ -355,7 +355,7 @@ pub unsafe fn release_all() {
     // more: the program waits for it.)
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
-        .min(AT_THE_END)
+        .min(tmp_knob("TURBONOP_TMP_END", AT_THE_END))
         .min(lock(&UNMAPPING).len().div_ceil(BATCH));
     std::thread::scope(|scope| {
         for _ in 1..threads {
@@ -379,9 +379,14 @@ pub unsafe fn release_all() {
 pub unsafe fn release_all_in_background() {
     queue_static_maps();
     let mut releasing = lock(&RELEASING);
-    for _ in 0..IN_THE_BACKGROUND {
+    for _ in 0..tmp_knob("TURBONOP_TMP_BG", IN_THE_BACKGROUND) {
         releasing.push(std::thread::spawn(unmap_queued));
     }
+}
+
+/// TMP: a thread count from the environment (never merge).
+fn tmp_knob(name: &str, default: usize) -> usize {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
 /// How many threads unmap in the background. Unmapping a file's pages

@@ -2339,6 +2339,19 @@ same but for the PDB's GUID, age, and name.
     members, each a 0.7 ms parse that is mostly page faults. Layout's
     chunks hash each section's name serially (0.13 s; hashing in the
     parallel fates would help).
+  - chrome.dll against turbonop-lib `compact` libraries (2026-12-12,
+    ThreadRipper, warm cache): 15.68 s against lib.exe's libraries'
+    15.57 s, the same commit. Compaction leaves the link little to skip:
+    5.8% fewer sections (13.58M against 14.41M), 26% fewer type records,
+    more members loaded (synthesized ones, 920 precompiled-types
+    objects); about 20,000 of its 45,000 objects come from the command
+    line, not libraries. ICF has the same 2.37M candidates (folding
+    merges copies of one COMDAT, which resolution drops anyway). The
+    headers' 20,069 users once cost 0.6 s of one thread's copying (fixed:
+    shared, packed). Next: measure with a cold cache (where the smaller
+    libraries should win), and on a build that takes more of its code
+    from libraries; the type pipeline's parallel steps still crowd
+    layout's (ICF) on the shared pool.
   - With /DEBUG the types are the critical path: the write waits about
     0.4 s for them. Moving work earlier, into resolve, only moved the
     contention (see "Tried, and not kept").

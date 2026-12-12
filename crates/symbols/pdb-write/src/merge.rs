@@ -1653,8 +1653,11 @@ fn number(
         // touch all its pages: one made for every record, four times the
         // faults; it grows, if they repeat less.)
         let mut map = ShardMap::with_capacity(kind, n / 4);
-        let mut winners: Vec<Place> = Vec::new();
-        let mut hashes: Vec<u128> = Vec::new();
+        // (The winners: room for a little more than the unique quarter,
+        // so that a shard with a few more than its share doesn't double.)
+        let unique = n * 5 / 16;
+        let mut winners: Vec<Place> = Vec::with_capacity(unique);
+        let mut hashes: Vec<u128> = Vec::with_capacity(unique);
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(groups.len());
         for &(first, end) in &groups {

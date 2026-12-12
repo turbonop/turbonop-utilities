@@ -1,7 +1,8 @@
 //! `Ahead`: a PDB whose module streams are written into its file as they
 //! are made, the rest after, holds the streams a PDB written whole does,
-//! the same file each time whatever order they're written in, its GUID
-//! its content's.
+//! the same file each time whatever order they're written in (one by
+//! one, or those placed one after another together), its GUID its
+//! content's.
 
 use std::sync::{Arc, Mutex};
 
@@ -131,11 +132,21 @@ fn ahead(block_size: u32, order: &[usize], guid: Option<[u8; 16]>) -> (Vec<u8>, 
         for chunk in order.chunks(7) {
             let (a, bytes, placed) = (&a, &bytes, &placed);
             s.spawn(move || {
-                for &i in chunk {
-                    // (In two pieces, as a module's symbols and C13.)
+                // (In two pieces, as a module's symbols and C13.)
+                let pieces = |i: usize| {
                     let b = &bytes[i];
                     let (x, y) = b.split_at(b.len() / 3);
-                    a.write(placed[i], &[x, y]);
+                    [x, y]
+                };
+                // (Modules placed one after another, written together.)
+                if chunk.windows(2).all(|w| w[1] == w[0] + 1) {
+                    let all: Vec<_> = chunk.iter().map(|&i| (placed[i], pieces(i))).collect();
+                    let streams: Vec<_> = all.iter().map(|(p, b)| (*p, &b[..])).collect();
+                    a.write_consecutive(&streams);
+                } else {
+                    for &i in chunk {
+                        a.write(placed[i], &pieces(i));
+                    }
                 }
             });
         }

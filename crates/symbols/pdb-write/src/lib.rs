@@ -163,6 +163,39 @@ impl Ahead {
         }
     }
 
+    /// Writes streams placed one after another (each `place`d right after
+    /// the last: their blocks follow on), each one's bytes in pieces, as
+    /// if one stream, each padded to its last block's end: in runs as long
+    /// as their blocks allow, not a write for each (a file system's cost
+    /// is much the same for a small write as for a large one).
+    pub fn write_consecutive(&self, streams: &[(msf::Placed, &[&[u8]])]) {
+        let Some(&(first, _)) = streams.first() else {
+            return;
+        };
+        let bs = self.block_size as usize;
+        let zeros = vec![0u8; bs];
+        let mut pieces: Vec<&[u8]> = Vec::with_capacity(streams.len() * 4);
+        let mut len = 0usize;
+        let mut next = first.first;
+        for &(p, bytes) in streams {
+            debug_assert_eq!(p.first, next, "placed one after another");
+            next = p.first + p.block_count(self.block_size);
+            pieces.extend_from_slice(bytes);
+            let pad = p.len.next_multiple_of(bs) - p.len;
+            if pad > 0 {
+                pieces.push(&zeros[..pad]);
+            }
+            len += p.len + pad;
+        }
+        self.write(
+            msf::Placed {
+                first: first.first,
+                len,
+            },
+            &pieces,
+        );
+    }
+
     /// `p`'s blocks as runs to write: (file offset, offset in the stream,
     /// length), each run's blocks one after another in the file, at most
     /// [`PART`] bytes.

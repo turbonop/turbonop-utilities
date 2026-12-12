@@ -2479,18 +2479,25 @@ pub fn build(
         let mut list = modules;
         let ahead = ahead.as_ref();
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
+            // (Those placed, one after another, written together, and
+            // their records given back, now.)
+            if let Some(a) = ahead {
+                let placed: Vec<_> = chunk
+                    .iter()
+                    .filter_map(|(_, s)| match s {
+                        Some(ModuleStreamDone::Ahead(st, p)) => Some((*p, st.pieces())),
+                        _ => None,
+                    })
+                    .collect();
+                let streams: Vec<_> = placed.iter().map(|(p, b)| (*p, &b[..])).collect();
+                a.write_consecutive(&streams);
+            }
             for (_, s) in chunk.iter_mut() {
                 *s = match s.take() {
                     Some(ModuleStreamDone::Stream(st)) => {
                         Some(ModuleStreamDone::Bytes(st.finish()))
                     }
-                    // (Written, and its records given back, now.)
-                    Some(ModuleStreamDone::Ahead(st, p)) => {
-                        if let Some(a) = ahead {
-                            a.write(p, &st.pieces());
-                        }
-                        Some(ModuleStreamDone::Placed(p))
-                    }
+                    Some(ModuleStreamDone::Ahead(_, p)) => Some(ModuleStreamDone::Placed(p)),
                     other => other,
                 };
             }

@@ -318,7 +318,7 @@ pub mod memstat {
 
     // TMP: every allocation's stack (raw return addresses), counted by
     // thread; written at exit to TURBONOP_ALLOCREC's file.
-    const FRAMES: usize = 12;
+    const FRAMES: usize = 16;
     #[derive(Default, Clone, Copy)]
     struct Site { count: u64, bytes: u64, max: u64, buckets: [u64; B] }
     #[derive(Default)]
@@ -346,7 +346,7 @@ pub mod memstat {
         {
             if IN_RECORD.try_with(|i| i.replace(true)).unwrap_or(true) { return; }
             let mut frames = [0usize; FRAMES];
-            unsafe { RtlCaptureStackBackTrace(3, FRAMES as u32, frames.as_mut_ptr(), std::ptr::null_mut()); }
+            unsafe { RtlCaptureStackBackTrace(0, FRAMES as u32, frames.as_mut_ptr(), std::ptr::null_mut()); }
             let _ = MY_TABLE.try_with(|t| {
                 let t = t.get_or_init(|| {
                     let t = std::sync::Arc::new(std::sync::Mutex::new(Sites::default()));

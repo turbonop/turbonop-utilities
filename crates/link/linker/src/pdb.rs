@@ -2335,6 +2335,35 @@ pub fn build(
         for (k, n) in ["symbols", "c13", "globals", "strings", "checksums", "frames"].iter().enumerate() {
             eprintln!("TMP modules {n}: len {:.2} GiB cap {:.2} GiB", g(s[k].0), g(s[k].1));
         }
+        let (mut mt, mut mi, mut mid) = (0usize, 0usize, 0usize);
+        for m in &merged.maps {
+            mt += m.types.capacity() * 4;
+            mi += m.ids.capacity() * 4;
+            mid += m.is_id.capacity();
+        }
+        eprintln!("TMP maps: types {:.2} ids {:.2} is_id {:.2} GiB ({} maps)", g(mt), g(mi), g(mid), merged.maps.len());
+        eprintln!(
+            "TMP merged: types records {:.2}/{:.2} offsets {:.2}, ids records {:.2} offsets {:.2}, hashes {:.2} {:.2}, src_lines {}",
+            g(merged.types.records.len()), g(merged.types.records.capacity()), g(merged.types.offsets.capacity() * 4),
+            g(merged.ids.records.capacity()), g(merged.ids.offsets.capacity() * 4),
+            g(merged.hashes[0].capacity() * 16), g(merged.hashes[1].capacity() * 16), merged.src_lines.len()
+        );
+        let (mut secs, mut syms, mut hs, mut cl, mut sk, mut dirs, mut nobj) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        for f in &r.files {
+            if let crate::resolve::FileKind::Object { object, .. } = &f.kind {
+                nobj += 1;
+                secs += object.sections.capacity() * std::mem::size_of::<crate::object::Section>();
+                syms += object.symbols.capacity() * std::mem::size_of::<crate::object::Symbol>();
+                hs += object.hashes.capacity() * 4;
+                cl += object.comdat_leaders.capacity() * 4;
+                sk += object.section_kinds.capacity() * 24;
+                dirs += object.directives.capacity();
+            }
+        }
+        eprintln!(
+            "TMP objects {nobj}: sections {:.2} ({} B each) symbols {:.2} ({} B each) hashes {:.2} leaders {:.2} kinds {:.2} dirs {}",
+            g(secs), std::mem::size_of::<crate::object::Section>(), g(syms), std::mem::size_of::<crate::object::Symbol>(), g(hs), g(cl), g(sk), dirs
+        );
     }
     // 4. File checksums' names into /names (in order), and each module's
     // source files.

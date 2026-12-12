@@ -344,10 +344,10 @@ pub mod memstat {
         if !RECORDING.load(Relaxed) { return; }
         #[cfg(windows)]
         {
-            if IN_RECORD.with(|i| i.replace(true)) { return; }
+            if IN_RECORD.try_with(|i| i.replace(true)).unwrap_or(true) { return; }
             let mut frames = [0usize; FRAMES];
             unsafe { RtlCaptureStackBackTrace(3, FRAMES as u32, frames.as_mut_ptr(), std::ptr::null_mut()); }
-            MY_TABLE.with(|t| {
+            let _ = MY_TABLE.try_with(|t| {
                 let t = t.get_or_init(|| {
                     let t = std::sync::Arc::new(std::sync::Mutex::new(Sites::default()));
                     TABLES.lock().unwrap().push(t.clone());
@@ -357,7 +357,7 @@ pub mod memstat {
                 let e = m.entry(frames).or_default();
                 e.count += 1; e.bytes += n as u64; e.max = e.max.max(n as u64); e.buckets[bucket(n)] += 1;
             });
-            IN_RECORD.with(|i| i.set(false));
+            let _ = IN_RECORD.try_with(|i| i.set(false));
         }
         #[cfg(not(windows))]
         let _ = n;

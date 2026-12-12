@@ -48,23 +48,83 @@ pub fn live_bytes() -> isize {
 /// TMP: counting over mimalloc.
 pub struct Counting;
 
+/// TMP: allocations of at least this many bytes go to the system's pages
+/// directly (VirtualAlloc), freed back at once (usize::MAX: none).
+pub static BIG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn VirtualAlloc(addr: *mut core::ffi::c_void, size: usize, ty: u32, protect: u32) -> *mut core::ffi::c_void;
+    fn VirtualFree(addr: *mut core::ffi::c_void, size: usize, ty: u32) -> i32;
+}
+
+fn is_big(l: std::alloc::Layout) -> bool {
+    cfg!(windows) && l.size() >= BIG.load(std::sync::atomic::Ordering::Relaxed) && l.align() <= 65536
+}
+
+#[allow(unsafe_code)]
+unsafe fn big_alloc(size: usize) -> *mut u8 {
+    #[cfg(windows)]
+    {
+        let p = unsafe { VirtualAlloc(std::ptr::null_mut(), size, 0x1000 | 0x2000, 0x04) };
+        count(size.next_multiple_of(4096) as isize);
+        p.cast()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = size;
+        std::ptr::null_mut()
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn big_free(p: *mut u8, size: usize) {
+    #[cfg(windows)]
+    {
+        count(-(size.next_multiple_of(4096) as isize));
+        unsafe { VirtualFree(p.cast(), 0, 0x8000) };
+    }
+    #[cfg(not(windows))]
+    let _ = (p, size);
+}
+
 #[allow(unsafe_code)]
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        if is_big(l) {
+            return unsafe { big_alloc(l.size()) };
+        }
         let p = unsafe { mimalloc::MiMalloc.alloc(l) };
         count(unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize);
         p
     }
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        if is_big(l) {
+            return unsafe { big_alloc(l.size()) };
+        }
         let p = unsafe { mimalloc::MiMalloc.alloc_zeroed(l) };
         count(unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize);
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        if is_big(l) {
+            return unsafe { big_free(p, l.size()) };
+        }
         count(-(unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize));
         unsafe { mimalloc::MiMalloc.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        let new = unsafe { std::alloc::Layout::from_size_align_unchecked(n, l.align()) };
+        if is_big(l) || is_big(new) {
+            let q = unsafe { self.alloc(new) };
+            if !q.is_null() {
+                unsafe { std::ptr::copy_nonoverlapping(p, q, l.size().min(n)) };
+                unsafe { self.dealloc(p, l) };
+            }
+            return q;
+        }
         let old = unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize;
         let q = unsafe { mimalloc::MiMalloc.realloc(p, l, n) };
         count(unsafe { libmimalloc_sys::mi_usable_size(q.cast()) } as isize - old);
@@ -106,6 +166,9 @@ const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 /// (`MIMALLOC_PURGE_DELAY`, `MIMALLOC_EAGER_COMMIT`) sets it, to measure or
 /// tune them.
 pub fn for_batch_work() {
+    if let Some(mib) = std::env::var("TURBONOP_TMP_BIG").ok().and_then(|v| v.parse::<usize>().ok()) {
+        BIG.store(mib << 20, std::sync::atomic::Ordering::Relaxed);
+    }
     if std::env::var_os("TURBONOP_TMP_LIVE").is_some() {
         std::thread::spawn(|| {
             let t0 = std::time::Instant::now();

@@ -2344,6 +2344,13 @@ pub fn build(
     });
 
     lap("modules");
+    // TMP: the type records given up here (as if written ahead), to measure.
+    drop(lookups);
+    if std::env::var_os("TURBONOP_DROP_TYPES").is_some() {
+        merged.types.records = Vec::new();
+        merged.types.offsets = Vec::new();
+        merged.types.hashes = Vec::new();
+    }
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
     // (Each module's stream finished afterwards, all at once: its records

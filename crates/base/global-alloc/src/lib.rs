@@ -320,14 +320,24 @@ pub mod memstat {
     static TOTAL: AtomicUsize = AtomicUsize::new(0);
     static SAMPLES: std::sync::Mutex<Vec<(usize, usize, std::backtrace::Backtrace)>> = std::sync::Mutex::new(Vec::new());
     thread_local! { static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    static COUNT_EVERY: AtomicUsize = AtomicUsize::new(0);
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
     fn sample(n: usize) {
         if !SAMPLING.load(Relaxed) { return; }
-        let old = TOTAL.fetch_add(n, Relaxed);
-        let k = (old + n) / EVERY - old / EVERY;
-        if k == 0 { return; }
+        let ce = COUNT_EVERY.load(Relaxed);
+        let w = if ce > 0 {
+            let c = COUNT.fetch_add(1, Relaxed);
+            if (c + 1) % ce != 0 { return; }
+            ce
+        } else {
+            let old = TOTAL.fetch_add(n, Relaxed);
+            let k = (old + n) / EVERY - old / EVERY;
+            if k == 0 { return; }
+            k * EVERY
+        };
         if INSIDE.with(|i| i.replace(true)) { return; }
         let bt = std::backtrace::Backtrace::force_capture();
-        if let Ok(mut v) = SAMPLES.lock() { v.push((k * EVERY, n, bt)); }
+        if let Ok(mut v) = SAMPLES.lock() { v.push((w, n, bt)); }
         INSIDE.with(|i| i.set(false));
     }
     /// Prints the sampled allocation sites, by bytes.
@@ -359,10 +369,12 @@ pub mod memstat {
             *by3.entry(f3).or_default() += w;
         }
         let mut a: Vec<_> = by1.into_iter().collect(); a.sort_by(|x, y| y.1.0.cmp(&x.1.0));
-        eprintln!("ALLOCSITES {} samples of {} MiB", v.len(), EVERY >> 20);
-        for (k, (w, c, m)) in a.iter().take(60) { eprintln!("ALLOC1 {:7.2} GiB {:5} max {:>12} {k}", *w as f64 / (1u64 << 30) as f64, c, m); }
+        let ce = COUNT_EVERY.load(Relaxed);
+        let (unit, div) = if ce > 0 { ("M", 1e6) } else { ("GiB", (1u64 << 30) as f64) };
+        eprintln!("ALLOCSITES {} samples; every {} {}; {} allocations in all", v.len(), if ce > 0 { ce } else { EVERY >> 20 }, if ce > 0 { "allocations" } else { "MiB" }, COUNT.load(Relaxed));
+        for (k, (w, c, m)) in a.iter().take(80) { eprintln!("ALLOC1 {:9.2} {unit} {:5} max {:>12} {k}", *w as f64 / div, c, m); }
         let mut b: Vec<_> = by3.into_iter().collect(); b.sort_by(|x, y| y.1.cmp(&x.1));
-        for (k, w) in b.iter().take(80) { eprintln!("ALLOC4 {:7.2} GiB {k}", *w as f64 / (1u64 << 30) as f64); }
+        for (k, w) in b.iter().take(100) { eprintln!("ALLOC4 {:9.2} {unit} {k}", *w as f64 / div); }
     }
     pub struct Counting;
     unsafe impl GlobalAlloc for Counting {
@@ -376,6 +388,7 @@ pub mod memstat {
     pub fn start() {
         if std::env::var_os("TURBONOP_MEMSTAT").is_none() { return; }
         if std::env::var_os("TURBONOP_ALLOCSITES").is_some() { SAMPLING.store(true, Relaxed); }
+        if let Some(n) = std::env::var("TURBONOP_ALLOCCOUNT").ok().and_then(|v| v.parse::<usize>().ok()) { COUNT_EVERY.store(n, Relaxed); SAMPLING.store(true, Relaxed); }
         let t0 = std::time::Instant::now();
         std::thread::spawn(move || loop {
             let mut live = [0i64; B]; let mut cum = [0i64; B];

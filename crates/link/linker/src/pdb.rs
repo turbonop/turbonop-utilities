@@ -682,6 +682,9 @@ fn module_built(
             _ => {}
         }
     }
+    // (Its unused room given back now, on this thread, which builds its
+    // next module in it: the file checksums' subsection still to come.)
+    stream.compact(checksums.len() + 16);
     Built {
         stream,
         strings,
@@ -2151,10 +2154,12 @@ pub fn build(
         prepared.finish(roots)
     };
     lap("merge");
-    // (Each record's hash, for the next incremental link's merge.)
+    // (Each record's hash, for the next incremental link's merge; else
+    // given back now, not held to the end: 0.33 GB on chrome.dll.)
     let record_hashes = if incremental {
         std::mem::take(&mut merged.hashes)
     } else {
+        merged.hashes = Default::default();
         Default::default()
     };
     for (i, m) in merged.maps.iter().enumerate() {

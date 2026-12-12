@@ -1426,7 +1426,12 @@ pub fn types_of(
         }
     }
     lap("type sources");
+    // (The merge's temporaries, given back as they're freed: later steps'
+    // allocations, huge, want fresh memory, and would leave them committed
+    // and unused to the end: 4.5 GB on chrome.dll.)
+    turbonop_global_alloc::give_back_freed(true);
     let prepared = merge::prepare_inputs(sources, hashing);
+    turbonop_global_alloc::give_back_freed(false);
     lap("types numbered");
     freed_made_reusable();
     TypeWork {
@@ -2192,7 +2197,10 @@ pub fn build(
     let mut merged = if incremental {
         prepared.finish_all()
     } else {
-        prepared.finish_claiming(roots)
+        turbonop_global_alloc::give_back_freed(true);
+        let merged = prepared.finish_claiming(roots);
+        turbonop_global_alloc::give_back_freed(false);
+        merged
     };
     lap("merge");
     freed_made_reusable();

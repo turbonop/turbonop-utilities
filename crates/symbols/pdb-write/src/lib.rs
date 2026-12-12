@@ -107,15 +107,40 @@ pub trait Sink: Send + Sync {
 /// the content's GUID. The rest of the file follows the placed streams
 /// ([`Written::write_rest`]).
 pub struct Ahead {
-    sink: std::sync::Arc<dyn Sink>,
+    /// What writes (shared with the type streams' writer, [`Ahead::write_types`]).
+    writer: std::sync::Arc<AheadWriter>,
     block_size: u32,
     /// Data blocks given out ([`msf::data_block`]).
     used: u32,
+    /// The type streams, if [`Ahead::write_types`] placed them.
+    types: Option<TypesAhead>,
+}
+
+/// [`Ahead`]'s writing: its file, and what its writes leave (their units'
+/// hashes, the first error), from any thread.
+struct AheadWriter {
+    sink: std::sync::Arc<dyn Sink>,
+    block_size: u32,
     /// Each run written: its first [`GUID_UNIT`], and each unit's hash.
     hashes: std::sync::Mutex<Vec<(usize, Vec<u64>)>>,
     /// The first write that failed.
     failed: std::sync::Mutex<Option<std::io::Error>>,
 }
+
+/// The TPI's and IPI's streams written ahead ([`Ahead::write_types`]):
+/// where each is, their hash streams (written with the rest), and the
+/// thread writing them.
+struct TypesAhead {
+    tpi: msf::Placed,
+    ipi: msf::Placed,
+    tpi_hash: Vec<u8>,
+    ipi_hash: Vec<u8>,
+    writing: Option<std::thread::JoinHandle<()>>,
+}
+
+/// The longest write of a type stream written ahead: a large stream's
+/// runs written on every core, each a write.
+const TYPES_RUN: usize = 8 << 20;
 
 impl Ahead {
     /// Streams written into `sink`, in blocks of `block_size`; `None` if
@@ -124,11 +149,15 @@ impl Ahead {
         (block_size as usize)
             .is_multiple_of(GUID_UNIT)
             .then(|| Ahead {
-                sink,
+                writer: std::sync::Arc::new(AheadWriter {
+                    sink,
+                    block_size,
+                    hashes: std::sync::Mutex::new(Vec::new()),
+                    failed: std::sync::Mutex::new(None),
+                }),
                 block_size,
                 used: 0,
-                hashes: std::sync::Mutex::new(Vec::new()),
-                failed: std::sync::Mutex::new(None),
+                types: None,
             })
     }
 
@@ -142,9 +171,92 @@ impl Ahead {
         p
     }
 
+    /// Places the TPI's and IPI's streams (header, then records: their
+    /// final records, `merged`'s), and writes them on a thread of its own,
+    /// on every core, their records then given back: `merged`'s are taken
+    /// (none are left). Their hash streams are kept, for the rest.
+    pub fn write_types(&mut self, merged: &mut merge::Merged) {
+        let ((tpi_head, tpi_hash), (ipi_head, ipi_hash)) = turbonop_par::join(
+            || {
+                streams::tpi_streams(
+                    merged.types.records.len(),
+                    &merged.types.offsets,
+                    &merged.types.hashes,
+                    n16(stream::TPI_HASH),
+                )
+            },
+            || {
+                streams::tpi_streams(
+                    merged.ids.records.len(),
+                    &merged.ids.offsets,
+                    &merged.ids.hashes,
+                    n16(stream::IPI_HASH),
+                )
+            },
+        );
+        let tpi = self.place(tpi_head.len() + merged.types.records.len());
+        let ipi = self.place(ipi_head.len() + merged.ids.records.len());
+        let types = std::mem::take(&mut merged.types.records);
+        let ids = std::mem::take(&mut merged.ids.records);
+        let writer = std::sync::Arc::clone(&self.writer);
+        let writing = std::thread::spawn(move || {
+            writer.write_on_every_core(tpi, &[&tpi_head, &types]);
+            drop(types);
+            writer.write_on_every_core(ipi, &[&ipi_head, &ids]);
+        });
+        self.types = Some(TypesAhead {
+            tpi,
+            ipi,
+            tpi_hash,
+            ipi_hash,
+            writing: Some(writing),
+        });
+    }
+
+    /// Waits for the type streams' writer, if [`Ahead::write_types`]
+    /// started one.
+    fn types_written(&mut self) {
+        if let Some(h) = self.types.as_mut().and_then(|t| t.writing.take())
+            && let Err(e) = h.join()
+        {
+            std::panic::resume_unwind(e);
+        }
+    }
+
     /// Writes a stream placed at `p`, its bytes `pieces` (one after
     /// another, `p.len` in all), its last block's rest zeros.
     pub fn write(&self, p: msf::Placed, pieces: &[&[u8]]) {
+        self.writer.write(p, pieces);
+    }
+
+    /// Writes streams placed one after another (each `place`d right after
+    /// the last: their blocks follow on), each one's bytes in pieces, as
+    /// if one stream, each padded to its last block's end: in runs as long
+    /// as their blocks allow, not a write for each (a file system's cost
+    /// is much the same for a small write as for a large one).
+    pub fn write_consecutive(&self, streams: &[(msf::Placed, &[&[u8]])]) {
+        self.writer.write_consecutive(streams);
+    }
+
+    /// Writes `len` bytes at `at` (`fill`ed), hashing each unit.
+    fn write_run(&self, at: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) {
+        self.writer.write_run(at, len, fill);
+    }
+}
+
+impl AheadWriter {
+    /// [`Ahead::write`]: in runs of at most [`PART`], one after another.
+    fn write(&self, p: msf::Placed, pieces: &[&[u8]]) {
+        self.write_runs(p, pieces, PART, false);
+    }
+
+    /// A large stream written as [`AheadWriter::write`] does, but in runs
+    /// of at most [`TYPES_RUN`], on every core.
+    fn write_on_every_core(&self, p: msf::Placed, pieces: &[&[u8]]) {
+        self.write_runs(p, pieces, TYPES_RUN, true);
+    }
+
+    fn write_runs(&self, p: msf::Placed, pieces: &[&[u8]], most: usize, parallel: bool) {
         let starts: Vec<usize> = pieces
             .iter()
             .scan(0, |at, piece| {
@@ -154,21 +266,23 @@ impl Ahead {
             })
             .collect();
         debug_assert_eq!(pieces.iter().map(|x| x.len()).sum::<usize>(), p.len);
-        for (at, from, len) in self.runs(p) {
+        let runs = self.runs(p, most);
+        let one = |&(at, from, len): &(u64, usize, usize)| {
             self.write_run(at, len, &mut |dst| {
                 let n = p.len.saturating_sub(from).min(dst.len());
                 msf::copy_from(pieces, &starts, from, &mut dst[..n]);
                 dst[n..].fill(0);
             });
+        };
+        if parallel {
+            turbonop_par::map(&runs, 1, one);
+        } else {
+            runs.iter().for_each(one);
         }
     }
 
-    /// Writes streams placed one after another (each `place`d right after
-    /// the last: their blocks follow on), each one's bytes in pieces, as
-    /// if one stream, each padded to its last block's end: in runs as long
-    /// as their blocks allow, not a write for each (a file system's cost
-    /// is much the same for a small write as for a large one).
-    pub fn write_consecutive(&self, streams: &[(msf::Placed, &[&[u8]])]) {
+    /// [`Ahead::write_consecutive`].
+    fn write_consecutive(&self, streams: &[(msf::Placed, &[&[u8]])]) {
         let Some(&(first, _)) = streams.first() else {
             return;
         };
@@ -198,10 +312,10 @@ impl Ahead {
 
     /// `p`'s blocks as runs to write: (file offset, offset in the stream,
     /// length), each run's blocks one after another in the file, at most
-    /// [`PART`] bytes.
-    fn runs(&self, p: msf::Placed) -> Vec<(u64, usize, usize)> {
+    /// `most` bytes.
+    fn runs(&self, p: msf::Placed, most: usize) -> Vec<(u64, usize, usize)> {
         let bs = self.block_size;
-        let most = (PART / bs as usize).max(1);
+        let most = (most / bs as usize).max(1);
         let mut runs: Vec<(u64, usize, usize)> = Vec::new();
         let mut last = u32::MAX - 1;
         let mut count = 0usize;
@@ -445,6 +559,9 @@ impl Written {
     /// and the blocks it is in again. An error if any write failed, ahead
     /// or now.
     pub fn write_rest(&mut self) -> std::io::Result<()> {
+        if let Some(a) = self.ahead.as_mut() {
+            a.types_written();
+        }
         let Some(ahead) = self.ahead.as_ref() else {
             return Err(std::io::Error::other("no streams written ahead"));
         };
@@ -485,6 +602,7 @@ impl Written {
         });
         let failed = |ahead: &Ahead| {
             ahead
+                .writer
                 .failed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -496,6 +614,7 @@ impl Written {
         if given.is_none() {
             let mut all = std::mem::take(
                 &mut *ahead
+                    .writer
                     .hashes
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -581,8 +700,16 @@ fn n16(n: usize) -> u16 {
 /// Writes the PDB (`block_size` 4096, unless the file needs larger).
 pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
     let age = input.age;
-    let ahead = input.ahead.take();
-    let parts = parts_of(input, &[0; 16], true);
+    let mut ahead = input.ahead.take();
+    let types = ahead.as_mut().and_then(|a| a.types.as_mut()).map(|t| {
+        (
+            t.tpi,
+            std::mem::take(&mut t.tpi_hash),
+            t.ipi,
+            std::mem::take(&mut t.ipi_hash),
+        )
+    });
+    let parts = parts_of(input, &[0; 16], true, types);
     let started = std::time::Instant::now();
     let lens: Vec<usize> = parts
         .pieces()
@@ -698,7 +825,7 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     let age = input.age;
     // (Updated as changes: the tables aren't made afresh, only to be
     // dropped.)
-    let mut parts = parts_of(input, &guid, gsi_update.is_none());
+    let mut parts = parts_of(input, &guid, gsi_update.is_none(), None);
     lap("the streams made");
     let appended = |head: &[u8], index: &[u8], m: &merge::Stream| {
         streams::tpi_streams_appended(head, index, &m.records, &m.offsets, &m.hashes)
@@ -790,7 +917,11 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
 
 /// The streams `input` makes, the info stream's GUID `guid`; the GSI's
 /// only if `gsi` (else empty).
-fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
+/// The type streams written ahead, if they were ([`Ahead::write_types`]):
+/// the TPI's place and its hash stream, then the IPI's.
+type TypesPlaced = Option<(msf::Placed, Vec<u8>, msf::Placed, Vec<u8>)>;
+
+fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Parts {
     let Input {
         machine,
         age,
@@ -812,24 +943,30 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         file_info,
         ahead: _,
     } = input;
-    let (tpi, ipi) = turbonop_par::join(
-        || {
-            streams::tpi_streams(
-                &merged.types.records,
-                &merged.types.offsets,
-                &merged.types.hashes,
-                n16(stream::TPI_HASH),
-            )
-        },
-        || {
-            streams::tpi_streams(
-                &merged.ids.records,
-                &merged.ids.offsets,
-                &merged.ids.hashes,
-                n16(stream::IPI_HASH),
-            )
-        },
-    );
+    // (Their headers and records written already, if they were: their
+    // hash streams kept.)
+    let types_placed = types.as_ref().map(|t| (t.0, t.2));
+    let (tpi, ipi) = match types {
+        Some((_, tpi_hash, _, ipi_hash)) => ((Vec::new(), tpi_hash), (Vec::new(), ipi_hash)),
+        None => turbonop_par::join(
+            || {
+                streams::tpi_streams(
+                    merged.types.records.len(),
+                    &merged.types.offsets,
+                    &merged.types.hashes,
+                    n16(stream::TPI_HASH),
+                )
+            },
+            || {
+                streams::tpi_streams(
+                    merged.ids.records.len(),
+                    &merged.ids.offsets,
+                    &merged.ids.hashes,
+                    n16(stream::IPI_HASH),
+                )
+            },
+        ),
+    };
     let timing = timing();
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -854,6 +991,10 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     let mut infos = Vec::with_capacity(modules.len());
     let mut module_streams = Vec::new();
     let mut placed = vec![None; stream::FIRST_MODULE];
+    if let Some((t, i)) = types_placed {
+        placed[2] = Some(t);
+        placed[4] = Some(i);
+    }
     for (mut info, s) in modules {
         if let Some(s) = s {
             info.stream = Some(n16(stream::FIRST_MODULE + module_streams.len()));

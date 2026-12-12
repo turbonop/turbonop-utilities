@@ -526,7 +526,7 @@ fn an_updated_pdb_is_a_full_links() {
         .to_vec();
     let full_streams = streams_of(&full);
     let records = stream(&all);
-    let (header, hash) = tpi_streams(&records.records, &records.offsets, &records.hashes, 6);
+    let (header, hash) = tpi_streams(records.records.len(), &records.offsets, &records.hashes, 6);
     let appended = more.concat();
     let info = full_streams[1].clone().unwrap();
     let dbi = full_streams[3].clone().unwrap();

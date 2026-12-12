@@ -2478,6 +2478,13 @@ pub fn build(
 
     scratch_given_back();
     lap("modules");
+    // (The type and id records read no more: written into the file now,
+    // first, on a thread of their own, and given back, while the rest is
+    // made.)
+    drop(lookups);
+    if let Some(a) = ahead.as_mut() {
+        a.write_types(&mut merged);
+    }
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
     // (Each module's stream finished afterwards, all at once: its records

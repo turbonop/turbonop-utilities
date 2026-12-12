@@ -482,7 +482,7 @@ pub fn tpi_streams_appended(
 }
 
 pub fn tpi_streams(
-    records: &[u8],
+    records_len: usize,
     offsets: &[u32],
     hashes: &[u32],
     hash_stream: u16,
@@ -496,7 +496,7 @@ pub fn tpi_streams(
     let mut index_offsets = Vec::new();
     let mut size = 0usize;
     for (i, &o) in offsets.iter().enumerate() {
-        let next = offsets.get(i + 1).map_or(records.len(), |&n| n as usize);
+        let next = offsets.get(i + 1).map_or(records_len, |&n| n as usize);
         let len = next - o as usize;
         if (size + len) / 8192 > size / 8192 || i == 0 {
             index_offsets
@@ -513,7 +513,7 @@ pub fn tpi_streams(
         56,
         0x1000,
         end,
-        u32::try_from(records.len()).expect("under 4 GB"),
+        u32::try_from(records_len).expect("under 4 GB"),
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }

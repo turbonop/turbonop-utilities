@@ -78,6 +78,26 @@ pub fn for_batch_work() {
     }
 }
 
+/// This thread's freed memory made reusable now: blocks other threads
+/// freed that it made (which mimalloc otherwise takes back only when this
+/// thread next allocates that size) taken back, and its pages left empty
+/// given back to its segments, for any size, or whole segments to every
+/// thread. For a program's worker threads between steps: a step's large
+/// temporaries, made on the workers and freed on another thread, were
+/// otherwise kept from the next step's different sizes.
+pub fn collect_freed() {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        // SAFETY: `mi_collect` works on the calling thread's own heap (and
+        // the shared segment cache), as any allocation does; it is safe to
+        // call at any time on any thread.
+        #[allow(unsafe_code)]
+        unsafe {
+            libmimalloc_sys::mi_collect(false);
+        }
+    }
+}
+
 #[cfg(target_family = "wasm")]
 #[global_allocator]
 static ALLOCATOR: turbonop_alloc::Cached<std::alloc::System> =

@@ -38,8 +38,9 @@ pub fn with_inherited<R>(value: u64, f: impl FnOnce() -> R) -> R {
 }
 
 /// The pool: [`configured`]'s threads, made the first time work is split.
+static POOL: OnceLock<rayon_core::ThreadPool> = OnceLock::new();
+
 fn pool() -> &'static rayon_core::ThreadPool {
-    static POOL: OnceLock<rayon_core::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         rayon_core::ThreadPoolBuilder::new()
             .num_threads(configured())
@@ -47,6 +48,15 @@ fn pool() -> &'static rayon_core::ThreadPool {
             .build()
             .expect("a thread pool")
     })
+}
+
+/// `f` run once on each of the pool's threads (none if the pool hasn't
+/// been made: nothing has run on it), and on the caller's.
+pub fn on_every_thread(f: impl Fn() + Sync) {
+    f();
+    if let Some(pool) = POOL.get() {
+        pool.broadcast(|_| f());
+    }
 }
 
 /// Each of `tasks` run on the pool, each inheriting [`inherited`]; their

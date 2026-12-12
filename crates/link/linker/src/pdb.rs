@@ -595,7 +595,38 @@ fn module_built(
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
-    let mut stream = ModuleStream::default();
+    // (Built in this thread's scratch stream, whose room stays from module
+    // to module, then copied out at its size: one allocation of each
+    // buffer per module, none given back to grow it or to shrink it,
+    // which left the allocator's freed blocks (on chrome.dll, 6 GB made
+    // and given back) committed but scattered.)
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<ModuleStream> =
+            std::cell::RefCell::new(ModuleStream::default());
+    }
+    SCRATCH.with_borrow_mut(|stream| {
+        stream.clear();
+        let built = module_built_in(stream, d, map, func_type, m, typedef_kept);
+        // (A rare huge module's room not kept past it.)
+        if stream.capacity() > SCRATCH_MOST {
+            *stream = ModuleStream::default();
+        }
+        built
+    })
+}
+
+/// The most room a thread's scratch module stream keeps between modules.
+const SCRATCH_MOST: usize = 64 << 20;
+
+/// [`module_built`], in `stream` (empty, its room reused).
+fn module_built_in(
+    stream: &mut ModuleStream,
+    d: &ObjectDebug,
+    map: &IndexMap,
+    func_type: &(dyn Fn(u32) -> u32 + Sync),
+    m: u16,
+    typedef_kept: &dyn Fn(&[u8]) -> bool,
+) -> Built {
     let mut strings = Vec::new();
     let mut checksums = Vec::new();
     let mut frames = Vec::new();
@@ -646,10 +677,16 @@ fn module_built(
             sub::STRINGS if strings.is_empty() => strings = patched().into_owned(),
             sub::CHECKSUMS if checksums.is_empty() => checksums = patched().into_owned(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
-                stream.add_subsection(kind, &patched());
+                stream.add_subsection_patched(kind, data, &mut |copy| {
+                    if patches.any_in(range.clone()) {
+                        patches.apply(range.start, copy);
+                    }
+                });
             }
-            sub::INLINEE_LINES => {
-                let mut v = patched().into_owned();
+            sub::INLINEE_LINES => stream.add_subsection_patched(kind, data, &mut |v| {
+                if patches.any_in(range.clone()) {
+                    patches.apply(range.start, v);
+                }
                 if v.len() >= 4 {
                     let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
                     let mut at = 4usize;
@@ -664,8 +701,7 @@ fn module_built(
                         }
                     }
                 }
-                stream.add_subsection(kind, &v);
-            }
+            }),
             // Each subsection: a relocated base (its function's address),
             // then FRAMEDATA records (32 bytes) whose start is relative to
             // it; the records, at their addresses.
@@ -681,11 +717,10 @@ fn module_built(
             _ => {}
         }
     }
-    // (Its unused room given back now, on this thread, which builds its
-    // next module in it: the file checksums' subsection still to come.)
-    stream.compact(checksums.len() + 16);
+    // (Copied out at its size, with room for the file checksums'
+    // subsection still to come.)
     Built {
-        stream,
+        stream: stream.copied(checksums.len() + 16),
         strings,
         checksums,
         frames,

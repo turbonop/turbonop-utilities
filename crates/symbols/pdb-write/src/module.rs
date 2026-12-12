@@ -231,8 +231,7 @@ impl ModuleStream {
                             | S_LPROC32_DPC_ID
                     )
                 {
-                    let r = procref(&self.symbols[rec], kind, offset, module);
-                    self.globals.extend_from_slice(&r);
+                    procref(&self.symbols[rec], kind, offset, module, &mut self.globals);
                 }
                 self.scopes.push(offset);
             } else if closes_scope(kind)
@@ -248,10 +247,23 @@ impl ModuleStream {
 
     /// Adds a C13 subsection (`kind`, `data`), padded to 4.
     pub fn add_subsection(&mut self, kind: u32, data: &[u8]) {
+        self.add_subsection_patched(kind, data, &mut |_| {});
+    }
+
+    /// [`Self::add_subsection`], its copy then changed by `patch` (given
+    /// the copy of `data`): relocated in place, not copied first.
+    pub fn add_subsection_patched(
+        &mut self,
+        kind: u32,
+        data: &[u8],
+        patch: &mut dyn FnMut(&mut [u8]),
+    ) {
         self.c13.extend_from_slice(&kind.to_le_bytes());
         self.c13
             .extend_from_slice(&u32::try_from(data.len()).expect("small").to_le_bytes());
+        let at = self.c13.len();
         self.c13.extend_from_slice(data);
+        patch(&mut self.c13[at..]);
         while !self.c13.len().is_multiple_of(4) {
             self.c13.push(0);
         }
@@ -297,6 +309,39 @@ impl ModuleStream {
         let n = self.globals.len();
         if self.globals.capacity() > n + n / 8 {
             self.globals = self.globals.as_slice().to_vec();
+        }
+    }
+
+    /// Emptied, its buffers' room kept: a module built in it next makes no
+    /// allocation it already has room for.
+    pub fn clear(&mut self) {
+        self.symbols.clear();
+        self.c13.clear();
+        self.globals.clear();
+        self.scopes.clear();
+        self.file_statics.clear();
+        self.unknown_kinds.clear();
+    }
+
+    /// Its buffers' room in all (bytes).
+    pub fn capacity(&self) -> usize {
+        self.symbols.capacity() + self.c13.capacity() + self.globals.capacity()
+    }
+
+    /// A copy in buffers of just its size (the symbols' with room for the
+    /// C13 subsections and `more` bytes of those still to be added, so
+    /// that [`ModuleStream::finish`] needn't grow it): a module built in a
+    /// reused scratch stream ([`ModuleStream::clear`]) kept apart from it.
+    pub fn copied(&self, more: usize) -> ModuleStream {
+        let mut symbols = Vec::with_capacity(self.symbols.len() + self.c13.len() + more + 4);
+        symbols.extend_from_slice(&self.symbols);
+        ModuleStream {
+            symbols,
+            c13: self.c13.clone(),
+            globals: self.globals.clone(),
+            scopes: self.scopes.clone(),
+            file_statics: self.file_statics.clone(),
+            unknown_kinds: self.unknown_kinds.clone(),
         }
     }
 
@@ -348,8 +393,8 @@ fn st_to_sz(kind: u16, rec: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `S_PROCREF` (or `S_LPROCREF`) for a procedure record `rec` at `offset`
-/// in module `module`'s stream.
-fn procref(rec: &[u8], kind: u16, offset: u32, module: u16) -> Vec<u8> {
+/// in module `module`'s stream, added to `out`.
+fn procref(rec: &[u8], kind: u16, offset: u32, module: u16, out: &mut Vec<u8>) {
     let body = &rec[4..];
     let r = turbonop_codeview::SymbolRecord {
         offset: 0,
@@ -362,7 +407,7 @@ fn procref(rec: &[u8], kind: u16, offset: u32, module: u16) -> Vec<u8> {
     } else {
         S_LPROCREF
     };
-    let mut out = Vec::with_capacity(16 + name.len());
+    let start = out.len();
     let n = (4 + 4 + 4 + 2 + name.len() + 1).next_multiple_of(4);
     out.extend_from_slice(&u16::try_from(n - 2).expect("small").to_le_bytes());
     out.extend_from_slice(&refkind.to_le_bytes());
@@ -370,6 +415,5 @@ fn procref(rec: &[u8], kind: u16, offset: u32, module: u16) -> Vec<u8> {
     out.extend_from_slice(&offset.to_le_bytes());
     out.extend_from_slice(&(module + 1).to_le_bytes());
     out.extend_from_slice(name);
-    out.resize(n, 0);
-    out
+    out.resize(start + n, 0);
 }

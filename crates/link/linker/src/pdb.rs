@@ -595,7 +595,38 @@ fn module_built(
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
-    let mut stream = ModuleStream::default();
+    // (Built in this thread's scratch stream, whose room stays from module
+    // to module, then copied out at its size: one allocation of each
+    // buffer per module, none given back to grow it or to shrink it,
+    // which left the allocator's freed blocks (on chrome.dll, 6 GB made
+    // and given back) committed but scattered.)
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<ModuleStream> =
+            std::cell::RefCell::new(ModuleStream::default());
+    }
+    SCRATCH.with_borrow_mut(|stream| {
+        stream.clear();
+        let built = module_built_in(stream, d, map, func_type, m, typedef_kept);
+        // (A rare huge module's room not kept past it.)
+        if stream.capacity() > SCRATCH_MOST {
+            *stream = ModuleStream::default();
+        }
+        built
+    })
+}
+
+/// The most room a thread's scratch module stream keeps between modules.
+const SCRATCH_MOST: usize = 64 << 20;
+
+/// [`module_built`], in `stream` (empty, its room reused).
+fn module_built_in(
+    stream: &mut ModuleStream,
+    d: &ObjectDebug,
+    map: &IndexMap,
+    func_type: &(dyn Fn(u32) -> u32 + Sync),
+    m: u16,
+    typedef_kept: &dyn Fn(&[u8]) -> bool,
+) -> Built {
     let mut strings = Vec::new();
     let mut checksums = Vec::new();
     let mut frames = Vec::new();
@@ -646,10 +677,16 @@ fn module_built(
             sub::STRINGS if strings.is_empty() => strings = patched().into_owned(),
             sub::CHECKSUMS if checksums.is_empty() => checksums = patched().into_owned(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
-                stream.add_subsection(kind, &patched());
+                stream.add_subsection_patched(kind, data, &mut |copy| {
+                    if patches.any_in(range.clone()) {
+                        patches.apply(range.start, copy);
+                    }
+                });
             }
-            sub::INLINEE_LINES => {
-                let mut v = patched().into_owned();
+            sub::INLINEE_LINES => stream.add_subsection_patched(kind, data, &mut |v| {
+                if patches.any_in(range.clone()) {
+                    patches.apply(range.start, v);
+                }
                 if v.len() >= 4 {
                     let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
                     let mut at = 4usize;
@@ -664,8 +701,7 @@ fn module_built(
                         }
                     }
                 }
-                stream.add_subsection(kind, &v);
-            }
+            }),
             // Each subsection: a relocated base (its function's address),
             // then FRAMEDATA records (32 bytes) whose start is relative to
             // it; the records, at their addresses.
@@ -681,11 +717,10 @@ fn module_built(
             _ => {}
         }
     }
-    // (Its unused room given back now, on this thread, which builds its
-    // next module in it: the file checksums' subsection still to come.)
-    stream.compact(checksums.len() + 16);
+    // (Copied out at its size, with room for the file checksums'
+    // subsection still to come.)
     Built {
-        stream,
+        stream: stream.copied(checksums.len() + 16),
         strings,
         checksums,
         frames,
@@ -1564,8 +1599,7 @@ fn index_refs(
     data: &[u8],
     map: &IndexMap,
     refs: &mut Vec<turbonop_codeview::type_refs::Ref>,
-    types: &mut Vec<u32>,
-    ids: &mut Vec<u32>,
+    found: &mut dyn FnMut(u32, bool),
 ) {
     match kind {
         sub::SYMBOLS => {
@@ -1589,8 +1623,7 @@ fn index_refs(
                     if ti < 0x1000 {
                         continue;
                     }
-                    let g = map.map(ti, r.id);
-                    if r.id { ids.push(g) } else { types.push(g) }
+                    found(map.map(ti, r.id), r.id);
                 }
                 at = end;
             }
@@ -1601,7 +1634,7 @@ fn index_refs(
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
                 if ti >= 0x1000 {
-                    ids.push(map.map(ti, true));
+                    found(map.map(ti, true), true);
                 }
                 at += 12;
                 if extra && at + 4 <= data.len() {
@@ -2107,21 +2140,22 @@ pub fn build(
     // (And, as link.exe keeps them, the types of what /OPT:REF or /OPT:ICF
     // left out: the symbols of a COMDAT that won but isn't in the image
     // name types the PDB keeps, though its symbols aren't in its module.)
-    let roots = |maps: &[IndexMap]| -> Vec<(Vec<u32>, Vec<u32>)> {
+    // (Each index claimed as it's found: only its first finding kept.)
+    let roots = |maps: &[IndexMap], claim: &merge::Claim| -> Vec<Vec<(bool, u32)>> {
         let none = IndexMap::default();
         turbonop_par::map_balanced(&files, 1, |&f| {
-            let mut t = Vec::new();
-            let mut i = Vec::new();
+            let mut claimed = Vec::new();
             let Some(d) = debug[f].as_ref() else {
-                return (t, i);
+                return claimed;
             };
+            let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
             let map = match types[f] {
                 Types::Source(s) | Types::Server(s) => &maps[s],
                 Types::None => &none,
             };
             let mut refs = Vec::new();
             for (kind, data) in d.subs() {
-                index_refs(kind, data, map, &mut refs, &mut t, &mut i);
+                index_refs(kind, data, map, &mut refs, &mut found);
             }
             if let FileKind::Object { object, kept, .. } = &r.files[f].kind {
                 let chunks = &l.section_chunks[f];
@@ -2138,11 +2172,11 @@ pub fn build(
                     }
                     // (Not relocated: only their index fields are read.)
                     for (kind, range) in subsections(sec.data) {
-                        index_refs(kind, &sec.data[range], map, &mut refs, &mut t, &mut i);
+                        index_refs(kind, &sec.data[range], map, &mut refs, &mut found);
                     }
                 }
             }
-            (t, i)
+            claimed
         })
     };
     // (In the incremental layout, nothing is pruned: every record is kept,
@@ -2150,7 +2184,7 @@ pub fn build(
     let mut merged = if incremental {
         prepared.finish_all()
     } else {
-        prepared.finish(roots)
+        prepared.finish_claiming(roots)
     };
     lap("merge");
     // (Each record's hash, for the next incremental link's merge; else

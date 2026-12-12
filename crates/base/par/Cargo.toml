@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+rayon.workspace = true
 rayon-core.workspace = true
 
 [dev-dependencies]

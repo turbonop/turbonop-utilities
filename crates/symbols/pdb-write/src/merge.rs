@@ -1742,31 +1742,45 @@ fn number(
                     [a.skipped, b.skipped]
                 })
                 .collect();
-            let mut ats: Vec<[Vec<(u32, u32)>; 2]> = (first..end)
-                .zip(&skips)
-                .map(|(s, skip)| {
-                    let (a, b) = tables(s);
-                    [vec![NONE; a.len() - skip[0]], vec![NONE; b.len() - skip[1]]]
-                })
-                .collect();
+            // (All the group's lists in one, this thread's, its room kept
+            // from group to group: each list where `at_of` says.)
+            thread_local! {
+                static ATS: std::cell::RefCell<Vec<(u32, u32)>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
+            }
+            let mut at_of: Vec<[usize; 2]> = Vec::with_capacity(end - first);
+            let mut total = 0usize;
+            for (s, skip) in (first..end).zip(&skips) {
+                let (a, b) = tables(s);
+                at_of.push([total, total + a.len() - skip[0]]);
+                total += a.len() - skip[0] + b.len() - skip[1];
+            }
+            let mut ats = ATS.with_borrow_mut(std::mem::take);
+            ats.clear();
+            ats.resize(total, NONE);
             for (k, sh) in shards.iter().enumerate() {
                 let w = &sh.winners;
                 let (from, to) = (group_starts[k][g] as usize, group_starts[k][g + 1] as usize);
                 for (slot, p) in w[from..to].iter().enumerate() {
                     let n = p.0 as usize - first;
                     let t = usize::from(p.1);
-                    ats[n][t][p.2 as usize - skips[n][t]] =
+                    ats[at_of[n][t] + p.2 as usize - skips[n][t]] =
                         (crate::n32(k), crate::n32(from + slot));
                 }
             }
-            (first..end)
-                .zip(ats)
+            let out = (first..end)
+                .zip(&at_of)
                 .zip(&skips)
                 .map(|((s, at), skip)| {
+                    let (a, b) = tables(s);
+                    let lists = [
+                        &ats[at[0]..at[0] + a.len() - skip[0]],
+                        &ats[at[1]..at[1] + b.len() - skip[1]],
+                    ];
                     let s32 = u32::try_from(s).expect("few sources");
                     let mut types: Vec<Winner> = Vec::new();
                     let mut ids: Vec<Winner> = Vec::new();
-                    for (t, list) in at.iter().enumerate() {
+                    for (t, list) in lists.iter().enumerate() {
                         let first = skip[t];
                         let t = u8::try_from(t).expect("two tables");
                         for (i, &(k, slot)) in list.iter().enumerate() {
@@ -1783,7 +1797,12 @@ fn number(
                     }
                     (types, ids)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            // (Not a rare huge group's room: given back.)
+            if ats.capacity() <= 1 << 22 {
+                ATS.with_borrow_mut(|kept| *kept = ats);
+            }
+            out
         })
         .into_iter()
         .flatten()
@@ -1926,6 +1945,37 @@ fn number(
     (ty, id, maps, hashes, base)
 }
 
+/// What a merge's roots reach from: each record (a winner, types' and
+/// ids' apart) claimed once, by whichever finding comes first
+/// ([`Prepared::finish_claiming`]).
+pub struct Claim {
+    /// Each type winner's, each id winner's: whether it is claimed.
+    seen: [Vec<std::sync::atomic::AtomicBool>; 2],
+    /// How many types and ids a known table has (written already: never
+    /// claimed).
+    base: [u32; 2],
+}
+
+impl Claim {
+    /// The record a merged index `ti` (an id's if `id`) names, if this is
+    /// its first claim: (whether it is an id, its winner); `None` if
+    /// claimed already, or not a merged record's.
+    pub fn claim(&self, ti: u32, id: bool) -> Option<(bool, u32)> {
+        let g = ti.checked_sub(0x1000 + self.base[usize::from(id)])?;
+        self.claim_winner(id, g).then_some((id, g))
+    }
+
+    /// Whether winner `g` (of the ids if `id`) is claimed now, by this.
+    fn claim_winner(&self, id: bool, g: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        // (Read first: most are claimed already, and a read leaves the
+        // line shared where a swap takes it.)
+        self.seen[usize::from(id)]
+            .get(g as usize)
+            .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
+    }
+}
+
 impl Prepared<'_, '_> {
     /// Each source's map (its records' indices before what nothing refers
     /// to is left out).
@@ -1948,6 +1998,26 @@ impl Prepared<'_, '_> {
     }
 
     pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
+        self.finish_claiming(|maps, claim| {
+            roots(maps)
+                .iter()
+                .map(|(types, ids)| {
+                    let types = types.iter().filter_map(|&t| claim.claim(t, false));
+                    let ids = ids.iter().filter_map(|&t| claim.claim(t, true));
+                    types.chain(ids).collect()
+                })
+                .collect()
+        })
+    }
+
+    /// [`Prepared::finish`], the roots claimed as they're found: `roots`
+    /// gives each index it finds to `claim` ([`Claim::claim`]) and keeps
+    /// only what that gives back (an index's first finding: the rest,
+    /// millions in a link, need never be held).
+    pub fn finish_claiming(
+        self,
+        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
+    ) -> Merged {
         self.finish_with(Some(roots))
     }
 
@@ -1956,12 +2026,12 @@ impl Prepared<'_, '_> {
     /// roots, without walking them (an incremental link's, whose records
     /// keep their indices from one link to the next).
     pub fn finish_all(self) -> Merged {
-        self.finish_with(None::<fn(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>>)
+        self.finish_with(None::<fn(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>)
     }
 
     fn finish_with(
         self,
-        roots: Option<impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>>,
+        roots: Option<impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>,
     ) -> Merged {
         let Prepared {
             sources: held,
@@ -2039,38 +2109,27 @@ impl Prepared<'_, '_> {
             // is walked once, however many forward references name it.)
             // (Found ahead, while the image was laid out, if they were:
             // [`Prepared::find_definitions`].)
+            // Everything the roots reach, by whichever thread is free (the result
+            // is the same in any order): each record claimed once.
+            let claims = Claim {
+                seen: [
+                    (0..ty.len()).map(|_| AtomicBool::new(false)).collect(),
+                    (0..id.len()).map(|_| AtomicBool::new(false)).collect(),
+                ],
+                base,
+            };
+            let claim = |(is_id, g): (bool, u32)| claims.claim_winner(is_id, g);
             let (defs, found) = match definitions {
-                Some(defs) => (defs, roots(&maps)),
-                None => turbonop_par::join(|| find_definitions(&sources, &ty), || roots(&maps)),
+                Some(defs) => (defs, roots(&maps, &claims)),
+                None => {
+                    turbonop_par::join(|| find_definitions(&sources, &ty), || roots(&maps, &claims))
+                }
             };
             lap("reach: definitions");
-            // Everything the roots reach, by whichever thread is free (the result
-            // is the same in any order).
-            let seen_t: Vec<AtomicBool> = (0..ty.len()).map(|_| AtomicBool::new(false)).collect();
-            let seen_i: Vec<AtomicBool> = (0..id.len()).map(|_| AtomicBool::new(false)).collect();
-            let claim = |(is_id, g): (bool, u32)| {
-                let seen = if is_id { &seen_i } else { &seen_t };
-                // (Read first: most are claimed already, and a read leaves
-                // the line shared where a swap takes it.)
-                seen.get(g as usize)
-                    .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
-            };
-            // (Each part's roots claimed at once: those claimed first start the
-            // walk; the rest are duplicates, of which there are millions.)
-            let roots: Vec<(bool, u32)> = turbonop_par::map(&found, 1, |(types, ids)| {
-                types
-                    .iter()
-                    .filter(|&&t| t >= 0x1000 + base[0])
-                    .map(|&t| (false, t - 0x1000 - base[0]))
-                    .chain(
-                        ids.iter()
-                            .filter(|&&t| t >= 0x1000 + base[1])
-                            .map(|&t| (true, t - 0x1000 - base[1])),
-                    )
-                    .filter(|&x| claim(x))
-                    .collect::<Vec<_>>()
-            })
-            .concat();
+            // (Each part's roots claimed as they were found: those claimed
+            // first start the walk; the rest were duplicates, of which
+            // there are millions.)
+            let roots: Vec<(bool, u32)> = found.concat();
             drop(found);
             let parallel = ty.len() + id.len() >= 4096;
             turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
@@ -2108,9 +2167,10 @@ impl Prepared<'_, '_> {
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).
+            let [seen_t, seen_i] = &claims.seen;
             let keep_t = kept(&ty, false, &|g| seen_t[g].load(Ordering::Relaxed));
             let keep_i = kept(&id, true, &|g| seen_i[g].load(Ordering::Relaxed));
-            drop((seen_t, seen_i));
+            drop(claims);
             lap("reach: walk");
             (keep_t, keep_i)
         } else {
@@ -2372,22 +2432,7 @@ impl Prepared<'_, '_> {
 /// The items of `list` that `keep` keeps (by place; none past its end), in
 /// order: found by stretches on every core.
 fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
-    const STRETCH: usize = 1 << 16;
-    turbonop_par::map_range(list.len().div_ceil(STRETCH), 1, |c| {
-        let r = c * STRETCH..((c + 1) * STRETCH).min(list.len());
-        // (Room for the whole stretch: grown from nothing, each step's
-        // copy lands in pages not yet touched.)
-        let mut out = Vec::with_capacity(r.len());
-        out.extend(
-            list[r.clone()]
-                .iter()
-                .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
-                .filter(|(_, k)| **k)
-                .map(|(x, _)| *x),
-        );
-        out
-    })
-    .concat()
+    turbonop_par::kept(list, |i| keep.get(i).copied().unwrap_or(false))
 }
 
 /// Each forward reference's definitions among the type winners `ty` (of

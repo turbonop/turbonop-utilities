@@ -132,7 +132,45 @@ fn chunk(len: usize, min: usize) -> Option<usize> {
 /// `f` of each item, in order; split across the threads when there are
 /// at least twice `min` items.
 pub fn map<T: Sync, R: Send>(items: &[T], min: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    map_chunks(items, min, |part| part.iter().map(&f).collect())
+    use rayon::prelude::*;
+    let Some(size) = chunk(items.len(), min) else {
+        return items.iter().map(f).collect();
+    };
+    let value = inherited();
+    in_place(items.len(), |out| {
+        items
+            .par_iter()
+            .with_min_len(size)
+            .map_init(Inheriting::new(value), |_, x| f(x))
+            .collect_into_vec(out);
+    })
+}
+
+/// A result of `len` items, each written where it goes by the thread that
+/// made it (rayon's indexed collect: no part made on each thread and
+/// copied after, on one, as each was: on chrome.dll's link, a gigabyte of
+/// parts made and given back, scattered among the threads' heaps).
+fn in_place<R: Send>(len: usize, fill: impl FnOnce(&mut Vec<R>) + Send) -> Vec<R> {
+    let mut out = Vec::with_capacity(len);
+    pool().install(|| fill(&mut out));
+    out
+}
+
+/// [`inherited`]'s value on a worker for one piece of work, restored when
+/// it ends (a piece taken while a worker waits runs within another).
+struct Inheriting(u64);
+
+impl Inheriting {
+    /// What makes one for each piece of work: `value` set.
+    fn new(value: u64) -> impl Fn() -> Inheriting + Sync + Send {
+        move || Inheriting(INHERITED.with(|c| c.replace(value)))
+    }
+}
+
+impl Drop for Inheriting {
+    fn drop(&mut self) {
+        INHERITED.with(|c| c.set(self.0));
+    }
 }
 
 /// `f` of each item of `items` (taken: for work that consumes them), in
@@ -166,20 +204,57 @@ pub fn map_into<T: Send, R: Send>(
 /// `f` of each index of `0..len`, in order; split across the threads when
 /// there are at least twice `min` of them.
 pub fn map_range<R: Send>(len: usize, min: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    use rayon::prelude::*;
     let Some(size) = chunk(len, min) else {
         return (0..len).map(f).collect();
     };
-    let f = &f;
-    let parts = run_all(
+    let value = inherited();
+    in_place(len, |out| {
         (0..len)
-            .step_by(size)
-            .map(|at| move || (at..len.min(at + size)).map(f).collect::<Vec<R>>())
-            .collect(),
-    );
-    let mut out = Vec::with_capacity(len);
-    for part in parts {
-        out.extend(part);
+            .into_par_iter()
+            .with_min_len(size)
+            .map_init(Inheriting::new(value), |_, i| f(i))
+            .collect_into_vec(out);
+    })
+}
+
+/// The items of `items` that `keep` keeps (given each one's place), in
+/// order: counted by stretches on every core, then each stretch's written
+/// where it goes in the one result (no list made for each stretch and
+/// joined after, on one thread). `keep` is asked twice of each.
+pub fn kept<T: Copy + Send + Sync>(items: &[T], keep: impl Fn(usize) -> bool + Sync) -> Vec<T> {
+    use rayon::prelude::*;
+    const STRETCH: usize = 1 << 16;
+    let stretch = |c: usize| c * STRETCH..((c + 1) * STRETCH).min(items.len());
+    let stretches = items.len().div_ceil(STRETCH);
+    let counts: Vec<usize> = map_range(stretches, 1, |c| stretch(c).filter(|&i| keep(i)).count());
+    let n: usize = counts.iter().sum();
+    let Some(&first) = items.first() else {
+        return Vec::new();
+    };
+    // (Made whole first, on every core: its pages touched there, not on
+    // one thread.)
+    let mut out = in_place(n, |out| {
+        rayon::iter::repeat_n(first, n).collect_into_vec(out);
+    });
+    let mut parts: Vec<(usize, &mut [T])> = Vec::with_capacity(stretches);
+    let mut rest: &mut [T] = &mut out;
+    for (c, &k) in counts.iter().enumerate() {
+        let (mine, tail) = std::mem::take(&mut rest).split_at_mut(k);
+        parts.push((c, mine));
+        rest = tail;
     }
+    for_each_chunk_mut(&mut parts, 1, |ps| {
+        for (c, dst) in ps.iter_mut() {
+            let mut at = 0;
+            for i in stretch(*c) {
+                if keep(i) {
+                    dst[at] = items[i];
+                    at += 1;
+                }
+            }
+        }
+    });
     out
 }
 
@@ -642,6 +717,25 @@ mod tests {
         LIMIT_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// [`kept`] keeps what a filter would, in order, across stretches and
+    /// at none.
+    #[test]
+    fn kept_keeps_in_order() {
+        for len in [0usize, 1, 5, (1 << 16) - 1, 1 << 16, (1 << 16) * 3 + 17] {
+            let items: Vec<u64> = (0..len as u64).map(|i| i * 3).collect();
+            let keep = |i: usize| i % 7 == 2 || i.is_multiple_of(65536);
+            let want: Vec<u64> = items
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| keep(i))
+                .map(|(_, &x)| x)
+                .collect();
+            assert_eq!(kept(&items, keep), want, "{len}");
+            assert!(kept(&items, |_| false).is_empty());
+            assert_eq!(kept(&items, |_| true), items);
+        }
     }
 
     /// Every worker has the starting thread's [`inherited`] value, the

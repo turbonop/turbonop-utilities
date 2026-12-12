@@ -43,23 +43,6 @@ const SPAN: usize = 2 << 20;
 /// A page's size, as the touches step.
 const PAGE: usize = 4096;
 
-/// Every thread a [`Warm`] started (see [`join_all`]).
-static THREADS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// Waits for every [`Warm`]'s threads: each ends once its `Warm` is gone
-/// and what was sent is done (a link's ends with its symbol resolution).
-pub fn join_all() {
-    let handles: Vec<std::thread::JoinHandle<()>> = std::mem::take(
-        &mut *THREADS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    for h in handles {
-        let _ = h.join();
-    }
-}
-
 impl Warm {
     /// `threads` threads doing what's sent.
     pub fn start(threads: usize) -> Warm {
@@ -69,7 +52,9 @@ impl Warm {
             let (send, take) = mpsc::channel::<Job>();
             sends.push(send);
             let headers = Arc::clone(&headers);
-            let handle = std::thread::spawn(move || {
+            // (Detached: it ends once its `Warm` is gone and what was sent
+            // is done.)
+            std::thread::spawn(move || {
                 loop {
                     match take.recv() {
                         Ok(Job::Touch(bytes)) => {
@@ -104,10 +89,6 @@ impl Warm {
                     }
                 }
             });
-            THREADS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(handle);
         }
         Warm {
             sends,

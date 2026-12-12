@@ -1671,6 +1671,27 @@ fn number(
         eprintln!("  merge: {winners} records unique");
     }
     lap("shards");
+    // The sources in groups that share bins, one after another (a batch's,
+    // but those hashed already, each alone): steps 4 and 5 work a group at
+    // a time, so that each shard's part of a group is one run of its
+    // winners, slots and bin entries, and the group's own lists, written
+    // in turn for every shard, stay in the core's cache. (Source by
+    // source, each of the 256 shards' parts of each of chrome.dll's 45,191
+    // sources was a few misses for 7.5 records.)
+    let groups: Vec<(usize, usize)> = {
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        for (s, &(bins, j)) in bins_of.iter().enumerate() {
+            if let Some(last) = groups.last_mut() {
+                let (first_bins, first_j) = bins_of[last.0];
+                if std::ptr::eq(first_bins, bins) && first_j + (s - last.0) == j {
+                    last.1 = s + 1;
+                    continue;
+                }
+            }
+            groups.push((s, s + 1));
+        }
+        groups
+    };
     // 4. The winners in order, types and ids apart; their new indices.
     let is_id = |&(s, t, i): &Place| table(s as usize, t).flags_at(i as usize) & ID != 0;
     // (Where each source's winners start in each shard's, found in one
@@ -1687,50 +1708,72 @@ fn number(
         }
         starts
     });
-    // Each shard's winners are in source order: each source gathers its
-    // own from every shard, in parallel, and puts them in record order:
-    // each one placed by its record's index (no sort: one source can hold
-    // millions).
-    let per_source: Vec<(Vec<Winner>, Vec<Winner>)> = turbonop_par::map_balanced(&order, 1, |&s| {
-        let s32 = u32::try_from(s).expect("few sources");
-        let (a, b) = tables(s);
-        // Each record's winner (its shard and slot), by table and index;
-        // u32::MAX for a record that isn't one.
-        // (Not a skipped record's: another source's, never this one's
-        // winner. A precompiled header's user's own records alone.)
-        const NONE: (u32, u32) = (u32::MAX, 0);
-        let skip = [a.skipped, b.skipped];
-        let mut at = [vec![NONE; a.len() - skip[0]], vec![NONE; b.len() - skip[1]]];
-        for (k, sh) in shards.iter().enumerate() {
-            let w = &sh.winners;
-            let (from, to) = (
-                source_starts[k][s] as usize,
-                source_starts[k][s + 1] as usize,
-            );
-            for (slot, p) in w[from..to].iter().enumerate() {
-                let t = usize::from(p.1);
-                at[t][p.2 as usize - skip[t]] = (crate::n32(k), crate::n32(from + slot));
-            }
-        }
-        let mut types: Vec<Winner> = Vec::new();
-        let mut ids: Vec<Winner> = Vec::new();
-        for (t, list) in at.iter().enumerate() {
-            let first = skip[t];
-            let t = u8::try_from(t).expect("two tables");
-            for (i, &(k, slot)) in list.iter().enumerate() {
-                if k == u32::MAX {
-                    continue;
-                }
-                let place: Place = (s32, t, crate::n32(first + i));
-                if is_id(&place) {
-                    ids.push((place, k, slot));
-                } else {
-                    types.push((place, k, slot));
+    // Each shard's winners are in source order: each group gathers its
+    // sources' own from every shard, in parallel, and puts each source's
+    // in record order: each one placed by its record's index (no sort: one
+    // source can hold millions).
+    let per_source: Vec<(Vec<Winner>, Vec<Winner>)> =
+        turbonop_par::map_balanced(&groups, 1, |&(first, end)| {
+            // Each record's winner (its shard and slot), by source, table
+            // and index; u32::MAX for a record that isn't one.
+            // (Not a skipped record's: another source's, never this one's
+            // winner. A precompiled header's user's own records alone.)
+            const NONE: (u32, u32) = (u32::MAX, 0);
+            let skips: Vec<[usize; 2]> = (first..end)
+                .map(|s| {
+                    let (a, b) = tables(s);
+                    [a.skipped, b.skipped]
+                })
+                .collect();
+            let mut ats: Vec<[Vec<(u32, u32)>; 2]> = (first..end)
+                .zip(&skips)
+                .map(|(s, skip)| {
+                    let (a, b) = tables(s);
+                    [vec![NONE; a.len() - skip[0]], vec![NONE; b.len() - skip[1]]]
+                })
+                .collect();
+            for (k, sh) in shards.iter().enumerate() {
+                let w = &sh.winners;
+                let (from, to) = (
+                    source_starts[k][first] as usize,
+                    source_starts[k][end] as usize,
+                );
+                for (slot, p) in w[from..to].iter().enumerate() {
+                    let n = p.0 as usize - first;
+                    let t = usize::from(p.1);
+                    ats[n][t][p.2 as usize - skips[n][t]] =
+                        (crate::n32(k), crate::n32(from + slot));
                 }
             }
-        }
-        (types, ids)
-    });
+            (first..end)
+                .zip(ats)
+                .zip(&skips)
+                .map(|((s, at), skip)| {
+                    let s32 = u32::try_from(s).expect("few sources");
+                    let mut types: Vec<Winner> = Vec::new();
+                    let mut ids: Vec<Winner> = Vec::new();
+                    for (t, list) in at.iter().enumerate() {
+                        let first = skip[t];
+                        let t = u8::try_from(t).expect("two tables");
+                        for (i, &(k, slot)) in list.iter().enumerate() {
+                            if k == u32::MAX {
+                                continue;
+                            }
+                            let place: Place = (s32, t, crate::n32(first + i));
+                            if is_id(&place) {
+                                ids.push((place, k, slot));
+                            } else {
+                                types.push((place, k, slot));
+                            }
+                        }
+                    }
+                    (types, ids)
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
     // Each source's winners are numbered on from the sources' before it:
     // each source numbers its own, at once.
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1777,38 +1820,62 @@ fn number(
         });
     }
     lap("order");
-    // 5. Each source's map, in parallel: each record's new index, from the
-    // slot its shard found for it.
-    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&order, 1, |&s| match hashed[s] {
-        Err(e) => IndexMap {
-            types: Vec::new(),
-            ids: Vec::new(),
-            is_id: Vec::new(),
-            error: Some(e.clone()),
-            prefix: None,
-        },
-        Ok((a, b)) => {
-            // (A shared prefix's records not here: see `prefix`, below.)
-            let skip = a.skipped;
-            let mut types = vec![0u32; a.len() - skip];
-            let mut ids = vec![0u32; b.len()];
-            let (bins, j) = bins_of[s];
-            for (k, sh) in shards.iter().enumerate() {
-                let end = sh.starts.get(s + 1).copied().unwrap_or(sh.slots.len());
-                let from = sh.starts[s];
+    // 5. Each source's map, a group at a time in parallel: each record's
+    // new index, from the slot its shard found for it (each shard's part of
+    // a group: one run of its slots, one of the group's bin entries).
+    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&groups, 1, |&(first, end)| {
+        let mut out: Vec<IndexMap> = (first..end)
+            .map(|s| match hashed[s] {
+                Err(e) => IndexMap {
+                    types: Vec::new(),
+                    ids: Vec::new(),
+                    is_id: Vec::new(),
+                    error: Some(e.clone()),
+                    prefix: None,
+                },
+                // (A shared prefix's records not here: see `prefix`, below.)
+                Ok((a, b)) => IndexMap {
+                    types: vec![0u32; a.len() - a.skipped],
+                    ids: vec![0u32; b.len()],
+                    is_id: if matches!(sources[s], Source::Object(_) | Source::Prefixed { .. }) {
+                        a.flags.iter().map(|&f| f & ID != 0).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    error: None,
+                    prefix: None,
+                },
+            })
+            .collect();
+        let (bins, j) = bins_of[first];
+        for (k, sh) in shards.iter().enumerate() {
+            // (The group's sources' slots, one after another, as many for
+            // each as its bin has entries.)
+            let mut at = sh.starts[first];
+            for (n, s) in (first..end).enumerate() {
+                let entries = bins.entries_of(k, j + n);
                 // (Each slot its new index now: see above.)
-                for (&e, &v) in bins.entries_of(k, j).iter().zip(&sh.slots[from..end]) {
+                let slots = &sh.slots[at..at + entries.len()];
+                at += entries.len();
+                let Ok((a, _)) = hashed[s] else {
+                    continue;
+                };
+                let skip = a.skipped;
+                let map = &mut out[n];
+                for (&e, &v) in entries.iter().zip(slots) {
                     let (t, i) = bin_entry(e);
                     if t == 0 {
-                        types[i as usize - skip] = v;
+                        map.types[i as usize - skip] = v;
                     } else {
-                        ids[i as usize] = v;
+                        map.ids[i as usize] = v;
                     }
                 }
             }
-            // (Fixed indices: their records weren't binned.)
+        }
+        // (Fixed indices: their records weren't binned.)
+        for (map, s) in out.iter_mut().zip(first..end) {
             if let Some(p) = pre[s] {
-                for (list, fixed) in [(&mut types, &p.fixed[0]), (&mut ids, &p.fixed[1])] {
+                for (list, fixed) in [(&mut map.types, &p.fixed[0]), (&mut map.ids, &p.fixed[1])] {
                     for (v, &f) in list.iter_mut().zip(fixed) {
                         if f != 0 {
                             *v = f;
@@ -1816,19 +1883,12 @@ fn number(
                     }
                 }
             }
-            IndexMap {
-                types,
-                ids,
-                is_id: if matches!(sources[s], Source::Object(_) | Source::Prefixed { .. }) {
-                    a.flags.iter().map(|&f| f & ID != 0).collect()
-                } else {
-                    Vec::new()
-                },
-                error: None,
-                prefix: None,
-            }
         }
-    });
+        out
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     // (A shared prefix's indices: its source's, one list for all its users.)
     let mut maps = maps;
     share_prefixes(&mut maps, pre);

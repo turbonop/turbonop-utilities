@@ -682,6 +682,9 @@ fn module_built(
             _ => {}
         }
     }
+    // (Its unused room given back now, on this thread, which builds its
+    // next module in it: the file checksums' subsection still to come.)
+    stream.compact(checksums.len() + 16);
     Built {
         stream,
         strings,

@@ -1742,31 +1742,45 @@ fn number(
                     [a.skipped, b.skipped]
                 })
                 .collect();
-            let mut ats: Vec<[Vec<(u32, u32)>; 2]> = (first..end)
-                .zip(&skips)
-                .map(|(s, skip)| {
-                    let (a, b) = tables(s);
-                    [vec![NONE; a.len() - skip[0]], vec![NONE; b.len() - skip[1]]]
-                })
-                .collect();
+            // (All the group's lists in one, this thread's, its room kept
+            // from group to group: each list where `at_of` says.)
+            thread_local! {
+                static ATS: std::cell::RefCell<Vec<(u32, u32)>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
+            }
+            let mut at_of: Vec<[usize; 2]> = Vec::with_capacity(end - first);
+            let mut total = 0usize;
+            for (s, skip) in (first..end).zip(&skips) {
+                let (a, b) = tables(s);
+                at_of.push([total, total + a.len() - skip[0]]);
+                total += a.len() - skip[0] + b.len() - skip[1];
+            }
+            let mut ats = ATS.with_borrow_mut(std::mem::take);
+            ats.clear();
+            ats.resize(total, NONE);
             for (k, sh) in shards.iter().enumerate() {
                 let w = &sh.winners;
                 let (from, to) = (group_starts[k][g] as usize, group_starts[k][g + 1] as usize);
                 for (slot, p) in w[from..to].iter().enumerate() {
                     let n = p.0 as usize - first;
                     let t = usize::from(p.1);
-                    ats[n][t][p.2 as usize - skips[n][t]] =
+                    ats[at_of[n][t] + p.2 as usize - skips[n][t]] =
                         (crate::n32(k), crate::n32(from + slot));
                 }
             }
-            (first..end)
-                .zip(ats)
+            let out = (first..end)
+                .zip(&at_of)
                 .zip(&skips)
                 .map(|((s, at), skip)| {
+                    let (a, b) = tables(s);
+                    let lists = [
+                        &ats[at[0]..at[0] + a.len() - skip[0]],
+                        &ats[at[1]..at[1] + b.len() - skip[1]],
+                    ];
                     let s32 = u32::try_from(s).expect("few sources");
                     let mut types: Vec<Winner> = Vec::new();
                     let mut ids: Vec<Winner> = Vec::new();
-                    for (t, list) in at.iter().enumerate() {
+                    for (t, list) in lists.iter().enumerate() {
                         let first = skip[t];
                         let t = u8::try_from(t).expect("two tables");
                         for (i, &(k, slot)) in list.iter().enumerate() {
@@ -1783,7 +1797,12 @@ fn number(
                     }
                     (types, ids)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            // (Not a rare huge group's room: given back.)
+            if ats.capacity() <= 1 << 22 {
+                ATS.with_borrow_mut(|kept| *kept = ats);
+            }
+            out
         })
         .into_iter()
         .flatten()

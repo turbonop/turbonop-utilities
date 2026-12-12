@@ -1653,8 +1653,11 @@ fn number(
         // touch all its pages: one made for every record, four times the
         // faults; it grows, if they repeat less.)
         let mut map = ShardMap::with_capacity(kind, n / 4);
-        let mut winners: Vec<Place> = Vec::new();
-        let mut hashes: Vec<u128> = Vec::new();
+        // (The winners: room for a little more than the unique quarter,
+        // so that a shard with a few more than its share doesn't double.)
+        let unique = n * 5 / 16;
+        let mut winners: Vec<Place> = Vec::with_capacity(unique);
+        let mut hashes: Vec<u128> = Vec::with_capacity(unique);
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(groups.len());
         for &(first, end) in &groups {
@@ -2091,7 +2094,7 @@ impl Prepared<'_, '_> {
                     }
                 }
                 if !is_id
-                    && let Some((true, class, key)) = tag_key(r)
+                    && let Some((class, key)) = tag_key(r, true)
                     && let Some(d) = definitions_of(&defs, &sources, &ty, class, key)
                     && !d.walked.load(Ordering::Relaxed)
                     && !d.walked.swap(true, Ordering::Relaxed)
@@ -2253,7 +2256,9 @@ impl Prepared<'_, '_> {
         let emit = |list: &[(Place, u32, u32)]| -> Stream {
             // (Found on every core: each size read from its source's record.)
             let places: Vec<Place> = turbonop_par::map_chunks(list, 1 << 16, |part| {
-                part.iter().map(|x| x.0).filter(|p| !known(p.0)).collect()
+                let mut out = Vec::with_capacity(part.len());
+                out.extend(part.iter().map(|x| x.0).filter(|p| !known(p.0)));
+                out
             });
             let sizes: Vec<u32> = turbonop_par::map(&places, 1 << 14, |p| {
                 u32::try_from(record(p).len().next_multiple_of(4)).expect("small")
@@ -2370,12 +2375,17 @@ fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
     const STRETCH: usize = 1 << 16;
     turbonop_par::map_range(list.len().div_ceil(STRETCH), 1, |c| {
         let r = c * STRETCH..((c + 1) * STRETCH).min(list.len());
-        list[r.clone()]
-            .iter()
-            .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| *x)
-            .collect::<Vec<T>>()
+        // (Room for the whole stretch: grown from nothing, each step's
+        // copy lands in pages not yet touched.)
+        let mut out = Vec::with_capacity(r.len());
+        out.extend(
+            list[r.clone()]
+                .iter()
+                .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
+                .filter(|(_, k)| **k)
+                .map(|(x, _)| *x),
+        );
+        out
     })
     .concat()
 }
@@ -2385,10 +2395,8 @@ fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
 /// its own core, each key's list in order.
 fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<Definitions> {
     let keys = turbonop_par::map(ty, 1024, |(p, _, _)| {
-        match tag_key(winner_record(sources, p)) {
-            Some((false, class, key)) => Some((class, key, key_hash(class, key))),
-            _ => None,
-        }
+        tag_key(winner_record(sources, p), false)
+            .map(|(class, key)| (class, key, key_hash(class, key)))
     });
     // (Each stretch's records by part, in order: each part then reads its
     // own alone, not every key.)
@@ -2443,8 +2451,8 @@ fn definitions_of<'d>(
     let hash = key_hash(class, key);
     defs[definition_shard(hash)].table.find(hash, |d| {
         d.hash == hash
-            && tag_key(winner_record(sources, &ty[d.first as usize].0))
-                .is_some_and(|(_, c, k)| (c, k) == (class, key))
+            && tag_key(winner_record(sources, &ty[d.first as usize].0), false)
+                .is_some_and(|(c, k)| (c, k) == (class, key))
     })
 }
 
@@ -2463,19 +2471,28 @@ fn winner_record<'s>(sources: &[&'s Source<'_>], &(s, t, i): &Place) -> &'s [u8]
 }
 
 /// The tag key a forward reference and its definitions share: kind
-/// (classes and structures alike), and unique name (or name).
-fn tag_key(record: &[u8]) -> Option<(bool, u16, &[u8])> {
-    let (props, name, unique) = crate::streams::tag(record)?;
+/// (classes and structures alike), and unique name (or name): of a tag
+/// record that is a forward reference if `forward`, a definition if not
+/// (none of the other's).
+fn tag_key(record: &[u8], forward: bool) -> Option<(u16, &[u8])> {
+    let (props, rest) = crate::streams::tag_props_and_rest(record)?;
+    // (The other kind's: its names not looked for.)
+    if (props & 0x80 != 0) != forward {
+        return None;
+    }
     let kind = u16::from_le_bytes([record[2], record[3]]);
     let class = if matches!(kind, 0x1504 | 0x1505 | 0x1519) {
         0x1504
     } else {
         kind
     };
-    let key = if props & 0x200 != 0 && !unique.is_empty() {
-        unique
-    } else {
-        name
-    };
-    Some((props & 0x80 != 0, class, key))
+    let end = memchr::memchr(0, rest)?;
+    let (name, after) = (&rest[..end], &rest[end + 1..]);
+    // (The unique name, if it has one; else, or if it's empty, the name.)
+    if props & 0x200 != 0
+        && let Some(e) = memchr::memchr(0, after).filter(|&e| e > 0)
+    {
+        return Some((class, &after[..e]));
+    }
+    Some((class, name))
 }

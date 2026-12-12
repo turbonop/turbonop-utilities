@@ -142,6 +142,11 @@ struct TypesAhead {
 /// runs written on every core, each a write.
 const TYPES_RUN: usize = 8 << 20;
 
+/// How much of a type stream's records [`AheadWriter::write_freeing`]
+/// writes before giving them back: 16 runs of [`TYPES_RUN`], as many as
+/// the output writes at once.
+const FREED_BY: usize = 16 * TYPES_RUN;
+
 impl Ahead {
     /// Streams written into `sink`, in blocks of `block_size`; `None` if
     /// that isn't a multiple of [`GUID_UNIT`].
@@ -200,9 +205,8 @@ impl Ahead {
         let ids = std::mem::take(&mut merged.ids.records);
         let writer = std::sync::Arc::clone(&self.writer);
         let writing = std::thread::spawn(move || {
-            writer.write_on_every_core(tpi, &[&tpi_head, &types]);
-            drop(types);
-            writer.write_on_every_core(ipi, &[&ipi_head, &ids]);
+            writer.write_freeing(tpi, &tpi_head, types);
+            writer.write_freeing(ipi, &ipi_head, ids);
         });
         self.types = Some(TypesAhead {
             tpi,
@@ -264,16 +268,48 @@ impl AheadHandle {
 impl AheadWriter {
     /// [`Ahead::write`]: in runs of at most [`PART`], one after another.
     fn write(&self, p: msf::Placed, pieces: &[&[u8]]) {
-        self.write_runs(p, pieces, PART, false);
+        self.write_runs(p, pieces, PART);
     }
 
-    /// A large stream written as [`AheadWriter::write`] does, but in runs
-    /// of at most [`TYPES_RUN`], on every core.
-    fn write_on_every_core(&self, p: msf::Placed, pieces: &[&[u8]]) {
-        self.write_runs(p, pieces, TYPES_RUN, true);
+    /// A large stream (`head`, then `records`) written as
+    /// [`AheadWriter::write`] does, but in runs of at most [`TYPES_RUN`],
+    /// on every core, from its end, by [`FREED_BY`], each part's records
+    /// given back once written: the
+    /// rest of the link's memory rises as these fall (chrome.dll's types
+    /// are 2.2 GB, the modules being built meanwhile). (Shrunk, a block of
+    /// the system's pages gives back its end, not copied.)
+    fn write_freeing(&self, p: msf::Placed, head: &[u8], mut records: Vec<u8>) {
+        debug_assert_eq!(head.len() + records.len(), p.len);
+        let runs = self.runs(p, TYPES_RUN);
+        let mut end = runs.len();
+        while end > 0 {
+            let limit = runs[end - 1].1 / FREED_BY * FREED_BY;
+            let start = runs[..end].partition_point(|r| r.1 < limit);
+            {
+                let pieces: [&[u8]; 2] = [head, &records];
+                let starts = [0, head.len()];
+                turbonop_par::map(&runs[start..end], 1, |&(at, from, len)| {
+                    self.write_run(at, len, &mut |dst| {
+                        let n = p.len.saturating_sub(from).min(dst.len());
+                        msf::copy_from(&pieces, &starts, from, &mut dst[..n]);
+                        dst[n..].fill(0);
+                    });
+                });
+            }
+            end = start;
+            // (Each byte from this part's first run on written.)
+            let keep = runs
+                .get(start)
+                .map_or(0, |r| r.1)
+                .saturating_sub(head.len());
+            if keep >= FREED_BY {
+                records.truncate(keep);
+                records.shrink_to_fit();
+            }
+        }
     }
 
-    fn write_runs(&self, p: msf::Placed, pieces: &[&[u8]], most: usize, parallel: bool) {
+    fn write_runs(&self, p: msf::Placed, pieces: &[&[u8]], most: usize) {
         let starts: Vec<usize> = pieces
             .iter()
             .scan(0, |at, piece| {
@@ -291,11 +327,7 @@ impl AheadWriter {
                 dst[n..].fill(0);
             });
         };
-        if parallel {
-            turbonop_par::map(&runs, 1, one);
-        } else {
-            runs.iter().for_each(one);
-        }
+        runs.iter().for_each(one);
     }
 
     /// [`Ahead::write_consecutive`].

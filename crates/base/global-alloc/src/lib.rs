@@ -22,7 +22,51 @@
 
 #[cfg(not(target_family = "wasm"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: Counting = Counting;
+
+/// TMP: live bytes, striped by thread.
+static LIVE: [std::sync::atomic::AtomicIsize; 64] =
+    [const { std::sync::atomic::AtomicIsize::new(0) }; 64];
+
+thread_local! {
+    static STRIPE: usize = {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64
+    };
+}
+
+fn count(n: isize) {
+    let s = STRIPE.try_with(|s| *s).unwrap_or(0);
+    LIVE[s].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// TMP: the live bytes now.
+pub fn live_bytes() -> isize {
+    LIVE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).sum()
+}
+
+/// TMP: counting over mimalloc.
+pub struct Counting;
+
+#[allow(unsafe_code)]
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        count(l.size() as isize);
+        unsafe { mimalloc::MiMalloc.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        count(l.size() as isize);
+        unsafe { mimalloc::MiMalloc.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        count(-(l.size() as isize));
+        unsafe { mimalloc::MiMalloc.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        count(n as isize - l.size() as isize);
+        unsafe { mimalloc::MiMalloc.realloc(p, l, n) }
+    }
+}
 
 /// mimalloc 2's `mi_option_purge_delay` (its `mi_option_e`'s 16th entry;
 /// the bindings name 14 and 16 but not this one). A test checks it by its
@@ -58,6 +102,15 @@ const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 /// (`MIMALLOC_PURGE_DELAY`, `MIMALLOC_EAGER_COMMIT`) sets it, to measure or
 /// tune them.
 pub fn for_batch_work() {
+    if std::env::var_os("TURBONOP_TMP_LIVE").is_some() {
+        std::thread::spawn(|| {
+            let t0 = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                eprintln!("live: {:.2} GiB at {:.2} s", live_bytes() as f64 / (1u64 << 30) as f64, t0.elapsed().as_secs_f64());
+            }
+        });
+    }
     #[cfg(not(target_family = "wasm"))]
     {
         let set = |name: &str| std::env::var_os(name).is_some();

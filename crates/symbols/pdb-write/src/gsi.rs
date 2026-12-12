@@ -800,17 +800,19 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
     } = publics;
     // The globals, in order (found in each buffer at once).
     let buffers: Vec<usize> = (0..globals.len()).collect();
-    let located: Vec<(u32, u32, u32)> = turbonop_par::map_balanced(&buffers, 1, |&b| {
-        let mut at = 0usize;
-        records(&globals[b])
-            .map(|r| {
+    // (A list for each stretch of buffers, not each buffer.)
+    let located: Vec<(u32, u32, u32)> = turbonop_par::map_chunks(&buffers, 64, |stretch| {
+        let mut out = Vec::new();
+        for &b in stretch {
+            let mut at = 0usize;
+            out.extend(records(&globals[b]).map(|r| {
                 let x = (crate::n32(b), crate::n32(at), crate::n32(r.len()));
                 at += r.len();
                 x
-            })
-            .collect::<Vec<_>>()
-    })
-    .concat();
+            }));
+        }
+        out
+    });
     let buffers = globals;
     let globals: Vec<&[u8]> = located
         .iter()

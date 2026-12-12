@@ -311,23 +311,27 @@ fn unguarded(
     // Which globals are defined as functions: by the symbol that defines
     // each (where it's referred to, it may be typed otherwise), or an
     // import's thunk.
-    let defined: Vec<Vec<u32>> = turbonop_par::map_range(r.files.len(), 16, |f| {
-        let FileKind::Object {
-            object, globals, ..
-        } = &r.files[f].kind
-        else {
-            return Vec::new();
-        };
+    // (A list for each stretch of files, not each file.)
+    const STRETCH: usize = 64;
+    let defined: Vec<Vec<u32>> = turbonop_par::map_range(r.files.len().div_ceil(STRETCH), 1, |k| {
         let mut mine = Vec::new();
-        for (k, sym) in object.symbols.iter().enumerate() {
-            if let SymbolKind::Defined { section, .. } = sym.kind
-                && is_function(object, sym.ty, section)
-                && let Some(&g) = globals.get(k)
-                && g != NONE
-                && matches!(r.globals[g as usize].def,
+        for f in k * STRETCH..((k + 1) * STRETCH).min(r.files.len()) {
+            let FileKind::Object {
+                object, globals, ..
+            } = &r.files[f].kind
+            else {
+                continue;
+            };
+            for (k, sym) in object.symbols.iter().enumerate() {
+                if let SymbolKind::Defined { section, .. } = sym.kind
+                    && is_function(object, sym.ty, section)
+                    && let Some(&g) = globals.get(k)
+                    && g != NONE
+                    && matches!(r.globals[g as usize].def,
                     Def::Section { file, section: s, .. } if file as usize == f && s == section)
-            {
-                mine.push(g);
+                {
+                    mine.push(g);
+                }
             }
         }
         mine

@@ -2002,7 +2002,7 @@ pub fn build(
     // (Each object's module's key: its name and object name. Objects of
     // one key are one module, as link.exe makes them: an import library's
     // descriptor objects, say. Never copied from the last PDB.)
-    let keys: Vec<Option<(Vec<u8>, Vec<u8>)>> =
+    let mut keys: Vec<Option<(Vec<u8>, Vec<u8>)>> =
         turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
             FileKind::Object { .. } => Some(module_key(&r.files[f].name)),
             FileKind::Import { .. } => None,
@@ -2160,42 +2160,47 @@ pub fn build(
     // (Each index claimed as it's found: only its first finding kept.)
     let roots = |maps: &[IndexMap], claim: &merge::Claim| -> Vec<Vec<(bool, u32)>> {
         let none = IndexMap::default();
-        turbonop_par::map_balanced(&files, 1, |&f| {
+        // (A list for each few files, not each file; threads take them as
+        // they finish.)
+        let batches: Vec<&[usize]> = files.chunks(8).collect();
+        turbonop_par::map_balanced(&batches, 1, |batch| {
             let mut claimed = Vec::new();
-            let Some(d) = debug[f].as_ref() else {
-                return claimed;
-            };
-            let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
-            let map = match types[f] {
-                Types::Source(s) | Types::Server(s) => &maps[s],
-                Types::None => &none,
-            };
-            // (A record's index fields: room kept on each thread, file to
-            // file.)
-            let mut refs = REFS.take();
-            for (kind, data) in d.subs() {
-                index_refs(kind, data, map, &mut refs, &mut found);
-            }
-            if let FileKind::Object { object, kept, .. } = &r.files[f].kind {
-                let chunks = &l.section_chunks[f];
-                let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
-                for (s, sec) in object.sections.iter().enumerate() {
-                    if sec.name != b".debug$S" || kept_debug(object, &placed, s) {
-                        continue;
-                    }
-                    let Some((Selection::Associative(parent), _)) = sec.comdat else {
-                        continue;
-                    };
-                    if !kept.get(parent as usize).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    // (Not relocated: only their index fields are read.)
-                    for (kind, range) in subsections(sec.data) {
-                        index_refs(kind, &sec.data[range], map, &mut refs, &mut found);
+            for &f in *batch {
+                let Some(d) = debug[f].as_ref() else {
+                    continue;
+                };
+                let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
+                let map = match types[f] {
+                    Types::Source(s) | Types::Server(s) => &maps[s],
+                    Types::None => &none,
+                };
+                // (A record's index fields: room kept on each thread, file to
+                // file.)
+                let mut refs = REFS.take();
+                for (kind, data) in d.subs() {
+                    index_refs(kind, data, map, &mut refs, &mut found);
+                }
+                if let FileKind::Object { object, kept, .. } = &r.files[f].kind {
+                    let chunks = &l.section_chunks[f];
+                    let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
+                    for (s, sec) in object.sections.iter().enumerate() {
+                        if sec.name != b".debug$S" || kept_debug(object, &placed, s) {
+                            continue;
+                        }
+                        let Some((Selection::Associative(parent), _)) = sec.comdat else {
+                            continue;
+                        };
+                        if !kept.get(parent as usize).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        // (Not relocated: only their index fields are read.)
+                        for (kind, range) in subsections(sec.data) {
+                            index_refs(kind, &sec.data[range], map, &mut refs, &mut found);
+                        }
                     }
                 }
+                REFS.set(refs);
             }
-            REFS.set(refs);
             claimed
         })
     };
@@ -2406,9 +2411,10 @@ pub fn build(
         if lead[f] != f {
             continue;
         }
-        // (Its names: made at the start, but for an import's.)
+        // (Its names: made at the start, but for an import's; taken, as
+        // they're wanted no more.)
         let (module_name, obj_name) = keys[f]
-            .clone()
+            .take()
             .unwrap_or_else(|| module_key(&r.files[f].name));
         let mut info = ModuleInfo {
             name: module_name,

@@ -1331,14 +1331,15 @@ fn bin_entry(e: u32) -> (u8, u32) {
 }
 
 /// A shard's winners in (source, record) order, the slot each of its bin
-/// entries found (every source's, in source order), and where each
-/// source's entries start among those.
+/// entries found (every source's, in source order), and where each group
+/// of sources' entries start among those (see `number`'s groups).
 struct Shard {
     winners: Vec<Place>,
     /// Each winner's hash.
     hashes: Vec<u128>,
     /// Each bin entry's slot (then its new index), in the bins' order.
     slots: Vec<u32>,
+    /// Where each group's slots start.
     starts: Vec<usize>,
 }
 
@@ -1615,6 +1616,33 @@ fn number(
         let (a, b) = tables(s);
         if t == 0 { a } else { b }
     };
+    // The sources in groups that share bins, one after another (a batch's,
+    // but those hashed already, each alone; with their places in order).
+    // Steps 3 to 5 work a group at a time: each shard's part of a group is
+    // one run of its bins' entries, its slots and its winners, and a
+    // group's own lists, written in turn for every shard, stay in the
+    // core's cache. (Source by source, each shard's part of each source
+    // was a few misses: chrome.dll's 45,191 sources have 7.5 records in
+    // each of 256 shards.)
+    let groups: Vec<(usize, usize)> = {
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        for (s, &(bins, j)) in bins_of.iter().enumerate() {
+            if let Some(last) = groups.last_mut() {
+                let (first_bins, first_j) = bins_of[last.0];
+                if std::ptr::eq(first_bins, bins) && first_j + (s - last.0) == j {
+                    last.1 = s + 1;
+                    continue;
+                }
+            }
+            groups.push((s, s + 1));
+        }
+        groups
+    };
+    let numbered: Vec<(usize, usize, usize)> = groups
+        .iter()
+        .enumerate()
+        .map(|(g, &(first, end))| (g, first, end))
+        .collect();
     // 3. Each shard's first occurrences, in (source, record) order (the
     // keys are hashes already: see `ShardMap`), and the
     // slot each entry found (so that no hash is looked up again).
@@ -1628,23 +1656,26 @@ fn number(
         let mut winners: Vec<Place> = Vec::new();
         let mut hashes: Vec<u128> = Vec::new();
         let mut slots: Vec<u32> = Vec::with_capacity(n);
-        let mut starts: Vec<usize> = Vec::with_capacity(bins_of.len());
-        for (s, &(bins, j)) in bins_of.iter().enumerate() {
+        let mut starts: Vec<usize> = Vec::with_capacity(groups.len());
+        for &(first, end) in &groups {
             starts.push(slots.len());
-            let (bin_hashes, bin_entries) = bins.get(k, j);
-            for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
-                let (t, i) = bin_entry(e);
-                // (A known record: its index, never a winner.)
-                if let Some(known) = known_table.and_then(|k| k.index_of(hash)) {
-                    slots.push(KNOWN_SLOT | (known - 0x1000));
-                    continue;
+            let (bins, j) = bins_of[first];
+            for (n, s) in (first..end).enumerate() {
+                let (bin_hashes, bin_entries) = bins.get(k, j + n);
+                for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
+                    let (t, i) = bin_entry(e);
+                    // (A known record: its index, never a winner.)
+                    if let Some(known) = known_table.and_then(|k| k.index_of(hash)) {
+                        slots.push(KNOWN_SLOT | (known - 0x1000));
+                        continue;
+                    }
+                    let slot = map.slot(hash, || {
+                        winners.push((u32::try_from(s).expect("few sources"), t, i));
+                        hashes.push(hash);
+                        u32::try_from(winners.len() - 1).expect("small")
+                    });
+                    slots.push(slot);
                 }
-                let slot = map.slot(hash, || {
-                    winners.push((u32::try_from(s).expect("few sources"), t, i));
-                    hashes.push(hash);
-                    u32::try_from(winners.len() - 1).expect("small")
-                });
-                slots.push(slot);
             }
         }
         Shard {
@@ -1671,37 +1702,20 @@ fn number(
         eprintln!("  merge: {winners} records unique");
     }
     lap("shards");
-    // The sources in groups that share bins, one after another (a batch's,
-    // but those hashed already, each alone): steps 4 and 5 work a group at
-    // a time, so that each shard's part of a group is one run of its
-    // winners, slots and bin entries, and the group's own lists, written
-    // in turn for every shard, stay in the core's cache. (Source by
-    // source, each of the 256 shards' parts of each of chrome.dll's 45,191
-    // sources was a few misses for 7.5 records.)
-    let groups: Vec<(usize, usize)> = {
-        let mut groups: Vec<(usize, usize)> = Vec::new();
-        for (s, &(bins, j)) in bins_of.iter().enumerate() {
-            if let Some(last) = groups.last_mut() {
-                let (first_bins, first_j) = bins_of[last.0];
-                if std::ptr::eq(first_bins, bins) && first_j + (s - last.0) == j {
-                    last.1 = s + 1;
-                    continue;
-                }
-            }
-            groups.push((s, s + 1));
-        }
-        groups
-    };
     // 4. The winners in order, types and ids apart; their new indices.
     let is_id = |&(s, t, i): &Place| table(s as usize, t).flags_at(i as usize) & ID != 0;
-    // (Where each source's winners start in each shard's, found in one
-    // pass over each: not searched for, source by source.)
-    let source_starts: Vec<Vec<u32>> = turbonop_par::map_range(SHARDS, 1, |k| {
+    // (Where each group's winners start in each shard's, found in one pass
+    // over each; one more: the end.)
+    let group_starts: Vec<Vec<u32>> = turbonop_par::map_range(SHARDS, 1, |k| {
         let w = &shards[k].winners;
-        let mut starts = Vec::with_capacity(sources.len() + 1);
+        let mut starts = Vec::with_capacity(groups.len() + 1);
         let mut i = 0usize;
-        for s in 0..=sources.len() {
-            while i < w.len() && (w[i].0 as usize) < s {
+        for first in groups
+            .iter()
+            .map(|&(first, _)| first)
+            .chain([sources.len()])
+        {
+            while i < w.len() && (w[i].0 as usize) < first {
                 i += 1;
             }
             starts.push(crate::n32(i));
@@ -1713,7 +1727,7 @@ fn number(
     // in record order: each one placed by its record's index (no sort: one
     // source can hold millions).
     let per_source: Vec<(Vec<Winner>, Vec<Winner>)> =
-        turbonop_par::map_balanced(&groups, 1, |&(first, end)| {
+        turbonop_par::map_balanced(&numbered, 1, |&(g, first, end)| {
             // Each record's winner (its shard and slot), by source, table
             // and index; u32::MAX for a record that isn't one.
             // (Not a skipped record's: another source's, never this one's
@@ -1734,10 +1748,7 @@ fn number(
                 .collect();
             for (k, sh) in shards.iter().enumerate() {
                 let w = &sh.winners;
-                let (from, to) = (
-                    source_starts[k][first] as usize,
-                    source_starts[k][end] as usize,
-                );
+                let (from, to) = (group_starts[k][g] as usize, group_starts[k][g + 1] as usize);
                 for (slot, p) in w[from..to].iter().enumerate() {
                     let n = p.0 as usize - first;
                     let t = usize::from(p.1);
@@ -1823,7 +1834,7 @@ fn number(
     // 5. Each source's map, a group at a time in parallel: each record's
     // new index, from the slot its shard found for it (each shard's part of
     // a group: one run of its slots, one of the group's bin entries).
-    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&groups, 1, |&(first, end)| {
+    let maps: Vec<IndexMap> = turbonop_par::map_balanced(&numbered, 1, |&(g, first, end)| {
         let mut out: Vec<IndexMap> = (first..end)
             .map(|s| match hashed[s] {
                 Err(e) => IndexMap {
@@ -1851,7 +1862,7 @@ fn number(
         for (k, sh) in shards.iter().enumerate() {
             // (The group's sources' slots, one after another, as many for
             // each as its bin has entries.)
-            let mut at = sh.starts[first];
+            let mut at = sh.starts[g];
             for (n, s) in (first..end).enumerate() {
                 let entries = bins.entries_of(k, j + n);
                 // (Each slot its new index now: see above.)

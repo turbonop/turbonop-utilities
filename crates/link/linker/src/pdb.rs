@@ -2313,6 +2313,26 @@ pub fn build(
     });
 
     lap("modules");
+    if std::env::var_os("TURBONOP_TMP_LIVE").is_some() {
+        let mut s = [(0usize, 0usize); 6];
+        for b in built.iter().flatten() {
+            let z = b.stream.tmp_sizes();
+            for k in 0..3 {
+                s[k].0 += z[k].0;
+                s[k].1 += z[k].1;
+            }
+            s[3].0 += b.strings.len();
+            s[3].1 += b.strings.capacity();
+            s[4].0 += b.checksums.len();
+            s[4].1 += b.checksums.capacity();
+            s[5].0 += b.frames.len();
+            s[5].1 += b.frames.capacity();
+        }
+        let g = |x: usize| x as f64 / f64::from(1u32 << 30);
+        for (k, n) in ["symbols", "c13", "globals", "strings", "checksums", "frames"].iter().enumerate() {
+            eprintln!("TMP modules {n}: len {:.2} GiB cap {:.2} GiB", g(s[k].0), g(s[k].1));
+        }
+    }
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
     // (Each module's stream finished afterwards, all at once: its records

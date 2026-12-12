@@ -63,6 +63,15 @@ impl ModuleStream {
 
     /// Room for `symbols` more bytes of symbol records and `c13` of C13
     /// subsections, made at once (a module's, known before it's built).
+    /// TMP: (len, capacity) of symbols, c13, globals.
+    pub fn tmp_sizes(&self) -> [(usize, usize); 3] {
+        [
+            (self.symbols.len(), self.symbols.capacity()),
+            (self.c13.len(), self.c13.capacity()),
+            (self.globals.len(), self.globals.capacity()),
+        ]
+    }
+
     pub fn reserve(&mut self, symbols: usize, c13: usize) {
         self.started().reserve(symbols);
         self.c13.reserve(c13);

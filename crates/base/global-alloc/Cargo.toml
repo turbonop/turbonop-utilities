@@ -15,5 +15,8 @@ workspace = true
 mimalloc.workspace = true
 libmimalloc-sys.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(target_family = "wasm")'.dependencies]
 turbonop-alloc.workspace = true

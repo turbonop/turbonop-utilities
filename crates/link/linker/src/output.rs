@@ -399,6 +399,171 @@ impl PartWriter {
     }
 }
 
+/// An image written before the end of its link, its bytes then freed: in
+/// its temporary (not yet in its place), but for the pages kept to be
+/// changed (its PDB's GUID and age, known once the PDB is written; its
+/// checksum, kept as its words' sum and updated as they change). Put in
+/// its place by [`Held::finish`]; given up (its temporary removed) if
+/// dropped unfinished, so that a link that fails leaves the last image
+/// as it was.
+pub struct Held {
+    writer: Option<PartWriter>,
+    len: usize,
+    /// The pages kept: each its offset, and a buffer holding a page
+    /// aligned for an unbuffered write (at `.2`).
+    pages: Vec<(usize, Vec<u8>, usize)>,
+    /// The CheckSum field's offset and the sum of the image's words.
+    checksum: Option<(usize, u64)>,
+}
+
+/// The size of a page of a [`Held`] image.
+const HELD_PAGE: usize = UNBUFFERED_ALIGN;
+
+impl Held {
+    /// Writes `bytes` (a large file's, aligned as an unbuffered write
+    /// needs) as [`write`] does, on every core, to `path`'s temporary,
+    /// keeping the pages holding each of `keep`'s bytes (and the bytes
+    /// beside them, for their words) and, if `checksum`, the CheckSum
+    /// field's.
+    #[cfg(windows)]
+    pub fn write(
+        path: &Path,
+        bytes: &[u8],
+        keep: &[std::ops::Range<usize>],
+        checksum: bool,
+    ) -> io::Result<Held> {
+        if bytes.len() < MAPPED_MIN || bytes.as_ptr().align_offset(UNBUFFERED_ALIGN) != 0 {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+        let mut wanted: Vec<usize> = Vec::new();
+        let field = checksum.then(|| crate::write::checksum_offset(bytes));
+        for r in keep.iter().cloned().chain(field.map(|f| f..f + 4)) {
+            let (start, end) = (r.start.saturating_sub(1), (r.end + 1).min(bytes.len()));
+            wanted.extend((start / HELD_PAGE)..end.div_ceil(HELD_PAGE));
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        let pages = wanted
+            .into_iter()
+            .map(|p| {
+                let at = p * HELD_PAGE;
+                let mut raw = vec![0u8; 2 * HELD_PAGE];
+                let skip = raw.as_ptr().align_offset(UNBUFFERED_ALIGN);
+                let n = HELD_PAGE.min(bytes.len() - at);
+                raw[skip..skip + n].copy_from_slice(&bytes[at..at + n]);
+                (at, raw, skip)
+            })
+            .collect();
+        const PART: usize = 8 << 20;
+        let writer =
+            PartWriter::create(path, bytes.len().next_multiple_of(UNBUFFERED_ALIGN), PART)?;
+        let (written, sum) = turbonop_par::join(
+            || writer.write_from(bytes),
+            || field.map(|_| crate::write::checksum_sum(bytes)),
+        );
+        if let Err(e) = written {
+            writer.abandon();
+            return Err(e);
+        }
+        Ok(Held {
+            writer: Some(writer),
+            len: bytes.len(),
+            pages,
+            checksum: field.zip(sum),
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub fn write(_: &Path, _: &[u8], _: &[std::ops::Range<usize>], _: bool) -> io::Result<Held> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// The kept page holding byte `at`, and `at`'s offset in it.
+    fn page(&mut self, at: usize) -> (&mut [u8], usize) {
+        let i = self
+            .pages
+            .iter()
+            .position(|p| p.0 <= at && at < p.0 + HELD_PAGE)
+            .expect("a kept page");
+        let (start, raw, skip) = &mut self.pages[i];
+        (&mut raw[*skip..*skip + HELD_PAGE], at - *start)
+    }
+
+    /// The image's bytes at `range` (kept).
+    pub fn read(&mut self, range: std::ops::Range<usize>) -> Vec<u8> {
+        range
+            .map(|at| {
+                let (page, i) = self.page(at);
+                page[i]
+            })
+            .collect()
+    }
+
+    /// The image's bytes at `at` changed to `new` (kept, with the bytes
+    /// beside them), its checksum's sum with them.
+    pub fn patch(&mut self, at: usize, new: &[u8]) {
+        let words = (at & !1)..((at + new.len() + 1) & !1).min(self.len);
+        let old = crate::write::checksum_words(&self.read(words.clone()));
+        for (k, &b) in new.iter().enumerate() {
+            let (page, i) = self.page(at + k);
+            page[i] = b;
+        }
+        let now = crate::write::checksum_words(&self.read(words));
+        if let Some((_, sum)) = &mut self.checksum {
+            *sum = *sum - old + now;
+        }
+    }
+
+    /// The image put in its place: its checksum set, its kept pages
+    /// written, its length set.
+    #[cfg(windows)]
+    pub fn finish(mut self) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        if let Some((field, sum)) = self.checksum.take() {
+            let value = crate::write::checksum_folded(sum, self.len).to_le_bytes();
+            for (k, &b) in value.iter().enumerate() {
+                let (page, i) = self.page(field + k);
+                page[i] = b;
+            }
+        }
+        let writer = self.writer.take().expect("not finished");
+        let result = (|| {
+            for (at, raw, skip) in &self.pages {
+                let page = &raw[*skip..*skip + HELD_PAGE];
+                let mut done = 0;
+                while done < HELD_PAGE {
+                    let n = writer.first.seek_write(&page[done..], (at + done) as u64)?;
+                    if n == 0 {
+                        return Err(io::Error::from(io::ErrorKind::WriteZero));
+                    }
+                    done += n;
+                }
+            }
+            writer.first.set_len(self.len as u64)
+        })();
+        match result {
+            Ok(()) => writer.finish(),
+            Err(e) => {
+                writer.abandon();
+                Err(e)
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn finish(self) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(w) = self.writer.take() {
+            w.abandon();
+        }
+    }
+}
+
 /// A file written by parts at any offsets, from any thread, as its
 /// contents are made (a PDB's: [`turbonop_pdb_write::Ahead`]), growing as
 /// they come: on Windows unbuffered, each part filled into a buffer
@@ -609,6 +774,42 @@ mod tests {
         // ([`write`] takes the same way, for such bytes.)
         bytes[len - 1] = 7;
         write(&p, bytes).unwrap();
+        assert!(std::fs::read(&p).unwrap() == bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An image held: written at once, then changed where it was kept
+    /// (across a page's end, at an odd offset), is the image changed and
+    /// written whole, its checksum the same; one dropped unfinished leaves
+    /// the last as it was.
+    #[test]
+    fn a_held_image_changed_is_the_image_changed() {
+        let dir = std::env::temp_dir().join(format!("turbonop-link-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.dll");
+        std::fs::write(&p, b"the last link's").unwrap();
+        let len = MAPPED_MIN + (1 << 20) + 513;
+        let mut backing = vec![0u8; len + UNBUFFERED_ALIGN];
+        let skip = backing.as_ptr().align_offset(UNBUFFERED_ALIGN);
+        let bytes = &mut backing[skip..skip + len];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = u8::try_from(i * 7 % 253).unwrap();
+        }
+        // (Its PE header at 0x80: its CheckSum at 0x80 + 88, zero.)
+        bytes[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80 + 88..0x80 + 92].fill(0);
+        let at = 3 * HELD_PAGE - 7;
+        let held = Held::write(&p, bytes, &[at..at + 20], true).unwrap();
+        drop(held);
+        assert_eq!(std::fs::read(&p).unwrap(), b"the last link's");
+        let mut held = Held::write(&p, bytes, &[at..at + 20], true).unwrap();
+        let new: Vec<u8> = (0..20u8).map(|b| b ^ 0xA5).collect();
+        held.patch(at, &new[..16]);
+        held.patch(at + 16, &new[16..]);
+        held.finish().unwrap();
+        bytes[at..at + 20].copy_from_slice(&new);
+        let sum = crate::write::checksum(bytes);
+        bytes[0x80 + 88..0x80 + 92].copy_from_slice(&sum.to_le_bytes());
         assert!(std::fs::read(&p).unwrap() == bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }

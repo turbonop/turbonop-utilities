@@ -712,7 +712,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
     let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
     let resolved_ref = &resolved;
-    let (layout, (bytes, problems), pdb, ilk, map_body) = std::thread::scope(|scope| {
+    let (layout, (bytes, problems, held), pdb, ilk, map_body) = std::thread::scope(|scope| {
         let mut types = (debug && !relink).then(|| {
             scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[], state_ref))
         });
@@ -754,88 +754,107 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         // (The map's body, made meanwhile: it needs only the layout. Its
         // header waits for the image, whose /Brepro stamp is its hash.)
         let wants_map = resolved.config.map.is_some();
-        let (map_body, ((written, ilk), pdb)) =
-            turbonop_par::join(
-                || wants_map.then(|| image.map_body(&path)),
-                || {
-                    turbonop_par::join(
-                        || {
-                            turbonop_par::join(
-                                || {
-                                    let started = std::time::Instant::now();
-                                    let written = image.write(resolved.entry);
-                                    if resolved.config.time_detail {
-                                        crate::tell(&format!(
-                                            "turbonop-link:   image written (in memory): {:.1} ms",
-                                            started.elapsed().as_secs_f64() * 1000.0
-                                        ));
-                                    }
-                                    written
-                                },
-                                || {
-                                    incremental_ids.as_ref().map(|ids| {
-                            // (Its steps timed, with /TIME+.)
-                            let timed = |what: &str, at: std::time::Instant| {
+        let (map_body, ((written, ilk), pdb)) = turbonop_par::join(
+            || wants_map.then(|| image.map_body(&path)),
+            || {
+                turbonop_par::join(
+                    || {
+                        turbonop_par::join(
+                            || {
+                                let started = std::time::Instant::now();
+                                let (bytes, problems) = image.write(resolved.entry);
                                 if resolved.config.time_detail {
                                     crate::tell(&format!(
-                                        "turbonop-link:   incremental, {what}: {:.1} ms",
-                                        at.elapsed().as_secs_f64() * 1000.0
+                                        "turbonop-link:   image written (in memory): {:.1} ms",
+                                        started.elapsed().as_secs_f64() * 1000.0
                                     ));
                                 }
-                            };
-                            // (Two at once: the state, made and encoded; and
-                            // the symbol table and the references, made and
-                            // written.)
-                            turbonop_par::join(
-                                || {
-                                    let at = std::time::Instant::now();
-                                    let mut state = crate::incremental::state(
-                                        &resolved,
-                                        &layout,
-                                        &ids.0,
-                                        ids.1.clone(),
-                                        started,
-                                    );
-                                    state.link = link_id;
-                                    timed("the state made", at);
-                                    let at = std::time::Instant::now();
-                                    let encoded = crate::incremental::encode(&state);
-                                    timed("the state encoded", at);
-                                    encoded
-                                },
-                                || {
-                                    let at = std::time::Instant::now();
-                                    // (Every global's place, for a patch.)
-                                    let places: Vec<(
-                                        &'static [u8],
-                                        crate::incremental::SymbolPlace,
-                                    )> = turbonop_par::map_range(
-                                        resolved.globals.len(),
-                                        4096,
-                                        |g| {
-                                            let (target, stub) = image.global_place(crate::n32(g));
-                                            (
-                                                resolved.globals[g].name,
-                                                crate::incremental::SymbolPlace { target, stub },
-                                            )
+                                let (bytes, held) = if problems.is_empty() {
+                                    hold_image(&resolved, &layout, &path, bytes)
+                                } else {
+                                    (bytes, None)
+                                };
+                                if held.is_some() && resolved.config.time_detail {
+                                    crate::tell(&format!(
+                                        "turbonop-link:   image written (to its temporary): {:.1} ms",
+                                        started.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                (bytes, problems, held)
+                            },
+                            || {
+                                incremental_ids.as_ref().map(|ids| {
+                                    // (Its steps timed, with /TIME+.)
+                                    let timed = |what: &str, at: std::time::Instant| {
+                                        if resolved.config.time_detail {
+                                            crate::tell(&format!(
+                                                "turbonop-link:   incremental, {what}: {:.1} ms",
+                                                at.elapsed().as_secs_f64() * 1000.0
+                                            ));
+                                        }
+                                    };
+                                    // (Two at once: the state, made and encoded; and
+                                    // the symbol table and the references, made and
+                                    // written.)
+                                    turbonop_par::join(
+                                        || {
+                                            let at = std::time::Instant::now();
+                                            let mut state = crate::incremental::state(
+                                                &resolved,
+                                                &layout,
+                                                &ids.0,
+                                                ids.1.clone(),
+                                                started,
+                                            );
+                                            state.link = link_id;
+                                            timed("the state made", at);
+                                            let at = std::time::Instant::now();
+                                            let encoded = crate::incremental::encode(&state);
+                                            timed("the state encoded", at);
+                                            encoded
                                         },
-                                    );
-                                    let (relocator, stubs) = image.relocator();
-                                    // (What each object refers to, for a
-                                    // patch whose references change.)
-                                    let refs =
-                                        crate::incremental::References::of(&resolved, link_id);
-                                    timed("the globals' places and the references made", at);
-                                    let at = std::time::Instant::now();
-                                    // (Written now, while the PDB is made:
-                                    // into the `.ilk`'s fresh pages, committed
-                                    // with the rest at the end; until then
-                                    // the last link's are read. The two at
-                                    // once.)
-                                    let saved = state_ref.map_or(Ok(()), |f| {
-                                        let (syms, refs) = turbonop_par::join(
-                                            || {
-                                                crate::incremental::save_syms(
+                                        || {
+                                            let at = std::time::Instant::now();
+                                            // (Every global's place, for a patch.)
+                                            let places: Vec<(
+                                                &'static [u8],
+                                                crate::incremental::SymbolPlace,
+                                            )> = turbonop_par::map_range(
+                                                resolved.globals.len(),
+                                                4096,
+                                                |g| {
+                                                    let (target, stub) =
+                                                        image.global_place(crate::n32(g));
+                                                    (
+                                                        resolved.globals[g].name,
+                                                        crate::incremental::SymbolPlace {
+                                                            target,
+                                                            stub,
+                                                        },
+                                                    )
+                                                },
+                                            );
+                                            let (relocator, stubs) = image.relocator();
+                                            // (What each object refers to, for a
+                                            // patch whose references change.)
+                                            let refs = crate::incremental::References::of(
+                                                &resolved, link_id,
+                                            );
+                                            timed(
+                                                "the globals' places and the references made",
+                                                at,
+                                            );
+                                            let at = std::time::Instant::now();
+                                            // (Written now, while the PDB is made:
+                                            // into the `.ilk`'s fresh pages, committed
+                                            // with the rest at the end; until then
+                                            // the last link's are read. The two at
+                                            // once.)
+                                            let saved = state_ref.map_or(Ok(()), |f| {
+                                                let (syms, refs) =
+                                                    turbonop_par::join(
+                                                        || {
+                                                            crate::incremental::save_syms(
                                                     &f.side(kind::SYMBOLS),
                                                     link_id,
                                                     relocator.base,
@@ -846,48 +865,48 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                                                 .map_err(|e| {
                                                     format!("turbonop-link: the symbol table: {e}")
                                                 })
-                                            },
-                                            || {
-                                                crate::incremental::save_references(
+                                                        },
+                                                        || {
+                                                            crate::incremental::save_references(
                                                     &f.side(kind::REFERENCES),
                                                     &refs,
                                                 )
                                                 .map_err(|e| {
                                                     format!("turbonop-link: the references: {e}")
                                                 })
-                                            },
-                                        );
-                                        syms.and(refs)
-                                    });
-                                    timed("the symbol table and references saved", at);
-                                    saved
-                                },
+                                                        },
+                                                    );
+                                                syms.and(refs)
+                                            });
+                                            timed("the symbol table and references saved", at);
+                                            saved
+                                        },
+                                    )
+                                })
+                            },
+                        )
+                    },
+                    || {
+                        types.map(|t| {
+                            let waited = std::time::Instant::now();
+                            let mut work =
+                                t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                            work.natvis = natvis;
+                            if resolved.config.time_detail {
+                                crate::tell(&format!(
+                                    "pdb: waited for the types: {:.1} ms",
+                                    waited.elapsed().as_secs_f64() * 1000.0
+                                ));
+                            }
+                            let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
+                            crate::pdb::build(
+                                &resolved, &layout, &image, &pdb_path, work, ahead, state_ref,
                             )
                         })
-                                },
-                            )
-                        },
-                        || {
-                            types.map(|t| {
-                                let waited = std::time::Instant::now();
-                                let mut work =
-                                    t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                                work.natvis = natvis;
-                                if resolved.config.time_detail {
-                                    crate::tell(&format!(
-                                        "pdb: waited for the types: {:.1} ms",
-                                        waited.elapsed().as_secs_f64() * 1000.0
-                                    ));
-                                }
-                                let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
-                                crate::pdb::build(
-                                    &resolved, &layout, &image, &pdb_path, work, ahead, state_ref,
-                                )
-                            })
-                        },
-                    )
-                },
-            );
+                    },
+                )
+            },
+        );
         drop(image);
         (layout, written, pdb, ilk, map_body)
     });
@@ -988,6 +1007,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         });
     }
     let mut bytes = bytes;
+    let mut held = held;
     // (A patch relink, checked: the changed objects' sections relocated
     // from the last link's state alone, against what was written.)
     // (Not comparable where a changed object refers to a function a patch
@@ -1345,19 +1365,17 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 // One GUID for both: with /Brepro the image's hash's (as
                 // link.exe's), else the PDB's contents' (known once it is
                 // written).
-                let guid_at = layout
-                    .chunks
-                    .iter()
-                    .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
-                    .and_then(|c| layout.file_offset_of(c.rva + 4))
-                    .map(|at| at as usize);
+                let guid_at = codeview_guid_at(&layout);
                 let (result, guid, age) = match &mut written {
                     crate::pdb::PdbOut::Whole(written) => {
                         if resolved.config.repro
                             && let Some(at) = guid_at
                         {
                             let mut guid = [0u8; 16];
-                            guid.copy_from_slice(&bytes[at..at + 16]);
+                            match &mut held {
+                                Some(h) => guid.copy_from_slice(&h.read(at..at + 16)),
+                                None => guid.copy_from_slice(&bytes[at..at + 16]),
+                            }
                             written.set_guid(guid);
                         }
                         let len = written.len();
@@ -1378,11 +1396,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         if !resolved.config.repro
                             && let Some(at) = guid_at
                         {
-                            bytes[at..at + 16].copy_from_slice(&written.guid);
+                            put(&mut held, &mut bytes, at, &written.guid);
                         }
                         // (Its age: the last PDB's next, if there was one.)
                         if let Some(at) = guid_at {
-                            bytes[at + 16..at + 20].copy_from_slice(&written.age.to_le_bytes());
+                            put(&mut held, &mut bytes, at + 16, &written.age.to_le_bytes());
                         }
                         (result, written.guid, written.age)
                     }
@@ -1390,8 +1408,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     // age the next.)
                     crate::pdb::PdbOut::Updated(u) => {
                         if let Some(at) = guid_at {
-                            bytes[at..at + 16].copy_from_slice(&u.guid);
-                            bytes[at + 16..at + 20].copy_from_slice(&u.age.to_le_bytes());
+                            put(&mut held, &mut bytes, at, &u.guid);
+                            put(&mut held, &mut bytes, at + 16, &u.age.to_le_bytes());
                         }
                         (
                             crate::output::write_updates(&pdb_path, u.len, &u.writes),
@@ -1511,13 +1529,16 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         return out;
     }
     // The checksum, last (link.exe's `CheckSumMappedFile`).
-    if resolved.config.needs_checksum() {
+    // (A held image's, updated as its words were.)
+    if resolved.config.needs_checksum() && held.is_none() {
         let at = crate::write::checksum_offset(&bytes);
         let sum = crate::write::checksum(&bytes);
         bytes[at..at + 4].copy_from_slice(&sum.to_le_bytes());
     }
     // (In the incremental layout, the pages that changed alone.)
-    let written = if resolved.config.turbonop.incremental {
+    let written = if let Some(h) = held {
+        h.finish()
+    } else if resolved.config.turbonop.incremental {
         crate::output::write_changed(&path, &bytes)
     } else {
         crate::output::write(&path, &bytes)
@@ -1585,6 +1606,51 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     }
     out.written = true;
     out
+}
+
+/// Where the image's CodeView record's GUID is (its age after it), if it
+/// has one.
+fn codeview_guid_at(layout: &layout::Layout) -> Option<usize> {
+    layout
+        .chunks
+        .iter()
+        .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
+        .and_then(|c| layout.file_offset_of(c.rva + 4))
+        .map(|at| at as usize)
+}
+
+/// A plain link's image (not the incremental layout's, which writes only
+/// the pages that changed, and checks a patch against its bytes) written
+/// at once, as it is made, while the PDB is still being made, and its
+/// bytes freed: chrome.dll's 473 MB otherwise waited, held, for the PDB.
+/// Its first page kept (the map's header reads its time stamp); and, to
+/// be changed once the PDB is written, its PDB's GUID and age (see
+/// [`output::Held`]). If it can't be written so, its bytes as they were.
+fn hold_image(
+    resolved: &resolve::Resolved,
+    layout: &layout::Layout,
+    path: &std::path::Path,
+    bytes: Vec<u8>,
+) -> (Vec<u8>, Option<crate::output::Held>) {
+    if resolved.config.turbonop.incremental {
+        return (bytes, None);
+    }
+    let keep: Vec<std::ops::Range<usize>> = codeview_guid_at(layout)
+        .map(|at| at..at + 20)
+        .into_iter()
+        .collect();
+    match crate::output::Held::write(path, &bytes, &keep, resolved.config.needs_checksum()) {
+        Ok(held) => (bytes[..bytes.len().min(4096)].to_vec(), Some(held)),
+        Err(_) => (bytes, None),
+    }
+}
+
+/// `new` put at `at` in the image: its bytes', or its held pages'.
+fn put(held: &mut Option<crate::output::Held>, bytes: &mut [u8], at: usize, new: &[u8]) {
+    match held {
+        Some(h) => h.patch(at, new),
+        None => bytes[at..at + new.len()].copy_from_slice(new),
+    }
 }
 
 /// The export directory's plan, if the image exports anything; with

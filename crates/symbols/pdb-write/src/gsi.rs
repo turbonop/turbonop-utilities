@@ -12,9 +12,9 @@ const BUCKETS: usize = 4096;
 
 /// A public symbol (`S_PUB32`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Public {
-    /// Its (decorated) name.
-    pub name: Vec<u8>,
+pub struct Public<'a> {
+    /// Its (decorated) name: borrowed from the linker's inputs, or owned.
+    pub name: std::borrow::Cow<'a, [u8]>,
     /// `CV_PUBSYMFLAGS`: 1 code, 2 function.
     pub flags: u32,
     /// Its section (1-based).
@@ -193,7 +193,7 @@ pub fn publics_at(publics: Vec<Public>, base: u32) -> (Vec<u8>, Vec<u8>) {
         offsets.push(base + u32::try_from(records.len()).expect("under 4 GB"));
         records.extend_from_slice(r);
     }
-    let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
     let table = hash_table(&names, &offsets);
     let stream = publics_stream(&publics, &offsets, table);
     (records, stream)
@@ -237,7 +237,7 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
     for p in &publics {
         let len = public_len(p);
         bytes += len as u64;
-        let name = p.name.as_slice();
+        let name = &p.name[..];
         while k < by_name.len() && by_name[k].0 < name {
             k += 1;
         }
@@ -276,7 +276,7 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
         .map(|(o, _)| o.2.len() as u64)
         .sum();
     edits.sort_unstable_by_key(|e| e.0);
-    let names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
     let table = hash_table(&names, &offsets);
     let stream = publics_stream(&publics, &offsets, table);
     PublicsReused {
@@ -292,7 +292,7 @@ pub fn publics_reused(publics: Vec<Public>, base: u32, old: &[(u32, &[u8])]) -> 
 pub struct PublicsChanged {
     pub reused: PublicsReused,
     /// Each public moved: as it was, and as it is.
-    pub moved: Vec<(Public, Public)>,
+    pub moved: Vec<(Public<'static>, Public<'static>)>,
 }
 
 /// [`publics_reused`]'s result made from the last PDB's publics stream
@@ -341,13 +341,13 @@ pub fn publics_changed(
         records.get(start..start + 2 + len)
     };
     // (An S_PUB32: flags, offset, section, name.)
-    let public_at = |o: u32| -> Option<Public> {
+    let public_at = |o: u32| -> Option<Public<'static>> {
         let r = record_at(o)?;
         if r.len() < 14 || u16::from_le_bytes([r[2], r[3]]) != 0x110E {
             return None;
         }
         Some(Public {
-            name: name_of(r).to_vec(),
+            name: name_of(r).to_vec().into(),
             flags: u32_at(r, 4)?,
             offset: u32_at(r, 8)?,
             segment: u16::from_le_bytes([r[12], r[13]]),
@@ -423,14 +423,14 @@ pub fn publics_changed(
     }
     let key = |o: u32| -> Option<(u16, u32, Vec<u8>)> {
         match now_at.get(&o) {
-            Some(p) => Some((p.segment, p.offset, p.name.clone())),
-            None => public_at(o).map(|p| (p.segment, p.offset, p.name)),
+            Some(p) => Some((p.segment, p.offset, p.name.to_vec())),
+            None => public_at(o).map(|p| (p.segment, p.offset, p.name.into_owned())),
         }
     };
     map.retain(|o| !now_at.contains_key(o));
     let mut placed: Vec<(u16, u32, Vec<u8>, u32)> = now_at
         .iter()
-        .map(|(&o, p)| (p.segment, p.offset, p.name.clone(), o))
+        .map(|(&o, p)| (p.segment, p.offset, p.name.to_vec(), o))
         .collect();
     placed.sort();
     for (segment, offset, name, o) in placed {
@@ -776,7 +776,7 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
         records.extend_from_slice(part);
     }
     lap("publics' records gathered");
-    let pub_names: Vec<&[u8]> = publics.iter().map(|p| p.name.as_slice()).collect();
+    let pub_names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
     let pub_table = hash_table(&pub_names, &pub_offsets);
     lap("publics' hash table");
     let stream = publics_stream(&publics, &pub_offsets, pub_table);
@@ -930,7 +930,7 @@ mod tests {
         for (i, n) in names.iter().enumerate() {
             for segment in [2u16, 1] {
                 publics.push(Public {
-                    name: n.clone(),
+                    name: n.as_slice().into(),
                     flags: 0,
                     segment,
                     offset: u32::try_from(i % 3).unwrap(),
@@ -939,12 +939,12 @@ mod tests {
         }
         let mut expected: Vec<(Vec<u8>, u16, u32)> = publics
             .iter()
-            .map(|p| (p.name.clone(), p.segment, p.offset))
+            .map(|p| (p.name.to_vec(), p.segment, p.offset))
             .collect();
         expected.sort();
         let got: Vec<(Vec<u8>, u16, u32)> = by_name(publics)
             .into_iter()
-            .map(|p| (p.name, p.segment, p.offset))
+            .map(|p| (p.name.into_owned(), p.segment, p.offset))
             .collect();
         assert!(got == expected);
     }

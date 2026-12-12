@@ -1123,6 +1123,8 @@ impl<'a> Image<'a> {
     /// sections needn't be in order among them.)
     pub fn unordered_function_table(&self) -> Option<u32> {
         let entry = self.function_entry();
+        // (One list's room, section to section.)
+        let mut begins: Vec<(u32, u32)> = Vec::new();
         for sec in &self.l.sections {
             for &c in &sec.chunks {
                 let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
@@ -1135,24 +1137,26 @@ impl<'a> Image<'a> {
                 if input.name != b".pdata" {
                     continue;
                 }
-                let mut begins: Vec<(u32, u32)> = input
-                    .relocations
-                    .iter()
-                    .filter(|rel| rel.virtual_address.get() % entry == 0)
-                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                        // (With the addend: clang's functions of a named
-                        // section are entries against its section symbol.)
-                        Target::Rva(t) => {
-                            let at = rel.virtual_address.get();
-                            let addend = usize::try_from(at)
-                                .ok()
-                                .and_then(|at| turbonop_core::u32_le_at(input.data, at))
-                                .unwrap_or(0);
-                            Some((at, t.wrapping_add(addend)))
-                        }
-                        _ => None,
-                    })
-                    .collect();
+                begins.clear();
+                begins.extend(
+                    input
+                        .relocations
+                        .iter()
+                        .filter(|rel| rel.virtual_address.get() % entry == 0)
+                        .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
+                            // (With the addend: clang's functions of a named
+                            // section are entries against its section symbol.)
+                            Target::Rva(t) => {
+                                let at = rel.virtual_address.get();
+                                let addend = usize::try_from(at)
+                                    .ok()
+                                    .and_then(|at| turbonop_core::u32_le_at(input.data, at))
+                                    .unwrap_or(0);
+                                Some((at, t.wrapping_add(addend)))
+                            }
+                            _ => None,
+                        }),
+                );
                 begins.sort_unstable_by_key(|&(at, _)| at);
                 if begins.windows(2).any(|w| w[1].1 <= w[0].1) {
                     return Some(f);

@@ -42,7 +42,7 @@ pub struct Input {
     /// The image's section headers (40 bytes each).
     pub section_headers: Vec<u8>,
     /// The public symbols.
-    pub publics: Vec<gsi::Public>,
+    pub publics: Vec<gsi::Public<'static>>,
     /// The GSI, built already ([`gsi::build_with`]): then `publics` is
     /// empty (and `globals` are those it was built of).
     pub gsi_built: Option<gsi::Built>,

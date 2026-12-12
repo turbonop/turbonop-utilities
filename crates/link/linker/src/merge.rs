@@ -146,9 +146,15 @@ pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: boo
 /// core.
 pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     let x86 = r.config.target_machine().is_x86();
-    let per_file = turbonop_par::map_range(r.files.len(), 16, |f| {
+    // (A list for each stretch of files, not each file: the first of each
+    // name in the stretch, as the first in the link is the first in its
+    // stretch.)
+    let per_chunk = turbonop_par::map_chunks(&r.files, 256, |files| {
         let mut names: Vec<(&'static [u8], u32)> = Vec::new();
-        if let FileKind::Object { object, .. } = &r.files[f].kind {
+        for file in files {
+            let FileKind::Object { object, .. } = &file.kind else {
+                continue;
+            };
             for s in &object.sections {
                 let name = s.name;
                 let base = name
@@ -160,11 +166,11 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
                 }
             }
         }
-        names
+        vec![names]
     });
     let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
     let mut all = Vec::new();
-    for names in per_file {
+    for names in per_chunk {
         for (n, c) in names {
             if seen.insert(n) {
                 all.push((n, c));

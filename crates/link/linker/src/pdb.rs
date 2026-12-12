@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use turbonop_pdb_write::dbi::ModuleFiles;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo, debug_stream};
-use turbonop_pdb_write::gsi::Public;
+/// A public, its name borrowed from the (lasting) inputs where it can be.
+type Public = turbonop_pdb_write::gsi::Public<'static>;
 use turbonop_pdb_write::merge::{self, IndexMap, Source, SourceOrPrehashed};
 use turbonop_pdb_write::module::ModuleStream;
 use turbonop_pdb_write::{Input, StringTable};
@@ -77,20 +78,18 @@ fn object_debug(
     let mut fpo = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
         if sec.name == b".debug$F" && kept_debug(object, placed, s) {
+            // (Its whole records, relocated where they're put: not copied
+            // first.)
             let (data, patches) = relocated(s);
-            let mut data = data.into_owned();
-            patches.apply(0, &mut data);
-            fpo.extend(data.as_chunks::<16>().0.iter().flatten());
+            let at = fpo.len();
+            fpo.extend_from_slice(&data[..data.len() / 16 * 16]);
+            patches.apply(0, &mut fpo[at..]);
         } else if sec.name == b".debug$S" && kept_debug(object, placed, s) {
             // (The subsections are ranges of it, not copies; relocations
             // change none of their kinds or lengths.)
             let relocated = relocated(s);
             let at = sections.len();
-            subs.extend(
-                subsections(&relocated.0)
-                    .into_iter()
-                    .map(|(kind, range)| (kind, at, range)),
-            );
+            subs.extend(subsections(&relocated.0).map(|(kind, range)| (kind, at, range)));
             sections.push(relocated);
         }
     }
@@ -119,28 +118,32 @@ mod sub {
 /// (A C7 or C11 section, signature 1 or 2, is its symbol records alone,
 /// as an import library's descriptor objects have them: taken as one
 /// symbols subsection.)
-fn subsections(data: &[u8]) -> Vec<(u32, std::ops::Range<usize>)> {
-    let mut out = Vec::new();
-    if data.len() < 4 {
-        return out;
-    }
-    match u32::from_le_bytes([data[0], data[1], data[2], data[3]]) {
-        4 => {}
-        1 | 2 => return vec![(sub::SYMBOLS, 4..data.len())],
-        _ => return out,
-    }
-    let mut at = 4usize;
-    while at + 8 <= data.len() {
-        let kind = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-        let len = u32::from_le_bytes(data[at + 4..at + 8].try_into().expect("4")) as usize;
-        let start = at + 8;
-        let end = (start + len).min(data.len());
-        if kind & sub::IGNORE == 0 {
-            out.push((kind, start..end));
+fn subsections(data: &[u8]) -> impl Iterator<Item = (u32, std::ops::Range<usize>)> + '_ {
+    let signature =
+        (data.len() >= 4).then(|| u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+    // (Signature 1 or 2: the whole as one symbols subsection.)
+    let mut whole = matches!(signature, Some(1 | 2)).then(|| (sub::SYMBOLS, 4..data.len()));
+    let mut at = if signature == Some(4) {
+        4usize
+    } else {
+        usize::MAX
+    };
+    std::iter::from_fn(move || {
+        if let Some(w) = whole.take() {
+            return Some(w);
         }
-        at = (start + len).next_multiple_of(4);
-    }
-    out
+        while at.checked_add(8).is_some_and(|e| e <= data.len()) {
+            let kind = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
+            let len = u32::from_le_bytes(data[at + 4..at + 8].try_into().expect("4")) as usize;
+            let start = at + 8;
+            let end = (start + len).min(data.len());
+            at = (start + len).next_multiple_of(4);
+            if kind & sub::IGNORE == 0 {
+                return Some((kind, start..end));
+            }
+        }
+        None
+    })
 }
 
 /// A module's stream as the PDB's modules are gathered: its bytes, or its
@@ -1593,6 +1596,13 @@ fn natvis_sources(
     NatvisSources { files, streams }
 }
 
+thread_local! {
+    /// [`index_refs`]'s room for a record's index fields, kept on each
+    /// thread (a few dozen at most).
+    static REFS: std::cell::Cell<Vec<turbonop_codeview::type_refs::Ref>> =
+        const { std::cell::Cell::new(Vec::new()) };
+}
+
 /// The type (`types`) and id (`ids`) indices, as `map` renumbers them, that
 /// a debug subsection (`kind`, `data`) holds: its symbols' and its inlinee
 /// lines'. (Not a simple type's, below 0x1000: no record, never a root;
@@ -1776,7 +1786,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                         0
                     };
                     publics.push(Public {
-                        name: s.name.to_vec(),
+                        name: s.name.into(),
                         flags,
                         segment,
                         offset,
@@ -1789,7 +1799,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                     if let Some(rva) = image.rva_of(g) {
                         let (segment, offset) = image.section_offset(rva);
                         publics.push(Public {
-                            name: r.globals[g as usize].name.to_vec(),
+                            name: r.globals[g as usize].name.into(),
                             flags,
                             segment,
                             offset,
@@ -1800,7 +1810,11 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
         }
         publics
     });
-    let mut publics: Vec<Public> = per_file.concat();
+    // (Moved, not cloned as `concat` would.)
+    let mut publics: Vec<Public> = Vec::with_capacity(per_file.iter().map(Vec::len).sum());
+    for list in per_file {
+        publics.extend(list);
+    }
     // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
     // at their targets'; absolute symbols, in the section after the last
     // (as link.exe lists them: `__guard_flags`).
@@ -1813,7 +1827,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             .is_some_and(|g| image.rva_of(g).is_some())
     {
         publics.push(Public {
-            name: absolute_zero,
+            name: absolute_zero.into(),
             flags: 0,
             segment: absolute,
             offset: 0,
@@ -1833,7 +1847,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                             let (segment, offset) = image.section_offset(rva);
                             let flags = if code_section(segment) { 2 } else { 0 };
                             publics.push(Public {
-                                name: global.name.to_vec(),
+                                name: global.name.into(),
                                 flags,
                                 segment,
                                 offset,
@@ -1841,7 +1855,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                         }
                     }
                     Def::Absolute(v) => publics.push(Public {
-                        name: global.name.to_vec(),
+                        name: global.name.into(),
                         flags: 0,
                         segment: absolute,
                         offset: u32::try_from(v).unwrap_or(u32::MAX),
@@ -1853,7 +1867,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                             && r.config.target_machine().is_arm64() =>
                     {
                         publics.push(Public {
-                            name: global.name.to_vec(),
+                            name: global.name.into(),
                             flags: 0,
                             segment: absolute,
                             offset: 0,
@@ -1863,7 +1877,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                         if global.referenced_by != crate::resolve::NONE =>
                     {
                         publics.push(Public {
-                            name: global.name.to_vec(),
+                            name: global.name.into(),
                             flags: 0,
                             segment: absolute,
                             offset: 0,
@@ -1888,7 +1902,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
         let mut push = |name: Vec<u8>, rva: u32| {
             let (segment, offset) = image.section_offset(rva);
             publics.push(Public {
-                name,
+                name: name.into(),
                 flags: 0,
                 segment,
                 offset,
@@ -2156,7 +2170,9 @@ pub fn build(
                 Types::Source(s) | Types::Server(s) => &maps[s],
                 Types::None => &none,
             };
-            let mut refs = Vec::new();
+            // (A record's index fields: room kept on each thread, file to
+            // file.)
+            let mut refs = REFS.take();
             for (kind, data) in d.subs() {
                 index_refs(kind, data, map, &mut refs, &mut found);
             }
@@ -2179,6 +2195,7 @@ pub fn build(
                     }
                 }
             }
+            REFS.set(refs);
             claimed
         })
     };
@@ -3142,7 +3159,7 @@ fn publics_delta(
         let (segment, offset) = place_in(headers, rva)?;
         match added.get(name) {
             Some(&flags) => a.push(Public {
-                name: name.clone(),
+                name: name.clone().into(),
                 flags,
                 segment,
                 offset,
@@ -3211,7 +3228,7 @@ fn publics_moved(
             .ok_or("an added public without an address")?;
         let (segment, offset) = place_of(rva)?;
         out.push(Public {
-            name: name.clone(),
+            name: name.clone().into(),
             flags,
             segment,
             offset,
@@ -3236,7 +3253,7 @@ fn publics_moved(
             None => (segment, offset),
         };
         out.push(Public {
-            name: name.to_vec(),
+            name: name.to_vec().into(),
             flags,
             segment,
             offset,

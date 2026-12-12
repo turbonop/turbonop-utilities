@@ -63,11 +63,22 @@ impl fmt::Display for Arg {
 /// an odd one makes the quote literal.
 pub fn split_words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
+    each_word(text, false, |w| words.push(w.to_owned()));
+    words
+}
+
+/// [`split_words`]'s words, each given to `f` in turn (from one buffer,
+/// none copied). `nul_is_space`: NULs read as spaces (a directive
+/// section's, as link.exe reads them).
+fn each_word(text: &str, nul_is_space: bool, mut f: impl FnMut(&str)) {
     let mut word = String::new();
     // Whether a word has begun (so that `""` is an empty word).
     let mut started = false;
     let mut quoted = false;
-    let mut chars = text.chars().peekable();
+    let mut chars = text
+        .chars()
+        .map(|c| if nul_is_space && c == '\0' { ' ' } else { c })
+        .peekable();
     while let Some(c) = chars.next() {
         match c {
             '\\' => {
@@ -98,7 +109,8 @@ pub fn split_words(text: &str) -> Vec<String> {
             }
             ' ' | '\t' | '\r' | '\n' if !quoted => {
                 if started {
-                    words.push(std::mem::take(&mut word));
+                    f(&word);
+                    word.clear();
                     started = false;
                 }
             }
@@ -109,9 +121,8 @@ pub fn split_words(text: &str) -> Vec<String> {
         }
     }
     if started {
-        words.push(word);
+        f(&word);
     }
-    words
 }
 
 /// The text of a response file: UTF-16 (little- or big-endian) or UTF-8
@@ -223,10 +234,20 @@ pub fn directives(text: &[u8]) -> Vec<Arg> {
     // A directive section is ANSI or UTF-8 text, sometimes with a UTF-8
     // byte-order mark; NULs pad it, and separate words as spaces do (as
     // link.exe reads them: `-export:f\0-export:g`).
-    let text = decode_text(text).replace('\0', " ");
-    split_words(&text)
-        .iter()
-        .filter(|w| !w.is_empty())
-        .map(|w| Arg::parse(w))
-        .collect()
+    // (Plain ASCII, as nearly every one is, read where it is.)
+    let decoded;
+    let text = match std::str::from_utf8(text) {
+        Ok(t) if text.is_ascii() => t,
+        _ => {
+            decoded = decode_text(text);
+            &decoded
+        }
+    };
+    let mut args = Vec::new();
+    each_word(text, true, |w| {
+        if !w.is_empty() {
+            args.push(Arg::parse(w));
+        }
+    });
+    args
 }

@@ -654,8 +654,12 @@ pub struct Config {
     pub disallow_libs: Vec<String>,
     /// `/INCLUDE`s: symbols to keep (and to pull from libraries).
     pub includes: Vec<String>,
-    /// `/ALTERNATENAME:from=to`.
+    /// `/ALTERNATENAME:from=to`: each pair once, in the order first given.
     pub alternate_names: Vec<(String, String)>,
+    /// [`Self::alternate_names`] by their pairs' hashes (the first of each
+    /// hash): a pair given again (as C++/WinRT's objects each give the same
+    /// thousands) not added again.
+    alternate_index: turbonop_hash::Map<u64, u32>,
     /// `/MERGE:from=to`.
     pub merges: Vec<(String, String)>,
     /// `/SECTION`s.
@@ -894,6 +898,7 @@ impl Default for Config {
             disallow_libs: Vec::new(),
             includes: Vec::new(),
             alternate_names: Vec::new(),
+            alternate_index: turbonop_hash::Map::default(),
             merges: Vec::new(),
             sections: Vec::new(),
             exports: Vec::new(),
@@ -979,6 +984,26 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Adds `/ALTERNATENAME:from=to`, unless it's given already.
+    fn add_alternate_name(&mut self, from: &str, to: &str) {
+        use std::collections::hash_map::Entry;
+        use std::hash::BuildHasher;
+        let hash = self.alternate_index.hasher().hash_one((from, to));
+        let next = u32::try_from(self.alternate_names.len()).unwrap_or(u32::MAX);
+        match self.alternate_index.entry(hash) {
+            Entry::Occupied(e) => {
+                let (f, t) = &self.alternate_names[*e.get() as usize];
+                if f == from && t == to {
+                    return;
+                }
+            }
+            Entry::Vacant(e) => {
+                e.insert(next);
+            }
+        }
+        self.alternate_names.push((from.to_owned(), to.to_owned()));
+    }
+
     /// Whether the image has no relocations: `/FIXED`, or an EXE's
     /// `/DYNAMICBASE:NO`, as link.exe; never with `/PROFILE`.
     pub fn fixed(&self) -> bool {
@@ -1215,8 +1240,13 @@ fn parse_sizes(s: &str) -> Option<(Option<u64>, Option<u64>, bool)> {
 
 /// `a=b`.
 fn pair(v: &str) -> Option<(String, String)> {
+    pair_of(v).map(|(a, b)| (a.to_owned(), b.to_owned()))
+}
+
+/// `a=b`, not copied.
+fn pair_of(v: &str) -> Option<(&str, &str)> {
     let (a, b) = v.split_once('=')?;
-    (!a.is_empty() && !b.is_empty()).then(|| (a.to_owned(), b.to_owned()))
+    (!a.is_empty() && !b.is_empty()).then_some((a, b))
 }
 
 /// The options `link.exe` 14.52 wants a value for: without one (`/OUT`),
@@ -2004,27 +2034,27 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         return;
     }
     // (A value link.exe can't read: LNK1117, the option as given without
-    // its `/`; a number: LNK1147, with it.)
-    let given = arg.to_string();
+    // its `/`; a number: LNK1147, with it. Written only when wanted.)
+    let given = || arg.to_string();
     let bad = |d: &mut Vec<Diagnostic>| {
         d.push(Diagnostic::Fatal(
             1117,
             format!(
                 "syntax error in option '{}'",
-                given.trim_start_matches(['/', '-'])
+                given().trim_start_matches(['/', '-'])
             ),
         ));
     };
     let bad_number = |d: &mut Vec<Diagnostic>| {
         d.push(Diagnostic::Fatal(
             1147,
-            format!("invalid number specified with option '{given}'"),
+            format!("invalid number specified with option '{}'", given()),
         ));
     };
     let extra = |d: &mut Vec<Diagnostic>| {
         d.push(Diagnostic::Warning(
             4056,
-            format!("extra arguments ignored for option '{given}'"),
+            format!("extra arguments ignored for option '{}'", given()),
         ));
     };
     // (A value an option takes none of: LNK4056, the value ignored.)
@@ -2032,7 +2062,7 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         if value.is_some() {
             d.push(Diagnostic::Warning(
                 4056,
-                format!("extra arguments ignored for option '{given}'"),
+                format!("extra arguments ignored for option '{}'", given()),
             ));
         }
     };
@@ -2274,8 +2304,8 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
                 c.includes.push(v);
             }
         }
-        "alternatename" => match value.and_then(pair) {
-            Some(p) => c.alternate_names.push(p),
+        "alternatename" => match value.and_then(pair_of) {
+            Some((from, to)) => c.add_alternate_name(from, to),
             None => bad(d),
         },
         "merge" => match value.and_then(pair) {

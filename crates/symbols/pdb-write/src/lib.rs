@@ -213,6 +213,12 @@ impl Ahead {
         });
     }
 
+    /// A handle that writes into the file from another thread (streams
+    /// placed here, [`Ahead::place`]), while more are placed.
+    pub fn handle(&self) -> AheadHandle {
+        AheadHandle(std::sync::Arc::clone(&self.writer))
+    }
+
     /// Waits for the type streams' writer, if [`Ahead::write_types`]
     /// started one.
     fn types_written(&mut self) {
@@ -241,6 +247,17 @@ impl Ahead {
     /// Writes `len` bytes at `at` (`fill`ed), hashing each unit.
     fn write_run(&self, at: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) {
         self.writer.write_run(at, len, fill);
+    }
+}
+
+/// Writes streams an [`Ahead`] placed, from any thread ([`Ahead::handle`]).
+#[derive(Clone)]
+pub struct AheadHandle(std::sync::Arc<AheadWriter>);
+
+impl AheadHandle {
+    /// [`Ahead::write_consecutive`].
+    pub fn write_consecutive(&self, streams: &[(msf::Placed, &[&[u8]])]) {
+        self.0.write_consecutive(streams);
     }
 }
 

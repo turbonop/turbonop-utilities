@@ -1444,6 +1444,7 @@ dependencies = [
 name = "turbonop-linker"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "ruzstd",
  "sha2",
  "turbonop-archive",

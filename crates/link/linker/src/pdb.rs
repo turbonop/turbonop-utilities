@@ -158,6 +158,65 @@ fn subsections(data: &[u8]) -> impl Iterator<Item = (u32, std::ops::Range<usize>
 /// A module's stream as the PDB's modules are gathered: its bytes, or its
 /// records still to be put together (on every core, once all are
 /// gathered).
+/// How many objects' modules are built at once (see `build`'s step 4).
+const MODULE_BATCH: usize = 4096;
+
+/// Module streams written into the PDB's file a batch at a time, as each
+/// batch is finished, on a thread of its own (on every core: modules
+/// placed one after another written together), their records then given
+/// back. The next batch waits only if the one before last isn't written.
+struct ModuleWriter {
+    send: std::sync::mpsc::SyncSender<Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl ModuleWriter {
+    fn start(out: turbonop_pdb_write::AheadHandle) -> ModuleWriter {
+        let (send, take) = std::sync::mpsc::sync_channel::<
+            Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>,
+        >(1);
+        let thread = std::thread::spawn(move || {
+            while let Ok(batch) = take.recv() {
+                let chunks: Vec<&[(turbonop_pdb_write::msf::Placed, ModuleStream)]> =
+                    batch.chunks(16).collect();
+                turbonop_par::map(&chunks, 1, |c| {
+                    let pieces: Vec<_> = c.iter().map(|(p, s)| (*p, s.pieces())).collect();
+                    let streams: Vec<_> = pieces.iter().map(|(p, b)| (*p, &b[..])).collect();
+                    out.write_consecutive(&streams);
+                });
+            }
+        });
+        ModuleWriter { send, thread }
+    }
+
+    /// Sends the streams placed among `modules` to be written: each then
+    /// noted as written, where it was placed.
+    fn send(&self, modules: &mut [(ModuleInfo, Option<ModuleStreamDone>)]) {
+        let mut batch = Vec::new();
+        for (_, s) in modules {
+            if let Some(ModuleStreamDone::Ahead(..)) = s
+                && let Some(ModuleStreamDone::Ahead(st, p)) = s.take()
+            {
+                *s = Some(ModuleStreamDone::Placed(p));
+                batch.push((p, st));
+            }
+        }
+        if !batch.is_empty() {
+            // (The writer gone (it panicked): its panic is passed on by
+            // `finish`.)
+            let _ = self.send.send(batch);
+        }
+    }
+
+    /// Waits for every batch sent to be written.
+    fn finish(self) {
+        drop(self.send);
+        if let Err(e) = self.thread.join() {
+            std::panic::resume_unwind(e);
+        }
+    }
+}
+
 enum ModuleStreamDone {
     Bytes(Vec<u8>),
     Stream(turbonop_pdb_write::module::ModuleStream),
@@ -437,17 +496,25 @@ struct Built {
 
 /// What building a module looks up in the types: an id's function type
 /// (LF_FUNC_ID's and LF_MFUNC_ID's: at 8), and whether a typedef names its
-/// own tag; in the merged records (`merged`), or, for those the merge knows
-/// by hash alone, the last PDB's (read one by one, when wanted).
+/// own tag; taken from the merged records when made (which then needn't
+/// be kept: they're written and given back while the modules are built),
+/// or, for those the merge knows by hash alone, the last PDB's (read one by
+/// one, when wanted).
 struct TypeLookups<'a> {
-    merged: &'a merge::Merged,
+    /// How many types and ids the last PDB has ([`merge::Merged::known`]).
+    known: [u32; 2],
     func_types: Vec<u32>,
+    /// Each merged type's tag name (its NUL after it), where it starts in
+    /// `tag_names`; `u32::MAX` for one that isn't a tag (or whose name has
+    /// no end).
+    tag_at: Vec<u32>,
+    tag_names: Vec<u8>,
     last_tpi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
     last_ipi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
 }
 
 impl<'a> TypeLookups<'a> {
-    fn new(merged: &'a merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
+    fn new(merged: &merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
         let func_types: Vec<u32> = merged
             .ids
             .offsets
@@ -462,10 +529,50 @@ impl<'a> TypeLookups<'a> {
                 }
             })
             .collect();
+        // (Each stretch of types' tag names, on every core, then put
+        // together: on chrome.dll, a few million of 24 million types.)
+        let t = &merged.types;
+        let n = t.offsets.len();
+        let stretch = n.div_ceil(turbonop_par::threads() * 4).max(1 << 14);
+        let pieces = turbonop_par::map_range(n.div_ceil(stretch), 1, |k| {
+            let range = k * stretch..n.min((k + 1) * stretch);
+            let mut at = Vec::with_capacity(range.len());
+            let mut names = Vec::new();
+            for i in range {
+                let o = t.offsets[i] as usize;
+                let rest = &t.records[o..];
+                let len = rest
+                    .get(..2)
+                    .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
+                let record = rest.get(..len).unwrap_or(rest);
+                let name = turbonop_pdb_write::streams::tag_props_and_rest(record)
+                    .and_then(|(_, r)| Some(&r[..=memchr::memchr(0, r)?]));
+                match name {
+                    Some(name) => {
+                        at.push(crate::n32(names.len()));
+                        names.extend_from_slice(name);
+                    }
+                    None => at.push(u32::MAX),
+                }
+            }
+            (at, names)
+        });
+        let mut tag_at = Vec::with_capacity(n);
+        let mut tag_names = Vec::with_capacity(pieces.iter().map(|p| p.1.len()).sum());
+        for (at, names) in pieces {
+            let base = crate::n32(tag_names.len());
+            tag_at.extend(
+                at.into_iter()
+                    .map(|a| if a == u32::MAX { a } else { a + base }),
+            );
+            tag_names.extend_from_slice(&names);
+        }
         let stream = |n: u32| last.and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok());
         TypeLookups {
-            merged,
+            known: merged.known,
             func_types,
+            tag_at,
+            tag_names,
             last_tpi: stream(2),
             last_ipi: stream(4),
         }
@@ -476,7 +583,7 @@ impl<'a> TypeLookups<'a> {
         let Some(i) = id.checked_sub(0x1000) else {
             return 0;
         };
-        match i.checked_sub(self.merged.known[1]) {
+        match i.checked_sub(self.known[1]) {
             Some(i) => self.func_types.get(i as usize).copied().unwrap_or(0),
             None => self
                 .last_ipi
@@ -505,7 +612,7 @@ impl<'a> TypeLookups<'a> {
             return true;
         };
         // (A known type: the last PDB's record, whole.)
-        let Some(i) = i.checked_sub(self.merged.known[0]) else {
+        let Some(i) = i.checked_sub(self.known[0]) else {
             let name = &g[8..];
             let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
             let whole = self.last_tpi.as_ref().and_then(|s| {
@@ -521,15 +628,12 @@ impl<'a> TypeLookups<'a> {
                 turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
             });
         };
-        let Some(&o) = self.merged.types.offsets.get(i as usize) else {
-            return true;
-        };
-        // (The type's record only: its length first.)
-        let records = &self.merged.types.records[o as usize..];
-        let len = records
-            .get(..2)
-            .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
-        !turbonop_pdb_write::streams::tag_named(records.get(..len).unwrap_or(records), &g[8..])
+        match self.tag_at.get(i as usize) {
+            Some(&at) if at != u32::MAX => {
+                !turbonop_pdb_write::streams::same_name(&g[8..], &self.tag_names[at as usize..])
+            }
+            _ => true,
+        }
     }
 
     /// The records of `buffer` (a module's globals) kept (see
@@ -2386,6 +2490,12 @@ pub fn build(
         .filter(|_| merged_known != [0, 0])
         .and_then(|d| turbonop_pdb::Msf::parse(d).ok());
     let lookups = TypeLookups::new(&merged, last_msf.as_ref());
+    // (The type and id records read no more (what the modules look up in
+    // them taken above): written into the file now, first, on a thread of
+    // their own, and given back, while the modules and the rest are made.)
+    if let Some(a) = ahead.as_mut() {
+        a.write_types(&mut merged);
+    }
     let func_type = |id: u32| lookups.func_type(id);
     let filtered = |buffer: &[u8]| lookups.filtered(buffer);
     let none = IndexMap::default();
@@ -2415,7 +2525,7 @@ pub fn build(
         })
         .filter(crate::incremental::GsiState::worth_updating);
     lap("the last GSI's state read");
-    let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
+    let build = |&f: &usize| -> Option<Built> {
         let m = module_of[f]?;
         // (A module the same as the last link's: its stream kept, its
         // globals the last link's, its module's number now; if they aren't
@@ -2474,22 +2584,16 @@ pub fn build(
         Some(module_built(d, map_of(f), &func_type, m, &|g| {
             lookups.wanted(g)
         }))
-    });
+    };
 
-    scratch_given_back();
-    lap("modules");
-    // (The type and id records read no more: written into the file now,
-    // first, on a thread of their own, and given back, while the rest is
-    // made.)
-    drop(lookups);
-    if let Some(a) = ahead.as_mut() {
-        a.write_types(&mut merged);
-    }
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
-    // (Each module's stream finished afterwards, all at once: its records
-    // copied into one buffer. Its file names go into `/names` here, in
-    // order.)
+    // (By batches of objects, in order: each batch's modules built on every
+    // core, then finished here in order (their file names into `/names`),
+    // placed in the PDB's file, and written on a thread of its own while
+    // the next batch is built; their records then given back, for the
+    // next batch's. Only a few batches' streams are held at once, not all
+    // of a link's: chrome.dll's 3.4 GB.)
     let mut modules: Vec<(ModuleInfo, Option<ModuleStreamDone>)> = Vec::new();
     let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
     let mut new_fpo = Vec::new();
@@ -2498,114 +2602,127 @@ pub fn build(
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut gsi_modules: Vec<GsiModule> = Vec::new();
     let mut unknown = Vec::new();
-    for (f, b) in built.into_iter().enumerate() {
-        let Some(m) = module_of[f] else { continue };
-        // (A merged module's other objects: in its lead's.)
-        if lead[f] != f {
-            continue;
-        }
-        // (Its names: made at the start, but for an import's; taken, as
-        // they're wanted no more.)
-        let (module_name, obj_name) = keys[f]
-            .take()
-            .unwrap_or_else(|| module_key(&r.files[f].name));
-        let mut info = ModuleInfo {
-            name: module_name,
-            obj: obj_name,
-            first: Contrib {
-                section: 0xFFFF,
-                module: 0xFFFF,
-                ..Contrib::default()
-            },
-            ..ModuleInfo::default()
-        };
-        let _ = m;
-        let Some(mut b) = b else {
-            modules.push((info, None));
-            continue;
-        };
-        // (A copied module's checksums and file statics name `/names`'
-        // offsets already, the last PDB's, kept: its files, by them.)
-        if b.copied {
-            let old_names = last_parsed.as_ref().and_then(|p| p.names().ok());
-            let c = &b.checksums;
-            let mut at = 0usize;
-            while at + 6 <= c.len() {
-                let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4"));
-                let len = usize::from(c[at + 4]);
-                let name = old_names
-                    .as_ref()
-                    .and_then(|n| n.get(off))
-                    .unwrap_or_default();
-                info.files.push(name);
-                at = (at + 6 + len).next_multiple_of(4);
+    let module_writer = ahead.as_ref().map(|a| ModuleWriter::start(a.handle()));
+    for batch in files.chunks(MODULE_BATCH) {
+        let built = turbonop_par::map_balanced(batch, 1, &build);
+        let first_new = modules.len();
+        for (b, &f) in built.into_iter().zip(batch) {
+            let Some(m) = module_of[f] else { continue };
+            // (A merged module's other objects: in its lead's.)
+            if lead[f] != f {
+                continue;
             }
-            if !c.is_empty() {
-                b.stream.add_subsection(sub::CHECKSUMS, c);
-            }
-        }
-        finish_module(
-            &mut b,
-            &mut names,
-            &mut info.files,
-            &mut new_fpo,
-            &mut unknown,
-        );
-        // (A copied module's globals, as the last link kept them, its
-        // module's number now; and each module's kept, for the next.)
-        let mut unchanged = false;
-        if let Some(g) = b.kept_globals.take() {
-            b.stream.globals = g;
-            unchanged = true;
-        }
-        if incremental {
-            module_globals.push(crate::incremental::ModuleGlobals {
-                key: globals_key(&info.name, &info.obj),
-                records: if unchanged {
-                    Vec::new()
-                } else {
-                    b.stream.globals.clone()
+            // (Its names: made at the start, but for an import's; taken, as
+            // they're wanted no more.)
+            let (module_name, obj_name) = keys[f]
+                .take()
+                .unwrap_or_else(|| module_key(&r.files[f].name));
+            let mut info = ModuleInfo {
+                name: module_name,
+                obj: obj_name,
+                first: Contrib {
+                    section: 0xFFFF,
+                    module: 0xFFFF,
+                    ..Contrib::default()
                 },
-                unchanged,
-            });
-        }
-        // (Each module's globals for the GSI: where they are in the last
-        // PDB, or the buffer of them, if any.)
-        let buffer = (!b.stream.globals.is_empty()).then_some(globals.len());
-        gsi_modules.push((
-            globals_key(&info.name, &info.obj),
-            m,
-            (!b.in_gsi).then_some(buffer),
-        ));
-        if !b.stream.globals.is_empty() {
-            globals.push(std::mem::take(&mut b.stream.globals));
-        }
-        // (A copied module's stream kept as the last PDB has it: its
-        // sizes, its stream's number among those kept.)
-        if let Some((old, sym, c13)) = b.old {
-            info.sym_bytes = sym;
-            info.c13_bytes = c13;
-            kept.push(Some(old));
-            modules.push((info, Some(ModuleStreamDone::Bytes(Vec::new()))));
-            continue;
-        }
-        if b.stream.is_empty() {
-            modules.push((info, None));
-            continue;
-        }
-        info.sym_bytes = b.stream.sym_bytes();
-        info.c13_bytes = b.stream.c13_bytes();
-        kept.push(None);
-        // (Placed in the file in order, so that it's the same each time.)
-        let done = match ahead.as_mut() {
-            Some(a) => {
-                let p = a.place(b.stream.stream_len());
-                ModuleStreamDone::Ahead(b.stream, p)
+                ..ModuleInfo::default()
+            };
+            let _ = m;
+            let Some(mut b) = b else {
+                modules.push((info, None));
+                continue;
+            };
+            // (A copied module's checksums and file statics name `/names`'
+            // offsets already, the last PDB's, kept: its files, by them.)
+            if b.copied {
+                let old_names = last_parsed.as_ref().and_then(|p| p.names().ok());
+                let c = &b.checksums;
+                let mut at = 0usize;
+                while at + 6 <= c.len() {
+                    let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4"));
+                    let len = usize::from(c[at + 4]);
+                    let name = old_names
+                        .as_ref()
+                        .and_then(|n| n.get(off))
+                        .unwrap_or_default();
+                    info.files.push(name);
+                    at = (at + 6 + len).next_multiple_of(4);
+                }
+                if !c.is_empty() {
+                    b.stream.add_subsection(sub::CHECKSUMS, c);
+                }
             }
-            None => ModuleStreamDone::Stream(b.stream),
-        };
-        modules.push((info, Some(done)));
+            finish_module(
+                &mut b,
+                &mut names,
+                &mut info.files,
+                &mut new_fpo,
+                &mut unknown,
+            );
+            // (A copied module's globals, as the last link kept them, its
+            // module's number now; and each module's kept, for the next.)
+            let mut unchanged = false;
+            if let Some(g) = b.kept_globals.take() {
+                b.stream.globals = g;
+                unchanged = true;
+            }
+            if incremental {
+                module_globals.push(crate::incremental::ModuleGlobals {
+                    key: globals_key(&info.name, &info.obj),
+                    records: if unchanged {
+                        Vec::new()
+                    } else {
+                        b.stream.globals.clone()
+                    },
+                    unchanged,
+                });
+            }
+            // (Each module's globals for the GSI: where they are in the last
+            // PDB, or the buffer of them, if any.)
+            let buffer = (!b.stream.globals.is_empty()).then_some(globals.len());
+            gsi_modules.push((
+                globals_key(&info.name, &info.obj),
+                m,
+                (!b.in_gsi).then_some(buffer),
+            ));
+            if !b.stream.globals.is_empty() {
+                globals.push(std::mem::take(&mut b.stream.globals));
+            }
+            // (A copied module's stream kept as the last PDB has it: its
+            // sizes, its stream's number among those kept.)
+            if let Some((old, sym, c13)) = b.old {
+                info.sym_bytes = sym;
+                info.c13_bytes = c13;
+                kept.push(Some(old));
+                modules.push((info, Some(ModuleStreamDone::Bytes(Vec::new()))));
+                continue;
+            }
+            if b.stream.is_empty() {
+                modules.push((info, None));
+                continue;
+            }
+            info.sym_bytes = b.stream.sym_bytes();
+            info.c13_bytes = b.stream.c13_bytes();
+            kept.push(None);
+            // (Placed in the file in order, so that it's the same each time.)
+            let done = match ahead.as_mut() {
+                Some(a) => {
+                    let p = a.place(b.stream.stream_len());
+                    ModuleStreamDone::Ahead(b.stream, p)
+                }
+                None => ModuleStreamDone::Stream(b.stream),
+            };
+            modules.push((info, Some(done)));
+        }
+        if let Some(w) = &module_writer {
+            w.send(&mut modules[first_new..]);
+        }
     }
+    if let Some(w) = module_writer {
+        w.finish();
+    }
+    scratch_given_back();
+    lap("modules");
     // (The GSI made on a thread of its own from here, while the rest is:
     // its publics' part made already, or being made. The globals given
     // back with it.)
@@ -2619,21 +2736,7 @@ pub fn build(
     });
     let mut modules: Vec<(ModuleInfo, Option<StreamBytes>)> = {
         let mut list = modules;
-        let ahead = ahead.as_ref();
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
-            // (Those placed, one after another, written together, and
-            // their records given back, now.)
-            if let Some(a) = ahead {
-                let placed: Vec<_> = chunk
-                    .iter()
-                    .filter_map(|(_, s)| match s {
-                        Some(ModuleStreamDone::Ahead(st, p)) => Some((*p, st.pieces())),
-                        _ => None,
-                    })
-                    .collect();
-                let streams: Vec<_> = placed.iter().map(|(p, b)| (*p, &b[..])).collect();
-                a.write_consecutive(&streams);
-            }
             for (_, s) in chunk.iter_mut() {
                 *s = match s.take() {
                     Some(ModuleStreamDone::Stream(st)) => {

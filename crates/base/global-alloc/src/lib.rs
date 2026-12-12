@@ -53,7 +53,56 @@ pub mod memstat {
     fn add(n: usize, d: i64) {
         let s = stripe(); let b = bucket(n);
         s.0[b].fetch_add(d * n as i64, Relaxed);
-        if d > 0 { s.0[B + b].fetch_add(n as i64, Relaxed); }
+        if d > 0 { s.0[B + b].fetch_add(n as i64, Relaxed); sample(n); }
+    }
+    const EVERY: usize = 32 << 20;
+    static SAMPLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static TOTAL: AtomicUsize = AtomicUsize::new(0);
+    static SAMPLES: std::sync::Mutex<Vec<(usize, usize, std::backtrace::Backtrace)>> = std::sync::Mutex::new(Vec::new());
+    thread_local! { static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    fn sample(n: usize) {
+        if !SAMPLING.load(Relaxed) { return; }
+        let old = TOTAL.fetch_add(n, Relaxed);
+        let k = (old + n) / EVERY - old / EVERY;
+        if k == 0 { return; }
+        if INSIDE.with(|i| i.replace(true)) { return; }
+        let bt = std::backtrace::Backtrace::force_capture();
+        if let Ok(mut v) = SAMPLES.lock() { v.push((k * EVERY, n, bt)); }
+        INSIDE.with(|i| i.set(false));
+    }
+    /// Prints the sampled allocation sites, by bytes.
+    pub fn dump() {
+        if !SAMPLING.load(Relaxed) { return; }
+        SAMPLING.store(false, Relaxed);
+        INSIDE.with(|i| i.set(true));
+        let v = std::mem::take(&mut *SAMPLES.lock().unwrap());
+        let mut by1: std::collections::HashMap<String, (usize, usize, usize)> = Default::default();
+        let mut by3: std::collections::HashMap<String, usize> = Default::default();
+        for (w, n, bt) in &v {
+            let text = format!("{bt}");
+            let mut frames: Vec<String> = Vec::new();
+            for line in text.lines() {
+                let t = line.trim_start();
+                if let Some((num, name)) = t.split_once(": ") {
+                    if num.chars().all(|c| c.is_ascii_digit()) {
+                        let name = name.trim();
+                        let short: String = name.split("::h").next().unwrap_or(name).to_string();
+                        if short.starts_with("turbonop") && !short.starts_with("turbonop_global_alloc") && !short.contains("turbonop_alloc") {
+                            frames.push(short);
+                        }
+                    }
+                }
+            }
+            let f1 = frames.first().cloned().unwrap_or_else(|| "?".into());
+            let e = by1.entry(f1).or_default(); e.0 += w; e.1 += 1; e.2 = e.2.max(*n);
+            let f3 = frames.iter().take(4).cloned().collect::<Vec<_>>().join("  <-  ");
+            *by3.entry(f3).or_default() += w;
+        }
+        let mut a: Vec<_> = by1.into_iter().collect(); a.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+        eprintln!("ALLOCSITES {} samples of {} MiB", v.len(), EVERY >> 20);
+        for (k, (w, c, m)) in a.iter().take(60) { eprintln!("ALLOC1 {:7.2} GiB {:5} max {:>12} {k}", *w as f64 / (1u64 << 30) as f64, c, m); }
+        let mut b: Vec<_> = by3.into_iter().collect(); b.sort_by(|x, y| y.1.cmp(&x.1));
+        for (k, w) in b.iter().take(80) { eprintln!("ALLOC4 {:7.2} GiB {k}", *w as f64 / (1u64 << 30) as f64); }
     }
     pub struct Counting;
     unsafe impl GlobalAlloc for Counting {
@@ -66,6 +115,7 @@ pub mod memstat {
     }
     pub fn start() {
         if std::env::var_os("TURBONOP_MEMSTAT").is_none() { return; }
+        if std::env::var_os("TURBONOP_ALLOCSITES").is_some() { SAMPLING.store(true, Relaxed); }
         let t0 = std::time::Instant::now();
         std::thread::spawn(move || loop {
             let mut live = [0i64; B]; let mut cum = [0i64; B];

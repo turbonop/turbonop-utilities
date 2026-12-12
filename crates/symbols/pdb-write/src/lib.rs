@@ -110,7 +110,7 @@ pub struct Ahead {
     sink: std::sync::Arc<dyn Sink>,
     block_size: u32,
     /// Data blocks given out ([`msf::data_block`]).
-    used: std::sync::atomic::AtomicU32,
+    used: u32,
     /// Each run written: its first [`GUID_UNIT`], and each unit's hash.
     hashes: std::sync::Mutex<Vec<(usize, Vec<u64>)>>,
     /// The first write that failed.
@@ -126,19 +126,20 @@ impl Ahead {
             .then(|| Ahead {
                 sink,
                 block_size,
-                used: std::sync::atomic::AtomicU32::new(0),
+                used: 0,
                 hashes: std::sync::Mutex::new(Vec::new()),
                 failed: std::sync::Mutex::new(None),
             })
     }
 
-    /// Blocks for a stream of `len` bytes, to [`Ahead::write`] it into:
-    /// the next free. (So that the file is the same each time, streams are
-    /// placed in the same order each time: one thread at a time, say.)
-    pub fn place(&self, len: usize) -> msf::Placed {
-        let n = msf::Placed { first: 0, len }.block_count(self.block_size);
-        let first = self.used.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-        msf::Placed { first, len }
+    /// Blocks for a stream of `len` bytes, to [`Ahead::write`] it into.
+    pub fn place(&mut self, len: usize) -> msf::Placed {
+        let p = msf::Placed {
+            first: self.used,
+            len,
+        };
+        self.used += p.block_count(self.block_size);
+        p
     }
 
     /// Writes a stream placed at `p`, its bytes `pieces` (one after
@@ -592,9 +593,7 @@ pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge
             None => p.iter().map(|piece| piece.len()).sum(),
         })
         .collect();
-    let used = ahead
-        .as_ref()
-        .map_or(0, |a| a.used.load(std::sync::atomic::Ordering::Relaxed));
+    let used = ahead.as_ref().map_or(0, |a| a.used);
     let block_size = ahead.as_ref().map_or(block_size, |a| a.block_size);
     let plan = msf::Plan::with_placed(&lens, &parts.placed, used, block_size)?;
     if timing() {

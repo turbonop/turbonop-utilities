@@ -125,7 +125,7 @@ fn whole(block_size: u32) -> (Vec<u8>, Written) {
 /// rest after.
 fn ahead(block_size: u32, order: &[usize], guid: Option<[u8; 16]>) -> (Vec<u8>, Written) {
     let memory = Arc::new(Memory::default());
-    let a = Ahead::new(memory.clone(), block_size).unwrap();
+    let mut a = Ahead::new(memory.clone(), block_size).unwrap();
     let bytes: Vec<Vec<u8>> = (0..MODULES).map(module_bytes).collect();
     let placed: Vec<_> = bytes.iter().map(|b| a.place(b.len())).collect();
     std::thread::scope(|s| {

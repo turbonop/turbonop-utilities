@@ -1005,13 +1005,14 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     fn lists<'r>(
         run: &'r [Option<RunSource<'_>>],
         j: usize,
-    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
-        let mut out = Vec::new();
-        if let Some((h, fixed, skip, global)) = &run[j] {
-            out.push((0, &h.0, &fixed[0][..], *skip, *global));
-            out.push((1, &h.1, &fixed[1][..], 0, None));
-        }
-        out
+    ) -> impl Iterator<Item = (u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
+        // (Its two, or none: not listed apart.)
+        run[j].iter().flat_map(|(h, fixed, skip, global)| {
+            [
+                (0, &h.0, &fixed[0][..], *skip, *global),
+                (1, &h.1, &fixed[1][..], 0, None),
+            ]
+        })
     }
     let mut starts = vec![0u32; SHARDS * m + 1];
     for j in 0..m {

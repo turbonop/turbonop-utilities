@@ -910,10 +910,12 @@ impl Linker {
                     }
                 }
                 self.section_attributes_said(&object, &name);
-                let new_libs: Vec<String> = self.config.default_libs[before..].to_vec();
-                for lib in new_libs {
-                    self.add_default_lib(&lib);
+                // (Taken while added, not copied: adding reads none.)
+                let libs = std::mem::take(&mut self.config.default_libs);
+                for lib in &libs[before..] {
+                    self.add_default_lib(lib);
                 }
+                self.config.default_libs = libs;
                 let mut idata = None;
                 for (i, s) in object.symbols.iter().enumerate() {
                     if !s.is_external() {
@@ -1266,7 +1268,12 @@ impl Linker {
 
     fn add_default_lib(&mut self, name: &str) {
         let key = name.to_ascii_lowercase();
-        let stem = key.strip_suffix(".lib").unwrap_or(&key).to_owned();
+        let stem = key.strip_suffix(".lib").unwrap_or(&key);
+        // (Seen already, as most are, object after object: nothing more
+        // to do, whatever /NODEFAULTLIB says now.)
+        if self.default_libs_seen.contains(stem) {
+            return;
+        }
         match &self.config.no_default_lib {
             NoDefaultLib::All => return,
             NoDefaultLib::These(list)
@@ -1278,30 +1285,37 @@ impl Linker {
             }
             _ => {}
         }
-        if !self.default_libs_seen.insert(stem.clone()) {
-            return;
-        }
+        let stem = stem.to_owned();
+        self.default_libs_seen.insert(stem.clone());
         self.default_lib_names
             .insert(stem.clone(), name.trim_matches('"').to_owned());
         // (A library of its file name given already, by any path, is it:
         // an input, before or after the object that names it, or one
         // added, as link.exe and lld have it.)
-        let file_stem = |p: &Path| {
-            p.file_name().map(|f| {
-                let f = f.to_string_lossy().to_ascii_lowercase();
-                f.strip_suffix(".lib").map_or(f.clone(), str::to_owned)
+        // (Compared without case and without a `.lib`, none copied.)
+        let same_stem = |p: &Path, wanted: &str| {
+            p.file_name().is_some_and(|f| {
+                let f = f.to_string_lossy();
+                let f = match f.len().checked_sub(4) {
+                    Some(n) if f.is_char_boundary(n) && f[n..].eq_ignore_ascii_case(".lib") => {
+                        &f[..n]
+                    }
+                    _ => &f[..],
+                };
+                f.eq_ignore_ascii_case(wanted)
             })
         };
-        if let Some(wanted) = file_stem(Path::new(name))
+        let wanted = Path::new(name).file_name().map(|f| {
+            let f = f.to_string_lossy().to_ascii_lowercase();
+            f.strip_suffix(".lib").map_or(f.clone(), str::to_owned)
+        });
+        if let Some(wanted) = wanted
             && (self
                 .config
                 .inputs
                 .iter()
-                .any(|i| file_stem(Path::new(i)).is_some_and(|s| s == wanted))
-                || self
-                    .libraries
-                    .iter()
-                    .any(|l| file_stem(&l.path).is_some_and(|s| s == wanted)))
+                .any(|i| same_stem(Path::new(i), &wanted))
+                || self.libraries.iter().any(|l| same_stem(&l.path, &wanted)))
         {
             return;
         }
@@ -2236,7 +2250,8 @@ impl Linker {
                 }
             }
         }
-        let alternates = self.config.alternate_names.clone();
+        // (Taken while read, not copied; given back after.)
+        let alternates = std::mem::take(&mut self.config.alternate_names);
         loop {
             // Each undefined name an /ALTERNATENAME names (the first that
             // names it), logged in the directives' order, as link.exe logs
@@ -2292,6 +2307,7 @@ impl Linker {
             }
             changed = true;
         }
+        self.config.alternate_names = alternates;
         changed
     }
 }

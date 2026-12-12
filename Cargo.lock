@@ -1318,6 +1318,7 @@ dependencies = [
 name = "turbonop-global-alloc"
 version = "0.0.7"
 dependencies = [
+ "libc",
  "libmimalloc-sys",
  "mimalloc",
  "turbonop-alloc",

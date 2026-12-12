@@ -27,6 +27,9 @@ pub struct ModuleStream {
     /// Kinds seen that are neither known to have no index fields nor
     /// known to have them (left as they were).
     pub unknown_kinds: Vec<u16>,
+    /// A record's index fields, found in turn: room kept from record to
+    /// record (and module to module, in a reused stream).
+    refs: Vec<Ref>,
 }
 
 /// Whether a scope of `kind` has a `pNext` field (after `pEnd`).
@@ -115,7 +118,7 @@ impl ModuleStream {
         typedef_kept: &dyn Fn(&[u8]) -> bool,
     ) {
         let mut at = 0usize;
-        let mut refs: Vec<Ref> = Vec::new();
+        let mut refs = std::mem::take(&mut self.refs);
         // (The records grow only by their padding, a few by more.)
         self.started().reserve(data.len());
         // (Each record copied to the stream's end and changed there: those
@@ -243,6 +246,7 @@ impl ModuleStream {
                 self.file_statics.push(offset);
             }
         }
+        self.refs = refs;
     }
 
     /// Adds a C13 subsection (`kind`, `data`), padded to 4.
@@ -340,6 +344,7 @@ impl ModuleStream {
             c13: self.c13.clone(),
             globals: self.globals.clone(),
             scopes: self.scopes.clone(),
+            refs: Vec::new(),
             file_statics: self.file_statics.clone(),
             unknown_kinds: self.unknown_kinds.clone(),
         }

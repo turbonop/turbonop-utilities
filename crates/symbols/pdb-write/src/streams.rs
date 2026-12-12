@@ -12,7 +12,10 @@ use turbonop_pdb::hash::{hash_record, hash_v1};
 #[derive(Debug, Clone)]
 pub struct StringTable {
     buffer: Vec<u8>,
-    offsets: turbonop_hash::Map<Vec<u8>, u32>,
+    /// Each string's (offset, length) in `buffer`, by its bytes there (none
+    /// copied apart).
+    offsets: hashbrown::HashTable<(u32, u32)>,
+    state: turbonop_hash::State,
     order: Vec<u32>,
 }
 
@@ -20,7 +23,8 @@ impl Default for StringTable {
     fn default() -> Self {
         StringTable {
             buffer: vec![0],
-            offsets: turbonop_hash::Map::default(),
+            offsets: hashbrown::HashTable::new(),
+            state: turbonop_hash::State::default(),
             order: Vec::new(),
         }
     }
@@ -32,13 +36,22 @@ impl StringTable {
         if s.is_empty() {
             return 0;
         }
-        if let Some(&o) = self.offsets.get(s) {
+        use std::hash::BuildHasher;
+        let hash = |state: &turbonop_hash::State, s: &[u8]| state.hash_one(s);
+        let buffer = &self.buffer;
+        let at = |&(o, n): &(u32, u32)| &buffer[o as usize..(o + n) as usize];
+        if let Some(&(o, _)) = self.offsets.find(hash(&self.state, s), |e| at(e) == s) {
             return o;
         }
         let o = u32::try_from(self.buffer.len()).expect("a string table under 4 GB");
+        let n = u32::try_from(s.len()).expect("a string table under 4 GB");
         self.buffer.extend_from_slice(s);
         self.buffer.push(0);
-        self.offsets.insert(s.to_vec(), o);
+        let (buffer, state) = (&self.buffer, &self.state);
+        self.offsets
+            .insert_unique(hash(state, s), (o, n), |&(o, n)| {
+                hash(state, &buffer[o as usize..(o + n) as usize])
+            });
         self.order.push(o);
         o
     }

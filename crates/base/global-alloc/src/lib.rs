@@ -22,7 +22,267 @@
 
 #[cfg(not(target_family = "wasm"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: native::Allocator = native::Allocator;
+
+/// The native allocator: mimalloc, but for huge blocks.
+#[cfg(not(target_family = "wasm"))]
+mod native {
+    use std::alloc::{GlobalAlloc, Layout};
+
+    /// The size from which a block is the system's own pages, not
+    /// mimalloc's: mapped when it is made, and given back when it is freed.
+    /// mimalloc keeps what is freed (see [`super::for_batch_work`]) for
+    /// reuse, and a huge block, wanting room of its own in one piece,
+    /// seldom finds it among what smaller ones left: a link of chrome.dll
+    /// made 3 GB of blocks over 256 MB late, on top of 5 GB its earlier
+    /// steps had freed and mimalloc still held. Few blocks are this large,
+    /// and each is mostly written once: the system's calls and its pages'
+    /// first touches cost little against the work that fills them.
+    pub const HUGE: usize = 64 << 20;
+
+    /// Whether `layout`'s block is the system's (its alignment no more
+    /// than a page's, which the system's pages have).
+    fn huge(layout: Layout) -> bool {
+        layout.size() >= HUGE && layout.align() <= 4096
+    }
+
+    pub struct Allocator;
+
+    // SAFETY: each block is mimalloc's or the system's by its layout's
+    // size alone, which `dealloc` and `realloc` are given as `alloc` was
+    // (GlobalAlloc's contract): each is freed by whichever made it. The
+    // system's pages are page aligned and zeroed.
+    #[allow(unsafe_code)]
+    unsafe impl GlobalAlloc for Allocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if huge(layout) {
+                os::map(layout.size())
+            } else {
+                // SAFETY: the caller's layout, as GlobalAlloc's contract.
+                unsafe { mimalloc::MiMalloc.alloc(layout) }
+            }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            if huge(layout) {
+                // (The system's pages are zeroed.)
+                os::map(layout.size())
+            } else {
+                // SAFETY: as in `alloc`.
+                unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) }
+            }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            if huge(layout) {
+                // SAFETY: `ptr` was mapped with this size (see above).
+                unsafe { os::unmap(ptr, layout.size()) }
+            } else {
+                // SAFETY: mimalloc's block, as the caller's contract.
+                unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) }
+            }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: GlobalAlloc's contract: `new_size`, rounded up to
+            // `layout.align()`, doesn't overflow.
+            let new = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+            if !huge(layout) && !huge(new) {
+                // SAFETY: mimalloc's block, as the caller's contract.
+                return unsafe { mimalloc::MiMalloc.realloc(ptr, layout, new_size) };
+            }
+            // (Both the system's: grown or shrunk where it is, if it can
+            // be: a growing vector's pages neither copied nor touched
+            // anew.)
+            if huge(layout) && huge(new) {
+                // SAFETY: `ptr` was mapped with `layout`'s size (see above).
+                let out = unsafe { os::resize(ptr, layout.size(), new_size) };
+                if !out.is_null() {
+                    return out;
+                }
+            }
+            // (Else made anew and copied.)
+            // SAFETY: a valid layout, nonzero (one of them is huge).
+            let out = unsafe { self.alloc(new) };
+            if !out.is_null() {
+                // SAFETY: both blocks hold at least the smaller size, and
+                // are apart (`out` is new).
+                unsafe {
+                    std::ptr::copy_nonoverlapping(ptr, out, layout.size().min(new_size));
+                    self.dealloc(ptr, layout);
+                }
+            }
+            out
+        }
+    }
+
+    /// The system's pages, read-write, mapped and given back.
+    #[cfg(windows)]
+    mod os {
+        #[allow(unsafe_code)]
+        unsafe extern "system" {
+            fn VirtualAlloc(address: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+            fn VirtualFree(address: *mut u8, size: usize, kind: u32) -> i32;
+        }
+        const MEM_COMMIT: u32 = 0x1000;
+        const MEM_RESERVE: u32 = 0x2000;
+        const MEM_DECOMMIT: u32 = 0x4000;
+        const MEM_RELEASE: u32 = 0x8000;
+        const PAGE_READWRITE: u32 = 0x04;
+
+        /// The addresses reserved for a block of `size` bytes: room to grow
+        /// to four times that (a vector doubling twice), 1 GB at least.
+        /// (Addresses alone: only what is committed is memory.)
+        fn room(size: usize) -> usize {
+            size.saturating_mul(4).max(1 << 30)
+        }
+
+        /// `size` bytes of new pages (null if there is no room), with room
+        /// after them to grow into ([`resize`]).
+        pub fn map(size: usize) -> *mut u8 {
+            // SAFETY: new pages, at an address the system picks: reserved,
+            // then the block's committed at its start (or, without room
+            // for both, the block alone).
+            #[allow(unsafe_code)]
+            unsafe {
+                let base = VirtualAlloc(
+                    std::ptr::null_mut(),
+                    room(size),
+                    MEM_RESERVE,
+                    PAGE_READWRITE,
+                );
+                if base.is_null() {
+                    return VirtualAlloc(
+                        std::ptr::null_mut(),
+                        size,
+                        MEM_COMMIT | MEM_RESERVE,
+                        PAGE_READWRITE,
+                    );
+                }
+                let p = VirtualAlloc(base, size, MEM_COMMIT, PAGE_READWRITE);
+                if p.is_null() {
+                    VirtualFree(base, 0, MEM_RELEASE);
+                }
+                p
+            }
+        }
+
+        /// The block [`map`] made at `ptr`, of `old` bytes, made `new`
+        /// bytes where it is: committed further into its room, or its
+        /// pages past the new end given back. Null if it can't grow there
+        /// (past its room).
+        ///
+        /// # Safety
+        /// `ptr` and `old` are what [`map`] gave and was given (or what
+        /// this gave and was given), not given back.
+        #[allow(unsafe_code)]
+        pub unsafe fn resize(ptr: *mut u8, old: usize, new: usize) -> *mut u8 {
+            // SAFETY: within the block's reservation (the caller's), or a
+            // commit past it, which the system refuses.
+            unsafe {
+                if new > old {
+                    if VirtualAlloc(ptr.add(old), new - old, MEM_COMMIT, PAGE_READWRITE).is_null() {
+                        return std::ptr::null_mut();
+                    }
+                } else {
+                    let keep = new.next_multiple_of(4096);
+                    if keep < old {
+                        VirtualFree(ptr.add(keep), old - keep, MEM_DECOMMIT);
+                    }
+                }
+            }
+            ptr
+        }
+
+        /// Gives back what [`map`] made at `ptr`.
+        ///
+        /// # Safety
+        /// `ptr` is what [`map`] gave, not given back already.
+        #[allow(unsafe_code)]
+        pub unsafe fn unmap(ptr: *mut u8, _size: usize) {
+            // SAFETY: `ptr` is a whole mapping's start (the caller's).
+            unsafe {
+                VirtualFree(ptr, 0, MEM_RELEASE);
+            }
+        }
+    }
+
+    /// The system's pages, read-write, mapped and given back.
+    #[cfg(unix)]
+    mod os {
+        /// `size` bytes of new pages (null if there is no room).
+        pub fn map(size: usize) -> *mut u8 {
+            // SAFETY: a new private anonymous mapping, at an address the
+            // system picks.
+            #[allow(unsafe_code)]
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    size,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if p == libc::MAP_FAILED {
+                std::ptr::null_mut()
+            } else {
+                p.cast()
+            }
+        }
+
+        /// The block [`map`] made at `ptr`, of `old` bytes, made `new`
+        /// bytes: on Linux, its pages moved (not copied) if it can't grow
+        /// where it is; elsewhere shrunk where it is, and null to grow (to
+        /// be copied).
+        ///
+        /// # Safety
+        /// `ptr` and `old` are what [`map`] gave and was given (or what
+        /// this gave and was given), not given back.
+        #[allow(unsafe_code)]
+        pub unsafe fn resize(ptr: *mut u8, old: usize, new: usize) -> *mut u8 {
+            #[cfg(target_os = "linux")]
+            {
+                // SAFETY: a whole mapping (the caller's).
+                let p = unsafe { libc::mremap(ptr.cast(), old, new, libc::MREMAP_MAYMOVE) };
+                if p == libc::MAP_FAILED {
+                    std::ptr::null_mut()
+                } else {
+                    p.cast()
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                if new > old {
+                    return std::ptr::null_mut();
+                }
+                let page = 4096;
+                let (keep, end) = (new.next_multiple_of(page), old.next_multiple_of(page));
+                if keep < end {
+                    // SAFETY: whole pages of the mapping, past its new end.
+                    unsafe {
+                        libc::munmap(ptr.add(keep).cast(), end - keep);
+                    }
+                }
+                ptr
+            }
+        }
+
+        /// Gives back what [`map`] made at `ptr`, `size` bytes.
+        ///
+        /// # Safety
+        /// `ptr` and `size` are what [`map`] gave and was given, not given
+        /// back already.
+        #[allow(unsafe_code)]
+        pub unsafe fn unmap(ptr: *mut u8, size: usize) {
+            // SAFETY: a whole mapping (the caller's).
+            unsafe {
+                libc::munmap(ptr.cast(), size);
+            }
+        }
+    }
+}
 
 /// mimalloc 2's `mi_option_purge_delay` (its `mi_option_e`'s 16th entry;
 /// the bindings name 14 and 16 but not this one). A test checks it by its
@@ -107,6 +367,57 @@ mod tests {
         drop(v);
         let w = vec![9u8; 1 << 20];
         assert_eq!(w[12_345], 9);
+    }
+
+    /// Huge blocks (the system's pages) are zeroed when asked, hold what is
+    /// written, and keep it through growing and shrinking across the size
+    /// where blocks become the system's.
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn huge_blocks() {
+        let huge = super::native::HUGE;
+        let byte = |i: usize| u8::try_from(i % 251).unwrap_or(0);
+        let z = vec![0u64; huge / 8 + 3];
+        assert!(z.iter().step_by(4099).all(|&x| x == 0));
+        drop(z);
+        let mut v: Vec<u8> = Vec::with_capacity(16);
+        for i in 0..huge + 4096 {
+            v.push(byte(i));
+        }
+        assert!(
+            v.iter()
+                .enumerate()
+                .step_by(997)
+                .all(|(i, &b)| b == byte(i))
+        );
+        // (Grown from huge to more: the system's block, grown where it is
+        // on Windows and Linux.)
+        let at = v.as_ptr();
+        v.reserve_exact(v.capacity() * 2);
+        if cfg!(windows) {
+            assert_eq!(v.as_ptr(), at);
+        }
+        assert!(
+            v.iter()
+                .enumerate()
+                .step_by(997)
+                .all(|(i, &b)| b == byte(i))
+        );
+        v.truncate(1000);
+        v.shrink_to_fit();
+        assert!(v.iter().enumerate().all(|(i, &b)| b == byte(i)));
+        let mut w = vec![5u8; huge * 2];
+        w.truncate(huge + 1);
+        w.shrink_to_fit();
+        assert_eq!(w.len(), huge + 1);
+        assert!(w.iter().step_by(4096).all(|&b| b == 5));
+        // (Aligned past a page: mimalloc's.)
+        #[repr(align(8192))]
+        #[derive(Clone, Copy)]
+        struct Aligned([u8; 8192]);
+        let a = vec![Aligned([1; 8192]); huge / 8192 + 1];
+        assert_eq!(a.as_ptr() as usize % 8192, 0);
+        assert_eq!(a[a.len() - 1].0[8191], 1);
     }
 
     /// Allocations go through it: many threads allocating and freeing at

@@ -29,6 +29,9 @@ pub struct Warm {
     /// The thread the next header goes to (they go round: their users
     /// wait for them).
     next_header: std::sync::atomic::AtomicUsize,
+    /// The last page sent to be touched: one an object's next section
+    /// (or its relocations) is often in too, not sent again.
+    last_page: std::sync::atomic::AtomicUsize,
 }
 
 /// The span of a leaf page table (512 pages of 4 KB): a fault takes its
@@ -110,11 +113,16 @@ impl Warm {
             sends,
             headers,
             next_header: std::sync::atomic::AtomicUsize::new(0),
+            last_page: std::sync::atomic::AtomicUsize::new(usize::MAX),
         }
     }
 
     /// `bytes` touched, a page at a time, on the threads.
     pub fn touch(&self, mut bytes: &'static [u8]) {
+        let Some(rest) = self.unsent(bytes.as_ptr() as usize, bytes.len()) else {
+            return;
+        };
+        bytes = &bytes[bytes.len() - rest..];
         while !bytes.is_empty() {
             let at = bytes.as_ptr() as usize;
             let n = (SPAN - at % SPAN).min(bytes.len());
@@ -124,10 +132,35 @@ impl Warm {
         }
     }
 
+    /// How much of the `len` bytes at `at` is past the last page sent (its
+    /// end's page sent next); `None` if none is.
+    fn unsent(&self, at: usize, len: usize) -> Option<usize> {
+        use std::sync::atomic::Ordering;
+        let skip = if at / PAGE == self.last_page.load(Ordering::Relaxed) {
+            (PAGE - at % PAGE).min(len)
+        } else {
+            0
+        };
+        let rest = len - skip;
+        if rest == 0 {
+            return None;
+        }
+        self.last_page
+            .store((at + len - 1) / PAGE, Ordering::Relaxed);
+        Some(rest)
+    }
+
     /// `relocations` touched, a page at a time, on the threads (by the
     /// thread of their span, as [`Warm::touch`]'s).
     pub fn touch_relocations(&self, relocations: &'static [turbonop_coff::raw::Relocation]) {
-        if let Some(r) = relocations.first() {
+        if let Some(r) = relocations.first()
+            && self
+                .unsent(
+                    std::ptr::from_ref(r) as usize,
+                    std::mem::size_of_val(relocations),
+                )
+                .is_some()
+        {
             let at = std::ptr::from_ref(r) as usize;
             let _ =
                 self.sends[at / SPAN % self.sends.len()].send(Job::TouchRelocations(relocations));

@@ -386,9 +386,12 @@ pub struct Merged {
     /// Each source's new indices.
     pub maps: Vec<IndexMap>,
     /// The kept UDTs' source lines (one each), for the linker to write as
-    /// `LF_UDT_MOD_SRC_LINE`: the UDT, its file's name, its line, and the
-    /// source.
-    pub src_lines: Vec<(u32, Vec<u8>, u32, u32)>,
+    /// `LF_UDT_MOD_SRC_LINE`: the UDT, its file's name (where it is in
+    /// [`Merged::src_names`]), its line, and the source.
+    pub src_lines: Vec<(u32, std::ops::Range<u32>, u32, u32)>,
+    /// The source lines' file names, one after another (not a copy of each
+    /// on its own: two million on chrome.dll).
+    pub src_names: Vec<u8>,
     /// Each kept type's and id's hash, in order (the TPI's, the IPI's): a
     /// next merge's [`Prehashed::from_hashes`] for this one's PDB.
     pub hashes: [Vec<u128>; 2],
@@ -837,6 +840,25 @@ impl ShardMap {
         }
     }
 
+    /// `kept` emptied, with room for `n` (its room kept: no table made
+    /// and given back for each shard), or a new one if it is none or of
+    /// another kind.
+    fn reused(kept: Option<ShardMap>, kind: TypeHash, n: usize) -> ShardMap {
+        match (kept, kind) {
+            (Some(ShardMap::Global(mut table)), TypeHash::Global) => {
+                table.clear();
+                table.reserve(n, |e| crate::hi(widened(e.0)));
+                ShardMap::Global(table)
+            }
+            (Some(ShardMap::Wide(mut map)), TypeHash::Folded) => {
+                map.clear();
+                map.reserve(n);
+                ShardMap::Wide(map)
+            }
+            _ => ShardMap::with_capacity(kind, n),
+        }
+    }
+
     /// `hash`'s slot: the one it has, or `new()`'s, if it has none.
     #[inline]
     fn slot(&mut self, hash: u128, new: impl FnOnce() -> u32) -> u32 {
@@ -865,6 +887,13 @@ type Place = (u32, u8, u32);
 
 /// A winner: its place, its shard, its slot there.
 type Winner = (Place, u32, u32);
+
+thread_local! {
+    /// Each thread's winner places for [`number`]'s groups, one after
+    /// another: its room kept from group to group, given back after.
+    static ATS: std::cell::RefCell<Vec<(u32, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// A run of sources' records by shard (one source's, or a batch's), by
 /// shard and then by source, one after another: each one's hash, and its
@@ -976,13 +1005,14 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
     fn lists<'r>(
         run: &'r [Option<RunSource<'_>>],
         j: usize,
-    ) -> Vec<(u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
-        let mut out = Vec::new();
-        if let Some((h, fixed, skip, global)) = &run[j] {
-            out.push((0, &h.0, &fixed[0][..], *skip, *global));
-            out.push((1, &h.1, &fixed[1][..], 0, None));
-        }
-        out
+    ) -> impl Iterator<Item = (u32, &'r HashedTable, &'r [u32], usize, Option<&'r [u8]>)> {
+        // (Its two, or none: not listed apart.)
+        run[j].iter().flat_map(|(h, fixed, skip, global)| {
+            [
+                (0, &h.0, &fixed[0][..], *skip, *global),
+                (1, &h.1, &fixed[1][..], 0, None),
+            ]
+        })
     }
     let mut starts = vec![0u32; SHARDS * m + 1];
     for j in 0..m {
@@ -1357,7 +1387,16 @@ struct Definition {
     /// Its first definition (whose record has the key).
     first: u32,
     walked: std::sync::atomic::AtomicBool,
-    list: Vec<u32>,
+    /// Its definitions after the first, in order (most keys have one: no
+    /// list made for them).
+    more: Vec<u32>,
+}
+
+impl Definition {
+    /// Its definitions, in order.
+    fn list(&self) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(self.first).chain(self.more.iter().copied())
+    }
 }
 
 /// How many parts [`Definitions`] are made in, each on its own core.
@@ -1646,13 +1685,13 @@ fn number(
     // 3. Each shard's first occurrences, in (source, record) order (the
     // keys are hashes already: see `ShardMap`), and the
     // slot each entry found (so that no hash is looked up again).
-    let shards: Vec<Shard> = turbonop_par::map_range(SHARDS, 1, |k| {
+    let shard_of = |k: usize, kept: &mut Option<ShardMap>| -> Shard {
         let n: usize = bins_of.iter().map(|&(b, j)| b.get(k, j).1.len()).sum();
         // (Room for a quarter of them: the unique ones, as links' records
         // repeat (chrome.dll's: 24.1 of 87.3 million). A table's inserts
         // touch all its pages: one made for every record, four times the
         // faults; it grows, if they repeat less.)
-        let mut map = ShardMap::with_capacity(kind, n / 4);
+        let mut map = ShardMap::reused(kept.take(), kind, n / 4);
         // (The winners: room for a little more than the unique quarter,
         // so that a shard with a few more than its share doesn't double.)
         let unique = n * 5 / 16;
@@ -1681,12 +1720,20 @@ fn number(
                 }
             }
         }
+        *kept = Some(map);
         Shard {
             winners,
             hashes,
             slots,
             starts,
         }
+    };
+    // (Each thread's shards in turn, one map's room reused for them all:
+    // not a table made and given back for each shard.)
+    let shard_ids: Vec<usize> = (0..SHARDS).collect();
+    let shards: Vec<Shard> = turbonop_par::map_chunks(&shard_ids, 1, |ks| {
+        let mut kept = None;
+        ks.iter().map(|&k| shard_of(k, &mut kept)).collect()
     });
     // (The bins' hashes done with: freed, the entries kept for the maps.
     // Not those a prehashed source holds: kept for its next merge.)
@@ -1744,10 +1791,6 @@ fn number(
                 .collect();
             // (All the group's lists in one, this thread's, its room kept
             // from group to group: each list where `at_of` says.)
-            thread_local! {
-                static ATS: std::cell::RefCell<Vec<(u32, u32)>> =
-                    const { std::cell::RefCell::new(Vec::new()) };
-            }
             let mut at_of: Vec<[usize; 2]> = Vec::with_capacity(end - first);
             let mut total = 0usize;
             for (s, skip) in (first..end).zip(&skips) {
@@ -1778,8 +1821,21 @@ fn number(
                         &ats[at[1]..at[1] + b.len() - skip[1]],
                     ];
                     let s32 = u32::try_from(s).expect("few sources");
-                    let mut types: Vec<Winner> = Vec::new();
-                    let mut ids: Vec<Winner> = Vec::new();
+                    // (Counted first: each list made at its size, not grown.)
+                    let mut n_ids = 0usize;
+                    let mut n = 0usize;
+                    for (t, list) in lists.iter().enumerate() {
+                        let first = skip[t];
+                        let t = u8::try_from(t).expect("two tables");
+                        for (i, &(k, _)) in list.iter().enumerate() {
+                            if k != u32::MAX {
+                                n += 1;
+                                n_ids += usize::from(is_id(&(s32, t, crate::n32(first + i))));
+                            }
+                        }
+                    }
+                    let mut types: Vec<Winner> = Vec::with_capacity(n - n_ids);
+                    let mut ids: Vec<Winner> = Vec::with_capacity(n_ids);
                     for (t, list) in lists.iter().enumerate() {
                         let first = skip[t];
                         let t = u8::try_from(t).expect("two tables");
@@ -1798,15 +1854,14 @@ fn number(
                     (types, ids)
                 })
                 .collect::<Vec<_>>();
-            // (Not a rare huge group's room: given back.)
-            if ats.capacity() <= 1 << 22 {
-                ATS.with_borrow_mut(|kept| *kept = ats);
-            }
+            ATS.with_borrow_mut(|kept| *kept = ats);
             out
         })
         .into_iter()
         .flatten()
         .collect();
+    // (The threads' lists given back: the step is done.)
+    turbonop_par::on_every_thread(|| ATS.with_borrow_mut(|kept| *kept = Vec::new()));
     // Each source's winners are numbered on from the sources' before it:
     // each source numbers its own, at once.
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -2158,7 +2213,7 @@ impl Prepared<'_, '_> {
                     && !d.walked.load(Ordering::Relaxed)
                     && !d.walked.swap(true, Ordering::Relaxed)
                 {
-                    for &d in &d.list {
+                    for d in d.list() {
                         if claim((false, d)) {
                             more.push((false, d));
                         }
@@ -2230,10 +2285,23 @@ impl Prepared<'_, '_> {
             out
         });
         let mut lined = vec![false; ty.len()];
-        let mut src_lines: Vec<(u32, Vec<u8>, u32, u32)> = Vec::new();
+        let mut src_lines: Vec<(u32, std::ops::Range<u32>, u32, u32)> = Vec::new();
+        let mut src_names: Vec<u8> = Vec::new();
         for (udt, file, line, source) in found.into_iter().flatten() {
             if !std::mem::replace(&mut lined[udt as usize], true) {
-                src_lines.push((udt, file.to_vec(), line, source));
+                // (A name the last line had too, as a source's UDTs' run
+                // together, not added again.)
+                let at = match src_lines.last() {
+                    Some((_, r, _, _)) if &src_names[r.start as usize..r.end as usize] == file => {
+                        r.clone()
+                    }
+                    _ => {
+                        let start = crate::n32(src_names.len());
+                        src_names.extend_from_slice(file);
+                        start..crate::n32(src_names.len())
+                    }
+                };
+                src_lines.push((udt, at, line, source));
             }
         }
         lap("reach: source lines");
@@ -2420,6 +2488,7 @@ impl Prepared<'_, '_> {
             ids,
             maps,
             src_lines,
+            src_names,
             hashes: [
                 kept_hashes(ty_hashes, &keep_t),
                 kept_hashes(id_hashes, &keep_i),
@@ -2467,13 +2536,13 @@ fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<Definitions> 
                         && keys[d.first as usize].is_some_and(|(c, k, _)| (c, k) == (class, key))
                 };
                 match table.entry(hash, same, |d| d.hash) {
-                    hashbrown::hash_table::Entry::Occupied(mut e) => e.get_mut().list.push(g),
+                    hashbrown::hash_table::Entry::Occupied(mut e) => e.get_mut().more.push(g),
                     hashbrown::hash_table::Entry::Vacant(e) => {
                         e.insert(Definition {
                             hash,
                             first: g,
                             walked: std::sync::atomic::AtomicBool::new(false),
-                            list: vec![g],
+                            more: Vec::new(),
                         });
                     }
                 }

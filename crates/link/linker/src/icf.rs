@@ -13,21 +13,55 @@
 
 use std::hash::{BuildHasher, Hasher};
 
-use turbonop_hash::Map;
-
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
 
 /// A 128-bit digest.
 type Digest = (u64, u64);
 
+/// A file's sections' associative sections: by parent, then section (in
+/// two lists, not a list per parent).
+#[derive(Default)]
+struct Children {
+    parents: Vec<u32>,
+    kids: Vec<u32>,
+}
+
+impl Children {
+    /// Made of (parent, section) pairs.
+    fn of(mut pairs: Vec<(u32, u32)>) -> Self {
+        pairs.sort_unstable();
+        let (parents, kids) = pairs.into_iter().unzip();
+        Self { parents, kids }
+    }
+
+    /// `parent`'s associative sections, in order.
+    fn of_parent(&self, parent: u32) -> &[u32] {
+        let start = self.parents.partition_point(|&p| p < parent);
+        let end = start + self.parents[start..].partition_point(|&p| p == parent);
+        &self.kids[start..end]
+    }
+
+    /// Each parent and its associative sections.
+    fn iter(&self) -> impl Iterator<Item = (u32, &[u32])> {
+        self.parents
+            .chunk_by(|a, b| a == b)
+            .scan(0usize, |at, run| {
+                let kids = &self.kids[*at..*at + run.len()];
+                *at += run.len();
+                Some((run[0], kids))
+            })
+    }
+}
+
 /// One file's candidates (its sections, in order) and each section's
 /// associative sections.
 struct Scan {
     candidates: Vec<u32>,
-    children: Map<u32, Vec<u32>>,
-    /// Under `/DEBUG`, each section's number of associative debug sections.
-    debug: Map<u32, u32>,
+    children: Children,
+    /// Under `/DEBUG`, each associative debug section's parent, sorted:
+    /// a section's number of them, its run's length.
+    debug: Vec<u32>,
 }
 
 /// How a relocation's target is described, for hashing: a candidate (by
@@ -243,12 +277,12 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     let with_debug = r.config.debug != crate::config::Debug::None;
     let scans: Vec<Scan> = turbonop_par::map_range(r.files.len(), 64, |f| {
         let mut candidates: Vec<u32> = Vec::new();
-        let mut children: Map<u32, Vec<u32>> = Map::default();
-        let mut debug: Map<u32, u32> = Map::default();
+        let mut children: Vec<(u32, u32)> = Vec::new();
+        let mut debug: Vec<u32> = Vec::new();
         let FileKind::Object { object, .. } = &r.files[f].kind else {
             return Scan {
                 candidates,
-                children,
+                children: Children::default(),
                 debug,
             };
         };
@@ -289,7 +323,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 && sec.name.starts_with(b".debug$")
                 && let Some((Selection::Associative(parent), _)) = sec.comdat
             {
-                *debug.entry(parent).or_default() += 1;
+                debug.push(parent);
             }
             if !live[f][s] {
                 continue;
@@ -312,7 +346,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                         b".gfids$y" | b".giats$y" | b".gljmp$y" | b".gehcont$y"
                     );
                 if !bookkeeping {
-                    children.entry(parent).or_default().push(crate::n32(s));
+                    children.push((parent, crate::n32(s)));
                 }
                 // Associative code folds too (C++ EH funclets, .text$x,
                 // as link.exe folds them), and so does a function's C++ EH
@@ -342,8 +376,10 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         // associative `.rdata` that defines no such symbol (LLVM's jump
         // tables, as rustc's `decode_error_kind` has), or with any
         // writable data.
+        let children = Children::of(children);
+        debug.sort_unstable();
         let mut blocked: Vec<u32> = Vec::new();
-        for (&parent, kids) in &children {
+        for (parent, kids) in children.iter() {
             let mut blocks = |k: u32| {
                 let kid = &object.sections[k as usize];
                 let c = kid.characteristics;
@@ -429,9 +465,11 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
 
     // Each candidate's own parts, and the candidates it refers to.
     let gathered = started.elapsed();
-    let parts = turbonop_par::map(&candidates, 64, |&(f, s)| {
+    // (Each candidate's edges added to its stretch's one list, not a list
+    // of its own: 2.4 million lists on chrome.dll.)
+    let part = |&(f, s): &(u32, u32), edges: &mut Vec<u32>| -> (Digest, u32) {
         let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-            return ((0, 0), Vec::new(), 1);
+            return ((0, 0), 1);
         };
         let sec = &object.sections[s as usize];
         let mut h = Hash2::new();
@@ -446,14 +484,12 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         h.u64(u64::from(sec.characteristics & scn::OUTPUT_MASK));
         h.u64(u64::from(sec.size));
         h.bytes(sec.data);
-        h.u64(u64::from(
-            scans[f as usize].debug.get(&s).copied().unwrap_or(0),
-        ));
-        let mut edges = Vec::new();
-        let kids: &[u32] = scans[f as usize]
-            .children
-            .get(&s)
-            .map_or(&[], Vec::as_slice);
+        h.u64({
+            let debug = &scans[f as usize].debug;
+            let start = debug.partition_point(|&p| p < s);
+            debug[start..].partition_point(|&p| p == s) as u64
+        });
+        let kids: &[u32] = scans[f as usize].children.of_parent(s);
         let hash_relocations = |h: &mut Hash2,
                                 sec: &crate::object::Section,
                                 own: (u32, u32),
@@ -545,7 +581,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 }
             }
         };
-        hash_relocations(&mut h, sec, (f, s), true, &mut edges);
+        hash_relocations(&mut h, sec, (f, s), true, edges);
         // The associative sections (unwind data), in order.
         {
             for &k in kids {
@@ -553,18 +589,37 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 h.bytes(kid.name);
                 h.u64(u64::from(kid.size));
                 h.bytes(kid.data);
-                hash_relocations(&mut h, kid, (f, s), false, &mut edges);
+                hash_relocations(&mut h, kid, (f, s), false, edges);
             }
         }
-        (h.digest(), edges, sec.alignment())
+        (h.digest(), sec.alignment())
+    };
+    const CANDIDATES: usize = 1024;
+    let stretches = turbonop_par::map_range(candidates.len().div_ceil(CANDIDATES), 1, |k| {
+        let mine = &candidates[k * CANDIDATES..((k + 1) * CANDIDATES).min(candidates.len())];
+        let mut flat = Vec::new();
+        let mut each = Vec::with_capacity(mine.len());
+        for c in mine {
+            let (d, a) = part(c, &mut flat);
+            each.push((d, a, crate::n32(flat.len())));
+        }
+        (each, flat)
     });
-    let mut digests: Vec<Digest> = Vec::with_capacity(parts.len());
-    let mut edges: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
-    let mut aligns: Vec<u32> = Vec::with_capacity(parts.len());
-    for (d, e, a) in parts {
-        digests.push(d);
-        edges.push(e);
-        aligns.push(a);
+    let mut digests: Vec<Digest> = Vec::with_capacity(candidates.len());
+    let mut aligns: Vec<u32> = Vec::with_capacity(candidates.len());
+    let mut edges = Edges {
+        flat: Vec::with_capacity(stretches.iter().map(|s| s.1.len()).sum()),
+        starts: Vec::with_capacity(candidates.len() + 1),
+    };
+    edges.starts.push(0);
+    for (each, flat) in stretches {
+        let base = crate::n32(edges.flat.len());
+        for (d, a, end) in each {
+            digests.push(d);
+            aligns.push(a);
+            edges.starts.push(base + end);
+        }
+        edges.flat.extend_from_slice(&flat);
     }
     let hashed = started.elapsed();
 
@@ -579,18 +634,37 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     // where a class's run is doesn't matter, only what's in it.)
     const BUCKETS: usize = 256;
     let piece = n.div_ceil(turbonop_par::threads() * 4).max(4096);
+    // (Each piece's candidates by bucket, in one list: each bucket's
+    // start in it, counted first.)
+    let byte = |i: usize| usize::from(digests[i].0.to_le_bytes()[0]);
     let scattered = turbonop_par::map_range(n.div_ceil(piece), 1, |p| {
-        let mut b: Vec<Vec<u32>> = vec![Vec::new(); BUCKETS];
-        for i in p * piece..n.min((p + 1) * piece) {
-            b[usize::from(digests[i].0.to_le_bytes()[0])].push(crate::n32(i));
+        let range = p * piece..n.min((p + 1) * piece);
+        let mut starts = [0u32; BUCKETS + 1];
+        for i in range.clone() {
+            starts[byte(i) + 1] += 1;
         }
-        b
+        for k in 0..BUCKETS {
+            starts[k + 1] += starts[k];
+        }
+        let mut at = starts;
+        let mut flat = vec![0u32; range.len()];
+        for i in range {
+            let b = &mut at[byte(i)];
+            flat[*b as usize] = crate::n32(i);
+            *b += 1;
+        }
+        (starts, flat)
     });
     let buckets = turbonop_par::map_range(BUCKETS, 1, |k| {
-        let mut v: Vec<(Digest, u32)> = scattered
-            .iter()
-            .flat_map(|b| b[k].iter().map(|&i| (digests[i as usize], i)))
-            .collect();
+        /// Bucket `k`'s part of a piece's list.
+        fn mine((starts, flat): &([u32; BUCKETS + 1], Vec<u32>), k: usize) -> &[u32] {
+            &flat[starts[k] as usize..starts[k + 1] as usize]
+        }
+        let mut v: Vec<(Digest, u32)> =
+            Vec::with_capacity(scattered.iter().map(|s| mine(s, k).len()).sum());
+        for s in &scattered {
+            v.extend(mine(s, k).iter().map(|&i| (digests[i as usize], i)));
+        }
         v.sort_unstable();
         v
     });
@@ -643,8 +717,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     // referrers doesn't matter, only which they are.)
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     let counts: Vec<AtomicU32> = (0..=n).map(|_| AtomicU32::new(0)).collect();
-    turbonop_par::map(&edges, 4096, |e| {
-        for &t in e {
+    turbonop_par::map_range(edges.len(), 4096, |i| {
+        for &t in &edges[i] {
             counts[t as usize + 1].fetch_add(1, Relaxed);
         }
     });
@@ -687,24 +761,16 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             if members[1..].iter().all(|&i| same(i, members[0])) {
                 return (a, b, Vec::new(), Vec::new());
             }
-            let mut keyed: Vec<(Vec<u32>, u32)> = order[a as usize..b as usize]
-                .iter()
-                .map(|&i| {
-                    let key = edges[i as usize]
-                        .iter()
-                        .map(|&t| class[t as usize])
-                        .collect();
-                    (key, i)
-                })
-                .collect();
-            keyed.sort_unstable();
+            // (By their targets' classes, compared in place: no key made.)
+            let key = |i: u32| edges[i as usize].iter().map(|&t| class[t as usize]);
+            let mut members = members.to_vec();
+            members.sort_unstable_by(|&i, &j| key(i).cmp(key(j)).then(i.cmp(&j)));
             let mut cuts = Vec::new();
-            for k in 1..keyed.len() {
-                if keyed[k].0 != keyed[k - 1].0 {
+            for k in 1..members.len() {
+                if !same(members[k], members[k - 1]) {
                     cuts.push(a + crate::n32(k));
                 }
             }
-            let members: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
             (a, b, members, cuts)
         });
         // The classes split; the candidates that changed class (all but
@@ -834,5 +900,27 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         leader,
         align,
         folded,
+    }
+}
+
+/// Each candidate's edges (the candidates it refers to), one after another
+/// in one list: candidate `i`'s are `flat[starts[i]..starts[i + 1]]`.
+struct Edges {
+    flat: Vec<u32>,
+    starts: Vec<u32>,
+}
+
+impl Edges {
+    /// How many candidates.
+    fn len(&self) -> usize {
+        self.starts.len() - 1
+    }
+}
+
+impl std::ops::Index<usize> for Edges {
+    type Output = [u32];
+
+    fn index(&self, i: usize) -> &[u32] {
+        &self.flat[self.starts[i] as usize..self.starts[i + 1] as usize]
     }
 }

@@ -2372,22 +2372,7 @@ impl Prepared<'_, '_> {
 /// The items of `list` that `keep` keeps (by place; none past its end), in
 /// order: found by stretches on every core.
 fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
-    const STRETCH: usize = 1 << 16;
-    turbonop_par::map_range(list.len().div_ceil(STRETCH), 1, |c| {
-        let r = c * STRETCH..((c + 1) * STRETCH).min(list.len());
-        // (Room for the whole stretch: grown from nothing, each step's
-        // copy lands in pages not yet touched.)
-        let mut out = Vec::with_capacity(r.len());
-        out.extend(
-            list[r.clone()]
-                .iter()
-                .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
-                .filter(|(_, k)| **k)
-                .map(|(x, _)| *x),
-        );
-        out
-    })
-    .concat()
+    turbonop_par::kept(list, |i| keep.get(i).copied().unwrap_or(false))
 }
 
 /// Each forward reference's definitions among the type winners `ty` (of

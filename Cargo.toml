@@ -40,6 +40,9 @@ blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 # A work-stealing thread pool (turbonop-par's threads, kept for the
 # process: a link made 5,300 threads, their exits 2.4 s of CPU).
 rayon-core = "1"
+# Its indexed collect: results written in place by every thread (no part
+# made per thread and copied after, on one).
+rayon = "1"
 rsa = { version = "0.10", default-features = false, features = ["std", "pkcs1v15"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }

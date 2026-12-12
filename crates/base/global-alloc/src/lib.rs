@@ -105,15 +105,38 @@ pub mod memstat {
         for (k, w) in b.iter().take(80) { eprintln!("ALLOC4 {:7.2} GiB {k}", *w as f64 / (1u64 << 30) as f64); }
     }
     pub struct Counting;
+    #[cfg(windows)]
+    unsafe extern "system" {
+        fn VirtualAlloc(a: *mut u8, n: usize, t: u32, p: u32) -> *mut u8;
+        fn VirtualFree(a: *mut u8, n: usize, t: u32) -> i32;
+    }
+    static BIG: AtomicUsize = AtomicUsize::new(usize::MAX);
+    fn big(n: usize) -> bool { cfg!(windows) && n >= BIG.load(Relaxed) }
+    unsafe fn os_alloc(n: usize) -> *mut u8 {
+        #[cfg(windows)] { unsafe { VirtualAlloc(std::ptr::null_mut(), n, 0x3000, 4) } }
+        #[cfg(not(windows))] { let _ = n; std::ptr::null_mut() }
+    }
+    unsafe fn os_free(p: *mut u8) {
+        #[cfg(windows)] { unsafe { VirtualFree(p, 0, 0x8000); } }
+        #[cfg(not(windows))] { let _ = p; }
+    }
     unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 { add(l.size(), 1); unsafe { mimalloc::MiMalloc.alloc(l) } }
-        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { add(l.size(), 1); unsafe { mimalloc::MiMalloc.alloc_zeroed(l) } }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { add(l.size(), -1); unsafe { mimalloc::MiMalloc.dealloc(p, l) } }
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 { add(l.size(), 1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_alloc(l.size()) }; } unsafe { mimalloc::MiMalloc.alloc(l) } }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { add(l.size(), 1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_alloc(l.size()) }; } unsafe { mimalloc::MiMalloc.alloc_zeroed(l) } }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { add(l.size(), -1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_free(p) }; } unsafe { mimalloc::MiMalloc.dealloc(p, l) } }
         unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-            add(l.size(), -1); add(n, 1); unsafe { mimalloc::MiMalloc.realloc(p, l, n) }
+            add(l.size(), -1); add(n, 1);
+            let (was, now) = (big(l.size()) && l.align() <= 4096, big(n) && l.align() <= 4096);
+            if !was && !now { return unsafe { mimalloc::MiMalloc.realloc(p, l, n) }; }
+            let q = if now { unsafe { os_alloc(n) } } else { unsafe { mimalloc::MiMalloc.alloc(Layout::from_size_align_unchecked(n, l.align())) } };
+            if q.is_null() { return q; }
+            unsafe { std::ptr::copy_nonoverlapping(p, q, l.size().min(n)); }
+            if was { unsafe { os_free(p) } } else { unsafe { mimalloc::MiMalloc.dealloc(p, l) } }
+            q
         }
     }
     pub fn start() {
+        if let Some(v) = std::env::var_os("TURBONOP_BIG") { if let Some(n) = v.to_str().and_then(|v| v.parse::<usize>().ok()) { BIG.store(n, Relaxed); } }
         if std::env::var_os("TURBONOP_MEMSTAT").is_none() { return; }
         if std::env::var_os("TURBONOP_ALLOCSITES").is_some() { SAMPLING.store(true, Relaxed); }
         let t0 = std::time::Instant::now();

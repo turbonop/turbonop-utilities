@@ -22,7 +22,65 @@
 
 #[cfg(not(target_family = "wasm"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: memstat::Counting = memstat::Counting;
+
+// TMP: live bytes by size, against commit, printed every 200 ms
+// (TURBONOP_MEMSTAT set). Never to be merged.
+#[allow(unsafe_code, missing_docs, clippy::all)]
+pub mod memstat {
+    use std::alloc::{GlobalAlloc, Layout};
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
+    const B: usize = 9;
+    #[repr(align(128))]
+    struct Stripe([AtomicI64; 2 * B]);
+    static STRIPES: [Stripe; 64] = [const { Stripe([const { AtomicI64::new(0) }; 2 * B]) }; 64];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! { static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) }; }
+    fn stripe() -> &'static Stripe {
+        let i = MINE.with(|m| {
+            let mut v = m.get();
+            if v == usize::MAX { v = NEXT.fetch_add(1, Relaxed) % 64; m.set(v); }
+            v
+        });
+        &STRIPES[i]
+    }
+    fn bucket(n: usize) -> usize {
+        // <=1K, 8K, 64K, 512K, 4M, 32M, 256M, 2G, more
+        let mut b = 0; let mut lim = 1024usize;
+        while b < B - 1 && n > lim { b += 1; lim *= 8; }
+        b
+    }
+    fn add(n: usize, d: i64) {
+        let s = stripe(); let b = bucket(n);
+        s.0[b].fetch_add(d * n as i64, Relaxed);
+        if d > 0 { s.0[B + b].fetch_add(n as i64, Relaxed); }
+    }
+    pub struct Counting;
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 { add(l.size(), 1); unsafe { mimalloc::MiMalloc.alloc(l) } }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { add(l.size(), 1); unsafe { mimalloc::MiMalloc.alloc_zeroed(l) } }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { add(l.size(), -1); unsafe { mimalloc::MiMalloc.dealloc(p, l) } }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            add(l.size(), -1); add(n, 1); unsafe { mimalloc::MiMalloc.realloc(p, l, n) }
+        }
+    }
+    pub fn start() {
+        if std::env::var_os("TURBONOP_MEMSTAT").is_none() { return; }
+        let t0 = std::time::Instant::now();
+        std::thread::spawn(move || loop {
+            let mut live = [0i64; B]; let mut cum = [0i64; B];
+            for s in &STRIPES { for b in 0..B { live[b] += s.0[b].load(Relaxed); cum[b] += s.0[B + b].load(Relaxed); } }
+            let (mut a, mut c) = ([0usize; 6], 0usize);
+            unsafe { libmimalloc_sys::mi_process_info(&mut a[0], &mut a[1], &mut a[2], &mut a[3], &mut a[4], &mut c, &mut a[5], std::ptr::null_mut()); }
+            let g = |v: i64| v as f64 / (1u64 << 30) as f64;
+            let total: i64 = live.iter().sum();
+            let mut line = format!("MEMSTAT {:7.2} commit {:6.2} live {:6.2} frag {:6.2} |", t0.elapsed().as_secs_f64(), g(c as i64), g(total), g(c as i64 - total));
+            for b in 0..B { line += &format!(" {:.2}/{:.1}", g(live[b]), g(cum[b])); }
+            eprintln!("{line}");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+    }
+}
 
 /// mimalloc 2's `mi_option_purge_delay` (its `mi_option_e`'s 16th entry;
 /// the bindings name 14 and 16 but not this one). A test checks it by its
@@ -60,6 +118,7 @@ const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 pub fn for_batch_work() {
     #[cfg(not(target_family = "wasm"))]
     {
+        memstat::start();
         let set = |name: &str| std::env::var_os(name).is_some();
         let purge = !set("MIMALLOC_PURGE_DELAY");
         let eager = !set("MIMALLOC_EAGER_COMMIT");

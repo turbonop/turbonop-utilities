@@ -20,8 +20,7 @@
 // The `unsafe` calls are `memmap2::MmapOptions::map`, unsafe only because
 // of the caveat above, and `map_mut` for `Output` (a file this process
 // created and holds without sharing: see there); and [`open_static`]'s
-// slice of a mapping it keeps, given up only by [`release_all`] (an
-// `unsafe fn`: see there).
+// slice of a mapping it leaks.
 #![allow(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -318,120 +317,13 @@ impl From<Vec<u8>> for Mmap {
     }
 }
 
-/// The mappings [`open_static`] made: owned here until [`release_all`].
-static STATIC_MAPS: std::sync::Mutex<Vec<Mmap>> = std::sync::Mutex::new(Vec::new());
-
 /// The bytes of the file at `path`, mapped ([`Mmap::open`]), for the rest
-/// of the process: until [`release_all`], which the process calls, if it
-/// does, once it reads none of them again (a program that hands its input
-/// files back before it exits, so that others may write them).
+/// of the process: the mapping is never given back (the system takes it
+/// back when the process ends; on Windows, the file can't be truncated or
+/// deleted until then).
 pub fn open_static(path: impl AsRef<Path>) -> io::Result<&'static [u8]> {
-    let map = Mmap::open(path)?;
-    let (ptr, len) = (map.as_slice().as_ptr(), map.len());
-    // (Moving the `Mmap` into the list moves neither its mapped pages nor
-    // an owned copy's heap bytes.)
-    STATIC_MAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(map);
-    // SAFETY: `ptr` and `len` are the bytes of the mapping just kept in
-    // `STATIC_MAPS`, which nothing drops but `release_all`, whose caller
-    // promises that no slice from here is read after it.
-    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
-}
-
-/// Unmaps every file [`open_static`] mapped, and closes it: others may
-/// then write or replace the files (on Windows, a mapped file can't be
-/// truncated or rewritten).
-///
-/// # Safety
-///
-/// No slice [`open_static`] returned may be read after this, on any
-/// thread: the bytes are gone. A program calls it at its end, its work
-/// done and its threads finished, before it exits.
-pub unsafe fn release_all() {
-    queue_static_maps();
-    // (What the background's threads haven't unmapped yet, unmapped now on
-    // more: the program waits for it.)
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(AT_THE_END)
-        .min(lock(&UNMAPPING).len().div_ceil(BATCH));
-    std::thread::scope(|scope| {
-        for _ in 1..threads {
-            scope.spawn(unmap_queued);
-        }
-        unmap_queued();
-    });
-    for h in std::mem::take(&mut *lock(&RELEASING)) {
-        let _ = h.join();
-    }
-}
-
-/// [`release_all`], begun on threads of their own: the mappings given
-/// back while the program does what is left of its work (a large link's
-/// take seconds); [`release_all`] waits for them, and unmaps those left.
-///
-/// # Safety
-///
-/// As [`release_all`]'s: no slice [`open_static`] returned is read after
-/// this, on any thread.
-pub unsafe fn release_all_in_background() {
-    queue_static_maps();
-    let mut releasing = lock(&RELEASING);
-    for _ in 0..IN_THE_BACKGROUND {
-        releasing.push(std::thread::spawn(unmap_queued));
-    }
-}
-
-/// How many threads unmap in the background. Unmapping a file's pages
-/// takes a lock of the system's page lists for each: on chrome.dll's link
-/// (16 GB of inputs), 8 threads spent 8 s of their 11 s waiting for it.
-/// Two take 6 s less of the processors; what they haven't done when the
-/// program ends, [`release_all`] does on more. Measured on that link, the
-/// threads here against the wall, the processors' time and what is left
-/// at the end: 2: 17.8 s, 211 s, 0.95 s; 4: 17.5 s, 214 s, 0.65 s;
-/// 6: 17.2 s, 217 s, 0.3 s; 8: 17.0 s, 216 s, 0.1 s. Two, for the
-/// processors' time; the wall's 0.8 s is better won by unmapping less.
-const IN_THE_BACKGROUND: usize = 2;
-
-/// The most threads that unmap at the end (more only wait for the lock).
-const AT_THE_END: usize = 8;
-
-/// How many mappings a thread takes from the queue at once.
-const BATCH: usize = 4;
-
-/// Mappings given back, waiting to be unmapped.
-static UNMAPPING: std::sync::Mutex<Vec<Mmap>> = std::sync::Mutex::new(Vec::new());
-
-/// The background's unmapping threads ([`release_all_in_background`]).
-static RELEASING: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// `m`, locked (if a holder panicked, as it was).
-fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Every mapping [`open_static`] made, queued to be unmapped.
-fn queue_static_maps() {
-    let maps = std::mem::take(&mut *lock(&STATIC_MAPS));
-    lock(&UNMAPPING).extend(maps);
-}
-
-/// Unmaps queued mappings, a few at a time, until none are left.
-fn unmap_queued() {
-    loop {
-        let batch = {
-            let mut q = lock(&UNMAPPING);
-            let at = q.len().saturating_sub(BATCH);
-            q.split_off(at)
-        };
-        if batch.is_empty() {
-            return;
-        }
-        drop(batch);
-    }
+    let map: &'static Mmap = Box::leak(Box::new(Mmap::open(path)?));
+    Ok(map.as_slice())
 }
 
 impl Deref for Mmap {
@@ -817,17 +709,10 @@ fn open_named_read_only(path: &Path) -> io::Result<File> {
 mod tests {
     use super::*;
 
-    /// Held by the tests that give the static mappings back: each gives
-    /// back every one, the other's too.
-    static STATIC_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// A file [`open_static`] mapped reads as its bytes; on Windows it
-    /// can't be rewritten until [`release_all`], and can be after.
+    /// can't be rewritten while the process lives.
     #[test]
-    fn a_static_mapping_is_given_back() {
-        let _one = STATIC_TESTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn a_static_mapping_is_kept() {
         let dir = std::env::temp_dir().join(format!("turbonop-mmap-static-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("in.bin");
@@ -840,38 +725,7 @@ mod tests {
                 "mapped: not writable"
             );
         }
-        // SAFETY: `bytes` isn't read again (nor is any other slice from
-        // `open_static`: the other test that makes one waits).
-        unsafe { release_all() };
-        std::fs::write(&p, b"rewritten").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"rewritten");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Given back in the background: rewritable once [`release_all`]
-    /// returns.
-    #[test]
-    fn a_static_mapping_is_given_back_in_the_background() {
-        let _one = STATIC_TESTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dir = std::env::temp_dir().join(format!(
-            "turbonop-mmap-static-background-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("in.bin");
-        std::fs::write(&p, b"input bytes").unwrap();
-        let bytes = open_static(&p).unwrap();
         assert_eq!(bytes, b"input bytes");
-        // SAFETY: `bytes` isn't read again (the other test's slice is
-        // given back before this one starts).
-        unsafe { release_all_in_background() };
-        // SAFETY: as above.
-        unsafe { release_all() };
-        std::fs::write(&p, b"rewritten").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"rewritten");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_file(name: &str, contents: &[u8]) -> std::path::PathBuf {

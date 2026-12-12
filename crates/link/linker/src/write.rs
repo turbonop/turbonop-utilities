@@ -2101,7 +2101,10 @@ impl<'a> Image<'a> {
         // usual, the bytes go straight into the patches: `streaming`. Once
         // one does, the patches are bytes again and go the long way.)
         let mut streaming = true;
-        let mut patches: Vec<(u32, u8, [u8; 8])> = Vec::new();
+        // (Room for one patch per two relocations: a symbols section's come
+        // in pairs, SECREL and SECTION, whose 6 bytes make one patch.)
+        let mut patches: Vec<(u32, u8, [u8; 8])> =
+            Vec::with_capacity(sec.relocations.len().div_ceil(2));
         // (Byte `b` at `o`, after every patch's bytes: joined to the last
         // patch if it follows it and has room.)
         let put = |patches: &mut Vec<(u32, u8, [u8; 8])>, o: u32, b: u8| match patches.last_mut() {

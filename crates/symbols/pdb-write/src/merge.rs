@@ -2253,7 +2253,9 @@ impl Prepared<'_, '_> {
         let emit = |list: &[(Place, u32, u32)]| -> Stream {
             // (Found on every core: each size read from its source's record.)
             let places: Vec<Place> = turbonop_par::map_chunks(list, 1 << 16, |part| {
-                part.iter().map(|x| x.0).filter(|p| !known(p.0)).collect()
+                let mut out = Vec::with_capacity(part.len());
+                out.extend(part.iter().map(|x| x.0).filter(|p| !known(p.0)));
+                out
             });
             let sizes: Vec<u32> = turbonop_par::map(&places, 1 << 14, |p| {
                 u32::try_from(record(p).len().next_multiple_of(4)).expect("small")
@@ -2370,12 +2372,17 @@ fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
     const STRETCH: usize = 1 << 16;
     turbonop_par::map_range(list.len().div_ceil(STRETCH), 1, |c| {
         let r = c * STRETCH..((c + 1) * STRETCH).min(list.len());
-        list[r.clone()]
-            .iter()
-            .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| *x)
-            .collect::<Vec<T>>()
+        // (Room for the whole stretch: grown from nothing, each step's
+        // copy lands in pages not yet touched.)
+        let mut out = Vec::with_capacity(r.len());
+        out.extend(
+            list[r.clone()]
+                .iter()
+                .zip(&keep[r.start.min(keep.len())..r.end.min(keep.len())])
+                .filter(|(_, k)| **k)
+                .map(|(x, _)| *x),
+        );
+        out
     })
     .concat()
 }

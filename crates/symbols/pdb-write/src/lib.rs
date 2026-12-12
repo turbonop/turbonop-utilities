@@ -33,8 +33,9 @@ pub struct Input {
     pub signature: u32,
     /// The types (TPI) and ids (IPI).
     pub merged: merge::Merged,
-    /// The modules, each with its stream (if it has one).
-    pub modules: Vec<(dbi::ModuleInfo, Option<Vec<u8>>)>,
+    /// The modules, each with its stream (if it has one): its bytes, or
+    /// where `ahead` wrote them.
+    pub modules: Vec<(dbi::ModuleInfo, Option<StreamBytes>)>,
     /// The section contributions, by section and offset.
     pub contribs: Vec<dbi::Contrib>,
     /// Each image section's characteristics and size.
@@ -72,6 +73,149 @@ pub struct Input {
     /// module's [`dbi::ModuleInfo::files`] then unused (an update's, whose
     /// modules name the files they did).
     pub file_info: Option<dbi::KeptFiles>,
+    /// Where streams were written already, if any were (a whole PDB's:
+    /// [`write`]'s, not [`update`]'s), and the rest is to be written
+    /// ([`Written::write_rest`]).
+    pub ahead: Option<Ahead>,
+}
+
+/// A stream's bytes, or where they were written already ([`Ahead`]).
+pub enum StreamBytes {
+    Bytes(Vec<u8>),
+    Placed(msf::Placed),
+}
+
+impl From<Vec<u8>> for StreamBytes {
+    fn from(b: Vec<u8>) -> StreamBytes {
+        StreamBytes::Bytes(b)
+    }
+}
+
+/// Where a PDB's file is written as its streams are made ([`Ahead`]),
+/// from any thread.
+pub trait Sink: Send + Sync {
+    /// Writes `len` bytes at `at` (both multiples of [`GUID_UNIT`]):
+    /// `fill` puts them in the buffer it is given (`len` bytes).
+    fn write(&self, at: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) -> std::io::Result<()>;
+}
+
+/// Writes streams of a PDB into its file ([`Sink`]) as soon as each is
+/// made, rather than holding them all until the file is planned: each
+/// placed ([`Ahead::place`]: its blocks the next free, in the order
+/// placed, so the file is the same each time) and then written, from any
+/// thread ([`Ahead::write`]). Each 4 KB written is hashed as it is, for
+/// the content's GUID. The rest of the file follows the placed streams
+/// ([`Written::write_rest`]).
+pub struct Ahead {
+    sink: std::sync::Arc<dyn Sink>,
+    block_size: u32,
+    /// Data blocks given out ([`msf::data_block`]).
+    used: u32,
+    /// Each run written: its first [`GUID_UNIT`], and each unit's hash.
+    hashes: std::sync::Mutex<Vec<(usize, Vec<u64>)>>,
+    /// The first write that failed.
+    failed: std::sync::Mutex<Option<std::io::Error>>,
+}
+
+impl Ahead {
+    /// Streams written into `sink`, in blocks of `block_size`; `None` if
+    /// that isn't a multiple of [`GUID_UNIT`].
+    pub fn new(sink: std::sync::Arc<dyn Sink>, block_size: u32) -> Option<Ahead> {
+        (block_size as usize)
+            .is_multiple_of(GUID_UNIT)
+            .then(|| Ahead {
+                sink,
+                block_size,
+                used: 0,
+                hashes: std::sync::Mutex::new(Vec::new()),
+                failed: std::sync::Mutex::new(None),
+            })
+    }
+
+    /// Blocks for a stream of `len` bytes, to [`Ahead::write`] it into.
+    pub fn place(&mut self, len: usize) -> msf::Placed {
+        let p = msf::Placed {
+            first: self.used,
+            len,
+        };
+        self.used += p.block_count(self.block_size);
+        p
+    }
+
+    /// Writes a stream placed at `p`, its bytes `pieces` (one after
+    /// another, `p.len` in all), its last block's rest zeros.
+    pub fn write(&self, p: msf::Placed, pieces: &[&[u8]]) {
+        let starts: Vec<usize> = pieces
+            .iter()
+            .scan(0, |at, piece| {
+                let s = *at;
+                *at += piece.len();
+                Some(s)
+            })
+            .collect();
+        debug_assert_eq!(pieces.iter().map(|x| x.len()).sum::<usize>(), p.len);
+        for (at, from, len) in self.runs(p) {
+            self.write_run(at, len, &mut |dst| {
+                let n = p.len.saturating_sub(from).min(dst.len());
+                msf::copy_from(pieces, &starts, from, &mut dst[..n]);
+                dst[n..].fill(0);
+            });
+        }
+    }
+
+    /// `p`'s blocks as runs to write: (file offset, offset in the stream,
+    /// length), each run's blocks one after another in the file, at most
+    /// [`PART`] bytes.
+    fn runs(&self, p: msf::Placed) -> Vec<(u64, usize, usize)> {
+        let bs = self.block_size;
+        let most = (PART / bs as usize).max(1);
+        let mut runs: Vec<(u64, usize, usize)> = Vec::new();
+        let mut last = u32::MAX - 1;
+        let mut count = 0usize;
+        for i in 0..p.block_count(bs) {
+            let b = msf::data_block(bs, p.first + i);
+            let from = i as usize * bs as usize;
+            match runs.last_mut() {
+                Some(r) if b == last + 1 && count < most => {
+                    r.2 += bs as usize;
+                    count += 1;
+                }
+                _ => {
+                    runs.push((u64::from(b) * u64::from(bs), from, bs as usize));
+                    count = 1;
+                }
+            }
+            last = b;
+        }
+        runs
+    }
+
+    /// Writes `len` bytes at `at` (`fill`ed), hashing each unit.
+    fn write_run(&self, at: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) {
+        let mut hashes = Vec::with_capacity(len / GUID_UNIT);
+        let first = usize::try_from(at).expect("a file offset") / GUID_UNIT;
+        let r = self.sink.write(at, len, &mut |dst| {
+            fill(dst);
+            hashes.extend(
+                dst.chunks(GUID_UNIT)
+                    .enumerate()
+                    .map(|(k, c)| part_hash(first + k, c)),
+            );
+        });
+        match r {
+            Ok(()) => self
+                .hashes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((first, hashes)),
+            Err(e) => {
+                self.failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert(e);
+            }
+        }
+    }
 }
 
 /// An update's globals and publics: records appended to the last PDB's
@@ -93,6 +237,9 @@ pub struct GsiUpdate {
 pub struct Written {
     parts: Parts,
     plan: msf::Plan,
+    /// Where streams were written ahead, if any were: the rest written
+    /// with [`Written::write_rest`].
+    ahead: Option<Ahead>,
     /// Its GUID (the content's, once written, unless [`Written::set_guid`]
     /// gave it one).
     pub guid: [u8; 16],
@@ -107,6 +254,8 @@ pub struct Written {
 /// A PDB's streams' bytes.
 struct Parts {
     info: Vec<u8>,
+    /// Streams written already, by number.
+    placed: Vec<Option<msf::Placed>>,
     tpi: (Vec<u8>, Vec<u8>),
     ipi: (Vec<u8>, Vec<u8>),
     merged: merge::Merged,
@@ -116,7 +265,7 @@ struct Parts {
     globals: Vec<Vec<u8>>,
     section_headers: Vec<u8>,
     new_fpo: Vec<u8>,
-    module_streams: Vec<Vec<u8>>,
+    module_streams: Vec<StreamBytes>,
     debug_streams: Vec<Vec<u8>>,
 }
 
@@ -145,7 +294,10 @@ impl Parts {
                 vec![&self.section_headers],
                 vec![&self.new_fpo],
             ];
-        list.extend(self.module_streams.iter().map(|s| vec![s.as_slice()]));
+        list.extend(self.module_streams.iter().map(|s| match s {
+            StreamBytes::Bytes(b) => vec![b.as_slice()],
+            StreamBytes::Placed(_) => vec![],
+        }));
         list.extend(self.debug_streams.iter().map(|s| vec![s.as_slice()]));
         list
     }
@@ -237,15 +389,113 @@ impl Written {
         !self.given
     }
 
-    /// The content's GUID, from each part's [`part_hash`], in order: the
-    /// PDB's from now on (as [`Written::write_into`] gives it). Returns the
-    /// parts it is in (to fill and write again).
-    pub fn set_content_guid(&mut self, part_hashes: &[u64]) -> Vec<usize> {
-        self.guid = guid_of_parts(part_hashes.len(), |i| part_hashes[i]);
+    /// The content's GUID, from each [`GUID_UNIT`]'s [`part_hash`], in
+    /// order: the PDB's from now on (as [`Written::write_into`] gives it).
+    /// Returns the parts ([`PART`]s) it is in (to fill and write again).
+    pub fn set_content_guid(&mut self, unit_hashes: &[u64]) -> Vec<usize> {
+        self.guid = guid_of_parts(unit_hashes.len(), |i| unit_hashes[i]);
         self.given = true;
         let mut parts: Vec<usize> = self.guid_at.iter().map(|&at| at / PART).collect();
         parts.dedup();
         parts
+    }
+
+    /// Whether streams were written ahead ([`Input::ahead`]): the file is
+    /// then finished by [`Written::write_rest`], never written whole.
+    pub fn written_ahead(&self) -> bool {
+        self.ahead.is_some()
+    }
+
+    /// Writes the rest of a file whose streams were written ahead
+    /// ([`Input::ahead`]): every other block, on every core; then the
+    /// GUID (the content's, from every unit's hash, unless it was given)
+    /// and the blocks it is in again. An error if any write failed, ahead
+    /// or now.
+    pub fn write_rest(&mut self) -> std::io::Result<()> {
+        let Some(ahead) = self.ahead.as_ref() else {
+            return Err(std::io::Error::other("no streams written ahead"));
+        };
+        let pieces = self.parts.pieces();
+        let starts = msf::piece_starts(&pieces);
+        let bs = self.plan.block_size() as usize;
+        let most = (PART / bs).max(1);
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (first, n) in self.plan.unwritten_runs() {
+            let mut b = first;
+            while b < first + n {
+                let k = most.min(first + n - b);
+                runs.push((b, k));
+                b += k;
+            }
+        }
+        let plan = &self.plan;
+        let guid_at = self.guid_at;
+        let patch = |at: usize, dst: &mut [u8], guid: &[u8; 16]| {
+            for (&p, &b) in guid_at.iter().zip(guid) {
+                if (at..at + dst.len()).contains(&p) {
+                    dst[p - at] = b;
+                }
+            }
+        };
+        let given = self.given.then_some(self.guid);
+        let write = |b: usize, k: usize, guid: Option<&[u8; 16]>| {
+            let at = b * bs;
+            ahead.write_run(at as u64, k * bs, &mut |dst| {
+                plan.fill(&pieces, &starts, at, dst);
+                if let Some(g) = guid {
+                    patch(at, dst, g);
+                }
+            });
+        };
+        turbonop_par::map_range(runs.len(), 1, |i| {
+            write(runs[i].0, runs[i].1, given.as_ref())
+        });
+        let failed = |ahead: &Ahead| {
+            ahead
+                .failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
+        if let Some(e) = failed(ahead) {
+            return Err(e);
+        }
+        if given.is_none() {
+            let mut all = std::mem::take(
+                &mut *ahead
+                    .hashes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            all.sort_unstable_by_key(|&(first, _)| first);
+            let units = self.plan.size() / GUID_UNIT;
+            let mut flat: Vec<u64> = Vec::with_capacity(units);
+            for (first, h) in all {
+                if first != flat.len() {
+                    return Err(std::io::Error::other(format!(
+                        "the PDB's unit {} written {}",
+                        flat.len(),
+                        if first < flat.len() { "twice" } else { "never" }
+                    )));
+                }
+                flat.extend(h);
+            }
+            if flat.len() != units {
+                return Err(std::io::Error::other("the PDB's end not written"));
+            }
+            let guid = guid_of_parts(units, |i| flat[i]);
+            let mut blocks: Vec<usize> = guid_at.iter().map(|&a| a / bs).collect();
+            blocks.dedup();
+            for b in blocks {
+                write(b, 1, Some(&guid));
+            }
+            if let Some(e) = failed(ahead) {
+                return Err(e);
+            }
+            self.guid = guid;
+            self.given = true;
+        }
+        Ok(())
     }
 
     /// The file, built in memory.
@@ -296,16 +546,23 @@ fn n16(n: usize) -> u16 {
 }
 
 /// Writes the PDB (`block_size` 4096, unless the file needs larger).
-pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
+pub fn write(mut input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
     let age = input.age;
+    let ahead = input.ahead.take();
     let parts = parts_of(input, &[0; 16], true);
     let started = std::time::Instant::now();
     let lens: Vec<usize> = parts
         .pieces()
         .iter()
-        .map(|p| p.iter().map(|piece| piece.len()).sum())
+        .zip(parts.placed.iter().chain(std::iter::repeat(&None)))
+        .map(|(p, placed)| match placed {
+            Some(placed) => placed.len,
+            None => p.iter().map(|piece| piece.len()).sum(),
+        })
         .collect();
-    let plan = msf::Plan::new(&lens, block_size)?;
+    let used = ahead.as_ref().map_or(0, |a| a.used);
+    let block_size = ahead.as_ref().map_or(block_size, |a| a.block_size);
+    let plan = msf::Plan::with_placed(&lens, &parts.placed, used, block_size)?;
     if timing() {
         eprintln!(
             "  write: msf: {:.1} ms",
@@ -318,6 +575,7 @@ pub fn write(input: Input, block_size: u32) -> Result<Written, msf::TooLarge> {
     Ok(Written {
         parts,
         plan,
+        ahead,
         guid: [0; 16],
         age,
         guid_at,
@@ -355,6 +613,9 @@ pub struct GsiLayout {
 /// kept as they are, every other stream new. The GUID is the last one's,
 /// the age one more. An error if `old` isn't a PDB this can update.
 pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Updated, String> {
+    if input.ahead.is_some() {
+        return Err("streams written ahead of an update".to_owned());
+    }
     let gsi_update = input.gsi_update.take();
     let timing = timing();
     let mut lap_at = std::time::Instant::now();
@@ -516,6 +777,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
         named_streams,
         gsi_update: _,
         file_info,
+        ahead: _,
     } = input;
     let (tpi, ipi) = turbonop_par::join(
         || {
@@ -558,9 +820,14 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     lap("gsi");
     let mut infos = Vec::with_capacity(modules.len());
     let mut module_streams = Vec::new();
+    let mut placed = vec![None; stream::FIRST_MODULE];
     for (mut info, s) in modules {
         if let Some(s) = s {
             info.stream = Some(n16(stream::FIRST_MODULE + module_streams.len()));
+            placed.push(match &s {
+                StreamBytes::Placed(p) => Some(*p),
+                StreamBytes::Bytes(_) => None,
+            });
             module_streams.push(s);
         }
         infos.push(info);
@@ -613,6 +880,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
     lap("dbi, names, info");
     Parts {
         info,
+        placed,
         tpi,
         ipi,
         merged,
@@ -631,9 +899,15 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool) -> Parts {
 /// covering it): each 1 MB part hashed where it lies, or gathered if it
 /// crosses views.
 fn content_guid_of(len: usize, views: &[(usize, &mut [u8])]) -> [u8; 16] {
+    // (The views by offset, to find each unit's.)
+    let mut sorted: Vec<(usize, &[u8])> = views.iter().map(|(o, v)| (*o, &v[..])).collect();
+    sorted.sort_unstable_by_key(|&(o, _)| o);
     let part = |i: usize| -> std::borrow::Cow<'_, [u8]> {
-        let (from, to) = (i * GUID_CHUNK, len.min((i + 1) * GUID_CHUNK));
-        if let Some((o, v)) = views.iter().find(|(o, v)| *o <= from && to <= *o + v.len()) {
+        let (from, to) = (i * GUID_UNIT, len.min((i + 1) * GUID_UNIT));
+        let k = sorted.partition_point(|&(o, _)| o <= from);
+        if let Some(&(o, v)) = k.checked_sub(1).and_then(|k| sorted.get(k))
+            && to <= o + v.len()
+        {
             return std::borrow::Cow::Borrowed(&v[from - o..to - o]);
         }
         let mut out = vec![0u8; to - from];
@@ -645,15 +919,17 @@ fn content_guid_of(len: usize, views: &[(usize, &mut [u8])]) -> [u8; 16] {
         }
         std::borrow::Cow::Owned(out)
     };
-    guid_of_parts(len.div_ceil(GUID_CHUNK), |i| part_hash(i, &part(i)))
+    guid_of_parts(len.div_ceil(GUID_UNIT), |i| part_hash(i, &part(i)))
 }
 
-/// The part size of [`content_guid`].
-const GUID_CHUNK: usize = 1 << 20;
+/// The unit [`content_guid`] hashes ([`part_hash`]): 4 KB, of which every
+/// block size a PDB written ahead has is a multiple, so that each block
+/// is hashed as it is written, wherever and whenever that is.
+pub const GUID_UNIT: usize = 4096;
 
-/// The size of [`Written::filler`]'s parts: the content GUID's (1 MB, a
-/// multiple of every block size).
-pub const PART: usize = GUID_CHUNK;
+/// The size of [`Written::filler`]'s parts (1 MB, a multiple of every
+/// block size).
+pub const PART: usize = 1 << 20;
 
 /// A PDB's bytes, by [`PART`]s ([`Written::filler`]).
 pub struct Filler<'a> {
@@ -693,10 +969,10 @@ impl Filler<'_> {
 /// A GUID from `bytes` (a 128-bit hash of them, in parallel chunks, with
 /// the version and variant bits of a version 4 GUID).
 pub fn content_guid(bytes: &[u8]) -> [u8; 16] {
-    guid_of_parts(bytes.len().div_ceil(GUID_CHUNK), |i| {
+    guid_of_parts(bytes.len().div_ceil(GUID_UNIT), |i| {
         part_hash(
             i,
-            &bytes[i * GUID_CHUNK..bytes.len().min((i + 1) * GUID_CHUNK)],
+            &bytes[i * GUID_UNIT..bytes.len().min((i + 1) * GUID_UNIT)],
         )
     })
 }

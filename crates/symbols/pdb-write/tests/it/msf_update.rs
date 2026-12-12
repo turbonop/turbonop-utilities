@@ -513,6 +513,7 @@ fn an_updated_pdb_is_a_full_links() {
         gsi_update: None,
         gsi_built: None,
         file_info: None,
+        ahead: None,
     };
     let first: Vec<Vec<u8>> = (0..2000).map(|i| ptr(0x70 + (i % 7))).collect();
     let more: Vec<Vec<u8>> = (0..700).map(|i| ptr(0x1000 + i)).collect();
@@ -594,6 +595,7 @@ fn a_pdb_updated_with_appended_types_is_as_written_whole() {
         gsi_update: None,
         gsi_built: None,
         file_info: None,
+        ahead: None,
     };
     // Enough records to cross 8 KB index offsets, and several blocks.
     let first: Vec<Vec<u8>> = (0..3000).map(|i| ptr(0x70 + (i % 7))).collect();

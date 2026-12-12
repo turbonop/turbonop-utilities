@@ -13,7 +13,7 @@ use turbonop_pdb_write::dbi::{Contrib, ModuleInfo, debug_stream};
 use turbonop_pdb_write::gsi::Public;
 use turbonop_pdb_write::merge::{self, IndexMap, Source, SourceOrPrehashed};
 use turbonop_pdb_write::module::ModuleStream;
-use turbonop_pdb_write::{Input, StringTable};
+use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 
 use crate::layout::{ChunkKind, Layout};
 use crate::object::{Object, Selection, SymbolKind, scn};
@@ -148,6 +148,13 @@ fn subsections(data: &[u8]) -> Vec<(u32, std::ops::Range<usize>)> {
 enum ModuleStreamDone {
     Bytes(Vec<u8>),
     Stream(turbonop_pdb_write::module::ModuleStream),
+    /// To be written into the PDB's file where it was placed.
+    Ahead(
+        turbonop_pdb_write::module::ModuleStream,
+        turbonop_pdb_write::msf::Placed,
+    ),
+    /// Written into the PDB's file.
+    Placed(turbonop_pdb_write::msf::Placed),
 }
 
 /// A precompiled header's signature: its `.debug$P` records'
@@ -1634,6 +1641,11 @@ fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
 /// layout).
 pub struct BuiltPdb {
     pub written: PdbOut,
+    /// The file its streams were written into as they were made, if they
+    /// were (see [`turbonop_pdb_write::Ahead`]): the rest to be written
+    /// into it ([`turbonop_pdb_write::Written::write_rest`]), then it
+    /// finished.
+    pub file: Option<Arc<crate::output::GrowingWriter>>,
     pub warnings: Vec<String>,
     /// The type and id records' hashes (the incremental layout's).
     pub hashes: [Vec<u128>; 2],
@@ -1923,6 +1935,21 @@ pub fn build(
                 .collect()
         })
         .unwrap_or_default();
+    // (A whole PDB's streams written into its file as they're made: not
+    // held until all are. Where the file can't be made so, held.)
+    let file = last_pdb
+        .is_none()
+        .then(|| {
+            crate::output::GrowingWriter::create(pdb_path)
+                .ok()
+                .map(Arc::new)
+        })
+        .flatten();
+    let mut ahead = file.as_ref().and_then(|f| {
+        let sink: Arc<dyn turbonop_pdb_write::Sink> = f.clone();
+        turbonop_pdb_write::Ahead::new(sink, r.config.pdb_page_size)
+    });
+    let file = file.filter(|_| ahead.is_some());
     let source_count = prepared.source_count();
     let n = r.files.len();
     // Files by index, for work split by size as threads finish theirs.
@@ -2427,7 +2454,15 @@ pub fn build(
         info.sym_bytes = b.stream.sym_bytes();
         info.c13_bytes = b.stream.c13_bytes();
         kept.push(None);
-        modules.push((info, Some(ModuleStreamDone::Stream(b.stream))));
+        // (Placed in the file in order, so that it's the same each time.)
+        let done = match ahead.as_mut() {
+            Some(a) => {
+                let p = a.place(b.stream.stream_len());
+                ModuleStreamDone::Ahead(b.stream, p)
+            }
+            None => ModuleStreamDone::Stream(b.stream),
+        };
+        modules.push((info, Some(done)));
     }
     // (The GSI made on a thread of its own from here, while the rest is:
     // its publics' part made already, or being made. The globals given
@@ -2440,22 +2475,33 @@ pub fn build(
             (built, globals)
         })
     });
-    let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = {
+    let mut modules: Vec<(ModuleInfo, Option<StreamBytes>)> = {
         let mut list = modules;
+        let ahead = ahead.as_ref();
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
             for (_, s) in chunk.iter_mut() {
-                if matches!(s, Some(ModuleStreamDone::Stream(_)))
-                    && let Some(ModuleStreamDone::Stream(st)) = s.take()
-                {
-                    *s = Some(ModuleStreamDone::Bytes(st.finish()));
-                }
+                *s = match s.take() {
+                    Some(ModuleStreamDone::Stream(st)) => {
+                        Some(ModuleStreamDone::Bytes(st.finish()))
+                    }
+                    // (Written, and its records given back, now.)
+                    Some(ModuleStreamDone::Ahead(st, p)) => {
+                        if let Some(a) = ahead {
+                            a.write(p, &st.pieces());
+                        }
+                        Some(ModuleStreamDone::Placed(p))
+                    }
+                    other => other,
+                };
             }
         });
         list.into_iter()
             .map(|(info, s)| {
                 let bytes = s.map(|s| match s {
-                    ModuleStreamDone::Bytes(b) => b,
-                    ModuleStreamDone::Stream(st) => st.finish(),
+                    ModuleStreamDone::Bytes(b) => StreamBytes::Bytes(b),
+                    ModuleStreamDone::Stream(st) => StreamBytes::Bytes(st.finish()),
+                    ModuleStreamDone::Ahead(st, _) => StreamBytes::Bytes(st.finish()),
+                    ModuleStreamDone::Placed(p) => StreamBytes::Placed(p),
                 });
                 (info, bytes)
             })
@@ -2631,7 +2677,11 @@ pub fn build(
         }
         import_modules.push((info, stream));
     }
-    modules.extend(import_modules);
+    modules.extend(
+        import_modules
+            .into_iter()
+            .map(|(info, s)| (info, s.map(StreamBytes::from))),
+    );
 
     lap("  names: DLL modules");
     // 6. Section contributions, by section and offset; each module's
@@ -2888,7 +2938,7 @@ pub fn build(
         pdb_path_ni: ec_names.insert(pdb_abs.to_string_lossy().as_bytes()),
         ..ModuleInfo::default()
     };
-    modules.push((linker_info, Some(linker.finish())));
+    modules.push((linker_info, Some(linker.finish().into())));
 
     lap("names, DLL modules, contributions, linker module");
 
@@ -2994,6 +3044,7 @@ pub fn build(
         named_streams,
         gsi_update,
         file_info: None,
+        ahead,
     };
     lap("publics, headers");
     let written = match &last_pdb {
@@ -3050,6 +3101,7 @@ pub fn build(
 
     Ok(BuiltPdb {
         written,
+        file,
         warnings,
         hashes: record_hashes,
         module_globals,
@@ -4264,7 +4316,10 @@ pub fn build_patch(
             age: 1,
             signature: time_stamp,
             merged,
-            modules,
+            modules: modules
+                .into_iter()
+                .map(|(info, s)| (info, s.map(StreamBytes::from)))
+                .collect(),
             contribs,
             sections,
             section_headers: headers,
@@ -4277,6 +4332,7 @@ pub fn build_patch(
             gsi_update: None,
             gsi_built: None,
             file_info: kept_files,
+            ahead: None,
             named_streams,
         };
         let updated = turbonop_pdb_write::update(&old, input, &kept)?;
@@ -4290,6 +4346,7 @@ pub fn build_patch(
         drop(old);
         return Ok(BuiltPdb {
             written: PdbOut::Updated(updated),
+            file: None,
             warnings,
             hashes: record_hashes,
             module_globals,
@@ -4366,7 +4423,10 @@ pub fn build_patch(
         age: 1,
         signature: time_stamp,
         merged,
-        modules,
+        modules: modules
+            .into_iter()
+            .map(|(info, s)| (info, s.map(StreamBytes::from)))
+            .collect(),
         contribs,
         sections,
         section_headers: headers,
@@ -4379,6 +4439,7 @@ pub fn build_patch(
         gsi_update: Some(gsi_update),
         gsi_built: None,
         file_info: kept_files,
+        ahead: None,
         named_streams,
     };
     let updated = turbonop_pdb_write::update(&old, input, &kept)?;
@@ -4391,6 +4452,7 @@ pub fn build_patch(
     lap("the last PDB given up");
     Ok(BuiltPdb {
         written: PdbOut::Updated(updated),
+        file: None,
         warnings,
         hashes: record_hashes,
         module_globals,

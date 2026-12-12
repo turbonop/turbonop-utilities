@@ -399,6 +399,191 @@ impl PartWriter {
     }
 }
 
+/// A file written by parts at any offsets, from any thread, as its
+/// contents are made (a PDB's: [`turbonop_pdb_write::Ahead`]), growing as
+/// they come: on Windows unbuffered, each part filled into a buffer
+/// aligned for that (kept for the next); elsewhere through the system's
+/// cache. At most [`MOST_WRITERS`] parts at once. Written beside its
+/// place and renamed into it ([`GrowingWriter::finish`]); given up (its
+/// temporary removed) if dropped unfinished.
+pub struct GrowingWriter {
+    temp: std::path::PathBuf,
+    path: std::path::PathBuf,
+    /// The handle that sets its length (closed to rename it).
+    first: std::sync::Mutex<Option<std::fs::File>>,
+    /// Handles and buffers kept for the next part.
+    spare: std::sync::Mutex<(Vec<std::fs::File>, Vec<Vec<u8>>)>,
+    /// Parts being written, at most [`MOST_WRITERS`].
+    busy: (std::sync::Mutex<usize>, std::sync::Condvar),
+    /// The file's length, as set.
+    len: std::sync::Mutex<u64>,
+    finished: std::sync::atomic::AtomicBool,
+}
+
+/// How far a [`GrowingWriter`]'s file grows at once past what is written.
+const GROW_BY: u64 = 256 << 20;
+
+impl GrowingWriter {
+    /// A new, empty file for `path`.
+    pub fn create(path: &Path) -> io::Result<GrowingWriter> {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".turbonop-link-{}.tmp", std::process::id()));
+        let temp = path.with_file_name(name);
+        let _ = std::fs::remove_file(&temp);
+        let first = Self::open(&temp, true)?;
+        Ok(GrowingWriter {
+            temp,
+            path: path.to_path_buf(),
+            first: std::sync::Mutex::new(Some(first)),
+            spare: std::sync::Mutex::new((Vec::new(), Vec::new())),
+            busy: (std::sync::Mutex::new(0), std::sync::Condvar::new()),
+            len: std::sync::Mutex::new(0),
+            finished: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    #[cfg(windows)]
+    fn open(path: &Path, create: bool) -> io::Result<std::fs::File> {
+        PartWriter::open(path, create)
+    }
+
+    #[cfg(not(windows))]
+    fn open(path: &Path, create: bool) -> io::Result<std::fs::File> {
+        let mut o = std::fs::File::options();
+        o.write(true);
+        if create {
+            o.create_new(true);
+        }
+        o.open(path)
+    }
+
+    fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Writes `len` bytes at `at` (multiples of 4096), `fill` putting them
+    /// in the buffer given.
+    fn write_part(&self, at: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<()> {
+        if !len.is_multiple_of(UNBUFFERED_ALIGN) || !at.is_multiple_of(UNBUFFERED_ALIGN as u64) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        {
+            let (count, freed) = &self.busy;
+            let mut n = Self::lock(count);
+            while *n >= MOST_WRITERS {
+                n = freed
+                    .wait(n)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            *n += 1;
+        }
+        let (handle, raw) = {
+            let mut spare = Self::lock(&self.spare);
+            (spare.0.pop(), spare.1.pop())
+        };
+        let result = (|| -> io::Result<(std::fs::File, Vec<u8>)> {
+            let handle = match handle {
+                Some(h) => h,
+                None => Self::open(&self.temp, false)?,
+            };
+            let mut raw = raw.unwrap_or_default();
+            if raw.len() < len + UNBUFFERED_ALIGN {
+                raw.resize(len + UNBUFFERED_ALIGN, 0);
+            }
+            let skip = raw.as_ptr().align_offset(UNBUFFERED_ALIGN);
+            let dst = &mut raw[skip..skip + len];
+            fill(dst);
+            {
+                let mut set = Self::lock(&self.len);
+                let end = at + len as u64;
+                if *set < end {
+                    let to = end + GROW_BY;
+                    if let Some(f) = &*Self::lock(&self.first) {
+                        f.set_len(to)?;
+                    }
+                    *set = to;
+                }
+            }
+            write_all_at(&handle, dst, at)?;
+            Ok((handle, raw))
+        })();
+        let back = result.map(|(h, raw)| {
+            let mut spare = Self::lock(&self.spare);
+            spare.0.push(h);
+            spare.1.push(raw);
+        });
+        {
+            let (count, freed) = &self.busy;
+            *Self::lock(count) -= 1;
+            freed.notify_one();
+        }
+        back
+    }
+
+    /// The file, `len` bytes long, put in its place (every part written:
+    /// none is written after).
+    pub fn finish(&self, len: u64) -> io::Result<()> {
+        self.finished
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let spare = std::mem::take(&mut *Self::lock(&self.spare));
+        drop(spare);
+        let first = Self::lock(&self.first).take();
+        let r = match first {
+            Some(f) => f.set_len(len),
+            None => Ok(()),
+        }
+        .and_then(|()| std::fs::rename(&self.temp, &self.path));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+        r
+    }
+}
+
+impl Drop for GrowingWriter {
+    fn drop(&mut self) {
+        if !self.finished.load(std::sync::atomic::Ordering::Relaxed) {
+            let spare = std::mem::take(&mut *Self::lock(&self.spare));
+            drop(spare);
+            drop(Self::lock(&self.first).take());
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+impl turbonop_pdb_write::Sink for GrowingWriter {
+    fn write(&self, at: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) -> io::Result<()> {
+        self.write_part(at, len, fill)
+    }
+}
+
+/// Writes all of `bytes` at `at` in `file`.
+fn write_all_at(file: &std::fs::File, bytes: &[u8], at: u64) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0;
+        while done < bytes.len() {
+            let n = file.seek_write(&bytes[done..], at + done as u64)?;
+            if n == 0 {
+                return Err(io::Error::from(io::ErrorKind::WriteZero));
+            }
+            done += n;
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(bytes, at)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (file, bytes, at);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
 // (Unbuffered writes: Windows'.)
 #[cfg(all(test, windows))]
 mod tests {

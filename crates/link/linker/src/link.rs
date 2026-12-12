@@ -1345,6 +1345,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         match pdb {
             Ok(crate::pdb::BuiltPdb {
                 mut written,
+                file: pdb_file,
                 warnings,
                 hashes: record_hashes,
                 module_globals,
@@ -1381,13 +1382,20 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             written.set_guid(guid);
                         }
                         let len = written.len();
-                        // (By parts, unbuffered; where that can't be, through
-                        // a mapping.)
-                        let result = write_pdb_by_parts(&pdb_path, written).or_else(|_| {
-                            crate::output::write_by(&pdb_path, len, &mut |views| {
-                                written.write_into(views);
-                            })
-                        });
+                        // (Its streams written as they were made: the rest,
+                        // then the file put in its place. Else by parts,
+                        // unbuffered; where that can't be, through a
+                        // mapping.)
+                        let result = match &pdb_file {
+                            Some(f) if written.written_ahead() => {
+                                written.write_rest().and_then(|()| f.finish(len as u64))
+                            }
+                            _ => write_pdb_by_parts(&pdb_path, written).or_else(|_| {
+                                crate::output::write_by(&pdb_path, len, &mut |views| {
+                                    written.write_into(views);
+                                })
+                            }),
+                        };
                         if !resolved.config.repro
                             && let Some(at) = guid_at
                         {
@@ -1827,16 +1835,21 @@ fn write_pdb_by_parts(
     written: &mut turbonop_pdb_write::Written,
 ) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use turbonop_pdb_write::{PART, part_hash};
+    use turbonop_pdb_write::{GUID_UNIT, PART, part_hash};
     let writer = crate::output::PartWriter::create(path, written.len(), PART)?;
     let content = written.guid_from_content();
     let mut written_all = || -> std::io::Result<()> {
         let filler = written.filler();
-        let hashes: Vec<AtomicU64> = (0..filler.parts()).map(|_| AtomicU64::new(0)).collect();
+        let hashes: Vec<AtomicU64> = (0..written.len().div_ceil(GUID_UNIT))
+            .map(|_| AtomicU64::new(0))
+            .collect();
         writer.write(None, &|i, dst| {
             filler.fill(i, dst);
             if content {
-                hashes[i].store(part_hash(i, dst), Ordering::Relaxed);
+                for (k, unit) in dst.chunks(GUID_UNIT).enumerate() {
+                    let u = i * (PART / GUID_UNIT) + k;
+                    hashes[u].store(part_hash(u, unit), Ordering::Relaxed);
+                }
             }
         })?;
         drop(filler);

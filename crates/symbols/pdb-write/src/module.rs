@@ -310,6 +310,25 @@ impl ModuleStream {
         u32::try_from(self.c13.len()).expect("small")
     }
 
+    /// The stream [`ModuleStream::finish`] gives, in pieces, not copied
+    /// together: the signature and the symbols, the C13 subsections, the
+    /// empty global references list.
+    pub fn pieces(&self) -> [&[u8]; 3] {
+        const SIGNATURE: [u8; 4] = 4u32.to_le_bytes();
+        const NO_GLOBAL_REFS: [u8; 4] = [0; 4];
+        let symbols: &[u8] = if self.symbols.is_empty() {
+            &SIGNATURE
+        } else {
+            &self.symbols
+        };
+        [symbols, &self.c13, &NO_GLOBAL_REFS]
+    }
+
+    /// The stream's length ([`ModuleStream::pieces`]'s).
+    pub fn stream_len(&self) -> usize {
+        self.pieces().iter().map(|p| p.len()).sum()
+    }
+
     /// The stream: signature (4, C13), symbols, C13 subsections, and an
     /// empty global references list.
     pub fn finish(mut self) -> Vec<u8> {

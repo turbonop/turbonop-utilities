@@ -190,7 +190,10 @@ fn kind_of(rec: &[u8]) -> u16 {
 }
 
 /// Whole type records, borrowed from an input.
-type Records = Vec<&'static [u8]>;
+/// A precompiled header's records (an object's `.debug$P`'s), as slices:
+/// one list, shared by the header and its users' sources; and its
+/// signature (its `LF_ENDPRECOMP`'s), if it has one.
+type Header = Option<(std::sync::Arc<[&'static [u8]]>, Option<u32>)>;
 
 /// Each object's types: where they come from.
 enum Types {
@@ -1021,19 +1024,24 @@ pub fn types_of(
     let mut types: Vec<Types> = Vec::with_capacity(n);
     let mut servers: turbonop_hash::Map<Vec<u8>, usize> = turbonop_hash::Map::default();
     // Precompiled headers by signature: their .debug$P records.
-    let mut pch: turbonop_hash::Map<u32, Vec<&'static [u8]>> = turbonop_hash::Map::default();
+    let mut pch: turbonop_hash::Map<u32, std::sync::Arc<[&'static [u8]]>> =
+        turbonop_hash::Map::default();
     // Each object's .debug$T and .debug$P records, found on every core.
     // (An object's types packed, where each starts; a precompiled header's,
     // few, as slices.)
-    let records: Vec<(merge::ObjectRecords<'static>, Records)> =
+    let records: Vec<(merge::ObjectRecords<'static>, Header)> =
         turbonop_par::map_balanced(&files, 1, |&f| {
             let FileKind::Object { object, .. } = &all[f].kind else {
                 return Default::default();
             };
             let find = |name: &[u8]| object.sections.iter().find(|s| s.name == name);
-            let header = find(b".debug$P")
+            let header: Header = find(b".debug$P")
                 .map(|s| type_records(s.data))
-                .unwrap_or_default();
+                .filter(|h| !h.is_empty())
+                .map(|h| {
+                    let sig = header_signature(&h);
+                    (h.into(), sig)
+                });
             // (A copied module's object takes no part: its types aren't
             // read, but its precompiled header's, which others may need.)
             if copied.get(f).copied().unwrap_or(false) {
@@ -1069,15 +1077,8 @@ pub fn types_of(
         merge::TypeHash::Folded
     };
     for (_, p) in &records {
-        if !p.is_empty() {
-            let recs = p.clone();
-            if let Some(end) = recs.iter().find(|x| kind_of(x) == 0x0014) {
-                // LF_ENDPRECOMP: its signature.
-                if end.len() >= 8 {
-                    let sig = u32::from_le_bytes([end[4], end[5], end[6], end[7]]);
-                    pch.insert(sig, recs);
-                }
-            }
+        if let Some((recs, Some(sig))) = p {
+            pch.insert(*sig, recs.clone());
         }
     }
     // Each precompiled header's records hashed once, on every core: its
@@ -1109,12 +1110,12 @@ pub fn types_of(
             if let Some(h) = cached.get(&keys[i]) {
                 return Some((h.clone(), false));
             }
-            // (Those hashed early are ours.)
+            // (Those hashed early are ours: taken, not copied.)
             let early = ahead
                 .lock()
                 .ok()
                 .filter(|_| hashing == merge::TypeHash::Folded)
-                .and_then(|m| m.get(&sigs[i]).cloned());
+                .and_then(|mut m| m.remove(&sigs[i]));
             match early {
                 Some(h) => Some((h, true)),
                 None => merge::hash_records(&pch[&sigs[i]], hashing)
@@ -1327,25 +1328,31 @@ pub fn types_of(
                 match pch.get(&sig) {
                     Some(h) => {
                         // (Its own records only, for one whose header is
-                        // hashed: the header's put first on every core,
-                        // below, not here one object at a time.)
-                        let mut recs: Vec<&'static [u8]> = if pch_hashes.contains_key(&sig) {
-                            Vec::new()
+                        // hashed, as they are (packed, not listed again):
+                        // the header's put first on every core, below, not
+                        // here one object at a time.)
+                        let hashed = pch_hashes.contains_key(&sig);
+                        let recs: merge::ObjectRecords<'static> = if hashed {
+                            t.skip_first()
                         } else {
-                            h.iter().take(count as usize).copied().collect()
+                            let mut recs: Vec<&'static [u8]> =
+                                h.iter().take(count as usize).copied().collect();
+                            recs.extend(t.iter().skip(1));
+                            recs.into()
                         };
-                        recs.extend(t.iter().skip(1));
-                        if pch_hashes.contains_key(&sig) {
+                        if hashed {
                             let count = count as usize;
                             if fixed_for(sig, count).is_none() && !shared_of.contains_key(&sig) {
+                                // (Its records listed as it's hashed, on
+                                // every core, below.)
                                 shared_of.insert(sig, (sources.len(), count));
                                 sources.push(SourceOrPrehashed::Source(Source::Object(
-                                    h.iter().take(count).copied().collect(),
+                                    merge::ObjectRecords::default(),
                                 )));
                             }
                             with_prefix.push((sources.len(), sig, count));
                         }
-                        sources.push(SourceOrPrehashed::Source(Source::Object(recs.into())));
+                        sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                         types.push(Types::Source(sources.len() - 1));
                     }
                     None => {
@@ -1357,14 +1364,16 @@ pub fn types_of(
                     }
                 }
             }
-            _ if !p.is_empty() || !t.is_empty() => {
+            _ if p.is_some() || !t.is_empty() => {
                 // (Its own records as they are, packed, without a header's.)
-                let recs = if p.is_empty() {
-                    t
-                } else {
-                    let mut recs = p;
-                    recs.extend(t.iter());
-                    recs.into()
+                let recs = match p {
+                    None => t,
+                    Some((h, _)) => {
+                        let mut recs = Vec::with_capacity(h.len() + t.len());
+                        recs.extend_from_slice(&h);
+                        recs.extend(t.iter());
+                        recs.into()
+                    }
                 };
                 sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                 types.push(Types::Source(sources.len() - 1));
@@ -1402,14 +1411,31 @@ pub fn types_of(
         .iter()
         .filter_map(|(&sig, &(_, n))| {
             let h = pch.get(&sig)?;
-            Some((sig, std::sync::Arc::from(&h[..n.min(h.len())])))
+            // (The header's own list, where all of it is wanted.)
+            Some((
+                sig,
+                if n >= h.len() {
+                    h.clone()
+                } else {
+                    std::sync::Arc::from(&h[..n])
+                },
+            ))
         })
         .collect();
     // (The objects with the most records first, each to the first thread
     // free: a few large ones, met last, left most threads idle.)
     let made = turbonop_par::map_costed(
         work.len(),
-        |k| work[k].3.lock().map_or(0, |r| r.len() as u64),
+        // (A header's own source: its records listed as it's hashed.)
+        |k| {
+            let (i, sig, count, recs) = &work[k];
+            let own = recs.lock().map_or(0, |r| r.len());
+            let head = shared_of
+                .get(sig)
+                .filter(|&&(f, _)| f == *i)
+                .map_or(0, |_| *count);
+            (own + head) as u64
+        },
         |k| -> Option<merge::Prehashed<'static>> {
             let (i, sig, count, recs) = &work[k];
             let (i, sig, count) = (*i, *sig, *count);
@@ -1421,8 +1447,9 @@ pub fn types_of(
             let prefix = &all[..count.min(all.len())];
             // (The header's own source: its records alone.)
             if shared_of.get(&sig).is_some_and(|&(f, _)| f == i) {
+                let head = pch_heads.get(&sig).map_or(&[][..], |h| &h[..]);
                 return Some(merge::Prehashed::with_prefix(
-                    own,
+                    head.to_vec(),
                     prefix,
                     Vec::new(),
                     hashing,

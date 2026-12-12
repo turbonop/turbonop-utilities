@@ -195,6 +195,34 @@ impl<'a> ObjectRecords<'a> {
         }
     }
 
+    /// The records but the first (an `LF_PRECOMP`, say), as they are: packed
+    /// ones still packed, with their hashes and flags, not listed again.
+    #[must_use]
+    pub fn skip_first(mut self) -> ObjectRecords<'a> {
+        match &mut self {
+            ObjectRecords::Slices(v) => {
+                if !v.is_empty() {
+                    v.remove(0);
+                }
+            }
+            ObjectRecords::Packed {
+                starts,
+                hashes,
+                flags,
+                ..
+            } => {
+                if !starts.is_empty() {
+                    starts.remove(0);
+                    if !hashes.is_empty() {
+                        *hashes = &hashes[8..];
+                        flags.remove(0);
+                    }
+                }
+            }
+        }
+        self
+    }
+
     /// How many records.
     pub fn len(&self) -> usize {
         match self {

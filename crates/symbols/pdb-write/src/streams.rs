@@ -341,8 +341,9 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
     }
 }
 
-/// A tag record's properties and its bytes from its name on.
-fn tag_props_and_rest(record: &[u8]) -> Option<(u16, &[u8])> {
+/// A tag record's properties and its bytes from its name on (its name,
+/// NUL-terminated, then its unique name, if it has one).
+pub fn tag_props_and_rest(record: &[u8]) -> Option<(u16, &[u8])> {
     use turbonop_codeview::types::leaf;
     let kind = u16::from_le_bytes([*record.get(2)?, *record.get(3)?]);
     let body = &record[4..];

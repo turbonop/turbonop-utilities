@@ -376,18 +376,23 @@ fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
     Some(turbonop_coff::Machine(m)).filter(|&m| m != turbonop_coff::Machine::UNKNOWN)
 }
 
-/// A library's index (see [`Library`]): built on a thread of its own from
-/// when the library is added (while other files are read and added),
-/// until a walk of it first needs it.
+/// A library's index (see [`Library`]): built on the pool from when the
+/// library is added (while other files are read and added), until a walk
+/// of it first needs it. (Not on a thread of its own: chrome.dll's 2,540
+/// libraries made as many threads, each of whose heaps, left behind with
+/// its index in it, kept memory no other thread reused.) A build not begun
+/// when its library is given up (one never searched, or a link that
+/// failed) is called off, one begun waited for: no thread reads an input
+/// once the link is over (see `inputs::quiesce`).
 struct LibraryIndex {
-    building: Option<std::thread::JoinHandle<turbonop_hash::Names<'static, u64>>>,
+    building: Option<turbonop_par::Task<turbonop_hash::Names<'static, u64>>>,
     built: std::sync::Arc<turbonop_hash::Names<'static, u64>>,
 }
 
 impl LibraryIndex {
     /// Starts building `archive`'s index.
     fn start(archive: Archive<'static>) -> LibraryIndex {
-        let building = std::thread::spawn(move || {
+        let building = turbonop_par::spawn(move || {
             let symbols = archive.symbols();
             // (The names hashed on every core; each found in the order
             // the index has them, the first member that defines a name
@@ -405,24 +410,12 @@ impl LibraryIndex {
         }
     }
 
-    /// The index, once built (waited for).
+    /// The index, once built (waited for, or built now).
     fn get(&mut self) -> &std::sync::Arc<turbonop_hash::Names<'static, u64>> {
-        if let Some(h) = self.building.take() {
-            self.built =
-                std::sync::Arc::new(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        if let Some(task) = self.building.take() {
+            self.built = std::sync::Arc::new(task.join());
         }
         &self.built
-    }
-}
-
-/// A build still running when its library is given up (one never searched,
-/// or a link that failed): waited for, so that no thread reads an input
-/// once the link is over (see `inputs::quiesce`).
-impl Drop for LibraryIndex {
-    fn drop(&mut self) {
-        if let Some(h) = self.building.take() {
-            let _ = h.join();
-        }
     }
 }
 

@@ -508,6 +508,128 @@ pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> 
     (first.expect("a ran"), b)
 }
 
+/// Work begun on the pool while its caller goes on ([`spawn`]): its result
+/// from [`Task::join`]. Dropped, it is called off if no thread has begun
+/// it, else waited for (so that nothing it reads is read after).
+pub struct Task<R> {
+    shared: std::sync::Arc<TaskShared<R>>,
+}
+
+struct TaskShared<R> {
+    state: std::sync::Mutex<TaskState<R>>,
+    done: std::sync::Condvar,
+}
+
+/// A task's work, boxed.
+type Work<R> = Box<dyn FnOnce() -> R + Send>;
+
+enum TaskState<R> {
+    /// Not begun: the work.
+    Waiting(Work<R>),
+    /// Begun on a pool thread.
+    Running,
+    /// Ended there: its result, or its panic.
+    Done(std::thread::Result<R>),
+    /// Joined, or called off.
+    Gone,
+}
+
+impl<R> TaskShared<R> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TaskState<R>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The work, if no one has taken it yet (running where it's taken).
+    fn take(&self) -> Option<Work<R>> {
+        let mut state = self.lock();
+        match std::mem::replace(&mut *state, TaskState::Running) {
+            TaskState::Waiting(work) => Some(work),
+            other => {
+                *state = other;
+                None
+            }
+        }
+    }
+
+    /// Waits until the work has ended, and takes what it ended with (none
+    /// if it never began or was taken already).
+    fn wait(&self) -> Option<std::thread::Result<R>> {
+        let mut state = self.lock();
+        loop {
+            match std::mem::replace(&mut *state, TaskState::Gone) {
+                TaskState::Running => {
+                    *state = TaskState::Running;
+                    state = self
+                        .done
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                TaskState::Done(r) => return Some(r),
+                TaskState::Waiting(_) | TaskState::Gone => return None,
+            }
+        }
+    }
+}
+
+/// Begins `work` on the pool, inheriting [`inherited`], and returns at once:
+/// for work whose result is wanted later (a library's index, when the
+/// library is first searched), without a thread made for it. Joining
+/// ([`Task::join`]) runs the work on the joining thread if no pool thread
+/// has begun it, so a join never waits for a free pool thread (a pool
+/// thread may join). With one thread ([`set_threads`]), the work runs only
+/// when joined.
+pub fn spawn<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> Task<R> {
+    let value = inherited();
+    let shared = std::sync::Arc::new(TaskShared {
+        state: std::sync::Mutex::new(TaskState::Waiting(Box::new(move || {
+            with_inherited(value, work)
+        }))),
+        done: std::sync::Condvar::new(),
+    });
+    if threads() >= 2 {
+        let theirs = std::sync::Arc::clone(&shared);
+        pool().spawn(move || {
+            if let Some(work) = theirs.take() {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                *theirs.lock() = TaskState::Done(r);
+                theirs.done.notify_all();
+            }
+        });
+    }
+    Task { shared }
+}
+
+impl<R> Task<R> {
+    /// The work's result: waited for, or the work run here if no thread
+    /// has begun it. Its panic is passed on.
+    pub fn join(self) -> R {
+        if let Some(work) = self.shared.take() {
+            *self.shared.lock() = TaskState::Gone;
+            return work();
+        }
+        match self.shared.wait() {
+            Some(Ok(r)) => r,
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            None => unreachable!("a task's result is taken once, by its join"),
+        }
+    }
+}
+
+impl<R> Drop for Task<R> {
+    fn drop(&mut self) {
+        // (Called off if not begun; else, if running, waited for.)
+        let mut state = self.shared.lock();
+        if matches!(*state, TaskState::Waiting(_)) {
+            *state = TaskState::Gone;
+            return;
+        }
+        drop(state);
+        let _ = self.shared.wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,5 +770,52 @@ mod tests {
         want.sort_by_key(|p| p.0);
         sort_by(&mut pairs, |a, b| a.0.cmp(&b.0));
         assert_eq!(pairs, want);
+    }
+
+    /// A spawned task's result comes back from its join, whether a pool
+    /// thread ran it or the joining thread did; its panic is passed on.
+    #[test]
+    fn a_task_gives_its_result() {
+        let _limit = limit_lock();
+        for limit in [0, 1] {
+            set_limit(limit);
+            let tasks: Vec<Task<u64>> = (0..64u64).map(|i| spawn(move || (0..=i).sum())).collect();
+            for (i, t) in (0u64..).zip(tasks) {
+                assert_eq!(t.join(), i * (i + 1) / 2);
+            }
+        }
+        set_limit(0);
+        let t = spawn(|| -> u32 { panic!("the task's panic") });
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.join()))
+            .expect_err("the join panics");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the task's panic"));
+    }
+
+    /// A task dropped before any thread begins it never runs; one dropped
+    /// while it runs is waited for.
+    #[test]
+    fn a_dropped_task_is_called_off_or_waited_for() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let _limit = limit_lock();
+        set_limit(1);
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let r = std::sync::Arc::clone(&ran);
+        drop(spawn(move || r.store(true, SeqCst)));
+        assert!(!ran.load(SeqCst));
+        set_limit(0);
+        if threads() < 2 {
+            return;
+        }
+        let (started, has_started) = std::sync::mpsc::channel();
+        let finished = std::sync::Arc::new(AtomicBool::new(false));
+        let f = std::sync::Arc::clone(&finished);
+        let t = spawn(move || {
+            let _ = started.send(());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            f.store(true, SeqCst);
+        });
+        has_started.recv().expect("the task began");
+        drop(t);
+        assert!(finished.load(SeqCst));
     }
 }

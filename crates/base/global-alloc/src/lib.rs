@@ -313,7 +313,85 @@ pub mod memstat {
     fn add(n: usize, d: i64) {
         let s = stripe(); let b = bucket(n);
         s.0[b].fetch_add(d * n as i64, Relaxed);
-        if d > 0 { s.0[B + b].fetch_add(n as i64, Relaxed); sample(n); }
+        if d > 0 { s.0[B + b].fetch_add(n as i64, Relaxed); sample(n); record(n); }
+    }
+
+    // TMP: every allocation's stack (raw return addresses), counted by
+    // thread; written at exit to TURBONOP_ALLOCREC's file.
+    const FRAMES: usize = 12;
+    #[derive(Default, Clone, Copy)]
+    struct Site { count: u64, bytes: u64, max: u64, buckets: [u64; B] }
+    #[derive(Default)]
+    struct Fx(u64);
+    impl std::hash::Hasher for Fx {
+        fn finish(&self) -> u64 { self.0 }
+        fn write(&mut self, b: &[u8]) { for &x in b { self.0 = (self.0.rotate_left(5) ^ x as u64).wrapping_mul(0x51_7cc1_b727_220a_95); } }
+        fn write_usize(&mut self, i: usize) { self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7cc1_b727_220a_95); }
+    }
+    type Sites = std::collections::HashMap<[usize; FRAMES], Site, std::hash::BuildHasherDefault<Fx>>;
+    static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static TABLES: std::sync::Mutex<Vec<std::sync::Arc<std::sync::Mutex<Sites>>>> = std::sync::Mutex::new(Vec::new());
+    thread_local! {
+        static MY_TABLE: std::cell::OnceCell<std::sync::Arc<std::sync::Mutex<Sites>>> = const { std::cell::OnceCell::new() };
+        static IN_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    #[cfg(windows)]
+    unsafe extern "system" {
+        fn RtlCaptureStackBackTrace(skip: u32, n: u32, out: *mut usize, hash: *mut u32) -> u16;
+        fn GetModuleHandleW(name: *const u16) -> usize;
+    }
+    fn record(n: usize) {
+        if !RECORDING.load(Relaxed) { return; }
+        #[cfg(windows)]
+        {
+            if IN_RECORD.with(|i| i.replace(true)) { return; }
+            let mut frames = [0usize; FRAMES];
+            unsafe { RtlCaptureStackBackTrace(3, FRAMES as u32, frames.as_mut_ptr(), std::ptr::null_mut()); }
+            MY_TABLE.with(|t| {
+                let t = t.get_or_init(|| {
+                    let t = std::sync::Arc::new(std::sync::Mutex::new(Sites::default()));
+                    TABLES.lock().unwrap().push(t.clone());
+                    t
+                });
+                let mut m = t.lock().unwrap();
+                let e = m.entry(frames).or_default();
+                e.count += 1; e.bytes += n as u64; e.max = e.max.max(n as u64); e.buckets[bucket(n)] += 1;
+            });
+            IN_RECORD.with(|i| i.set(false));
+        }
+        #[cfg(not(windows))]
+        let _ = n;
+    }
+    fn write_records() {
+        let Some(path) = std::env::var_os("TURBONOP_ALLOCREC") else { return };
+        RECORDING.store(false, Relaxed);
+        IN_RECORD.with(|i| i.set(true));
+        let mut all = Sites::default();
+        for t in TABLES.lock().unwrap().iter() {
+            for (k, v) in t.lock().unwrap().iter() {
+                let e = all.entry(*k).or_default();
+                e.count += v.count; e.bytes += v.bytes; e.max = e.max.max(v.max);
+                for b in 0..B { e.buckets[b] += v.buckets[b]; }
+            }
+        }
+        #[cfg(windows)]
+        let base = unsafe { GetModuleHandleW(std::ptr::null()) };
+        #[cfg(not(windows))]
+        let base = 0usize;
+        let mut v: Vec<_> = all.into_iter().collect();
+        v.sort_by(|a, b| b.1.count.cmp(&a.1.count));
+        let mut out = String::new();
+        use std::fmt::Write as _;
+        for (k, s) in &v {
+            let _ = write!(out, "{} {} {}", s.count, s.bytes, s.max);
+            for b in s.buckets { let _ = write!(out, " {b}"); }
+            out.push_str(" |");
+            for &f in k.iter().take_while(|&&f| f != 0) {
+                if f >= base && f - base < 0x1000_0000 { let _ = write!(out, " turbonop-link+0x{:x}", f - base - 1); } else { let _ = write!(out, " 0x{f:x}"); }
+            }
+            out.push('\n');
+        }
+        let _ = std::fs::write(path, out);
     }
     const EVERY: usize = 32 << 20;
     static SAMPLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -342,6 +420,7 @@ pub mod memstat {
     }
     /// Prints the sampled allocation sites, by bytes.
     pub fn dump() {
+        write_records();
         if !SAMPLING.load(Relaxed) { return; }
         SAMPLING.store(false, Relaxed);
         INSIDE.with(|i| i.set(true));
@@ -388,6 +467,7 @@ pub mod memstat {
     pub fn start() {
         if std::env::var_os("TURBONOP_MEMSTAT").is_none() { return; }
         if std::env::var_os("TURBONOP_ALLOCSITES").is_some() { SAMPLING.store(true, Relaxed); }
+        if std::env::var_os("TURBONOP_ALLOCREC").is_some() { RECORDING.store(true, Relaxed); }
         if let Some(n) = std::env::var("TURBONOP_ALLOCCOUNT").ok().and_then(|v| v.parse::<usize>().ok()) { COUNT_EVERY.store(n, Relaxed); SAMPLING.store(true, Relaxed); }
         let t0 = std::time::Instant::now();
         std::thread::spawn(move || loop {

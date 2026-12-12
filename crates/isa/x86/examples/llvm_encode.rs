@@ -292,7 +292,7 @@ fn signed(n: i64) -> String {
 /// `m` (encoded at `PLACE`, `len` bytes, after label `label`) in LLVM's
 /// Intel syntax: `None` if it can't be written so.
 fn render(m: &MachineInstruction, mode: Mode, vex: bool, label: &str, len: u64) -> Option<String> {
-    let p = m.prefixes;
+    let p = m.prefixes();
     if p & (prefix::HINT_TAKEN | prefix::HINT_NOT_TAKEN) != 0 {
         return None;
     }
@@ -318,13 +318,13 @@ fn render(m: &MachineInstruction, mode: Mode, vex: bool, label: &str, len: u64) 
         Mode::Bits16 => 2,
         _ => 4,
     };
-    match m.operand_size {
+    match m.operand_size() {
         0 => {}
         2 if natural != 2 => s.push_str("data16 "),
         4 if natural != 4 => s.push_str("data32 "),
         _ => return None,
     }
-    match (m.address_size, mode) {
+    match (m.address_size(), mode) {
         (0, _) => {}
         (2, Mode::Bits32) => s.push_str("addr16 "),
         (4, Mode::Bits16 | Mode::Bits64) => s.push_str("addr32 "),
@@ -342,7 +342,7 @@ fn render(m: &MachineInstruction, mode: Mode, vex: bool, label: &str, len: u64) 
     if p & prefix::LOCK != 0 {
         s.push_str("lock ");
     }
-    if m.no_flags {
+    if m.no_flags() {
         s.push_str("{nf} ");
     }
     let ops = m.operands();
@@ -395,7 +395,7 @@ fn render(m: &MachineInstruction, mode: Mode, vex: bool, label: &str, len: u64) 
         return None;
     }
     s.push(' ');
-    if let Some(dfv) = m.default_flags {
+    if let Some(dfv) = m.default_flags() {
         let flags: Vec<&str> = [(8, "of"), (4, "sf"), (2, "zf"), (1, "cf")]
             .iter()
             .filter(|(b, _)| dfv & b != 0)
@@ -492,22 +492,22 @@ fn render(m: &MachineInstruction, mode: Mode, vex: bool, label: &str, len: u64) 
             }
         }
         if k == 0
-            && let Some(mask) = m.mask
+            && let Some(mask) = m.mask()
         {
             let _ = write!(s, " {{k{mask}}}");
-            if m.zeroing {
+            if m.zeroing() {
                 s.push_str(" {z}");
             }
         }
     }
-    if let Some(r) = m.rounding {
+    if let Some(r) = m.rounding() {
         s.push_str(match r {
             Rounding::Nearest => ", {rn-sae}",
             Rounding::Down => ", {rd-sae}",
             Rounding::Up => ", {ru-sae}",
             Rounding::Zero => ", {rz-sae}",
         });
-    } else if m.suppress_all_exceptions {
+    } else if m.suppress_all_exceptions() {
         s.push_str(", {sae}");
     }
     Some(s)

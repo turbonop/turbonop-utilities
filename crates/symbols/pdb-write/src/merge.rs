@@ -386,9 +386,12 @@ pub struct Merged {
     /// Each source's new indices.
     pub maps: Vec<IndexMap>,
     /// The kept UDTs' source lines (one each), for the linker to write as
-    /// `LF_UDT_MOD_SRC_LINE`: the UDT, its file's name, its line, and the
-    /// source.
-    pub src_lines: Vec<(u32, Vec<u8>, u32, u32)>,
+    /// `LF_UDT_MOD_SRC_LINE`: the UDT, its file's name (where it is in
+    /// [`Merged::src_names`]), its line, and the source.
+    pub src_lines: Vec<(u32, std::ops::Range<u32>, u32, u32)>,
+    /// The source lines' file names, one after another (not a copy of each
+    /// on its own: two million on chrome.dll).
+    pub src_names: Vec<u8>,
     /// Each kept type's and id's hash, in order (the TPI's, the IPI's): a
     /// next merge's [`Prehashed::from_hashes`] for this one's PDB.
     pub hashes: [Vec<u128>; 2],
@@ -1383,7 +1386,16 @@ struct Definition {
     /// Its first definition (whose record has the key).
     first: u32,
     walked: std::sync::atomic::AtomicBool,
-    list: Vec<u32>,
+    /// Its definitions after the first, in order (most keys have one: no
+    /// list made for them).
+    more: Vec<u32>,
+}
+
+impl Definition {
+    /// Its definitions, in order.
+    fn list(&self) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(self.first).chain(self.more.iter().copied())
+    }
 }
 
 /// How many parts [`Definitions`] are made in, each on its own core.
@@ -2200,7 +2212,7 @@ impl Prepared<'_, '_> {
                     && !d.walked.load(Ordering::Relaxed)
                     && !d.walked.swap(true, Ordering::Relaxed)
                 {
-                    for &d in &d.list {
+                    for d in d.list() {
                         if claim((false, d)) {
                             more.push((false, d));
                         }
@@ -2272,10 +2284,23 @@ impl Prepared<'_, '_> {
             out
         });
         let mut lined = vec![false; ty.len()];
-        let mut src_lines: Vec<(u32, Vec<u8>, u32, u32)> = Vec::new();
+        let mut src_lines: Vec<(u32, std::ops::Range<u32>, u32, u32)> = Vec::new();
+        let mut src_names: Vec<u8> = Vec::new();
         for (udt, file, line, source) in found.into_iter().flatten() {
             if !std::mem::replace(&mut lined[udt as usize], true) {
-                src_lines.push((udt, file.to_vec(), line, source));
+                // (A name the last line had too, as a source's UDTs' run
+                // together, not added again.)
+                let at = match src_lines.last() {
+                    Some((_, r, _, _)) if &src_names[r.start as usize..r.end as usize] == file => {
+                        r.clone()
+                    }
+                    _ => {
+                        let start = crate::n32(src_names.len());
+                        src_names.extend_from_slice(file);
+                        start..crate::n32(src_names.len())
+                    }
+                };
+                src_lines.push((udt, at, line, source));
             }
         }
         lap("reach: source lines");
@@ -2462,6 +2487,7 @@ impl Prepared<'_, '_> {
             ids,
             maps,
             src_lines,
+            src_names,
             hashes: [
                 kept_hashes(ty_hashes, &keep_t),
                 kept_hashes(id_hashes, &keep_i),
@@ -2509,13 +2535,13 @@ fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<Definitions> 
                         && keys[d.first as usize].is_some_and(|(c, k, _)| (c, k) == (class, key))
                 };
                 match table.entry(hash, same, |d| d.hash) {
-                    hashbrown::hash_table::Entry::Occupied(mut e) => e.get_mut().list.push(g),
+                    hashbrown::hash_table::Entry::Occupied(mut e) => e.get_mut().more.push(g),
                     hashbrown::hash_table::Entry::Vacant(e) => {
                         e.insert(Definition {
                             hash,
                             first: g,
                             walked: std::sync::atomic::AtomicBool::new(false),
-                            list: vec![g],
+                            more: Vec::new(),
                         });
                     }
                 }

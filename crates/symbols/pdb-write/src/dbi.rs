@@ -51,7 +51,7 @@ fn file_names(modules: &[ModuleInfo]) -> (Vec<u8>, Vec<u32>) {
     let mut offsets = Vec::new();
     for m in modules {
         for f in &m.files {
-            let o = *name_at.entry(f.as_slice()).or_insert_with(|| {
+            let o = *name_at.entry(f).or_insert_with(|| {
                 let o = u32_of(names.len());
                 names.extend_from_slice(f);
                 names.push(0);
@@ -118,7 +118,7 @@ pub struct ModuleInfo {
     /// Its C13 subsections' size.
     pub c13_bytes: u32,
     /// Its source files.
-    pub files: Vec<Vec<u8>>,
+    pub files: ModuleFiles,
     /// Its first section contribution.
     pub first: Contrib,
     /// The module's PDB path's EC name index (0: none).
@@ -308,7 +308,7 @@ mod tests {
             let mut at: std::collections::HashMap<&[u8], u32> = std::collections::HashMap::new();
             let mut offsets = Vec::new();
             for f in modules.iter().flat_map(|m| &m.files) {
-                let o = *at.entry(f.as_slice()).or_insert_with(|| {
+                let o = *at.entry(f).or_insert_with(|| {
                     let o = u32_of(names.len());
                     names.extend_from_slice(f);
                     names.push(0);
@@ -354,11 +354,106 @@ mod tests {
         let bare: Vec<ModuleInfo> = modules
             .iter()
             .map(|m| ModuleInfo {
-                files: Vec::new(),
+                files: ModuleFiles::default(),
                 ..m.clone()
             })
             .collect();
         let with_kept = dbi_stream(h(), &bare, &contribs, &[(0, 16)], &ec, &debug, Some(&kept));
         assert_eq!(with_kept, whole);
+    }
+}
+
+/// A module's source files' names, in order, in one buffer (not a list of
+/// its own for each: a large link's modules name two million).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleFiles {
+    /// The names, one after another.
+    bytes: Vec<u8>,
+    /// Where each ends in `bytes`.
+    ends: Vec<u32>,
+}
+
+impl ModuleFiles {
+    /// Adds a name.
+    pub fn push(&mut self, name: &[u8]) {
+        self.bytes.extend_from_slice(name);
+        self.ends.push(u32_of(self.bytes.len()));
+    }
+
+    /// How many names.
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// Name `i`.
+    pub fn get(&self, i: usize) -> Option<&[u8]> {
+        let end = *self.ends.get(i)? as usize;
+        let start = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        Some(&self.bytes[start..end])
+    }
+
+    /// The names, in order.
+    pub fn iter(&self) -> FileNames<'_> {
+        FileNames {
+            files: self,
+            next: 0,
+            start: 0,
+        }
+    }
+}
+
+/// [`ModuleFiles`]' names, in order.
+pub struct FileNames<'a> {
+    files: &'a ModuleFiles,
+    next: usize,
+    start: usize,
+}
+
+impl<'a> Iterator for FileNames<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let end = *self.files.ends.get(self.next)? as usize;
+        let name = &self.files.bytes[self.start..end];
+        self.next += 1;
+        self.start = end;
+        Some(name)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.files.ends.len() - self.next;
+        (n, Some(n))
+    }
+}
+
+impl ExactSizeIterator for FileNames<'_> {}
+
+impl<'a> IntoIterator for &'a ModuleFiles {
+    type Item = &'a [u8];
+    type IntoIter = FileNames<'a>;
+
+    fn into_iter(self) -> FileNames<'a> {
+        self.iter()
+    }
+}
+
+impl<T: AsRef<[u8]>> FromIterator<T> for ModuleFiles {
+    fn from_iter<I: IntoIterator<Item = T>>(names: I) -> ModuleFiles {
+        let mut out = ModuleFiles::default();
+        for n in names {
+            out.push(n.as_ref());
+        }
+        out
+    }
+}
+
+impl<T: AsRef<[u8]>> From<Vec<T>> for ModuleFiles {
+    fn from(names: Vec<T>) -> ModuleFiles {
+        names.into_iter().collect()
     }
 }

@@ -429,9 +429,11 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
 
     // Each candidate's own parts, and the candidates it refers to.
     let gathered = started.elapsed();
-    let parts = turbonop_par::map(&candidates, 64, |&(f, s)| {
+    // (Each candidate's edges added to its stretch's one list, not a list
+    // of its own: 2.4 million lists on chrome.dll.)
+    let part = |&(f, s): &(u32, u32), edges: &mut Vec<u32>| -> (Digest, u32) {
         let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-            return ((0, 0), Vec::new(), 1);
+            return ((0, 0), 1);
         };
         let sec = &object.sections[s as usize];
         let mut h = Hash2::new();
@@ -449,7 +451,6 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         h.u64(u64::from(
             scans[f as usize].debug.get(&s).copied().unwrap_or(0),
         ));
-        let mut edges = Vec::new();
         let kids: &[u32] = scans[f as usize]
             .children
             .get(&s)
@@ -545,7 +546,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 }
             }
         };
-        hash_relocations(&mut h, sec, (f, s), true, &mut edges);
+        hash_relocations(&mut h, sec, (f, s), true, edges);
         // The associative sections (unwind data), in order.
         {
             for &k in kids {
@@ -553,18 +554,37 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 h.bytes(kid.name);
                 h.u64(u64::from(kid.size));
                 h.bytes(kid.data);
-                hash_relocations(&mut h, kid, (f, s), false, &mut edges);
+                hash_relocations(&mut h, kid, (f, s), false, edges);
             }
         }
-        (h.digest(), edges, sec.alignment())
+        (h.digest(), sec.alignment())
+    };
+    const CANDIDATES: usize = 1024;
+    let stretches = turbonop_par::map_range(candidates.len().div_ceil(CANDIDATES), 1, |k| {
+        let mine = &candidates[k * CANDIDATES..((k + 1) * CANDIDATES).min(candidates.len())];
+        let mut flat = Vec::new();
+        let mut each = Vec::with_capacity(mine.len());
+        for c in mine {
+            let (d, a) = part(c, &mut flat);
+            each.push((d, a, crate::n32(flat.len())));
+        }
+        (each, flat)
     });
-    let mut digests: Vec<Digest> = Vec::with_capacity(parts.len());
-    let mut edges: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
-    let mut aligns: Vec<u32> = Vec::with_capacity(parts.len());
-    for (d, e, a) in parts {
-        digests.push(d);
-        edges.push(e);
-        aligns.push(a);
+    let mut digests: Vec<Digest> = Vec::with_capacity(candidates.len());
+    let mut aligns: Vec<u32> = Vec::with_capacity(candidates.len());
+    let mut edges = Edges {
+        flat: Vec::with_capacity(stretches.iter().map(|s| s.1.len()).sum()),
+        starts: Vec::with_capacity(candidates.len() + 1),
+    };
+    edges.starts.push(0);
+    for (each, flat) in stretches {
+        let base = crate::n32(edges.flat.len());
+        for (d, a, end) in each {
+            digests.push(d);
+            aligns.push(a);
+            edges.starts.push(base + end);
+        }
+        edges.flat.extend_from_slice(&flat);
     }
     let hashed = started.elapsed();
 
@@ -643,8 +663,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     // referrers doesn't matter, only which they are.)
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     let counts: Vec<AtomicU32> = (0..=n).map(|_| AtomicU32::new(0)).collect();
-    turbonop_par::map(&edges, 4096, |e| {
-        for &t in e {
+    turbonop_par::map_range(edges.len(), 4096, |i| {
+        for &t in &edges[i] {
             counts[t as usize + 1].fetch_add(1, Relaxed);
         }
     });
@@ -834,5 +854,27 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         leader,
         align,
         folded,
+    }
+}
+
+/// Each candidate's edges (the candidates it refers to), one after another
+/// in one list: candidate `i`'s are `flat[starts[i]..starts[i + 1]]`.
+struct Edges {
+    flat: Vec<u32>,
+    starts: Vec<u32>,
+}
+
+impl Edges {
+    /// How many candidates.
+    fn len(&self) -> usize {
+        self.starts.len() - 1
+    }
+}
+
+impl std::ops::Index<usize> for Edges {
+    type Output = [u32];
+
+    fn index(&self, i: usize) -> &[u32] {
+        &self.flat[self.starts[i] as usize..self.starts[i + 1] as usize]
     }
 }

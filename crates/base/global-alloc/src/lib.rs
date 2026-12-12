@@ -109,7 +109,20 @@ pub fn for_batch_work() {
     if std::env::var_os("TURBONOP_TMP_LIVE").is_some() {
         std::thread::spawn(|| {
             let t0 = std::time::Instant::now();
+            let stats_at: Option<f64> = std::env::var("TURBONOP_TMP_STATS_AT").ok().and_then(|v| v.parse().ok());
+            let mut stats_done = false;
             loop {
+                if let Some(at) = stats_at
+                    && !stats_done
+                    && t0.elapsed().as_secs_f64() >= at
+                {
+                    stats_done = true;
+                    eprintln!("mimalloc stats at {:.2} s:", t0.elapsed().as_secs_f64());
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        libmimalloc_sys::mi_stats_print(std::ptr::null_mut());
+                    }
+                }
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 eprintln!("live: {:.2} GiB at {:.2} s", live_bytes() as f64 / (1u64 << 30) as f64, t0.elapsed().as_secs_f64());
             }

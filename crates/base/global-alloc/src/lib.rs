@@ -98,28 +98,6 @@ pub fn collect_freed() {
     }
 }
 
-/// Whether memory freed from now on is given back to the operating system
-/// (after mimalloc's purge delay, none: at once) or kept for reuse, as
-/// [`for_batch_work`] keeps it. For a step whose temporaries, freed, would
-/// not be reused (later steps' allocations, huge, want fresh memory of
-/// their own): their commit given back, not held to the end. Left as it
-/// is where `MIMALLOC_PURGE_DELAY` sets it.
-pub fn give_back_freed(on: bool) {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        if std::env::var_os("MIMALLOC_PURGE_DELAY").is_some() {
-            return;
-        }
-        // SAFETY: as in `for_batch_work`.
-        #[allow(unsafe_code)]
-        unsafe {
-            libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, if on { 0 } else { -1 });
-        }
-    }
-    #[cfg(target_family = "wasm")]
-    let _ = on;
-}
-
 #[cfg(target_family = "wasm")]
 #[global_allocator]
 static ALLOCATOR: turbonop_alloc::Cached<std::alloc::System> =

@@ -234,7 +234,9 @@ pub fn kept<T: Copy + Send + Sync>(items: &[T], keep: impl Fn(usize) -> bool + S
     };
     // (Made whole first, on every core: its pages touched there, not on
     // one thread.)
-    let mut out = in_place(n, |out| rayon::iter::repeat_n(first, n).collect_into_vec(out));
+    let mut out = in_place(n, |out| {
+        rayon::iter::repeat_n(first, n).collect_into_vec(out);
+    });
     let mut parts: Vec<(usize, &mut [T])> = Vec::with_capacity(stretches);
     let mut rest: &mut [T] = &mut out;
     for (c, &k) in counts.iter().enumerate() {
@@ -723,7 +725,7 @@ mod tests {
     fn kept_keeps_in_order() {
         for len in [0usize, 1, 5, (1 << 16) - 1, 1 << 16, (1 << 16) * 3 + 17] {
             let items: Vec<u64> = (0..len as u64).map(|i| i * 3).collect();
-            let keep = |i: usize| i % 7 == 2 || i % 65536 == 0;
+            let keep = |i: usize| i % 7 == 2 || i.is_multiple_of(65536);
             let want: Vec<u64> = items
                 .iter()
                 .enumerate()

@@ -2121,10 +2121,9 @@ impl Prepared<'_, '_> {
             let claim = |(is_id, g): (bool, u32)| claims.claim_winner(is_id, g);
             let (defs, found) = match definitions {
                 Some(defs) => (defs, roots(&maps, &claims)),
-                None => turbonop_par::join(
-                    || find_definitions(&sources, &ty),
-                    || roots(&maps, &claims),
-                ),
+                None => {
+                    turbonop_par::join(|| find_definitions(&sources, &ty), || roots(&maps, &claims))
+                }
             };
             lap("reach: definitions");
             // (Each part's roots claimed as they were found: those claimed

@@ -1635,11 +1635,8 @@ fn hold_image(
     if resolved.config.turbonop.incremental {
         return (bytes, None);
     }
-    let keep: Vec<std::ops::Range<usize>> = codeview_guid_at(layout)
-        .map(|at| at..at + 20)
-        .into_iter()
-        .collect();
-    match crate::output::Held::write(path, &bytes, &keep, resolved.config.needs_checksum()) {
+    let keep = codeview_guid_at(layout).map(|at| at..at + 20);
+    match crate::output::Held::write(path, &bytes, keep, resolved.config.needs_checksum()) {
         Ok(held) => (bytes[..bytes.len().min(4096)].to_vec(), Some(held)),
         Err(_) => (bytes, None),
     }

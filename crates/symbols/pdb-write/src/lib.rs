@@ -647,7 +647,7 @@ impl Written {
             });
         };
         turbonop_par::map_range(runs.len(), 1, |i| {
-            write(runs[i].0, runs[i].1, given.as_ref())
+            write(runs[i].0, runs[i].1, given.as_ref());
         });
         let failed = |ahead: &Ahead| {
             ahead

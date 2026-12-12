@@ -2658,7 +2658,7 @@ pub fn build(
     lap("freed memory given back");
     let module_writer = ahead.as_ref().map(|a| ModuleWriter::start(a.handle()));
     for batch in files.chunks(MODULE_BATCH) {
-        let built = turbonop_par::map_balanced(batch, 1, &build);
+        let built = turbonop_par::map_balanced(batch, 1, build);
         let first_new = modules.len();
         for (b, &f) in built.into_iter().zip(batch) {
             let Some(m) = module_of[f] else { continue };

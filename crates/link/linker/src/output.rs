@@ -422,14 +422,13 @@ const HELD_PAGE: usize = UNBUFFERED_ALIGN;
 impl Held {
     /// Writes `bytes` (a large file's, aligned as an unbuffered write
     /// needs) as [`write`] does, on every core, to `path`'s temporary,
-    /// keeping the pages holding each of `keep`'s bytes (and the bytes
-    /// beside them, for their words) and, if `checksum`, the CheckSum
-    /// field's.
+    /// keeping the pages holding `keep`'s bytes (and the bytes beside
+    /// them, for their words) and, if `checksum`, the CheckSum field's.
     #[cfg(windows)]
     pub fn write(
         path: &Path,
         bytes: &[u8],
-        keep: &[std::ops::Range<usize>],
+        keep: Option<std::ops::Range<usize>>,
         checksum: bool,
     ) -> io::Result<Held> {
         if bytes.len() < MAPPED_MIN || bytes.as_ptr().align_offset(UNBUFFERED_ALIGN) != 0 {
@@ -437,7 +436,7 @@ impl Held {
         }
         let mut wanted: Vec<usize> = Vec::new();
         let field = checksum.then(|| crate::write::checksum_offset(bytes));
-        for r in keep.iter().cloned().chain(field.map(|f| f..f + 4)) {
+        for r in keep.into_iter().chain(field.map(|f| f..f + 4)) {
             let (start, end) = (r.start.saturating_sub(1), (r.end + 1).min(bytes.len()));
             wanted.extend((start / HELD_PAGE)..end.div_ceil(HELD_PAGE));
         }
@@ -474,7 +473,12 @@ impl Held {
     }
 
     #[cfg(not(windows))]
-    pub fn write(_: &Path, _: &[u8], _: &[std::ops::Range<usize>], _: bool) -> io::Result<Held> {
+    pub fn write(
+        _: &Path,
+        _: &[u8],
+        _: Option<std::ops::Range<usize>>,
+        _: bool,
+    ) -> io::Result<Held> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
@@ -799,10 +803,10 @@ mod tests {
         bytes[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         bytes[0x80 + 88..0x80 + 92].fill(0);
         let at = 3 * HELD_PAGE - 7;
-        let held = Held::write(&p, bytes, &[at..at + 20], true).unwrap();
+        let held = Held::write(&p, bytes, Some(at..at + 20), true).unwrap();
         drop(held);
         assert_eq!(std::fs::read(&p).unwrap(), b"the last link's");
-        let mut held = Held::write(&p, bytes, &[at..at + 20], true).unwrap();
+        let mut held = Held::write(&p, bytes, Some(at..at + 20), true).unwrap();
         let new: Vec<u8> = (0..20u8).map(|b| b ^ 0xA5).collect();
         held.patch(at, &new[..16]);
         held.patch(at + 16, &new[16..]);

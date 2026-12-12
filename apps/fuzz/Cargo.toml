@@ -82,7 +82,7 @@ coverage = []
 # (Its own allocator, counting, over mimalloc: not turbonop-global-alloc's,
 # since a program has one.)
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-mimalloc.workspace = true
+
 
 [lints]
 workspace = true

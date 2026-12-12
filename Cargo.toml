@@ -60,9 +60,9 @@ hashbrown = { version = "0.17", default-features = false }
 # mimalloc 2 (the crate's default is 3): 3.3.2 crashes on Windows and macOS
 # reallocating a block another thread allocated (a String made on one
 # thread and grown on another: turbonop-par's map_into test).
-mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+
 # Its C library, for its options (`mi_option_set`, in `extended`).
-libmimalloc-sys = { version = "0.1", default-features = false, features = ["v2", "extended"] }
+
 turbonop-alloc = { path = "crates/base/alloc" }
 turbonop-global-alloc = { path = "crates/base/global-alloc" }
 turbonop-core = { path = "crates/base/core" }

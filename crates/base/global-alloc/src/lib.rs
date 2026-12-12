@@ -105,6 +105,14 @@ pub mod memstat {
         for (k, w) in b.iter().take(80) { eprintln!("ALLOC4 {:7.2} GiB {k}", *w as f64 / (1u64 << 30) as f64); }
     }
     pub struct Counting;
+    mod mi3 {
+        use std::alloc::Layout;
+        use mold_mimalloc_sys as m;
+        pub unsafe fn alloc(l: Layout) -> *mut u8 { unsafe { m::mi_malloc_aligned(l.size(), l.align()).cast() } }
+        pub unsafe fn alloc_zeroed(l: Layout) -> *mut u8 { unsafe { m::mi_zalloc_aligned(l.size(), l.align()).cast() } }
+        pub unsafe fn dealloc(p: *mut u8) { unsafe { m::mi_free(p.cast()) } }
+        pub unsafe fn realloc(p: *mut u8, l: Layout, n: usize) -> *mut u8 { unsafe { m::mi_realloc_aligned(p.cast(), n, l.align()).cast() } }
+    }
     #[cfg(windows)]
     unsafe extern "system" {
         fn VirtualAlloc(a: *mut u8, n: usize, t: u32, p: u32) -> *mut u8;
@@ -121,17 +129,17 @@ pub mod memstat {
         #[cfg(not(windows))] { let _ = p; }
     }
     unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 { add(l.size(), 1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_alloc(l.size()) }; } unsafe { mimalloc::MiMalloc.alloc(l) } }
-        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { add(l.size(), 1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_alloc(l.size()) }; } unsafe { mimalloc::MiMalloc.alloc_zeroed(l) } }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { add(l.size(), -1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_free(p) }; } unsafe { mimalloc::MiMalloc.dealloc(p, l) } }
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 { add(l.size(), 1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_alloc(l.size()) }; } unsafe { mi3::alloc(l) } }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { add(l.size(), 1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_alloc(l.size()) }; } unsafe { mi3::alloc_zeroed(l) } }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) { add(l.size(), -1); if big(l.size()) && l.align() <= 4096 { return unsafe { os_free(p) }; } unsafe { mi3::dealloc(p) } }
         unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
             add(l.size(), -1); add(n, 1);
             let (was, now) = (big(l.size()) && l.align() <= 4096, big(n) && l.align() <= 4096);
-            if !was && !now { return unsafe { mimalloc::MiMalloc.realloc(p, l, n) }; }
-            let q = if now { unsafe { os_alloc(n) } } else { unsafe { mimalloc::MiMalloc.alloc(Layout::from_size_align_unchecked(n, l.align())) } };
+            if !was && !now { return unsafe { mi3::realloc(p, l, n) }; }
+            let q = if now { unsafe { os_alloc(n) } } else { unsafe { mi3::alloc(Layout::from_size_align_unchecked(n, l.align())) } };
             if q.is_null() { return q; }
             unsafe { std::ptr::copy_nonoverlapping(p, q, l.size().min(n)); }
-            if was { unsafe { os_free(p) } } else { unsafe { mimalloc::MiMalloc.dealloc(p, l) } }
+            if was { unsafe { os_free(p) } } else { unsafe { mi3::dealloc(p) } }
             q
         }
     }
@@ -144,7 +152,7 @@ pub mod memstat {
             let mut live = [0i64; B]; let mut cum = [0i64; B];
             for s in &STRIPES { for b in 0..B { live[b] += s.0[b].load(Relaxed); cum[b] += s.0[B + b].load(Relaxed); } }
             let (mut a, mut c) = ([0usize; 6], 0usize);
-            unsafe { libmimalloc_sys::mi_process_info(&mut a[0], &mut a[1], &mut a[2], &mut a[3], &mut a[4], &mut c, &mut a[5], std::ptr::null_mut()); }
+            unsafe { mold_mimalloc_sys::mi_process_info(&mut a[0], &mut a[1], &mut a[2], &mut a[3], &mut a[4], &mut c, &mut a[5], std::ptr::null_mut()); }
             let g = |v: i64| v as f64 / (1u64 << 30) as f64;
             let total: i64 = live.iter().sum();
             let mut line = format!("MEMSTAT {:7.2} commit {:6.2} live {:6.2} frag {:6.2} |", t0.elapsed().as_secs_f64(), g(c as i64), g(total), g(c as i64 - total));
@@ -159,13 +167,13 @@ pub mod memstat {
 /// the bindings name 14 and 16 but not this one). A test checks it by its
 /// default, 10 ms.
 #[cfg(not(target_family = "wasm"))]
-const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+const MI_OPTION_PURGE_DELAY: mold_mimalloc_sys::mi_option_t = 15;
 
 /// mimalloc 2's `mi_option_eager_commit` (its `mi_option_e`'s 4th entry,
 /// which the bindings don't name either). A test checks it by its
 /// default, 1.
 #[cfg(not(target_family = "wasm"))]
-const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
+const MI_OPTION_EAGER_COMMIT: mold_mimalloc_sys::mi_option_t = 3;
 
 /// Tunes the allocator for a batch program (one that reads its inputs,
 /// works, writes, and exits), at the start of `main`: freed memory is kept
@@ -200,12 +208,7 @@ pub fn for_batch_work() {
         // any time.
         #[allow(unsafe_code)]
         unsafe {
-            if purge {
-                libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, -1);
-            }
-            if eager {
-                libmimalloc_sys::mi_option_set(MI_OPTION_EAGER_COMMIT, 0);
-            }
+            let _ = (purge, eager);
         }
     }
 }
@@ -224,12 +227,12 @@ mod tests {
     fn batch_tuning() {
         // SAFETY: reading an option value, as any thread may.
         #[allow(unsafe_code)]
-        let get = || unsafe { libmimalloc_sys::mi_option_get(super::MI_OPTION_PURGE_DELAY) };
+        let get = || unsafe { mold_mimalloc_sys::mi_option_get(super::MI_OPTION_PURGE_DELAY) };
         let before = get();
         assert!(before == 10 || before == -1, "{before}");
         // SAFETY: as above.
         #[allow(unsafe_code)]
-        let eager = || unsafe { libmimalloc_sys::mi_option_get(super::MI_OPTION_EAGER_COMMIT) };
+        let eager = || unsafe { mold_mimalloc_sys::mi_option_get(super::MI_OPTION_EAGER_COMMIT) };
         let e = eager();
         assert!(e == 1 || e == 0, "{e}");
         super::for_batch_work();

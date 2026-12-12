@@ -12,8 +12,9 @@ repository.workspace = true
 workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-mimalloc.workspace = true
-libmimalloc-sys.workspace = true
+
+
+mold-mimalloc-sys = { version = "0.1.49", features = ["extended"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 turbonop-alloc.workspace = true

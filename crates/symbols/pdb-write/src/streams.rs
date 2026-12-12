@@ -316,9 +316,8 @@ pub fn tag_named(record: &[u8], name: &[u8]) -> bool {
 
 /// Whether the name `a` starts with (up to its first NUL, or all of it)
 /// is the one `b` starts with (up to its first NUL; none if `b` has no
-/// NUL): eight bytes at a time. (As [`tag_named`] compares, with a tag
-/// record's name, its NUL after it, as `b`.)
-pub fn same_name(a: &[u8], b: &[u8]) -> bool {
+/// NUL): eight bytes at a time.
+fn same_name(a: &[u8], b: &[u8]) -> bool {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGHS: u64 = 0x8080_8080_8080_8080;
     let (mut a, mut b) = (a, b);

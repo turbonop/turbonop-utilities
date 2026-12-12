@@ -508,6 +508,15 @@ impl Hasher {
     }
 }
 
+/// A name's 128-bit hash (its bytes', as the merge hashes a record's): two
+/// names alike hash alike, and two that differ, as unlikely to hash alike
+/// as two records the merge takes for one.
+pub fn name_hash(name: &[u8]) -> u128 {
+    let mut h = Hasher::new(0, name.len());
+    h.bytes(name);
+    h.finish()
+}
+
 /// A record's hash as the merge keeps it: clang's (its global type
 /// hash, [`crate::ghash`]: the low half, so that a `.debug$H`'s are taken
 /// as they are), and a mix of it (the high half, the tables' hash and

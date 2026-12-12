@@ -504,40 +504,36 @@ struct TypeLookups<'a> {
     /// How many types and ids the last PDB has ([`merge::Merged::known`]).
     known: [u32; 2],
     func_types: Vec<u32>,
-    /// Each merged type's tag name (its NUL after it), where it starts in
-    /// `tag_names`; `u32::MAX` for one that isn't a tag (or whose name has
-    /// no end).
+    /// Each merged type's tag name's hash ([`merge::name_hash`]), where it
+    /// is in `tag_hashes`; `u32::MAX` for one that isn't a tag (or whose
+    /// name has no end). (Hashes, not the names: chrome.dll's tags' names
+    /// take 845 MB.)
     tag_at: Vec<u32>,
-    tag_names: Vec<u8>,
+    tag_hashes: Vec<u128>,
     last_tpi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
     last_ipi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
 }
 
 impl<'a> TypeLookups<'a> {
     fn new(merged: &merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
-        let func_types: Vec<u32> = merged
-            .ids
-            .offsets
-            .iter()
-            .map(|&o| {
-                let r = &merged.ids.records[o as usize..];
-                let kind = u16::from_le_bytes([r[2], r[3]]);
-                if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
-                    u32::from_le_bytes([r[8], r[9], r[10], r[11]])
-                } else {
-                    0
-                }
-            })
-            .collect();
-        // (Each stretch of types' tag names, on every core, then put
-        // together: on chrome.dll, a few million of 24 million types.)
+        let func_types: Vec<u32> = turbonop_par::map(&merged.ids.offsets, 1 << 14, |&o| {
+            let r = &merged.ids.records[o as usize..];
+            let kind = u16::from_le_bytes([r[2], r[3]]);
+            if matches!(kind, 0x1601 | 0x1602) && r.len() >= 12 {
+                u32::from_le_bytes([r[8], r[9], r[10], r[11]])
+            } else {
+                0
+            }
+        });
+        // (Each stretch of types' tags' names' hashes, on every core, then
+        // put together.)
         let t = &merged.types;
         let n = t.offsets.len();
         let stretch = n.div_ceil(turbonop_par::threads() * 4).max(1 << 14);
         let pieces = turbonop_par::map_range(n.div_ceil(stretch), 1, |k| {
             let range = k * stretch..n.min((k + 1) * stretch);
             let mut at = Vec::with_capacity(range.len());
-            let mut names = Vec::new();
+            let mut hashes = Vec::new();
             for i in range {
                 let o = t.offsets[i] as usize;
                 let rest = &t.records[o..];
@@ -546,33 +542,33 @@ impl<'a> TypeLookups<'a> {
                     .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
                 let record = rest.get(..len).unwrap_or(rest);
                 let name = turbonop_pdb_write::streams::tag_props_and_rest(record)
-                    .and_then(|(_, r)| Some(&r[..=memchr::memchr(0, r)?]));
+                    .and_then(|(_, r)| Some(&r[..memchr::memchr(0, r)?]));
                 match name {
                     Some(name) => {
-                        at.push(crate::n32(names.len()));
-                        names.extend_from_slice(name);
+                        at.push(crate::n32(hashes.len()));
+                        hashes.push(merge::name_hash(name));
                     }
                     None => at.push(u32::MAX),
                 }
             }
-            (at, names)
+            (at, hashes)
         });
         let mut tag_at = Vec::with_capacity(n);
-        let mut tag_names = Vec::with_capacity(pieces.iter().map(|p| p.1.len()).sum());
-        for (at, names) in pieces {
-            let base = crate::n32(tag_names.len());
+        let mut tag_hashes = Vec::with_capacity(pieces.iter().map(|p| p.1.len()).sum());
+        for (at, hashes) in pieces {
+            let base = crate::n32(tag_hashes.len());
             tag_at.extend(
                 at.into_iter()
                     .map(|a| if a == u32::MAX { a } else { a + base }),
             );
-            tag_names.extend_from_slice(&names);
+            tag_hashes.extend_from_slice(&hashes);
         }
         let stream = |n: u32| last.and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok());
         TypeLookups {
             known: merged.known,
             func_types,
             tag_at,
-            tag_names,
+            tag_hashes,
             last_tpi: stream(2),
             last_ipi: stream(4),
         }
@@ -628,9 +624,12 @@ impl<'a> TypeLookups<'a> {
                 turbonop_pdb_write::streams::tag_name(&w).is_none_or(|n| n != name)
             });
         };
+        // (Its name: up to its NUL, or all of it.)
         match self.tag_at.get(i as usize) {
             Some(&at) if at != u32::MAX => {
-                !turbonop_pdb_write::streams::same_name(&g[8..], &self.tag_names[at as usize..])
+                let name = &g[8..];
+                let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
+                self.tag_hashes[at as usize] != merge::name_hash(name)
             }
             _ => true,
         }

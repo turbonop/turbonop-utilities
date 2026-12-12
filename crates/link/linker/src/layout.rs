@@ -934,7 +934,8 @@ pub fn layout(
         if file.idata.is_some() {
             return Vec::new();
         }
-        let mut fates = Vec::new();
+        // (Room for each section's: most have one; not grown from none.)
+        let mut fates = Vec::with_capacity(object.sections.len());
         for (s, sec) in object.sections.iter().enumerate() {
             let key = (crate::n32(f), crate::n32(s));
             if folded.contains(key.0, key.1) {

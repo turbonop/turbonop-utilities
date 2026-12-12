@@ -22,9 +22,9 @@ turbonop-coff-object.workspace = true
 sha2.workspace = true
 ruzstd.workspace = true
 turbonop-demangle.workspace = true
-turbonop-global-alloc.workspace = true
 
 [dev-dependencies]
+turbonop-global-alloc.workspace = true
 turbonop-linkmap.workspace = true
 
 [lints]

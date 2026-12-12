@@ -583,13 +583,6 @@ fn finish_module(
     }
 }
 
-/// Every thread's freed memory made reusable, for any size, now: after a
-/// step whose large temporaries were made on the workers and freed on
-/// another thread ([`turbonop_global_alloc::collect_freed`]).
-fn freed_made_reusable() {
-    turbonop_par::on_every_thread(turbonop_global_alloc::collect_freed);
-}
-
 /// A module built afresh from its object's debug information (`d`): its
 /// symbols' and subsections' type indices renumbered by `map` (ids'
 /// function types by `func_type`), as module `m`; its typedefs among the
@@ -1428,7 +1421,6 @@ pub fn types_of(
     lap("type sources");
     let prepared = merge::prepare_inputs(sources, hashing);
     lap("types numbered");
-    freed_made_reusable();
     TypeWork {
         types,
         prepared,
@@ -2195,7 +2187,6 @@ pub fn build(
         prepared.finish_claiming(roots)
     };
     lap("merge");
-    freed_made_reusable();
     // (Each record's hash, for the next incremental link's merge; else
     // given back now, not held to the end: 0.33 GB on chrome.dll.)
     let record_hashes = if incremental {
@@ -2360,7 +2351,6 @@ pub fn build(
     });
 
     lap("modules");
-    freed_made_reusable();
     // 4. File checksums' names into /names (in order), and each module's
     // source files.
     // (Each module's stream finished afterwards, all at once: its records

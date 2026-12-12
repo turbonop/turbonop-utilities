@@ -20,7 +20,7 @@ use turbonop_pdb_write::{Input, StringTable};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::{Object, Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, IdataPiece, Resolved};
-use crate::write::{Image, Patches};
+use crate::write::{Image, Patch, PatchList};
 use std::borrow::Cow;
 
 /// The PDB's path: `/PDB`, or the output's with `.pdb`.
@@ -63,6 +63,9 @@ fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool
     }
 }
 
+/// Section `s` of an object: its bytes, its patches added to a list.
+type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
+
 /// An object's debug information: its `.debug$S` sections the link keeps
 /// (`placed`: whether a section is in the image), each relocated
 /// (`relocated`: its bytes, and patches that relocate them), and their
@@ -71,30 +74,36 @@ fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool
 fn object_debug(
     object: &Object,
     placed: &dyn Fn(usize) -> bool,
-    relocated: &dyn Fn(usize) -> (Cow<'static, [u8]>, Patches),
+    relocated: &Relocated<'_>,
 ) -> ObjectDebug {
     let mut subs = Vec::new();
     let mut sections = Vec::new();
+    let mut patches = Vec::new();
     let mut fpo = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
         if sec.name == b".debug$F" && kept_debug(object, placed, s) {
             // (Its whole records, relocated where they're put: not copied
             // first.)
-            let (data, patches) = relocated(s);
+            // (Its patches wanted only here: taken off after.)
+            let first = patches.len();
+            let data = relocated(s, &mut patches);
             let at = fpo.len();
             fpo.extend_from_slice(&data[..data.len() / 16 * 16]);
-            patches.apply(0, &mut fpo[at..]);
+            PatchList(&patches[first..]).apply(0, &mut fpo[at..]);
+            patches.truncate(first);
         } else if sec.name == b".debug$S" && kept_debug(object, placed, s) {
             // (The subsections are ranges of it, not copies; relocations
             // change none of their kinds or lengths.)
-            let relocated = relocated(s);
+            let first = crate::n32(patches.len());
+            let data = relocated(s, &mut patches);
             let at = sections.len();
-            subs.extend(subsections(&relocated.0).map(|(kind, range)| (kind, at, range)));
-            sections.push(relocated);
+            subs.extend(subsections(&data).map(|(kind, range)| (kind, at, range)));
+            sections.push((data, first..crate::n32(patches.len())));
         }
     }
     ObjectDebug {
         sections,
+        patches,
         subsections: subs,
         fpo,
     }
@@ -562,16 +571,27 @@ fn finish_module(
     if !b.copied && !b.checksums.is_empty() {
         // Each entry: name offset (in the object's string table), size,
         // kind, the checksum, padded to 4.
-        let mut c = b.checksums.clone();
-        let mut at = 0usize;
-        while at + 6 <= c.len() {
+        // (Changed where they are: wanted no more as they were.)
+        let mut c = std::mem::take(&mut b.checksums);
+        let name_at = |c: &[u8], at: usize| {
             let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
-            let len = usize::from(c[at + 4]);
-            let name = b
-                .strings
+            b.strings
                 .get(off..)
                 .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                .unwrap_or_default();
+                .unwrap_or_default()
+        };
+        // (The names counted first: the module's list made at its size.)
+        let (mut count, mut bytes, mut at) = (0usize, 0usize, 0usize);
+        while at + 6 <= c.len() {
+            count += 1;
+            bytes += name_at(&c, at).len();
+            at = (at + 6 + usize::from(c[at + 4])).next_multiple_of(4);
+        }
+        files.reserve(count, bytes);
+        let mut at = 0usize;
+        while at + 6 <= c.len() {
+            let len = usize::from(c[at + 4]);
+            let name = name_at(&c, at);
             let new = names.insert(name);
             files.push(name);
             c[at..at + 4].copy_from_slice(&new.to_le_bytes());
@@ -654,7 +674,7 @@ fn module_built_in(
     stream.reserve(symbols + symbols / 64, c13);
     stream.globals.reserve(symbols / 4);
     for (kind, s, range) in &d.subsections {
-        let (kind, (section, patches)) = (*kind, &d.sections[*s]);
+        let (kind, (section, patches)) = (*kind, d.section(*s));
         let data = &section[range.clone()];
         // (The subsection relocated: patched, as a copy, where any patch
         // falls in it.)
@@ -740,8 +760,10 @@ fn module_built_in(
 /// What one object gives the PDB, read in parallel: its subsections, and
 /// the patches that relocate them.
 struct ObjectDebug {
-    /// The sections: each its bytes and the patches that relocate them.
-    sections: Vec<(Cow<'static, [u8]>, Patches)>,
+    /// The sections: each its bytes and its patches' run of `patches`.
+    sections: Vec<(Cow<'static, [u8]>, std::ops::Range<u32>)>,
+    /// The patches that relocate the sections, one run for each.
+    patches: Vec<Patch>,
     /// Each subsection: its kind, its section, where it is in that.
     subsections: Vec<(u32, usize, std::ops::Range<usize>)>,
     /// FPO records (`FPO_DATA`, 16 bytes each) from `.debug$F`, relocated.
@@ -749,6 +771,15 @@ struct ObjectDebug {
 }
 
 impl ObjectDebug {
+    /// Section `s`: its bytes, and the patches that relocate them.
+    fn section(&self, s: usize) -> (&[u8], PatchList<'_>) {
+        let (data, run) = &self.sections[s];
+        (
+            data,
+            PatchList(&self.patches[run.start as usize..run.end as usize]),
+        )
+    }
+
     /// The subsections, in order: (kind, data), not relocated (their
     /// type indices as they were).
     fn subs(&self) -> impl Iterator<Item = (u32, &[u8])> {
@@ -2050,20 +2081,21 @@ pub fn build(
         Some(object_debug(
             object,
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
-            &|s| {
+            &|s, patches| {
                 let FileKind::Object { object, .. } = &r.files[f].kind else {
-                    return (Cow::Borrowed(&[][..]), Patches::default());
+                    return Cow::Borrowed(&[][..]);
                 };
                 let data = object.sections[s].data;
-                let patches = image.relocation_patches(crate::n32(f), crate::n32(s));
+                let first = patches.len();
+                image.relocation_patches_into(crate::n32(f), crate::n32(s), patches);
                 // (Checked, in a debug build: the patches relocate it as
                 // `relocated` does.)
                 if cfg!(debug_assertions) {
                     let mut patched = data.to_vec();
-                    patches.apply(0, &mut patched);
+                    PatchList(&patches[first..]).apply(0, &mut patched);
                     assert_eq!(patched, image.relocated(crate::n32(f), crate::n32(s)));
                 }
-                (Cow::Borrowed(data), patches)
+                Cow::Borrowed(data)
             },
         ))
     });
@@ -3870,12 +3902,7 @@ pub fn build_patch(
         let d = object_debug(
             object,
             &|s| places.get(s).is_some_and(Option::is_some),
-            &|s| {
-                (
-                    Cow::Owned(patcher.relocated(object, &places, s)),
-                    Patches::default(),
-                )
-            },
+            &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
         );
         let map = match types[f] {
             Types::Source(s) | Types::Server(s) => &merged.maps[s],

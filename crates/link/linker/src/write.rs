@@ -2077,8 +2077,16 @@ impl<'a> Image<'a> {
     /// the bytes of its field it changes. Applied to a copy of any part of
     /// the section ([`Patches::apply`]), that part as `relocated` gives it.
     pub fn relocation_patches(&self, f: u32, s: u32) -> Patches {
+        let mut patches = Vec::new();
+        self.relocation_patches_into(f, s, &mut patches);
+        Patches(patches)
+    }
+
+    /// [`Self::relocation_patches`], added to `patches` (a list of many
+    /// sections' patches, each section's a run of it).
+    pub fn relocation_patches_into(&self, f: u32, s: u32, patches: &mut Vec<Patch>) {
         let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
-            return Patches::default();
+            return;
         };
         let sec = &object.sections[s as usize];
         // (The thread-local records matter only to a SECREL to the TLS
@@ -2107,11 +2115,12 @@ impl<'a> Image<'a> {
         let mut streaming = true;
         // (Room for one patch per two relocations: a symbols section's come
         // in pairs, SECREL and SECTION, whose 6 bytes make one patch.)
-        let mut patches: Vec<(u32, u8, [u8; 8])> =
-            Vec::with_capacity(sec.relocations.len().div_ceil(2));
+        patches.reserve(sec.relocations.len().div_ceil(2));
+        // (This section's patches: those from here on.)
+        let start = patches.len();
         // (Byte `b` at `o`, after every patch's bytes: joined to the last
         // patch if it follows it and has room.)
-        let put = |patches: &mut Vec<(u32, u8, [u8; 8])>, o: u32, b: u8| match patches.last_mut() {
+        let put = |patches: &mut Vec<Patch>, o: u32, b: u8| match patches[start..].last_mut() {
             Some((at, n, bytes)) if *at + u32::from(*n) - 1 == o => {
                 bytes[usize::from(*n) - 1] = b;
             }
@@ -2138,7 +2147,7 @@ impl<'a> Image<'a> {
             if streaming && at < end {
                 streaming = false;
                 changed = patches
-                    .drain(..)
+                    .drain(start..)
                     .flat_map(|(o, n, bytes)| {
                         (0..n).map(move |k| (o + u32::from(k), bytes[usize::from(k)]))
                     })
@@ -2177,7 +2186,7 @@ impl<'a> Image<'a> {
                     }
                     end = end.max(o + 1);
                     if streaming {
-                        put(&mut patches, crate::n32(o), field[k]);
+                        put(patches, crate::n32(o), field[k]);
                     } else {
                         changed.push((crate::n32(o), field[k]));
                     }
@@ -2185,7 +2194,7 @@ impl<'a> Image<'a> {
             }
         }
         if streaming {
-            return Patches(patches);
+            return;
         }
         // (By offset, each byte's last value.)
         if !ordered {
@@ -2193,9 +2202,8 @@ impl<'a> Image<'a> {
         }
         // (Runs of changed bytes, up to 8 to a patch.)
         for (o, b) in changed {
-            put(&mut patches, o, b);
+            put(patches, o, b);
         }
-        Patches(patches)
     }
 
     /// The byte ranges of a `.debug$S` section's thread-local records
@@ -3101,12 +3109,12 @@ mod tests {
             (260, 300),
         ];
         for start in [0usize, 5, 30] {
-            let next = std::cell::Cell::new(patches.first_after(start));
+            let next = std::cell::Cell::new(patches.view().first_after(start));
             for &(a, b) in pieces.iter().filter(|p| p.0 >= start) {
                 let mut alone = section[a..b].to_vec();
                 patches.apply(a, &mut alone);
                 let mut in_order = section[a..b].to_vec();
-                patches.apply_in_order(&next, a, &mut in_order);
+                patches.view().apply_in_order(&next, a, &mut in_order);
                 assert_eq!(alone, in_order, "{a}..{b} from {start}");
             }
         }
@@ -3116,9 +3124,29 @@ mod tests {
 /// An input section's relocations as patches ([`Image::relocation_patches`]):
 /// (offset, length, the bytes), by offset, not overlapping.
 #[derive(Clone, Debug, Default)]
-pub struct Patches(Vec<(u32, u8, [u8; 8])>);
+pub struct Patches(Vec<Patch>);
+
+/// A patch: (offset, length, the bytes).
+pub type Patch = (u32, u8, [u8; 8]);
 
 impl Patches {
+    /// The patches, as a list of a section's.
+    pub fn view(&self) -> PatchList<'_> {
+        PatchList(&self.0)
+    }
+
+    /// See [`PatchList::apply`].
+    pub fn apply(&self, from: usize, dst: &mut [u8]) {
+        self.view().apply(from, dst);
+    }
+}
+
+/// A section's patches ([`Patches`], or its run of a list of many
+/// sections').
+#[derive(Clone, Copy, Debug)]
+pub struct PatchList<'a>(pub &'a [Patch]);
+
+impl PatchList<'_> {
     /// Applies the patches to `dst`, a copy of the section's bytes from
     /// `from`.
     pub fn apply(&self, from: usize, dst: &mut [u8]) {

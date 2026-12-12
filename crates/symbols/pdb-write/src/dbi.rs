@@ -374,6 +374,12 @@ pub struct ModuleFiles {
 }
 
 impl ModuleFiles {
+    /// Room for `names` more names, of `bytes` bytes in all.
+    pub fn reserve(&mut self, names: usize, bytes: usize) {
+        self.bytes.reserve(bytes);
+        self.ends.reserve(names);
+    }
+
     /// Adds a name.
     pub fn push(&mut self, name: &[u8]) {
         self.bytes.extend_from_slice(name);

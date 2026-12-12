@@ -1784,7 +1784,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             Arg::Input(path) => c.inputs.push(with_default_extension(path)),
             // (Only a directive may give these: on the command line
             // link.exe doesn't know them, LNK4044; an empty value, LNK1146.)
-            Arg::Option { name, value } if DIRECTIVE_ONLY.contains(&name.as_str()) => {
+            Arg::Option { name, value } if DIRECTIVE_ONLY.contains(&name.as_ref()) => {
                 diags.push(if value.as_deref() == Some("") {
                     Diagnostic::Missing(a.to_string())
                 } else {
@@ -1978,7 +1978,7 @@ pub fn apply_directives(
     ];
     for a in args {
         match a {
-            Arg::Option { name, value } if ALLOWED.contains(&name.as_str()) => {
+            Arg::Option { name, value } if ALLOWED.contains(&name.as_ref()) => {
                 let before = c.exports.len();
                 apply(c, name, value.as_deref(), a, diags);
                 if c.exports.len() > before

@@ -12,8 +12,9 @@ use std::fmt;
 pub enum Arg {
     /// `/name[:value]` (or `-name[:value]`).
     Option {
-        /// The name, in lower case (`out`, `defaultlib`, `opt`).
-        name: String,
+        /// The name, in lower case (`out`, `defaultlib`, `opt`): a
+        /// directive's not copied (see [`COMMON`]).
+        name: std::borrow::Cow<'static, str>,
         /// What follows the first `:`, as written (`/OPT:REF,ICF` has
         /// `REF,ICF`); `None` without a `:`.
         value: Option<String>,
@@ -21,6 +22,41 @@ pub enum Arg {
     /// An input: an object, a library, a `.res`, a `.def` (a word that
     /// isn't an option).
     Input(String),
+}
+
+/// The names objects' directives give most (millions in a link), in lower
+/// case: an option of one names it, not a copy.
+const COMMON: &[&str] = &[
+    "defaultlib",
+    "include",
+    "alternatename",
+    "export",
+    "failifmismatch",
+    "merge",
+    "nodefaultlib",
+    "manifestdependency",
+    "disallowlib",
+    "guardsym",
+    "editandcontinue",
+    "throwingnew",
+    "inferasanlibs",
+    "section",
+    "entry",
+    "subsystem",
+    "stack",
+    "heap",
+    "release",
+    "incremental",
+    "dependentloadflag",
+    "ltcgout",
+];
+
+/// `name` in lower case: one of [`COMMON`], or a copy.
+fn lower_name(name: &str) -> std::borrow::Cow<'static, str> {
+    match COMMON.iter().find(|c| c.eq_ignore_ascii_case(name)) {
+        Some(&c) => std::borrow::Cow::Borrowed(c),
+        None => std::borrow::Cow::Owned(name.to_ascii_lowercase()),
+    }
 }
 
 impl Arg {
@@ -31,11 +67,11 @@ impl Arg {
         };
         match rest.split_once(':') {
             Some((name, value)) => Arg::Option {
-                name: name.to_ascii_lowercase(),
+                name: lower_name(name),
                 value: Some(value.to_owned()),
             },
             None => Arg::Option {
-                name: rest.to_ascii_lowercase(),
+                name: lower_name(rest),
                 value: None,
             },
         }
@@ -71,7 +107,8 @@ pub fn split_words(text: &str) -> Vec<String> {
 /// none copied). `nul_is_space`: NULs read as spaces (a directive
 /// section's, as link.exe reads them).
 fn each_word(text: &str, nul_is_space: bool, mut f: impl FnMut(&str)) {
-    let mut word = String::new();
+    // (Room for the longest word at once, as most texts are short.)
+    let mut word = String::with_capacity(text.len().min(1024));
     // Whether a word has begun (so that `""` is an empty word).
     let mut started = false;
     let mut quoted = false;

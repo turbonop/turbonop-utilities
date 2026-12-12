@@ -148,13 +148,28 @@ fn subsections(data: &[u8]) -> Vec<(u32, std::ops::Range<usize>)> {
 enum ModuleStreamDone {
     Bytes(Vec<u8>),
     Stream(turbonop_pdb_write::module::ModuleStream),
-    /// To be written into the PDB's file where it was placed.
-    Ahead(
-        turbonop_pdb_write::module::ModuleStream,
-        turbonop_pdb_write::msf::Placed,
-    ),
     /// Written into the PDB's file.
     Placed(turbonop_pdb_write::msf::Placed),
+}
+
+/// The modules gathered so far, in order (see `build`'s step 4): what
+/// each gave the PDB.
+struct Gathering {
+    /// The next file whose module is to be gathered.
+    next: usize,
+    names: StringTable,
+    modules: Vec<(ModuleInfo, Option<ModuleStreamDone>)>,
+    module_globals: Vec<crate::incremental::ModuleGlobals>,
+    new_fpo: Vec<u8>,
+    /// By module with a stream: the last PDB's stream, if kept.
+    kept: Vec<Option<u32>>,
+    globals: Vec<Vec<u8>>,
+    gsi_modules: Vec<GsiModule>,
+    unknown: Vec<u16>,
+    /// Streams placed, not yet written (written a megabyte or more at
+    /// once), and their bytes.
+    pending: Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>,
+    pending_bytes: usize,
 }
 
 /// A precompiled header's signature: its `.debug$P` records'
@@ -601,6 +616,7 @@ fn module_built(
     func_type: &(dyn Fn(u32) -> u32 + Sync),
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
+    compact: bool,
 ) -> Built {
     let mut stream = ModuleStream::default();
     let mut strings = Vec::new();
@@ -689,8 +705,11 @@ fn module_built(
         }
     }
     // (Its unused room given back now, on this thread, which builds its
-    // next module in it: the file checksums' subsection still to come.)
-    stream.compact(checksums.len() + 16);
+    // next module in it: the file checksums' subsection still to come.
+    // Not if it is to be written as soon as it is gathered.)
+    if compact {
+        stream.compact(checksums.len() + 16);
+    }
     Built {
         stream,
         strings,
@@ -1945,7 +1964,7 @@ pub fn build(
                 .map(Arc::new)
         })
         .flatten();
-    let mut ahead = file.as_ref().and_then(|f| {
+    let ahead = file.as_ref().and_then(|f| {
         let sink: Arc<dyn turbonop_pdb_write::Sink> = f.clone();
         turbonop_pdb_write::Ahead::new(sink, r.config.pdb_page_size)
     });
@@ -2282,7 +2301,13 @@ pub fn build(
         })
         .filter(crate::incremental::GsiState::worth_updating);
     lap("the last GSI's state read");
-    let built: Vec<Option<Built>> = turbonop_par::map_balanced(&files, 1, |&f| {
+    // 3, 4. Each module built, on every core; and, in order, as soon as it
+    // and those before it are, gathered: its checksums' and file statics'
+    // names put in /names, its source files and globals noted; and, if the
+    // PDB is written as it is made, its stream placed in the file, and
+    // written (with those placed before it, a megabyte or more at once)
+    // and given back: not held until all are built.
+    let build_one = |f: usize| -> Option<Built> {
         let m = module_of[f]?;
         // (A module the same as the last link's: its stream kept, its
         // globals the last link's, its module's number now; if they aren't
@@ -2338,30 +2363,25 @@ pub fn build(
             });
         }
         let d = debug[f].as_ref()?;
-        Some(module_built(d, map_of(f), &func_type, m, &|g| {
-            lookups.wanted(g)
-        }))
-    });
-
-    lap("modules");
-    // 4. File checksums' names into /names (in order), and each module's
-    // source files.
-    // (Each module's stream finished afterwards, all at once: its records
-    // copied into one buffer. Its file names go into `/names` here, in
-    // order.)
-    let mut modules: Vec<(ModuleInfo, Option<ModuleStreamDone>)> = Vec::new();
-    let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
-    let mut new_fpo = Vec::new();
-    // (By module with a stream: the last PDB's stream, if kept.)
-    let mut kept: Vec<Option<u32>> = Vec::new();
-    let mut globals: Vec<Vec<u8>> = Vec::new();
-    let mut gsi_modules: Vec<GsiModule> = Vec::new();
-    let mut unknown = Vec::new();
-    for (f, b) in built.into_iter().enumerate() {
-        let Some(m) = module_of[f] else { continue };
+        Some(module_built(
+            d,
+            map_of(f),
+            &func_type,
+            m,
+            &|g| lookups.wanted(g),
+            ahead.is_none(),
+        ))
+    };
+    let ahead_ref = ahead.as_ref();
+    let gather_one = |g: &mut Gathering,
+                      f: usize,
+                      b: Option<Built>|
+     -> Option<(turbonop_pdb_write::msf::Placed, ModuleStream)> {
+        let ahead = ahead_ref;
+        let Some(m) = module_of[f] else { return None };
         // (A merged module's other objects: in its lead's.)
         if lead[f] != f {
-            continue;
+            return None;
         }
         // (Its names: made at the start, but for an import's.)
         let (module_name, obj_name) = keys[f]
@@ -2379,8 +2399,8 @@ pub fn build(
         };
         let _ = m;
         let Some(mut b) = b else {
-            modules.push((info, None));
-            continue;
+            g.modules.push((info, None));
+            return None;
         };
         // (A copied module's checksums and file statics name `/names`'
         // offsets already, the last PDB's, kept: its files, by them.)
@@ -2404,10 +2424,10 @@ pub fn build(
         }
         finish_module(
             &mut b,
-            &mut names,
+            &mut g.names,
             &mut info.files,
-            &mut new_fpo,
-            &mut unknown,
+            &mut g.new_fpo,
+            &mut g.unknown,
         );
         // (A copied module's globals, as the last link kept them, its
         // module's number now; and each module's kept, for the next.)
@@ -2417,7 +2437,7 @@ pub fn build(
             unchanged = true;
         }
         if incremental {
-            module_globals.push(crate::incremental::ModuleGlobals {
+            g.module_globals.push(crate::incremental::ModuleGlobals {
                 key: globals_key(&info.name, &info.obj),
                 records: if unchanged {
                     Vec::new()
@@ -2429,41 +2449,134 @@ pub fn build(
         }
         // (Each module's globals for the GSI: where they are in the last
         // PDB, or the buffer of them, if any.)
-        let buffer = (!b.stream.globals.is_empty()).then_some(globals.len());
-        gsi_modules.push((
+        let buffer = (!b.stream.globals.is_empty()).then_some(g.globals.len());
+        g.gsi_modules.push((
             globals_key(&info.name, &info.obj),
             m,
             (!b.in_gsi).then_some(buffer),
         ));
         if !b.stream.globals.is_empty() {
-            globals.push(std::mem::take(&mut b.stream.globals));
+            g.globals.push(std::mem::take(&mut b.stream.globals));
         }
         // (A copied module's stream kept as the last PDB has it: its
         // sizes, its stream's number among those kept.)
         if let Some((old, sym, c13)) = b.old {
             info.sym_bytes = sym;
             info.c13_bytes = c13;
-            kept.push(Some(old));
-            modules.push((info, Some(ModuleStreamDone::Bytes(Vec::new()))));
-            continue;
+            g.kept.push(Some(old));
+            g.modules
+                .push((info, Some(ModuleStreamDone::Bytes(Vec::new()))));
+            return None;
         }
         if b.stream.is_empty() {
-            modules.push((info, None));
-            continue;
+            g.modules.push((info, None));
+            return None;
         }
         info.sym_bytes = b.stream.sym_bytes();
         info.c13_bytes = b.stream.c13_bytes();
-        kept.push(None);
-        // (Placed in the file in order, so that it's the same each time.)
-        let done = match ahead.as_mut() {
+        g.kept.push(None);
+        // (Placed in the file in order, so that it's the same each time;
+        // written by the caller.)
+        match ahead {
             Some(a) => {
                 let p = a.place(b.stream.stream_len());
-                ModuleStreamDone::Ahead(b.stream, p)
+                g.modules.push((info, Some(ModuleStreamDone::Placed(p))));
+                Some((p, b.stream))
             }
-            None => ModuleStreamDone::Stream(b.stream),
-        };
-        modules.push((info, Some(done)));
-    }
+            None => {
+                g.modules
+                    .push((info, Some(ModuleStreamDone::Stream(b.stream))));
+                None
+            }
+        }
+    };
+    let gathering = std::sync::Mutex::new(Gathering {
+        next: 0,
+        names,
+        modules: Vec::new(),
+        module_globals: Vec::new(),
+        new_fpo: Vec::new(),
+        kept: Vec::new(),
+        globals: Vec::new(),
+        gsi_modules: Vec::new(),
+        unknown: Vec::new(),
+        pending: Vec::new(),
+        pending_bytes: 0,
+    });
+    // (Each file's module, once built: `Some`.)
+    let slots: Vec<std::sync::Mutex<Option<Option<Built>>>> =
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    let lock = |m| -> std::sync::MutexGuard<'_, _> {
+        std::sync::Mutex::lock(m).unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // (The modules gathered so far, without the lock: whether the next is
+    // built, after the lock is given up.)
+    let gathered = std::sync::atomic::AtomicUsize::new(0);
+    let gather_ready = |last: bool| {
+        loop {
+            let Ok(mut g) = gathering.try_lock() else {
+                return;
+            };
+            while g.next < n {
+                let Some(b) = lock(&slots[g.next]).take() else {
+                    break;
+                };
+                let f = g.next;
+                g.next += 1;
+                if let Some((p, stream)) = gather_one(&mut g, f, b) {
+                    g.pending_bytes += p.len;
+                    g.pending.push((p, stream));
+                }
+            }
+            gathered.store(g.next, std::sync::atomic::Ordering::Release);
+            let write = if g.pending_bytes >= turbonop_pdb_write::PART || (last && g.next == n) {
+                g.pending_bytes = 0;
+                std::mem::take(&mut g.pending)
+            } else {
+                Vec::new()
+            };
+            drop(g);
+            if let Some(a) = ahead_ref
+                && !write.is_empty()
+            {
+                let pieces: Vec<_> = write.iter().map(|(p, st)| (*p, st.pieces())).collect();
+                let streams: Vec<_> = pieces.iter().map(|(p, b)| (*p, &b[..])).collect();
+                a.write_consecutive(&streams);
+            }
+            drop(write);
+            // (Built meanwhile, by a thread that found the lock taken: gathered
+            // now.)
+            let next = gathered.load(std::sync::atomic::Ordering::Acquire);
+            if next >= n || lock(&slots[next]).is_none() {
+                return;
+            }
+        }
+    };
+    turbonop_par::map_balanced(&files, 1, |&f| {
+        let b = build_one(f);
+        *lock(&slots[f]) = Some(b);
+        gather_ready(false);
+    });
+    gather_ready(true);
+    let Gathering {
+        next: gathered_count,
+        mut names,
+        modules,
+        module_globals,
+        mut new_fpo,
+        kept,
+        mut globals,
+        gsi_modules,
+        unknown,
+        pending,
+        pending_bytes: _,
+    } = gathering
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    debug_assert_eq!(gathered_count, n);
+    debug_assert!(pending.is_empty());
+    drop(slots);
+    lap("modules");
     // (The GSI made on a thread of its own from here, while the rest is:
     // its publics' part made already, or being made. The globals given
     // back with it.)
@@ -2477,29 +2590,13 @@ pub fn build(
     });
     let mut modules: Vec<(ModuleInfo, Option<StreamBytes>)> = {
         let mut list = modules;
-        let ahead = ahead.as_ref();
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
-            // (Those placed, one after another, written together, and
-            // their records given back, now.)
-            if let Some(a) = ahead {
-                let placed: Vec<_> = chunk
-                    .iter()
-                    .filter_map(|(_, s)| match s {
-                        Some(ModuleStreamDone::Ahead(st, p)) => Some((*p, st.pieces())),
-                        _ => None,
-                    })
-                    .collect();
-                let streams: Vec<_> = placed.iter().map(|(p, b)| (*p, &b[..])).collect();
-                a.write_consecutive(&streams);
-            }
             for (_, s) in chunk.iter_mut() {
-                *s = match s.take() {
-                    Some(ModuleStreamDone::Stream(st)) => {
-                        Some(ModuleStreamDone::Bytes(st.finish()))
-                    }
-                    Some(ModuleStreamDone::Ahead(_, p)) => Some(ModuleStreamDone::Placed(p)),
-                    other => other,
-                };
+                if let Some(ModuleStreamDone::Stream(st)) =
+                    s.take_if(|s| matches!(s, ModuleStreamDone::Stream(_)))
+                {
+                    *s = Some(ModuleStreamDone::Bytes(st.finish()));
+                }
             }
         });
         list.into_iter()
@@ -2507,7 +2604,6 @@ pub fn build(
                 let bytes = s.map(|s| match s {
                     ModuleStreamDone::Bytes(b) => StreamBytes::Bytes(b),
                     ModuleStreamDone::Stream(st) => StreamBytes::Bytes(st.finish()),
-                    ModuleStreamDone::Ahead(st, _) => StreamBytes::Bytes(st.finish()),
                     ModuleStreamDone::Placed(p) => StreamBytes::Placed(p),
                 });
                 (info, bytes)
@@ -3864,7 +3960,7 @@ pub fn build_patch(
             Types::Source(s) | Types::Server(s) => &merged.maps[s],
             Types::None => &none,
         };
-        let mut b = module_built(&d, map, &func_type, m, &|g| lookups.wanted(g));
+        let mut b = module_built(&d, map, &func_type, m, &|g| lookups.wanted(g), true);
         let mut info = ModuleInfo {
             name,
             obj,

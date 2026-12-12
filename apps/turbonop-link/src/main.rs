@@ -207,7 +207,6 @@ const DONE: &[u8] = b"\x01turbonop_link worker done ";
 fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
-    let _ = turbonop_linker::GIVE_BACK_FREED.set(turbonop_global_alloc::give_back_freed);
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);

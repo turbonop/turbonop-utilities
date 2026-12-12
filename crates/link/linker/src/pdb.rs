@@ -2650,12 +2650,6 @@ pub fn build(
     let mut globals: Vec<Vec<u8>> = Vec::new();
     let mut gsi_modules: Vec<GsiModule> = Vec::new();
     let mut unknown = Vec::new();
-    // (What the steps before left free given back to the system: the
-    // modules', the link's peak, not on top of it.)
-    if let Some(&give_back) = crate::GIVE_BACK_FREED.get() {
-        turbonop_par::on_every_thread(give_back);
-    }
-    lap("freed memory given back");
     let module_writer = ahead.as_ref().map(|a| ModuleWriter::start(a.handle()));
     for batch in files.chunks(MODULE_BATCH) {
         let built = turbonop_par::map_balanced(batch, 1, build);

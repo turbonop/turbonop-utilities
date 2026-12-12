@@ -62,13 +62,6 @@ pub fn say(text: &str) {
     let _ = out.flush();
 }
 
-/// What gives back the memory the program freed and its allocator keeps,
-/// on the thread that calls it (`turbonop_global_alloc::give_back_freed`):
-/// set by the program's `main`, which names its allocator (this library
-/// names none). Run on every thread before the link's peak (the PDB's
-/// modules).
-pub static GIVE_BACK_FREED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
-
 /// Writes a line to the error output (`/TIME`, `/VERBOSE`).
 pub fn tell(line: &str) {
     use std::io::Write;

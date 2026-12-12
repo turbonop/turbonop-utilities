@@ -296,21 +296,12 @@ const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
 #[cfg(not(target_family = "wasm"))]
 const MI_OPTION_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 3;
 
-/// mimalloc's purge delay for batch work: longer than any run, so that
-/// nothing freed is given back of itself, but what is freed is noted, to
-/// be given back at once by [`give_back_freed`]. (A delay of -1 would
-/// make segments that can never be purged at all. Its arenas' delay is
-/// ten times this, within 32 bits.)
-#[cfg(not(target_family = "wasm"))]
-const BATCH_PURGE_DELAY: std::ffi::c_long = 100_000_000;
-
 /// Tunes the allocator for a batch program (one that reads its inputs,
 /// works, writes, and exits), at the start of `main`: freed memory is kept
 /// for reuse rather than returned to the operating system after mimalloc's
-/// purge delay (10 ms), but where [`give_back_freed`] gives it back. A
-/// program that frees and allocates large amounts again and again
-/// otherwise spends much of its time returning pages and faulting them
-/// back in (turbonop-lib's ELF folding: about two fifths of its
+/// purge delay (10 ms). A program that frees and allocates large amounts
+/// again and again otherwise spends much of its time returning pages and
+/// faulting them back in (turbonop-lib's ELF folding: about two fifths of its
 /// CPU time was system time, and `MIMALLOC_PURGE_DELAY=-1` cut that about
 /// fourfold). Not for long-running programs, whose memory would then only
 /// grow to its peak and stay there.
@@ -338,30 +329,12 @@ pub fn for_batch_work() {
         #[allow(unsafe_code)]
         unsafe {
             if purge {
-                libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, BATCH_PURGE_DELAY);
+                libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, -1);
             }
             if eager {
                 libmimalloc_sys::mi_option_set(MI_OPTION_EAGER_COMMIT, 0);
             }
         }
-    }
-}
-
-/// What the program freed and the allocator keeps for reuse (see
-/// [`for_batch_work`]) given back to the system now, but for what it
-/// keeps for each thread's next few allocations: the calling thread's
-/// own, and what the threads gave up together. Run on every thread that
-/// allocates (a thread pool's threads, and the caller's) before a step
-/// whose memory is the program's peak, so that what the steps before it
-/// left free isn't counted in it, nor kept until the end. (What is given
-/// back and used again is faulted in again.)
-pub fn give_back_freed() {
-    // SAFETY: `mi_collect` frees and purges the calling thread's heap's
-    // and the program's free memory; any thread may call it.
-    #[cfg(not(target_family = "wasm"))]
-    #[allow(unsafe_code)]
-    unsafe {
-        libmimalloc_sys::mi_collect(true);
     }
 }
 
@@ -373,8 +346,7 @@ static ALLOCATOR: turbonop_alloc::Cached<std::alloc::System> =
 #[cfg(test)]
 mod tests {
     /// Option 15 is the purge delay (its default is 10 ms), tuning for
-    /// batch work sets it past any run, and allocation still works after
-    /// it, and after what was freed is given back.
+    /// batch work sets it to -1, and allocation still works after it.
     #[test]
     #[cfg(not(target_family = "wasm"))]
     fn batch_tuning() {
@@ -382,25 +354,18 @@ mod tests {
         #[allow(unsafe_code)]
         let get = || unsafe { libmimalloc_sys::mi_option_get(super::MI_OPTION_PURGE_DELAY) };
         let before = get();
-        assert!(
-            before == 10 || before == super::BATCH_PURGE_DELAY,
-            "{before}"
-        );
+        assert!(before == 10 || before == -1, "{before}");
         // SAFETY: as above.
         #[allow(unsafe_code)]
         let eager = || unsafe { libmimalloc_sys::mi_option_get(super::MI_OPTION_EAGER_COMMIT) };
         let e = eager();
         assert!(e == 1 || e == 0, "{e}");
         super::for_batch_work();
-        assert_eq!(get(), super::BATCH_PURGE_DELAY);
+        assert_eq!(get(), -1);
         assert_eq!(eager(), 0);
         let v = vec![7u8; 1 << 20];
         drop(v);
         let w = vec![9u8; 1 << 20];
-        assert_eq!(w[12_345], 9);
-        super::give_back_freed();
-        let x = vec![3u8; 1 << 20];
-        assert_eq!(x[54_321], 3);
         assert_eq!(w[12_345], 9);
     }
 

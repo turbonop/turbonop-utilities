@@ -286,6 +286,29 @@ impl ModuleStream {
         self.symbols.len() <= 4 && self.c13.is_empty()
     }
 
+    /// Gives back the room the symbols and globals were made with but
+    /// don't use (the symbols made room for every record, and the globals
+    /// among them leave): each copied into a buffer of its size, the
+    /// symbols' with room for the C13 subsections and `more` bytes of
+    /// those still to be added, so that [`ModuleStream::finish`] needn't
+    /// grow it. A module's buffers are made for its input's records; while
+    /// all of a link's modules wait to be finished, their unused room
+    /// would stay (on chrome.dll, 1.3 GB of the symbols' 3.6 and 0.45 GB
+    /// of the globals' 1.1).
+    pub fn compact(&mut self, more: usize) {
+        let want = self.symbols.len() + self.c13.len() + more + 4;
+        // (Copied only if it gives back more than an eighth.)
+        if self.symbols.capacity() > want + want / 8 {
+            let mut s = Vec::with_capacity(want);
+            s.extend_from_slice(&self.symbols);
+            self.symbols = s;
+        }
+        let n = self.globals.len();
+        if self.globals.capacity() > n + n / 8 {
+            self.globals = self.globals.as_slice().to_vec();
+        }
+    }
+
     /// The symbols' size, with the signature (`SymByteSize`).
     pub fn sym_bytes(&self) -> u32 {
         self.next()

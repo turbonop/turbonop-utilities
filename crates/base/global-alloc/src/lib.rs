@@ -51,20 +51,24 @@ pub struct Counting;
 #[allow(unsafe_code)]
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
-        count(l.size() as isize);
-        unsafe { mimalloc::MiMalloc.alloc(l) }
+        let p = unsafe { mimalloc::MiMalloc.alloc(l) };
+        count(unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize);
+        p
     }
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
-        count(l.size() as isize);
-        unsafe { mimalloc::MiMalloc.alloc_zeroed(l) }
+        let p = unsafe { mimalloc::MiMalloc.alloc_zeroed(l) };
+        count(unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize);
+        p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
-        count(-(l.size() as isize));
+        count(-(unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize));
         unsafe { mimalloc::MiMalloc.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
-        count(n as isize - l.size() as isize);
-        unsafe { mimalloc::MiMalloc.realloc(p, l, n) }
+        let old = unsafe { libmimalloc_sys::mi_usable_size(p.cast()) } as isize;
+        let q = unsafe { mimalloc::MiMalloc.realloc(p, l, n) };
+        count(unsafe { libmimalloc_sys::mi_usable_size(q.cast()) } as isize - old);
+        q
     }
 }
 

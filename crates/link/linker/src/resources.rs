@@ -65,16 +65,20 @@ pub fn parse_res(data: &'static [u8]) -> Result<Vec<Resource>, String> {
         }
         Ok(Id::Name(s))
     };
-    while at + 8 <= data.len() {
+    while at < data.len() {
         let size = u32_at(at)? as usize;
-        let header = u32_at(at + 4)? as usize;
+        // (The header's size: nothing but 0 matters, as cvtres reads it.
+        // The data is after what the header holds, whatever it says.)
+        if u32_at(at + 4)? == 0 {
+            return Err("a resource without a header".to_owned());
+        }
         let mut o = at + 8;
         let ty = id_at(&mut o)?;
         let name = id_at(&mut o)?;
         o = (o + 3) & !3;
         // DataVersion, MemoryFlags, LanguageId, Version, Characteristics.
         let language = u16_at(o + 6)?;
-        let start = at + header;
+        let start = o + 16;
         let body = data
             .get(start..start + size)
             .ok_or("a resource's data past the end")?;
@@ -380,6 +384,40 @@ mod tests {
         Id::Name(s.encode_utf16().collect())
     }
 
+    /// A file cut short, or an entry that says it has no header, is an
+    /// error (and ends: each entry moves on); the header's size otherwise
+    /// means nothing, as cvtres 14.52 reads it.
+    #[test]
+    fn damaged_res_files_are_refused() {
+        let parse = |data: &[u8]| parse_res(Box::leak(data.to_vec().into_boxed_slice()));
+        let mut good = Vec::new();
+        entry(&mut good, &Id::Number(0), &Id::Number(0), 0, b"");
+        let first = good.len();
+        entry(&mut good, &Id::Number(10), &Id::Number(1), 0x409, b"abcd");
+        let resources = parse(&good).unwrap();
+        assert_eq!(resources.len(), 1);
+        // Cut anywhere but between the two.
+        for n in (1..good.len()).filter(|&n| n != first) {
+            assert!(parse(&good[..n]).is_err(), "its first {n} bytes");
+        }
+        // No header: zeros after it, few or many.
+        for zeros in [8, 12, 64] {
+            let data = [&good[..], &vec![0; zeros]].concat();
+            assert!(parse(&data).is_err(), "{zeros} zeros after it");
+        }
+        let with = |at: usize, v: u32| {
+            let mut data = good.clone();
+            data[first + at..first + at + 4].copy_from_slice(&v.to_le_bytes());
+            parse(&data)
+        };
+        for header in [8, 28, 36, u32::MAX] {
+            assert_eq!(with(4, header).unwrap(), resources, "header {header}");
+        }
+        for size in [5, 400, 0xFFFF_FFF0, u32::MAX] {
+            assert!(with(0, size).is_err(), "size {size:#x}");
+        }
+    }
+
     #[test]
     fn res_files_to_a_tree() {
         let mut res = Vec::new();
@@ -424,6 +462,5 @@ mod tests {
         let mut twice = parsed.clone();
         twice.push(parsed[0].clone());
         assert!(plan(twice).is_err());
-        assert!(parse_res(b"\x10\0\0\0").is_ok());
     }
 }

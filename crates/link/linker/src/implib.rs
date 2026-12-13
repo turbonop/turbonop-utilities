@@ -359,7 +359,7 @@ pub fn write(
     is64: bool,
     exports: &[Export],
     hints: &[u16],
-    ordinals_given: &[String],
+    ordinals_given: &turbonop_hash::Set<&str>,
 ) -> Vec<u8> {
     let mut members = vec![
         descriptor(dll, machine),
@@ -377,9 +377,7 @@ pub fn write(
         .collect();
     // (A SHA-256 each: on every core, for a DLL of many exports.)
     let built = turbonop_par::map(&imports, 256, |&(e, h)| {
-        let given = ordinals_given
-            .iter()
-            .any(|n| n == crate::exports::exported_name(e));
+        let given = ordinals_given.contains(crate::exports::exported_name(e));
         let mut m = short_import(dll, machine, e, h, given);
         stamp(&mut m.data, 8);
         m
@@ -536,7 +534,7 @@ mod tests {
             true,
             &[f, d, p],
             &[0, 1, 2],
-            &[],
+            &turbonop_hash::Set::default(),
         );
         let a = Archive::parse(&lib).unwrap();
         let mut names: Vec<String> = a

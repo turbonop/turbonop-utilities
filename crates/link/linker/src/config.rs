@@ -637,8 +637,13 @@ pub struct Config {
     pub integrity_check: bool,
     /// `/STACK`: reserve, commit.
     pub stack: (u64, Option<u64>),
+    /// Whether `/STACK` was given: a `.def`'s `STACKSIZE` then counts for
+    /// nothing.
+    pub stack_given: bool,
     /// `/HEAP`: reserve, commit.
     pub heap: (u64, Option<u64>),
+    /// Whether `/HEAP` was given (a `.def`'s `HEAPSIZE` then for nothing).
+    pub heap_given: bool,
     /// `/ALIGN`: section alignment.
     pub align: Option<u32>,
     /// `/FILEALIGN`.
@@ -889,7 +894,9 @@ impl Default for Config {
             allow_isolation: true,
             integrity_check: false,
             stack: (0x10_0000, None),
+            stack_given: false,
             heap: (0x10_0000, None),
+            heap_given: false,
             align: None,
             file_align: None,
             lib_paths: Vec::new(),
@@ -2235,11 +2242,12 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             if more {
                 extra(d);
             }
-            let sizes = if name == "stack" {
-                &mut c.stack
+            let (sizes, given) = if name == "stack" {
+                (&mut c.stack, &mut c.stack_given)
             } else {
-                &mut c.heap
+                (&mut c.heap, &mut c.heap_given)
             };
+            *given = true;
             let reserve = reserve.unwrap_or(sizes.0);
             if commit.is_some_and(|commit| commit > reserve) {
                 return d.push(Diagnostic::Fatal(

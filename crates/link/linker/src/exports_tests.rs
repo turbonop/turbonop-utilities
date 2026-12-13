@@ -277,3 +277,37 @@ fn directory() {
     assert_eq!(&out[name0 as usize..name0 as usize + 6], b"a_func");
     assert_eq!(out.len(), d.size as usize);
 }
+
+/// What the command line says of the stack and the heap, the `.def` says
+/// nothing more of: not the reserve, nor a commit it left out.
+#[test]
+fn the_command_lines_sizes_win() {
+    let (d, _) = def("STACKSIZE 0x300000,0x3000\nHEAPSIZE 0x500000,0x5000\n");
+    let sizes = |words: &[&str]| {
+        let words = words.iter().map(|w| (*w).to_owned());
+        let args = crate::args::command_line(words, None, None, &|p| std::fs::read(p)).unwrap();
+        let mut c = crate::config::parse(&args, &mut Vec::new());
+        apply_def(&mut c, &d);
+        (c.stack, c.heap)
+    };
+    let (stack, heap) = ((0x30_0000, Some(0x3000)), (0x50_0000, Some(0x5000)));
+    assert_eq!(sizes(&[]), (stack, heap));
+    assert_eq!(sizes(&["/STACK:0x200000"]), ((0x20_0000, None), heap));
+    // (The default, given.)
+    assert_eq!(sizes(&["/STACK:0x100000"]), ((0x10_0000, None), heap));
+    assert_eq!(
+        sizes(&["/HEAP:0x200000,0x2000"]),
+        (stack, (0x20_0000, Some(0x2000)))
+    );
+}
+
+#[test]
+fn more_exports_than_ordinals_are_too_many() {
+    let exports = |n: usize| -> Vec<Export> {
+        (0..n)
+            .map(|i| Export::parse(&format!("e{i}")).unwrap())
+            .collect()
+    };
+    assert_eq!(finish(&exports(65_535), &[]).unwrap().len(), 65_535);
+    assert_eq!(finish(&exports(65_536), &[]).unwrap_err().code, 1189);
+}

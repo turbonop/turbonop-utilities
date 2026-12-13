@@ -10,7 +10,7 @@ use turbonop_hash::Map;
 use crate::config::{Config, Debug, Machine, Subsystem};
 use crate::layout::{ChunkKind, Layout, align_up};
 use crate::object::{SymbolKind, scn};
-use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic};
+use crate::resolve::{Def, FileKind, LinkError, NONE, Resolved, Synthetic};
 
 /// Where a symbol is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,69 @@ pub struct Relocator {
     pub tls: Option<(u32, u32)>,
     /// The relocation types the image's objects have (x64's or ARM64's).
     pub types: Types,
+    /// Whether the image is always at `base` (`/FIXED`).
+    pub fixed: bool,
+    /// Whether the image may be past the first 2 GB (a 64-bit one not
+    /// `/LARGEADDRESSAWARE:NO`).
+    pub large_addresses: bool,
+}
+
+/// Why link.exe refuses a relocation ([`Relocator::refused`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// One relative to the image, to an absolute symbol, which doesn't
+    /// move with it (LNK2016).
+    AbsoluteTarget,
+    /// A 32-bit address, in an image that may be past the first 2 GB
+    /// (LNK2017).
+    LargeAddress,
+}
+
+/// Something wrong with a chunk written.
+struct Problem {
+    /// The object's section it is in, (file, section), the last file
+    /// first; none for what the linker makes itself.
+    place: Option<(std::cmp::Reverse<u32>, u32)>,
+    error: LinkError,
+}
+
+impl Problem {
+    /// One in what the linker makes itself.
+    fn of_link(message: String) -> Problem {
+        Problem {
+            place: None,
+            error: LinkError::error(0, message),
+        }
+    }
+}
+
+/// link.exe's number and text for a relocation it refuses: `kind`'s, to
+/// `symbol`, in its object's section `section` (1-based).
+fn refusal(why: Refused, types: Types, kind: u16, symbol: &str, section: u32) -> (u32, String) {
+    let (machine, kind) = match types {
+        Types::I386 => (turbonop_coff::Machine::I386, kind),
+        // (REL32_1 to REL32_5: by REL32's name.)
+        Types::Amd64 if (amd64::REL32..=amd64::REL32_5).contains(&kind) => {
+            (turbonop_coff::Machine::AMD64, amd64::REL32)
+        }
+        Types::Amd64 => (turbonop_coff::Machine::AMD64, kind),
+        Types::Arm => (turbonop_coff::Machine::ARMNT, kind),
+        Types::Arm64 => (turbonop_coff::Machine::ARM64, kind),
+    };
+    let name = turbonop_coff::relocation::name(machine, kind).unwrap_or("unknown");
+    match why {
+        Refused::AbsoluteTarget => (
+            2016,
+            format!(
+                "absolute symbol '{symbol}' used as target of {name} relocation in section \
+                 {section:#x}"
+            ),
+        ),
+        Refused::LargeAddress => (
+            2017,
+            format!("'{name}' relocation to '{symbol}' invalid without /LARGEADDRESSAWARE:NO"),
+        ),
+    }
 }
 
 /// An ARM64 branch's offset in its piece of code, relocation type and
@@ -53,6 +116,48 @@ struct FixupTypes {
 }
 
 impl Relocator {
+    /// Why link.exe 14.52 refuses a relocation of type `kind` to `target`,
+    /// if it does. (At a fixed base, the distance to an absolute symbol is
+    /// taken as known, and an address below 2 GB as one that fits.)
+    pub fn refused(&self, kind: u16, target: Target) -> Option<Refused> {
+        /// Where a 32-bit address, sign-extended, stops being itself.
+        const TWO_GB: u64 = 1 << 31;
+        match target {
+            Target::Rva(r) => (kind == amd64::ADDR32
+                && self.types == Types::Amd64
+                && self.large_addresses
+                && !(self.fixed && self.base + u64::from(r) < TWO_GB))
+                .then_some(Refused::LargeAddress),
+            Target::Absolute(_) => match self.types {
+                Types::Amd64 => match kind {
+                    amd64::ADDR32NB | amd64::SECREL | amd64::SECREL7 => true,
+                    amd64::REL32..=amd64::REL32_5 => !self.fixed,
+                    _ => false,
+                },
+                Types::I386 => match kind {
+                    i386::DIR32NB | i386::SECREL | i386::SECREL7 => true,
+                    i386::REL32 => !self.fixed,
+                    _ => false,
+                },
+                Types::Arm64 => matches!(
+                    kind,
+                    arm64::ADDR32NB
+                        | arm64::REL32
+                        | arm64::BRANCH26
+                        | arm64::BRANCH19
+                        | arm64::BRANCH14
+                        | arm64::SECREL
+                        | arm64::SECREL_LOW12A
+                        | arm64::SECREL_HIGH12A
+                        | arm64::SECREL_LOW12L
+                ),
+                Types::Arm => false,
+            }
+            .then_some(Refused::AbsoluteTarget),
+            Target::None => None,
+        }
+    }
+
     /// Applies one relocation at `at` in `out` (a chunk at `rva`).
     pub fn relocate(
         &self,
@@ -135,7 +240,13 @@ impl Relocator {
             amd64::REL32..=amd64::REL32_5 => {
                 let k = u64::from(kind - amd64::REL32);
                 let from = u64::from(place) + 4 + k;
-                add32(field, rva_of(s).wrapping_sub(from));
+                // (An absolute symbol's value is taken as an RVA, as
+                // link.exe takes it.)
+                let to = match s {
+                    Target::Absolute(v) => v,
+                    s => rva_of(s),
+                };
+                add32(field, to.wrapping_sub(from));
             }
             amd64::SECTION => {
                 // An absolute symbol's section is the one after the last
@@ -490,6 +601,9 @@ impl<'a> Image<'a> {
             sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
             tls,
             types: r.config.target_machine().relocation_types(),
+            fixed: r.config.fixed(),
+            large_addresses: r.config.target_machine().is_64()
+                && r.config.large_address_aware != Some(false),
         };
         Image {
             r,
@@ -1661,9 +1775,9 @@ impl<'a> Image<'a> {
 
     /// Writes chunk `c` into `out` (its bytes in the output); returns
     /// what went wrong, if anything.
-    fn chunk(&self, c: u32, out: &mut [u8]) -> Vec<String> {
+    fn chunk(&self, c: u32, out: &mut [u8]) -> Vec<Problem> {
         let chunk = &self.l.chunks[c as usize];
-        let mut problems = Vec::new();
+        let mut problems: Vec<Problem> = Vec::new();
         match chunk.kind {
             ChunkKind::Input(f, s) => {
                 let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
@@ -1703,19 +1817,38 @@ impl<'a> Image<'a> {
                         }
                         t => t,
                     };
-                    if let Err(m) = self.relocate(out, at, kind, target, chunk.rva) {
-                        // (Which symbol, from which section.)
-                        let symbol = object
+                    // (Which symbol, for a message.)
+                    let symbol = || {
+                        object
                             .symbols
                             .get(rel.symbol_table_index.get() as usize)
                             .map_or_else(String::new, |s| {
                                 String::from_utf8_lossy(s.name(object)).into_owned()
-                            });
-                        problems.push(format!(
-                            "{}: {m} ({symbol}, from {})",
-                            self.r.files[f as usize].name,
-                            String::from_utf8_lossy(name)
-                        ));
+                            })
+                    };
+                    let mut problem = |code: u32, message: String| {
+                        problems.push(Problem {
+                            place: Some((std::cmp::Reverse(f), s)),
+                            error: LinkError {
+                                code,
+                                message,
+                                warning: code != 0 && self.r.config.force_unresolved,
+                                source: Some(self.r.files[f as usize].name.clone()),
+                            },
+                        });
+                    };
+                    let refused = self.relocator.refused(kind, target);
+                    if let Some(why) = refused {
+                        let (code, message) =
+                            refusal(why, self.relocator.types, kind, &symbol(), s + 1);
+                        problem(code, message);
+                    }
+                    // (A branch refused is out of reach too: said once.)
+                    if let Err(m) = self.relocate(out, at, kind, target, chunk.rva)
+                        && !(refused.is_some() && self.arm64())
+                    {
+                        let from = String::from_utf8_lossy(name);
+                        problem(0, format!("{m} ({}, from {from})", symbol()));
                     }
                 }
             }
@@ -1946,7 +2079,9 @@ impl<'a> Image<'a> {
                             .copy_from_slice(&i32::try_from(rel).unwrap_or(0).to_le_bytes());
                     }
                     _ => {
-                        problems.push("___delayLoadHelper2@8 is not defined (delayimp.lib)".into());
+                        problems.push(Problem::of_link(
+                            "___delayLoadHelper2@8 is not defined (delayimp.lib)".into(),
+                        ));
                     }
                 }
             }
@@ -1964,7 +2099,9 @@ impl<'a> Image<'a> {
                         .get(self.r.config.target_machine().delay_load_helper())
                         .map_or(Target::None, |g| self.global(g));
                     if helper == Target::None {
-                        problems.push("__delayLoadHelper2 is not defined (delayimp.lib)".into());
+                        problems.push(Problem::of_link(
+                            "__delayLoadHelper2 is not defined (delayimp.lib)".into(),
+                        ));
                     }
                     let to = Target::Rva(descriptor);
                     for (at, kind, to) in [
@@ -1973,7 +2110,7 @@ impl<'a> Image<'a> {
                         (AT + 8, arm64::BRANCH26, helper),
                     ] {
                         if let Err(m) = self.relocate(out, at, kind, to, chunk.rva) {
-                            problems.push(m);
+                            problems.push(Problem::of_link(m));
                         }
                     }
                     return problems;
@@ -1987,7 +2124,9 @@ impl<'a> Image<'a> {
                 let helper = match helper {
                     Some(Target::Rva(h)) => h,
                     _ => {
-                        problems.push("__delayLoadHelper2 is not defined (delayimp.lib)".into());
+                        problems.push(Problem::of_link(
+                            "__delayLoadHelper2 is not defined (delayimp.lib)".into(),
+                        ));
                         0
                     }
                 };
@@ -2034,7 +2173,7 @@ impl<'a> Image<'a> {
                     (8, arm64::BRANCH26, tail),
                 ] {
                     if let Err(m) = self.relocate(out, at, kind, to, chunk.rva) {
-                        problems.push(m);
+                        problems.push(Problem::of_link(m));
                     }
                 }
             }
@@ -2206,6 +2345,11 @@ impl<'a> Image<'a> {
                 .groups
                 .iter()
                 .map(|(_, chunks)| {
+                    // (For one that isn't, the padding after its place is
+                    // the one's before it.)
+                    if !crate::layout::group_is_there(&self.l.chunks, chunks) {
+                        return None;
+                    }
                     let first = chunks.first().and_then(|c| self.l.group_starts.get(c));
                     first
                         .copied()
@@ -2214,8 +2358,9 @@ impl<'a> Image<'a> {
                 .collect();
             let end = s.rva + s.virtual_size;
             for (i, (name, _)) in s.groups.iter().enumerate() {
-                // An empty group starts where the next one with contents does.
-                let start = starts[i..].iter().flatten().next().copied().unwrap_or(end);
+                let Some(start) = starts[i] else {
+                    continue;
+                };
                 let next = starts[i + 1..]
                     .iter()
                     .flatten()
@@ -2499,7 +2644,7 @@ impl<'a> Image<'a> {
     }
 
     /// Writes the whole image.
-    pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<String>) {
+    pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<LinkError>) {
         let mut out = vec![0u8; self.l.file_size as usize];
         self.headers(&mut out, entry);
 
@@ -2572,7 +2717,13 @@ impl<'a> Image<'a> {
         let mut problems = problems
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        problems.sort();
+        // (The objects' the last object first, as link.exe says them, each
+        // one's in its sections' order; stable: a section's are in order.)
+        problems.sort_by(|a, b| {
+            let message = |p: &Problem| p.place.is_none().then(|| p.error.message.clone());
+            (a.place, message(a)).cmp(&(b.place, message(b)))
+        });
+        let problems = problems.into_iter().map(|p| p.error).collect();
         drop(parts);
         // ARM64's range-extension thunks, in their rooms.
         for (at, words) in self.range_thunk_words() {
@@ -3235,6 +3386,103 @@ mod tests {
         out.extend_from_slice(&u32::try_from(symbols.len()).unwrap().to_le_bytes());
         out.extend_from_slice(&symbols);
         out
+    }
+
+    /// What link.exe 14.52 refuses, as links of each relocation to a datum
+    /// and to an absolute symbol showed it.
+    #[test]
+    fn relocations_are_refused_as_link_exe_refuses_them() {
+        let image = |types, base, fixed, large_addresses| Relocator {
+            base,
+            sections: Vec::new(),
+            tls: None,
+            types,
+            fixed,
+            large_addresses,
+        };
+        let data = Target::Rva(0x3000);
+        let absolute = Target::Absolute(0x1234);
+        let refused = |r: &Relocator, kinds: &[u16], target, why| {
+            for &kind in kinds {
+                assert_eq!(r.refused(kind, target), why, "{:?} {kind:#x}", r.types);
+            }
+        };
+        let (no, large) = (None, Some(Refused::LargeAddress));
+        let not_absolute = Some(Refused::AbsoluteTarget);
+
+        // x64's ADDR32 to what is in the image: only below 2 GB.
+        let x64 = |base, fixed, large| image(Types::Amd64, base, fixed, large);
+        for (base, fixed, large_addresses, why) in [
+            (0x1_4000_0000, false, true, large),
+            (0x1_4000_0000, true, true, large),
+            (0x1_0000, false, true, large),
+            (0x1_0000, true, true, no),
+            (0x7FFF_0000, true, true, no),
+            (0x8000_0000, true, true, large),
+            (0x40_0000, false, false, no),
+        ] {
+            let r = x64(base, fixed, large_addresses);
+            refused(&r, &[amd64::ADDR32], data, why);
+            refused(&r, &[amd64::ADDR32, amd64::ADDR64], absolute, no);
+        }
+        let others = [
+            amd64::ADDR64,
+            amd64::ADDR32NB,
+            amd64::REL32,
+            amd64::REL32_5,
+            amd64::SECREL,
+            amd64::SECTION,
+        ];
+        let r = x64(0x1_4000_0000, false, true);
+        refused(&r, &others, data, no);
+        refused(&r, &others, Target::None, no);
+
+        // To an absolute symbol: none relative to the image, but REL32 at
+        // a fixed base.
+        let always = [amd64::ADDR32NB, amd64::SECREL, amd64::SECREL7];
+        let relative = [amd64::REL32, amd64::REL32_4, amd64::REL32_5];
+        refused(&r, &always, absolute, not_absolute);
+        refused(&r, &relative, absolute, not_absolute);
+        refused(&r, &[amd64::SECTION], absolute, no);
+        let r = x64(0x1_4000_0000, true, true);
+        refused(&r, &always, absolute, not_absolute);
+        refused(&r, &relative, absolute, no);
+
+        let r = image(Types::I386, 0x40_0000, false, false);
+        refused(&r, &[i386::DIR32, i386::REL32], data, no);
+        refused(&r, &[i386::DIR32, i386::SECTION], absolute, no);
+        refused(
+            &r,
+            &[i386::DIR32NB, i386::REL32, i386::SECREL, i386::SECREL7],
+            absolute,
+            not_absolute,
+        );
+        let r = image(Types::I386, 0x40_0000, true, false);
+        refused(&r, &[i386::REL32], absolute, no);
+        refused(&r, &[i386::DIR32NB], absolute, not_absolute);
+
+        let r = image(Types::Arm64, 0x1_4000_0000, false, true);
+        let moving = [
+            arm64::ADDR32NB,
+            arm64::REL32,
+            arm64::BRANCH26,
+            arm64::BRANCH19,
+            arm64::BRANCH14,
+            arm64::SECREL,
+            arm64::SECREL_LOW12A,
+            arm64::SECREL_LOW12L,
+        ];
+        refused(&r, &moving, data, no);
+        refused(&r, &moving, absolute, not_absolute);
+        let kept = [
+            arm64::ADDR64,
+            arm64::ADDR32,
+            arm64::REL21,
+            arm64::PAGEOFFSET_12A,
+            arm64::SECTION,
+        ];
+        refused(&r, &kept, data, no);
+        refused(&r, &kept, absolute, no);
     }
 
     #[test]

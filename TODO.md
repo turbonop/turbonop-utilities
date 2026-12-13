@@ -2585,6 +2585,19 @@ same but for the PDB's GUID, age, and name.
   - **Not written:** `/LinkInfo`, `/TMCache`, `/UDTSRCLINEUNDONE`; x86
     FPO (only `FRAMEDATA`); incremental PDBs; page sizes over 4 KB (a PDB
     whose directory needs more than one block's list).
+- **Large pages, as an option:** link with large (2 MB) pages for the
+  linker's own memory, where page faults are a fifth to a third of a large
+  link's CPU time (docs/turbonop-link-speed.md). Off unless asked for
+  (`/TURBONOP:large-pages`, say; radlink's is `/rad_large_pages`): it
+  needs the lock-memory privilege (`SeLockMemoryPrivilege`), which
+  accounts don't have by default. Without the privilege, or the pages, a
+  message and ordinary pages, not a failed link. radlink's README claims
+  25% off the link, and warns that large pages fragment a machine's memory
+  until it is restarted: measure both, over many links in a row.
+- **radlink, measured again:** chrome.dll with `/DEBUG` took it 191 s on
+  the 16-core benchmark machine (one run, 2026-12-11, about 5 cores busy),
+  far from what its authors show for 64 cores. Find out whether the run
+  was at fault: several runs, `/rad_workers`, large pages, a profile.
 - **lld's COFF tests** ([the results](docs/turbonop-link-lldtests.md),
   `apps/turbonop-link-lldtests`): the images that differ, compared with
   link.exe's; `/GUARD:NOLONGJMP` (no longjmp table; not supported yet);

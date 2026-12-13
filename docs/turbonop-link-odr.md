@@ -14,7 +14,7 @@ reports.
 information by name. Each named type whose records differ between modules
 is one finding: the type's name, then each module (and the header and line
 its `LF_UDT_SRC_LINE` gives), and a summary warning at the end, `LINK :
-warning LNK4262: 13 instances of type mismatch`. The link isn't affected.
+warning LNK4262: 13 disagreements between types`. The link isn't affected.
 `/ODRIGNORESAMESIZE` leaves out a type whose definitions have the same size.
 
 On a three-object test program (with `struct S { int a; int b; }` in two
@@ -112,8 +112,8 @@ LINK : warning LNK4xxx: 'S' (struct) has 2 layouts:
   16 bytes { int a @0; char c @4; long long b @8 } in o2.obj (o2.cpp line 1)
 ```
 
-The summary at the end keeps link.exe's form: `LNK4262: n instances of
-type mismatch`, plus one line counting code and data findings.
+The summary at the end keeps link.exe's number: `LNK4262: n disagreements
+between types`, plus one line counting code and data findings.
 
 The options:
 

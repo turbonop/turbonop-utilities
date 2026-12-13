@@ -98,11 +98,7 @@ fn run(argv: Vec<String>) -> i32 {
     for d in &diags {
         match d {
             config::Diagnostic::Unknown(o) => {
-                say(&error(
-                    4044,
-                    true,
-                    format!("unrecognized option '{o}'; ignored"),
-                ));
+                say(&error(4044, true, format!("unknown option '{o}', skipped")));
                 // (`/WX` making it an error: the link goes no further.)
                 if config.treats_as_error(4044) {
                     let e = turbonop_linker::link::warning_as_error(
@@ -127,7 +123,7 @@ fn run(argv: Vec<String>) -> i32 {
                 say(&error(
                     1146,
                     false,
-                    format!("no argument specified with option '{o}'"),
+                    format!("a value is missing for option '{o}'"),
                 ));
                 failed.get_or_insert(1146);
             }

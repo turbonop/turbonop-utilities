@@ -169,14 +169,12 @@ fn checked_names(config: &Config) -> Option<LinkError> {
             let bad = if a.contains('$') { a } else { b };
             return Some(fatal(
                 1184,
-                format!(
-                    "invalid section name '{bad}' specified in option or directive 'MERGE:{a}={b}'"
-                ),
+                format!("'{bad}' can't name a section, in 'MERGE:{a}={b}'"),
             ));
         }
         for n in [a, b] {
             if UNMERGEABLE.contains(&n.as_str()) {
-                return Some(fatal(1272, format!("cannot merge '{n}' with any section")));
+                return Some(fatal(1272, format!("section '{n}' can't be merged")));
             }
         }
     }
@@ -259,7 +257,7 @@ pub fn plan(r: &Resolved) -> Plan {
                     plan.diagnostics.push(warning(
                         4254,
                         format!(
-                            "section '{}' ({fc:08X}) merged into '{}' ({tc:08X}) with different attributes",
+                            "merging section '{}' ({fc:08X}) into '{}' ({tc:08X}), whose attributes it takes",
                             String::from_utf8_lossy(&a),
                             String::from_utf8_lossy(&b)
                         ),
@@ -279,7 +277,7 @@ pub fn plan(r: &Resolved) -> Plan {
                 plan.diagnostics.push(warning(
                     4253,
                     format!(
-                        "section '{}' not merged into '{}';  already merged into '{name}'",
+                        "section '{}' isn't merged into '{}': an earlier /MERGE took it to '{name}'",
                         String::from_utf8_lossy(&a),
                         String::from_utf8_lossy(&b)
                     ),
@@ -307,7 +305,7 @@ pub fn plan(r: &Resolved) -> Plan {
                 plan.diagnostics.push(fatal(
                     1145,
                     format!(
-                        "/MERGE created circular link for section '{}'",
+                        "the /MERGE options go round in a circle at section '{}'",
                         String::from_utf8_lossy(&a)
                     ),
                 ));
@@ -361,7 +359,7 @@ pub fn plan(r: &Resolved) -> Plan {
                 plan.diagnostics.push(fatal(
                     1145,
                     format!(
-                        "/MERGE created circular link for section '{}'",
+                        "the /MERGE options go round in a circle at section '{}'",
                         String::from_utf8_lossy(&name_of(&names, from))
                     ),
                 ));

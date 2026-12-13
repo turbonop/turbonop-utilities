@@ -127,7 +127,7 @@ pub fn parse(flavor: Flavor, words: &[String]) -> Result<(Options, Vec<Diag>), D
             match flavor {
                 Flavor::Lib => diags.push(Diag::warning(
                     4044,
-                    format!("unrecognized option '{word}'; ignored"),
+                    format!("unknown option '{word}', skipped"),
                 )),
                 Flavor::LlvmLib if word.starts_with('/') => o.inputs.push(word.clone()),
                 Flavor::LlvmLib => diags.push(Diag::llvm(
@@ -154,7 +154,7 @@ fn lib_option(
             Some(v) if !v.is_empty() => Ok(v.to_string()),
             _ => Err(Diag::fatal(
                 1146,
-                format!("no argument specified with option '{word}'"),
+                format!("a value is missing for option '{word}'"),
             )),
         }
     };
@@ -164,7 +164,7 @@ fn lib_option(
         if value.is_some() {
             diags.push(Diag::warning(
                 4056,
-                format!("extra arguments ignored for option '{word}'"),
+                format!("more values than needed, the rest unused, for option '{word}'"),
             ));
         }
     };
@@ -210,15 +210,13 @@ fn lib_option(
                 "ARM" | "ARMNT" | "THUMB" => {
                     return Err(Diag::fatal(
                         1423,
-                        "ARM32 is no longer a supported target platform. Use a VS 2022 \
-                         toolchain to continue building for ARM32",
+                        "32-bit ARM isn't supported",
                     ));
                 }
                 _ => diags.push(Diag::warning(
                     4012,
                     format!(
-                        "invalid value '{v}', must be 'ARM64, ARM64X, EBC, X64, or X86'; \
-                         option ignored"
+                        "invalid value '{v}', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
                     ),
                 )),
             }
@@ -267,12 +265,7 @@ fn numbers(word: &str, v: &str) -> Result<Vec<u32>, Diag> {
     v.split(',')
         .map(|n| n.trim().parse::<u32>())
         .collect::<Result<_, _>>()
-        .map_err(|_| {
-            Diag::fatal(
-                1147,
-                format!("invalid number specified with option '{word}'"),
-            )
-        })
+        .map_err(|_| Diag::fatal(1147, format!("not a number this option can take: '{word}'")))
 }
 
 /// `/SUBSYSTEM:name[,major[.minor]]` with a name `lib.exe` lists.

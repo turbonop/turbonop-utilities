@@ -809,9 +809,7 @@ impl Linker {
                 None if m == turbonop_coff::Machine::ARM64EC => self.errors.push(
                     LinkError::error(
                         1392,
-                        "Incompatible object type found. Did you mean /machine:arm64x or \
-                         /machine:arm64ec?"
-                            .to_owned(),
+                        "this object needs /MACHINE:ARM64EC or /MACHINE:ARM64X".to_owned(),
                     )
                     .about(&name),
                 ),
@@ -839,7 +837,7 @@ impl Linker {
                     self.errors.push(LinkError {
                         code: 1112,
                         message: format!(
-                            "module machine type '{}' conflicts with target machine type '{}'",
+                            "an object for {}, in a link for {}",
                             crate::config::machine_name(m),
                             crate::config::machine_name(t.coff())
                         ),
@@ -917,7 +915,7 @@ impl Linker {
                     LinkError::warning(
                         4078,
                         format!(
-                            "multiple '{}' sections found with different attributes ({:08X})",
+                            "another section '{}', with attributes of its own ({:08X})",
                             String::from_utf8_lossy(base),
                             characteristics
                         ),
@@ -990,7 +988,7 @@ impl Linker {
                                 LinkError::error(
                                     2038,
                                     format!(
-                                        "mismatch detected for '{key}': value '{value}' doesn't match value '{first}' in {}",
+                                        "'{key}' is '{value}' here, but '{first}' in {}",
                                         shown_name(by)
                                     ),
                                 )
@@ -1013,10 +1011,9 @@ impl Linker {
                     );
                     let e = match d {
                         crate::config::Diagnostic::Bad(m) => LinkError::warning(4229, m),
-                        crate::config::Diagnostic::Missing(o) => LinkError::error(
-                            1146,
-                            format!("no argument specified with option '{o}'"),
-                        ),
+                        crate::config::Diagnostic::Missing(o) => {
+                            LinkError::error(1146, format!("a value is missing for option '{o}'"))
+                        }
                         crate::config::Diagnostic::Fatal(code, m) => LinkError::error(code, m),
                         crate::config::Diagnostic::Warning(code, m) => LinkError::warning(code, m),
                         _ => continue,
@@ -1332,7 +1329,7 @@ impl Linker {
                                         LinkError::error(
                                             1163,
                                             format!(
-                                                "invalid selection for COMDAT section {:#x}",
+                                                "unknown kind of COMDAT: section {:#x}",
                                                 section + 1
                                             ),
                                         )
@@ -1393,15 +1390,15 @@ impl Linker {
             _ => None,
         };
         let message = match first {
-            Some(f) => format!("{name} already defined in {f}"),
-            None => format!("{name} already defined in a previous module"),
+            Some(f) => format!("{name} is also defined in {f}"),
+            None => format!("{name} defined more than once"),
         };
         // (With /FORCE:MULTIPLE, link.exe's warning; the image is made,
         // LNK4088 says.)
         if self.config.force_multiple {
             self.forced = true;
             self.errors.push(
-                LinkError::warning(4006, format!("{message}; second definition ignored"))
+                LinkError::warning(4006, format!("{message}; the first definition is used"))
                     .about(file),
             );
             return;
@@ -1603,8 +1600,11 @@ impl Linker {
             LinkError::error(1104, format!("cannot open file '{}': {e}", path.display()))
         })?;
         let archive = Archive::parse(data).map_err(|e| {
-            LinkError::error(1136, format!("invalid or corrupt file ({e})"))
-                .about(&path.display().to_string())
+            LinkError::error(
+                1136,
+                format!("not a file of a known kind, or a damaged one ({e})"),
+            )
+            .about(&path.display().to_string())
         })?;
         self.library_paths.insert(key);
         self.libraries.push(Library {
@@ -1751,7 +1751,7 @@ impl Linker {
                     // As link.exe restarts such a link with /LTCG, and
                     // says so (on its output, with no number).
                     crate::say(&format!(
-                        "{name} : MSIL .netmodule or module compiled with /GL found; restarting link with /LTCG; add /LTCG to the link command line to improve linker performance"
+                        "{name} : compiled with /GL, so the link starts over with /LTCG; give /LTCG to save that time"
                     ));
                 }
                 self.stand_ins.push(place);
@@ -2788,7 +2788,9 @@ fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, LinkError> {
             .map(LoadedKind::Object)
             .map_err(|e| LinkError::error(e.code, e.message).about(name)),
         InputKind::Ltcg => Ok(LoadedKind::Il { data, path: None }),
-        _ => Err(corrupt("invalid or corrupt file".to_owned())),
+        _ => Err(corrupt(
+            "not a file of a known kind, or a damaged one".to_owned(),
+        )),
     }
 }
 
@@ -3035,11 +3037,8 @@ pub fn resolve_with(
             Ok((found, Input::Loaded(kind, shown))) => {
                 if !objects_seen.insert(shown.to_ascii_lowercase()) {
                     l.errors.push(
-                        LinkError::warning(
-                            4042,
-                            "object specified more than once; extras ignored".to_owned(),
-                        )
-                        .about_as_given(&found),
+                        LinkError::warning(4042, "given more than once; taken once".to_owned())
+                            .about_as_given(&found),
                     );
                     continue;
                 }
@@ -3091,7 +3090,7 @@ pub fn resolve_with(
                 l.errors.push(LinkError::error(
                     1356,
                     format!(
-                        "cannot find library `{}' specified to be whole archived",
+                        "/WHOLEARCHIVE names `{}', which isn't among the libraries",
                         with_lib(&w)
                     ),
                 ));
@@ -3177,7 +3176,7 @@ pub fn resolve_with(
                 l.errors.extend(wanted::ambiguous(&given, &found));
                 l.errors.push(LinkError::error(
                     1152,
-                    "cannot resolve one or more undecorated symbols".to_owned(),
+                    "some undecorated names match no symbol".to_owned(),
                 ));
                 errors.append(&mut l.errors);
                 return None;
@@ -3286,11 +3285,13 @@ pub fn resolve_with(
         let warning = match referring_function(&l, by, g) {
             Some(f) => LinkError::warning(
                 4217,
-                format!("symbol '{x}'{defined} is imported by '{user}' in function '{f}'"),
+                format!(
+                    "'{x}'{defined} is in this image, yet '{user}' imports it, in function '{f}'"
+                ),
             ),
             None => LinkError::warning(
                 4286,
-                format!("symbol '{x}'{defined} is imported by '{user}'"),
+                format!("'{x}'{defined} is in this image, yet imported by '{user}'"),
             ),
         };
         // (About the link, as link.exe says it; not in an incremental
@@ -3316,7 +3317,7 @@ pub fn resolve_with(
         if !imported {
             l.errors.push(LinkError::warning(
                 4199,
-                format!("/DELAYLOAD:{dll} ignored; no imports found from {dll}"),
+                format!("/DELAYLOAD:{dll} has no effect: nothing is imported from {dll}"),
             ));
         }
     }
@@ -3366,7 +3367,7 @@ pub fn resolve_with(
         if l.config.subsystem.is_none() {
             l.errors.push(LinkError::error(
                 1221,
-                "a subsystem can't be inferred and must be defined".to_owned(),
+                "can't tell the subsystem: give /SUBSYSTEM".to_owned(),
             ));
             errors.append(&mut l.errors);
             return None;
@@ -3438,10 +3439,8 @@ pub fn resolve_with(
             continue;
         }
         if undefined {
-            let error = LinkError::error(
-                2001,
-                format!("unresolved external symbol {}", shown_symbol(symbol)),
-            );
+            let error =
+                LinkError::error(2001, format!("undefined symbol {}", shown_symbol(symbol)));
             early.push((
                 &e.name,
                 match (&def_name, from) {
@@ -3510,9 +3509,9 @@ pub fn resolve_with(
         let (code, message) = match referring_function(&l, g.referenced_by, i) {
             Some(f) => (
                 2019,
-                format!("unresolved external symbol {symbol} referenced in function {f}"),
+                format!("undefined symbol {symbol}, used by function {f}"),
             ),
-            None => (2001, format!("unresolved external symbol {symbol}")),
+            None => (2001, format!("undefined symbol {symbol}")),
         };
         // (With /FORCE, reported and linked to the image base, as
         // link.exe does: not fatal.)
@@ -3543,7 +3542,7 @@ pub fn resolve_with(
             _ => {}
         }
         let lnk2001 = || {
-            let message = format!("unresolved external symbol {symbol}");
+            let message = format!("undefined symbol {symbol}");
             if l.config.force_unresolved {
                 LinkError::warning(2001, message)
             } else {
@@ -3596,7 +3595,7 @@ pub fn resolve_with(
         let n = early.len();
         errors.append(&mut l.errors);
         errors.append(&mut early);
-        let mut e = LinkError::error(1120, format!("{n} unresolved externals"));
+        let mut e = LinkError::error(1120, format!("{n} undefined symbols"));
         e.source = library.map(|p| p.display().to_string());
         errors.push(e);
         leave_empty_image(&l.config);
@@ -3605,7 +3604,7 @@ pub fn resolve_with(
     if let Some(entry) = exported_entry {
         l.errors.push(LinkError::warning(
             4216,
-            format!("Exported entry point {entry}"),
+            format!("the entry point is exported too: {entry}"),
         ));
     }
     // An ordinal given twice ends the link as the export table is built,
@@ -3619,7 +3618,7 @@ pub fn resolve_with(
         {
             errors.push(LinkError::note(note));
         }
-        let mut e = LinkError::error(1121, format!("duplicate ordinal number '{ordinal}'"));
+        let mut e = LinkError::error(1121, format!("two exports have ordinal {ordinal}"));
         e.source.clone_from(&def_name);
         errors.push(e);
         leave_empty_image(&l.config);
@@ -3643,7 +3642,7 @@ pub fn resolve_with(
                 .map(|s| format!("{}.exp", s.to_string_lossy()))
         });
     for symbol in late {
-        let message = format!("unresolved external symbol {}", shown_symbol(symbol));
+        let message = format!("undefined symbol {}", shown_symbol(symbol));
         let mut e = if l.config.force_unresolved {
             forced = true;
             LinkError::warning(2001, message)
@@ -3672,7 +3671,7 @@ pub fn resolve_with(
         let warning = LinkError::warning(
             4098,
             format!(
-                "defaultlib '{named}' conflicts with use of other libs; use /NODEFAULTLIB:library"
+                "default library '{named}' clashes with another C runtime in the link; /NODEFAULTLIB can leave one out"
             ),
         );
         l.errors.push(if d.named_after {
@@ -3688,7 +3687,7 @@ pub fn resolve_with(
         l.errors.push(LinkError {
             code: 4272,
             message: format!(
-                "library machine type '{}' conflicts with target machine type '{}'",
+                "a library for {}, in a link for {}",
                 crate::config::machine_name(m),
                 crate::config::machine_name(target.coff())
             ),
@@ -3700,7 +3699,7 @@ pub fn resolve_with(
     // first (LNK1120, as link.exe reports it: the LNK1319 only with
     // /FORCE:UNRESOLVED).
     // (The link's own summaries are about its output, as link.exe names
-    // them: `a.exe : fatal error LNK1120: 2 unresolved externals`.)
+    // them: `a.exe : fatal error LNK1120: 2 undefined symbols`.)
     let output = crate::link::output_path(&l.config).map(|p| p.display().to_string());
     // (As the command line names it: `out\x.exe`, its directory too.)
     let about_output = |mut e: LinkError| {
@@ -3710,13 +3709,16 @@ pub fn resolve_with(
     if l.mismatches > 0 && (l.config.force_unresolved || unresolved_count == 0) {
         l.errors.push(about_output(LinkError::error(
             1319,
-            format!("{} mismatches detected", l.mismatches),
+            format!(
+                "{} disagreements between objects (/FAILIFMISMATCH)",
+                l.mismatches
+            ),
         )));
     }
     if unresolved_count > 0 && !l.config.force_unresolved {
         l.errors.push(about_output(LinkError::error(
             1120,
-            format!("{unresolved_count} unresolved externals"),
+            format!("{unresolved_count} undefined symbols"),
         )));
     }
     // (Not after LNK1120: link.exe stops at that.)
@@ -3729,14 +3731,14 @@ pub fn resolve_with(
     {
         l.errors.push(about_output(LinkError::error(
             1169,
-            "one or more multiply defined symbols found".to_owned(),
+            "no image made, because of the duplicate symbols above".to_owned(),
         )));
     }
     // (Only when the image is still made: no error ends the link.)
     if forced && !l.errors.iter().chain(errors.iter()).any(|e| !e.warning) {
         l.errors.push(about_output(LinkError::warning(
             4088,
-            "image being generated due to /FORCE option; image may not run".to_owned(),
+            "the image is made in spite of the errors, as /FORCE asks; it may not work".to_owned(),
         )));
     }
     let creating_library_at = errors.len() + creating_library_at;
@@ -3769,9 +3771,7 @@ pub fn resolve_with(
     }
     if no_code_generation {
         // (link.exe's note, on its output, once the symbols are resolved.)
-        crate::say(
-            "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance",
-        );
+        crate::say("LINK : /LTCG isn't needed: no object was compiled with /GL");
     }
     let library_order = l
         .search_order()
@@ -3908,7 +3908,7 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
         ) => {
             return Err(LinkError::error(
                 1561,
-                "entry point must be defined".to_owned(),
+                "no entry point: give /ENTRY".to_owned(),
             ));
         }
         _ => {}
@@ -3924,7 +3924,7 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
     if subsystem.is_none() && (console.0 || console.1) && (windows.0 || windows.1) {
         l.errors.push(LinkError::warning(
             4031,
-            "no subsystem specified; CONSOLE assumed".to_owned(),
+            "no /SUBSYSTEM given; using CONSOLE".to_owned(),
         ));
     }
     if dll {
@@ -3953,7 +3953,7 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
     if ambiguous {
         l.errors.push(LinkError::warning(
             4067,
-            format!("ambiguous entry point; selected '{name}'"),
+            format!("several entry points are possible; using '{name}'"),
         ));
     }
     Ok(Some(if x86 { format!("_{name}") } else { name.into() }))
@@ -4041,7 +4041,7 @@ const PRECOMPILED_HEADER: &[u8] = b"__@@_PchSym_";
 fn precompiled_not_linked(l: &Linker, name: &[u8]) -> LinkError {
     let mut e = LinkError::error(
         2011,
-        "precompiled object not linked in; image may not run".to_owned(),
+        "its precompiled header's object isn't in the link; the image may not work".to_owned(),
     );
     e.warning = l.config.force_unresolved;
     let wants = |f: &&File| match &f.kind {

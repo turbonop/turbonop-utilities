@@ -197,7 +197,7 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                 Diag::warning(
                     4017,
                     format!(
-                        "{} statement not supported for the target platform; ignored",
+                        "{} means nothing for this machine; skipped",
                         show(statement)
                     ),
                 )
@@ -208,7 +208,7 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                 Diag::warning(
                     4275,
                     format!(
-                        "'{}' statement cannot appear after 'LIBRARY' or 'NAME'; ignored",
+                        "'{}' must come before LIBRARY and NAME; skipped",
                         first_word(&def.text, line)
                     ),
                 )
@@ -218,20 +218,20 @@ fn def_warnings(r: &mut Reporter, def: &DefText, w: &[Warning<'_>]) -> Result<()
                 Diag::warning(
                     4093,
                     format!(
-                        "Drive/Directory component ignored in '{}' statement",
+                        "only the file name counts in '{}'; its path is dropped",
                         first_word(&def.text, line)
                     ),
                 )
                 .on(at(line)),
             )?,
             Warning::Constant { line } => r.report(
-                Diag::warning(4087, "CONSTANT keyword is obsolete; use DATA").on(at(line)),
+                Diag::warning(4087, "CONSTANT is an old spelling; write DATA").on(at(line)),
             )?,
             Warning::DuplicateExport { name, .. } => r.report(
                 Diag::warning(
                     4197,
                     format!(
-                        "export '{}' specified multiple times; using first specification",
+                        "'{}' is exported more than once; the first export counts",
                         show(name)
                     ),
                 )
@@ -250,15 +250,15 @@ fn def_error(def: &DefText, e: &ParseError<'_>) -> Diag {
             Diag::fatal(1118, format!("syntax error in '{}' statement", show(word))).on(at(line))
         }
         ParseError::InvalidOrdinal { line, text } => {
-            Diag::fatal(1119, format!("invalid ordinal number '{}'", show(text))).on(at(line))
+            Diag::fatal(1119, format!("not an export ordinal: '{}'", show(text))).on(at(line))
         }
         ParseError::DuplicateOrdinal { ordinal } => {
-            Diag::fatal(1121, format!("duplicate ordinal number '{ordinal}'")).on(def.name.clone())
+            Diag::fatal(1121, format!("two exports have ordinal {ordinal}")).on(def.name.clone())
         }
         ParseError::CommitAboveReserve { line } => Diag::fatal(
             1229,
             format!(
-                "Commit size greater than reserve size in '{}'",
+                "more memory committed than reserved by '{}'",
                 first_word(&def.text, line)
             ),
         )
@@ -329,9 +329,9 @@ fn object_exports(name: &str, data: &[u8]) -> Option<ObjectExports> {
 
 fn option_error(e: OptionError<'_>) -> Diag {
     match e {
-        OptionError::Invalid => Diag::fatal(1161, "invalid export specification"),
+        OptionError::Invalid => Diag::fatal(1161, "malformed export"),
         OptionError::InvalidOrdinal(t) => {
-            Diag::fatal(1119, format!("invalid ordinal number '{}'", show(t)))
+            Diag::fatal(1119, format!("not an export ordinal: '{}'", show(t)))
         }
     }
 }
@@ -391,10 +391,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         match parse_export_option(spec.as_bytes()) {
             Ok(o) => {
                 if o.extra_delimiter {
-                    r.report(Diag::warning(
-                        4051,
-                        "extra delimiter in /EXPORT specification",
-                    ))?;
+                    r.report(Diag::warning(4051, "/EXPORT has a comma too many"))?;
                 }
                 given.push((o.export, Origin::Option));
             }
@@ -411,7 +408,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
                     r.report(Diag::warning(
                         4197,
                         format!(
-                            "export '{}' specified multiple times; using first specification",
+                            "'{}' is exported more than once; the first export counts",
                             show(e.name)
                         ),
                     ))?;
@@ -444,8 +441,10 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
                     return r.report(d);
                 }
                 let Some(x) = object_exports(&i.name, &i.data) else {
-                    return r
-                        .report(Diag::fatal(1107, "invalid or corrupt file").on(i.name.clone()));
+                    return r.report(
+                        Diag::fatal(1107, "not a file of a known kind, or a damaged one")
+                            .on(i.name.clone()),
+                    );
                 };
                 objects.push(x);
             }
@@ -461,17 +460,14 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         None => {
             r.report(Diag::warning(
                 4068,
-                "/MACHINE not specified; defaulting to X64",
+                "no /MACHINE given, and nothing to tell it from: X64 assumed",
             ))?;
             turbonop_coff::Machine::AMD64
         }
     };
     // (Measured: LNK4068 comes first.)
     if objects.is_empty() && libraries > 0 {
-        r.report(Diag::warning(
-            4001,
-            "no object files specified; libraries used",
-        ))?;
+        r.report(Diag::warning(4001, "only libraries given, no objects"))?;
     }
     let directive_specs: Vec<&Vec<u8>> = objects.iter().flat_map(|o| &o.directives).collect();
     for spec in &directive_specs {
@@ -487,7 +483,7 @@ fn lib(opts: &Options, env: &Env, r: &mut Reporter) -> Result<(), ()> {
         .clone()
         .or_else(|| def_name.as_ref().map(|d| format!("{}.lib", stem(d))))
     else {
-        return r.report(Diag::fatal(1159, "no output file specified"));
+        return r.report(Diag::fatal(1159, "the output file has no name: give /OUT"));
     };
     let exp = with_extension(&out, "exp");
     let def_stem = def_name.as_deref().map_or_else(|| stem(&out), stem);
@@ -655,11 +651,8 @@ fn unresolved(
             Unresolved::Missing(n) => n.clone(),
             Unresolved::Ambiguous(n, matches) => {
                 r.report(
-                    Diag::warning(
-                        4022,
-                        format!("cannot find unique match for symbol '{}'", show(n)),
-                    )
-                    .on(at.clone()),
+                    Diag::warning(4022, format!("more than one symbol could be '{}'", show(n)))
+                        .on(at.clone()),
                 )?;
                 for m in matches {
                     let text = show(m);
@@ -682,11 +675,11 @@ fn unresolved(
             kind: Kind::Error,
             code: 2001,
             file: Some(at.clone()),
-            text: format!("unresolved external symbol {}", show(&name)),
+            text: format!("undefined symbol {}", show(&name)),
         };
         r.report(d)?;
     }
-    r.report(Diag::fatal(1120, format!("{count} unresolved externals")).on(out.to_string()))
+    r.report(Diag::fatal(1120, format!("{count} undefined symbols")).on(out.to_string()))
 }
 
 /// A count as a 32-bit number.

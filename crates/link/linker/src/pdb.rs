@@ -38,7 +38,7 @@ pub(crate) fn cannot_write(path: &Path) -> crate::resolve::LinkError {
     crate::resolve::LinkError::error(
         1201,
         format!(
-            "error writing to program database '{}'; check for insufficient disk space, invalid path, or insufficient privilege",
+            "can't write the PDB '{}': is the disk full, the path wrong, or the file protected?",
             full_path(&path.to_string_lossy())
         ),
     )
@@ -447,7 +447,7 @@ fn read_server(
                     source,
                 });
             }
-            Ok(_) => problem = Some((4204, "is missing debugging information for")),
+            Ok(_) => problem = Some((4204, "has no types for")),
             Err(_) => problem = Some((4203, "")),
         }
     }
@@ -458,20 +458,18 @@ fn read_server(
             no_debug_info(
                 4099,
                 &format!(
-                    "PDB '{}' was not found with '{object}' or at '{shown}'",
+                    "PDB '{}' isn't next to '{object}', nor at '{shown}'",
                     file_name(&name)
                 ),
                 object_path,
             )
         }
-        Some((4203, _)) => no_debug_info(
-            4203,
-            &format!("error reading program database '{shown}'"),
-            object_path,
-        ),
+        Some((4203, _)) => {
+            no_debug_info(4203, &format!("can't read the PDB '{shown}'"), object_path)
+        }
         Some((code, what)) => no_debug_info(
             code,
-            &format!("'{shown}' {what} referencing module"),
+            &format!("'{shown}' {what} the object that uses it"),
             object_path,
         ),
     })
@@ -480,8 +478,7 @@ fn read_server(
 /// link.exe's warning about an object whose types can't be had (`why`): it
 /// is linked as if it had no debug information ([`Types::Lost`]).
 fn no_debug_info(code: u32, why: &str, object_path: &str) -> LinkError {
-    LinkError::warning(code, format!("{why}; linking object as if no debug info"))
-        .about(object_path)
+    LinkError::warning(code, format!("{why}; its debug information is left out")).about(object_path)
 }
 
 /// A type server's (`src`'s) kept hashes (`kept`), if it still begins with
@@ -1587,7 +1584,7 @@ pub fn types_of(
                         None,
                     ),
                     None => {
-                        let why = format!("error reading program database '{key}'");
+                        let why = format!("can't read the PDB '{key}'");
                         (Err(no_debug_info(4203, &why, &file.name)), None)
                     }
                 }
@@ -1663,7 +1660,7 @@ pub fn types_of(
                 // (The object's types added to it after it was saved.)
                 if server.age > *age {
                     let why = format!(
-                        "'{}' is missing current debugging information for referencing module",
+                        "'{}' has other types than the object that uses it",
                         full_path(&path.to_string_lossy())
                     );
                     warnings.push(no_debug_info(4205, &why, &file.name));
@@ -1716,7 +1713,7 @@ pub fn types_of(
                         let name = rec.get(16..).unwrap_or_default();
                         let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
                         let why = format!(
-                            "precompiled type information not found; '{}' not linked or overwritten",
+                            "its precompiled header's types can't be found: '{}' isn't in the link, or has changed",
                             String::from_utf8_lossy(name)
                         );
                         warnings.push(no_debug_info(4206, &why, &file.name));

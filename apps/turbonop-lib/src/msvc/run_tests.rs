@@ -154,7 +154,7 @@ fn extract() {
     );
     assert_eq!(
         o.stdout,
-        "LINK : warning LNK4014: cannot find member object nothere.obj\n"
+        "LINK : warning LNK4014: the library has no member nothere.obj\n"
     );
 }
 
@@ -168,8 +168,7 @@ fn banner_and_option_warnings_on_stdout() {
     );
     assert!(o.stdout.starts_with(&banner()), "{o:?}");
     assert!(o.stdout.contains(
-        "LINK : warning LNK4044: unrecognized option '/BOGUS'; ignored\n\
-         LINK : fatal error LNK1181: cannot open input file 'none.lib'\n"
+        "LINK : warning LNK4044: unknown option '/BOGUS', skipped\nLINK : fatal error LNK1181: cannot open input file 'none.lib'\n"
     ));
     assert_eq!(o.exit, 1181);
     assert!(o.stderr.is_empty());

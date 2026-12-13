@@ -1,1 +1,1 @@
-LINK : warning LNK4014: cannot find member object none.obj
+LINK : warning LNK4014: the library has no member none.obj

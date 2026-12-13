@@ -38,9 +38,7 @@ fn not_for_machine(option: &str, machine: Machine) -> LinkError {
     let machine = crate::config::machine_name(machine.coff());
     LinkError::error(
         1246,
-        format!(
-            "'{option}' not compatible with '{machine}' target machine; link without '{option}'"
-        ),
+        format!("'{option}' can't be used with {machine}; remove '{option}'"),
     )
 }
 
@@ -57,7 +55,7 @@ pub(crate) fn check(c: &mut Config) -> Vec<LinkError> {
         c.large_address_aware = None;
         said.push(LinkError::warning(
             4075,
-            "ignoring '/LARGEADDRESSAWARE:NO' due to '/ARM64' specification".to_owned(),
+            "'/LARGEADDRESSAWARE:NO' has no effect together with '/ARM64'".to_owned(),
         ));
     }
     let base = crate::write::image_base(c);
@@ -65,7 +63,7 @@ pub(crate) fn check(c: &mut Config) -> Vec<LinkError> {
         said.push(LinkError::error(
             1355,
             format!(
-                "invalid base address 0x{base:X}; ARM64 image cannot have base address below 4GB"
+                "the base address 0x{base:X} is too low: an ARM64 image's must be at least 4 GB"
             ),
         ));
         return said;
@@ -75,7 +73,7 @@ pub(crate) fn check(c: &mut Config) -> Vec<LinkError> {
         said.push(LinkError::warning(
             4281,
             format!(
-                "undesirable base address 0x{base:X} for x64 image; set base address above 4GB for best ASLR optimization"
+                "the base address 0x{base:X} is below 4 GB, which leaves an x64 image little room for address randomization"
             ),
         ));
     }
@@ -85,7 +83,7 @@ pub(crate) fn check(c: &mut Config) -> Vec<LinkError> {
     {
         said.push(LinkError::error(
             1224,
-            format!("invalid image base 0x{base:X}"),
+            format!("not a usable image base: 0x{base:X}"),
         ));
     }
     said
@@ -109,7 +107,9 @@ pub(crate) fn check_extent(c: &Config, size: u32) -> Option<LinkError> {
     (!fits).then(|| {
         LinkError::error(
             1249,
-            format!("image exceeds maximum extent with base address {base:X} and size 0x{size:X}"),
+            format!(
+                "the image doesn't fit in the address space from base {base:X} with size 0x{size:X}"
+            ),
         )
     })
 }
@@ -166,8 +166,8 @@ mod tests {
         assert!(refused_option(&c).is_none());
         c.dynamic_base = Some(false);
         let said = |c: &Config| refused_option(c).map(|e| e.message).unwrap_or_default();
-        assert!(said(&c).starts_with("'/DYNAMICBASE:NO' not compatible with 'ARM64'"));
+        assert!(said(&c).starts_with("'/DYNAMICBASE:NO' can't be used with ARM64"));
         c.fixed = Some(true);
-        assert!(said(&c).starts_with("'/FIXED' not compatible with 'ARM64'"));
+        assert!(said(&c).starts_with("'/FIXED' can't be used with ARM64"));
     }
 }

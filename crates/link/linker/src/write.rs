@@ -80,13 +80,14 @@ fn refusal(why: Refused, types: Types, kind: u16, symbol: &str, section: u32) ->
         Refused::AbsoluteTarget => (
             2016,
             format!(
-                "absolute symbol '{symbol}' used as target of {name} relocation in section \
-                 {section:#x}"
+                "'{symbol}' has a fixed address, which a {name} relocation can't use, in section {section:#x}"
             ),
         ),
         Refused::LargeAddress => (
             2017,
-            format!("'{name}' relocation to '{symbol}' invalid without /LARGEADDRESSAWARE:NO"),
+            format!(
+                "'{name}' relocation to '{symbol}' needs an image below 2 GB (/LARGEADDRESSAWARE:NO)"
+            ),
         ),
     }
 }
@@ -1874,7 +1875,7 @@ impl<'a> Image<'a> {
                         // (Its symbol isn't one of the object's.)
                         let symbols = object.symbols.len();
                         let (code, message) = if rel.symbol_table_index.get() as usize >= symbols {
-                            (1235, "corrupt or invalid COFF symbol table".to_owned())
+                            (1235, "the object's symbol table is damaged".to_owned())
                         } else {
                             bad.message(&Fixup {
                                 types: self.relocator.types,

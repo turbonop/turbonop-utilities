@@ -298,7 +298,7 @@ fn shown_path(path: &str) -> String {
 pub(super) fn ambiguous(name: &str, found: &[Candidate]) -> Vec<LinkError> {
     let mut warnings = vec![LinkError::warning(
         4022,
-        format!("cannot find unique match for symbol '{name}'"),
+        format!("more than one symbol could be '{name}'"),
     )];
     warnings.extend(found.iter().map(|c| {
         let symbol = shown_symbol(&String::from_utf8_lossy(c.symbol));

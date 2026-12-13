@@ -4,18 +4,18 @@ use super::*;
 fn lib_wording() {
     // As lib.exe 14.52 prints them.
     assert_eq!(
-        Diag::warning(4044, "unrecognized option '/BOGUS'; ignored").render(Flavor::Lib),
-        "LINK : warning LNK4044: unrecognized option '/BOGUS'; ignored"
+        Diag::warning(4044, "unknown option '/BOGUS', skipped").render(Flavor::Lib),
+        "LINK : warning LNK4044: unknown option '/BOGUS', skipped"
     );
     assert_eq!(
         Diag::fatal(1181, "cannot open input file 'nothere.obj'").render(Flavor::Lib),
         "LINK : fatal error LNK1181: cannot open input file 'nothere.obj'"
     );
     assert_eq!(
-        Diag::warning(4042, "object specified more than once; extras ignored")
+        Diag::warning(4042, "given more than once; taken once")
             .on("a.obj")
             .render(Flavor::Lib),
-        "a.obj : warning LNK4042: object specified more than once; extras ignored"
+        "a.obj : warning LNK4042: given more than once; taken once"
     );
 }
 
@@ -31,7 +31,7 @@ fn wx_stops_with_the_warnings_number() {
     assert!(!r.write_output);
     assert_eq!(
         r.lines[1],
-        "LINK : error LNK1218: warning treated as error; no output file generated"
+        "LINK : error LNK1218: stopped at a warning, since /WX makes warnings errors"
     );
 }
 

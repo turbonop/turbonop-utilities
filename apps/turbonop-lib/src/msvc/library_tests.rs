@@ -74,10 +74,8 @@ fn duplicates() {
     assert_eq!(
         got,
         [
-            "d1.obj : warning LNK4006: \"int common_c\" (?common_c@@3HA) already defined in \
-             d2.obj; second definition ignored",
-            "d1.obj : warning LNK4006: \"int __cdecl gy(void)\" (?gy@@YAHXZ) already defined \
-             in d2.obj; second definition ignored",
+            "d1.obj : warning LNK4006: \"int common_c\" (?common_c@@3HA) is also defined in d2.obj, whose definition is used",
+            "d1.obj : warning LNK4006: \"int __cdecl gy(void)\" (?gy@@YAHXZ) is also defined in d2.obj, whose definition is used",
         ]
     );
 }

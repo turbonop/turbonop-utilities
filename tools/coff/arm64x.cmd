@@ -48,5 +48,7 @@ set ARGS=%ARGS% %1
 shift
 goto args
 :run
+rem (The .txt files have lib.exe's diagnostics with turbonop-lib's wording: put it
+rem back after running this; Microsoft's text is not kept in the repository.)
 %L% /out:lib-%NAME%.lib %ARGS% > lib-%NAME%.txt 2>&1
 exit /b 0

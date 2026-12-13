@@ -88,8 +88,7 @@ pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<O
                 let k = key(path);
                 if object_keys.contains(&k) {
                     out.warnings.push(
-                        Diag::warning(4042, "object specified more than once; extras ignored")
-                            .on(path.clone()),
+                        Diag::warning(4042, "given more than once; taken once").on(path.clone()),
                     );
                 } else {
                     object_keys.push(k);
@@ -144,7 +143,7 @@ pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<O
         if kept.len() == before {
             out.warnings.push(Diag::warning(
                 4014,
-                format!("cannot find member object {r}"),
+                format!("the library has no member {r}"),
             ));
         }
     }
@@ -154,7 +153,7 @@ pub fn lib_order(inputs: &[Input], remove: &[String], verbose: bool) -> Result<O
     out.members
         .extend(objects.iter().rev().map(|&i| Source::Object(i)));
     if out.members.is_empty() {
-        return Err(Diag::fatal(1160, "library with zero objects not allowed"));
+        return Err(Diag::fatal(1160, "the library would be empty"));
     }
     if verbose {
         for s in &out.members {

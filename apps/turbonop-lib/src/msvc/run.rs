@@ -280,7 +280,8 @@ impl ThinFailure {
             (Self::Missing, Flavor::LlvmLib) => {
                 Diag::llvm(Kind::Fatal, "no such file or directory").on(path.to_string())
             }
-            (Self::Corrupt, _) => Diag::fatal(1107, "invalid or corrupt file").on(path.to_string()),
+            (Self::Corrupt, _) => Diag::fatal(1107, "not a file of a known kind, or a damaged one")
+                .on(path.to_string()),
         }
     }
 }
@@ -450,7 +451,10 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
         Err(d) => return r.report(d),
     };
     let Ok(archive) = turbonop_archive::Archive::parse(&input.data) else {
-        return r.report(Diag::fatal(1107, "invalid or corrupt file").on(input.name.clone()));
+        return r.report(
+            Diag::fatal(1107, "not a file of a known kind, or a damaged one")
+                .on(input.name.clone()),
+        );
     };
     for want in &opts.extract {
         let key = order::key(want);
@@ -458,7 +462,7 @@ fn extract(flavor: Flavor, opts: &Options, env: &Env, r: &mut Reporter) -> Resul
         let Some(member) = found else {
             r.report(Diag::warning(
                 4014,
-                format!("cannot find member object {want}"),
+                format!("the library has no member {want}"),
             ))?;
             continue;
         };
@@ -638,7 +642,7 @@ fn build(
         if check.machine.is_none() && !lone {
             r.report(Diag::warning(
                 4068,
-                "/MACHINE not specified; defaulting to X64",
+                "no /MACHINE given, and nothing to tell it from: X64 assumed",
             ))?;
         }
         // (A lone library is lib.exe's copy, every member kept: folding it
@@ -1223,7 +1227,7 @@ fn members_for_machine(
         Machine::AMD64 if matches!(m, Machine::ARM64 | Machine::ARM64EC) => {
             return Err(Diag::fatal(
                 1392,
-                "Incompatible object type found. Did you mean /machine:arm64x or /machine:arm64ec?",
+                "this object needs /MACHINE:ARM64EC or /MACHINE:ARM64X",
             ));
         }
         _ => true,
@@ -2041,12 +2045,11 @@ fn output_path(opts: &Options, read: &[Read]) -> String {
 
 fn write_error(flavor: Flavor, e: &WriteError) -> Diag {
     match (flavor, e) {
-        (Flavor::Lib, WriteError::TooLarge { size }) => Diag::fatal(
-            1248,
-            format!("image size ({size:X}) exceeds maximum allowable size (FFFFFFFF)"),
-        ),
+        (Flavor::Lib, WriteError::TooLarge { size }) => {
+            Diag::fatal(1248, format!("too large ({size:X}): the limit is FFFFFFFF"))
+        }
         (Flavor::Lib, WriteError::TooManyMembers { .. }) => {
-            Diag::fatal(1189, "library limit of 65535 objects exceeded")
+            Diag::fatal(1189, "an import library can't hold more than 65535 objects")
         }
         (Flavor::Lib, e) => Diag::fatal(1104, format!("cannot write the library: {e}")),
         (Flavor::LlvmLib, e) => Diag::llvm(Kind::Fatal, e.to_string()),

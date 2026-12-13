@@ -4303,11 +4303,11 @@ fn link_exes_messages() {
     };
     assert_eq!(
         with(&["data.obj"])[0],
-        "data.obj : error LNK2001: unresolved external symbol b"
+        "data.obj : error LNK2001: undefined symbol b"
     );
     assert_eq!(
         with(&["code.obj"])[0],
-        "code.obj : error LNK2019: unresolved external symbol b referenced in function main"
+        "code.obj : error LNK2019: undefined symbol b, used by function main"
     );
     // /FORCE:MULTIPLE, in a DLL with an export.
     std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
@@ -4328,12 +4328,12 @@ fn link_exes_messages() {
     assert_eq!(
         lines,
         [
-            "two.obj : warning LNK4006: f already defined in one.obj; second definition ignored"
+            "two.obj : warning LNK4006: f is also defined in one.obj; the first definition is used"
                 .to_owned(),
             format!("   Creating library {out}.lib and object {out}.exp"),
             // (The output as the command line names it, its directory too.)
             format!(
-                "{out}.dll : warning LNK4088: image being generated due to /FORCE option; image may not run"
+                "{out}.dll : warning LNK4088: the image is made in spite of the errors, as /FORCE asks; it may not work"
             ),
         ]
     );
@@ -4576,10 +4576,7 @@ fn a_repro_case_is_link_exes() {
         ]
     );
     let mut said = vec![
-        format!(
-            "LINK : creating LINK_REPRO test case in dir '{}'",
-            at("case")
-        ),
+        format!("LINK : writing a LINK_REPRO case to '{}'", at("case")),
         format!("Copying: {}", at("x.def")),
     ];
     said.extend(
@@ -4645,7 +4642,7 @@ fn a_repro_case_is_link_exes() {
     assert_eq!(
         missing.diagnostics[0].line(),
         format!(
-            "LINK : fatal error LNK1144: error with LINK_REPRO var; cannot open '{}'",
+            "LINK : fatal error LNK1144: LINK_REPRO names what can't be opened: '{}'",
             std::path::absolute(dir.join("nowhere").join("link.rsp"))
                 .unwrap()
                 .display()
@@ -4813,7 +4810,10 @@ fn a_type_server_is_the_one_the_object_was_compiled_with() {
         let said: Vec<u32> = outcome
             .diagnostics
             .iter()
-            .filter(|d| d.source.as_deref() == Some("x.obj") && d.message.contains("no debug info"))
+            .filter(|d| {
+                d.source.as_deref() == Some("x.obj")
+                    && d.message.contains("debug information is left out")
+            })
             .map(|d| d.code)
             .collect();
         let data = std::fs::read(&pdb).unwrap();
@@ -4861,7 +4861,7 @@ fn a_type_server_is_the_one_the_object_was_compiled_with() {
     let about: Vec<(u32, Option<String>)> = link_outcome(&two, &words)
         .diagnostics
         .into_iter()
-        .filter(|d| d.message.contains("no debug info"))
+        .filter(|d| d.message.contains("debug information is left out"))
         .map(|d| (d.code, d.source))
         .collect();
     assert_eq!(about, [(4203, Some("b.obj".to_owned()))]);
@@ -4911,10 +4911,10 @@ fn a_precompiled_headers_object_is_needed() {
         .collect();
     assert_eq!(
         errors[0],
-        "u.obj : error LNK2011: precompiled object not linked in; image may not run"
+        "u.obj : error LNK2011: its precompiled header's object isn't in the link; the image may not work"
     );
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors[1].ends_with("fatal error LNK1120: 1 unresolved externals"));
+    assert!(errors[1].ends_with("fatal error LNK1120: 1 undefined symbols"));
 
     // (.debug$T: LF_PRECOMP, 1 record from 0x1000, signature 7, h.obj.)
     let mut types = vec![4, 0, 0, 0];
@@ -4954,7 +4954,7 @@ fn a_precompiled_headers_object_is_needed() {
     assert_eq!(
         said,
         [
-            "w.obj : warning LNK4206: precompiled type information not found; 'h.obj' not linked or overwritten; linking object as if no debug info"
+            "w.obj : warning LNK4206: its precompiled header's types can't be found: 'h.obj' isn't in the link, or has changed; its debug information is left out"
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -5126,13 +5126,13 @@ fn a_file_of_another_machine() {
     assert_eq!(
         with(&["/MACHINE:X86", "one.obj"]),
         [format!(
-            "{one} : fatal error LNK1112: module machine type 'x64' conflicts with target machine type 'x86'"
+            "{one} : fatal error LNK1112: an object for x64, in a link for x86"
         )]
     );
     assert_eq!(
         with(&["one.obj", "x86.obj"]),
         [format!(
-            "{x86_path} : fatal error LNK1112: module machine type 'x86' conflicts with target machine type 'x64'"
+            "{x86_path} : fatal error LNK1112: an object for x86, in a link for x64"
         )]
     );
     // A library of x86 members: not searched for main's `g`.
@@ -5158,12 +5158,9 @@ fn a_file_of_another_machine() {
     assert_eq!(
         lines,
         [
-            "main.obj : error LNK2019: unresolved external symbol g referenced in function main"
-                .to_owned(),
-            format!(
-                "{lib} : warning LNK4272: library machine type 'x86' conflicts with target machine type 'x64'"
-            ),
-            format!("{out} : fatal error LNK1120: 1 unresolved externals"),
+            "main.obj : error LNK2019: undefined symbol g, used by function main".to_owned(),
+            format!("{lib} : warning LNK4272: a library for x86, in a link for x64"),
+            format!("{out} : fatal error LNK1120: 1 undefined symbols"),
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -5541,24 +5538,22 @@ fn more_of_link_exes_messages() {
     assert_eq!(
         with(&["/EXPORT:nothere", "main.obj"]),
         [
-            "LINK : error LNK2001: unresolved external symbol nothere".to_owned(),
-            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+            "LINK : error LNK2001: undefined symbol nothere".to_owned(),
+            format!("{lib} : fatal error LNK1120: 1 undefined symbols"),
         ]
     );
     let def = format!("/DEF:{}", input(&dir, "x.def"));
     assert_eq!(
         with(&[&def, "main.obj"]),
         [
-            "x.def : error LNK2001: unresolved external symbol nothere".to_owned(),
-            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+            "x.def : error LNK2001: undefined symbol nothere".to_owned(),
+            format!("{lib} : fatal error LNK1120: 1 undefined symbols"),
         ]
     );
     let lines = with(&["/SECTION:.nothere,R", "one.obj"]);
     assert_eq!(
         lines,
-        [
-            "LINK : warning LNK4039: section '.nothere' specified with /SECTION option does not exist"
-        ]
+        ["LINK : warning LNK4039: /SECTION names '.nothere', which the image doesn't have"]
     );
     assert_eq!(
         turbonop_linker::resolve::shown_symbol("?m@K@ns@@QEBAHN@Z"),
@@ -5681,7 +5676,7 @@ fn merges_are_link_exes() {
     assert_eq!(
         lines,
         [
-            "LINK : warning LNK4254: section '.text' (60000020) merged into '.r' (40000040) with different attributes"
+            "LINK : warning LNK4254: merging section '.text' (60000020) into '.r' (40000040), whose attributes it takes"
         ]
     );
     // Read-only data into code: no warning.
@@ -5702,9 +5697,9 @@ fn merges_are_link_exes() {
     assert_eq!(
         lines,
         [
-            "LINK : warning LNK4254: section '.r' (40000040) merged into '.w' (C0000040) with different attributes",
-            "LINK : warning LNK4254: section '.r' (40000040) merged into '.data' (C0000040) with different attributes",
-            "LINK : warning LNK4253: section '.r' not merged into '.data';  already merged into '.w'",
+            "LINK : warning LNK4254: merging section '.r' (40000040) into '.w' (C0000040), whose attributes it takes",
+            "LINK : warning LNK4254: merging section '.r' (40000040) into '.data' (C0000040), whose attributes it takes",
+            "LINK : warning LNK4253: section '.r' isn't merged into '.data': an earlier /MERGE took it to '.w'",
         ]
     );
     // link.exe's own merge of .xdata, after the command line's.
@@ -5712,8 +5707,8 @@ fn merges_are_link_exes() {
     assert_eq!(
         lines,
         [
-            "LINK : warning LNK4254: section '.xdata' (40000040) merged into '.w' (C0000040) with different attributes",
-            "LINK : warning LNK4253: section '.xdata' not merged into '.rdata';  already merged into '.w'",
+            "LINK : warning LNK4254: merging section '.xdata' (40000040) into '.w' (C0000040), whose attributes it takes",
+            "LINK : warning LNK4253: section '.xdata' isn't merged into '.rdata': an earlier /MERGE took it to '.w'",
         ]
     );
     let fails = |more: &[&str]| {
@@ -5722,25 +5717,23 @@ fn merges_are_link_exes() {
     };
     assert_eq!(
         fails(&["/MERGE:.text=.text"]),
-        ["LINK : fatal error LNK1145: /MERGE created circular link for section '.text'"]
+        ["LINK : fatal error LNK1145: the /MERGE options go round in a circle at section '.text'"]
     );
     assert_eq!(
         fails(&["/MERGE:.text=.r", "/MERGE:.r=.text"]),
         [
-            "LINK : warning LNK4254: section '.text' (60000020) merged into '.r' (40000040) with different attributes",
-            "LINK : warning LNK4254: section '.r' (40000020) merged into '.text' (60000020) with different attributes",
-            "LINK : fatal error LNK1145: /MERGE created circular link for section '.r'",
+            "LINK : warning LNK4254: merging section '.text' (60000020) into '.r' (40000040), whose attributes it takes",
+            "LINK : warning LNK4254: merging section '.r' (40000020) into '.text' (60000020), whose attributes it takes",
+            "LINK : fatal error LNK1145: the /MERGE options go round in a circle at section '.r'",
         ]
     );
     assert_eq!(
         fails(&["/MERGE:.w=.rsrc"]),
-        ["LINK : fatal error LNK1272: cannot merge '.rsrc' with any section"]
+        ["LINK : fatal error LNK1272: section '.rsrc' can't be merged"]
     );
     assert_eq!(
         fails(&["/MERGE:.idata$5=.w"]),
-        [
-            "LINK : fatal error LNK1184: invalid section name '.idata$5' specified in option or directive 'MERGE:.idata$5=.w'"
-        ]
+        ["LINK : fatal error LNK1184: '.idata$5' can't name a section, in 'MERGE:.idata$5=.w'"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5791,7 +5784,7 @@ fn merges_from_tls_are_link_exes() {
     assert_eq!(
         lines,
         [
-            "LINK : warning LNK4254: section '.tls' (C0000040) merged into '.r' (40000040) with different attributes"
+            "LINK : warning LNK4254: merging section '.tls' (C0000040) into '.r' (40000040), whose attributes it takes"
         ]
     );
     let (s, _) = with(&["/MERGE:.tls=.text"]);
@@ -5804,15 +5797,15 @@ fn merges_from_tls_are_link_exes() {
     assert_eq!(
         output_lines(&dir, &words(&["/MERGE:.tls=.rdata"])),
         [
-            "LINK : warning LNK4254: section '.tls' (C0000040) merged into '.rdata' (40000040) with different attributes",
-            "LINK : fatal error LNK1145: /MERGE created circular link for section '.rdata'",
+            "LINK : warning LNK4254: merging section '.tls' (C0000040) into '.rdata' (40000040), whose attributes it takes",
+            "LINK : fatal error LNK1145: the /MERGE options go round in a circle at section '.rdata'",
         ]
     );
     assert_eq!(
         output_lines(&dir, &words(&["/MERGE:.rdata=.tls"])),
         [
-            "LINK : warning LNK4254: section '.rdata' (40000040) merged into '.tls' (C0000040) with different attributes",
-            "LINK : fatal error LNK1145: /MERGE created circular link for section '.tls'",
+            "LINK : warning LNK4254: merging section '.rdata' (40000040) into '.tls' (C0000040), whose attributes it takes",
+            "LINK : fatal error LNK1145: the /MERGE options go round in a circle at section '.tls'",
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -5900,7 +5893,7 @@ fn a_crt_section_of_its_own_is_warned_of() {
     assert_eq!(
         output_lines(&dir, &base),
         [
-            "a.obj : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators"
+            "a.obj : warning LNK4210: has a .CRT section that stays in the image: its static constructors or destructors may never run"
         ]
     );
     let merged: Vec<&str> = base.iter().copied().chain(["/MERGE:.CRT=.rdata"]).collect();
@@ -5930,7 +5923,7 @@ fn a_crt_section_of_its_own_is_warned_of() {
         .collect();
     let warned = |name: &str| {
         format!(
-            "{name} : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators"
+            "{name} : warning LNK4210: has a .CRT section that stays in the image: its static constructors or destructors may never run"
         )
     };
     assert_eq!(
@@ -6186,9 +6179,7 @@ fn an_arm64_load_at_a_misaligned_offset_is_an_error() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
         lines[0].ends_with(
-            "main.obj : error LNK2048: relocation PAGEOFFSET_12L targeting 'd' (00003004) is \
-             invalid for the instruction (F9400000 at RVA 00001000) at section 0x1 offset 0x0, \
-             due to bad alignment of offset to target (4); expected to be 8 bytes aligned"
+            "main.obj : error LNK2048: relocation PAGEOFFSET_12L to 'd' (00003004) can't be encoded in the instruction F9400000 (RVA 00001000), in section 0x1 at offset 0x0: the target's low bits are 4, and it must be on a multiple of 8 bytes"
         ),
         "{lines:?}"
     );
@@ -7535,7 +7526,7 @@ fn exports_are_link_exes() {
     };
     let repeated = |about: &str, name: &str| {
         format!(
-            "{about} : warning LNK4197: export '{name}' specified multiple times; using first specification"
+            "{about} : warning LNK4197: '{name}' is exported more than once; the first export counts"
         )
     };
     // Directives, against the command line's `gg,@7`: `gg` (no ordinal)
@@ -7556,7 +7547,7 @@ fn exports_are_link_exes() {
             repeated(g, "gg"),
             repeated(g, "gg"),
             repeated(g, "gg"),
-            format!("{g} : warning LNK4051: extra delimiter in /EXPORT specification"),
+            format!("{g} : warning LNK4051: /EXPORT has a comma too many"),
         ]
     );
     // Among directives: EXPORTAS never; against the first, not the last.
@@ -7592,9 +7583,8 @@ fn exports_are_link_exes() {
     std::fs::write(dir.join("mix.def"), "EXPORTS\n  m=other.k\n  c=zz1\n").unwrap();
     let def = format!("/DEF:{}", input(&dir, "mix.def"));
     let lib = input(&dir, "out.lib");
-    let unresolved = |about: &str, name: &str| {
-        format!("{about} : error LNK2001: unresolved external symbol {name}")
-    };
+    let unresolved =
+        |about: &str, name: &str| format!("{about} : error LNK2001: undefined symbol {name}");
     assert_eq!(
         with(&[
             &def,
@@ -7608,14 +7598,14 @@ fn exports_are_link_exes() {
             unresolved("mix.def", "zz1"),
             unresolved("LINK", "h"),
             unresolved("mix.def", "k"),
-            format!("{lib} : fatal error LNK1120: 4 unresolved externals"),
+            format!("{lib} : fatal error LNK1120: 4 undefined symbols"),
         ]
     );
     assert_eq!(
         with(&["/EXPORT:x=other.#5", "/FORCE:UNRESOLVED", "f.obj"]),
         [
             unresolved("LINK", "x"),
-            format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+            format!("{lib} : fatal error LNK1120: 1 undefined symbols"),
         ]
     );
     // An object's first bad export ends the link.
@@ -7626,7 +7616,7 @@ fn exports_are_link_exes() {
     .unwrap();
     assert_eq!(
         with(&["f.obj", "bad.obj"]),
-        ["bad.obj : fatal error LNK1161: invalid export specification"]
+        ["bad.obj : fatal error LNK1161: malformed export"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -7670,12 +7660,11 @@ fn every_object_that_refers_to_an_unresolved_symbol_is_said() {
     assert_eq!(
         lines,
         [
-            "b.obj : error LNK2001: unresolved external symbol beta".to_owned(),
-            "LINK : error LNK2001: unresolved external symbol gamma".to_owned(),
-            "a.obj : error LNK2019: unresolved external symbol alpha referenced in function fa"
-                .to_owned(),
-            "b.obj : error LNK2001: unresolved external symbol alpha".to_owned(),
-            format!("{out} : fatal error LNK1120: 3 unresolved externals"),
+            "b.obj : error LNK2001: undefined symbol beta".to_owned(),
+            "LINK : error LNK2001: undefined symbol gamma".to_owned(),
+            "a.obj : error LNK2019: undefined symbol alpha, used by function fa".to_owned(),
+            "b.obj : error LNK2001: undefined symbol alpha".to_owned(),
+            format!("{out} : fatal error LNK1120: 3 undefined symbols"),
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -7717,26 +7706,28 @@ fn the_exports_messages_come_after_the_objects() {
         ],
     );
     let out = input(&dir, "out.dll");
-    let lnk4051 = |about: &str| {
-        format!("{about} : warning LNK4051: extra delimiter in /EXPORT specification")
-    };
+    let lnk4051 = |about: &str| format!("{about} : warning LNK4051: /EXPORT has a comma too many");
     assert_eq!(
         lines,
         [
-            "y.obj : warning LNK4229: invalid directive '/BOGUS1' encountered; ignored".to_owned(),
-            "y.obj : error LNK2005: e already defined in e.obj".to_owned(),
-            "z.obj : warning LNK4229: invalid directive '/BOGUS2' encountered; ignored".to_owned(),
-            "z.obj : error LNK2005: e already defined in e.obj".to_owned(),
+            "y.obj : warning LNK4229: skipped a directive this linker doesn't know: '/BOGUS1'"
+                .to_owned(),
+            "y.obj : error LNK2005: e is also defined in e.obj".to_owned(),
+            "z.obj : warning LNK4229: skipped a directive this linker doesn't know: '/BOGUS2'"
+                .to_owned(),
+            "z.obj : error LNK2005: e is also defined in e.obj".to_owned(),
             lnk4051("LINK"),
             lnk4051("y.obj"),
             lnk4051("z.obj"),
-            "LINK : warning LNK4216: Exported entry point e".to_owned(),
+            "LINK : warning LNK4216: the entry point is exported too: e".to_owned(),
             format!(
                 "   Creating library {} and object {}",
                 input(&dir, "out.lib"),
                 input(&dir, "out.exp")
             ),
-            format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
+            format!(
+                "{out} : fatal error LNK1169: no image made, because of the duplicate symbols above"
+            ),
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -7795,7 +7786,7 @@ fn sections_of_a_name_with_other_attributes_are_said() {
     );
     let lnk4078 = |about: &str, characteristics: &str| {
         format!(
-            "{about} : warning LNK4078: multiple '.foo' sections found with different attributes ({characteristics})"
+            "{about} : warning LNK4078: another section '.foo', with attributes of its own ({characteristics})"
         )
     };
     assert_eq!(
@@ -7824,7 +7815,7 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
     let lib = input(&dir, "out.lib");
     let exp = input(&dir, "out.exp");
     let creating = format!("   Creating library {lib} and object {exp}");
-    let lnk4216 = "LINK : warning LNK4216: Exported entry point e".to_owned();
+    let lnk4216 = "LINK : warning LNK4216: the entry point is exported too: e".to_owned();
     let base = ["/NODEFAULTLIB", "/DLL", "/ENTRY:e", "/EXPORT:e", "e.obj"];
     let lines = |more: &[&str]| {
         let _ = std::fs::remove_file(dir.join("out.lib"));
@@ -7840,7 +7831,7 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
             vec![
                 lnk4216.clone(),
                 creating.clone(),
-                "LINK : warning LNK4039: section '.zzz' specified with /SECTION option does not exist"
+                "LINK : warning LNK4039: /SECTION names '.zzz', which the image doesn't have"
                     .to_owned(),
             ],
             (true, true)
@@ -7852,8 +7843,8 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
             vec![
                 lnk4216.clone(),
                 creating.clone(),
-                "LINK : error LNK2001: unresolved external symbol nope".to_owned(),
-                format!("{out} : fatal error LNK1120: 1 unresolved externals"),
+                "LINK : error LNK2001: undefined symbol nope".to_owned(),
+                format!("{out} : fatal error LNK1120: 1 undefined symbols"),
             ],
             (true, true)
         )
@@ -7862,10 +7853,12 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
         lines(&["e2.obj"]),
         (
             vec![
-                "e2.obj : error LNK2005: e already defined in e.obj".to_owned(),
+                "e2.obj : error LNK2005: e is also defined in e.obj".to_owned(),
                 lnk4216.clone(),
                 creating.clone(),
-                format!("{out} : fatal error LNK1169: one or more multiply defined symbols found"),
+                format!(
+                    "{out} : fatal error LNK1169: no image made, because of the duplicate symbols above"
+                ),
             ],
             (true, true)
         )
@@ -7874,8 +7867,8 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
         lines(&["/EXPORT:nope2", "/INCLUDE:nope"]),
         (
             vec![
-                "LINK : error LNK2001: unresolved external symbol nope2".to_owned(),
-                format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+                "LINK : error LNK2001: undefined symbol nope2".to_owned(),
+                format!("{lib} : fatal error LNK1120: 1 undefined symbols"),
             ],
             (false, false)
         )
@@ -7885,7 +7878,7 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
         lines(&["e2.obj", &format!("/DEF:{def}")]),
         (
             vec![
-                "e2.obj : error LNK2005: e already defined in e.obj".to_owned(),
+                "e2.obj : error LNK2005: e is also defined in e.obj".to_owned(),
                 format!("LINK : fatal error LNK1104: cannot open file '{def}'"),
             ],
             (false, false)
@@ -7918,7 +7911,7 @@ fn fixed_and_dynamic_base_are_link_exes() {
     };
     let lnk1295 = config::Diagnostic::Fatal(
         1295,
-        "'/FIXED' not compatible with '/DYNAMICBASE' specification; link without '/FIXED'".into(),
+        "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'".into(),
     );
     // (The options; the DllCharacteristics and Characteristics, or None.)
     type Case = (&'static [&'static str], Option<(u16, u16)>);
@@ -8097,7 +8090,7 @@ fn fixed_and_dynamic_base_are_link_exes() {
         said(&with(&["/FIXED", "/PROFILE"])),
         [config::Diagnostic::Warning(
             4075,
-            "ignoring '/FIXED' due to '/PROFILE' specification".into()
+            "'/FIXED' has no effect together with '/PROFILE'".into()
         )]
     );
     for (more, want) in [
@@ -8344,7 +8337,7 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
                     found,
                     [(
                         1223,
-                        "invalid or corrupt file: file contains invalid .pdata contributions",
+                        "the object's function table (.pdata) is damaged or out of order",
                         Some(std::ffi::OsStr::new(&name))
                     )],
                     "{machine:x} {orders:?}"
@@ -8613,9 +8606,9 @@ fn safeseh_wants_every_object_compatible() {
             .map(|l| l.split_once(" : ").map_or(l.as_str(), |(_, m)| m))
             .collect::<Vec<_>>(),
         [
-            "error LNK2026: module unsafe for SAFESEH image.",
-            "error LNK2026: module unsafe for SAFESEH image.",
-            "fatal error LNK1281: Unable to generate SAFESEH image.",
+            "error LNK2026: has no list of safe exception handlers, which /SAFESEH needs",
+            "error LNK2026: has no list of safe exception handlers, which /SAFESEH needs",
+            "fatal error LNK1281: no image made: /SAFESEH can't be honored",
         ]
     );
     // (Each object by its file's name, as link.exe names it.)
@@ -8998,7 +8991,7 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         (
             vec![
                 creating.clone(),
-                "LINK : fatal error LNK1121: duplicate ordinal number '3'".to_owned(),
+                "LINK : fatal error LNK1121: two exports have ordinal 3".to_owned(),
             ],
             Some(0),
             false
@@ -9009,7 +9002,7 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         (
             vec![
                 creating.clone(),
-                format!("{def} : fatal error LNK1121: duplicate ordinal number '4'"),
+                format!("{def} : fatal error LNK1121: two exports have ordinal 4"),
             ],
             Some(0),
             false
@@ -9019,8 +9012,8 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         lines(&["/FORCE:UNRESOLVED", "/EXPORT:nope"], None),
         (
             vec![
-                "LINK : error LNK2001: unresolved external symbol nope".to_owned(),
-                format!("{lib} : fatal error LNK1120: 1 unresolved externals"),
+                "LINK : error LNK2001: undefined symbol nope".to_owned(),
+                format!("{lib} : fatal error LNK1120: 1 undefined symbols"),
             ],
             Some(0),
             false
@@ -9030,26 +9023,26 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         lines(&[], Some("EXPORTS\n e @0\n")),
         (
             vec![format!(
-                "{def}(2) : fatal error LNK1119: invalid ordinal number '0'"
+                "{def}(2) : fatal error LNK1119: not an export ordinal: '0'"
             )],
             Some(0),
             false
         )
     );
-    let hint = "  Hint on symbols that are defined and could potentially match:".to_owned();
+    let hint = "  Defined symbols with similar names:".to_owned();
     assert_eq!(
         lines(&["/EXPORT:f@8"], Some("EXPORTS\n e@4\n _e@4\n")),
         (
             vec![
                 creating.clone(),
-                "out.exp : error LNK2001: unresolved external symbol _e@4".to_owned(),
-                "out.exp : error LNK2001: unresolved external symbol e@4".to_owned(),
+                "out.exp : error LNK2001: undefined symbol _e@4".to_owned(),
+                "out.exp : error LNK2001: undefined symbol e@4".to_owned(),
                 hint.clone(),
                 "    e".to_owned(),
-                "out.exp : error LNK2001: unresolved external symbol f@8".to_owned(),
+                "out.exp : error LNK2001: undefined symbol f@8".to_owned(),
                 hint.clone(),
                 "    f".to_owned(),
-                format!("{out} : fatal error LNK1120: 3 unresolved externals"),
+                format!("{out} : fatal error LNK1120: 3 undefined symbols"),
             ],
             None,
             true
@@ -9060,11 +9053,11 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         forced,
         [
             creating.clone(),
-            "out.exp : error LNK2001: unresolved external symbol e@4".to_owned(),
+            "out.exp : error LNK2001: undefined symbol e@4".to_owned(),
             hint.clone(),
             "    e".to_owned(),
             format!(
-                "{out} : warning LNK4088: image being generated due to /FORCE option; image may not run"
+                "{out} : warning LNK4088: the image is made in spite of the errors, as /FORCE asks; it may not work"
             ),
         ]
     );
@@ -9074,7 +9067,7 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         [
             creating.clone(),
             format!(
-                "out.exp : warning LNK4070: /OUT:other.exe directive in .EXP differs from output filename '{out}'; ignoring directive"
+                "out.exp : warning LNK4070: the export file was made for other.exe, but the output is '{out}'; its /OUT is not followed"
             ),
         ]
     );
@@ -9164,14 +9157,14 @@ fn a_stub_is_link_exes() {
     assert_eq!(
         lines,
         [format!(
-            "{shown} : fatal error LNK1132: invalid format for MS-DOS stub file '{shown}'"
+            "{shown} : fatal error LNK1132: not an MS-DOS program that can be the stub: '{shown}'"
         )]
     );
     let (lines, shown) = with("old.bin");
     assert_eq!(
         lines,
         [format!(
-            "{shown} : warning LNK4060: stub file missing full MS-DOS header; rebuild stub with /KNOWEAS 16-bit LINK option"
+            "{shown} : warning LNK4060: the stub program's MS-DOS header is shorter than 64 bytes"
         )]
     );
     let (lines, shown) = with("none.bin");
@@ -9210,11 +9203,11 @@ fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
         [
             config::Diagnostic::Warning(
                 4075,
-                "ignoring '/TSAWARE' due to '/DLL' specification".into()
+                "'/TSAWARE' has no effect together with '/DLL'".into()
             ),
             config::Diagnostic::Warning(
                 4075,
-                "ignoring '/LARGEADDRESSAWARE:NO' due to '/DLL' specification".into()
+                "'/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'".into()
             ),
         ]
     );
@@ -9466,7 +9459,7 @@ fn a_driver_is_link_exes() {
     );
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].ends_with(
-        " : fatal error LNK1295: '/DYNAMICBASE:NO' not compatible with '/DRIVER' specification; link without '/DYNAMICBASE:NO'"
+        " : fatal error LNK1295: '/DYNAMICBASE:NO' can't be combined with '/DRIVER'; remove '/DYNAMICBASE:NO'"
     ));
     let parsed = |line: &str| {
         let words = args::command_line(line.split(' ').map(str::to_owned), None, None, &|p| {
@@ -9482,7 +9475,7 @@ fn a_driver_is_link_exes() {
         diags,
         [config::Diagnostic::Fatal(
             1325,
-            "switch '/NOENTRY' only compatible with DLL; link without '/NOENTRY'".into()
+            "/NOENTRY is for DLLs; remove it, or add /DLL".into()
         )]
     );
     let (c, diags) = parsed("/DRIVER:wdm,uponly");
@@ -9515,7 +9508,7 @@ fn the_subsystem_version_is_link_exes() {
     };
     let warned = |shown: &str| {
         vec![format!(
-            "LINK : warning LNK4010: invalid subsystem version number {shown}; default subsystem version assumed"
+            "LINK : warning LNK4010: {shown} isn't a possible subsystem version, so the default one is used"
         )]
     };
     let none = Vec::<String>::new();
@@ -9835,16 +9828,15 @@ fn refused_relocations_are_link_exes() {
         .collect()
     };
     let absolute = format!(
-        "{} : error LNK2016: absolute symbol 'fixed' used as target of REL32 relocation in \
-         section 0x1",
+        "{} : error LNK2016: 'fixed' has a fixed address, which a REL32 relocation can't use, in section 0x1",
         input(&dir, "second.obj")
     );
     let large = format!(
-        "{} : error LNK2017: 'ADDR32' relocation to 'other' invalid without \
-         /LARGEADDRESSAWARE:NO",
+        "{} : error LNK2017: 'ADDR32' relocation to 'other' needs an image below 2 GB (/LARGEADDRESSAWARE:NO)",
         input(&dir, "first.obj")
     );
-    let failed = "LINK : fatal error LNK1165: link failed because of fixup errors";
+    let failed =
+        "LINK : fatal error LNK1165: no image made, because of the relocation errors above";
     assert_eq!(
         output_lines(&dir, &words(&[])),
         [&absolute, &absolute, &large, failed]
@@ -11308,7 +11300,7 @@ fn messages_name_the_object_whose_directive_it_is() {
     let base = ["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE", "/ENTRY:main"];
     let lines = output_lines(&dir, &[&base[..], &["a.obj"]].concat());
     assert!(
-        lines[0].ends_with("a.obj : error LNK2001: unresolved external symbol nosuch"),
+        lines[0].ends_with("a.obj : error LNK2001: undefined symbol nosuch"),
         "{lines:?}"
     );
     let object = with_directives("main", "/merge:.text=.data /merge:.text=.rdata");
@@ -11317,7 +11309,7 @@ fn messages_name_the_object_whose_directive_it_is() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains("b.obj : warning LNK4253: section '.text' not merged")),
+            .any(|l| l.contains("b.obj : warning LNK4253: section '.text' isn't merged")),
         "{lines:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -11488,10 +11480,10 @@ fn exports_are_looked_up_in_objects_and_libraries() {
     };
     let lines = failed(&["main.obj", "int.obj", "/EXPORT:f"]);
     let expected = [
-        "LINK : warning LNK4022: cannot find unique match for symbol 'f'",
+        "LINK : warning LNK4022: more than one symbol could be 'f'",
         "LINK : warning LNK4002: \"int __cdecl f(int)\" (?f@@YAHH@Z) defined in ",
         "LINK : warning LNK4002: \"int __cdecl f(void)\" (?f@@YAHXZ) defined in ",
-        "LINK : error LNK2001: unresolved external symbol f",
+        "LINK : error LNK2001: undefined symbol f",
     ];
     assert_eq!(lines.len(), expected.len(), "{lines:?}");
     for (line, start) in lines.iter().zip(expected) {
@@ -11500,7 +11492,7 @@ fn exports_are_looked_up_in_objects_and_libraries() {
     assert!(lines[1].ends_with("int.obj") && lines[2].ends_with("l.lib"));
     assert_eq!(
         failed(&["main.obj", "/ALTERNATENAME:a=main", "/EXPORT:a"]),
-        ["LINK : error LNK2001: unresolved external symbol a"]
+        ["LINK : error LNK2001: undefined symbol a"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -11615,7 +11607,7 @@ fn unresolved_symbols_are_hinted_at() {
         .iter()
         .map(|l| l.rsplit_once("error ").map_or(l.as_str(), |(_, said)| said))
         .collect();
-    let hint = "  Hint on symbols that are defined and could potentially match:";
+    let hint = "  Defined symbols with similar names:";
     let after = |start: &str, n: usize| {
         let at = lines.iter().position(|l| l.contains(start)).unwrap();
         lines[at + 1..].iter().take(n).copied().collect::<Vec<_>>()
@@ -11637,7 +11629,7 @@ fn unresolved_symbols_are_hinted_at() {
         assert_ne!(after(none, 1), [hint], "{lines:?}");
     }
     assert!(
-        lines.last().unwrap().contains("LNK1120: 4 unresolved"),
+        lines.last().unwrap().contains("LNK1120: 4 undefined"),
         "{lines:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -11663,8 +11655,7 @@ fn an_associative_comdat_follows_its_parent() {
     for with in [0, 2, 3, 9] {
         let lines = link(with);
         let said = format!(
-            "a{with}.obj : fatal error LNK1243: invalid or corrupt file: COMDAT section 0x2 \
-             associated with following section 0x{with:X}"
+            "a{with}.obj : fatal error LNK1243: the object is damaged: COMDAT section 0x2 goes with a later one, section 0x{with:X}"
         );
         assert!(
             lines.len() == 1 && lines[0].ends_with(&said),
@@ -11694,9 +11685,9 @@ fn an_exported_deleting_destructor_is_warned_of() {
     };
     assert_eq!(
         link(name),
-        ["LINK : warning LNK4102: export of deleting destructor \
-          'public: virtual void * __ptr64 __cdecl V::`scalar deleting destructor'(unsigned int) \
-          __ptr64'; image may not run correctly"]
+        [
+            "LINK : warning LNK4102: 'public: virtual void * __ptr64 __cdecl V::`scalar deleting destructor'(unsigned int) __ptr64' is a deleting destructor: exporting it can make callers free memory from the wrong heap"
+        ]
     );
     assert!(link(&format!("d={name}")).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
@@ -11727,21 +11718,17 @@ fn links_that_cannot_be_made_are_refused() {
     };
     assert_eq!(
         link(&["arm.obj", "missing.obj", "/FIXED"]),
-        [
-            "LINK : fatal error LNK1246: '/FIXED' not compatible with 'ARM64' target machine; \
-          link without '/FIXED'"
-        ]
+        ["LINK : fatal error LNK1246: '/FIXED' can't be used with ARM64; remove '/FIXED'"]
     );
     assert!(link(&["one.obj", "/BASE:0xFFFFFFFFFFFF0000"]).is_empty());
     let lines = link(&["large.obj", "/BASE:0xFFFFFFFFFFFF0000"]);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with(
-        "LINK : fatal error LNK1249: image exceeds maximum extent with base address \
-         FFFFFFFFFFFF0000 and size 0x"
+        "LINK : fatal error LNK1249: the image doesn't fit in the address space from base FFFFFFFFFFFF0000 with size 0x"
     ));
     let lines = link(&["one.obj", "/DEBUG"]);
     assert!(
-        lines.len() == 1 && lines[0].contains("fatal error LNK1201: error writing to program"),
+        lines.len() == 1 && lines[0].contains("fatal error LNK1201: can't write the PDB"),
         "{lines:?}"
     );
     assert_eq!(
@@ -11778,21 +11765,18 @@ fn relocations_that_cannot_be_applied_are_link_exes_errors() {
             &[Symbol("f", 0, 1, 0x20, 2)],
         )
     };
-    let failed = "fatal error LNK1165: link failed because of fixup errors";
+    let failed = "fatal error LNK1165: no image made, because of the relocation errors above";
     assert_eq!(
         link("type.obj", x64(&[(0, 2, 0x77), (4, 2, 0x78)])),
-        ["fatal error LNK1190: invalid fixup found, type 0x0077"]
+        ["fatal error LNK1190: unknown relocation type 0x0077"]
     );
     assert_eq!(
         link("past.obj", x64(&[(0, 2, 4), (5, 2, 4)])),
-        [
-            "fatal error LNK1430: invalid or corrupt COFF object; bad relocation in section 0x1 at \
-          offset 0x5"
-        ]
+        ["fatal error LNK1430: a relocation reaches past the end of section 0x1, at offset 0x5"]
     );
     assert_eq!(
         link("symbol.obj", x64(&[(0, 9, 4)])),
-        ["fatal error LNK1235: corrupt or invalid COFF symbol table"]
+        ["fatal error LNK1235: the object's symbol table is damaged"]
     );
     // (An `add`'s relocation on a load, an `adrp`'s on a `nop`, and as they
     // should be.)
@@ -11804,8 +11788,7 @@ fn relocations_that_cannot_be_applied_are_link_exes_errors() {
             link(name, arm64(instruction, kind)),
             [
                 format!(
-                    "error LNK2040: relocation {of} targeting 'f' (00001000) is invalid for the \
-                     instruction ({instruction:08X}) at section 0x1 offset 0x4"
+                    "error LNK2040: relocation {of} to 'f' (00001000) doesn't suit the instruction it is on ({instruction:08X}), in section 0x1 at offset 0x4"
                 ),
                 failed.to_owned()
             ]
@@ -11834,27 +11817,27 @@ fn damaged_objects_are_link_exes_errors() {
         o
     };
     let far = 0x1000_0000u32.to_le_bytes();
-    let table = "fatal error LNK1235: corrupt or invalid COFF symbol table";
+    let table = "fatal error LNK1235: the object's symbol table is damaged";
     let cases: Vec<(&str, Vec<u8>, String)> = vec![
         (
             "empty",
             Vec::new(),
-            "LNK1136: invalid or corrupt file".to_owned(),
+            "LNK1136: not a file of a known kind, or a damaged one".to_owned(),
         ),
         (
             "short",
             good[..10].to_vec(),
-            "LNK1107: invalid or corrupt file: cannot read at 0xA".to_owned(),
+            "LNK1107: the file is damaged: it ends before 0xA".to_owned(),
         ),
         (
             "contents",
             patched(20 + 20, &far),
-            "LNK1107: invalid or corrupt file: cannot read at 0x10000008".to_owned(),
+            "LNK1107: the file is damaged: it ends before 0x10000008".to_owned(),
         ),
         (
             "relocations",
             patched(20 + 24, &far),
-            "LNK1107: invalid or corrupt file: cannot read at 0x1000000A".to_owned(),
+            "LNK1107: the file is damaged: it ends before 0x1000000A".to_owned(),
         ),
         ("symbols", patched(8, &far), table.to_owned()),
         (

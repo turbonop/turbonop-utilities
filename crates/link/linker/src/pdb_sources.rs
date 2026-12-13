@@ -33,7 +33,10 @@ pub fn read(sources: &[PdbSource]) -> Result<Vec<SourceFile>, LinkError> {
         return Err(LinkError::error(1104, message));
     }
     if let Some((s, _)) = by_kind().find(|(_, bytes)| bytes.as_ref().is_some_and(Vec::is_empty)) {
-        let error = LinkError::error(1136, "invalid or corrupt file".to_owned());
+        let error = LinkError::error(
+            1136,
+            "not a file of a known kind, or a damaged one".to_owned(),
+        );
         return Err(error.about(&s.path.to_string_lossy()));
     }
     let files = sources.iter().zip(read).map(|(s, bytes)| {

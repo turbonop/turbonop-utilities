@@ -85,7 +85,7 @@ impl Directives {
                     self.apply_one(c, name, value.as_deref(), a, diags);
                 }
                 other => diags.push(Diagnostic::Bad(format!(
-                    "invalid directive '{other}' encountered; ignored"
+                    "skipped a directive this linker doesn't know: '{other}'"
                 ))),
             }
         }
@@ -126,7 +126,7 @@ impl Directives {
                 {
                     diags.push(Diagnostic::Warning(
                         4075,
-                        format!("ignoring '/EDITANDCONTINUE' due to '{reason}' specification"),
+                        format!("'/EDITANDCONTINUE' has no effect together with '{reason}'"),
                     ));
                 }
             }
@@ -177,7 +177,7 @@ fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<D
     if c.entry != before {
         diags.push(Diagnostic::Warning(
             4258,
-            format!("directive '{arg}' not compatible with switch '{counts}'; ignored"),
+            format!("skipped the directive '{arg}', which conflicts with '{counts}'"),
         ));
         c.entry = before;
     }
@@ -199,7 +199,7 @@ fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<Dia
                 diags.push(Diagnostic::Warning(
                     4070,
                     format!(
-                        "/OUT:{value} directive in .EXP differs from output filename '{shown}'; ignoring directive"
+                        "the export file was made for {value}, but the output is '{shown}'; its /OUT is not followed"
                     ),
                 ));
             }
@@ -311,7 +311,7 @@ mod tests {
             said,
             warning(
                 4258,
-                "directive '/Entry:b' not compatible with switch '/ENTRY:a'; ignored"
+                "skipped the directive '/Entry:b', which conflicts with '/ENTRY:a'"
             )
         );
         let (c, said) = after("/ENTRY:main", &["-entry:a"]);
@@ -322,7 +322,7 @@ mod tests {
             said,
             warning(
                 4258,
-                "directive '/entry:a' not compatible with switch '/NOENTRY'; ignored"
+                "skipped the directive '/entry:a', which conflicts with '/NOENTRY'"
             )
         );
     }
@@ -347,7 +347,7 @@ mod tests {
             said,
             warning(
                 4070,
-                "/OUT:z.exe directive in .EXP differs from output filename 'n.exe'; ignoring directive"
+                "the export file was made for z.exe, but the output is 'n.exe'; its /OUT is not followed"
             )
         );
     }
@@ -371,7 +371,7 @@ mod tests {
             // directive.)
             said.retain(|d| !matches!(d, Diagnostic::Ignored(_)));
             let want = reason.map(|r| {
-                let message = format!("ignoring '/EDITANDCONTINUE' due to '{r}' specification");
+                let message = format!("'/EDITANDCONTINUE' has no effect together with '{r}'");
                 Diagnostic::Warning(4075, message)
             });
             assert_eq!(said, want.into_iter().collect::<Vec<_>>(), "{line}");
@@ -384,7 +384,7 @@ mod tests {
     fn what_a_directive_may_not_give() {
         for option in ["/release", "/DependentLoadFlag:0x800", "/ltcgout:x"] {
             let (c, said) = after("", &[option]);
-            let message = format!("invalid directive '{option}' encountered; ignored");
+            let message = format!("skipped a directive this linker doesn't know: '{option}'");
             assert_eq!(said, [Diagnostic::Bad(message)]);
             assert_eq!((c.release, c.dependent_load_flag), (false, None));
         }

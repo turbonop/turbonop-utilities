@@ -80,11 +80,10 @@ impl BadFixup {
             BadFixup::PastSection => (
                 1430,
                 format!(
-                    "invalid or corrupt COFF object; bad relocation in section 0x{section:X} at \
-                     offset 0x{offset:X}"
+                    "a relocation reaches past the end of section 0x{section:X}, at offset 0x{offset:X}"
                 ),
             ),
-            BadFixup::UnknownType => (1190, format!("invalid fixup found, type 0x{kind:04X}")),
+            BadFixup::UnknownType => (1190, format!("unknown relocation type 0x{kind:04X}")),
             BadFixup::NoTarget => (
                 0,
                 format!(
@@ -94,17 +93,16 @@ impl BadFixup {
             ),
             BadFixup::OutOfReach => (
                 2013,
-                format!("{name} fixup overflow.  Target '{symbol}' is out of range"),
+                format!("{name} relocation can't reach '{symbol}': it is too far away"),
             ),
             BadFixup::SectionTooLarge => (
                 2014,
-                format!("TLS relative fixup overflow; .tls section ('{symbol}') is too large"),
+                format!("'{symbol}' is too far into .tls for a thread-local relocation"),
             ),
             BadFixup::WrongInstruction { instruction } => (
                 2040,
                 format!(
-                    "relocation {name} targeting '{symbol}' ({target:08X}) is invalid for the \
-                     instruction ({instruction:08X}) at section 0x{section:X} offset 0x{offset:X}"
+                    "relocation {name} to '{symbol}' ({target:08X}) doesn't suit the instruction it is on ({instruction:08X}), in section 0x{section:X} at offset 0x{offset:X}"
                 ),
             ),
             BadFixup::Misaligned {
@@ -114,10 +112,7 @@ impl BadFixup {
             } => (
                 2048,
                 format!(
-                    "relocation {name} targeting '{symbol}' ({target:08X}) is invalid for the \
-                     instruction ({instruction:08X} at RVA {rva:08X}) at section 0x{section:X} \
-                     offset 0x{offset:X}, due to bad alignment of offset to target ({low:X}); \
-                     expected to be {size} bytes aligned"
+                    "relocation {name} to '{symbol}' ({target:08X}) can't be encoded in the instruction {instruction:08X} (RVA {rva:08X}), in section 0x{section:X} at offset 0x{offset:X}: the target's low bits are {low:X}, and it must be on a multiple of {size} bytes"
                 ),
             ),
         }

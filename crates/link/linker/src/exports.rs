@@ -73,7 +73,7 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     messages.push(
                         LinkError::warning(
                             4275,
-                            format!("'{head}' statement cannot appear after 'LIBRARY' or 'NAME'; ignored"),
+                            format!("'{head}' must come before LIBRARY and NAME; skipped"),
                         )
                         .about_as_given(&at),
                     );
@@ -122,7 +122,9 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                         messages.push(
                             LinkError::warning(
                                 4093,
-                                format!("Drive/Directory component ignored in '{head}' statement"),
+                                format!(
+                                    "only the file name counts in '{head}'; its path is dropped"
+                                ),
                             )
                             .about_as_given(&at),
                         );
@@ -167,7 +169,7 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     messages.push(
                         LinkError::error(
                             1229,
-                            format!("Commit size greater than reserve size in '{head}'"),
+                            format!("more memory committed than reserved by '{head}'"),
                         )
                         .about_as_given(&at),
                     );
@@ -211,7 +213,7 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                 In::Top => messages.push(
                     LinkError::warning(
                         4017,
-                        format!("{head} statement not supported for the target platform; ignored"),
+                        format!("{head} means nothing for this machine; skipped"),
                     )
                     .about_as_given(&at),
                 ),
@@ -322,7 +324,7 @@ fn def_export(
             };
             let n = ordinal_prefix(text);
             e.ordinal = Some(u16::try_from(n).ok().filter(|&n| n != 0).ok_or_else(|| {
-                LinkError::error(1119, format!("invalid ordinal number '{text}'"))
+                LinkError::error(1119, format!("not an export ordinal: '{text}'"))
                     .about_as_given(at)
             })?);
             done = 1;
@@ -332,7 +334,7 @@ fn def_export(
         } else if (upper == "DATA" || upper == "CONSTANT") && done < 3 {
             if upper == "CONSTANT" {
                 messages.push(
-                    LinkError::warning(4087, "CONSTANT keyword is obsolete; use DATA".to_owned())
+                    LinkError::warning(4087, "CONSTANT is an old spelling; write DATA".to_owned())
                         .about_as_given(at),
                 );
                 e.constant = true;
@@ -527,7 +529,7 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, LinkE
     if let Some(o) = repeated_ordinal(exports) {
         return Err(LinkError::error(
             1121,
-            format!("duplicate ordinal number '{o}'"),
+            format!("two exports have ordinal {o}"),
         ));
     }
     let mut seen = turbonop_hash::Set::default();
@@ -571,12 +573,15 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, LinkE
 /// More exports than there are ordinals, or than an import library has room
 /// for (LNK1189).
 pub(crate) fn too_many() -> LinkError {
-    LinkError::error(1189, "library limit of 65535 objects exceeded".to_owned())
+    LinkError::error(
+        1189,
+        "an import library can't hold more than 65535 objects".to_owned(),
+    )
 }
 
 /// LNK4197's message (link.exe keeps the first of an export's names).
 pub fn repeated_message(name: &str) -> String {
-    format!("export '{name}' specified multiple times; using first specification")
+    format!("'{name}' is exported more than once; the first export counts")
 }
 
 /// Whether an object's export (a directive's, `later`) says otherwise than
@@ -663,7 +668,9 @@ pub fn deleting_destructor(e: &Export) -> Option<LinkError> {
         .unwrap_or_else(|| e.name.clone());
     Some(LinkError::warning(
         4102,
-        format!("export of deleting destructor '{shown}'; image may not run correctly"),
+        format!(
+            "'{shown}' is a deleting destructor: exporting it can make callers free memory from the wrong heap"
+        ),
     ))
 }
 

@@ -265,8 +265,8 @@ sections, and that is still to test. Until then, turbonop-lib drops
 **The size limit is 4 GiB for anything `link.exe` must read.** For a
 library over 4 GiB:
 
-- `lib.exe` stops with `LNK1248: image size (1130003C2) exceeds maximum
-  allowable size (FFFFFFFF)`.
+- `lib.exe` stops with `LNK1248: too large (1130003C2): the
+  limit is FFFFFFFF`.
 - `llvm-lib` writes it anyway, with a GNU `/SYM64/` index in place of
   the Microsoft linker members.
 - `link.exe` rejects that library (`LNK4003: invalid library format`).
@@ -277,7 +277,7 @@ Measured in phase 1: `llvm-lib` writes `/SYM64/` (big-endian 64-bit
 count and offsets, then the names, in member order, and no second linker
 member) only when a member's offset is past 32 bits. A 4.3 GiB library of
 four members whose offsets all fit keeps the Microsoft linker members:
-`link.exe` rejects it too (LNK1127, "library is corrupt"), and `lld-link`
+`link.exe` rejects it too (LNK1127, "a damaged library"), and `lld-link`
 links against it. `lib.exe` also refuses more than 65,535 members
 (LNK1189), whose numbers are 16-bit in the second linker member; `llvm-lib`
 writes 65,536 with only the first linker member.
@@ -4795,8 +4795,7 @@ Synthesized members are indexed for their anchors alone (under
   construction. Measured on 2026-11-30; open (TODO.md).
 - **A direct index entry for the synthesized member** isn't an option:
   link.exe refuses an entry for a member that doesn't define the name
-  (LNK1377, "symbol not found in object; the containing library is
-  corrupt"), and an entry naming the synthesized member would change which
+  (LNK1377), and an entry naming the synthesized member would change which
   members load.
 
 - **The anchors first.** A member's references to its anchors come

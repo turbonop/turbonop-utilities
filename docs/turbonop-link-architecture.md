@@ -181,7 +181,7 @@ Grouped so that code which shares rules is read together:
 
 1. The command line and the driver: `args`, `config`, `link`, `repro`, the app.
 2. Inputs and symbols: `object`, `inputs`, `resolve`, `global_names`, `warm`.
-3. What stays and where: `layout`, `icf`, `merge`, `guard`, `exports`, `msqsort`.
+3. What stays and where: `layout`, `icf`, `merge`, `guard`, `exports`, `fixed_tie_sort`.
 4. What is written: `write`, `output`, `implib`, `exp`, `map`, `rich`,
    `resources`, `manifest`.
 5. The PDB: `pdb` and all of `pdb-write`.

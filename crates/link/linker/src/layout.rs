@@ -1442,13 +1442,9 @@ pub fn layout(
             Piece::Descriptor(_) => None,
         })
         .collect();
-    crate::msqsort::qsort(&mut iat, |a, b| {
+    crate::fixed_tie_sort::sort_with_fixed_ties(&mut iat, |a, b| {
         let (sa, sb) = (stem_names[a.0 as usize], stem_names[b.0 as usize]);
-        match sa.cmp(sb) {
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Greater => 1,
-            std::cmp::Ordering::Equal => i32::from(a.1.is_none()) - i32::from(b.1.is_none()),
-        }
+        sa.cmp(sb).then(a.1.is_none().cmp(&b.1.is_none()))
     });
     // The DLLs in the tables' order; each one's imports in it.
     // (A DLL with nothing live, past `dlls`, has no tables: u32::MAX.)
@@ -3842,10 +3838,8 @@ fn delay_tables(
         let room = 0x100 + pointer * crate::n32(pieces.len()) / 10;
         if arm64 { align_up(room, 4) } else { room }
     });
-    crate::msqsort::qsort(&mut pieces, |a, b| match a.0.cmp(&b.0) {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Greater => 1,
-        std::cmp::Ordering::Equal => i32::from(a.1.is_none()) - i32::from(b.1.is_none()),
+    crate::fixed_tie_sort::sort_with_fixed_ties(&mut pieces, |a, b| {
+        a.0.cmp(&b.0).then(a.1.is_none().cmp(&b.1.is_none()))
     });
     let mut order = Vec::with_capacity(delay_dlls.len());
     let mut placed = vec![false; delay_dlls.len()];

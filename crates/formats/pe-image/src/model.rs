@@ -503,9 +503,10 @@ impl<'data> Image<'data> {
     ///   file offset. Its `VirtualSize` is kept: set it before.
     /// - The headers' `SizeOfHeaders` (never less than it was),
     ///   `SizeOfImage`, directory count, and optional header size are set.
-    /// - The overlay (the filler after the last section's data) moves to
-    ///   the new end; the rest of the filler (padding, what lay between
-    ///   the headers and the first section) is dropped.
+    /// - The overlay (the filler after the last section's data and the
+    ///   headers' room) moves to the new end; the rest of the filler
+    ///   (padding, what lay between the headers and the first section) is
+    ///   dropped.
     ///
     /// What points into the file or the image (the directories, the entry
     /// point, a COFF symbol table's offset, the certificate table's) is
@@ -524,8 +525,20 @@ impl<'data> Image<'data> {
             .map(|s| s.pointer_to_raw_data as usize + s.data.len())
             .max()
             .unwrap_or(0)
-            .max(self.headers_end());
-        self.filler.retain(|f| f.offset >= data_end);
+            .max(self.headers_end())
+            // (The headers' room is theirs, not the overlay's.)
+            .max(self.headers.size_of_headers as usize);
+        // The overlay: what lies past that, cut where a filler straddles it.
+        self.filler.retain(|f| f.range().end > data_end);
+        for f in &mut self.filler {
+            if f.offset < data_end {
+                f.bytes = match core::mem::take(&mut f.bytes) {
+                    Cow::Borrowed(b) => Cow::Borrowed(&b[data_end - f.offset..]),
+                    Cow::Owned(mut b) => Cow::Owned(b.split_off(data_end - f.offset)),
+                };
+                f.offset = data_end;
+            }
+        }
 
         let count = self.directories.len();
         self.headers.number_of_rva_and_sizes = narrow(count as u64)?;

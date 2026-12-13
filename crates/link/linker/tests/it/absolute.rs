@@ -160,7 +160,7 @@ fn an_absolute_symbol_is_external_by_its_storage_class() {
         object
             .symbols
             .iter()
-            .find(|s| s.name == n.as_bytes())
+            .find(|s| s.name(&object) == n.as_bytes())
             .unwrap()
     };
     assert!(find(PCH_SYMBOL).is_external());

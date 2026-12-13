@@ -463,7 +463,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 .sections
                 .iter()
                 .enumerate()
-                .find(|(_, s)| s.is_image() && s.alignment() > align)
+                .find(|(_, s)| s.is_image(object) && s.alignment() > align)
             {
                 out.diagnostics.push(
                     LinkError::error(
@@ -1021,10 +1021,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 };
                 object.symbols.iter().any(|sym| {
                     sym.is_external()
-                        && syms.place(sym.name).is_some_and(|p| p.stub.is_none())
+                        && syms
+                            .place(sym.name(object))
+                            .is_some_and(|p| p.stub.is_none())
                         && resolved
                             .names
-                            .get(sym.name)
+                            .get(sym.name(object))
                             .is_some_and(|g| image_now.global_place(g).1.is_some())
                 })
             })
@@ -1039,11 +1041,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 };
                 object.symbols.iter().any(|sym| {
                     sym.is_external()
-                        && sym.name.starts_with(b"__imp_")
-                        && syms.place(sym.name).is_some_and(|p| {
+                        && sym.name(object).starts_with(b"__imp_")
+                        && syms.place(sym.name(object)).is_some_and(|p| {
                             resolved
                                 .names
-                                .get(sym.name)
+                                .get(sym.name(object))
                                 .is_some_and(|g| image_now.global_place(g).0 != p.target)
                         })
                 })
@@ -1089,7 +1091,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             let places = patcher.places(&file.name, object);
             for (s, sec) in object.sections.iter().enumerate() {
                 // (Debug information, relocated as the PDB takes it.)
-                if sec.name.starts_with(b".debug$S") {
+                if sec.name(object).starts_with(b".debug$S") {
                     debug_checked += 1;
                     let ours = patcher.relocated(object, &places, s);
                     if ours != image_now.relocated(crate::n32(f), crate::n32(s)) {
@@ -1100,14 +1102,14 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 let Some(p) = places[s] else { continue };
                 // (`.pdata`'s entries are sorted together after; data
                 // with no bytes has none to write.)
-                if sec.data.is_empty() || sec.name.starts_with(b".pdata") {
+                if sec.data(object).is_empty() || sec.name(object).starts_with(b".pdata") {
                     continue;
                 }
                 let Some(at) = layout.file_offset_of(p.rva).map(|a| a as usize) else {
                     continue;
                 };
                 sections += 1;
-                let mut buf = vec![0u8; sec.data.len()];
+                let mut buf = vec![0u8; sec.data(object).len()];
                 let same = patcher.section(object, &places, s, &mut buf).is_ok()
                     && bytes.get(at..at + buf.len()) == Some(&buf[..]);
                 let _ = patcher.write_section(&mut patched, object, &places, s);
@@ -1117,7 +1119,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     let now = bytes.get(at..at + buf.len()).unwrap_or_default();
                     let first = buf.iter().zip(now).position(|(x, y)| x != y);
                     let detail = first.map_or_else(String::new, |i| {
-                        let rel = sec.relocations.iter().find(|r| {
+                        let rel = sec.relocations(object).iter().find(|r| {
                             let o = r.virtual_address.get() as usize;
                             o <= i && i < o + 8
                         });
@@ -1125,7 +1127,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             .and_then(|r| object.symbols.get(r.symbol_table_index.get() as usize))
                             .map_or_else(
                                 || "no relocation".to_owned(),
-                                |sym| String::from_utf8_lossy(sym.name).into_owned(),
+                                |sym| String::from_utf8_lossy(sym.name(object)).into_owned(),
                             );
                         let end = (i + 8).min(buf.len()).min(now.len());
                         format!(
@@ -1137,7 +1139,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     differ.push(format!(
                         "{}:{}{detail}",
                         file.name,
-                        String::from_utf8_lossy(sec.name)
+                        String::from_utf8_lossy(sec.name(object))
                     ));
                 }
             }
@@ -1158,8 +1160,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 {
                     owned.push((p.rva, p.size));
                 }
-                if sec.name.starts_with(b".pdata") && places[s].is_some() {
-                    let mut buf = vec![0u8; sec.data.len()];
+                if sec.name(object).starts_with(b".pdata") && places[s].is_some() {
+                    let mut buf = vec![0u8; sec.data(object).len()];
                     if patcher.section(object, &places, s, &mut buf).is_ok() {
                         entries.extend(buf.as_chunks::<12>().0.iter().copied());
                     }
@@ -1228,7 +1230,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     crate::layout::ChunkKind::Input(f, x) => {
                         match &resolved.files[f as usize].kind {
                             crate::resolve::FileKind::Object { object, .. } => {
-                                String::from_utf8_lossy(object.sections[x as usize].name)
+                                String::from_utf8_lossy(object.sections[x as usize].name(object))
                                     .into_owned()
                             }
                             crate::resolve::FileKind::Import { .. } => "import".to_owned(),
@@ -1278,7 +1280,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 .filter(|(f, file)| {
                     !changed.contains(f)
                         && matches!(&file.kind, crate::resolve::FileKind::Object { object, .. }
-                            if object.sections.iter().any(|s| s.name == b".debug$P"))
+                            if object.sections.iter().any(|s| s.name(object) == b".debug$P"))
                 })
                 .map(|(f, _)| f)
                 .collect();

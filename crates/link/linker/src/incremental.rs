@@ -478,7 +478,7 @@ pub fn references(object: &crate::object::Object) -> Vec<Id> {
         .symbols
         .iter()
         .filter(|s| matches!(s.kind, crate::object::SymbolKind::Undefined))
-        .map(|s| stable_id(&[s.name]))
+        .map(|s| stable_id(&[s.name(object)]))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -522,7 +522,7 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
         .iter()
         .map(|sec| {
             let mut out = Vec::new();
-            put(&mut out, sec.name);
+            put(&mut out, sec.name(object));
             // (Its alignment in the layout, not the form: a patch checks its
             // place still has it, or moves it.)
             let chars = if values {
@@ -562,17 +562,17 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
         match sym.kind {
             SymbolKind::Defined { section, value } => {
                 if values && let Some(out) = each.get_mut(section as usize) {
-                    put(out, sym.name);
+                    put(out, sym.name(object));
                     put(out, &sym.ty.to_le_bytes());
                     put(out, &value.to_le_bytes());
                 }
             }
             SymbolKind::Undefined => {}
             SymbolKind::Weak { default, search } => {
-                put(&mut rest, sym.name);
+                put(&mut rest, sym.name(object));
                 let to = object.symbols.get(default as usize);
                 let target = match to.map(|t| (t.is_external(), t.kind)) {
-                    Some((true, _)) => to.map_or(&[][..], |t| t.name).to_vec(),
+                    Some((true, _)) => to.map_or(&[][..], |t| t.name(object)).to_vec(),
                     Some((false, SymbolKind::Local { section, value })) => [
                         section_id(section).to_le_bytes(),
                         u128::from(value).to_le_bytes(),
@@ -583,7 +583,7 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
                 put(&mut rest, &[&search.to_le_bytes()[..], &target].concat());
             }
             k => {
-                put(&mut rest, sym.name);
+                put(&mut rest, sym.name(object));
                 put(&mut rest, format!("{k:?}").as_bytes());
             }
         }
@@ -663,7 +663,7 @@ pub fn definitions(object: &crate::object::Object) -> Vec<Id> {
                 crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
             )
         })
-        .map(|s| stable_id(&[s.name]))
+        .map(|s| stable_id(&[s.name(object)]))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -677,7 +677,7 @@ pub fn weak_names(object: &crate::object::Object) -> Vec<Id> {
         .symbols
         .iter()
         .filter(|s| matches!(s.kind, crate::object::SymbolKind::Weak { .. }))
-        .map(|s| stable_id(&[s.name]))
+        .map(|s| stable_id(&[s.name(object)]))
         .collect();
     out.sort_unstable();
     out.dedup();
@@ -698,7 +698,7 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
         put(format!("{d:?}").as_bytes());
     }
     for sec in &object.sections {
-        put(sec.name);
+        put(sec.name(object));
         put(&sec.characteristics.to_le_bytes());
         match sec.comdat {
             None => put(b"-"),
@@ -717,7 +717,7 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
             return b"?".to_vec();
         };
         if sym.is_external() {
-            [b"e:".as_slice(), sym.name].concat()
+            [b"e:".as_slice(), sym.name(object)].concat()
         } else {
             match sym.kind {
                 SymbolKind::Local { section, .. } => format!("s:{section}").into_bytes(),
@@ -730,7 +730,7 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
         if !references && matches!(sym.kind, SymbolKind::Undefined) {
             continue;
         }
-        put(sym.name);
+        put(sym.name(object));
         put(&sym.ty.to_le_bytes());
         match sym.kind {
             SymbolKind::Defined { section, value } => {
@@ -746,7 +746,7 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
     }
     for sec in object.sections.iter().filter(|_| references) {
         let mut targets: Vec<Vec<u8>> = sec
-            .relocations
+            .relocations(object)
             .iter()
             .map(|r| target(r.symbol_table_index.get()))
             .collect();
@@ -1161,9 +1161,9 @@ pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id>
         if let Some(sec) = object.sections.get(section)
             && sec.comdat.is_some()
             && leader[section].is_none()
-            && s.name != sec.name
+            && s.name(object) != sec.name(object)
         {
-            leader[section] = Some(s.name);
+            leader[section] = Some(s.name(object));
         }
     }
     // (An associative COMDAT without a symbol of its own, its function's
@@ -1198,9 +1198,14 @@ pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id>
         .enumerate()
         .map(|(i, sec)| {
             let lead = leads[i].as_slice();
-            let n = seen.entry((sec.name, lead)).or_insert(0);
+            let n = seen.entry((sec.name(object), lead)).or_insert(0);
             *n += 1;
-            stable_id(&[name.as_bytes(), sec.name, lead, &(*n - 1).to_le_bytes()])
+            stable_id(&[
+                name.as_bytes(),
+                sec.name(object),
+                lead,
+                &(*n - 1).to_le_bytes(),
+            ])
         })
         .collect()
 }
@@ -1252,7 +1257,7 @@ fn kind_of(r: &Resolved, l: &Layout, c: usize) -> String {
     match l.chunks[c].kind {
         ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
             FileKind::Object { object, .. } => {
-                String::from_utf8_lossy(object.sections[s as usize].name).into_owned()
+                String::from_utf8_lossy(object.sections[s as usize].name(object)).into_owned()
             }
             FileKind::Import { .. } => "import".to_owned(),
         },
@@ -1414,9 +1419,13 @@ fn pch_of(r: &Resolved) -> Vec<PchObject> {
 /// A precompiled header's object's signature: its `.debug$P`'s
 /// `LF_ENDPRECOMP`'s (none for another object).
 pub fn pch_signature(object: &crate::object::Object) -> Option<u32> {
-    for sec in object.sections.iter().filter(|s| s.name == b".debug$P") {
+    for sec in object
+        .sections
+        .iter()
+        .filter(|s| s.name(object) == b".debug$P")
+    {
         // (A signature, then records: each its length, then its kind.)
-        let d = sec.data;
+        let d = sec.data(object);
         let mut at = 4usize;
         while at + 4 <= d.len() {
             let len = usize::from(u16::from_le_bytes([d[at], d[at + 1]]));
@@ -1459,11 +1468,12 @@ pub fn sections_hash(object: &crate::object::Object) -> Id {
         .sections
         .iter()
         .map(|sec| {
-            let mut head = Vec::with_capacity(sec.name.len() + 8 + 10 * sec.relocations.len());
-            head.extend_from_slice(sec.name);
+            let mut head =
+                Vec::with_capacity(sec.name(object).len() + 8 + 10 * sec.relocations(object).len());
+            head.extend_from_slice(sec.name(object));
             head.extend_from_slice(&sec.characteristics.to_le_bytes());
             head.extend_from_slice(&sec.size.to_le_bytes());
-            for rel in sec.relocations {
+            for rel in sec.relocations(object) {
                 head.extend_from_slice(&rel.virtual_address.get().to_le_bytes());
                 head.extend_from_slice(&rel.symbol_table_index.get().to_le_bytes());
                 head.extend_from_slice(&rel.kind.get().to_le_bytes());
@@ -1474,7 +1484,7 @@ pub fn sections_hash(object: &crate::object::Object) -> Id {
     let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * heads.len());
     for (head, sec) in heads.iter().zip(&object.sections) {
         parts.push(head);
-        parts.push(sec.data);
+        parts.push(sec.data(object));
     }
     stable_id(&parts)
 }
@@ -1485,8 +1495,8 @@ pub fn types_hash(object: &crate::object::Object) -> Id {
     let types: Vec<&[u8]> = object
         .sections
         .iter()
-        .filter(|s| s.name == b".debug$T")
-        .map(|s| s.data)
+        .filter(|s| s.name(object) == b".debug$T")
+        .map(|s| s.data(object))
         .collect();
     stable_id(&types)
 }
@@ -2740,7 +2750,7 @@ impl References {
                 .map(|(id, _)| {
                     index(id).is_some_and(|i| {
                         let sec = &object.sections[i];
-                        may_drop(sec.name, sec.characteristics)
+                        may_drop(sec.name(object), sec.characteristics)
                     })
                 })
                 .collect();
@@ -2748,7 +2758,7 @@ impl References {
                 .iter()
                 .map(|(id, _)| {
                     index(id)
-                        .map(|i| object.sections[i].name)
+                        .map(|i| object.sections[i].name(object))
                         .filter(|n| is_initializer_piece(n))
                         .map_or(0, |n| stable_id(&[n]))
                 })

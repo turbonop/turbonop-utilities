@@ -139,16 +139,16 @@ impl<'a> Patcher<'a> {
             return Target::None;
         };
         if sym.is_external() {
-            return match self.syms.place(sym.name) {
+            return match self.syms.place(sym.name(object)) {
                 Some(p) if through_stub && p.stub.is_some() => {
                     Target::Rva(p.stub.unwrap_or_default())
                 }
-                Some(p) => match self.moved_symbols.get(sym.name) {
+                Some(p) => match self.moved_symbols.get(sym.name(object)) {
                     Some(&rva) => Target::Rva(rva),
                     None => p.target,
                 },
                 // (Added by this patch: reached directly.)
-                None => match self.moved_symbols.get(sym.name) {
+                None => match self.moved_symbols.get(sym.name(object)) {
                     Some(&rva) => Target::Rva(rva),
                     // (A weak external nothing defines, its default: as a
                     // full link resolves it, unless it would search the
@@ -185,17 +185,17 @@ impl<'a> Patcher<'a> {
     ) -> Result<(), String> {
         let sec = &object.sections[s];
         let place = places[s].ok_or("not in the last image")?;
-        out.get_mut(..sec.data.len())
+        out.get_mut(..sec.data(object).len())
             .ok_or("larger than its place")?
-            .copy_from_slice(sec.data);
+            .copy_from_slice(sec.data(object));
         // (As the image writer does: code and data refer to each function
         // through its stub; unwind and exception data, to the function.)
         let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
         let through_stubs = self.syms.stubs.is_some()
             && !discardable
-            && !sec.name.starts_with(b".pdata")
-            && !sec.name.starts_with(b".xdata");
-        for rel in sec.relocations {
+            && !sec.name(object).starts_with(b".pdata")
+            && !sec.name(object).starts_with(b".xdata");
+        for rel in sec.relocations(object) {
             let kind = rel.kind.get();
             let stub = through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION);
             let target = self.target(object, places, rel.symbol_table_index.get(), stub);
@@ -274,19 +274,19 @@ impl Patcher<'_> {
     ) -> Result<(), String> {
         let sec = &object.sections[s];
         let place = places[s].ok_or("not in the last image")?;
-        if sec.data.is_empty() {
+        if sec.data(object).is_empty() {
             return Ok(());
         }
         let at = self
             .file_offset(place.rva)
             .ok_or("its place isn't in the last image's file")?;
-        let old = place.size.max(crate::n32(sec.data.len())) as usize;
+        let old = place.size.max(crate::n32(sec.data(object).len())) as usize;
         let dst = image
             .get_mut(at..at + old)
             .ok_or("its place is past the last image's end")?;
-        self.section(object, places, s, &mut dst[..sec.data.len()])?;
+        self.section(object, places, s, &mut dst[..sec.data(object).len()])?;
         let fill = self.gap_fill(place.rva);
-        dst[sec.data.len()..].fill(fill);
+        dst[sec.data(object).len()..].fill(fill);
         Ok(())
     }
 }
@@ -408,13 +408,13 @@ impl Patcher<'_> {
     /// to what the last image hadn't, its field as it was.
     pub fn relocated(&self, object: &Object, places: &[Option<Place>], s: usize) -> Vec<u8> {
         let sec = &object.sections[s];
-        let mut out = sec.data.to_vec();
-        let thread = if sec.name.starts_with(b".debug$S") {
-            crate::write::Image::thread_records(sec.data)
+        let mut out = sec.data(object).to_vec();
+        let thread = if sec.name(object).starts_with(b".debug$S") {
+            crate::write::Image::thread_records(sec.data(object))
         } else {
             Vec::new()
         };
-        for rel in sec.relocations {
+        for rel in sec.relocations(object) {
             let at = rel.virtual_address.get() as usize;
             let target = self.target(object, places, rel.symbol_table_index.get(), false);
             if rel.kind.get() == amd64::SECREL
@@ -1444,11 +1444,11 @@ fn losing_comdats(
         if !leader.is_external() {
             continue;
         }
-        let name = crate::incremental::stable_id(&[leader.name]);
+        let name = crate::incremental::stable_id(&[leader.name(object)]);
         // (The largest copy wins, the first of those that tie: this one if
         // it's larger than the image's.)
         if selection == Selection::Largest
-            && image_size(leader.name).is_none_or(|size| sec.size > size)
+            && image_size(leader.name(object)).is_none_or(|size| sec.size > size)
         {
             continue;
         }
@@ -1722,7 +1722,7 @@ pub fn relink(
                     crate::object::SymbolKind::Common(_) => true,
                     _ => false,
                 })
-                .map(|sym| stable_id(&[sym.name]))
+                .map(|sym| stable_id(&[sym.name(object)]))
                 .collect();
             added_defines.sort_unstable();
             added_defines.dedup();
@@ -1752,7 +1752,7 @@ pub fn relink(
                     let name = ids
                         .iter()
                         .position(|&x| x == sections[k].0)
-                        .map_or(&b"?"[..], |j| object.sections[j].name);
+                        .map_or(&b"?"[..], |j| object.sections[j].name(object));
                     return Err(format!(
                         "{p}: a section's layout changed ({})",
                         String::from_utf8_lossy(name)
@@ -1779,18 +1779,25 @@ pub fn relink(
             if matches!(
                 sym.kind,
                 crate::object::SymbolKind::Defined { .. } | crate::object::SymbolKind::Common(_)
-            ) && was.defines.binary_search(&stable_id(&[sym.name])).is_err()
-                && syms.place(sym.name).is_some()
+            ) && was
+                .defines
+                .binary_search(&stable_id(&[sym.name(object)]))
+                .is_err()
+                && syms.place(sym.name(object)).is_some()
             {
                 return Err(format!(
                     "{p}: a name added that the last image defines ({}, in {})",
-                    String::from_utf8_lossy(sym.name),
+                    String::from_utf8_lossy(sym.name(object)),
                     match sym.kind {
                         crate::object::SymbolKind::Defined { section, .. } => object
                             .sections
                             .get(section as usize)
                             .map_or("?".to_owned(), |s| {
-                                format!("{} {:?}", String::from_utf8_lossy(s.name), s.comdat)
+                                format!(
+                                    "{} {:?}",
+                                    String::from_utf8_lossy(s.name(object)),
+                                    s.comdat
+                                )
                             }),
                         _ => "common".to_owned(),
                     }
@@ -1827,28 +1834,28 @@ pub fn relink(
             .collect();
         for &k in &added {
             let sec = &object.sections[k];
-            let name = String::from_utf8_lossy(sec.name);
+            let name = String::from_utf8_lossy(sec.name(object));
             // (Plain code or data, or debug information: not a piece of a
             // table the image reads whole.)
             // (Or a thread-local variable: placed at the TLS template's end,
             // in its room.)
             // (Or a piece of an initializer table: in the place of the one of
             // its name it had, if it fits.)
-            let kind = crate::incremental::is_plain(sec.name, sec.characteristics)
-                || sec.name == b".tls$"
-                || crate::incremental::is_initializer_piece(sec.name);
+            let kind = crate::incremental::is_plain(sec.name(object), sec.characteristics)
+                || sec.name(object) == b".tls$"
+                || crate::incremental::is_initializer_piece(sec.name(object));
             if !kind {
                 return Err(format!("{p}: a section added ({name})"));
             }
             for sym in &object.symbols {
                 if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
                     && section as usize == k
-                    && syms.place(sym.name).is_some()
+                    && syms.place(sym.name(object)).is_some()
                 {
                     return Err(format!(
                         "{p}: a name added that the last image defines ({}, in its added {})",
-                        String::from_utf8_lossy(sym.name),
-                        String::from_utf8_lossy(sec.name)
+                        String::from_utf8_lossy(sym.name(object)),
+                        String::from_utf8_lossy(sec.name(object))
                     ));
                 }
             }
@@ -1871,23 +1878,23 @@ pub fn relink(
             if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
                 continue;
             }
-            let id = stable_id(&[sym.name]);
+            let id = stable_id(&[sym.name(object)]);
             if refs.objects[i].names.binary_search(&id).is_err()
                 && syms
-                    .place(sym.name)
+                    .place(sym.name(object))
                     .is_none_or(|x| x.target == Target::None)
                 && added_defines.binary_search(&id).is_err()
             {
                 // (An import the image hasn't: the walk run again, which
                 // finds its member; added to its DLL's tables if it's a
                 // DLL the image imports from.)
-                if sym.name.starts_with(b"__imp_") {
+                if sym.name(object).starts_with(b"__imp_") {
                     walk_check = true;
                     continue;
                 }
                 return Err(format!(
                     "{p}: a reference to what the last image hadn't ({})",
-                    String::from_utf8_lossy(sym.name)
+                    String::from_utf8_lossy(sym.name(object))
                 ));
             }
         }
@@ -1940,7 +1947,7 @@ pub fn relink(
                     if !matches!(sym.kind, crate::object::SymbolKind::Undefined) {
                         continue;
                     }
-                    let id = stable_id(&[sym.name]);
+                    let id = stable_id(&[sym.name(object)]);
                     if let Some(&d) = first_now
                         .iter()
                         .find(|&&d| dlls[d].binary_search(&id).is_ok())
@@ -1962,7 +1969,7 @@ pub fn relink(
                 .symbols
                 .iter()
                 .filter(|s| matches!(s.kind, crate::object::SymbolKind::Undefined))
-                .map(|s| s.name)
+                .map(|s| s.name(object))
                 .filter(|n| alone.binary_search(&stable_id(&[n])).is_ok())
                 .collect();
             for n in wanted {
@@ -1987,7 +1994,7 @@ pub fn relink(
             .map(|(id, _)| {
                 ids.iter().position(|x| x == id).is_some_and(|j| {
                     let sec = &object.sections[j];
-                    crate::incremental::may_drop(sec.name, sec.characteristics)
+                    crate::incremental::may_drop(sec.name(object), sec.characteristics)
                 })
             })
             .collect();
@@ -1996,7 +2003,7 @@ pub fn relink(
             .map(|(id, _)| {
                 ids.iter()
                     .position(|x| x == id)
-                    .map(|j| object.sections[j].name)
+                    .map(|j| object.sections[j].name(object))
                     .filter(|n| crate::incremental::is_initializer_piece(n))
                     .map_or(0, |n| stable_id(&[n]))
             })
@@ -2352,7 +2359,7 @@ pub fn relink(
         let mut keep = vec![false; object.sections.len()];
         for sym in &object.symbols {
             if let crate::object::SymbolKind::Defined { section, .. } = sym.kind
-                && names.contains(&stable_id(&[sym.name]))
+                && names.contains(&stable_id(&[sym.name(&object)]))
                 && let Some(sec) = object.sections.get(section as usize)
             {
                 match sec.comdat {
@@ -2665,7 +2672,7 @@ pub fn relink(
                 }
             };
             // (A thread-local variable: moved into the template's room.)
-            if sec.name == b".tls$" && aligned {
+            if sec.name(&r.object) == b".tls$" && aligned {
                 let new = tls_room(
                     &mut tls_last,
                     &mut rooms_taken,
@@ -2686,9 +2693,11 @@ pub fn relink(
                     {
                         patcher
                             .moved_symbols
-                            .insert(sym.name.to_vec(), new.rva + value);
-                        if syms.place(sym.name).is_none() {
-                            patcher.added_symbols.insert(sym.name.to_vec(), 0);
+                            .insert(sym.name(&r.object).to_vec(), new.rva + value);
+                        if syms.place(sym.name(&r.object)).is_none() {
+                            patcher
+                                .added_symbols
+                                .insert(sym.name(&r.object).to_vec(), 0);
                         }
                     }
                 }
@@ -2697,9 +2706,10 @@ pub fn relink(
             }
             // (An initializer table's piece: moved into its table's room,
             // its old slots made null, its base relocations the room's.)
-            if crate::incremental::is_initializer_piece(sec.name)
+            if crate::incremental::is_initializer_piece(sec.name(&r.object))
                 && aligned
-                && let Some(new) = table_room(&mut rooms_taken, sec.name, ids[s], sec.size)
+                && let Some(new) =
+                    table_room(&mut rooms_taken, sec.name(&r.object), ids[s], sec.size)
             {
                 let i = last
                     .sections
@@ -2711,7 +2721,7 @@ pub fn relink(
                 moves.push((p, new, i));
                 continue;
             }
-            let why = if !crate::incremental::is_plain(sec.name, sec.characteristics) {
+            let why = if !crate::incremental::is_plain(sec.name(&r.object), sec.characteristics) {
                 Some("of a table")
             } else if head.guarded || head.exports {
                 Some("the image has guard tables or exports")
@@ -2726,7 +2736,7 @@ pub fn relink(
                 return Err(format!(
                     "{} ({why}, {})",
                     grew(),
-                    String::from_utf8_lossy(sec.name)
+                    String::from_utf8_lossy(sec.name(&r.object))
                 ));
             }
             let i = last
@@ -2759,10 +2769,12 @@ pub fn relink(
                 if let SymbolKind::Defined { section, value } = sym.kind
                     && section as usize == s
                 {
-                    patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
+                    patcher
+                        .moved_symbols
+                        .insert(sym.name(&r.object).to_vec(), at + value);
                     // (A name new to the image: added, as a shifted
                     // section's is.)
-                    if syms.place(sym.name).is_none() {
+                    if syms.place(sym.name(&r.object)).is_none() {
                         let flags = if sym.ty & 0xF0 == 0x20 {
                             2
                         } else if sec.characteristics & scn::MEM_EXECUTE != 0 {
@@ -2770,7 +2782,9 @@ pub fn relink(
                         } else {
                             0
                         };
-                        patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                        patcher
+                            .added_symbols
+                            .insert(sym.name(&r.object).to_vec(), flags);
                     }
                 }
             }
@@ -2789,9 +2803,9 @@ pub fn relink(
             if sec.characteristics & scn::MEM_DISCARDABLE != 0 {
                 continue;
             }
-            let name = String::from_utf8_lossy(sec.name).into_owned();
+            let name = String::from_utf8_lossy(sec.name(&r.object)).into_owned();
             let no_room = || format!("{}: no room for a section added ({name})", r.path);
-            if sec.name == b".tls$" {
+            if sec.name(&r.object) == b".tls$" {
                 let align = section_alignment(sec.characteristics);
                 if align > 8 {
                     return Err(format!(
@@ -2808,17 +2822,21 @@ pub fn relink(
                     if let SymbolKind::Defined { section, value } = sym.kind
                         && section as usize == k
                     {
-                        patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
-                        patcher.added_symbols.insert(sym.name.to_vec(), 0);
+                        patcher
+                            .moved_symbols
+                            .insert(sym.name(&r.object).to_vec(), at + value);
+                        patcher
+                            .added_symbols
+                            .insert(sym.name(&r.object).to_vec(), 0);
                     }
                 }
                 continue;
             }
-            if crate::incremental::is_initializer_piece(sec.name) {
+            if crate::incremental::is_initializer_piece(sec.name(&r.object)) {
                 // (In the place of the piece of its name the object had:
                 // its pointers first, as a full link's, the rest null.)
                 // (Else in its table's room, after its last piece.)
-                let name = stable_id(&[sec.name]);
+                let name = stable_id(&[sec.name(&r.object)]);
                 let place = match r
                     .removed_initializers
                     .iter()
@@ -2831,24 +2849,25 @@ pub fn relink(
                         place
                     }
                     None => {
-                        let place = table_room(&mut rooms_taken, sec.name, ids[k], sec.size)
-                            .ok_or_else(|| {
-                                // (Why: its table's markers not in the image,
-                                // or its room full.)
-                                let markers =
-                                    initializer_markers(sec.name).is_some_and(|(a, z)| {
-                                        syms.place(&a).is_some() && syms.place(&z).is_some()
-                                    });
-                                format!(
-                                    "{} ({})",
-                                    no_room(),
-                                    if markers {
-                                        "its table's room full"
-                                    } else {
-                                        "its table's markers not in the image"
-                                    }
-                                )
-                            })?;
+                        let place =
+                            table_room(&mut rooms_taken, sec.name(&r.object), ids[k], sec.size)
+                                .ok_or_else(|| {
+                                    // (Why: its table's markers not in the image,
+                                    // or its room full.)
+                                    let markers = initializer_markers(sec.name(&r.object))
+                                        .is_some_and(|(a, z)| {
+                                            syms.place(&a).is_some() && syms.place(&z).is_some()
+                                        });
+                                    format!(
+                                        "{} ({})",
+                                        no_room(),
+                                        if markers {
+                                            "its table's room full"
+                                        } else {
+                                            "its table's markers not in the image"
+                                        }
+                                    )
+                                })?;
                         in_table_room.insert(place.rva);
                         place
                     }
@@ -2857,14 +2876,14 @@ pub fn relink(
                 added_places.push((ids[k], place));
                 continue;
             }
-            let i = if sec.name.starts_with(b".pdata") {
+            let i = if sec.name(&r.object).starts_with(b".pdata") {
                 last.sections.iter().position(|x| x.name == b".pdata")
             } else {
                 r.object
                     .sections
                     .iter()
                     .zip(&places)
-                    .find(|(o, p)| o.name == sec.name && p.is_some())
+                    .find(|(o, p)| o.name(&r.object) == sec.name(&r.object) && p.is_some())
                     .and_then(|(_, p)| {
                         let rva = p.map_or(0, |p| p.rva);
                         last.sections
@@ -2875,7 +2894,7 @@ pub fn relink(
                     // puts it in, `.text` for `.text$x`, `.rdata` for
                     // `.xdata`.)
                     .or_else(|| {
-                        let out = crate::layout::output_section(sec.name, config);
+                        let out = crate::layout::output_section(sec.name(&r.object), config);
                         last.sections.iter().position(|x| x.name == out)
                     })
             }
@@ -2906,7 +2925,9 @@ pub fn relink(
                 if let SymbolKind::Defined { section, value } = sym.kind
                     && section as usize == k
                 {
-                    patcher.moved_symbols.insert(sym.name.to_vec(), at + value);
+                    patcher
+                        .moved_symbols
+                        .insert(sym.name(&r.object).to_vec(), at + value);
                     // (As the full link's publics: a function's, code's,
                     // or data's.)
                     let flags = if sym.ty & 0xF0 == 0x20 {
@@ -2918,8 +2939,10 @@ pub fn relink(
                     };
                     // (A name the image has: a copy taking over a removed
                     // object's, moved, not new.)
-                    if syms.place(sym.name).is_none() {
-                        patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                    if syms.place(sym.name(&r.object)).is_none() {
+                        patcher
+                            .added_symbols
+                            .insert(sym.name(&r.object).to_vec(), flags);
                     }
                 }
             }
@@ -2940,11 +2963,12 @@ pub fn relink(
                 let SymbolKind::Defined { section, value } = sym.kind else {
                     continue;
                 };
-                if section as usize != s || patcher.moved_symbols.contains_key(sym.name) {
+                if section as usize != s || patcher.moved_symbols.contains_key(sym.name(&r.object))
+                {
                     continue;
                 }
                 let now = p.rva + value;
-                let Some(was) = syms.place(sym.name) else {
+                let Some(was) = syms.place(sym.name(&r.object)) else {
                     let flags = if sym.ty & 0xF0 == 0x20 {
                         2
                     } else if r.object.sections[s].characteristics & scn::MEM_EXECUTE != 0 {
@@ -2952,14 +2976,20 @@ pub fn relink(
                     } else {
                         0
                     };
-                    patcher.moved_symbols.insert(sym.name.to_vec(), now);
-                    patcher.added_symbols.insert(sym.name.to_vec(), flags);
+                    patcher
+                        .moved_symbols
+                        .insert(sym.name(&r.object).to_vec(), now);
+                    patcher
+                        .added_symbols
+                        .insert(sym.name(&r.object).to_vec(), flags);
                     continue;
                 };
                 if was.target == Target::Rva(now) {
                     continue;
                 }
-                patcher.moved_symbols.insert(sym.name.to_vec(), now);
+                patcher
+                    .moved_symbols
+                    .insert(sym.name(&r.object).to_vec(), now);
             }
         }
     }
@@ -2971,7 +3001,9 @@ pub fn relink(
             let SymbolKind::Weak { default, .. } = sym.kind else {
                 continue;
             };
-            if syms.place(sym.name).is_some() || patcher.moved_symbols.contains_key(sym.name) {
+            if syms.place(sym.name(&r.object)).is_some()
+                || patcher.moved_symbols.contains_key(sym.name(&r.object))
+            {
                 continue;
             }
             let Target::Rva(at) = patcher.target(&r.object, &places, crate::n32(k), false) else {
@@ -2982,8 +3014,12 @@ pub fn relink(
                 .symbols
                 .get(default as usize)
                 .map_or(0, |d| if d.ty & 0xF0 == 0x20 { 2 } else { 0 });
-            patcher.moved_symbols.insert(sym.name.to_vec(), at);
-            patcher.added_symbols.insert(sym.name.to_vec(), flags);
+            patcher
+                .moved_symbols
+                .insert(sym.name(&r.object).to_vec(), at);
+            patcher
+                .added_symbols
+                .insert(sym.name(&r.object).to_vec(), flags);
         }
     }
     // (The added imports' thunks: in the tail of `.text`, packed, as a
@@ -3060,7 +3096,7 @@ pub fn relink(
             let was = moves.iter().find(|m| m.1.rva == p.rva).map(|m| m.0);
             let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
             let mut sites = Vec::new();
-            for rel in sec.relocations {
+            for rel in sec.relocations(&r.object) {
                 let target =
                     patcher.target(&r.object, &places, rel.symbol_table_index.get(), false);
                 if !discardable && target == Target::None {
@@ -3071,9 +3107,9 @@ pub fn relink(
                             .symbols
                             .get(rel.symbol_table_index.get() as usize)
                             .map_or(std::borrow::Cow::Borrowed("?"), |x| {
-                                String::from_utf8_lossy(x.name)
+                                String::from_utf8_lossy(x.name(&r.object))
                             }),
-                        String::from_utf8_lossy(sec.name)
+                        String::from_utf8_lossy(sec.name(&r.object))
                     ));
                 }
                 let ty = match rel.kind.get() {
@@ -3092,7 +3128,7 @@ pub fn relink(
             // (A shrunk initializer table's piece, in its own place or the
             // one of its name it had: its sites the first of those it had,
             // the rest at its freed slots, now null.)
-            let piece = crate::incremental::is_initializer_piece(sec.name);
+            let piece = crate::incremental::is_initializer_piece(sec.name(&r.object));
             let added = was.is_none() && added_places.iter().any(|x| x.1.rva == p.rva);
             if added && !piece && before.is_empty() && !in_table_room.contains(&p.rva) {
                 new_sites.extend(sites.iter().copied());
@@ -3112,7 +3148,7 @@ pub fn relink(
                 // pointers' base relocations the room's.)
                 flips.extend(sites[before.len()..].iter().copied());
             } else if was.is_none()
-                && crate::incremental::is_initializer_piece(sec.name)
+                && crate::incremental::is_initializer_piece(sec.name(&r.object))
                 && sites.len() < before.len()
                 && before.starts_with(&sites)
             {
@@ -3121,24 +3157,24 @@ pub fn relink(
                 return Err(format!(
                     "{}: its base relocations moved ({})",
                     r.path,
-                    String::from_utf8_lossy(sec.name)
+                    String::from_utf8_lossy(sec.name(&r.object))
                 ));
             }
-            if sec.name.starts_with(b".pdata") {
-                let mut buf = vec![0u8; sec.data.len()];
+            if sec.name(&r.object).starts_with(b".pdata") {
+                let mut buf = vec![0u8; sec.data(&r.object).len()];
                 patcher.section(&r.object, &places, s, &mut buf)?;
                 entries.extend(buf.as_chunks::<12>().0.iter().copied());
                 continue;
             }
-            if sec.data.is_empty() {
+            if sec.data(&r.object).is_empty() {
                 continue;
             }
             let at = patcher
                 .file_offset(p.rva)
                 .ok_or("a place outside the image's file")?;
             let mut buf = vec![0u8; p.size.max(sec.size) as usize];
-            patcher.section(&r.object, &places, s, &mut buf[..sec.data.len()])?;
-            buf[sec.data.len()..].fill(patcher.gap_fill(p.rva));
+            patcher.section(&r.object, &places, s, &mut buf[..sec.data(&r.object).len()])?;
+            buf[sec.data(&r.object).len()..].fill(patcher.gap_fill(p.rva));
             writes.push((at, buf));
         }
     }
@@ -3201,18 +3237,18 @@ pub fn relink(
         let places = patcher.places(path, &object);
         for (s, sec) in object.sections.iter().enumerate() {
             let Some(p) = places[s] else { continue };
-            if sec.data.is_empty()
-                || sec.name.starts_with(b".pdata")
+            if sec.data(&object).is_empty()
+                || sec.name(&object).starts_with(b".pdata")
                 || sec.characteristics & scn::MEM_DISCARDABLE != 0
             {
                 continue;
             }
-            let refers = sec.relocations.iter().any(|rel| {
+            let refers = sec.relocations(&object).iter().any(|rel| {
                 object
                     .symbols
                     .get(rel.symbol_table_index.get() as usize)
                     .is_some_and(|sym| {
-                        sym.is_external() && patcher.moved_symbols.contains_key(sym.name)
+                        sym.is_external() && patcher.moved_symbols.contains_key(sym.name(&object))
                     })
             });
             if !refers {
@@ -3221,7 +3257,7 @@ pub fn relink(
             let at = patcher
                 .file_offset(p.rva)
                 .ok_or("a place outside the image's file")?;
-            let mut buf = vec![0u8; sec.data.len()];
+            let mut buf = vec![0u8; sec.data(&object).len()];
             patcher.section(&object, &places, s, &mut buf)?;
             writes.push((at, buf));
         }
@@ -3405,11 +3441,16 @@ pub fn relink(
     // The precompiled headers' objects the changed ones need.
     let mut pch: Vec<Read> = Vec::new();
     for r in &changed {
-        let Some(t) = r.object.sections.iter().find(|s| s.name == b".debug$T") else {
+        let Some(t) = r
+            .object
+            .sections
+            .iter()
+            .find(|s| s.name(&r.object) == b".debug$T")
+        else {
             continue;
         };
         // (LF_PRECOMP first: start, count, signature, name.)
-        let d = t.data;
+        let d = t.data(&r.object);
         if d.len() >= 20 && u16::from_le_bytes([d[6], d[7]]) == 0x1509 {
             let sig = u32::from_le_bytes([d[16], d[17], d[18], d[19]]);
             // (A precompiled header compiled again: its object is one of

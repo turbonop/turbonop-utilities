@@ -85,7 +85,7 @@ fn object_debug(
     let mut patches = Vec::new();
     let mut fpo = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
-        if sec.name == b".debug$F" && kept_debug(object, placed, s) {
+        if sec.name(object) == b".debug$F" && kept_debug(object, placed, s) {
             // (Its whole records, relocated where they're put: not copied
             // first.)
             // (Its patches wanted only here: taken off after.)
@@ -95,12 +95,12 @@ fn object_debug(
             fpo.extend_from_slice(&data[..data.len() / 16 * 16]);
             PatchList(&patches[first..]).apply(0, &mut fpo[at..]);
             patches.truncate(first);
-        } else if sec.name == b".debug$S" && kept_debug(object, placed, s) {
+        } else if sec.name(object) == b".debug$S" && kept_debug(object, placed, s) {
             // (The subsections are ranges of it, not copies; relocations
             // change none of their kinds or lengths.)
             let first = crate::n32(patches.len());
             let data = match later {
-                Some(_) => Cow::Borrowed(object.sections[s].data),
+                Some(_) => Cow::Borrowed(object.sections[s].data(object)),
                 None => relocated(s, &mut patches),
             };
             let at = sections.len();
@@ -1154,9 +1154,9 @@ pub fn types_of(
             let FileKind::Object { object, .. } = &all[f].kind else {
                 return Default::default();
             };
-            let find = |name: &[u8]| object.sections.iter().find(|s| s.name == name);
+            let find = |name: &[u8]| object.sections.iter().find(|s| s.name(object) == name);
             let header: Header = find(b".debug$P")
-                .map(|s| type_records(s.data))
+                .map(|s| type_records(s.data(object)))
                 .filter(|h| !h.is_empty())
                 .map(|h| {
                     let sig = header_signature(&h);
@@ -1171,9 +1171,9 @@ pub fn types_of(
             // again.)
             let types = find(b".debug$T")
                 .map(|s| {
-                    let records = merge::ObjectRecords::of_section(s.data);
+                    let records = merge::ObjectRecords::of_section(s.data(object));
                     match find(b".debug$H") {
-                        Some(h) => records.with_global_hashes(h.data),
+                        Some(h) => records.with_global_hashes(h.data(object)),
                         None => records,
                     }
                 })
@@ -1651,8 +1651,8 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
             FileKind::Object { object, .. } => object
                 .sections
                 .iter()
-                .find(|s| s.name == b".chks64")
-                .map(|s| s.data),
+                .find(|s| s.name(object) == b".chks64")
+                .map(|s| s.data(object)),
             FileKind::Import { .. } => None,
         })
     } else {
@@ -1668,7 +1668,7 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         if !icf {
             // (An assembler's object: none.)
             return if crate::icf::is_compiled(object) {
-                turbonop_core::crc32::update(0, sec.data)
+                turbonop_core::crc32::update(0, sec.data(object))
             } else {
                 0
             };
@@ -1683,10 +1683,10 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         // .rdata: only its code and unwind data.)
         let associated_data = matches!(sec.comdat, Some((Selection::Associative(_), _)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
-            && !sec.name.starts_with(b".xdata");
+            && !sec.name(object).starts_with(b".xdata");
         if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
             use sha2::Digest;
-            let h = sha2::Sha256::digest(sec.data);
+            let h = sha2::Sha256::digest(sec.data(object));
             return u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
         }
         0
@@ -1976,7 +1976,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                         0
                     };
                     publics.push(Public {
-                        name: s.name.into(),
+                        name: s.name(object).into(),
                         flags,
                         segment,
                         offset,
@@ -2251,7 +2251,7 @@ pub fn build(
         if cfg!(debug_assertions)
             && let FileKind::Object { object, .. } = &r.files[f as usize].kind
         {
-            let mut patched = object.sections[s as usize].data.to_vec();
+            let mut patched = object.sections[s as usize].data(object).to_vec();
             PatchList(&patches[first..]).apply(0, &mut patched);
             assert_eq!(patched, image.relocated(f, s));
         }
@@ -2271,7 +2271,7 @@ pub fn build(
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
             &|s, patches| {
                 patches_into(crate::n32(f), crate::n32(s), patches);
-                Cow::Borrowed(object.sections[s].data)
+                Cow::Borrowed(object.sections[s].data(object))
             },
             Some(crate::n32(f)),
         ))
@@ -2400,7 +2400,7 @@ pub fn build(
                     let chunks = &l.section_chunks[f];
                     let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
                     for (s, sec) in object.sections.iter().enumerate() {
-                        if sec.name != b".debug$S" || kept_debug(object, &placed, s) {
+                        if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
                             continue;
                         }
                         let Some((Selection::Associative(parent), _)) = sec.comdat else {
@@ -2410,8 +2410,9 @@ pub fn build(
                             continue;
                         }
                         // (Not relocated: only their index fields are read.)
-                        for (kind, range) in subsections(sec.data) {
-                            index_refs(kind, &sec.data[range], map, &mut refs, &mut found);
+                        let data = sec.data(object);
+                        for (kind, range) in subsections(data) {
+                            index_refs(kind, &data[range], map, &mut refs, &mut found);
                         }
                     }
                 }
@@ -2993,7 +2994,7 @@ pub fn build(
             FileKind::Object { object, .. } => object
                 .sections
                 .iter()
-                .find(|s| s.name == name)
+                .find(|s| s.name(object) == name)
                 .map(|s| s.characteristics),
             FileKind::Import { .. } => None,
         })
@@ -3191,9 +3192,9 @@ pub fn build(
                 let input = &object.sections[s as usize];
                 let end = chunk.rva + chunk.size;
                 match groups.last_mut() {
-                    Some(g) if g.0 == input.name => g.2 = end,
+                    Some(g) if g.0 == input.name(object) => g.2 = end,
                     _ => groups.push((
-                        input.name,
+                        input.name(object),
                         chunk.rva,
                         end,
                         input.characteristics & scn::OUTPUT_MASK,
@@ -4080,7 +4081,7 @@ pub fn build_patch(
             .iter()
             .map(|sec| {
                 if compiled {
-                    turbonop_core::crc32::update(0, sec.data)
+                    turbonop_core::crc32::update(0, sec.data(object))
                 } else {
                     0
                 }

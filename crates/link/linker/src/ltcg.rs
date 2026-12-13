@@ -550,7 +550,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         }
         for (s, sec) in object.sections.iter().enumerate() {
             if kept.get(s).copied().unwrap_or(true)
-                && sec.is_image()
+                && sec.is_image(object)
                 && (!gc || sec.comdat.is_none())
             {
                 work.push(Item::Native(crate::n32(f), crate::n32(s)));
@@ -614,7 +614,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
                 for &c in children.get(&(f, s)).map_or(&[][..], Vec::as_slice) {
                     work.push(Item::Native(f, c));
                 }
-                for rel in sec.relocations {
+                for rel in sec.relocations(object) {
                     let k = rel.symbol_table_index.get() as usize;
                     match globals.get(k) {
                         Some(&g) if g != NONE => {
@@ -723,10 +723,10 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
             continue;
         }
         for (s, sec) in object.sections.iter().enumerate() {
-            if !kept.get(s).copied().unwrap_or(true) || !sec.is_image() {
+            if !kept.get(s).copied().unwrap_or(true) || !sec.is_image(object) {
                 continue;
             }
-            for rel in sec.relocations {
+            for rel in sec.relocations(object) {
                 if let Some(&g) = globals.get(rel.symbol_table_index.get() as usize)
                     && g != NONE
                     && let Some(d) = winner(g)

@@ -210,7 +210,7 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
     // Unwind data folds too (link.exe shares identical .xdata); other data
     // doesn't (link.exe keeps every constant apart: .00cfg's pointers,
     // `static const` objects).
-    let unwind = sec.name.starts_with(b".xdata");
+    let unwind = sec.name(object).starts_with(b".xdata");
     if let Selection::Associative(_) = selection {
         // Associative code folds too (C++ EH funclets, .text$x, as link.exe
         // folds them), and so does a function's other read-only data (its
@@ -226,12 +226,13 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
                     sym.kind,
                     SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }
                         if section as usize == s
-                ) && (sym.name.starts_with(b"$cppxdata$") || sym.name.starts_with(b"??_7"))
+                ) && (sym.name(object).starts_with(b"$cppxdata$")
+                    || sym.name(object).starts_with(b"??_7"))
             })
         };
         return read_only
-            && !is_bookkeeping(sec.name)
-            && sec.name != b".pdata"
+            && !is_bookkeeping(sec.name(object))
+            && sec.name(object) != b".pdata"
             && !(executable && !code)
             && (executable || unwind || labelled());
     }
@@ -244,7 +245,7 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
         .comdat_leaders
         .get(s)
         .and_then(|&l| object.symbols.get(l as usize))
-        .map_or(&b""[..], |sym| sym.name);
+        .map_or(&b""[..], |sym| sym.name(object));
     let vtable = leader.starts_with(b"??_7");
     // (Nor a dynamic initializer or atexit destructor, `??__E` and `??__F`,
     // whatever its group: link.exe folds none of LLVM's two thousand.)
@@ -302,7 +303,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 for sym in &object.symbols {
                     if let SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. } =
                         sym.kind
-                        && (sym.name.starts_with(b"$cppxdata$") || sym.name.starts_with(b"??_7"))
+                        && (sym.name(object).starts_with(b"$cppxdata$")
+                            || sym.name(object).starts_with(b"??_7"))
                         && let Some(at) = v.get_mut(section as usize)
                     {
                         *at = true;
@@ -320,7 +322,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             // `Error::provide`, a `ret` with a `.debug$S`, stays apart from
             // the allocator shim's `ret`, which has none).
             if with_debug
-                && sec.name.starts_with(b".debug$")
+                && sec.name(object).starts_with(b".debug$")
                 && let Some((Selection::Associative(parent), _)) = sec.comdat
             {
                 debug.push(parent);
@@ -337,12 +339,12 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             // Unwind data folds too (link.exe shares identical .xdata);
             // other data doesn't (link.exe keeps every constant apart:
             // .00cfg's pointers, `static const` objects).
-            let unwind = sec.name.starts_with(b".xdata");
+            let unwind = sec.name(object).starts_with(b".xdata");
             if let Selection::Associative(parent) = selection {
                 // Debug information and /GUARD's tables don't count.
-                let bookkeeping = sec.name.starts_with(b".debug")
+                let bookkeeping = sec.name(object).starts_with(b".debug")
                     || matches!(
-                        sec.name,
+                        sec.name(object),
                         b".gfids$y" | b".giats$y" | b".gljmp$y" | b".gehcont$y"
                     );
                 if !bookkeeping {
@@ -356,7 +358,11 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 // associative data (LLVM's jump tables, no symbol but the
                 // section's, never fold).
                 let executable = c & scn::MEM_EXECUTE != 0;
-                if !read_only || bookkeeping || sec.name == b".pdata" || (executable && !code) {
+                if !read_only
+                    || bookkeeping
+                    || sec.name(object) == b".pdata"
+                    || (executable && !code)
+                {
                     continue;
                 }
                 if !executable && !unwind && !is_labelled(s) {
@@ -384,8 +390,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 let kid = &object.sections[k as usize];
                 let c = kid.characteristics;
                 !(c & scn::MEM_EXECUTE != 0
-                    || kid.name.starts_with(b".xdata")
-                    || kid.name == b".pdata")
+                    || kid.name(object).starts_with(b".xdata")
+                    || kid.name(object) == b".pdata")
                     && (c & scn::MEM_WRITE != 0 || !is_labelled(k as usize))
             };
             if kids.iter().any(|&k| blocks(k)) {
@@ -475,15 +481,15 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         let mut h = Hash2::new();
         // (The name without its `$` suffix: link.exe folds a .text$di
         // function into a .text$mn one.)
-        let base = sec
-            .name
+        let name = sec.name(object);
+        let base = name
             .iter()
             .position(|&b| b == b'$')
-            .map_or(sec.name, |p| &sec.name[..p]);
+            .map_or(name, |p| &name[..p]);
         h.bytes(base);
         h.u64(u64::from(sec.characteristics & scn::OUTPUT_MASK));
         h.u64(u64::from(sec.size));
-        h.bytes(sec.data);
+        h.bytes(sec.data(object));
         h.u64({
             let debug = &scans[f as usize].debug;
             let start = debug.partition_point(|&p| p < s);
@@ -495,8 +501,8 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                                 own: (u32, u32),
                                 code: bool,
                                 edges: &mut Vec<u32>| {
-            h.u64(sec.relocations.len() as u64);
-            for rel in sec.relocations {
+            h.u64(sec.relocations(object).len() as u64);
+            for rel in sec.relocations(object) {
                 h.u64(u64::from(rel.virtual_address.get()));
                 h.u64(u64::from(rel.kind.get()));
                 // The symbol's type, as the referring object writes it:
@@ -586,9 +592,9 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         {
             for &k in kids {
                 let kid = &object.sections[k as usize];
-                h.bytes(kid.name);
+                h.bytes(kid.name(object));
                 h.u64(u64::from(kid.size));
-                h.bytes(kid.data);
+                h.bytes(kid.data(object));
                 hash_relocations(&mut h, kid, (f, s), false, edges);
             }
         }
@@ -820,7 +826,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
     let name = |i: usize| {
         let (f, s) = candidates[i];
         match &r.files[f as usize].kind {
-            FileKind::Object { object, .. } => object.sections[s as usize].name,
+            FileKind::Object { object, .. } => object.sections[s as usize].name(object),
             FileKind::Import { .. } => &b""[..],
         }
     };

@@ -160,7 +160,7 @@ pub fn tables(
             return out;
         };
         for (s, sec) in object.sections.iter().enumerate() {
-            let which = match sec.name {
+            let which = match sec.name(object) {
                 b".gfids$y" => 0,
                 b".giats$y" => 1,
                 b".gljmp$y" if r.config.guard_longjmp => 2,
@@ -179,7 +179,7 @@ pub fn tables(
             if !wanted {
                 continue;
             }
-            for &k in sec.data.as_chunks::<4>().0 {
+            for &k in sec.data(object).as_chunks::<4>().0 {
                 let k = u32::from_le_bytes(k);
                 let place = match globals.get(k as usize) {
                     Some(&g) if g != NONE => global(g),
@@ -364,10 +364,10 @@ fn unguarded(
         };
         let mut mine = Vec::new();
         for (s, sec) in object.sections.iter().enumerate() {
-            if !sec.is_image() || chunk_of(f, crate::n32(s)) == u32::MAX {
+            if !sec.is_image(object) || chunk_of(f, crate::n32(s)) == u32::MAX {
                 continue;
             }
-            for rel in sec.relocations {
+            for rel in sec.relocations(object) {
                 if !takes.contains(&rel.kind.get()) {
                     continue;
                 }

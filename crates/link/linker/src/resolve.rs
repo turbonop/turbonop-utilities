@@ -747,16 +747,16 @@ impl Linker {
             for s in o
                 .sections
                 .iter()
-                .filter(|s| matches!(s.name, b".debug$T" | b".debug$P" | b".debug$S"))
+                .filter(|s| matches!(s.name(o), b".debug$T" | b".debug$P" | b".debug$S"))
             {
-                w.touch(s.data);
+                w.touch(s.data(o));
                 // (A symbols section's relocations, too: its records are
                 // relocated as the PDB is made.)
-                if s.name == b".debug$S" {
-                    w.touch_relocations(s.relocations);
+                if s.name(o) == b".debug$S" {
+                    w.touch_relocations(s.relocations(o));
                 }
-                if s.name == b".debug$P" {
-                    w.hash_header(s.data);
+                if s.name(o) == b".debug$P" {
+                    w.hash_header(s.data(o));
                 }
             }
         }
@@ -921,17 +921,17 @@ impl Linker {
                     if !s.is_external() {
                         continue;
                     }
+                    let symbol_name = s.name(&object);
                     // (An import library's descriptor objects' names start
                     // `__` or 0x7F: other names aren't compared.)
                     if let SymbolKind::Defined { .. } = s.kind
-                        && matches!(s.name.first(), Some(b'_' | 0x7f))
+                        && matches!(symbol_name.first(), Some(b'_' | 0x7f))
                     {
-                        if let Some(x) = s.name.strip_prefix(b"__IMPORT_DESCRIPTOR_") {
+                        if let Some(x) = symbol_name.strip_prefix(b"__IMPORT_DESCRIPTOR_") {
                             idata = Some(IdataPiece::Descriptor(x.to_vec()));
-                        } else if s.name == b"__NULL_IMPORT_DESCRIPTOR" {
+                        } else if symbol_name == b"__NULL_IMPORT_DESCRIPTOR" {
                             idata = Some(IdataPiece::NullDescriptor);
-                        } else if let Some(x) = s
-                            .name
+                        } else if let Some(x) = symbol_name
                             .strip_prefix(b"\x7f")
                             .and_then(|n| n.strip_suffix(b"_NULL_THUNK_DATA"))
                         {
@@ -951,9 +951,9 @@ impl Linker {
                     let hash = hashes
                         .get(external)
                         .copied()
-                        .unwrap_or_else(|| turbonop_hash::name_hash(s.name));
+                        .unwrap_or_else(|| turbonop_hash::name_hash(symbol_name));
                     external += 1;
-                    let g = self.intern_hashed(s.name, hash);
+                    let g = self.intern_hashed(symbol_name, hash);
                     globals[i] = g;
                     self.define(g, place, &object, i, &mut kept, &name);
                 }
@@ -2519,7 +2519,7 @@ impl Prefetch {
                 if matches!(
                     sym.kind,
                     SymbolKind::Undefined | SymbolKind::Weak { search: 2 | 4, .. }
-                ) && let Some(&m) = index.get_hashed(hash, sym.name)
+                ) && let Some(&m) = index.get_hashed(hash, sym.name(object))
                 {
                     next.push(m);
                 }
@@ -3646,7 +3646,7 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
         return None;
     };
     for (s, section) in object.sections.iter().enumerate() {
-        for rel in section.relocations {
+        for rel in section.relocations(object) {
             let i = rel.symbol_table_index.get() as usize;
             if globals.get(i) != Some(&g) {
                 continue;
@@ -3664,7 +3664,7 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
                     | SymbolKind::Local { section, value }
                         if section == s && value <= at =>
                     {
-                        Some((value, sym.name))
+                        Some((value, sym.name(object)))
                     }
                     _ => None,
                 })

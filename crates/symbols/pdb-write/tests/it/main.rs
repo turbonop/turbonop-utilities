@@ -7,5 +7,6 @@ mod filler;
 mod gsi;
 mod merge;
 mod moved;
+mod msf_compact;
 mod msf_update;
 mod sources;

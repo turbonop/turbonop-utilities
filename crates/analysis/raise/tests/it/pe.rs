@@ -138,7 +138,18 @@ fn x64_pdbs_rewrite_to_themselves() {
             "{image}: {:?}",
             identity.differing
         );
-        assert!(!identity.file_identical);
+        // turbonop-link's PDBs have no dead blocks: the same bytes but the
+        // identity. link.exe's have (the directory before last, and
+        // others), which the new file doesn't.
+        if image.contains("-tnl") {
+            assert_eq!(identity.file, None, "{image}");
+        } else {
+            assert!(
+                identity.sizes.1 < identity.sizes.0,
+                "{image}: {:?}",
+                identity.sizes
+            );
+        }
         assert!(
             identity.streams > 4,
             "{image}: {} streams",

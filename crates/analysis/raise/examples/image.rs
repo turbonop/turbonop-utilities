@@ -168,14 +168,15 @@ fn pdb_checks(
     let debug = pe::Debug::read(&parsed).map_err(|e| e.to_string())?;
     let identity = rewrite::identity(&data, &pdb_data, &debug)?;
     println!(
-        "  PDB, nothing moved: {} of {} streams differ ({:?}: the PDB's identity), the file {}",
+        "  PDB, nothing moved: {} of {} streams differ ({:?}: the PDB's identity); {} bytes, was {}; the file {}",
         identity.differing.len(),
         identity.streams,
         identity.differing,
-        if identity.file_identical {
-            "identical"
-        } else {
-            "not identical"
+        identity.sizes.1,
+        identity.sizes.0,
+        match &identity.file {
+            None => "the same bytes but the identity".to_string(),
+            Some(why) => format!("differs beyond the identity: {why}"),
         }
     );
     let Some(padding) = padding else {

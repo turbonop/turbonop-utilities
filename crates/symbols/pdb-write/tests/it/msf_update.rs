@@ -8,7 +8,7 @@ use turbonop_pdb::msf::Msf;
 use turbonop_pdb_write::msf::{self, NewStream, Pieces, Update, UpdateError, Write};
 
 /// `len` bytes of a pattern that differs with `seed`.
-fn bytes(len: usize, seed: u32) -> Vec<u8> {
+pub(crate) fn bytes(len: usize, seed: u32) -> Vec<u8> {
     (0..len)
         .map(|i| {
             let x = u32::try_from(i)
@@ -21,17 +21,17 @@ fn bytes(len: usize, seed: u32) -> Vec<u8> {
 }
 
 /// An MSF file of `streams`, as a full link writes it.
-fn file_of(streams: &[Vec<u8>], block_size: u32) -> Vec<u8> {
+pub(crate) fn file_of(streams: &[Vec<u8>], block_size: u32) -> Vec<u8> {
     let pieces: Vec<Pieces<'_>> = streams.iter().map(|s| vec![s.as_slice()]).collect();
     msf::write(&pieces, block_size).unwrap().0
 }
 
-fn u32_at(file: &[u8], at: usize) -> u32 {
+pub(crate) fn u32_at(file: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(file[at..at + 4].try_into().unwrap())
 }
 
 /// Every stream of an MSF file (`None`: nil).
-fn streams_of(file: &[u8]) -> Vec<Option<Vec<u8>>> {
+pub(crate) fn streams_of(file: &[u8]) -> Vec<Option<Vec<u8>>> {
     let msf = Msf::parse(file).unwrap();
     (0..u32::try_from(msf.stream_count()).unwrap())
         .map(|s| {
@@ -81,7 +81,7 @@ fn apply(file: &[u8], writes: &[Write], len: u64) -> Vec<u8> {
 
 /// What an update must give: each new stream's bytes, from the old
 /// file's (`None`: nil).
-fn expected(old: &[Option<Vec<u8>>], streams: &[NewStream<'_>]) -> Vec<Option<Vec<u8>>> {
+pub(crate) fn expected(old: &[Option<Vec<u8>>], streams: &[NewStream<'_>]) -> Vec<Option<Vec<u8>>> {
     streams
         .iter()
         .map(|s| match s {

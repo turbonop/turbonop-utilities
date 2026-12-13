@@ -1235,6 +1235,342 @@ impl<'a> Update<'a> {
     }
 }
 
+/// What a block of a compacted file ([`compact`]) holds.
+#[derive(Clone, Copy)]
+enum CompactBlock {
+    /// The superblock.
+    Super,
+    /// The free block map's block, of the blocks from the given one.
+    FreeMap(u32),
+    /// The other free block map's block: all free.
+    OtherFreeMap,
+    /// The old file's block of this number, copied whole.
+    Old(u32),
+    /// A new stream's block: the stream, the block's offset in it.
+    Stream(u32, usize),
+    /// The directory's block: its offset in it.
+    Directory(usize),
+    /// The directory's block map.
+    Map,
+}
+
+/// The MSF file of `streams`, made again from `old` (an MSF file's bytes)
+/// with no dead blocks: [`Update::new`]'s streams, but a whole new file
+/// rather than writes over the old one. Every block is a live stream's,
+/// the directory's, its block map's, or a free block map's, and the free
+/// block map marks free only the blocks past the file.
+///
+/// The old file's layout is kept where it can be: blocks are numbered
+/// again in the order of the old blocks they come from, the dead ones
+/// left out. A kept stream's blocks are copied whole, block for block. A
+/// stream with new bytes takes its old blocks' places, as many as it
+/// needs, and the blocks it needs beyond them follow its last; a new
+/// stream's blocks come after all the old ones. The directory and its
+/// block map are last. A file with no dead blocks, its streams kept,
+/// comes out as it was (when its directory and block map are last, its
+/// free block map is block 1, and only blocks past the file are free in
+/// it, as [`write`] makes them).
+///
+/// Stream 0 (the directory before last, which MSVC counts as free) is
+/// best `Fresh(vec![])`. The file is filled on every core.
+pub fn compact(old: &[u8], streams: &[NewStream<'_>]) -> Result<(Vec<u8>, Layout), UpdateError> {
+    let msf = turbonop_pdb::msf::Msf::parse(old).map_err(UpdateError::Old)?;
+    let bs = msf.block_size();
+    if bs < 3 {
+        return Err(UpdateError::TooLarge(TooLarge(format!(
+            "a block size of {bs}"
+        ))));
+    }
+    let too_large = |why: &str| UpdateError::TooLarge(TooLarge(why.into()));
+    let old_count = u32::try_from(msf.stream_count()).map_err(|_| too_large("too many streams"))?;
+    let old_blocks: Vec<&[turbonop_core::U32Le]> = (0..old_count)
+        .map(|s| msf.stream_blocks(s).unwrap_or_default())
+        .collect();
+    let old_end = crate::n32(old.len() / bs as usize);
+    let mut named = vec![false; old_blocks.len()];
+    let mut name = |s: u32| -> Result<(), UpdateError> {
+        let seen = named
+            .get_mut(s as usize)
+            .ok_or(UpdateError::NoSuchStream(s))?;
+        if std::mem::replace(seen, true) {
+            return Err(UpdateError::StreamUsedTwice(s));
+        }
+        Ok(())
+    };
+    // The streams made of an old one's bytes and new ones (appended,
+    // edited, spliced), made whole first.
+    let read_old = |s: u32| -> Result<Vec<u8>, UpdateError> {
+        msf.stream_size(s).ok_or(UpdateError::NilStream(s))?;
+        Ok(msf.stream(s).map_err(UpdateError::Old)?.to_vec())
+    };
+    let head_too_long = |stream: u32, head: usize, len: usize| UpdateError::HeadTooLong {
+        stream,
+        head,
+        len: u32::try_from(len).unwrap_or(u32::MAX),
+    };
+    let mut whole: Vec<Option<Vec<u8>>> = Vec::with_capacity(streams.len());
+    for stream in streams {
+        whole.push(match stream {
+            NewStream::Append { old: s, head, tail } => {
+                let mut bytes = read_old(*s)?;
+                if head.len() > bytes.len() {
+                    return Err(head_too_long(*s, head.len(), bytes.len()));
+                }
+                bytes[..head.len()].copy_from_slice(head);
+                bytes.extend(tail.iter().flat_map(|p| p.iter()));
+                Some(bytes)
+            }
+            NewStream::Splice {
+                old: s,
+                head,
+                keep,
+                tail,
+            } => {
+                let mut bytes = read_old(*s)?;
+                bytes.truncate(*keep);
+                if head.len() > bytes.len() {
+                    return Err(head_too_long(*s, head.len(), bytes.len()));
+                }
+                bytes[..head.len()].copy_from_slice(head);
+                bytes.extend(tail.iter().flat_map(|p| p.iter()));
+                Some(bytes)
+            }
+            NewStream::Edit {
+                old: s,
+                edits,
+                tail,
+            } => {
+                let mut bytes = read_old(*s)?;
+                let mut end = 0usize;
+                for &(at, edit) in edits {
+                    if at < end || at + edit.len() > bytes.len() {
+                        return Err(head_too_long(*s, at + edit.len(), bytes.len()));
+                    }
+                    bytes[at..at + edit.len()].copy_from_slice(edit);
+                    end = at + edit.len();
+                }
+                bytes.extend(tail.iter().flat_map(|p| p.iter()));
+                Some(bytes)
+            }
+            _ => None,
+        });
+    }
+    // Per new stream: its size (u32::MAX: nil), its old stream (whose
+    // blocks' places it takes), and its new bytes (None: the old
+    // stream's blocks, copied).
+    let mut sizes: Vec<u32> = Vec::with_capacity(streams.len());
+    let mut sources: Vec<Option<Pieces<'_>>> = Vec::with_capacity(streams.len());
+    let mut places: Vec<Option<u32>> = Vec::with_capacity(streams.len());
+    for (stream, whole) in streams.iter().zip(&whole) {
+        let (place, pieces): (Option<u32>, Option<Pieces<'_>>) = match stream {
+            &NewStream::Keep(s) => (Some(s), None),
+            NewStream::Replace { old: s, pieces } => (Some(*s), Some(pieces.clone())),
+            NewStream::Fresh(pieces) => (None, Some(pieces.clone())),
+            NewStream::Append { old: s, .. }
+            | NewStream::Splice { old: s, .. }
+            | NewStream::Edit { old: s, .. } => {
+                (Some(*s), Some(vec![whole.as_deref().unwrap_or_default()]))
+            }
+        };
+        if let Some(s) = place {
+            name(s)?;
+        }
+        let size = match (&pieces, place) {
+            (None, Some(s)) => msf.stream_size(s).unwrap_or(u32::MAX),
+            (Some(p), _) => u32::try_from(p.iter().map(|p| p.len()).sum::<usize>())
+                .ok()
+                .filter(|&n| n != u32::MAX)
+                .ok_or_else(|| too_large("a stream over 4 GB"))?,
+            (None, None) => 0,
+        };
+        sizes.push(size);
+        sources.push(pieces);
+        places.push(place);
+    }
+    // Each new stream's blocks, by where they go: (the old block whose
+    // place it takes, then its rank after it), the stream, its index.
+    let per = |len: u32| {
+        if len == u32::MAX {
+            0
+        } else {
+            (len as usize).div_ceil(bs as usize)
+        }
+    };
+    let mut order: Vec<((u32, u32), u32, u32)> = Vec::new();
+    let mut after = 0u32;
+    for (s, (&size, place)) in sizes.iter().zip(&places).enumerate() {
+        let s = crate::n32(s);
+        let mine: &[turbonop_core::U32Le] = place.map_or(&[][..], |p| old_blocks[p as usize]);
+        for i in 0..per(size) {
+            let key = match mine.get(i) {
+                Some(b) => {
+                    let b = b.get();
+                    if sources[s as usize].is_none() && (b >= old_end || is_fpm(b, bs)) {
+                        return Err(UpdateError::OutsideFile(place.unwrap_or(s)));
+                    }
+                    (b, 0)
+                }
+                None => match mine.last() {
+                    Some(last) => (last.get(), crate::n32(i)),
+                    None => {
+                        after += 1;
+                        (u32::MAX, after)
+                    }
+                },
+            };
+            order.push((key, s, crate::n32(i)));
+        }
+    }
+    order.sort_unstable_by_key(|&(key, ..)| key);
+    // The new blocks, in that order; then the directory's and its map's.
+    let mut stream_blocks: Vec<Vec<u32>> = sizes.iter().map(|&n| vec![0; per(n)]).collect();
+    let mut what: Vec<(u32, CompactBlock)> = Vec::with_capacity(order.len());
+    for (i, &(_, s, k)) in order.iter().enumerate() {
+        let b = data_block(bs, crate::n32(i));
+        stream_blocks[s as usize][k as usize] = b;
+        let held = match (&sources[s as usize], places[s as usize]) {
+            (None, Some(p)) => CompactBlock::Old(old_blocks[p as usize][k as usize].get()),
+            _ => CompactBlock::Stream(s, k as usize * bs as usize),
+        };
+        what.push((b, held));
+    }
+    let total: usize = stream_blocks.iter().map(Vec::len).sum();
+    let mut directory = Vec::with_capacity(4 + 4 * sizes.len() + 4 * total);
+    let n = u32::try_from(sizes.len()).map_err(|_| too_large("too many streams"))?;
+    directory.extend_from_slice(&n.to_le_bytes());
+    for &size in &sizes {
+        directory.extend_from_slice(&size.to_le_bytes());
+    }
+    for b in stream_blocks.iter().flatten() {
+        directory.extend_from_slice(&b.to_le_bytes());
+    }
+    let mut next = crate::n32(order.len());
+    let dir_count = directory.len().div_ceil(bs as usize);
+    if dir_count * 4 > bs as usize {
+        return Err(too_large(&format!(
+            "the stream directory needs {dir_count} blocks, more than a block of {bs} bytes can list"
+        )));
+    }
+    let mut dir_blocks = Vec::with_capacity(dir_count);
+    for k in 0..dir_count {
+        let b = data_block(bs, next);
+        next += 1;
+        dir_blocks.push(b);
+        what.push((b, CompactBlock::Directory(k * bs as usize)));
+    }
+    let map_block = data_block(bs, next);
+    what.push((map_block, CompactBlock::Map));
+    let num_blocks = map_block + 1;
+    let mut blocks = vec![CompactBlock::OtherFreeMap; num_blocks as usize];
+    blocks[0] = CompactBlock::Super;
+    for k in (1..num_blocks).step_by(bs as usize) {
+        blocks[k as usize] = CompactBlock::FreeMap((k / bs) * bs * 8);
+    }
+    for (b, held) in what {
+        blocks[b as usize] = held;
+    }
+    let map: Vec<u8> = dir_blocks.iter().flat_map(|b| b.to_le_bytes()).collect();
+    let starts: Vec<Vec<usize>> = sources
+        .iter()
+        .map(|p| {
+            let mut at = 0;
+            p.iter()
+                .flatten()
+                .map(|piece| {
+                    let s = at;
+                    at += piece.len();
+                    s
+                })
+                .collect()
+        })
+        .collect();
+    let lens: Vec<usize> = sizes
+        .iter()
+        .map(|&n| if n == u32::MAX { 0 } else { n as usize })
+        .collect();
+    let fill = |b: usize, dst: &mut [u8]| {
+        let n = match blocks[b] {
+            CompactBlock::Super => {
+                let put = |dst: &mut [u8], at: usize, v: u32| {
+                    dst[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                };
+                dst[..32].copy_from_slice(MAGIC);
+                put(dst, 32, bs);
+                put(dst, 36, 1);
+                put(dst, 40, num_blocks);
+                put(dst, 44, crate::n32(directory.len()));
+                put(dst, 48, 0);
+                put(dst, 52, map_block);
+                56
+            }
+            CompactBlock::FreeMap(first) => {
+                // A set bit is a free block: only those past the end.
+                for (j, byte) in dst.iter_mut().enumerate() {
+                    let from = first as usize + j * 8;
+                    let mut v = 0u8;
+                    for bit in 0..8 {
+                        if from + bit >= num_blocks as usize {
+                            v |= 1 << bit;
+                        }
+                    }
+                    *byte = v;
+                }
+                dst.len()
+            }
+            CompactBlock::OtherFreeMap => {
+                dst.fill(0xFF);
+                dst.len()
+            }
+            CompactBlock::Old(o) => {
+                let at = o as usize * bs as usize;
+                dst.copy_from_slice(&old[at..at + bs as usize]);
+                dst.len()
+            }
+            CompactBlock::Stream(s, at) => {
+                let s = s as usize;
+                let n = (lens[s] - at).min(dst.len());
+                if let Some(pieces) = &sources[s] {
+                    copy_from(pieces, &starts[s], at, &mut dst[..n]);
+                }
+                n
+            }
+            CompactBlock::Directory(at) => {
+                let n = (directory.len() - at).min(dst.len());
+                dst[..n].copy_from_slice(&directory[at..at + n]);
+                n
+            }
+            CompactBlock::Map => {
+                dst[..map.len()].copy_from_slice(&map);
+                map.len()
+            }
+        };
+        dst[n..].fill(0);
+    };
+    let mut out = vec![0u8; num_blocks as usize * bs as usize];
+    let part = 256 * bs as usize;
+    let mut parts: Vec<(usize, &mut [u8])> = out
+        .chunks_mut(part)
+        .enumerate()
+        .map(|(i, c)| (i * 256, c))
+        .collect();
+    turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
+        for (first, dst) in ps.iter_mut() {
+            for (i, block) in dst.chunks_mut(bs as usize).enumerate() {
+                fill(*first + i, block);
+            }
+        }
+    });
+    drop(parts);
+    stream_blocks.push(dir_blocks);
+    Ok((
+        out,
+        Layout {
+            block_size: bs,
+            blocks: stream_blocks,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

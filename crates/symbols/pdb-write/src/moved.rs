@@ -4,8 +4,7 @@
 //!
 //! The move is an [`AddressMap`]: stretches of the old image, each moved
 //! whole to a place in the new one. [`rewrite`] reads the old PDB and
-//! writes, through [`msf::Update`](crate::msf::Update), only the streams
-//! with an address in them:
+//! writes again only the streams with an address in them:
 //!
 //! - **Module streams**, in parallel: a function whose code moved as one
 //!   piece has its addresses moved; one whose code moved in pieces is
@@ -29,7 +28,9 @@
 //!   age).
 //!
 //! Types, ids, names, and the other named streams are kept as they are,
-//! in their blocks. A PDB that describes its image through OMAP (its
+//! copied block for block. The file is made again whole
+//! ([`msf::compact`](crate::msf::compact)): no dead blocks, its streams
+//! in their old order. A PDB that describes its image through OMAP (its
 //! sections' original headers, `OMAP_TO_SRC`), or that holds the image's
 //! `.pdata` or `.xdata` as debug streams, is refused: the rewritten PDB is
 //! clean, every stream in the new layout, never mapped.
@@ -47,7 +48,7 @@ use turbonop_pdb::dbi::dbg_stream;
 use turbonop_pdb::fixup::Fixup;
 use turbonop_pdb::msf::SN_NIL;
 
-use crate::msf::{NewStream, Update, UpdateError};
+use crate::msf::{self, NewStream, UpdateError};
 
 /// A stretch of the old image moved whole: `old_len` bytes at `old`, now
 /// `new_len` bytes at `new`. The two lengths are the same but for a table
@@ -333,8 +334,8 @@ pub enum RewriteError {
     },
     /// A rebuilt module stream is too large.
     TooLarge,
-    /// The MSF update couldn't be made.
-    Update(UpdateError),
+    /// The new MSF file couldn't be made.
+    Msf(UpdateError),
 }
 
 impl core::fmt::Display for RewriteError {
@@ -350,7 +351,7 @@ impl core::fmt::Display for RewriteError {
                 write!(f, "module {module}, the function at {rva:#x}: {error}")
             }
             RewriteError::TooLarge => write!(f, "a module stream would be too large"),
-            RewriteError::Update(e) => write!(f, "{e}"),
+            RewriteError::Msf(e) => write!(f, "{e}"),
         }
     }
 }
@@ -1308,6 +1309,16 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     let mut streams: Vec<NewStream<'_>> = Vec::with_capacity(stream_count as usize + 1);
     let (mut written, mut kept) = (0, 0);
     for i in 0..stream_count {
+        if i == 0 {
+            // The directory before last: dead, so dropped.
+            streams.push(NewStream::Fresh(Vec::new()));
+            if msf.stream_size(0).is_some_and(|n| n != 0) {
+                written += 1;
+            } else {
+                kept += 1;
+            }
+            continue;
+        }
         let same = |b: &[u8]| {
             !module_stream_numbers.contains(&i) && msf.stream(i).is_ok_and(|old| *old == *b)
         };
@@ -1330,39 +1341,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         written += 1;
     }
     lap("the other streams, and which changed");
-    let update = Update::new(old, &streams).map_err(RewriteError::Update)?;
-    let len = usize::try_from(update.len()).map_err(|_| RewriteError::TooLarge)?;
-    let writes = update.writes();
-    lap("the update's writes");
-    // The old file, the writes made over it (in order), on every core.
-    let mut pdb_out = vec![0u8; len];
-    let writes: Vec<(usize, &[u8])> = writes
-        .iter()
-        .filter_map(|w| Some((usize::try_from(w.offset).ok()?, w.bytes.as_slice())))
-        .collect();
-    {
-        const PART: usize = 1 << 22;
-        let mut parts: Vec<(usize, &mut [u8])> = pdb_out
-            .chunks_mut(PART)
-            .enumerate()
-            .map(|(i, c)| (i * PART, c))
-            .collect();
-        turbonop_par::for_each_chunk_mut(&mut parts, 1, |parts| {
-            for (at, dst) in parts.iter_mut() {
-                let (at, end) = (*at, *at + dst.len());
-                if at < old.len() {
-                    let n = (old.len() - at).min(dst.len());
-                    dst[..n].copy_from_slice(&old[at..at + n]);
-                }
-                for &(w, bytes) in &writes {
-                    let (from, to) = (w.max(at), (w + bytes.len()).min(end));
-                    if from < to {
-                        dst[from - at..to - at].copy_from_slice(&bytes[from - w..to - w]);
-                    }
-                }
-            }
-        });
-    }
+    let (pdb_out, _) = msf::compact(old, &streams).map_err(RewriteError::Msf)?;
     lap("the file");
     Ok(Rewritten {
         pdb: pdb_out,

@@ -278,8 +278,8 @@ addresses. Two ways:
     be raised again in tier A, and transforms compose.
 
   Types, IDs, names, and named streams (`/natvis`, source link) are
-  unchanged and carried over. `turbonop-pdb-write`'s `msf::Update`
-  writes only the streams that changed. This is the same regeneration
+  unchanged and carried over, copied block for block into a new MSF
+  file with no dead blocks (`turbonop-pdb-write`'s `msf::compact`). This is the same regeneration
   as objects, so it is tested the same way.
 - **OMAP** (decided against). Keep the PDB as it is, and add the `OMAP_TO_SRC` and
   `OMAP_FROM_SRC` streams and the original section headers. It is
@@ -517,7 +517,7 @@ An address in no stretch keeps its distance from the stretch after it
 end of the stretch it ends in, so a size covers what it covered.
 
 **What is rewritten** (every stream that holds an address, and only
-those, through `msf::Update`):
+those):
 
 - module streams, in parallel: each symbol record's addresses, and the
   C13 lines and the other C13 subsections' addresses. Where a function
@@ -544,6 +544,18 @@ those, through `msf::Update`):
 
 Types, IDs, names, and named streams are kept as they were.
 
+**The file** is made again whole by `msf::compact`, on every core: the
+old file's live blocks in their old order, each kept stream's copied
+block for block, a rewritten stream in its old blocks' places (those
+it needs beyond them after its last), a new stream after all of them,
+then the directory and its block map. Stream 0 (the directory before
+last, which MSVC counts as free) is emptied, and the free block map
+frees only what is past the file. So the file has no dead blocks, and
+is no larger than it needs to be. (`msf::Update`, which writes only
+what changed over the old file, stays for turbonop-link's incremental
+links; it leaves the old blocks dead, and grew hexcavator.exe's PDB
+from 190 MB to 297 MB here.)
+
 **The identity:** the new GUID is `content_guid` over the new image
 with its RSDS GUID, age, and checksum zeroed, so it is reproducible;
 the age is 1. The RSDS entry, the info stream, the DBI, and
@@ -551,10 +563,14 @@ the age is 1. The RSDS entry, the info stream, the DBI, and
 didn't move changes only those bytes: the info stream (the GUID and
 age) on every image above, and the DBI's age where it wasn't 1 already
 (image.dll); hexcavator.exe's PDB has 1 stream of 692 changed. The
-FIXUP stream comes out byte-identical. The file itself isn't, because
-`msf::Update` writes the changed streams to new blocks after the old
-ones (fixup-x64.pdb grows from 782 KB to 1,077 KB; hexcavator.exe's
-from 190 MB to 297 MB; the old blocks become free).
+FIXUP stream comes out byte-identical. A PDB with no dead blocks
+(turbonop-link's: image-tnl.pdb, fixup-tnl.pdb) comes out the same
+bytes, the whole file, but for the identity's bytes. link.exe's PDBs
+hold dead blocks (blocks 3 to 6 and 10, the last block, and stream 0's
+block: 7 in fixup-x64.pdb and in hexcavator.exe's), which the new file
+leaves out, so every block after them moves down: fixup-x64.pdb goes
+from 782,336 bytes to 753,664, hexcavator.exe's from 189,698,048 to
+189,669,376. Its streams are the same bytes but the identity's.
 
 **The checks** (tests/it/pe.rs, tests/it/rewrite.rs, and the example),
 on the five fixtures in 8.6.2's table with every code piece spread by
@@ -598,16 +614,15 @@ it data `REL32` is a change to turbonop-link's verifier, left for
 later.
 
 **Throughput**, release, 8 threads, on hexcavator.exe (190 MB PDB):
-`with_pdb` takes 106–111 ms, about 1.7 GB/s of PDB (the PDB read is
+`with_pdb` takes about 74 ms, about 2.6 GB/s of PDB (the PDB read is
 27–38 ms, the raise 740 ms, the lowering 100 ms). Of that: the address
-map 15 ms, on one thread; the FIXUP stream 11–14 ms; the module
-streams, symbol records, and publics together 28–32 ms, every core
-busy; the DBI 5 ms; the other streams 5 ms; the update's writes
-11–14 ms; the output file assembled 13–17 ms, in parallel; and the
-image's GUID and checksum about 10 ms. The bottlenecks are the serial
-address map, the FIXUP stream's serial ordering pass, the DBI on one
-thread, and copying the whole old file under `msf::Update` (a fresh
-MSF with only live blocks would write a third less).
+map 15 ms, on one thread; the FIXUP stream 10–14 ms; the module
+streams, symbol records, and publics together 21–29 ms, every core
+busy; the DBI 4 ms; the other streams 4 ms; the file made 10 ms, every
+core busy (it was 25–30 ms under `msf::Update`, which copied the old
+file and then wrote 107 MB more); and the image's GUID and checksum
+about 10 ms. The bottlenecks are the serial address map, the FIXUP
+stream's serial ordering pass, and the DBI on one thread.
 
 **Refused,** each with its reason: an OMAP PDB or one with the
 original section headers; PDATA, XDATA, or exception debug streams;

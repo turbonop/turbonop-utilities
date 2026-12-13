@@ -2,7 +2,9 @@
 //!
 //! - **Identity:** lowered with nothing moved, the PDB rewritten reads as
 //!   the original: every stream the same bytes, but the info stream's GUID
-//!   and age, the DBI's age, and `/src/headerblock`'s age.
+//!   and age, the DBI's age, and `/src/headerblock`'s age (and stream 0,
+//!   the directory before last, emptied). A file with no dead blocks comes
+//!   out the same bytes but those.
 //! - **Moved:** lowered with bytes before every code piece
 //!   ([`spread`](super::spread)), then:
 //!   - `compare-images` (turbonop-verify) finds the original image and the
@@ -22,12 +24,55 @@ use turbonop_raise::pe::{self, Debug, Lowered, WithPdb};
 
 /// What the identity check found.
 pub struct Identity {
-    /// The streams whose bytes differ.
+    /// The streams whose bytes differ (but stream 0, the directory before
+    /// last: it is emptied).
     pub differing: Vec<u32>,
-    /// Whether the files are the same bytes.
-    pub file_identical: bool,
     /// The streams.
     pub streams: usize,
+    /// None if the new file is the old one's bytes but for the PDB's
+    /// identity; else what differs beyond it.
+    pub file: Option<String>,
+    /// The old file's size and the new one's.
+    pub sizes: (usize, usize),
+}
+
+/// The identity's bytes in stream `stream` (`header_block`: the
+/// `/src/headerblock` stream's number).
+fn identity_bytes(stream: u32, header_block: Option<u32>) -> Option<std::ops::Range<usize>> {
+    match stream {
+        1 => Some(8..28),                             // the info stream's age and GUID
+        3 => Some(8..12),                             // the DBI's age
+        s if Some(s) == header_block => Some(16..20), // its age
+        _ => None,
+    }
+}
+
+/// What differs between the PDB files `old` and `new` beyond the
+/// identity's bytes, if anything.
+fn file_beyond_identity(old: &[u8], new: &[u8], header_block: Option<u32>) -> Option<String> {
+    if old.len() != new.len() {
+        return Some(format!("{} bytes against {}", new.len(), old.len()));
+    }
+    let pdb = Pdb::parse(new).ok()?;
+    let msf = pdb.msf();
+    let bs = msf.block_size() as usize;
+    // Each block's stream and index in it.
+    let mut owner = vec![None; new.len() / bs];
+    for s in 0..u32::try_from(msf.stream_count()).unwrap() {
+        for (k, b) in msf.stream_blocks(s).unwrap_or_default().iter().enumerate() {
+            owner[b.get() as usize] = Some((s, k));
+        }
+    }
+    let at = (0..new.len()).find(|&i| {
+        old[i] != new[i]
+            && !owner[i / bs].is_some_and(|(s, k)| {
+                identity_bytes(s, header_block).is_some_and(|r| r.contains(&(k * bs + i % bs)))
+            })
+    })?;
+    Some(match owner[at / bs] {
+        Some((s, k)) => format!("byte {at:#x}, stream {s}'s byte {:#x}", k * bs + at % bs),
+        None => format!("byte {at:#x}, in block {} (no stream's)", at / bs),
+    })
 }
 
 /// The streams of the PDB `data`, by number.
@@ -68,7 +113,10 @@ pub fn identity(data: &[u8], pdb: &[u8], debug: &Debug<'_>) -> Result<Identity, 
     if old.len() != new.len() {
         return Err(format!("{} streams, not {}", new.len(), old.len()));
     }
-    let differing: Vec<u32> = (0..old.len())
+    if !new[0].is_empty() {
+        return Err("stream 0 isn't emptied".into());
+    }
+    let differing: Vec<u32> = (1..old.len())
         .filter(|&i| old[i] != new[i])
         .map(|i| u32::try_from(i).unwrap())
         .collect();
@@ -77,12 +125,7 @@ pub fn identity(data: &[u8], pdb: &[u8], debug: &Debug<'_>) -> Result<Identity, 
     let header_block = p.info().named_stream("/src/headerblock");
     for &i in &differing {
         let (a, b) = (&old[i as usize], &new[i as usize]);
-        let allowed: Option<std::ops::Range<usize>> = match i {
-            1 => Some(8..28),                             // the info stream's age and GUID
-            3 => Some(8..12),                             // the DBI's age
-            s if Some(s) == header_block => Some(16..20), // its age
-            _ => None,
-        };
+        let allowed = identity_bytes(i, header_block);
         let outside = a.len() != b.len()
             || a.iter()
                 .zip(b)
@@ -107,9 +150,10 @@ pub fn identity(data: &[u8], pdb: &[u8], debug: &Debug<'_>) -> Result<Identity, 
         return Err("the info stream doesn't hold the new GUID and age 1".into());
     }
     Ok(Identity {
-        file_identical: with.pdb == pdb,
+        file: file_beyond_identity(pdb, &with.pdb, header_block),
         differing,
         streams: old.len(),
+        sizes: (pdb.len(), with.pdb.len()),
     })
 }
 

@@ -139,6 +139,11 @@ fn x64_pdbs_rewrite_to_themselves() {
             identity.differing
         );
         assert!(!identity.file_identical);
+        assert!(
+            identity.streams > 4,
+            "{image}: {} streams",
+            identity.streams
+        );
     }
 }
 
@@ -156,6 +161,10 @@ fn x64_pdbs_rewrite_for_moved_images() {
         for padding in [1, 16, 4096] {
             let moved = rewrite::moved(&data, &pdb_data, &debug, padding)
                 .unwrap_or_else(|e| panic!("{image}, {padding} bytes before each code piece: {e}"));
+            if let Err(report) = &moved.equivalent {
+                panic!("{image}, {padding} bytes: compare-images: {report}");
+            }
+            assert_eq!(moved.with.fixups.dropped, 0, "{image}");
             assert!(
                 moved.procedures > 50,
                 "{image}: {} procedures",

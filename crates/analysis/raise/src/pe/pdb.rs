@@ -220,7 +220,7 @@ fn codeview_entry(image: &[u8]) -> Option<usize> {
         return None;
     }
     let table = file.bytes_at_rva(turbonop_core::Rva(start), size).ok()?;
-    for entry in table.chunks_exact(28) {
+    for entry in table.as_chunks::<28>().0 {
         let word = |at: usize| {
             u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
         };

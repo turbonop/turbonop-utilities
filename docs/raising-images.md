@@ -458,7 +458,7 @@ every contribution's POGO group, every contribution's bytes outside its
 fields, the entry point, and every data directory but `.reloc`'s and
 the certificate's must be what they were, moved. All the images above
 pass, hexcavator.exe's 478,908 records included. The moved images are
-never run, and their PDBs aren't rewritten (that is 8.6.3).
+never run here, and their PDBs aren't rewritten (8.6.3 does both).
 
 **Throughput**, release, 8 threads, on hexcavator.exe (19 MB): the PDB
 read in 25 ms, raised in 0.79 s (24 MB/s), lowered in 85 ms
@@ -487,13 +487,139 @@ patching, every core busy.
   image, the cross-check's failures above, a table field FIXUP gives
   differently, or a data directory that ends outside every piece.
 
-**Not done here:** the PDB isn't rewritten for a moved image (8.6.3,
-with `compare-images`); branches aren't relaxed, as code keeps its
+**Not done here:** the PDB isn't rewritten for a moved image (done in
+8.6.3, below); branches aren't relaxed, as code keeps its
 instruction lengths; gaps in code sections are data, so a gap that held
 real code would have its RIP-relative operands unchecked (none of the
 images above has one); an `image-raise` fuzz target raises arbitrary
 images from a FIXUP stream made of their own base relocations, and is
 smoke-run by CI only.
+
+## As built, 8.6.3
+
+`turbonop_raise::pe::with_pdb` takes the original image, the lowered
+one, and the original PDB, and gives the image and a PDB that
+describes its layout. The rewriting itself is
+`turbonop_pdb_write::moved`, which knows nothing of modules: it takes
+an `AddressMap` from old RVAs to new ones, the new section headers,
+the GUID and age, and the FIXUP records, and gives the new PDB.
+The `image` example's `--pdb` runs the checks below; `--time` gives
+the rewrite's phases.
+
+**The address map** comes from the labels. The module is lowered once
+as raised (the original layout) and once as changed, and each original
+piece is cut at its labels; each cut is a stretch from its old RVA to
+its new one. Neighbours that moved together are joined (hexcavator.exe:
+17,253 stretches). A sorted table whose entries moved is mapped entry
+by entry, and `.reloc` is one stretch from the old table to the new.
+An address in no stretch keeps its distance from the stretch after it
+(or, past the last, from the last's end); a range's end maps to the
+end of the stretch it ends in, so a size covers what it covered.
+
+**What is rewritten** (every stream that holds an address, and only
+those, through `msf::Update`):
+
+- module streams, in parallel: each symbol record's addresses, and the
+  C13 lines and the other C13 subsections' addresses. Where a function
+  moved in pieces, its records go through
+  `turbonop_codeview::rebuild_symbols` and its lines through
+  `rebuild_lines`, over a `CodeMap` for that function; otherwise an
+  address in the function moves by the function's distance. Lowering
+  never moves a function in pieces yet, so that path is tested with a
+  synthetic map (pdb-write's tests/it/moved.rs). `S_SECTION` takes its
+  RVA from the new headers, and its length grows by what the section
+  grew (link.exe's `.reloc` length isn't the section's virtual size);
+- the DBI: the age, each module's contribution, the section
+  contributions (moved, then sorted), the section map's lengths, and
+  the stream index of a FIXUP stream it didn't have;
+- the section headers stream; FPO and new FPO data, where present;
+- the symbol records stream (publics, globals, and the references
+  that point into module streams), and the publics' address map,
+  re-sorted;
+- a new FIXUP stream in link.exe's record format: each old record moved
+  to its reference's new site and target, in the old order and with
+  the old flags (link.exe's order is by input section, and its flags
+  aren't derivable from the target), then any code relocation no old
+  record had.
+
+Types, IDs, names, and named streams are kept as they were.
+
+**The identity:** the new GUID is `content_guid` over the new image
+with its RSDS GUID, age, and checksum zeroed, so it is reproducible;
+the age is 1. The RSDS entry, the info stream, the DBI, and
+`/src/headerblock` all carry them. Rewriting a PDB for an image that
+didn't move changes only those bytes: the info stream (the GUID and
+age) on every image above, and the DBI's age where it wasn't 1 already
+(image.dll); hexcavator.exe's PDB has 1 stream of 692 changed. The
+FIXUP stream comes out byte-identical. The file itself isn't, because
+`msf::Update` writes the changed streams to new blocks after the old
+ones (fixup-x64.pdb grows from 782 KB to 1,077 KB; hexcavator.exe's
+from 190 MB to 297 MB; the old blocks become free).
+
+**The checks** (tests/it/pe.rs, tests/it/rewrite.rs, and the example),
+on the five fixtures in 8.6.2's table with every code piece spread by
+1, 16, and 4096 bytes, and on hexcavator.exe (link.exe's) spread by 16:
+
+- `compare-images` reports the original and moved images equivalent,
+  for every image but hexcavator.exe (below);
+- every public, procedure, and line is at its moved address, read back
+  from the new PDB; and our symbolizer (`FunctionTable::from_pdb`)
+  gives the same function, offset, and line at each function's start
+  and each line's address as it gives at the old address in the old
+  PDB;
+- the new FIXUP stream raises the moved image again in tier A, and it
+  lowers byte-identical;
+- the moved programs run and print what the originals print:
+  fixup-x64.exe, fixup-x64-ltcg.exe, and fixup-tnl.exe (with and
+  without arguments, the SEH path), and image.dll and image-tnl.dll
+  through a host that calls their exports (EH, TLS, an ordinal-only
+  export, exported data, resources, the forwarder);
+- `hexcavator symbolize` on the moved fixup-x64.exe finds the new PDB by
+  its GUID and gives the same functions and lines as on the original.
+
+| Image | Publics | Procedures | Lines | Addresses symbolized | FIXUP records |
+|---|---|---|---|---|---|
+| fixup-x64.exe | 312 | 81 | 538 | 583 | 791 |
+| fixup-x64-ltcg.exe | 312 | 83 | 549 | 583 | 793 |
+| image.dll | 213 | 63 | 354 | 381 | 562 |
+| image-tnl.dll | 203 | 63 | 354 | 377 | 545 |
+| fixup-tnl.exe | 293 | 81 | 538 | 559 | 791 |
+| hexcavator.exe, link.exe | 59,509 | 14,474 | 185,745 | 217,089 | 478,908 |
+
+hexcavator.exe, moved by 16, ran 18 of its commands (`dump`, `pdb`,
+`size`, `checksec`, `xref`, `types`, `diff`, `symbolize`, and others)
+with output identical to the original's. Its 1,260,788 addresses
+moved; 547 streams were written and 145 kept. `compare-images` finds
+885 differences, all in `.rdata` contributions: LLVM's jump tables,
+whose entries are `REL32` FIXUP records in data. Lowering patches them
+right (the move check's addends hold, and the program runs), but
+`compare-images` only follows PC-relative operands in code; teaching
+it data `REL32` is a change to turbonop-link's verifier, left for
+later.
+
+**Throughput**, release, 8 threads, on hexcavator.exe (190 MB PDB):
+`with_pdb` takes 106–111 ms, about 1.7 GB/s of PDB (the PDB read is
+27–38 ms, the raise 740 ms, the lowering 100 ms). Of that: the address
+map 15 ms, on one thread; the FIXUP stream 11–14 ms; the module
+streams, symbol records, and publics together 28–32 ms, every core
+busy; the DBI 5 ms; the other streams 5 ms; the update's writes
+11–14 ms; the output file assembled 13–17 ms, in parallel; and the
+image's GUID and checksum about 10 ms. The bottlenecks are the serial
+address map, the FIXUP stream's serial ordering pass, the DBI on one
+thread, and copying the whole old file under `msf::Update` (a fresh
+MSF with only live blocks would write a third less).
+
+**Refused,** each with its reason: an OMAP PDB or one with the
+original section headers; PDATA, XDATA, or exception debug streams;
+C11 lines; incremental-link thunks in the publics; a FIXUP record
+whose reference the lowered module no longer has; and, where a
+function moved in pieces, a record `rebuild_symbols` doesn't support
+(for example `S_DEFRANGE_GLOBALSYM_ON_ENTRY`, in the LTCG PDB).
+
+**Not done here:** branches still aren't relaxed and functions don't
+move in pieces, so the rebuild path is exercised only by the synthetic
+test; dbghelp wasn't tried on the moved images (our symbolizer was);
+`compare-images` and data `REL32`, above.
 
 ## Decisions
 

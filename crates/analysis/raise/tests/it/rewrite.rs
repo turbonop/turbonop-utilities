@@ -37,7 +37,7 @@ fn streams(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     (0..u32::try_from(msf.stream_count()).unwrap())
         .map(|i| {
             msf.stream_or_empty(i)
-                .map(|s| s.into_owned())
+                .map(std::borrow::Cow::into_owned)
                 .map_err(|e| e.to_string())
         })
         .collect()
@@ -77,17 +77,17 @@ pub fn identity(data: &[u8], pdb: &[u8], debug: &Debug<'_>) -> Result<Identity, 
     let header_block = p.info().named_stream("/src/headerblock");
     for &i in &differing {
         let (a, b) = (&old[i as usize], &new[i as usize]);
-        let allowed: &[std::ops::Range<usize>] = match i {
-            1 => &[8..28],                             // the info stream's age and GUID
-            3 => &[8..12],                             // the DBI's age
-            s if Some(s) == header_block => &[16..20], // its age
-            _ => &[],
+        let allowed: Option<std::ops::Range<usize>> = match i {
+            1 => Some(8..28),                             // the info stream's age and GUID
+            3 => Some(8..12),                             // the DBI's age
+            s if Some(s) == header_block => Some(16..20), // its age
+            _ => None,
         };
         let outside = a.len() != b.len()
             || a.iter()
                 .zip(b)
                 .enumerate()
-                .any(|(k, (x, y))| x != y && !allowed.iter().any(|r| r.contains(&k)));
+                .any(|(k, (x, y))| x != y && !allowed.as_ref().is_some_and(|r| r.contains(&k)));
         if outside {
             let k = a
                 .iter()

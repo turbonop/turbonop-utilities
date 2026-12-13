@@ -1072,14 +1072,24 @@ fn publics_stream(old: &[u8], records: &[u8]) -> Result<Vec<u8>, RewriteError> {
         )
     };
     let mut offsets: Vec<u32> = entries
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     offsets.sort_by_key(|&o| key(o));
-    for (slot, o) in entries.chunks_exact_mut(4).zip(offsets) {
+    for (slot, o) in entries.as_chunks_mut::<4>().0.iter_mut().zip(offsets) {
         slot.copy_from_slice(&o.to_le_bytes());
     }
     Ok(out)
+}
+
+/// The symbol records stream rewritten, how many addresses moved in
+/// it, and the publics stream rewritten (if the PDB has one).
+struct RecordsAndPublics {
+    records: Vec<u8>,
+    addresses: usize,
+    publics: Option<Vec<u8>>,
 }
 
 /// References to module records that moved in their streams
@@ -1186,7 +1196,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
             module_stream(m.index, &data, sizes, &sections, map)
         })
     };
-    let records_and_publics = || -> Result<(Vec<u8>, usize, Option<Vec<u8>>), RewriteError> {
+    let records_and_publics = || -> Result<RecordsAndPublics, RewriteError> {
         let mut records = pdb.symbol_records().to_vec();
         let moved = move_records(&mut records, &sections, map, &HashMap::new());
         let publics = if publics_index == u32::from(SN_NIL) {
@@ -1195,11 +1205,19 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
             let old_publics = msf.stream(publics_index).map_err(read("publics stream"))?;
             Some(publics_stream(&old_publics, &records)?)
         };
-        Ok((records, moved, publics))
+        Ok(RecordsAndPublics {
+            records,
+            addresses: moved,
+            publics,
+        })
     };
     let (rewritten, records_and_publics) = turbonop_par::join(module_streams, records_and_publics);
     let modules_out: Vec<ModuleOut> = rewritten.into_iter().collect::<Result<_, _>>()?;
-    let (mut records, record_addresses, publics) = records_and_publics?;
+    let RecordsAndPublics {
+        mut records,
+        addresses: record_addresses,
+        publics,
+    } = records_and_publics?;
     lap("module streams, symbol records, and publics");
     let record_moves: Vec<Vec<(u32, u32)>> = modules_out
         .iter()

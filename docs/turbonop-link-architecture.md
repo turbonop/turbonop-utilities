@@ -5,11 +5,14 @@ tests, without making it slower. This is a plan for finding the work and
 doing it safely. The work itself is listed by the audit (phase 1), and
 nothing below "First impressions" is a finding yet.
 
+**Status:** approved 2026-12-13. Phase 0 under way; see "Progress".
+
 ## The rules
 
-1. **No performance regression.** Wall time, CPU time, and peak commit,
-   on full links and on relinks. "The performance gate" says how that is
-   decided.
+1. **No measurable performance regression**, in any one step or in the
+   whole series. Wall time, CPU time, and peak commit, on full links and
+   on relinks. Twenty steps can each be too small to measure and still add
+   up, so the series is measured too. "The performance gate" says how.
 2. **No change in output from a restructuring.** The linker before and
    after writes the same bytes: image, PDB, map, import library, and
    messages.
@@ -54,6 +57,20 @@ hardest, not what it will conclude.
   | `pdb::build` | 1,281 |
   | `resolve::resolve_with` | 956 |
   | `pdb::build_patch` | 881 |
+
+- **So are several files.** Eight are over 2,000 lines, even without their
+  tests:
+
+  | File | Lines | Of which tests |
+  |---|---|---|
+  | `incremental.rs` | 5,475 | 900 |
+  | `pdb.rs` | 4,811 | 30 |
+  | `patch.rs` | 4,153 | |
+  | `layout.rs` | 3,934 | |
+  | `resolve.rs` | 3,796 | |
+  | `write.rs` | 3,421 | 200 |
+  | `pdb-write/merge.rs` | 2,952 | |
+  | `config.rs` | 2,789 | |
 
 - **The big types are open.** `Config` has 124 fields, all but one public,
   and some passes change it as they go. `Layout` has 45, all public.
@@ -176,8 +193,10 @@ Grouped so that code which shares rules is read together:
 | Lens | What we look for |
 |---|---|
 | Structure | Cycles between modules; items in the wrong module; what each stage needs and makes; which modules should be crates |
+| Files | Those that hold several subjects, above all past about 2,000 lines (see "Large files") |
 | Functions | Those too long to hold in mind; the stages hidden inside them |
 | State | What is changed after it should be settled; global state; which fields each stage really reads |
+| Magic numbers | Platform values written as literals, or defined again where they're used (see "Platform definitions") |
 | Types | Bare numbers and tuples that should be named types; states that can't happen but can be written |
 | Repetition | One link.exe rule stated in two places, above all in full links and relinks; code `fold`, `verify`, or the format crates already have |
 | Cruft | Unused code, options, and public items; abandoned experiments; workarounds whose reason is gone |
@@ -239,9 +258,9 @@ The register decides this. The direction I expect it to confirm:
 - **What was asked for, apart from what applies.** The command line as
   given is one type. The settings in force, after defaults, `.def` files,
   and directives, are another that doesn't change.
-- **Named indices** for files, sections, chunks, and globals. They are the
-  same size as the numbers they replace, so they should cost nothing. That
-  is measured, not assumed.
+- **Strongly typed indices**, everywhere an index is a bare number today:
+  files, sections, chunks, globals, DLLs, and the PDB's. See "Typed
+  indices".
 - **One statement of each rule**, used by full links and relinks alike.
   This is the largest correctness gain: today, a rule fixed in one could be
   missed in the other.
@@ -256,6 +275,68 @@ Order: untangle the modules, then types, then take the large functions
 apart one at a time, coldest first. The hot ones (`pdb::build`, type
 merging, `resolve_with`) come last, when the gates have been proven on
 easier changes.
+
+### Large files
+
+Past about 2,000 lines a file is hard to work on. That is a reason to look
+for a split, not a limit to meet: a file is split only into parts that
+each have a subject of their own and a small interface to the rest. One
+that is long because its subject is stays whole, and the register says so.
+
+- The audit proposes the parts of each large file. `incremental.rs` looks
+  like the clearest: what identifies a section or an object, the link's
+  saved state, and then one saved table after another (symbols,
+  references, hashes, the PDB's globals).
+- A file whose size is mostly one function (`layout`, `patch`) is split
+  after the function is taken apart, not before.
+- Long tests move to a sibling file, as the checklist says.
+- A split moves code and changes nothing else. It is still measured,
+  because the compiler divides a crate's code for optimization by module.
+
+### Typed indices
+
+Decided: every kind of index gets its own type, so that a chunk's number
+can't be used as a file's. The condition is no cost at run time.
+
+- Each is a `#[repr(transparent)]` struct around the integer it replaces.
+  A compile-time assertion checks its size, and the size of the structs
+  that hold many of them.
+- The "none" values written as `u32::MAX` today become part of the type,
+  still in 4 bytes. (A plain `Option<u32>` would take 8.)
+- Tables are indexed by the type that belongs to them, not by `usize`
+  casts at each use.
+- Pairs such as (file, section) and (chunk, offset) become structs with
+  named fields.
+- Each is brought in by its own pull request, and measured.
+
+### Platform definitions
+
+Today values from the platform's headers are often literals with their
+names in a comment (`v.push(2); // IMAGE_DEBUG_TYPE_CODEVIEW`), or are
+defined again in the crate that uses them (`IMAGE_SCN_LNK_COMDAT` five
+times, `LF_PROCEDURE` four). The right homes mostly exist, and the linker
+doesn't use them.
+
+Each family has one crate, with its constants in one file
+(`definitions.rs`) and its on-disk structures in another (`raw.rs`):
+
+| Family | Crate | Today |
+|---|---|---|
+| COFF, shared by objects and images: machines, characteristics, relocations, symbols | `turbonop-coff` | both files exist |
+| PE images: directories, debug types, DLL characteristics, guard flags, load configuration | `turbonop-pe-image` | both files exist |
+| CodeView: symbol, type, and subsection kinds | `turbonop-codeview` | spread over five files, some twice |
+| The PDB's own streams and headers | `turbonop-pdb` | to be found in the audit |
+| The c2 interface | `linker::c2` | its only user |
+
+- A literal becomes a constant wherever the platform names the value.
+  Where it doesn't (a measured rule of link.exe's, say), a local constant
+  says what it is.
+- Offsets into structures (`at + 20`) become fields of the structure.
+- A constant defined twice is kept once, in its family's crate, and the
+  other users (`fold`, `verify`, `size`, `binary-diff`) are moved to it.
+- Where the values are a closed set, a type (`DebugType`) is better than an
+  integer constant.
+- These changes mustn't change the output or the speed, so the gates apply.
 
 ## Phase 4: closing
 
@@ -272,7 +353,7 @@ easier changes.
 - One worktree, small pull requests, merged on green CI and both gates.
 - At most two agents at once. Only one change at a time is measured: a
   second job on the ThreadRipper would spoil the numbers.
-- A progress table in this document, kept current.
+- The progress table at the end of this document is kept current.
 - Other sessions' work on `pdb-write` and `raise` is checked for before an
   interface changes.
 
@@ -287,15 +368,28 @@ until phase 0 has run once:
 | 3. Architecture | set by the register | the performance gate, on most changes |
 | 4. Closing | about a day | the long fuzz |
 
-## Decisions for you
+## Decisions
 
-1. **How strict is the gate?** I recommend the two-error rule above with
-   the pinned baseline. The alternative is a small allowance, such as 1%
-   in all, for changes that make the code much clearer.
-2. **May the `.ilk` format change freely?** I recommend yes: an old file
-   causes one full link, and there are no users yet.
-3. **Is the linker crate's interface ours alone?** I recommend yes, with
-   only the command line and the output files promised. That lets us
-   rename and hide things freely.
-4. **May the gates have the ThreadRipper to themselves** while they run?
-   Other work on it would make the measurements useless.
+Made by the user on 2026-12-13:
+
+1. **The gate:** no measurable regression, for each step and for the whole
+   series against the pinned baseline. No allowance.
+2. **Formats:** our own (`.ilk` among them) may change freely. COFF, PE,
+   PDB, and the platform's others are fixed.
+3. **Interfaces:** every crate's is private for now, and may break.
+4. **The ThreadRipper** is for this work alone.
+5. **The dependency cycle** is to be fixed.
+6. **Platform constants and structures** go in one place for each family.
+7. **Typed indices** are wanted, at no run-time cost.
+8. **Large files** are split into logical units where there are some, with
+   about 2,000 lines as a guide and no hard limit.
+
+## Progress
+
+| Phase | State |
+|---|---|
+| 0. Safety net | started 2026-12-13 |
+| 1. Audit | |
+| 2. Tests and cleanup | |
+| 3. Architecture | |
+| 4. Closing | |

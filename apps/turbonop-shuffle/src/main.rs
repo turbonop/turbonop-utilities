@@ -302,8 +302,10 @@ fn expand(args: &[String]) -> Result<Vec<String>, String> {
             // (UTF-16 with a BOM, as cargo and MSBuild may write them.)
             let text = if bytes.starts_with(&[0xFF, 0xFE]) {
                 let units: Vec<u16> = bytes[2..]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_le_bytes(c))
                     .collect();
                 String::from_utf16_lossy(&units)
             } else {

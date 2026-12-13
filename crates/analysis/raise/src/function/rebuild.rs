@@ -675,9 +675,9 @@ impl<'data> FunctionModule<'data> {
             if let Some((HandlerKind::Fh4 | HandlerKind::Fh3, place)) = r.func_info(function) {
                 let kind = r.func_info(function).map(|x| x.0);
                 if kind == Some(HandlerKind::Fh4) {
-                    r.fh4_users.entry(place).or_insert_with(Vec::new).push(f);
+                    r.fh4_users.entry(place).or_default().push(f);
                 } else {
-                    r.fh3.entry(place).or_insert_with(Vec::new).push(f);
+                    r.fh3.entry(place).or_default().push(f);
                 }
             }
         }
@@ -1231,7 +1231,7 @@ impl Rebuild<'_, '_> {
             match handler_kind(name).ok_or(KeepReason::Handler)? {
                 HandlerKind::Plain | HandlerKind::Fh3 => {}
                 HandlerKind::Scopes => {
-                    data = Some(self.scope_table(f, handler.field.end, info.end, module)?)
+                    data = Some(self.scope_table(f, handler.field.end, info.end, module)?);
                 }
                 HandlerKind::Fh4 => self.fh4(f, module)?,
             }
@@ -1586,7 +1586,7 @@ impl Rebuild<'_, '_> {
         };
         let old = data_of(self.old_module, SectionId(ip.place.0)).ok_or(KeepReason::Outside)?;
         // Each entry's function and offset in it.
-        let mut groups: Vec<(usize, Vec<(u32, i32)>, Reference)> = Vec::new();
+        let mut groups: Vec<StateGroup> = Vec::new();
         for (i, e) in ip.value.iter().enumerate() {
             let r = reference_at(old, ip.place.1 + 8 * i as u32).ok_or(KeepReason::Outside)?;
             let (s, o) = self
@@ -1596,14 +1596,18 @@ impl Rebuild<'_, '_> {
             let (g, rel) = self.function_at(s, o, false).ok_or(KeepReason::Outside)?;
             related.insert(g);
             match groups.last_mut() {
-                Some(last) if last.0 == g => last.1.push((rel, e.state)),
+                Some(last) if last.function == g => last.transitions.push((rel, e.state)),
                 _ => {
-                    if groups.iter().any(|x| x.0 == g) {
+                    if groups.iter().any(|x| x.function == g) {
                         return Err(KeepReason::Tables(EhTableError::Unsupported(
                             "a function's entries apart",
                         )));
                     }
-                    groups.push((g, vec![(rel, e.state)], r.reference));
+                    groups.push(StateGroup {
+                        function: g,
+                        transitions: vec![(rel, e.state)],
+                        template: r.reference,
+                    });
                 }
             }
         }
@@ -1613,7 +1617,12 @@ impl Rebuild<'_, '_> {
         let mut out = Vec::new();
         let mut references = Vec::new();
         let mut previous = -1;
-        for (g, transitions, template) in &groups {
+        for StateGroup {
+            function: g,
+            transitions,
+            template,
+        } in &groups
+        {
             let span = self.spans[*g].ok_or(KeepReason::Outside)?;
             let last_state = transitions.last().map_or(previous, |t| t.1);
             let entries = match self.maps[*g].as_ref() {
@@ -1943,6 +1952,15 @@ fn new_xdata(section: SectionId, module: &mut Module<'_>) -> Option<(SectionId, 
         module.groups[g].sections.push(id);
     }
     Some((id, symbol, 0))
+}
+
+/// One function's run of entries in an FH3 IP-to-state map.
+struct StateGroup {
+    function: usize,
+    /// (Offset in the function, state.)
+    transitions: Vec<(u32, i32)>,
+    /// The first entry's reference, for the new entries'.
+    template: Reference,
 }
 
 /// `map` for the first `len` bytes of its old code only: the pieces cut

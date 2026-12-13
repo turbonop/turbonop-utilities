@@ -146,16 +146,15 @@ fn moves(
     let mut layouts: Vec<Option<(Vec<u64>, Vec<bool>)>> = Vec::new();
     for (i, s) in fm.module.sections.iter().enumerate() {
         layouts.push(match &s.contents {
-            Contents::Code(code) => {
-                item_offsets(isa, code, SectionId(i as u32))
-                    .ok()
-                    .map(|(offsets, _)| {
-                        (
-                            offsets,
-                            turbonop_isa_code::any::visit(isa, Instructions(code)),
-                        )
-                    })
-            }
+            Contents::Code(code) => u32::try_from(i)
+                .ok()
+                .and_then(|i| item_offsets(isa, code, SectionId(i)).ok())
+                .map(|(offsets, _)| {
+                    (
+                        offsets,
+                        turbonop_isa_code::any::visit(isa, Instructions(code)),
+                    )
+                }),
             _ => None,
         });
     }
@@ -199,7 +198,11 @@ fn moves(
                 .items
                 .clone()
                 .filter(|&k| instructions.get(k).copied().unwrap_or(false))
-                .filter_map(|k| offsets.get(k).map(|&o| (o - start) as u32))
+                .filter_map(|k| {
+                    offsets
+                        .get(k)
+                        .and_then(|&o| u32::try_from(o.checked_sub(start)?).ok())
+                })
                 .collect(),
         });
     }

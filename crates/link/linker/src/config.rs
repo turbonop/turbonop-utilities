@@ -159,8 +159,6 @@ pub enum Subsystem {
     EfiRom,
     /// `EFI_RUNTIME_DRIVER`.
     EfiRuntimeDriver,
-    /// `WINDOWSCE`.
-    WindowsCe,
 }
 
 impl Subsystem {
@@ -175,7 +173,6 @@ impl Subsystem {
             "efi_boot_service_driver" => Subsystem::EfiBootServiceDriver,
             "efi_rom" => Subsystem::EfiRom,
             "efi_runtime_driver" => Subsystem::EfiRuntimeDriver,
-            "windowsce" => Subsystem::WindowsCe,
             _ => return None,
         })
     }
@@ -187,7 +184,6 @@ impl Subsystem {
             Subsystem::Windows => 2,
             Subsystem::Console => 3,
             Subsystem::Posix => 7,
-            Subsystem::WindowsCe => 9,
             Subsystem::EfiApplication => 10,
             Subsystem::EfiBootServiceDriver => 11,
             Subsystem::EfiRuntimeDriver => 12,

@@ -1436,7 +1436,8 @@ fn losing_comdats(
         };
         if !matches!(
             selection,
-            Selection::Any | Selection::SameSize | Selection::ExactMatch | Selection::Largest
+            // (Others' checksums count too: a full link compares them.)
+            Selection::Any | Selection::Largest
         ) {
             continue;
         }

@@ -986,14 +986,19 @@ thread_local! {
 }
 
 /// A run of sources' records by shard (one source's, or a batch's), by
-/// shard and then by source, one after another: each one's hash, and its
+/// shard and then by source, one after another: each one's hash (its low
+/// half, and its high half unless every one's is [`widened`]'s of its low
+/// (clang's, as [`TypeHash::Global`] merges have them): 8 bytes a record,
+/// not 16), and its
 /// table (the top bit: 0 types or object, 1 PDB ids) and index, apart (so
 /// that a shard reads its hashes in order); and where each (shard, source)
 /// starts (one more: the end). A shard's records, source after source, are
 /// one run: read in order.
 #[derive(Clone, Default)]
 struct Bins {
-    hashes: Vec<u128>,
+    low: Vec<u64>,
+    /// Empty if each hash is [`widened`]'s of its low half.
+    high: Vec<u64>,
     entries: Vec<u32>,
     starts: Vec<u32>,
     /// How many sources.
@@ -1002,15 +1007,27 @@ struct Bins {
 
 impl Bins {
     /// Shard `k`'s bin of the run's source `j`: its hashes and entries.
-    fn get(&self, k: usize, j: usize) -> (&[u128], &[u32]) {
+    fn get(&self, k: usize, j: usize) -> (BinHashes<'_>, &[u32]) {
         let at = k * self.sources + j;
         match (self.starts.get(at), self.starts.get(at + 1)) {
-            (Some(&a), Some(&b)) => (
-                &self.hashes[a as usize..b as usize],
-                &self.entries[a as usize..b as usize],
-            ),
-            _ => (&[], &[]),
+            (Some(&a), Some(&b)) => {
+                let (a, b) = (a as usize, b as usize);
+                (
+                    BinHashes {
+                        low: &self.low[a..b],
+                        high: self.high.get(a..b).unwrap_or_default(),
+                    },
+                    &self.entries[a..b],
+                )
+            }
+            _ => (BinHashes::default(), &[]),
         }
+    }
+
+    /// Its hashes freed (the entries kept: see [`number`]).
+    fn free_hashes(&mut self) {
+        self.low = Vec::new();
+        self.high = Vec::new();
     }
 
     /// Shard `k`'s bin of the run's source `j`: its entries alone (its
@@ -1020,6 +1037,25 @@ impl Bins {
         match (self.starts.get(at), self.starts.get(at + 1)) {
             (Some(&a), Some(&b)) => &self.entries[a as usize..b as usize],
             _ => &[],
+        }
+    }
+}
+
+/// A bin's hashes ([`Bins::get`]): low halves, and high halves unless
+/// each is [`widened`]'s of its low.
+#[derive(Clone, Copy, Default)]
+struct BinHashes<'b> {
+    low: &'b [u64],
+    high: &'b [u64],
+}
+
+impl BinHashes<'_> {
+    /// Hash `i`.
+    #[inline]
+    fn at(&self, i: usize) -> u128 {
+        match self.high.get(i) {
+            Some(&h) => u128::from(h) << 64 | u128::from(self.low[i]),
+            None => widened(self.low[i]),
         }
     }
 }
@@ -1105,10 +1141,16 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
         })
     }
     let mut starts = vec![0u32; SHARDS * m + 1];
+    // (Whether every hash is clang's, widened: then only their low halves
+    // kept. A run's sources hashed by one kind of merge are all of them,
+    // or none.)
+    let mut all_widened = true;
     for j in 0..m {
         for (_, list, fixed, skip, global) in lists(run, j) {
+            let known_widened = global.is_some();
             for (_, hash) in binned(list, fixed, skip, global) {
                 starts[shard(hash) * m + j + 1] += 1;
+                all_widened &= known_widened || widened(crate::lo(hash)) == hash;
             }
         }
     }
@@ -1116,7 +1158,12 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
         starts[x + 1] += starts[x];
     }
     let n = starts[SHARDS * m] as usize;
-    let mut hashes = vec![0u128; n];
+    let mut low = vec![0u64; n];
+    let mut high = if all_widened {
+        Vec::new()
+    } else {
+        vec![0u64; n]
+    };
     let mut entries = vec![0u32; n];
     let mut at = starts.clone();
     for j in 0..m {
@@ -1126,7 +1173,10 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
                 at[x] += 1;
-                hashes[o] = hash;
+                low[o] = crate::lo(hash);
+                if !all_widened {
+                    high[o] = crate::hi(hash);
+                }
                 entries[o] = t << 31 | crate::n32(i);
             }
         }
@@ -1137,7 +1187,8 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
         h.1.hashes = Vec::new();
     }
     Bins {
-        hashes,
+        low,
+        high,
         entries,
         starts,
         sources: m,
@@ -1799,7 +1850,8 @@ fn number(
         // so that a shard with a few more than its share doesn't double.)
         let unique = n * 5 / 16;
         let mut winners: Vec<Place> = Vec::with_capacity(unique);
-        let mut hashes: Vec<u128> = Vec::with_capacity(unique);
+        // (Each winner's hash, only if they're kept: see the end.)
+        let mut hashes: Vec<u128> = Vec::with_capacity(if hashes_kept { unique } else { 0 });
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(groups.len());
         for &(first, end) in &groups {
@@ -1807,7 +1859,8 @@ fn number(
             let (bins, j) = bins_of[first];
             for (n, s) in (first..end).enumerate() {
                 let (bin_hashes, bin_entries) = bins.get(k, j + n);
-                for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
+                for (b, &e) in bin_entries.iter().enumerate() {
+                    let hash = bin_hashes.at(b);
                     let (t, i) = bin_entry(e);
                     // (A known record: its index, never a winner.)
                     if let Some(known) = known_table.and_then(|k| k.index_of(hash)) {
@@ -1816,7 +1869,9 @@ fn number(
                     }
                     let slot = map.slot(hash, || {
                         winners.push((u32::try_from(s).expect("few sources"), t, i));
-                        hashes.push(hash);
+                        if hashes_kept {
+                            hashes.push(hash);
+                        }
                         u32::try_from(winners.len() - 1).expect("small")
                     });
                     slots.push(slot);
@@ -1841,7 +1896,7 @@ fn number(
     // (The bins' hashes done with: freed, the entries kept for the maps.
     // Not those a prehashed source holds: kept for its next merge.)
     for bins in batch_bins.iter_mut().chain(owned.iter_mut().flatten()) {
-        bins.hashes = Vec::new();
+        bins.free_hashes();
     }
     let bins_of: Vec<(&Bins, usize)> = (0..sources.len())
         .map(|s| match (pre[s], &owned[s]) {

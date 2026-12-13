@@ -26,6 +26,25 @@ pub enum Target {
 
 use turbonop_coff::relocation::{Types, amd64, arm64, i386};
 
+/// Each of `relocations` with its target (`target`'s), worked out a batch
+/// ahead: a target is found through misses one after another (the symbol,
+/// its global, its definition), and a batch's are independent of each
+/// other, so they overlap; found as each relocation is applied, each
+/// waited.
+fn with_targets<'r>(
+    relocations: &'r [turbonop_coff::raw::Relocation],
+    target: impl Fn(&turbonop_coff::raw::Relocation) -> Target,
+) -> impl Iterator<Item = (&'r turbonop_coff::raw::Relocation, Target)> {
+    const AHEAD: usize = 32;
+    relocations.chunks(AHEAD).flat_map(move |chunk| {
+        let mut targets = [Target::None; AHEAD];
+        for (t, rel) in targets.iter_mut().zip(chunk) {
+            *t = target(rel);
+        }
+        chunk.iter().zip(targets)
+    })
+}
+
 /// Relocations' arithmetic: what a relocation's field becomes, given its
 /// target, with the image's base, its sections (each one's address and
 /// size) and its TLS template's range. The image writer's, and a patch's.
@@ -1694,15 +1713,16 @@ impl<'a> Image<'a> {
                     && !discardable
                     && !name.starts_with(b".pdata")
                     && !name.starts_with(b".xdata");
-                for rel in sec.relocations(object) {
-                    let at = rel.virtual_address.get() as usize;
-                    let kind = rel.kind.get();
-                    let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION)
-                    {
+                let targets = with_targets(sec.relocations(object), |rel| {
+                    if through_stubs && !matches!(rel.kind.get(), amd64::SECREL | amd64::SECTION) {
                         self.symbol_through_stub(f, rel.symbol_table_index.get())
                     } else {
                         self.symbol(f, rel.symbol_table_index.get())
-                    };
+                    }
+                });
+                for (rel, target) in targets {
+                    let at = rel.virtual_address.get() as usize;
+                    let kind = rel.kind.get();
                     if discardable && target == Target::None {
                         continue;
                     }
@@ -2371,7 +2391,10 @@ impl<'a> Image<'a> {
                 patches.push((o, 1, bytes));
             }
         };
-        for rel in relocations {
+        let targets = with_targets(relocations, |rel| {
+            self.symbol(f, rel.symbol_table_index.get())
+        });
+        for (rel, target) in targets {
             let at = rel.virtual_address.get() as usize;
             let Some(len) = data.len().checked_sub(at).filter(|&n| n > 0) else {
                 continue;
@@ -2398,7 +2421,6 @@ impl<'a> Image<'a> {
                 }
             }
             let before = field;
-            let target = self.symbol(f, rel.symbol_table_index.get());
             if rel.kind.get() == secrel
                 && let Target::Rva(rva) = target
                 && w >= 4

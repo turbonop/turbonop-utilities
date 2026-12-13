@@ -1655,6 +1655,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-par",
+ "turbonop-pe-image",
 ]
 
 [[package]]

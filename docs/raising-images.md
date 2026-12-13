@@ -69,20 +69,29 @@ record per relocation the linker applied:
 - **The flags** say whether the target is a function (`0x8000`) or a
   `LABEL` symbol (`0x4000`).
 
-**What the stream covers** (from turbonop-link's emitter, which follows
-link.exe's; link.exe's own coverage is measured in [8.6.0](#plan)):
+**What the stream covers.** Measured on link.exe 14.52's
+(testdata/fixup: x64, ARM64, and x64 with LTCG; `turbonop-pdb`'s
+`tests/fixup.rs`):
 
 - every relocation of every non-discardable input section, code and data
   alike: `.pdata`, `.xdata`, EH tables, `.CRT$X*`, the load config, TLS;
-- what the linker synthesised for imports, delay-load imports, and local
-  imports;
-- the debug directory's CodeView entry.
+- what the linker made for imports (descriptors, the IAT, thunks),
+  delay-load imports, and local imports;
+- the guard CF function table and the EH continuation table, every
+  entry;
+- of the debug directory, only the CodeView entry's data.
+
+So every base relocation and every `.pdata` field is a record's, and
+LTCG changes none of this. turbonop-link's stream (PR #352 made its
+types, sites, and order link.exe's on x64, ARM64, and x86) doesn't yet
+name the guard tables' entries; until it does, raising takes them from
+the load config, as below.
 
 **What it does not cover,** and where raising gets each instead:
 
 | Missing from FIXUP | Raised from |
 |---|---|
-| the guard tables (CF functions, address-taken IAT entries, long jumps, EH continuations) | the load config's tables, parsed: each entry a reference with its flags |
+| the guard tables' flags (and, in turbonop-link's stream today, their entries) | the load config's tables, parsed: each entry a reference with its flags |
 | the export directory | exports, parsed |
 | `.rsrc` | the resource tree, parsed: each data entry's RVA a reference |
 | the debug directory's other entries (POGO, VC feature, repro, ex-DLL-characteristics) | the debug directory, parsed |

@@ -322,7 +322,7 @@ pub struct Layout {
     /// for a relink to grow it in place: see [`incremental_slack`].
     pub slack: Room,
     /// ARM64's room for range-extension thunks after a piece of code (12
-    /// bytes each), by chunk: with `/DEBUG` (32 KB of code or more), after
+    /// bytes each), by chunk: with `/OPT:NOLBR` (32 KB of code or more), after
     /// each piece of code for each place outside it that it branches to
     /// (zeros but for the thunks it needs); else where link.exe puts the
     /// thunks branches out of reach need (see [`range_thunks`]).
@@ -2646,11 +2646,11 @@ pub fn layout(
     note("slack");
     l.size_headers(header_sections);
     l.assign_addresses();
-    // ARM64 with /DEBUG: once the code is 32 KB or more (the reach of a
+    // ARM64 with /OPT:NOLBR (/DEBUG's default): once the code is 32 KB or more (the reach of a
     // test-and-branch), link.exe leaves room after each piece of code for
     // a thunk (12 bytes) to each place outside it that it branches to,
     // and lays the image out again.
-    if config.target_machine().is_arm64() && config.debug != crate::config::Debug::None {
+    if config.target_machine().is_arm64() && !config.long_branches_optimized() {
         let code: u32 = l
             .sections
             .iter()
@@ -2696,7 +2696,7 @@ struct Branch {
 
 /// ARM64's range-extension thunks (`adrp x16`; `add x16`; `br x16`), as
 /// link.exe 14.52 places them (measured: docs/turbonop-link.md, "ARM64").
-/// With `/DEBUG`'s room after each piece of code, its own thunks go there.
+/// With `/OPT:NOLBR`'s room after each piece of code, its own thunks go there.
 /// Else, walking each code section's pieces in order, the branches out of
 /// reach wait for a room ("island"): it goes after the last piece it can
 /// follow with its end still in reach of the first branch's (forward: never
@@ -2769,7 +2769,7 @@ fn range_thunks(r: &Resolved, l: &mut Layout) {
             }
             (targets, deadline)
         };
-    // With /DEBUG's room: each piece's own thunks there.
+    // With /OPT:NOLBR's room: each piece's own thunks there.
     if !l.islands.is_empty() {
         let rvas: Vec<u32> = l.chunks.iter().map(|c| c.rva).collect();
         let rva_of = |c: u32| rvas[c as usize];
@@ -2862,7 +2862,7 @@ fn island(l: &mut Layout, after: u32, pending: &mut Vec<(u32, Vec<(u32, u32)>)>)
     l.thunks.insert(after, targets);
 }
 
-/// How much code (bytes) an ARM64 `/DEBUG` image has before link.exe
+/// How much code (bytes) an ARM64 `/OPT:NOLBR` image has before link.exe
 /// leaves room for thunks after its code ([`Layout::islands`]).
 const ISLANDS_FROM: u32 = 0x8000;
 

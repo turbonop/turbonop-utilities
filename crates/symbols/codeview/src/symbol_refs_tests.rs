@@ -291,7 +291,6 @@ fn every_named_kind_is_decided() {
         S_LOCAL_2005,
         S_DEFRANGE_2005,
         S_DEFRANGE2_2005,
-        S_FRAMEREG,
         S_FASTLINK,
         S_BPREL32_INDIR,
         S_GPROC32EX,

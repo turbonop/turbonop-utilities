@@ -690,7 +690,7 @@ pub struct Config {
     pub opt_icf: Option<bool>,
     /// `/OPT:ICF=n`'s iterations.
     pub icf_iterations: Option<u32>,
-    /// `/OPT:LBR` (ARM).
+    /// `/OPT:LBR` or `/OPT:NOLBR` (see [`Config::long_branches_optimized`]).
     pub opt_lbr: Option<bool>,
     /// `/DEBUG`.
     pub debug: Debug,
@@ -1042,6 +1042,7 @@ impl Config {
                 || self.force_unresolved
                 || self.opt_icf == Some(true)
                 || self.opt_ref == Some(true)
+                || self.opt_lbr == Some(true)
                 || self.order.is_some()
                 || self.release
                 || self.driver.is_some())
@@ -1147,18 +1148,29 @@ impl Config {
     }
 
     /// Whether unreferenced functions and data are removed: `/OPT:REF`,
-    /// by default unless `/DEBUG`.
+    /// by default unless `/DEBUG` (but with `/PROFILE`, which is `/DEBUG`
+    /// too).
     pub fn gc_sections(&self) -> bool {
-        self.opt_ref.unwrap_or(self.debug == Debug::None)
+        self.opt_ref
+            .unwrap_or(self.profile || self.debug == Debug::None)
+    }
+
+    /// Whether ARM64's range-extension thunks are made only where a branch
+    /// needs one: `/OPT:LBR`, by default when `/OPT:REF` is. (Without it,
+    /// room is left for one for each branch: [`crate::layout::Layout::islands`].)
+    pub fn long_branches_optimized(&self) -> bool {
+        self.opt_lbr.unwrap_or_else(|| self.gc_sections())
     }
 
     /// Whether identical COMDATs are folded: `/OPT:ICF`, by default when
-    /// `/OPT:REF` is (whether link.exe's default follows an explicit
-    /// `/OPT:REF` under `/DEBUG` is to be checked against it).
+    /// `/OPT:REF` is (given or not), but not with `/PROFILE`.
     pub fn icf(&self) -> bool {
         // (Not in the incremental layout: a stub for each function, and two
         // functions folded into one would be one address, or two stubs.)
-        !self.turbonop.incremental && self.opt_icf.unwrap_or_else(|| self.gc_sections())
+        !self.turbonop.incremental
+            && self
+                .opt_icf
+                .unwrap_or_else(|| !self.profile && self.gc_sections())
     }
 }
 
@@ -1841,21 +1853,26 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     c.option_exports = c.exports.len();
     // `/INCREMENTAL` given, and an option that rules it out: link.exe's
     // LNK4075, naming one (in this order: /LTCG, /PROFILE, /FORCE,
-    // /OPT:ICF, /OPT:REF, /ORDER, /RELEASE). (/DEBUG's implied
+    // /OPT:ICF, /OPT:REF, /ORDER, /RELEASE), but /OPT:LBR, which only the
+    // first four come before, is its LNK1295. (/DEBUG's implied
     // /INCREMENTAL goes without a word.)
+    let mut incremental_lbr = false;
     if c.incremental == Some(true) {
+        const LBR: &str = "/OPT:LBR";
         let reason = [
             (c.ltcg, "/LTCG"),
             (c.profile, "/PROFILE"),
             (c.force_multiple || c.force_unresolved, "/FORCE"),
             (c.opt_icf == Some(true), "/OPT:ICF"),
+            (c.opt_lbr == Some(true), LBR),
             (c.opt_ref == Some(true), "/OPT:REF"),
             (c.order.is_some(), "/ORDER"),
             (c.release || c.driver.is_some(), "/RELEASE"),
         ]
         .into_iter()
         .find_map(|(given, name)| given.then_some(name));
-        if let Some(name) = reason {
+        incremental_lbr = reason == Some(LBR);
+        if let Some(name) = reason.filter(|_| !incremental_lbr) {
             diags.push(Diagnostic::Warning(
                 4075,
                 format!("ignoring '/INCREMENTAL' due to '{name}' specification"),
@@ -1869,6 +1886,12 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         diags.push(Diagnostic::Fatal(
             1295,
             "'/FIXED' not compatible with '/DYNAMICBASE' specification; link without '/FIXED'"
+                .to_owned(),
+        ));
+    } else if incremental_lbr {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/INCREMENTAL' not compatible with '/OPT:LBR' specification; link without '/INCREMENTAL'"
                 .to_owned(),
         ));
     } else if c.fixed == Some(true) && c.profile {
@@ -2709,8 +2732,8 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         },
         "profile" => {
             // Keeps relocations and a full PDB for profilers: /FIXED:NO
-            // (see `Config::fixed`), /DEBUG, /INCREMENTAL:NO (and /OPT:REF
-            // stays).
+            // (see `Config::fixed`), /DEBUG, /INCREMENTAL:NO, and /OPT:REF
+            // and /OPT:NOICF unless given otherwise.
             if c.debug == Debug::None {
                 c.debug = Debug::Full;
             }

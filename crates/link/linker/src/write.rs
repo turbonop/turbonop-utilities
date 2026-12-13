@@ -1505,7 +1505,7 @@ impl<'a> Image<'a> {
         None
     }
 
-    /// [`crate::layout::Layout::islands`] with `/DEBUG`: for each input
+    /// [`crate::layout::Layout::islands`] with `/OPT:NOLBR`: for each input
     /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
     /// to places outside it, 12 bytes for each place (by its address), by
     /// chunk.

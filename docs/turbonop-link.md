@@ -1124,13 +1124,17 @@ on these machines). What differs from x64, and how turbonop-link does it:
   on ARM64; each `.pdata` section is checked alone. The error is fatal
   once the map is written, as link.exe's: no image, and under `/Brepro`
   the map's time stamp is `ffffffff`.
-- **Room for thunks under `/DEBUG`:** once the image's code (laid out as
-  usual) is 0x8000 bytes or more (0x7FF0 isn't), link.exe leaves, after
-  each section of code, 12 bytes of zeros (on 4 bytes) for each distinct
-  address outside the section that its branches (`BRANCH26`, `BRANCH19`,
-  `BRANCH14`) go to, and lays the image out again; without `/DEBUG`,
-  none. The PDB lists the room as
-  `* Linker *`'s contributions (turbonop-link's doesn't yet).
+- **Room for thunks under `/OPT:NOLBR`** (the default with `/OPT:NOREF`,
+  so with `/DEBUG`; an `/OPT:LBR` or `/OPT:NOLBR` given wins whatever
+  the order): once the image's code (laid out as usual) is 0x8000 bytes
+  or more (0x7FF0 isn't), link.exe leaves, after each section of code,
+  12 bytes of zeros (on 4 bytes) for each distinct address outside the
+  section that its branches (`BRANCH26`, `BRANCH19`, `BRANCH14`) go to,
+  and lays the image out again; with `/OPT:LBR`, none. `/INCREMENTAL`
+  with `/OPT:LBR` is LNK1295, on every machine, but where `/LTCG`,
+  `/PROFILE`, `/FORCE` or `/OPT:ICF` rules it out first. The PDB lists
+  the room as `* Linker *`'s contributions (turbonop-link's doesn't
+  yet).
 - **Delay loading:** the DLL's `__tailMerge_` is 0x6C bytes of code on
   4 bytes (`stp fp, lr, [sp, #-0xE0]!`, x0-x8 and q0-q7 saved, `mov x1,
   x17`, `adrp x0; add x0` to the DLL's descriptor, `bl
@@ -1144,7 +1148,7 @@ on these machines). What differs from x64, and how turbonop-link does it:
   or 0x102).
 - **Range-extension thunks:** a branch (`BRANCH26`, 128 MB; `BRANCH19`,
   1 MB; `BRANCH14`, 32 KB) that can't reach its target goes to a thunk,
-  `adrp x16; add x16, x16, #lo12; br x16` (12 bytes). Without `/DEBUG`'s
+  `adrp x16; add x16, x16, #lo12; br x16` (12 bytes). Without `/OPT:NOLBR`'s
   room, link.exe walks each code section's pieces in order; the branches
   out of reach wait for an island, which goes after the last piece it can
   follow with its end still in reach of the earliest-waiting branch
@@ -1154,7 +1158,7 @@ on these machines). What differs from x64, and how turbonop-link does it:
   never uses an earlier island's thunk. As an island moves what follows,
   a branch in reach before may not be after: link.exe takes it into the
   same island (turbonop-link lays the image out again until the islands
-  stay the same). With `/DEBUG`'s room (above) each piece's thunks go in
+  stay the same). With `/OPT:NOLBR`'s room (above) each piece's thunks go in
   its own room, packed first, the rest zeros. A piece of code too large
   for any island to be in reach crashes link.exe (LNK1000);
   turbonop-link says the relocation is out of range.

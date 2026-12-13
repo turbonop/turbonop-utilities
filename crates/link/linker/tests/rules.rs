@@ -6111,14 +6111,15 @@ fn arm64_thunks_padding_and_function_table_are_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ARM64 `/DEBUG` images whose code is 32 KB or more: after each piece of
-/// code, 12 bytes of zeros for each place outside it that it branches to
-/// (link.exe's room for range-extension thunks). Less code, or no
-/// `/DEBUG`, has none.
+/// ARM64 images with `/OPT:NOLBR` whose code is 32 KB or more: after each
+/// piece of code, 12 bytes of zeros for each place outside it that it
+/// branches to (link.exe's room for range-extension thunks). Less code, or
+/// `/OPT:LBR`, has none. (The default is `/OPT:REF`'s, so `/DEBUG` has it
+/// and `/DEBUG /OPT:REF` doesn't.)
 #[test]
-fn arm64_debug_images_leave_room_for_thunks() {
+fn arm64_images_without_lbr_leave_room_for_thunks() {
     let dir = scratch("arm64-islands");
-    let first_after_main = |filler: usize, debug: bool| -> u32 {
+    let first_after_main = |filler: usize, options: &[&str]| -> u32 {
         // main calls f0..f3 (each its own section); filler makes the code
         // as large as wanted.
         let mut pieces = vec![arm64_code(
@@ -6143,7 +6144,10 @@ fn arm64_debug_images_leave_room_for_thunks() {
             symbols.push(Symbol(name, 0, i16::try_from(k).unwrap() + 2, 0x20, 2));
         }
         let object = coff_for(0xAA64, &pieces, &symbols);
-        let name = format!("main{filler:x}{debug}.obj");
+        let name = format!(
+            "main{filler:x}{}.obj",
+            options.concat().replace(['/', ':'], "")
+        );
         std::fs::write(dir.join(&name), object).unwrap();
         let mut words = vec![
             "/NODEFAULTLIB",
@@ -6153,17 +6157,35 @@ fn arm64_debug_images_leave_room_for_thunks() {
             "/INCREMENTAL:NO",
             name.as_str(),
         ];
-        if debug {
-            words.push("/DEBUG");
-        }
+        words.extend(options);
         let image = run(&dir, &words).expect("links");
         let text = &sections(&image)[0];
         branch_target(&image, text.2) - text.2
     };
     // main (0x14 bytes), then 4 thunks' room (0x30), then f0 on 16 bytes.
-    assert_eq!(first_after_main(0x7F30, true), 0x50, "0x8000 bytes of code");
-    assert_eq!(first_after_main(0x7F20, true), 0x20, "0x7FF0 bytes");
-    assert_eq!(first_after_main(0x7F30, false), 0x20, "no /DEBUG");
+    for (options, room) in [
+        (&["/DEBUG"][..], true),
+        (&[], false),
+        (&["/OPT:NOREF"], true),
+        (&["/DEBUG", "/OPT:REF"], false),
+        (&["/DEBUG", "/OPT:LBR"], false),
+        (&["/OPT:LBR", "/OPT:NOREF"], false),
+        (&["/OPT:NOLBR"], true),
+        (&["/OPT:NOLBR", "/OPT:REF"], true),
+        (&["/DEBUG", "/PROFILE"], false),
+    ] {
+        let large = if room { 0x50 } else { 0x20 };
+        assert_eq!(
+            first_after_main(0x7F30, options),
+            large,
+            "{options:?}, 0x8000 bytes of code"
+        );
+        assert_eq!(
+            first_after_main(0x7F20, options),
+            0x20,
+            "{options:?}, 0x7FF0 bytes"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

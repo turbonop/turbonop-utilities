@@ -3671,7 +3671,9 @@ pub fn resolve_with(
             if wanted.contains(&i) {
                 // (What the command line wants: each object's line, or the
                 // link's if none refers to it.)
-                if referrers.is_empty() {
+                if g.name.starts_with(PRECOMPILED_HEADER) {
+                    unresolved.push(precompiled_not_linked(&l, g.name));
+                } else if referrers.is_empty() {
                     unresolved.push(lnk2001());
                 } else {
                     for &k in referrers {
@@ -4105,6 +4107,32 @@ pub fn shown_symbol(name: &str) -> String {
         }
     }
     name.to_owned()
+}
+
+/// How the names begin that a precompiled header's object (`/Yc`) defines
+/// and those that use it (`/Yu`) want by an `/INCLUDE` directive.
+const PRECOMPILED_HEADER: &[u8] = b"__@@_PchSym_";
+
+/// link.exe's error for precompiled header symbol `name`, which nothing
+/// defines: about the first object that wants it. (With /FORCE, the link
+/// goes on.)
+fn precompiled_not_linked(l: &Linker, name: &[u8]) -> LinkError {
+    let mut e = LinkError::error(
+        2011,
+        "precompiled object not linked in; image may not run".to_owned(),
+    );
+    e.warning = l.config.force_unresolved;
+    let wants = |f: &&File| match &f.kind {
+        FileKind::Object { object, .. } => object.directives.iter().any(|d| {
+            matches!(d, crate::args::Arg::Option { name: option, value: Some(v) }
+                if option == "include" && v.as_bytes() == name)
+        }),
+        FileKind::Import { .. } => false,
+    };
+    match l.files.iter().find(wants) {
+        Some(f) => e.about(&f.name),
+        None => e,
+    }
 }
 
 /// What link.exe leaves of the image when its exports pass ends the link:

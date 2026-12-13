@@ -528,7 +528,7 @@ pub struct Patched {
     /// How many objects it patched in.
     pub changed: usize,
     /// The PDB's warnings.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<crate::resolve::LinkError>,
 }
 
 /// An object on the command line, or a library's member, read for a

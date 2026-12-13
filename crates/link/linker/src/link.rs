@@ -319,14 +319,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     "turbonop-link: incremental patch: done, {} objects",
                     p.changed
                 ));
-                for w in p.warnings {
-                    out.diagnostics.push(LinkError {
-                        code: 4099,
-                        message: w,
-                        warning: true,
-                        source: None,
-                    });
-                }
+                out.diagnostics.extend(p.warnings);
                 out.written = true;
                 lap("patch", &mut out);
                 return out;
@@ -1360,6 +1353,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     if r == "the same" {
                         r
                     } else {
+                        let warnings: Vec<String> = warnings.iter().map(LinkError::line).collect();
                         format!("{r} {}", warnings.join(" "))
                     }
                 }
@@ -1393,14 +1387,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 gsi_changes: _,
                 servers: _,
             }) => {
-                for w in warnings {
-                    out.diagnostics.push(LinkError {
-                        code: 4099,
-                        message: w,
-                        warning: true,
-                        source: None,
-                    });
-                }
+                out.diagnostics.extend(warnings);
                 // One GUID for both: with /Brepro the image's hash's (as
                 // link.exe's), else the PDB's contents' (known once it is
                 // written).

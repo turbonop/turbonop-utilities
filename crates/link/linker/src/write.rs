@@ -354,6 +354,9 @@ pub struct Image<'a> {
     tls: Option<(u32, u32)>,
     /// The delay-load chunks' addresses, by kind.
     delay: turbonop_hash::Map<ChunkKind, u32>,
+    /// The linker's own chunks (not inputs', commons', thunks'), the
+    /// first of each kind, by kind: not each found among millions.
+    own: turbonop_hash::Map<ChunkKind, u32>,
     /// The incremental layout's stubs' address, if it has them.
     stubs: Option<u32>,
     relocator: Relocator,
@@ -429,6 +432,7 @@ impl<'a> Image<'a> {
         // not by every input section's name.)
         let mut iat = vec![u32::MAX; l.dlls.len()];
         let mut delay = turbonop_hash::Map::default();
+        let mut own: turbonop_hash::Map<ChunkKind, u32> = turbonop_hash::Map::default();
         let delays = !l.delay_dlls.is_empty();
         for (i, c) in l.chunks.iter().enumerate() {
             match c.kind {
@@ -437,6 +441,7 @@ impl<'a> Image<'a> {
                 | ChunkKind::Thunk(_)
                 | ChunkKind::Empty => {}
                 kind => {
+                    own.entry(kind).or_insert(crate::n32(i));
                     if let ChunkKind::ImportAddresses(d) = kind {
                         iat[d as usize] = crate::n32(i);
                     }
@@ -477,11 +482,9 @@ impl<'a> Image<'a> {
                 }
             }
         }
-        let stubs = l
-            .chunks
-            .iter()
-            .find(|c| c.kind == ChunkKind::Stubs)
-            .map(|c| c.rva);
+        let stubs = own
+            .get(&ChunkKind::Stubs)
+            .map(|&c| l.chunks[c as usize].rva);
         let relocator = Relocator {
             base: image_base(&r.config),
             sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
@@ -495,10 +498,17 @@ impl<'a> Image<'a> {
             iat,
             tls,
             delay,
+            own,
             stubs,
             relocator,
             stamp: timestamp(&r.config),
         }
+    }
+
+    /// The first of the linker's own chunks of `kind` (not an input's,
+    /// a common's, a thunk's: none of those is found).
+    fn own_chunk(&self, kind: ChunkKind) -> Option<&crate::layout::Chunk> {
+        self.own.get(&kind).map(|&c| &self.l.chunks[c as usize])
     }
 
     /// Puts `v` in entry `k` of a table of pointers (8 bytes; x86's 4).
@@ -568,10 +578,7 @@ impl<'a> Image<'a> {
                 Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
                 Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
                 Def::Synthetic(Synthetic::SafeSehTable) => self
-                    .l
-                    .chunks
-                    .iter()
-                    .find(|c| c.kind == ChunkKind::SafeSehTable)
+                    .own_chunk(ChunkKind::SafeSehTable)
                     .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
                 Def::Synthetic(Synthetic::SafeSehCount) => Target::Absolute(
                     self.l
@@ -581,10 +588,7 @@ impl<'a> Image<'a> {
                 ),
                 Def::Synthetic(Synthetic::Guard(s)) => match s {
                     crate::guard::Symbol::Table(i) => self
-                        .l
-                        .chunks
-                        .iter()
-                        .find(|c| c.kind == ChunkKind::GuardTable(i))
+                        .own_chunk(ChunkKind::GuardTable(i))
                         .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
                     crate::guard::Symbol::Count(i) => {
                         Target::Absolute(u64::from(self.l.guard.count(i)))
@@ -594,10 +598,7 @@ impl<'a> Image<'a> {
                     }
                 },
                 Def::Synthetic(Synthetic::VolatileMetadata) => self
-                    .l
-                    .chunks
-                    .iter()
-                    .find(|c| c.kind == ChunkKind::VolatileMetadata)
+                    .own_chunk(ChunkKind::VolatileMetadata)
                     .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
                 Def::ImportAddress(f) => self.import_slot(f).map_or(Target::None, Target::Rva),
                 Def::LocalImport(_) => self.l.local_imports.get(&g).map_or(Target::None, |&c| {
@@ -735,19 +736,8 @@ impl<'a> Image<'a> {
         // descriptor's for its lookup table, name and address table.)
         let walk = self.fixup_file_order();
         let names = self.names_rva();
-        let directory = self
-            .l
-            .chunks
-            .iter()
-            .find(|c| c.kind == ChunkKind::ImportDirectory)
-            .map(|c| c.rva);
-        let lookup_rva = |d: u32| {
-            self.l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::ImportLookup(d))
-                .map(|c| c.rva)
-        };
+        let directory = self.own_chunk(ChunkKind::ImportDirectory).map(|c| c.rva);
+        let lookup_rva = |d: u32| self.own_chunk(ChunkKind::ImportLookup(d)).map(|c| c.rva);
         let lookups: Vec<Option<u32>> =
             (0..crate::n32(self.l.dlls.len())).map(lookup_rva).collect();
         let thunks: Map<u32, u32> = self
@@ -938,7 +928,7 @@ impl<'a> Image<'a> {
         for (at, to) in self.table_fixups() {
             put(&mut list, types.rva, 0x8000, at, to);
         }
-        let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);
+        let chunk = |k: ChunkKind| self.own_chunk(k);
         if let (Some(dir), Some(cv)) =
             (chunk(ChunkKind::DebugDirectory), chunk(ChunkKind::CodeView))
             && let Some(i) = crate::layout::debug_entries(&self.r.config)
@@ -962,7 +952,7 @@ impl<'a> Image<'a> {
     /// imports', the long jumps', the EH continuations'), each table's by
     /// address. A long-jump table's room after its targets has none.
     fn table_fixups(&self) -> Vec<(u32, u32)> {
-        let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);
+        let chunk = |k: ChunkKind| self.own_chunk(k);
         let mut out = Vec::new();
         if let Some(table) = chunk(ChunkKind::SafeSehTable) {
             let mut handlers: Vec<u32> = self
@@ -1773,10 +1763,7 @@ impl<'a> Image<'a> {
                     let d = d as usize;
                     let dll = &self.l.dlls[d];
                     let lookup = self
-                        .l
-                        .chunks
-                        .iter()
-                        .find(|c| c.kind == ChunkKind::ImportLookup(crate::n32(d)))
+                        .own_chunk(ChunkKind::ImportLookup(crate::n32(d)))
                         .map_or(0, |c| c.rva);
                     let iat = self.l.chunks[self.iat[d] as usize].rva;
                     let names = self.names_rva();
@@ -2116,7 +2103,7 @@ impl<'a> Image<'a> {
                         20 => ChunkKind::ExDllCharacteristics,
                         _ => ChunkKind::Repro,
                     };
-                    let Some(d) = self.l.chunks.iter().find(|c| c.kind == data) else {
+                    let Some(d) = self.own_chunk(data) else {
                         continue;
                     };
                     let e = &mut out[i * 28..i * 28 + 28];
@@ -2246,11 +2233,7 @@ impl<'a> Image<'a> {
     }
 
     fn names_rva(&self) -> u32 {
-        self.l
-            .chunks
-            .iter()
-            .find(|c| c.kind == ChunkKind::ImportNames)
-            .map_or(0, |c| c.rva)
+        self.own_chunk(ChunkKind::ImportNames).map_or(0, |c| c.rva)
     }
 
     fn relocate(
@@ -2654,30 +2637,22 @@ impl<'a> Image<'a> {
         // age set to all ones, and the repro entry's length and hash to
         // zeros; then the hash in the repro entry, its last 4 bytes as every
         // time stamp, its first 16 as the PDB's GUID (the age as it was).
-        if let Some(c) = self.l.chunks.iter().find(|c| c.kind == ChunkKind::Repro) {
+        if let Some(c) = self.own_chunk(ChunkKind::Repro) {
             use sha2::Digest;
             let pe = self.l.rich.2 as usize;
             let repro = self.file_offset(c.rva) as usize;
             let mut stamps = vec![pe + 8];
-            if let Some(d) = self
-                .l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::DebugDirectory)
-            {
+            if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {
                 let at = self.file_offset(d.rva) as usize;
                 for i in 0..crate::layout::debug_entries(&self.r.config).len() {
                     stamps.push(at + i * 28 + 4);
                 }
             }
-            if let Some(e) = self.l.chunks.iter().find(|c| c.kind == ChunkKind::Exports) {
+            if let Some(e) = self.own_chunk(ChunkKind::Exports) {
                 stamps.push(self.file_offset(e.rva) as usize + 4);
             }
             let guid = self
-                .l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::CodeView)
+                .own_chunk(ChunkKind::CodeView)
                 .map(|cv| self.file_offset(cv.rva) as usize + 4);
             let mut normal = out.clone();
             for &at in &stamps {
@@ -2915,20 +2890,11 @@ impl<'a> Image<'a> {
             };
             dirs[0] = (e.rva, size);
         }
-        if let Some(d) = self
-            .l
-            .chunks
-            .iter()
-            .find(|c| c.kind == ChunkKind::DebugDirectory)
-        {
+        if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {
             dirs[6] = (d.rva, d.size);
         }
         if !self.l.dlls.is_empty() {
-            let dir = self
-                .l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::ImportDirectory);
+            let dir = self.own_chunk(ChunkKind::ImportDirectory);
             if let Some(d) = dir {
                 // The DLLs' entries and the null one after them.
                 dirs[1] = (d.rva, d.size + 20);
@@ -2949,13 +2915,7 @@ impl<'a> Image<'a> {
         if let Some(rva) = self.delay_rva(ChunkKind::DelayDirectory) {
             dirs[13] = (rva, 32 * (crate::n32(self.l.delay_dlls.len()) + 1));
         }
-        if let (Some(r), Some(res)) = (
-            self.l
-                .chunks
-                .iter()
-                .find(|c| c.kind == ChunkKind::Resources),
-            &self.l.resources,
-        ) {
+        if let (Some(r), Some(res)) = (self.own_chunk(ChunkKind::Resources), &self.l.resources) {
             dirs[2] = (r.rva, res.size);
         } else if let Some(r) = sections.iter().find(|s| s.name == b".rsrc") {
             // Resources from objects (cvtres's `.rsrc`$01` and ``).

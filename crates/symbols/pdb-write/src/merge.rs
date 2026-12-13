@@ -2108,8 +2108,12 @@ fn number(
 /// ids' apart) claimed once, by whichever finding comes first
 /// ([`Prepared::finish_claiming`]).
 pub struct Claim {
-    /// Each type winner's, each id winner's: whether it is claimed.
-    seen: [Vec<std::sync::atomic::AtomicBool>; 2],
+    /// Each type winner's, each id winner's: whether it is claimed, a bit
+    /// each (3 MB for chrome.dll's 24 million: in cache, where a byte each
+    /// was a miss for most claims).
+    seen: [Vec<std::sync::atomic::AtomicU64>; 2],
+    /// How many type and id winners.
+    counts: [usize; 2],
     /// How many types and ids a known table has (written already: never
     /// claimed).
     base: [u32; 2],
@@ -2127,11 +2131,37 @@ impl Claim {
     /// Whether winner `g` (of the ids if `id`) is claimed now, by this.
     fn claim_winner(&self, id: bool, g: u32) -> bool {
         use std::sync::atomic::Ordering;
+        let k = usize::from(id);
+        if g as usize >= self.counts[k] {
+            return false;
+        }
+        let bit = 1u64 << (g % 64);
         // (Read first: most are claimed already, and a read leaves the
-        // line shared where a swap takes it.)
+        // line shared where an update takes it.)
+        self.seen[k].get(g as usize / 64).is_some_and(|w| {
+            w.load(Ordering::Relaxed) & bit == 0 && w.fetch_or(bit, Ordering::Relaxed) & bit == 0
+        })
+    }
+
+    /// Whether winner `g` (of the ids if `id`) is claimed.
+    fn is_claimed(&self, id: bool, g: usize) -> bool {
         self.seen[usize::from(id)]
-            .get(g as usize)
-            .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
+            .get(g / 64)
+            .is_some_and(|w| w.load(std::sync::atomic::Ordering::Relaxed) & (1 << (g % 64)) != 0)
+    }
+
+    /// Nothing claimed yet, of `types` type and `ids` id winners.
+    fn new(types: usize, ids: usize, base: [u32; 2]) -> Claim {
+        let bits = |n: usize| {
+            (0..n.div_ceil(64))
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect()
+        };
+        Claim {
+            seen: [bits(types), bits(ids)],
+            counts: [types, ids],
+            base,
+        }
     }
 }
 
@@ -2261,7 +2291,7 @@ impl Prepared<'_, '_> {
             let b = base[usize::from(class)];
             (g >= 0x1000 + b).then(|| (class, g - 0x1000 - b))
         };
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         // (Each record kept if `reached`, but source lines: written apart.)
         // (A type's record is read only if it is a PDB's: an object's
         // records are types or ids by their kinds, and source lines are ids;
@@ -2286,13 +2316,7 @@ impl Prepared<'_, '_> {
             // [`Prepared::find_definitions`].)
             // Everything the roots reach, by whichever thread is free (the result
             // is the same in any order): each record claimed once.
-            let claims = Claim {
-                seen: [
-                    (0..ty.len()).map(|_| AtomicBool::new(false)).collect(),
-                    (0..id.len()).map(|_| AtomicBool::new(false)).collect(),
-                ],
-                base,
-            };
+            let claims = Claim::new(ty.len(), id.len(), base);
             let claim = |(is_id, g): (bool, u32)| claims.claim_winner(is_id, g);
             let (defs, found) = match definitions {
                 Some(defs) => (defs, roots(&maps, &claims)),
@@ -2342,9 +2366,8 @@ impl Prepared<'_, '_> {
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).
-            let [seen_t, seen_i] = &claims.seen;
-            let keep_t = kept(&ty, false, &|g| seen_t[g].load(Ordering::Relaxed));
-            let keep_i = kept(&id, true, &|g| seen_i[g].load(Ordering::Relaxed));
+            let keep_t = kept(&ty, false, &|g| claims.is_claimed(false, g));
+            let keep_i = kept(&id, true, &|g| claims.is_claimed(true, g));
             drop(claims);
             lap("reach: walk");
             (keep_t, keep_i)

@@ -397,12 +397,12 @@ fn built_by_hand() {
             .into(),
         ],
     );
-    masked.mask = Some(1);
-    masked.zeroing = true;
+    masked.set_mask(Some(1));
+    masked.set_zeroing(true);
     let mut rounded = m(N::Vaddps, &[vec(64, 1), vec(64, 2), vec(64, 3)]);
-    rounded.rounding = Some(Rounding::Nearest);
+    rounded.set_rounding(Some(Rounding::Nearest));
     let mut locked = m(N::Add, &[mem(0, 0, MemorySize::Dword).into(), imm(1, 4)]);
-    locked.prefixes = prefix::LOCK;
+    locked.set_prefixes(prefix::LOCK);
     let mut rep = m(
         N::Movs,
         &[
@@ -410,9 +410,9 @@ fn built_by_hand() {
             mem(6, 0, MemorySize::Byte).into(),
         ],
     );
-    rep.prefixes = prefix::REP;
+    rep.set_prefixes(prefix::REP);
     let mut nf = m(N::Add, &[r64(0), r64(3)]);
-    nf.no_flags = true;
+    nf.set_no_flags(true);
     let cases: Vec<(X86, MachineInstruction, &[u8])> = vec![
         (x64(), m(N::Add, &[r64(0), r64(1)]), &[0x48, 0x01, 0xc8]),
         (x64(), m(N::Mov, &[r32(0), imm(1, 4)]), &[0xb8, 1, 0, 0, 0]),
@@ -1133,13 +1133,13 @@ fn arbitrary_machine_instructions_dont_panic() {
                 let _ = mi.set_operands(&ops);
             }
             if r.below(4) == 0 {
-                mi.prefixes = r.next() as u16 & !prefix::VEX;
-                mi.mask = (r.below(2) == 0).then(|| r.below(9) as u8);
-                mi.zeroing = r.below(2) == 0;
-                mi.no_flags = r.below(2) == 0;
-                mi.default_flags = (r.below(2) == 0).then(|| r.below(20) as u8);
-                mi.operand_size = [0, 2, 4, 8, 3][r.below(5) as usize];
-                mi.address_size = [0, 2, 4, 8, 5][r.below(5) as usize];
+                mi.set_prefixes(r.next() as u16 & !prefix::VEX);
+                mi.set_mask((r.below(2) == 0).then(|| r.below(9) as u8));
+                mi.set_zeroing(r.below(2) == 0);
+                mi.set_no_flags(r.below(2) == 0);
+                mi.set_default_flags((r.below(2) == 0).then(|| r.below(20) as u8));
+                mi.set_operand_size([0, 2, 4, 8, 3][r.below(5) as usize]);
+                mi.set_address_size([0, 2, 4, 8, 5][r.below(5) as usize]);
             }
             let place = r.next();
             let mut out = [0u8; 15];

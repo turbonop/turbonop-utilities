@@ -650,6 +650,42 @@ Where it differs from the plan above, and why:
   fields of two bytes or more.
 - **`padding`**: Intel's NOPs of 1 to 9 bytes (16-bit code's with 66 and
   67), only those the CPU decodes as one `nop`.
+- **Speed (2026-12-10)**: `MachineInstruction` is 216 bytes, its fields
+  private (read and set by accessors: `prefixes`, `mask`, `operand_size`,
+  `encoding`...). It keeps a *replay* of how it last encoded: the bytes
+  (decoded), up to two patches (where a reference's or number's field
+  goes) and a trace of the questions the encoder asked about its numbers'
+  values (known? fits a size? sign-extends? reaches from the place?), up
+  to six, with their answers. Every decision that depends on a value
+  goes through one `ask`, so the trace is complete. `encode` and
+  `lengths` check the trace against the new values and place; if every
+  answer is the same, the result is the bytes with the patches written,
+  else the full search runs. A replay counts only for the same mode and
+  the default features, and isn't part of the instruction's meaning
+  (equality and hashing ignore it); every setter drops it.
+  `machine_instruction` makes it from its own search. The search
+  (`select`) reads the operands once (`Unpacked`, not per form and per
+  L, W, and 66); passes forms by operand count and kind, register class,
+  and (per L, W, and 66) register, immediate, and memory sizes, only
+  where it would fail with `InvalidOperands` before anything could fail
+  otherwise; passes forms of the other mode or that the CPU lacks
+  first, searching them only for their error if nothing fits; ranks the
+  forms that fit by length and reach without emitting them; and reuses
+  the best form's plan. Verifying a candidate compares the decoded
+  operands directly. Per instruction, one thread, 607,188 instructions
+  of testdata's x64 and x86 images (`examples/encode_speed.rs`, best of
+  5, base and new alternated, with another session loading the machine):
+  decode 46.9 → 46.0 ns, `machine_instruction` 4,509 → 1,055 ns,
+  `encode` 4,265 → 33 ns, `lengths` 4,739 → 44 ns. A behaviour digest
+  (`encode_speed --digest`: 907,188 cases, encoded at their place and
+  elsewhere, with each resolver, resolved and not, with too little room,
+  and changed) is the same before and after; LLVM's counts too.
+  Decoding and the sweeps are unchanged (ntdll.dll, alternated: 51.4–53.8
+  ns either way). `turbonop-raise`'s round trip (8 threads, alternated,
+  counts identical): x64 MSVC + UCRT, 18,603 objects, raise 29.3 and 13.0
+  → 192.8 and 327.9 MB/s, raise and lower 16.5 and 15.1 → 172.3 and
+  267.1 MB/s; x86, 17,487 objects, raise 27.9 → 143.9 MB/s, both 7.5 →
+  174.1 MB/s.
 
 Evidence: the decoder's test data (22,530 instructions) and 300,000
 random instructions (100,000 in each mode) round-trip exactly, moved, and

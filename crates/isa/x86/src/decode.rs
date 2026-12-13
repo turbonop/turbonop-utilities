@@ -164,6 +164,13 @@ impl Config {
         )
     }
 
+    /// Whether form `e` is allowed in some variant ([`isa_variant`]).
+    pub(crate) fn allows_some_variant(&self, e: &Entry) -> bool {
+        ISA_ROWS[usize::from(e.isa & spec::ISA_ROW)]
+            .iter()
+            .any(|&set| self.allows(set))
+    }
+
     /// Whether ISA set `set` (an index) is allowed.
     #[inline]
     fn allows(&self, set: u16) -> bool {

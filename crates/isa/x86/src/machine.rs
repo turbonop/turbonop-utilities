@@ -12,6 +12,7 @@
 
 use turbonop_isa::{EncodeError, Reference};
 
+use crate::encode::Remembered;
 use crate::{MemorySize, Mnemonic, Register, Rounding};
 
 /// A number an instruction holds: a constant, or a reference to what it
@@ -350,34 +351,21 @@ pub struct MachineInstruction {
     slots: [Slot; MAX_OPERANDS],
     count: u8,
     mnemonic: Mnemonic,
-    /// Its prefixes ([`prefix`](crate::prefix) bits but `VEX`): `lock`,
-    /// `rep` and its kin, `bnd`, the HLE hints, branch hints.
-    pub prefixes: u16,
-    /// The EVEX opmask register (`k1` to `k7`), if masked.
-    pub mask: Option<u8>,
-    /// EVEX zeroing-masking (`{z}`).
-    pub zeroing: bool,
-    /// EVEX static rounding.
-    pub rounding: Option<Rounding>,
-    /// EVEX suppress-all-exceptions (`{sae}`).
-    pub suppress_all_exceptions: bool,
-    /// APX: the flags aren't updated (`{nf}`).
-    pub no_flags: bool,
-    /// APX CCMP/CTEST: the flags set when the condition is false (OF 8,
-    /// SF 4, ZF 2, CF 1).
-    pub default_flags: Option<u8>,
-    /// The operand size in bytes, where the operands don't say it and it
-    /// isn't the mode's (`66 C3`, a 16-bit `ret`); 0: as they say.
-    pub operand_size: u8,
-    /// The address size in bytes, where no memory operand says it and it
-    /// isn't the mode's (`67 E2`, `loop` with `cx`); 0: as they say.
-    pub address_size: u8,
-    /// How it's encoded where there is a choice.
-    pub encoding: EncodingChoices,
+    /// Its prefixes ([`prefix`](crate::prefix) bits but `VEX`).
+    pub(crate) prefixes: u16,
+    pub(crate) mask: Option<u8>,
+    pub(crate) zeroing: bool,
+    pub(crate) rounding: Option<Rounding>,
+    pub(crate) suppress_all_exceptions: bool,
+    pub(crate) no_flags: bool,
+    pub(crate) default_flags: Option<u8>,
+    pub(crate) operand_size: u8,
+    pub(crate) address_size: u8,
+    pub(crate) encoding: EncodingChoices,
+    /// How it encodes, as `machine_instruction` found: kept while nothing
+    /// changes (every setter forgets it).
+    pub(crate) replay: Remembered,
 }
-
-// (Two numbers of 20 bytes, packed: a `Reference` is 40.)
-const _: () = assert!(size_of::<MachineInstruction>() == 128);
 
 /// Up to [`MAX_OPERANDS`] machine operands, by value: a slice, by
 /// `Deref`.
@@ -452,6 +440,7 @@ impl MachineInstruction {
             operand_size: 0,
             address_size: 0,
             encoding: EncodingChoices::default(),
+            replay: Remembered::NONE,
         }
     }
 
@@ -526,6 +515,7 @@ impl MachineInstruction {
         self.memories = memories;
         self.slots = slots;
         self.count = operands.len() as u8;
+        self.replay = Remembered::NONE;
         Ok(())
     }
 
@@ -539,6 +529,141 @@ impl MachineInstruction {
     #[inline]
     pub fn set_mnemonic(&mut self, mnemonic: Mnemonic) {
         self.mnemonic = mnemonic;
+        self.replay = Remembered::NONE;
+    }
+
+    /// Its prefixes ([`prefix`](crate::prefix) bits but `VEX`): `lock`,
+    /// `rep` and its kin, `bnd`, the HLE hints, branch hints.
+    #[inline]
+    pub fn prefixes(&self) -> u16 {
+        self.prefixes
+    }
+
+    /// Replaces its prefixes.
+    #[inline]
+    pub fn set_prefixes(&mut self, prefixes: u16) {
+        self.prefixes = prefixes;
+        self.replay = Remembered::NONE;
+    }
+
+    /// The EVEX opmask register (`k1` to `k7`), if masked.
+    #[inline]
+    pub fn mask(&self) -> Option<u8> {
+        self.mask
+    }
+
+    /// Replaces its opmask register.
+    #[inline]
+    pub fn set_mask(&mut self, mask: Option<u8>) {
+        self.mask = mask;
+        self.replay = Remembered::NONE;
+    }
+
+    /// EVEX zeroing-masking (`{z}`).
+    #[inline]
+    pub fn zeroing(&self) -> bool {
+        self.zeroing
+    }
+
+    /// Sets or clears zeroing-masking.
+    #[inline]
+    pub fn set_zeroing(&mut self, zeroing: bool) {
+        self.zeroing = zeroing;
+        self.replay = Remembered::NONE;
+    }
+
+    /// EVEX static rounding.
+    #[inline]
+    pub fn rounding(&self) -> Option<Rounding> {
+        self.rounding
+    }
+
+    /// Replaces its static rounding.
+    #[inline]
+    pub fn set_rounding(&mut self, rounding: Option<Rounding>) {
+        self.rounding = rounding;
+        self.replay = Remembered::NONE;
+    }
+
+    /// EVEX suppress-all-exceptions (`{sae}`).
+    #[inline]
+    pub fn suppress_all_exceptions(&self) -> bool {
+        self.suppress_all_exceptions
+    }
+
+    /// Sets or clears suppress-all-exceptions.
+    #[inline]
+    pub fn set_suppress_all_exceptions(&mut self, suppress_all_exceptions: bool) {
+        self.suppress_all_exceptions = suppress_all_exceptions;
+        self.replay = Remembered::NONE;
+    }
+
+    /// APX: the flags aren't updated (`{nf}`).
+    #[inline]
+    pub fn no_flags(&self) -> bool {
+        self.no_flags
+    }
+
+    /// Sets or clears `{nf}`.
+    #[inline]
+    pub fn set_no_flags(&mut self, no_flags: bool) {
+        self.no_flags = no_flags;
+        self.replay = Remembered::NONE;
+    }
+
+    /// APX CCMP/CTEST: the flags set when the condition is false (OF 8,
+    /// SF 4, ZF 2, CF 1).
+    #[inline]
+    pub fn default_flags(&self) -> Option<u8> {
+        self.default_flags
+    }
+
+    /// Replaces its default flags.
+    #[inline]
+    pub fn set_default_flags(&mut self, default_flags: Option<u8>) {
+        self.default_flags = default_flags;
+        self.replay = Remembered::NONE;
+    }
+
+    /// The operand size in bytes, where the operands don't say it and it
+    /// isn't the mode's (`66 C3`, a 16-bit `ret`); 0: as they say.
+    #[inline]
+    pub fn operand_size(&self) -> u8 {
+        self.operand_size
+    }
+
+    /// Replaces its operand size (0: as the operands say).
+    #[inline]
+    pub fn set_operand_size(&mut self, operand_size: u8) {
+        self.operand_size = operand_size;
+        self.replay = Remembered::NONE;
+    }
+
+    /// The address size in bytes, where no memory operand says it and it
+    /// isn't the mode's (`67 E2`, `loop` with `cx`); 0: as they say.
+    #[inline]
+    pub fn address_size(&self) -> u8 {
+        self.address_size
+    }
+
+    /// Replaces its address size (0: as the operands say).
+    #[inline]
+    pub fn set_address_size(&mut self, address_size: u8) {
+        self.address_size = address_size;
+        self.replay = Remembered::NONE;
+    }
+
+    /// How it's encoded where there is a choice.
+    #[inline]
+    pub fn encoding(&self) -> EncodingChoices {
+        self.encoding
+    }
+
+    /// Replaces its encoding choices.
+    #[inline]
+    pub fn set_encoding(&mut self, encoding: EncodingChoices) {
+        self.encoding = encoding;
+        self.replay = Remembered::NONE;
     }
 
     /// How many operands it has.
@@ -627,7 +752,7 @@ impl MachineInstruction {
     /// The same, with its encoding choices cleared: encoded canonically.
     #[must_use]
     pub fn canonical(mut self) -> Self {
-        self.encoding = EncodingChoices::default();
+        self.set_encoding(EncodingChoices::default());
         self
     }
 

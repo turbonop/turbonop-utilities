@@ -37,8 +37,8 @@ use turbonop_isa::{
 use crate::decode::{self, Context};
 use crate::instruction::{layout, state};
 use crate::machine::{
-    EncodingChoices, ImmediateOperand, MachineInstruction, MachineOperand, MemoryOperand, Number,
-    choice, truncate,
+    EncodingChoices, ImmediateOperand, MAX_OPERANDS, MachineInstruction, MachineOperand,
+    MachineOperands, MemoryOperand, Number, choice, truncate,
 };
 use crate::spec::{Entry, Loc, attr, map};
 use crate::tables::{ENTRIES, FORM_OPCODES, HAS_MODRM, MNEMONIC_FORM_STARTS, MNEMONIC_FORMS};
@@ -133,6 +133,196 @@ impl Value {
             reference: false,
             known: true,
         }
+    }
+}
+
+/// What encoding asks of a number's value. Of a reference's, the answers
+/// are all that decide how it encodes (a constant's never change): an
+/// encoding whose answers are the same is the same but for the values
+/// written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    /// Whether it is known.
+    Known,
+    /// Whether it is unknown or, of an operand of `operand_size` bytes
+    /// (its bits truncated to them), sign-extends from `size` bytes.
+    Signed { size: u8, operand_size: u8 },
+    /// Whether it is unknown or a number of `size` bytes, signed or not.
+    Fits { size: u8 },
+    /// Whether it is unknown or reached from `end` bytes past the place,
+    /// in `size` bytes, the sum truncated to `width` bytes.
+    Reaches { end: u8, width: u8, size: u8 },
+}
+
+impl Question {
+    /// Its answer for `v`, encoded at `place`.
+    fn answer(self, v: Value, place: u64) -> bool {
+        match self {
+            Question::Known => v.known,
+            _ if !v.known => true,
+            Question::Signed { size, operand_size } => {
+                let value = truncate(v.value, operand_size);
+                truncate(sign_extend(value, size), operand_size) == value
+            }
+            Question::Fits { size } => fits(v.value, size),
+            Question::Reaches { end, width, size } => {
+                relative(v.value, place.wrapping_add(u64::from(end)), width, size).is_some()
+            }
+        }
+    }
+}
+
+/// A question asked of number `number`'s value, and its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    number: u8,
+    question: Question,
+    answer: bool,
+}
+
+/// The most questions of references' values a trace holds.
+const MAX_ASKED: usize = 6;
+
+/// The questions an encoding asked of its references' values, each once,
+/// and their answers.
+#[derive(Clone, Copy, Debug)]
+struct Trace {
+    asked: [Asked; MAX_ASKED],
+    count: u8,
+    /// More were asked than it holds.
+    overflowed: bool,
+}
+
+impl Trace {
+    const EMPTY: Trace = Trace {
+        asked: [Asked {
+            number: 0,
+            question: Question::Known,
+            answer: false,
+        }; MAX_ASKED],
+        count: 0,
+        overflowed: false,
+    };
+
+    fn asked(&self) -> &[Asked] {
+        &self.asked[..usize::from(self.count)]
+    }
+
+    fn record(&mut self, asked: Asked) {
+        if self
+            .asked()
+            .iter()
+            .any(|a| a.number == asked.number && a.question == asked.question)
+        {
+            return;
+        }
+        match self.asked.get_mut(usize::from(self.count)) {
+            Some(slot) => {
+                *slot = asked;
+                self.count += 1;
+            }
+            None => self.overflowed = true,
+        }
+    }
+}
+
+/// A machine instruction's numbers' values, and the questions encoding
+/// asked of its references' (to replay the encoding).
+struct Values {
+    of: [Value; 2],
+    trace: core::cell::RefCell<Trace>,
+}
+
+impl Values {
+    fn new(of: [Value; 2]) -> Self {
+        Values {
+            of,
+            trace: core::cell::RefCell::new(Trace::EMPTY),
+        }
+    }
+
+    /// `question`'s answer for number `n`, encoded at `place` (recorded if
+    /// it is a reference's).
+    fn ask(&self, n: u8, question: Question, place: u64) -> bool {
+        let v = self[n];
+        let answer = question.answer(v, place);
+        if v.reference
+            && let Ok(mut trace) = self.trace.try_borrow_mut()
+        {
+            trace.record(Asked {
+                number: n,
+                question,
+                answer,
+            });
+        }
+        answer
+    }
+
+    /// The questions asked.
+    fn trace(&self) -> Trace {
+        self.trace.try_borrow().map_or(
+            Trace {
+                overflowed: true,
+                ..Trace::EMPTY
+            },
+            |t| *t,
+        )
+    }
+}
+
+impl core::ops::Index<u8> for Values {
+    type Output = Value;
+
+    #[inline]
+    fn index(&self, n: u8) -> &Value {
+        &self.of[usize::from(n & 1)]
+    }
+}
+
+/// How a machine instruction encodes, as `machine_instruction` found it:
+/// what it encoded to, the fields its references' values were written
+/// in, and the questions encoding asked of those values. Where the
+/// answers are the same, encoding it again is the same but for the values
+/// written: its bytes, those fields patched.
+#[derive(Clone, Copy, Debug)]
+struct Replay {
+    encoded: EncodedInstruction,
+    patches: [Option<Patch>; 2],
+    trace: Trace,
+    /// The mode it was encoded in (with the default features).
+    mode: Mode,
+}
+
+/// A machine instruction's [`Replay`], if it has one: no part of its
+/// meaning (equal and hashed as if it weren't there).
+#[derive(Clone, Copy)]
+pub(crate) struct Remembered(Option<Replay>);
+
+impl Remembered {
+    pub(crate) const NONE: Remembered = Remembered(None);
+}
+
+impl PartialEq for Remembered {
+    #[inline]
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Remembered {}
+
+impl core::hash::Hash for Remembered {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, _: &mut H) {}
+}
+
+impl core::fmt::Debug for Remembered {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Remembered"
+        } else {
+            "None"
+        })
     }
 }
 
@@ -268,16 +458,197 @@ struct MemoryShape {
     operand: u8,
 }
 
-/// An encoding's bytes and fixups.
+/// An encoding's bytes and fixups, and the fields its references'
+/// values are written in.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Encoded {
     bytes: [u8; crate::MAX_LENGTH],
     len: u8,
     fixups: [Option<Fixup<Field>>; 2],
+    patches: [Option<Patch>; 2],
+    /// Its patches are all its references' fields.
+    replayable: bool,
+}
+
+/// A field holding a reference's value (number `number`): where it is,
+/// its size, and its fixup's field and operand; a distance (truncated to
+/// `width` bytes, with `high` flipping the high half of a 32-bit one for a
+/// 16-bit target), or the value (`width` 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Patch {
+    at: u8,
+    size: u8,
+    number: u8,
+    width: u8,
+    high: u16,
+    field: Option<(Field, u8)>,
+}
+
+impl Patch {
+    /// Writes its value (`values`, the instruction `len` bytes at
+    /// `place`) into `bytes`, and its fixup, if it needs one, into
+    /// `fixups`.
+    fn write(
+        &self,
+        numbers: &[Number; 2],
+        values: &Values,
+        place: u64,
+        len: u8,
+        bytes: &mut [u8; crate::MAX_LENGTH],
+        fixups: &mut [Option<Fixup<Field>>; 2],
+    ) -> Result<(), EncodeError> {
+        let n = self.number;
+        let v = values[n];
+        let bits = if self.width == 0 {
+            v.value as u64
+        } else {
+            let operand = self.field.map_or(0, |f| f.1);
+            let question = Question::Reaches {
+                end: len,
+                width: self.width,
+                size: self.size,
+            };
+            if !values.ask(n, question, place) {
+                return Err(EncodeError::OutOfRange { operand });
+            }
+            let next = place.wrapping_add(u64::from(len));
+            let distance = if v.known {
+                relative(v.value, next, self.width, self.size)
+                    .ok_or(EncodeError::OutOfRange { operand })?
+            } else {
+                0
+            };
+            distance as u64 ^ u64::from(self.high) << 16
+        };
+        let at = usize::from(self.at);
+        if let (Some((field, operand)), Some(Number::Reference(reference))) =
+            (self.field, numbers.get(usize::from(n & 1)))
+        {
+            let absolute = !field.relative() && reference.relation == Relation::Address;
+            if !v.known || absolute {
+                let field = match field {
+                    Field::RipRelative { .. } => Field::RipRelative {
+                        after: len.saturating_sub(self.at).saturating_sub(4),
+                    },
+                    f => f,
+                };
+                if let Some(slot) = fixups.iter_mut().find(|f| f.is_none()) {
+                    *slot = Some(Fixup {
+                        offset: u32::from(self.at),
+                        field,
+                        operand,
+                        reference: *reference,
+                    });
+                }
+            }
+        }
+        let size = usize::from(self.size);
+        let slot = bytes
+            .get_mut(at..at + size)
+            .ok_or(EncodeError::InvalidOperands)?;
+        slot.copy_from_slice(&bits.to_le_bytes()[..size]);
+        Ok(())
+    }
 }
 
 /// The most forms a mnemonic has.
 const MAX_FORMS: usize = 40;
+
+/// A machine instruction's operands, read once for encoding it.
+#[derive(Clone, Copy, Debug)]
+struct Unpacked {
+    operands: MachineOperands,
+    numbers: [Number; 2],
+    /// Each operand's first number (how many its operands before it hold;
+    /// at most `u8::MAX`).
+    number_of: [u8; MAX_OPERANDS],
+    /// Its memory operands' address sizes, in order (at most two: a
+    /// machine instruction holds no more).
+    address_sizes: [u8; 2],
+    memory_count: u8,
+    /// Some operand is memory.
+    memory: bool,
+    /// Some memory operand is a broadcast.
+    broadcast: bool,
+}
+
+impl Unpacked {
+    fn new(m: &MachineInstruction) -> Self {
+        let operands = m.operands();
+        let mut number_of = [0u8; MAX_OPERANDS];
+        let mut n = 0u8;
+        let mut address_sizes = [0u8; 2];
+        let mut memory_count = 0u8;
+        let (mut memory, mut broadcast) = (false, false);
+        for (k, op) in operands.iter().enumerate() {
+            number_of[k] = n;
+            n = n.saturating_add(match op {
+                MachineOperand::Register(_) => 0,
+                MachineOperand::Far { .. } => 2,
+                _ => 1,
+            });
+            if let MachineOperand::Memory(mo) = op {
+                memory = true;
+                broadcast |= mo.broadcast != 0;
+                if let Some(a) = address_sizes.get_mut(usize::from(memory_count)) {
+                    *a = mo.address_size;
+                    memory_count += 1;
+                }
+            }
+        }
+        Unpacked {
+            operands,
+            numbers: m.numbers(),
+            number_of,
+            address_sizes,
+            memory_count,
+            memory,
+            broadcast,
+        }
+    }
+
+    /// Which number operand `k`'s is.
+    #[inline]
+    fn number_index(&self, k: usize) -> Result<u8, EncodeError> {
+        match self.number_of.get(k) {
+            Some(&n) if n <= 1 => Ok(n),
+            _ => Err(EncodeError::InvalidOperands),
+        }
+    }
+
+    /// Which numbers far pointer `k`'s segment and offset are.
+    fn far_numbers(&self, k: usize) -> Result<(u8, u8), EncodeError> {
+        if self.number_index(k)? != 0 {
+            return Err(EncodeError::InvalidOperands);
+        }
+        Ok((0, 1))
+    }
+
+    /// Whether `form` certainly can't take these operands for a reason no
+    /// other than [`EncodeError::InvalidOperands`]: their count, or an
+    /// operand's kind before any that could be out of range.
+    fn rules_out(&self, form: u16) -> bool {
+        let Some(e) = ENTRIES.get(usize::from(form)) else {
+            return true;
+        };
+        let specs = specs(e);
+        if specs.len() != self.operands.len() {
+            return true;
+        }
+        for (s, o) in specs.iter().zip(self.operands.iter()) {
+            if !kind_fits(s.loc, o) || !class_fits(s.loc, o) {
+                return true;
+            }
+            if matches!(
+                s.loc,
+                Loc::Imm | Loc::ImmSx8 | Loc::ImmSx | Loc::Imm2 | Loc::Moffs | Loc::FarPtr
+            ) {
+                return false;
+            }
+        }
+        false
+    }
+}
 
 /// Whether some form of `mnemonic` takes operands of these kinds.
 pub(crate) fn takes_kinds(mnemonic: Mnemonic, operands: &[MachineOperand]) -> bool {
@@ -345,6 +716,30 @@ fn kind_fits(loc: Loc, o: &MachineOperand) -> bool {
         ),
         M::Target(_) => matches!(loc, Loc::Rel | Loc::Abs64),
         M::Far { .. } => loc == Loc::FarPtr,
+    }
+}
+
+/// Whether an operand of this kind can be at `loc` as far as its
+/// register class (or a `moffs`'s lack of registers) goes.
+fn class_fits(loc: Loc, o: &MachineOperand) -> bool {
+    use MachineOperand as M;
+    let class = |class: RegisterClass, count: u8| match o {
+        M::Register(r) => class_index(*r, class, count).is_ok(),
+        _ => true,
+    };
+    match loc {
+        Loc::SegReg => class(RegisterClass::Segment, 6),
+        Loc::CrReg => class(RegisterClass::Control, 16),
+        Loc::DrReg => class(RegisterClass::Debug, 16),
+        Loc::TrReg => class(RegisterClass::Test, 8),
+        Loc::KReg | Loc::KRm | Loc::KRmReg | Loc::KVvvv => class(RegisterClass::Mask, 8),
+        Loc::TmmReg | Loc::TmmRmReg | Loc::TmmVvvv => class(RegisterClass::Tmm, 8),
+        Loc::BndReg | Loc::BndRm => class(RegisterClass::Bound, 4),
+        Loc::Moffs => match o {
+            M::Memory(mo) => mo.base.is_none() && mo.index.is_none() && mo.broadcast == 0,
+            _ => true,
+        },
+        _ => true,
     }
 }
 
@@ -476,7 +871,7 @@ impl X86 {
     fn values<R: Resolver + ?Sized>(
         m: &MachineInstruction,
         resolver: &R,
-    ) -> Result<[Value; 2], EncodeError> {
+    ) -> Result<Values, EncodeError> {
         let mut values = [Value::default(); 2];
         for (v, n) in values.iter_mut().zip(m.numbers()) {
             *v = match n {
@@ -500,7 +895,48 @@ impl X86 {
                 }
             };
         }
-        Ok(values)
+        Ok(Values::new(values))
+    }
+
+    /// `m`'s replay, if it has one for this mode and these features and
+    /// `values` (at `place`) answer its questions as before.
+    fn replay(&self, m: &MachineInstruction, values: &Values, place: u64) -> Option<Replay> {
+        let r = m.replay.0?;
+        if r.mode != self.mode
+            || self.features() != crate::Features::DEFAULT
+            || r.trace
+                .asked()
+                .iter()
+                .any(|a| a.question.answer(values[a.number], place) != a.answer)
+        {
+            return None;
+        }
+        Some(r)
+    }
+
+    /// What `machine_instruction` keeps of `result`, `m`'s encoding (the
+    /// questions it asked in `values`).
+    fn remember(
+        &self,
+        result: &Result<(Encoded, Plan), EncodeError>,
+        values: &Values,
+    ) -> Remembered {
+        let trace = values.trace();
+        let Ok((e, _)) = result else {
+            return Remembered::NONE;
+        };
+        if trace.overflowed || !e.replayable || self.features() != crate::Features::DEFAULT {
+            return Remembered::NONE;
+        }
+        match decode::decode_with(&e.bytes[..usize::from(e.len)], self) {
+            Ok(encoded) => Remembered(Some(Replay {
+                encoded,
+                patches: e.patches,
+                trace,
+                mode: self.mode,
+            })),
+            Err(_) => Remembered::NONE,
+        }
     }
 
     /// `m` (its numbers' values `values`) encoded at `place`: canonically,
@@ -508,15 +944,28 @@ impl X86 {
     fn encode_machine(
         &self,
         m: &MachineInstruction,
-        values: &[Value; 2],
+        u: &Unpacked,
+        values: &Values,
         place: u64,
     ) -> Result<(Encoded, Plan), EncodeError> {
+        let canonical = self.select(m, u, values, place);
+        self.with_choices(m, u, values, place, canonical)
+    }
+
+    /// The same, `canonical` its canonical encoding.
+    fn with_choices(
+        &self,
+        m: &MachineInstruction,
+        u: &Unpacked,
+        values: &Values,
+        place: u64,
+        canonical: Result<(Encoded, Plan), EncodeError>,
+    ) -> Result<(Encoded, Plan), EncodeError> {
         if m.encoding.is_canonical() {
-            return self.select(m, values, place);
+            return canonical;
         }
         // The form chosen (or the canonical one), with the canonical
         // encoding's sizes, the other choices applied.
-        let canonical = self.select(m, values, place);
         let sizes = match &canonical {
             Ok((_, p)) => (p.os, p.asz),
             Err(_) => (m.operand_size, m.address_size),
@@ -525,13 +974,13 @@ impl X86 {
         let plan = match (m.encoding.form(), &canonical) {
             (None, Ok((_, p))) => Ok(*p),
             (Some(form), Ok((_, p))) if form == p.form => Ok(*p),
-            (Some(form), _) => self.fit(m, form, values, Some(sizes)),
+            (Some(form), _) => self.fit(m, u, form, values, Some(sizes)),
             (None, Err(e)) => Err(*e),
         };
         if let Ok(plan) = plan
             && let Some(plan) = apply(plan, &m.encoding, values, place)
-            && let Ok(e) = emit(&plan, &m.numbers(), values, place)
-            && self.verify(m, &plan, &e, place)
+            && let Ok(e) = emit(&plan, &u.numbers, values, place)
+            && self.verify(m, u, &plan, &e, place)
         {
             return Ok((e, plan));
         }
@@ -544,25 +993,63 @@ impl X86 {
     fn select(
         &self,
         m: &MachineInstruction,
-        values: &[Value; 2],
+        u: &Unpacked,
+        values: &Values,
         place: u64,
     ) -> Result<(Encoded, Plan), EncodeError> {
+        // (Forms of the other mode, or that the CPU lacks, can't take
+        // them: past them first; but where none can, their errors are
+        // among the error's.)
+        let (result, passed) = self.select_forms(m, u, values, place, true);
+        if result.is_err() && passed {
+            return self.select_forms(m, u, values, place, false).0;
+        }
+        result
+    }
+
+    /// `select`, past forms of the other mode or that the CPU lacks if
+    /// `past_unsupported`; and whether it passed any.
+    fn select_forms(
+        &self,
+        m: &MachineInstruction,
+        u: &Unpacked,
+        values: &Values,
+        place: u64,
+        past_unsupported: bool,
+    ) -> (Result<(Encoded, Plan), EncodeError>, bool) {
+        let mut passed = false;
+        let is64 = self.mode == Mode::Bits64;
         let mut error = EncodeError::InvalidOperands;
         // Each form that takes the operands, by how it ranks: (a
         // reference in an immediate prefers the widest field: an address
         // may not fit a narrower one), then length, then order.
-        let mut ranked = [(false, 0u8, 0u8, false, 0u8, 0u16); MAX_FORMS];
+        let mut ranked: [Rank; MAX_FORMS] = [(false, 0, 0, false, 0, 0); MAX_FORMS];
         let mut n = 0;
+        // The first's plan (most often the one chosen).
+        let mut best: Option<(Rank, Plan)> = None;
         for (order, form) in forms(m.mnemonic()).enumerate() {
-            let plan = match self.fit(m, form, values, None) {
+            if u.rules_out(form) {
+                continue;
+            }
+            if past_unsupported
+                && ENTRIES.get(usize::from(form)).is_some_and(|e| {
+                    (e.mode == 1 && !is64)
+                        || (e.mode == 2 && is64)
+                        || !self.config.allows_some_variant(e)
+                })
+            {
+                passed = true;
+                continue;
+            }
+            let plan = match self.fit(m, u, form, values, None) {
                 Ok(p) => p,
                 Err(e) => {
                     error = worse(error, e);
                     continue;
                 }
             };
-            match emit(&plan, &m.numbers(), values, place) {
-                Ok(e) => {
+            match reaches(&plan, values, place) {
+                Ok(len) => {
                     // (Of equals, an immediate of a byte, sign-extended:
                     // `83 /0` before `05` for `add ax, imm`, as LLVM.)
                     let byte = !specs(&ENTRIES[usize::from(form)])
@@ -576,11 +1063,14 @@ impl X86 {
                         *slot = (
                             evex,
                             u8::MAX - reference_width(&plan, values),
-                            e.len,
+                            len,
                             byte,
                             order as u8,
                             form,
                         );
+                        if best.as_ref().is_none_or(|(key, _)| *slot < *key) {
+                            best = Some((*slot, plan));
+                        }
                         n += 1;
                     }
                 }
@@ -590,34 +1080,43 @@ impl X86 {
         let ranked = &mut ranked[..n];
         // (Of equals, the first in order of preference.)
         ranked.sort_unstable();
-        for &(_, _, _, _, _, form) in ranked.iter() {
+        for &key in ranked.iter() {
+            let form = key.5;
             // (A later plan of the form, where the first decodes as
             // another.)
             for nth in 0..4 {
-                let Ok(plan) = self.fit_nth(m, form, values, None, nth) else {
+                let plan = match &best {
+                    Some((k, p)) if nth == 0 && *k == key => Ok(*p),
+                    _ => self.fit_nth(m, u, form, values, None, nth),
+                };
+                let Ok(plan) = plan else {
                     break;
                 };
-                if let Ok(e) = emit(&plan, &m.numbers(), values, place)
-                    && self.verify(m, &plan, &e, place)
+                if let Ok(e) = emit(&plan, &u.numbers, values, place)
+                    && self.verify(m, u, &plan, &e, place)
                 {
-                    return Ok((e, plan));
+                    return (Ok((e, plan)), passed);
                 }
             }
         }
-        Err(error)
+        (Err(error), passed)
     }
 
     /// Whether `e`, `plan`'s encoding of `m` at `place`, decodes to the
     /// same form, sizes, and operands.
-    fn verify(&self, m: &MachineInstruction, plan: &Plan, e: &Encoded, place: u64) -> bool {
+    fn verify(
+        &self,
+        m: &MachineInstruction,
+        u: &Unpacked,
+        plan: &Plan,
+        e: &Encoded,
+        place: u64,
+    ) -> bool {
         let Ok(i) = decode::decode_with(&e.bytes[..usize::from(e.len)], self) else {
             return false;
         };
         let (os, asz) = sizes_matter(plan.form);
-        let memory = m
-            .operands()
-            .iter()
-            .any(|o| matches!(o, MachineOperand::Memory(_)));
+        let memory = u.memory;
         if i.form != plan.form
             || i.len != e.len
             || (os && sizes_by_prefixes(&i) && decoded_size(&i) != plan.os)
@@ -625,8 +1124,7 @@ impl X86 {
         {
             return false;
         }
-        let decoded = raw_machine(&i, place, &Numeric);
-        same_meaning(m, &decoded)
+        same_meaning(m, u, &i, place)
     }
 
     /// Whether `form` takes `m`'s operands; if so, its plan: for the first
@@ -635,20 +1133,23 @@ impl X86 {
     fn fit(
         &self,
         m: &MachineInstruction,
+        u: &Unpacked,
         form: u16,
-        values: &[Value; 2],
+        values: &Values,
         sizes: Option<(u8, u8)>,
     ) -> Result<Plan, EncodeError> {
-        self.fit_nth(m, form, values, sizes, 0)
+        self.fit_nth(m, u, form, values, sizes, 0)
     }
 
     /// The same, the `nth` plan that does (where an earlier one decodes as
     /// another form: F3 and 66 before `90`).
+    #[allow(clippy::too_many_arguments)]
     fn fit_nth(
         &self,
         m: &MachineInstruction,
+        u: &Unpacked,
         form: u16,
-        values: &[Value; 2],
+        values: &Values,
         sizes: Option<(u8, u8)>,
         mut nth: usize,
     ) -> Result<Plan, EncodeError> {
@@ -667,17 +1168,19 @@ impl X86 {
         let scheme = scheme(usize::from(map));
         // The sizes asked for count where the form's meaning depends on
         // them.
-        let matters = sizes_matter(form);
+        let matters = if sizes.is_some() {
+            sizes_matter(form)
+        } else {
+            (false, false)
+        };
         // The address size: the memory operands', else as asked, else the
         // mode's.
         let mut asz = m.address_size;
-        for op in m.operands().iter() {
-            if let MachineOperand::Memory(mo) = op {
-                if asz != 0 && asz != mo.address_size {
-                    return Err(EncodeError::InvalidOperands);
-                }
-                asz = mo.address_size;
+        for &a in &u.address_sizes[..usize::from(u.memory_count)] {
+            if asz != 0 && asz != a {
+                return Err(EncodeError::InvalidOperands);
             }
+            asz = a;
         }
         let asz_ok = |asz: u8| {
             e.asz & size_bit(asz) != 0
@@ -743,7 +1246,17 @@ impl X86 {
                     if (wanted != 0 && wanted != effective) || e.os & size_bit(os) == 0 {
                         continue;
                     }
-                    match self.fit_with(m, form, e, os, asz, l, w, has_66, values) {
+                    let vl: u16 = match scheme {
+                        Scheme::Legacy => 16,
+                        Scheme::Evex if embedded => 64,
+                        Scheme::Evex => 16 << l.min(2),
+                        _ => 16 << l,
+                    };
+                    let c = Context::of_sizes(os, asz, vl, w && is64);
+                    if !sizes_fit(e, u, &c, scheme == Scheme::Evex, is64) {
+                        continue;
+                    }
+                    match self.fit_with(m, u, form, e, os, asz, l, w, has_66, values) {
                         Ok(_) if nth > 0 => nth -= 1,
                         Ok(mut p) => {
                             p.os = effective;
@@ -762,6 +1275,7 @@ impl X86 {
     fn fit_with(
         &self,
         m: &MachineInstruction,
+        u: &Unpacked,
         form: u16,
         e: &Entry,
         os: u8,
@@ -769,7 +1283,7 @@ impl X86 {
         l: u8,
         w: bool,
         has_66: bool,
-        values: &[Value; 2],
+        values: &Values,
     ) -> Result<Plan, EncodeError> {
         let (map, opcode) = FORM_OPCODES[usize::from(form)];
         let map = usize::from(map);
@@ -792,12 +1306,10 @@ impl X86 {
             4
         };
         let c = Context::of_sizes(os, asz, vl, w && is64);
-        let ops = m.operands();
+        let ops = &u.operands;
         let mut f = Fields::default();
         let invalid = Err(EncodeError::InvalidOperands);
-        let broadcast = ops
-            .iter()
-            .any(|o| matches!(o, MachineOperand::Memory(mo) if mo.broadcast != 0));
+        let broadcast = u.broadcast;
 
         // APX's NF bit: as the form fixes it, or the decoration.
         let nf_bit = match e.nf {
@@ -865,7 +1377,7 @@ impl X86 {
                     if i.size != size {
                         return invalid;
                     }
-                    let n = number_index(m, k)?;
+                    let n = u.number_index(k)?;
                     let piece = number_piece(n, size, size, false, operand, values)?;
                     push_immediate(&mut f, piece)?;
                 }
@@ -873,7 +1385,7 @@ impl X86 {
                     if i.size != os {
                         return invalid;
                     }
-                    let n = number_index(m, k)?;
+                    let n = u.number_index(k)?;
                     let piece = number_piece(n, 1, os, true, operand, values)?;
                     push_immediate(&mut f, piece)?;
                 }
@@ -881,7 +1393,7 @@ impl X86 {
                     if i.size != os {
                         return invalid;
                     }
-                    let n = number_index(m, k)?;
+                    let n = u.number_index(k)?;
                     let piece = number_piece(n, os.min(4), os, os > 4, operand, values)?;
                     push_immediate(&mut f, piece)?;
                 }
@@ -889,20 +1401,20 @@ impl X86 {
                     if i.size != 1 {
                         return invalid;
                     }
-                    let n = number_index(m, k)?;
+                    let n = u.number_index(k)?;
                     let piece = number_piece(n, 1, 1, false, operand, values)?;
                     push_immediate(&mut f, piece)?;
                 }
                 (Loc::One, M::Immediate(i)) => {
-                    let n = number_index(m, k)?;
-                    let v = values[usize::from(n)];
+                    let n = u.number_index(k)?;
+                    let v = values[n];
                     if i.size != 1 || v.reference || v.value != i64::from(spec.fixed.max(1)) {
                         return invalid;
                     }
                 }
                 (Loc::Is4Low, M::Immediate(i)) => {
-                    let n = number_index(m, k)?;
-                    let v = values[usize::from(n)];
+                    let n = u.number_index(k)?;
+                    let v = values[n];
                     let Some(at) = f.is4 else {
                         return invalid;
                     };
@@ -914,10 +1426,9 @@ impl X86 {
                     }
                 }
                 (Loc::Rel, M::Target(_)) => {
-                    let n = number_index(m, k)?;
+                    let n = u.number_index(k)?;
                     let size = c.gpr_size(spec.size);
-                    let v = values[usize::from(n)];
-                    if size == 1 && !v.known {
+                    if size == 1 && !values.ask(n, Question::Known, 0) {
                         return invalid;
                     }
                     let width = decode::relative_width(
@@ -941,7 +1452,7 @@ impl X86 {
                     )?;
                 }
                 (Loc::Abs64, M::Target(_)) => {
-                    let n = number_index(m, k)?;
+                    let n = u.number_index(k)?;
                     push_immediate(
                         &mut f,
                         Piece {
@@ -965,9 +1476,8 @@ impl X86 {
                     {
                         return invalid;
                     }
-                    let n = number_index(m, k)?;
-                    let v = values[usize::from(n)];
-                    if v.known && !fits(v.value, asz) {
+                    let n = u.number_index(k)?;
+                    if !values.ask(n, Question::Fits { size: asz }, 0) {
                         return Err(EncodeError::OutOfRange { operand });
                     }
                     f.segment = segment_of(mo.segment)?;
@@ -985,13 +1495,12 @@ impl X86 {
                     if *offset_size != size {
                         return invalid;
                     }
-                    let (segment, offset) = far_numbers(m, k)?;
+                    let (segment, offset) = u.far_numbers(k)?;
                     for (n, size, field) in [
                         (offset, size, Field::FarOffset { size }),
                         (segment, 2, Field::FarSegment),
                     ] {
-                        let v = values[usize::from(n)];
-                        if v.known && !fits(v.value, size) {
+                        if !values.ask(n, Question::Fits { size }, 0) {
                             return Err(EncodeError::OutOfRange { operand });
                         }
                         push_immediate(
@@ -1010,8 +1519,8 @@ impl X86 {
                         Loc::StrDst => (7, c.mem_size(spec.msize)),
                         _ => (3, MemorySize::Byte),
                     };
-                    let n = number_index(m, k)?;
-                    let v = values[usize::from(n)];
+                    let n = u.number_index(k)?;
+                    let v = values[n];
                     if mo.base != Some(Register::gpr(asz, index, true))
                         || mo.index.is_some()
                         || mo.broadcast != 0
@@ -1266,14 +1775,13 @@ impl X86 {
             }
             // A tile in memory needs a SIB byte.
             let tile = mo.size == MemorySize::Tile;
-            let n = number_index(m, k)?;
-            let v = values[usize::from(n)];
+            let n = u.number_index(k)?;
             let scale = if is_evex {
                 decode::disp8_scale(e, vl, elem, broadcast)
             } else {
                 1
             };
-            let mem = memory(&mo, asz, is64, vsib, v, scale, tile, n, k as u8)?;
+            let mem = memory(&mo, asz, is64, vsib, values, scale, tile, n, k as u8)?;
             modrm_md = mem.md;
             modrm_rm = mem.rm;
             sib = mem.sib;
@@ -1524,6 +2032,67 @@ impl X86 {
     }
 }
 
+/// How a form ranks in `select`, least first: whether it's EVEX, the
+/// widest reference field's width (from `u8::MAX`), length, whether it
+/// lacks a sign-extended byte immediate, order, and form.
+type Rank = (bool, u8, u8, bool, u8, u16);
+
+/// Whether `u`'s operands' registers and sizes can be what form `e` (of
+/// these sizes, `c`) has, as far as `fit_with` would look before it
+/// checks a number's range in a way that could fail otherwise: `false`
+/// only where it would find they can't ([`EncodeError::InvalidOperands`]).
+fn sizes_fit(e: &Entry, u: &Unpacked, c: &Context, is_evex: bool, is64: bool) -> bool {
+    let vectors = if is_evex { 32 } else { 16 };
+    // (A memory operand's size is checked after the operands, if none
+    // could fail otherwise.)
+    let mut memory_fits = true;
+    for (spec, op) in specs(e).iter().zip(u.operands.iter()) {
+        let fits = match (spec.loc, *op) {
+            (
+                Loc::GprRm | Loc::GprRmReg | Loc::GprReg | Loc::GprOpcode,
+                MachineOperand::Register(r),
+            ) => gpr(r, c.gpr_size(spec.size)).is_some(),
+            (Loc::GprVvvv, MachineOperand::Register(r)) => {
+                plain_gpr(r, c.gpr_size(spec.size)).is_some_and(|index| index < vectors)
+            }
+            (
+                Loc::VecReg | Loc::VecVvvv | Loc::VecRm | Loc::VecRmReg,
+                MachineOperand::Register(r),
+            ) => vector(r, c.vec_width(spec.size)).is_some_and(|index| index < vectors),
+            (Loc::VecIs4, MachineOperand::Register(r)) => vector(r, c.vec_width(spec.size))
+                .is_some_and(|index| index < if is64 { 16 } else { 8 }),
+            (Loc::FixedGpr, MachineOperand::Register(r)) => {
+                r == Register::gpr(c.gpr_size(spec.size), spec.fixed as u8, true)
+            }
+            (Loc::Imm | Loc::ImmSx8 | Loc::ImmSx | Loc::Imm2, MachineOperand::Immediate(i)) => {
+                let size = match spec.loc {
+                    Loc::Imm => c.gpr_size(spec.size),
+                    Loc::Imm2 => 1,
+                    _ => c.os,
+                };
+                // (Past an immediate of the right size, `fit_with` checks
+                // its value's range, which can fail otherwise.)
+                return i.size == size;
+            }
+            (Loc::Moffs | Loc::FarPtr, _) => return true,
+            (
+                Loc::GprRm | Loc::Mem | Loc::MmxRm | Loc::VecRm | Loc::KRm | Loc::BndRm | Loc::Vsib,
+                MachineOperand::Memory(mo),
+            ) => {
+                if !u.broadcast && mo.size != c.mem_size(spec.msize) {
+                    memory_fits = false;
+                }
+                true
+            }
+            _ => true,
+        };
+        if !fits {
+            return false;
+        }
+    }
+    memory_fits
+}
+
 /// Form `e`'s operand size as an instruction's meaning has it: its
 /// operand size, but a 64-bit-mode relative branch's 2 when an operand-size
 /// prefix truncates its target to 16 bits (its operand size is 8 anyway).
@@ -1568,11 +2137,11 @@ fn size_bit(size: u8) -> u8 {
 }
 
 /// The width of the widest immediate holding a reference.
-fn reference_width(plan: &Plan, values: &[Value; 2]) -> u8 {
+fn reference_width(plan: &Plan, values: &Values) -> u8 {
     plan.immediates[..usize::from(plan.immediate_count)]
         .iter()
         .filter(|p| match p.data {
-            Data::Number(n) => values[usize::from(n)].reference,
+            Data::Number(n) => values[n].reference,
             _ => false,
         })
         .map(|p| p.size)
@@ -1618,31 +2187,6 @@ fn segment_of(segment: Option<Register>) -> Result<Option<u8>, EncodeError> {
     }
 }
 
-/// Which of `m`'s numbers operand `k`'s is.
-fn number_index(m: &MachineInstruction, k: usize) -> Result<u8, EncodeError> {
-    let mut n = 0u8;
-    for j in 0..k {
-        n += match m.operand(j) {
-            Some(MachineOperand::Register(_)) | None => 0,
-            Some(MachineOperand::Far { .. }) => 2,
-            Some(_) => 1,
-        };
-    }
-    if n > 1 {
-        return Err(EncodeError::InvalidOperands);
-    }
-    Ok(n)
-}
-
-/// Which of `m`'s numbers far pointer `k`'s segment and offset are.
-fn far_numbers(m: &MachineInstruction, k: usize) -> Result<(u8, u8), EncodeError> {
-    let n = number_index(m, k)?;
-    if n != 0 {
-        return Err(EncodeError::InvalidOperands);
-    }
-    Ok((0, 1))
-}
-
 /// An immediate's field (number `n`): `size` bytes of an operand of
 /// `operand_size`, sign-extended (`signed`) or not.
 fn number_piece(
@@ -1651,27 +2195,24 @@ fn number_piece(
     operand_size: u8,
     signed: bool,
     operand: u8,
-    values: &[Value; 2],
+    values: &Values,
 ) -> Result<Piece, EncodeError> {
-    let v = values[usize::from(n)];
+    let v = values[n];
     if v.reference && size == 1 {
         return Err(EncodeError::InvalidOperands);
     }
     let signed = signed || size < operand_size;
-    if v.known {
-        let value = truncate(v.value, operand_size);
-        let ok = if signed {
-            truncate(sign_extend(value, size), operand_size) == value
+    let question = if signed {
+        Question::Signed { size, operand_size }
+    } else {
+        Question::Fits { size }
+    };
+    if !values.ask(n, question, 0) {
+        return Err(if v.reference {
+            EncodeError::OutOfRange { operand }
         } else {
-            fits(v.value, size)
-        };
-        if !ok {
-            return Err(if v.reference {
-                EncodeError::OutOfRange { operand }
-            } else {
-                EncodeError::InvalidOperands
-            });
-        }
+            EncodeError::InvalidOperands
+        });
     }
     Ok(Piece {
         data: Data::Number(n),
@@ -1703,12 +2244,13 @@ fn memory(
     asz: u8,
     is64: bool,
     vsib: Option<u16>,
-    v: Value,
+    values: &Values,
     scale: u16,
     tile: bool,
     n: u8,
     operand: u8,
 ) -> Result<MemoryEncoding, EncodeError> {
+    let v = values[n];
     let invalid = Err(EncodeError::InvalidOperands);
     let out = Err(EncodeError::OutOfRange { operand });
     let rip = mo.is_rip_relative();
@@ -1754,7 +2296,7 @@ fn memory(
             (None, None) => 8,
             _ => return invalid,
         };
-        if v.known && !fits(value, 2) {
+        if !values.ask(n, Question::Fits { size: 2 }, 0) {
             return out;
         }
         let value = sign_extend(value, 2);
@@ -1788,7 +2330,7 @@ fn memory(
         set_displacement(&mut enc, width, n, field(2));
         return Ok(enc);
     }
-    if v.known && !fits(value, 4) && !rip {
+    if !rip && !values.ask(n, Question::Fits { size: 4 }, 0) {
         return out;
     }
     let value = if rip { value } else { sign_extend(value, 4) };
@@ -1968,12 +2510,7 @@ fn vex_bytes(plan: &Plan) -> ([u8; 4], usize) {
 }
 
 /// `plan`, with `choices` applied where they can be (`None`: one can't).
-fn apply(
-    mut plan: Plan,
-    choices: &EncodingChoices,
-    values: &[Value; 2],
-    place: u64,
-) -> Option<Plan> {
+fn apply(mut plan: Plan, choices: &EncodingChoices, values: &Values, place: u64) -> Option<Plan> {
     let _ = (values, place);
     if choices.flags & choice::PREFIXES != 0 {
         let len = choices.prefixes.iter().position(|&b| b == 0).unwrap_or(14);
@@ -2050,18 +2587,15 @@ fn set_width(plan: &mut Plan, width: u8) -> Option<()> {
     Some(())
 }
 
-/// `plan`'s bytes at `place`, and its fixups (each reference's that
-/// `values` doesn't know, and each absolute one's).
-fn emit(
-    plan: &Plan,
-    numbers: &[Number; 2],
-    values: &[Value; 2],
-    place: u64,
-) -> Result<Encoded, EncodeError> {
-    let (vex, vex_len) = vex_bytes(plan);
-    let pieces = core::iter::once(&plan.displacement)
-        .chain(&plan.immediates[..usize::from(plan.immediate_count)]);
-    let len = usize::from(plan.legacy_len)
+/// `plan`'s length.
+fn plan_length(plan: &Plan) -> usize {
+    let vex_len = match plan.scheme {
+        Scheme::Legacy => 0,
+        Scheme::Vex if vex_bytes(plan).1 == 2 => 2,
+        Scheme::Vex | Scheme::Xop => 3,
+        Scheme::Evex => 4,
+    };
+    usize::from(plan.legacy_len)
         + usize::from(plan.rex != 0)
         + if plan.rex2.is_some() { 2 } else { 0 }
         + vex_len
@@ -2073,8 +2607,55 @@ fn emit(
         + 1
         + usize::from(plan.modrm.is_some())
         + usize::from(plan.sib.is_some())
-        + pieces.clone().map(|p| usize::from(p.size)).sum::<usize>()
-        + usize::from(plan.suffix.is_some());
+        + usize::from(plan.displacement.size)
+        + plan.immediates[..usize::from(plan.immediate_count)]
+            .iter()
+            .map(|p| usize::from(p.size))
+            .sum::<usize>()
+        + usize::from(plan.suffix.is_some())
+}
+
+/// `plan`'s length at `place`, if it can be encoded there (as [`emit`]
+/// finds: it fits, and the distances it holds reach their targets).
+fn reaches(plan: &Plan, values: &Values, place: u64) -> Result<u8, EncodeError> {
+    let len = plan_length(plan);
+    if len > crate::MAX_LENGTH {
+        return Err(EncodeError::InvalidOperands);
+    }
+    let len = len as u8;
+    let pieces = core::iter::once(&plan.displacement)
+        .chain(&plan.immediates[..usize::from(plan.immediate_count)]);
+    for piece in pieces {
+        if let Data::Relative { n, width } = piece.data
+            && piece.size != 0
+        {
+            let question = Question::Reaches {
+                end: len,
+                width,
+                size: piece.size,
+            };
+            if !values.ask(n, question, place) {
+                return Err(EncodeError::OutOfRange {
+                    operand: piece.field.map_or(0, |f| f.1),
+                });
+            }
+        }
+    }
+    Ok(len)
+}
+
+/// `plan`'s bytes at `place`, and its fixups (each reference's that
+/// `values` doesn't know, and each absolute one's).
+fn emit(
+    plan: &Plan,
+    numbers: &[Number; 2],
+    values: &Values,
+    place: u64,
+) -> Result<Encoded, EncodeError> {
+    let (vex, vex_len) = vex_bytes(plan);
+    let pieces = core::iter::once(&plan.displacement)
+        .chain(&plan.immediates[..usize::from(plan.immediate_count)]);
+    let len = plan_length(plan);
     if len > crate::MAX_LENGTH {
         return Err(EncodeError::InvalidOperands);
     }
@@ -2082,6 +2663,8 @@ fn emit(
         bytes: [0; crate::MAX_LENGTH],
         len: len as u8,
         fixups: [None; 2],
+        patches: [None; 2],
+        replayable: true,
     };
     let mut at = 0;
     let mut put = |b: u8, at: &mut usize| {
@@ -2114,58 +2697,50 @@ fn emit(
     if let Some(s) = plan.sib {
         put(s, &mut at);
     }
-    let next = place.wrapping_add(len as u64);
-    let mut fixups = 0;
+    let mut patches = 0;
     for piece in pieces {
         let size = usize::from(piece.size);
         if size == 0 {
             continue;
         }
-        let (bits, n) = match piece.data {
-            Data::Bits(b) => (b, None),
-            // (Each number's range was checked laying it out.)
-            Data::Number(n) => (values[usize::from(n)].value as u64, Some(n)),
-            Data::Relative { n, width } => {
-                let v = values[usize::from(n)];
-                let operand = piece.field.map_or(0, |f| f.1);
-                let distance = if v.known {
-                    relative(v.value, next, width, piece.size)
-                        .ok_or(EncodeError::OutOfRange { operand })?
-                } else {
-                    0
-                };
-                let high = if width == 2 && piece.size == 4 {
-                    u64::from(plan.relative_high) << 16
-                } else {
-                    0
-                };
-                (distance as u64 ^ high, Some(n))
+        // (Each number's range was checked laying it out.)
+        let (n, width) = match piece.data {
+            Data::Bits(b) => {
+                out.bytes[at..at + size].copy_from_slice(&b.to_le_bytes()[..size]);
+                at += size;
+                continue;
             }
+            Data::Number(n) => (n, 0),
+            Data::Relative { n, width } => (n, width),
         };
-        if let (Some(n), Some((field, operand))) = (n, piece.field) {
-            let v = values[usize::from(n)];
-            if let Number::Reference(reference) = numbers[usize::from(n)] {
-                let absolute = !field.relative() && reference.relation == Relation::Address;
-                if !v.known || absolute {
-                    let field = match field {
-                        Field::RipRelative { .. } => Field::RipRelative {
-                            after: (len - at - 4) as u8,
-                        },
-                        f => f,
-                    };
-                    if let Some(slot) = out.fixups.get_mut(fixups) {
-                        *slot = Some(Fixup {
-                            offset: at as u32,
-                            field,
-                            operand,
-                            reference,
-                        });
-                        fixups += 1;
-                    }
-                }
+        let patch = Patch {
+            at: at as u8,
+            size: piece.size,
+            number: n,
+            width,
+            high: if width == 2 && piece.size == 4 {
+                plan.relative_high
+            } else {
+                0
+            },
+            field: piece.field,
+        };
+        patch.write(
+            numbers,
+            values,
+            place,
+            len as u8,
+            &mut out.bytes,
+            &mut out.fixups,
+        )?;
+        // (A constant's is written once and for all.)
+        if values[n].reference {
+            match out.patches.get_mut(patches) {
+                Some(slot) => *slot = Some(patch),
+                None => out.replayable = false,
             }
+            patches += 1;
         }
-        out.bytes[at..at + size].copy_from_slice(&bits.to_le_bytes()[..size]);
         at += size;
     }
     if let Some(s) = plan.suffix {
@@ -2204,9 +2779,50 @@ pub(crate) fn raw_machine<S: Symbolizer + ?Sized>(
     place: u64,
     symbols: &S,
 ) -> MachineInstruction {
+    let (ops, count) = machine_operands(i, place, symbols);
+    let mut m = MachineInstruction::unchecked(i.mnemonic(), &ops[..count])
+        .unwrap_or_else(|_| MachineInstruction::empty(i.mnemonic()));
+    m.prefixes = i.prefixes() & !prefix::VEX;
+    m.mask = i.mask();
+    m.zeroing = i.zeroing();
+    m.rounding = i.rounding();
+    m.suppress_all_exceptions = i.suppress_all_exceptions();
+    m.no_flags = i.no_flags();
+    m.default_flags = i.default_flags();
+    m
+}
+
+/// An encoded instruction's operands as machine operands (`symbols` naming
+/// their numbers), and how many.
+fn machine_operands<S: Symbolizer + ?Sized>(
+    i: &EncodedInstruction,
+    place: u64,
+    symbols: &S,
+) -> ([MachineOperand; MAX_OPERANDS], usize) {
+    operands_named(i, place, symbols, true)
+}
+
+/// The same with [`Numeric`] (whose numbers are constants: where their
+/// fields are needn't be found).
+fn numeric_operands(i: &EncodedInstruction, place: u64) -> ([MachineOperand; MAX_OPERANDS], usize) {
+    operands_named(i, place, &Numeric, false)
+}
+
+/// [`machine_operands`]; `fields`: whether `symbols` is asked of numbers
+/// (else they are constants).
+fn operands_named<S: Symbolizer + ?Sized>(
+    i: &EncodedInstruction,
+    place: u64,
+    symbols: &S,
+    fields: bool,
+) -> ([MachineOperand; MAX_OPERANDS], usize) {
     let e = i.entry();
     let decoded = i.operands();
-    let (fields, _) = decode::number_fields(i);
+    let (fields, _) = if fields {
+        decode::number_fields(i)
+    } else {
+        ([(0, 0); 5], 0)
+    };
     let next = i.next_address(place);
     let at = |k: usize| place.wrapping_add(u64::from(fields[k].0));
     let mut ops = [MachineOperand::Register(Register::RAX); 5];
@@ -2295,32 +2911,70 @@ pub(crate) fn raw_machine<S: Symbolizer + ?Sized>(
             }),
         };
     }
-    let mut m = MachineInstruction::unchecked(i.mnemonic(), &ops[..count])
-        .unwrap_or_else(|_| MachineInstruction::empty(i.mnemonic()));
-    m.prefixes = i.prefixes() & !prefix::VEX;
-    m.mask = i.mask();
-    m.zeroing = i.zeroing();
-    m.rounding = i.rounding();
-    m.suppress_all_exceptions = i.suppress_all_exceptions();
-    m.no_flags = i.no_flags();
-    m.default_flags = i.default_flags();
-    m
+    (ops, count)
 }
 
-/// Whether `decoded` (as decoding gives it, its numbers as [`Numeric`]
-/// has them) means what `expected` does: the same operands (constants
-/// equal, references anything), decorations, and mnemonic.
-fn same_meaning(expected: &MachineInstruction, decoded: &MachineInstruction) -> bool {
+/// The numbers of operands [`machine_operands`] gives with [`Numeric`]
+/// (which a machine instruction can always hold, if there are few
+/// enough), in order, as a machine instruction holds them: `None` if it
+/// can't (more than two numbers or memory operands).
+fn numeric_numbers(ops: &[MachineOperand]) -> Option<[Number; 2]> {
+    let mut numbers = [Number::Constant(0); 2];
+    let (mut n, mut memories) = (0, 0);
+    let mut push = |x: Number| {
+        let slot = numbers.get_mut(n)?;
+        *slot = x;
+        n += 1;
+        Some(())
+    };
+    for op in ops {
+        match *op {
+            MachineOperand::Register(_) => {}
+            MachineOperand::Memory(mo) => {
+                memories += 1;
+                push(mo.displacement)?;
+            }
+            MachineOperand::Immediate(i) => push(i.value)?,
+            MachineOperand::Target(r) => push(Number::Reference(r))?,
+            MachineOperand::Far {
+                segment, offset, ..
+            } => {
+                push(segment)?;
+                push(offset)?;
+            }
+        }
+    }
+    (memories <= 2).then_some(numbers)
+}
+
+/// Whether `decoded` (at `place`; its numbers as [`Numeric`] has them)
+/// means what `expected` (its operands `u`) does: the same operands
+/// (constants equal, references anything), decorations, and mnemonic.
+fn same_meaning(
+    expected: &MachineInstruction,
+    u: &Unpacked,
+    decoded: &EncodedInstruction,
+    place: u64,
+) -> bool {
     if expected.mnemonic() != decoded.mnemonic()
-        || expected.operand_count() != decoded.operand_count()
-        || expected.prefixes != decoded.prefixes
-        || expected.mask != decoded.mask
-        || expected.zeroing != decoded.zeroing
-        || expected.rounding != decoded.rounding
-        || expected.suppress_all_exceptions != decoded.suppress_all_exceptions
-        || expected.no_flags != decoded.no_flags
-        || expected.default_flags != decoded.default_flags
+        || expected.prefixes != decoded.prefixes() & !prefix::VEX
+        || expected.mask != decoded.mask()
+        || expected.zeroing != decoded.zeroing()
+        || expected.rounding != decoded.rounding()
+        || expected.suppress_all_exceptions != decoded.suppress_all_exceptions()
+        || expected.no_flags != decoded.no_flags()
+        || expected.default_flags != decoded.default_flags()
     {
+        return false;
+    }
+    let (ops, count) = numeric_operands(decoded, place);
+    // (Operands a machine instruction can't hold make none.)
+    let count = if numeric_numbers(&ops[..count]).is_some() {
+        count
+    } else {
+        0
+    };
+    if u.operands.len() != count {
         return false;
     }
     let same = |a: Number, b: Number, normal: &dyn Fn(i64) -> i64| match (a, b) {
@@ -2328,9 +2982,9 @@ fn same_meaning(expected: &MachineInstruction, decoded: &MachineInstruction) -> 
         (Number::Constant(_), Number::Reference(_)) => false,
         (Number::Reference(_), _) => true,
     };
-    (0..expected.operand_count()).all(|k| match (expected.operand(k), decoded.operand(k)) {
-        (Some(MachineOperand::Register(a)), Some(MachineOperand::Register(b))) => a == b,
-        (Some(MachineOperand::Memory(a)), Some(MachineOperand::Memory(b))) => {
+    u.operands.iter().zip(&ops).all(|(a, b)| match (a, b) {
+        (MachineOperand::Register(a), MachineOperand::Register(b)) => a == b,
+        (MachineOperand::Memory(a), MachineOperand::Memory(b)) => {
             let asz = a.address_size;
             a.segment == b.segment
                 && a.base == b.base
@@ -2343,22 +2997,24 @@ fn same_meaning(expected: &MachineInstruction, decoded: &MachineInstruction) -> 
                     if asz < 8 { sign_extend(v, asz) } else { v }
                 })
         }
-        (Some(MachineOperand::Immediate(a)), Some(MachineOperand::Immediate(b))) => {
+        (MachineOperand::Immediate(a), MachineOperand::Immediate(b)) => {
             a.size == b.size && same(a.value, b.value, &|v| truncate(v, a.size))
         }
-        (Some(MachineOperand::Target(_)), Some(MachineOperand::Target(_))) => true,
+        (MachineOperand::Target(_), MachineOperand::Target(_)) => true,
         (
-            Some(MachineOperand::Far {
+            MachineOperand::Far {
                 segment: s1,
                 offset: o1,
                 offset_size: z1,
-            }),
-            Some(MachineOperand::Far {
+            },
+            MachineOperand::Far {
                 segment: s2,
                 offset: o2,
                 offset_size: z2,
-            }),
-        ) => z1 == z2 && same(s1, s2, &|v| truncate(v, 2)) && same(o1, o2, &|v| truncate(v, z1)),
+            },
+        ) => {
+            z1 == z2 && same(*s1, *s2, &|v| truncate(v, 2)) && same(*o1, *o2, &|v| truncate(v, *z1))
+        }
         _ => false,
     })
 }
@@ -2515,9 +3171,10 @@ impl Encode for X86 {
     ) -> MachineInstruction {
         let mut m = raw_machine(i, place, symbols);
         // The numbers' values, as decoded.
-        let numeric = raw_machine(i, place, &Numeric);
+        let (ops, count) = numeric_operands(i, place);
+        let numeric = numeric_numbers(&ops[..count]).unwrap_or([Number::Constant(0); 2]);
         let mut values = [Value::default(); 2];
-        for ((v, n), r) in values.iter_mut().zip(numeric.numbers()).zip(m.numbers()) {
+        for ((v, n), r) in values.iter_mut().zip(numeric).zip(m.numbers()) {
             *v = Value {
                 value: match n {
                     Number::Constant(c) => c,
@@ -2533,7 +3190,11 @@ impl Encode for X86 {
         let (os, asz) = (decoded_size(i), i.address_size());
         let (os_matters, asz_matters) = sizes_matter(form);
         let os_matters = os_matters && sizes_by_prefixes(i);
-        let canonical = self.select(&m, &values, place).ok().map(|(_, p)| p);
+        let u = Unpacked::new(&m);
+        // (The last canonical encoding's questions are the replay's.)
+        let mut asked = Values::new(values);
+        let mut result = self.select(&m, &u, &asked, place);
+        let canonical = result.as_ref().ok().map(|(_, p)| *p);
         let canonical = if canonical
             .is_none_or(|p| (os_matters && p.os != os) || (asz_matters && p.asz != asz))
         {
@@ -2543,26 +3204,32 @@ impl Encode for X86 {
             if asz_matters && canonical.is_none_or(|p| p.asz != asz) {
                 m.address_size = asz;
             }
-            self.select(&m, &values, place).ok().map(|(_, p)| p)
+            asked = Values::new(values);
+            result = self.select(&m, &u, &asked, place);
+            result.as_ref().ok().map(|(_, p)| *p)
         } else {
             canonical
         };
         // The form's plan has the sizes decoded where they matter.
         let sizes = (os, asz);
         let canonical_form = canonical.map(|p| p.form);
+        let scratch = Values::new(values);
         let plan = match canonical {
             Some(p) if p.form == form => p,
-            _ => match self.fit(&m, form, &values, Some(sizes)) {
+            _ => match self.fit(&m, &u, form, &scratch, Some(sizes)) {
                 Ok(p) => p,
                 Err(_) => return m,
             },
         };
-        let encoded = emit(&plan, &m.numbers(), &values, place).ok();
+        let encoded = emit(&plan, &u.numbers, &scratch, place).ok();
         let mut choices = X86::choices(i, plan, encoded.as_ref());
         if canonical_form != Some(form) {
             choices.form = form + 1;
         }
         m.encoding = choices;
+        // How it encodes here, to replay.
+        let result = self.with_choices(&m, &u, &asked, place, result);
+        m.replay = self.remember(&result, &asked);
         m
     }
 
@@ -2576,7 +3243,26 @@ impl Encode for X86 {
         mut fixups: F,
     ) -> Result<EncodedInstruction, EncodeError> {
         let values = X86::values(m, resolver)?;
-        let (e, _) = self.encode_machine(m, &values, place)?;
+        if let Some(r) = self.replay(m, &values, place) {
+            let mut i = r.encoded;
+            let mut patched = [None; 2];
+            let numbers = m.numbers();
+            if r.patches.iter().flatten().all(|p| {
+                p.write(&numbers, &values, place, i.len, &mut i.bytes, &mut patched)
+                    .is_ok()
+            }) {
+                let len = usize::from(i.len);
+                let bytes = out.get_mut(..len).ok_or(EncodeError::Truncated {
+                    needed: i.len.into(),
+                })?;
+                bytes.copy_from_slice(&i.bytes[..len]);
+                for f in patched.into_iter().flatten() {
+                    fixups(f);
+                }
+                return Ok(i);
+            }
+        }
+        let (e, _) = self.encode_machine(m, &Unpacked::new(m), &values, place)?;
         let len = usize::from(e.len);
         let bytes = out.get_mut(..len).ok_or(EncodeError::Truncated {
             needed: e.len.into(),
@@ -2704,9 +3390,18 @@ impl Encode for X86 {
         let Ok(unknown) = X86::values(m, &turbonop_isa::Unresolved) else {
             return Lengths::exactly(0);
         };
-        let longest = self
-            .encode_machine(m, &unknown, 0)
-            .map_or(0, |(e, _)| u32::from(e.len));
+        let mut unpacked = None;
+        // Its length with these values (at 0): replayed, else encoded.
+        let mut length = |values: &Values| -> Option<u8> {
+            if let Some(r) = self.replay(m, values, 0) {
+                return Some(r.encoded.len);
+            }
+            let u = *unpacked.get_or_insert_with(|| Unpacked::new(m));
+            self.encode_machine(m, &u, values, 0)
+                .ok()
+                .map(|(e, _)| e.len)
+        };
+        let longest = length(&unknown).map_or(0, u32::from);
         if !m
             .numbers()
             .iter()
@@ -2716,9 +3411,9 @@ impl Encode for X86 {
             return Lengths::exactly(longest);
         }
         // Every target at the instruction's end: a distance of 0.
-        let mut near = unknown;
         let mut shortest = longest;
         for guess in 2..=crate::MAX_LENGTH as i64 {
+            let mut near = unknown.of;
             for (v, n) in near.iter_mut().zip(m.numbers()) {
                 if matches!(n, Number::Reference(_)) {
                     *v = Value {
@@ -2728,10 +3423,10 @@ impl Encode for X86 {
                     };
                 }
             }
-            if let Ok((e, _)) = self.encode_machine(m, &near, 0)
-                && i64::from(e.len) == guess
+            if let Some(len) = length(&Values::new(near))
+                && i64::from(len) == guess
             {
-                shortest = shortest.min(u32::from(e.len));
+                shortest = shortest.min(u32::from(len));
                 break;
             }
         }

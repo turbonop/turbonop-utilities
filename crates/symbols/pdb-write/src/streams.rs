@@ -481,18 +481,47 @@ pub fn tpi_streams_appended(
     Some((out, tail, values_len))
 }
 
+/// A TPI's (or IPI's) stream and its hash stream: the stream's header
+/// (its records follow it), and the hash stream (each record's bucket, of
+/// `hashes`, then an offset every 8 KB).
 pub fn tpi_streams(
     records_len: usize,
     offsets: &[u32],
     hashes: &[u32],
     hash_stream: u16,
 ) -> (Vec<u8>, Vec<u8>) {
-    // The hash stream: each record's bucket, then an offset every 8 KB.
-    let mut hash = Vec::with_capacity(hashes.len() * 4 + offsets.len() / 8);
+    let index_offsets = tpi_index_offsets(records_len, offsets);
+    let mut hash = Vec::with_capacity(hashes.len() * 4 + index_offsets.len());
     for &h in hashes {
         hash.extend_from_slice(&(h % TPI_BUCKETS).to_le_bytes());
     }
-    let values = u32::try_from(hash.len()).expect("small");
+    let head = tpi_head_of(
+        records_len,
+        offsets.len(),
+        hash.len(),
+        index_offsets.len(),
+        hash_stream,
+    );
+    hash.extend_from_slice(&index_offsets);
+    (head, hash)
+}
+
+/// [`tpi_streams`]' header alone, before the records' hashes are known
+/// (it needs only how many there are).
+pub fn tpi_head(records_len: usize, offsets: &[u32], hash_stream: u16) -> Vec<u8> {
+    let index_len = tpi_index_offsets(records_len, offsets).len();
+    tpi_head_of(
+        records_len,
+        offsets.len(),
+        4 * offsets.len(),
+        index_len,
+        hash_stream,
+    )
+}
+
+/// The hash stream's index offsets: (type index, offset) at the first
+/// record and each 8 KB.
+fn tpi_index_offsets(records_len: usize, offsets: &[u32]) -> Vec<u8> {
     let mut index_offsets = Vec::new();
     let mut size = 0usize;
     for (i, &o) in offsets.iter().enumerate() {
@@ -505,9 +534,21 @@ pub fn tpi_streams(
         }
         size += len;
     }
-    hash.extend_from_slice(&index_offsets);
+    index_offsets
+}
+
+/// A TPI's header: `count` records of `records_len` bytes, its hash
+/// stream's values `values_len` bytes and its index offsets `index_len`.
+fn tpi_head_of(
+    records_len: usize,
+    count: usize,
+    values_len: usize,
+    index_len: usize,
+    hash_stream: u16,
+) -> Vec<u8> {
+    let values = u32::try_from(values_len).expect("small");
     let mut out = Vec::with_capacity(56);
-    let end = 0x1000 + u32::try_from(offsets.len()).expect("small");
+    let end = 0x1000 + u32::try_from(count).expect("small");
     for v in [
         20_040_203u32,
         56,
@@ -523,11 +564,11 @@ pub fn tpi_streams(
     out.extend_from_slice(&TPI_BUCKETS.to_le_bytes());
     // The buffers' (offset, length): hash values, index offsets, hash
     // adjustments (none; written after the values, before the offsets).
-    let index_len = u32::try_from(index_offsets.len()).expect("small");
+    let index_len = u32::try_from(index_len).expect("small");
     for v in [0, values, values, index_len, values, 0] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    (out, hash)
+    out
 }
 
 #[cfg(test)]

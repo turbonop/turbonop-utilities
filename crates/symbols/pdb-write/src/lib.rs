@@ -114,6 +114,25 @@ pub struct Ahead {
     used: u32,
     /// The type streams, if [`Ahead::write_types`] placed them.
     types: Option<TypesAhead>,
+    /// The TPI, if its records were written as they were made
+    /// ([`Ahead::records_out`]): where, and their length.
+    tpi_written: Option<(msf::Placed, usize)>,
+}
+
+/// [`Ahead::records_out`]: a merge's type records written as the TPI.
+pub struct TpiOut<'a>(std::sync::Mutex<&'a mut Ahead>);
+
+impl merge::RecordsOut for TpiOut<'_> {
+    fn records(&self, len: usize, offsets: &[u32], fill: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+        let mut a = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let head = streams::tpi_head(len, offsets, n16(stream::TPI_HASH));
+        let p = a.place(head.len() + len);
+        a.writer.write_filled(p, &head, fill);
+        a.tpi_written = Some((p, len));
+    }
 }
 
 /// [`Ahead`]'s writing: its file, and what its writes leave (their units'
@@ -163,6 +182,7 @@ impl Ahead {
                 block_size,
                 used: 0,
                 types: None,
+                tpi_written: None,
             })
     }
 
@@ -176,15 +196,27 @@ impl Ahead {
         p
     }
 
+    /// Where a merge's type records go as they are made
+    /// ([`merge::Prepared::finish_claiming_into`]): the TPI, placed first
+    /// and written on every core, its records never held.
+    /// [`Ahead::write_types`] then writes the IPI.
+    pub fn records_out(&mut self) -> TpiOut<'_> {
+        TpiOut(std::sync::Mutex::new(self))
+    }
+
     /// Places the TPI's and IPI's streams (header, then records: their
     /// final records, `merged`'s), and writes them on a thread of its own,
     /// on every core, their records then given back: `merged`'s are taken
-    /// (none are left). Their hash streams are kept, for the rest.
+    /// (none are left). Their hash streams are kept, for the rest. (The
+    /// TPI, if written already ([`Ahead::records_out`]), its hash stream
+    /// alone.)
     pub fn write_types(&mut self, merged: &mut merge::Merged) {
+        let written = self.tpi_written;
+        let tpi_len = written.map_or(merged.types.records.len(), |w| w.1);
         let ((tpi_head, tpi_hash), (ipi_head, ipi_hash)) = turbonop_par::join(
             || {
                 streams::tpi_streams(
-                    merged.types.records.len(),
+                    tpi_len,
                     &merged.types.offsets,
                     &merged.types.hashes,
                     n16(stream::TPI_HASH),
@@ -199,13 +231,18 @@ impl Ahead {
                 )
             },
         );
-        let tpi = self.place(tpi_head.len() + merged.types.records.len());
+        let tpi = match written {
+            Some((p, _)) => p,
+            None => self.place(tpi_head.len() + tpi_len),
+        };
         let ipi = self.place(ipi_head.len() + merged.ids.records.len());
         let types = std::mem::take(&mut merged.types.records);
         let ids = std::mem::take(&mut merged.ids.records);
         let writer = std::sync::Arc::clone(&self.writer);
         let writing = std::thread::spawn(move || {
-            writer.write_freeing(tpi, &tpi_head, types);
+            if written.is_none() {
+                writer.write_freeing(tpi, &tpi_head, types);
+            }
             writer.write_freeing(ipi, &ipi_head, ids);
         });
         self.types = Some(TypesAhead {
@@ -307,6 +344,27 @@ impl AheadWriter {
                 records.shrink_to_fit();
             }
         }
+    }
+
+    /// A large stream (`head`, then records `fill`ed: `fill(from, dst)`
+    /// makes those at `from` among them into `dst`) written in runs of at
+    /// most [`TYPES_RUN`], on every core, each made where it is written.
+    fn write_filled(&self, p: msf::Placed, head: &[u8], fill: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+        let runs = self.runs(p, TYPES_RUN);
+        turbonop_par::map(&runs, 1, |&(at, from, len)| {
+            self.write_run(at, len, &mut |dst| {
+                let n = p.len.saturating_sub(from).min(dst.len());
+                let (data, rest) = dst.split_at_mut(n);
+                let h = head.len().saturating_sub(from).min(n);
+                if h > 0 {
+                    data[..h].copy_from_slice(&head[from..from + h]);
+                }
+                if n > h {
+                    fill(from + h - head.len(), &mut data[h..]);
+                }
+                rest.fill(0);
+            });
+        });
     }
 
     fn write_runs(&self, p: msf::Placed, pieces: &[&[u8]], most: usize) {

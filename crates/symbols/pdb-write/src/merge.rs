@@ -426,6 +426,58 @@ pub struct Merged {
     /// How many of the types and ids (first) a [`Source::Known`] has: not
     /// in `types` and `ids`, which hold the records after them.
     pub known: [u32; 2],
+    /// The types' tags' names, by hash.
+    pub tags: TypeTags,
+}
+
+/// Each merged type's tag name's hash ([`name_hash`]; the name up to its
+/// NUL): where it is in `hashes` (`u32::MAX` for a type that isn't a tag,
+/// or whose name has no end). Found as the records are made, so that they
+/// needn't be read again (they may not be held: [`RecordsOut`]); hashes,
+/// not the names (chrome.dll's tags' names take 845 MB).
+#[derive(Debug, Default)]
+pub struct TypeTags {
+    pub at: Vec<u32>,
+    pub hashes: Vec<u128>,
+}
+
+impl TypeTags {
+    /// Type `i`'s (counted from the merge's first) tag name's hash, if it
+    /// is a tag.
+    pub fn of(&self, i: usize) -> Option<u128> {
+        match self.at.get(i) {
+            Some(&at) if at != u32::MAX => self.hashes.get(at as usize).copied(),
+            _ => None,
+        }
+    }
+
+    /// The table, from runs of (type, hash), each in order.
+    fn from_runs(n: usize, mut runs: Vec<Vec<(u32, u128)>>) -> TypeTags {
+        runs.retain(|r| !r.is_empty());
+        runs.sort_unstable_by_key(|r| r[0].0);
+        let mut at = vec![u32::MAX; n];
+        let mut hashes = Vec::with_capacity(runs.iter().map(Vec::len).sum());
+        for (i, h) in runs.into_iter().flatten() {
+            at[i as usize] = crate::n32(hashes.len());
+            hashes.push(h);
+        }
+        TypeTags { at, hashes }
+    }
+}
+
+/// A record's tag name's hash, if it is a tag with a name.
+fn tag_hash(record: &[u8]) -> Option<u128> {
+    let (_, rest) = crate::streams::tag_props_and_rest(record)?;
+    Some(name_hash(&rest[..rest.iter().position(|&b| b == 0)?]))
+}
+
+/// Where a merge's type records (the TPI's) go as they are made, not held
+/// ([`Prepared::finish_claiming_into`]): a PDB's file, say.
+pub trait RecordsOut: Sync {
+    /// The records: `len` bytes, each at its offset in `offsets`;
+    /// `fill(from, dst)` makes those at `from` (an offset among them, any)
+    /// into `dst` (no further than `len`), on any thread.
+    fn records(&self, len: usize, offsets: &[u32], fill: &(dyn Fn(usize, &mut [u8]) + Sync));
 }
 
 /// The hash a merge keys records by: one for all of its sources. Records
@@ -2110,7 +2162,19 @@ impl Prepared<'_, '_> {
         self,
         roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
     ) -> Merged {
-        self.finish_with(Some(roots))
+        self.finish_with(Some(roots), None)
+    }
+
+    /// [`Prepared::finish_claiming`], the types' records given to `out`
+    /// as they are made, not held (the [`Merged`]'s `types.records` are
+    /// empty; their offsets, hashes and sources are kept). (chrome.dll's
+    /// are 2.2 GB, made while the link's memory is at its height.)
+    pub fn finish_claiming_into(
+        self,
+        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
+        out: &dyn RecordsOut,
+    ) -> Merged {
+        self.finish_with(Some(roots), Some(out))
     }
 
     /// The rest of the merge, every record kept (but source lines, written
@@ -2118,12 +2182,16 @@ impl Prepared<'_, '_> {
     /// roots, without walking them (an incremental link's, whose records
     /// keep their indices from one link to the next).
     pub fn finish_all(self) -> Merged {
-        self.finish_with(None::<fn(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>)
+        self.finish_with(
+            None::<fn(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>,
+            None,
+        )
     }
 
     fn finish_with(
         self,
         roots: Option<impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>,
+        out: Option<&dyn RecordsOut>,
     ) -> Merged {
         let Prepared {
             sources: held,
@@ -2418,7 +2486,40 @@ impl Prepared<'_, '_> {
         // 7. The kept records, rewritten, in parallel.
         // (Not what a known source has: it is written already.)
         let known = |s: u32| matches!(sources[s as usize], Source::Known { .. });
-        let emit = |list: &[(Place, u32, u32)]| -> Stream {
+        // (Each record made into `dst`, its padded length: its hash.)
+        let make = |p: &Place, dst: &mut [u8], refs: &mut Vec<Ref>| -> u32 {
+            let r = record(p);
+            dst[..r.len()].copy_from_slice(r);
+            // Padding (LF_PAD3, LF_PAD2, LF_PAD1), and the length.
+            let n = dst.len();
+            let pad = n - r.len();
+            for (q, b) in dst[r.len()..].iter_mut().enumerate() {
+                *b = 0xF0 + u8::try_from(pad - q).expect("small");
+            }
+            let len = u16::try_from(n - 2).expect("a record under 64 KB");
+            dst[..2].copy_from_slice(&len.to_le_bytes());
+            let kind = u16::from_le_bytes([r[2], r[3]]);
+            refs.clear();
+            if type_refs::refs(kind, &r[4..], refs).is_ok() {
+                let map = &maps[p.0 as usize];
+                for f in refs.iter() {
+                    let o = 4 + f.offset as usize;
+                    let ti = u32::from_le_bytes([dst[o], dst[o + 1], dst[o + 2], dst[o + 3]]);
+                    let id = match &sources[p.0 as usize] {
+                        Source::Object(_) | Source::Prefixed { .. } => false,
+                        Source::Pdb { .. } | Source::Known { .. } => f.id,
+                    };
+                    dst[o..o + 4].copy_from_slice(&map.map(ti, id).to_le_bytes());
+                }
+            }
+            crate::streams::type_hash(dst)
+        };
+        // The kept records, rewritten (into `out`, if given), and, if
+        // `tags`, their tags' names' hashes.
+        let emit = |list: &[(Place, u32, u32)],
+                    out: Option<&dyn RecordsOut>,
+                    tags: bool|
+         -> (Stream, TypeTags) {
             // (Found on every core: each size read from its source's record.)
             let places: Vec<Place> = turbonop_par::map_chunks(list, 1 << 16, |part| {
                 let mut out = Vec::with_capacity(part.len());
@@ -2434,72 +2535,127 @@ impl Prepared<'_, '_> {
                 offsets.push(total);
                 total = total.checked_add(z).expect("type records under 4 GB");
             }
-            let mut records = vec![0u8; total as usize];
-            let mut hashes = vec![0u32; places.len()];
-            // Chunks of records, each given its part of the buffer.
-            const CHUNK: usize = 2048;
-            let mut parts: Vec<(usize, &mut [u8], &mut [u32])> = Vec::new();
-            let mut rest: &mut [u8] = &mut records;
-            let mut hrest: &mut [u32] = &mut hashes;
-            let mut start = 0usize;
-            while start < places.len() {
-                let end = (start + CHUNK).min(places.len());
-                let bytes = offsets.get(end).map_or(total, |&o| o) - offsets[start];
-                let (mine, tail) = rest.split_at_mut(bytes as usize);
-                let (hm, htail) = hrest.split_at_mut(end - start);
-                parts.push((start, mine, hm));
-                rest = tail;
-                hrest = htail;
-                start = end;
-            }
-            turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
-                let mut refs = Vec::new();
-                for (start, out, hs) in ps.iter_mut() {
-                    let mut at = 0usize;
-                    for (j, h) in hs.iter_mut().enumerate() {
-                        let p = &places[*start + j];
-                        let r = record(p);
-                        let n = r.len().next_multiple_of(4);
-                        let dst = &mut out[at..at + n];
-                        dst[..r.len()].copy_from_slice(r);
-                        // Padding (LF_PAD3, LF_PAD2, LF_PAD1), and the length.
-                        let pad = n - r.len();
-                        for (q, b) in dst[r.len()..].iter_mut().enumerate() {
-                            *b = 0xF0 + u8::try_from(pad - q).expect("small");
-                        }
-                        let len = u16::try_from(n - 2).expect("a record under 64 KB");
-                        dst[..2].copy_from_slice(&len.to_le_bytes());
-                        let kind = u16::from_le_bytes([r[2], r[3]]);
-                        refs.clear();
-                        if type_refs::refs(kind, &r[4..], &mut refs).is_ok() {
-                            let map = &maps[p.0 as usize];
-                            for f in &refs {
-                                let o = 4 + f.offset as usize;
-                                let ti = u32::from_le_bytes([
-                                    dst[o],
-                                    dst[o + 1],
-                                    dst[o + 2],
-                                    dst[o + 3],
-                                ]);
-                                let id = match &sources[p.0 as usize] {
-                                    Source::Object(_) | Source::Prefixed { .. } => false,
-                                    Source::Pdb { .. } | Source::Known { .. } => f.id,
-                                };
-                                dst[o..o + 4].copy_from_slice(&map.map(ti, id).to_le_bytes());
+            let n = places.len();
+            let tag_runs: std::sync::Mutex<Vec<Vec<(u32, u128)>>> =
+                std::sync::Mutex::new(Vec::new());
+            let tag_runs_add = |run: Vec<(u32, u128)>| {
+                if !run.is_empty() {
+                    tag_runs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(run);
+                }
+            };
+            let (records, hashes) = match out {
+                None => {
+                    let mut records = vec![0u8; total as usize];
+                    let mut hashes = vec![0u32; n];
+                    // Chunks of records, each given its part of the buffer.
+                    const CHUNK: usize = 2048;
+                    let mut parts: Vec<(usize, &mut [u8], &mut [u32])> = Vec::new();
+                    let mut rest: &mut [u8] = &mut records;
+                    let mut hrest: &mut [u32] = &mut hashes;
+                    let mut start = 0usize;
+                    while start < n {
+                        let end = (start + CHUNK).min(n);
+                        let bytes = offsets.get(end).map_or(total, |&o| o) - offsets[start];
+                        let (mine, tail) = rest.split_at_mut(bytes as usize);
+                        let (hm, htail) = hrest.split_at_mut(end - start);
+                        parts.push((start, mine, hm));
+                        rest = tail;
+                        hrest = htail;
+                        start = end;
+                    }
+                    turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
+                        let mut refs = Vec::new();
+                        let mut found = Vec::new();
+                        for (start, out, hs) in ps.iter_mut() {
+                            let mut at = 0usize;
+                            for (j, h) in hs.iter_mut().enumerate() {
+                                let k = *start + j;
+                                let size = sizes[k] as usize;
+                                let dst = &mut out[at..at + size];
+                                *h = make(&places[k], dst, &mut refs);
+                                if tags && let Some(t) = tag_hash(dst) {
+                                    found.push((crate::n32(k), t));
+                                }
+                                at += size;
                             }
                         }
-                        *h = crate::streams::type_hash(dst);
-                        at += n;
-                    }
+                        tag_runs_add(found);
+                    });
+                    drop(parts);
+                    (records, hashes)
                 }
-            });
-            drop(parts);
-            Stream {
-                records,
-                offsets,
-                hashes,
-                sources: places.iter().map(|p| p.0).collect(),
-            }
+                Some(out) => {
+                    // (Each run's records made where it is written: those
+                    // that cross its ends made whole apart, each hashed
+                    // (and its tag found) by the run it starts in.)
+                    let hashes: Vec<std::sync::atomic::AtomicU32> = (0..n)
+                        .map(|_| std::sync::atomic::AtomicU32::new(0))
+                        .collect();
+                    out.records(total as usize, &offsets, &|from, dst| {
+                        let end = from + dst.len();
+                        let mut k = offsets
+                            .partition_point(|&o| o as usize <= from)
+                            .saturating_sub(1);
+                        let (mut refs, mut whole, mut found) = (Vec::new(), Vec::new(), Vec::new());
+                        while k < n && (offsets[k] as usize) < end {
+                            let (o, size) = (offsets[k] as usize, sizes[k] as usize);
+                            let h = if o >= from && o + size <= end {
+                                let d = &mut dst[o - from..o - from + size];
+                                let h = make(&places[k], d, &mut refs);
+                                if tags && let Some(t) = tag_hash(d) {
+                                    found.push((crate::n32(k), t));
+                                }
+                                h
+                            } else {
+                                whole.clear();
+                                whole.resize(size, 0);
+                                let h = make(&places[k], &mut whole, &mut refs);
+                                let (a, b) = (o.max(from), (o + size).min(end));
+                                dst[a - from..b - from].copy_from_slice(&whole[a - o..b - o]);
+                                if o >= from
+                                    && tags
+                                    && let Some(t) = tag_hash(&whole)
+                                {
+                                    found.push((crate::n32(k), t));
+                                }
+                                h
+                            };
+                            if o >= from {
+                                hashes[k].store(h, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            k += 1;
+                        }
+                        tag_runs_add(found);
+                    });
+                    let hashes = hashes
+                        .into_iter()
+                        .map(std::sync::atomic::AtomicU32::into_inner)
+                        .collect();
+                    (Vec::new(), hashes)
+                }
+            };
+            let tags = if tags {
+                TypeTags::from_runs(
+                    n,
+                    tag_runs
+                        .into_inner()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+            } else {
+                TypeTags::default()
+            };
+            (
+                Stream {
+                    records,
+                    offsets,
+                    hashes,
+                    sources: places.iter().map(|p| p.0).collect(),
+                },
+                tags,
+            )
         };
         let known_count = |list: &[(Place, u32, u32)]| {
             crate::n32(
@@ -2511,7 +2667,8 @@ impl Prepared<'_, '_> {
             )
         };
         let known_counts = [known_count(&ty) + base[0], known_count(&id) + base[1]];
-        let (types, ids) = turbonop_par::join(|| emit(&ty), || emit(&id));
+        let ((types, tags), (ids, _)) =
+            turbonop_par::join(|| emit(&ty, out, true), || emit(&id, None, false));
         lap("emit");
         let [ty_hashes, id_hashes] = hashes;
         let kept_hashes = |h: Vec<u128>, keep: &[bool]| -> Vec<u128> {
@@ -2531,6 +2688,7 @@ impl Prepared<'_, '_> {
                 kept_hashes(id_hashes, &keep_i),
             ],
             known: known_counts,
+            tags,
         }
     }
 }

@@ -512,18 +512,14 @@ struct TypeLookups<'a> {
     /// How many types and ids the last PDB has ([`merge::Merged::known`]).
     known: [u32; 2],
     func_types: Vec<u32>,
-    /// Each merged type's tag name's hash ([`merge::name_hash`]), where it
-    /// is in `tag_hashes`; `u32::MAX` for one that isn't a tag (or whose
-    /// name has no end). (Hashes, not the names: chrome.dll's tags' names
-    /// take 845 MB.)
-    tag_at: Vec<u32>,
-    tag_hashes: Vec<u128>,
+    /// The merged types' tags' names' hashes.
+    tags: merge::TypeTags,
     last_tpi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
     last_ipi: Option<turbonop_pdb::tpi::LazyTypeStream<'a, 'a>>,
 }
 
 impl<'a> TypeLookups<'a> {
-    fn new(merged: &merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
+    fn new(merged: &mut merge::Merged, last: Option<&'a turbonop_pdb::Msf<'a>>) -> TypeLookups<'a> {
         let func_types: Vec<u32> = turbonop_par::map(&merged.ids.offsets, 1 << 14, |&o| {
             let r = &merged.ids.records[o as usize..];
             let kind = u16::from_le_bytes([r[2], r[3]]);
@@ -533,50 +529,11 @@ impl<'a> TypeLookups<'a> {
                 0
             }
         });
-        // (Each stretch of types' tags' names' hashes, on every core, then
-        // put together.)
-        let t = &merged.types;
-        let n = t.offsets.len();
-        let stretch = n.div_ceil(turbonop_par::threads() * 4).max(1 << 14);
-        let pieces = turbonop_par::map_range(n.div_ceil(stretch), 1, |k| {
-            let range = k * stretch..n.min((k + 1) * stretch);
-            let mut at = Vec::with_capacity(range.len());
-            let mut hashes = Vec::new();
-            for i in range {
-                let o = t.offsets[i] as usize;
-                let rest = &t.records[o..];
-                let len = rest
-                    .get(..2)
-                    .map_or(0, |l| usize::from(u16::from_le_bytes([l[0], l[1]])) + 2);
-                let record = rest.get(..len).unwrap_or(rest);
-                let name = turbonop_pdb_write::streams::tag_props_and_rest(record)
-                    .and_then(|(_, r)| Some(&r[..memchr::memchr(0, r)?]));
-                match name {
-                    Some(name) => {
-                        at.push(crate::n32(hashes.len()));
-                        hashes.push(merge::name_hash(name));
-                    }
-                    None => at.push(u32::MAX),
-                }
-            }
-            (at, hashes)
-        });
-        let mut tag_at = Vec::with_capacity(n);
-        let mut tag_hashes = Vec::with_capacity(pieces.iter().map(|p| p.1.len()).sum());
-        for (at, hashes) in pieces {
-            let base = crate::n32(tag_hashes.len());
-            tag_at.extend(
-                at.into_iter()
-                    .map(|a| if a == u32::MAX { a } else { a + base }),
-            );
-            tag_hashes.extend_from_slice(&hashes);
-        }
         let stream = |n: u32| last.and_then(|m| turbonop_pdb::tpi::LazyTypeStream::new(m, n).ok());
         TypeLookups {
             known: merged.known,
             func_types,
-            tag_at,
-            tag_hashes,
+            tags: std::mem::take(&mut merged.tags),
             last_tpi: stream(2),
             last_ipi: stream(4),
         }
@@ -633,13 +590,13 @@ impl<'a> TypeLookups<'a> {
             });
         };
         // (Its name: up to its NUL, or all of it.)
-        match self.tag_at.get(i as usize) {
-            Some(&at) if at != u32::MAX => {
+        match self.tags.of(i as usize) {
+            Some(hash) => {
                 let name = &g[8..];
                 let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
-                self.tag_hashes[at as usize] != merge::name_hash(name)
+                hash != merge::name_hash(name)
             }
-            _ => true,
+            None => true,
         }
     }
 
@@ -2444,8 +2401,12 @@ pub fn build(
     };
     // (In the incremental layout, nothing is pruned: every record is kept,
     // so that each keeps its index from one link to the next.)
+    // (The types' records, in a whole PDB written into its file as they
+    // are made, not held: 2.2 GB on chrome.dll.)
     let mut merged = if incremental {
         prepared.finish_all()
+    } else if let Some(a) = ahead.as_mut() {
+        prepared.finish_claiming_into(roots, &a.records_out())
     } else {
         prepared.finish_claiming(roots)
     };
@@ -2537,7 +2498,7 @@ pub fn build(
         .as_deref()
         .filter(|_| merged_known != [0, 0])
         .and_then(|d| turbonop_pdb::Msf::parse(d).ok());
-    let lookups = TypeLookups::new(&merged, last_msf.as_ref());
+    let lookups = TypeLookups::new(&mut merged, last_msf.as_ref());
     // (The type and id records read no more (what the modules look up in
     // them taken above): written into the file now, first, on a thread of
     // their own, and given back, while the modules and the rest are made.)
@@ -3931,7 +3892,7 @@ pub fn build_patch(
         },
     );
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
-    let merged = prepared.finish_all();
+    let mut merged = prepared.finish_all();
     // (The precompiled headers' records' indices now, for the next patch:
     // kept if they're more than the last ones.)
     let mut pch_now: turbonop_hash::Map<crate::incremental::Id, Vec<u32>> = pch_fixed.clone();
@@ -4002,7 +3963,7 @@ pub fn build_patch(
     }
     let dbi = last.dbi().map_err(|e| e.to_string())?;
     let msf = last.msf();
-    let lookups = TypeLookups::new(&merged, Some(msf));
+    let lookups = TypeLookups::new(&mut merged, Some(msf));
     let func_type = |id: u32| lookups.func_type(id);
     let none = IndexMap::default();
     // The last PDB's modules, by key.

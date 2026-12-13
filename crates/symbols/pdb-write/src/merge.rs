@@ -2331,38 +2331,55 @@ impl Prepared<'_, '_> {
             let roots: Vec<(bool, u32)> = found.concat();
             drop(found);
             let parallel = ty.len() + id.len() >= 4096;
-            turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
-                let list = if is_id { &id } else { &ty };
-                let p = &list[g as usize].0;
-                let r = record(p);
-                let kind = u16::from_le_bytes([r[2], r[3]]);
-                // (Source lines are written apart, below.)
-                if matches!(kind, 0x1606 | 0x1607) {
-                    return;
-                }
-                refs.clear();
-                let _ = type_refs::refs(kind, &r[4..], refs);
-                for f in refs.iter() {
-                    let o = 4 + f.offset as usize;
-                    let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-                    if let Some(x) = target(p.0 as usize, ti, f.id)
-                        && claim(x)
-                    {
-                        more.push(x);
+            // (Walked in batches, each step for a whole batch at once: a
+            // record is found through misses one after another (its
+            // winner, its start, its bytes), and a batch's are independent
+            // of each other, so they overlap; one by one, each waited.)
+            const BATCH: usize = 256;
+            let batches: Vec<Vec<(bool, u32)>> = roots.chunks(BATCH).map(<[_]>::to_vec).collect();
+            drop(roots);
+            type Scratch<'r> = (Vec<type_refs::Ref>, Vec<(u32, &'r [u8])>, Vec<(bool, u32)>);
+            let new_scratch = || -> Scratch<'_> { (Vec::new(), Vec::new(), Vec::new()) };
+            turbonop_par::traverse(batches, parallel, new_scratch, |batch, more, scratch| {
+                let (refs, recs, next) = scratch;
+                recs.clear();
+                recs.extend(batch.iter().map(|&(is_id, g)| {
+                    let list = if is_id { &id } else { &ty };
+                    let p = &list[g as usize].0;
+                    (p.0, record(p))
+                }));
+                next.clear();
+                for (&(is_id, _), &(s, r)) in batch.iter().zip(recs.iter()) {
+                    let kind = u16::from_le_bytes([r[2], r[3]]);
+                    // (Source lines are written apart, below.)
+                    if matches!(kind, 0x1606 | 0x1607) {
+                        continue;
                     }
-                }
-                if !is_id
-                    && let Some((class, key)) = tag_key(r, true)
-                    && let Some(d) = definitions_of(&defs, &sources, &ty, class, key)
-                    && !d.walked.load(Ordering::Relaxed)
-                    && !d.walked.swap(true, Ordering::Relaxed)
-                {
-                    for d in d.list() {
-                        if claim((false, d)) {
-                            more.push((false, d));
+                    refs.clear();
+                    let _ = type_refs::refs(kind, &r[4..], refs);
+                    for f in refs.iter() {
+                        let o = 4 + f.offset as usize;
+                        let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+                        if let Some(x) = target(s as usize, ti, f.id)
+                            && claim(x)
+                        {
+                            next.push(x);
+                        }
+                    }
+                    if !is_id
+                        && let Some((class, key)) = tag_key(r, true)
+                        && let Some(d) = definitions_of(&defs, &sources, &ty, class, key)
+                        && !d.walked.load(Ordering::Relaxed)
+                        && !d.walked.swap(true, Ordering::Relaxed)
+                    {
+                        for d in d.list() {
+                            if claim((false, d)) {
+                                next.push((false, d));
+                            }
                         }
                     }
                 }
+                more.extend(next.chunks(BATCH).map(<[_]>::to_vec));
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).

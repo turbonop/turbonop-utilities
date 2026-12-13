@@ -2600,8 +2600,8 @@ impl Prepared<'_, '_> {
         // (Not what a known source has: it is written already.)
         let known = |s: u32| matches!(sources[s as usize], Source::Known { .. });
         // (Each record made into `dst`, its padded length: its hash.)
-        // (`r`: `p`'s record, found by the caller: a batch's at once.)
-        let make = |p: &Place, r: &[u8], dst: &mut [u8], refs: &mut Vec<Ref>| -> u32 {
+        let make = |p: &Place, dst: &mut [u8], refs: &mut Vec<Ref>| -> u32 {
+            let r = record(p);
             dst[..r.len()].copy_from_slice(r);
             // Padding (LF_PAD3, LF_PAD2, LF_PAD1), and the length.
             let n = dst.len();
@@ -2639,23 +2639,8 @@ impl Prepared<'_, '_> {
                 out.extend(part.iter().map(|x| x.0).filter(|p| !known(p.0)));
                 out
             });
-            const BATCH: usize = 256;
-            // (A batch's records found first, then their sizes read: a
-            // record is found through misses one after another, and a
-            // batch's overlap.)
-            let sizes: Vec<u32> = turbonop_par::map_chunks(&places, 1 << 14, |part| {
-                let mut out = Vec::with_capacity(part.len());
-                let mut records: Vec<&[u8]> = Vec::with_capacity(BATCH);
-                for batch in part.chunks(BATCH) {
-                    records.clear();
-                    records.extend(batch.iter().map(&record));
-                    out.extend(
-                        records
-                            .iter()
-                            .map(|r| u32::try_from(r.len().next_multiple_of(4)).expect("small")),
-                    );
-                }
-                out
+            let sizes: Vec<u32> = turbonop_par::map(&places, 1 << 14, |p| {
+                u32::try_from(record(p).len().next_multiple_of(4)).expect("small")
             });
             let mut offsets = Vec::with_capacity(sizes.len());
             let mut total = 0u32;
@@ -2697,16 +2682,13 @@ impl Prepared<'_, '_> {
                     turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
                         let mut refs = Vec::new();
                         let mut found = Vec::new();
-                        let mut records: Vec<&[u8]> = Vec::new();
                         for (start, out, hs) in ps.iter_mut() {
-                            records.clear();
-                            records.extend(places[*start..*start + hs.len()].iter().map(&record));
                             let mut at = 0usize;
                             for (j, h) in hs.iter_mut().enumerate() {
                                 let k = *start + j;
                                 let size = sizes[k] as usize;
                                 let dst = &mut out[at..at + size];
-                                *h = make(&places[k], records[j], dst, &mut refs);
+                                *h = make(&places[k], dst, &mut refs);
                                 if tags && let Some(t) = tag_hash(dst) {
                                     found.push((crate::n32(k), t));
                                 }
@@ -2731,17 +2713,11 @@ impl Prepared<'_, '_> {
                             .partition_point(|&o| o as usize <= from)
                             .saturating_sub(1);
                         let (mut refs, mut whole, mut found) = (Vec::new(), Vec::new(), Vec::new());
-                        // (The run's records found first: see the sizes.)
-                        let first = k;
-                        let last =
-                            first + offsets[first..].partition_point(|&o| (o as usize) < end);
-                        let records: Vec<&[u8]> = places[first..last].iter().map(&record).collect();
                         while k < n && (offsets[k] as usize) < end {
-                            let r = records[k - first];
                             let (o, size) = (offsets[k] as usize, sizes[k] as usize);
                             let h = if o >= from && o + size <= end {
                                 let d = &mut dst[o - from..o - from + size];
-                                let h = make(&places[k], r, d, &mut refs);
+                                let h = make(&places[k], d, &mut refs);
                                 if tags && let Some(t) = tag_hash(d) {
                                     found.push((crate::n32(k), t));
                                 }
@@ -2749,7 +2725,7 @@ impl Prepared<'_, '_> {
                             } else {
                                 whole.clear();
                                 whole.resize(size, 0);
-                                let h = make(&places[k], r, &mut whole, &mut refs);
+                                let h = make(&places[k], &mut whole, &mut refs);
                                 let (a, b) = (o.max(from), (o + size).min(end));
                                 dst[a - from..b - from].copy_from_slice(&whole[a - o..b - o]);
                                 if o >= from

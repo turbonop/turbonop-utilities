@@ -236,7 +236,24 @@ lists every COFF group with its address and size) and by experiment:
   (no relocations) unless `/FIXED:NO`; a DLL's isn't. `/FIXED` and
   `/DYNAMICBASE` both given, as they last are, is LNK1295, even with
   `/PROFILE`. Otherwise `/PROFILE` keeps the relocations, with LNK4075
-  if `/FIXED` was given.
+  if `/FIXED` was given. An image whose only addresses are absolute
+  symbols' has a `.reloc` of one block without entries, at page 0.
+- **What can't be the image** (`base_address`):
+  - LNK1246 as soon as the first object gives the machine, before an input
+    after it that can't be opened: `/SAFESEH` but on x86; `/FIXED` or
+    `/DYNAMICBASE:NO` on ARM64. x86's `/HIGHENTROPYVA` is LNK1246 too, once
+    the symbols are resolved. ARM64's `/LARGEADDRESSAWARE:NO` is LNK4075
+    and not taken.
+  - The base: LNK1224 if it isn't on 64 KB, is 2 GB or more with x64's
+    `/LARGEADDRESSAWARE:NO`, or 4 GB or more on x86; LNK1355 below 4 GB on
+    ARM64, where x64 is only warned (LNK4281).
+  - LNK1249 if the image, laid out, ends past 2 GB when it isn't large
+    address aware, 3 GB on x86 when it is, or 64 bits.
+  - LNK1201 if the PDB can't be written or the file there isn't a PDB: after
+    the unresolved symbols, before anything is written.
+- **Associative COMDATs** name an earlier section: LNK1243 for the section
+  itself, a later one or none, and for selection 8 (a symbol's; LNK1235 in
+  link.exe when the symbol exists).
 - **Libraries:** the command line's first, in order, then the default
   libraries in the order objects name them; each searched for what is
   undefined, passes repeated. A library's members load in the order
@@ -796,9 +813,7 @@ lists every COFF group with its address and size) and by experiment:
   a function override's name (`f_$fo$`) nor its default's
   (`f_$fo_default$`). The flags say only whether the symbol's type is a
   function's (2): a label in an assembler's code has none, nor an alias of
-  one. An image whose only addresses are absolute symbols' has a `.reloc`
-  of one block without entries, at page 0. An image with exports is
-  "instrumented" (`__guard_flags` has 0x100)
+  one. An image with exports is "instrumented" (`__guard_flags` has 0x100)
   though none of its objects is: link.exe counts its own `.exp`.
 - **The PDB's types** are those the objects' symbols and inlinee lines
   name, and what those name (the merge's walk from them), as link.exe's.
@@ -845,6 +860,8 @@ lists every COFF group with its address and size) and by experiment:
     directive's exports are only looked for as they are. What a member
     loaded later exports by a directive is not exported.
   - A forwarder loads nothing: its function is only looked up so.
+  - LNK4102 for an export whose exported name is a deleting destructor's
+    (`??_G`, `??_E`).
   - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
     export's own name), as any export needs its symbol: LNK2001 for each
     `.def` or command-line export whose symbol nothing defines, by export
@@ -853,11 +870,9 @@ lists every COFF group with its address and size) and by experiment:
     symbol with an `@` in it (decorated, as link.exe takes it: `g@8`,
     `?f@@YAHXZ`, `@3`) is the export object's reference instead: said
     with the objects' unresolved symbols, after theirs, by name, about the
-    `.exp` by its file name, each followed by link.exe's hint ("  Hint on
-    symbols that are defined and could potentially match:", then the
-    name) when what comes before its first `@` (a C++ name's own name) is
-    defined; then LNK1120 about the image. Those `/FORCE:UNRESOLVED` lets
-    through, exported with address 0.
+    `.exp` by its file name, each with its hint (below); then LNK1120 about
+    the image. Those `/FORCE:UNRESOLVED` lets through, exported with address
+    0.
   - link.exe's exports pass, after every input is loaded (and so after
     the objects' own messages): the `.def` file's messages (LNK1104 if it
     can't be read, LNK1118, its repeats' LNK4197), the command line's
@@ -918,6 +933,14 @@ lists every COFF group with its address and size) and by experiment:
     its forwarder's string; the name pointers are sorted by exported
     name. With no export by name, no name pointers or ordinals and both
     addresses 0.
+- **Hints.** After the last line about an unresolved symbol (with `/FORCE`
+  too), "  Hint on symbols that are defined and could potentially match:"
+  and a line for each external symbol the loaded files' objects define with
+  the same undecorated name (`f`, `f@4`, `?f@@YAHH@Z`, `?f@N@@YAHXZ`), by
+  decorated name. None for a constructor, operator or template (`??`), for
+  `__imp_` names, or for a name that doesn't start as the machine's do
+  (x64's `@f@4`, x86's `f@@4`); nor for an option's or a `.def`'s export
+  said early.
 - **`/NATVIS` files** go in the PDB as link.exe 14.52 puts them
   (`pdb_sources`; rustc passes four):
   - Each is an injected source. `/src/headerblock` is a `SrcHeaderBlock`

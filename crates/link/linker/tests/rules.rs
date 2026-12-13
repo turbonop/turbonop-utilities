@@ -11396,3 +11396,175 @@ fn the_maps_guard_flags_are_link_exes() {
     assert_eq!(flags(&["/GUARD:CF"]), "0000:c0017400");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// After an unresolved symbol's lines, link.exe hints at every symbol
+/// defined under the same undecorated name, by decorated name: not for an
+/// operator or an import.
+#[test]
+fn unresolved_symbols_are_hinted_at() {
+    let dir = scratch("hints");
+    let wanted = ["?f@@YAHXZ", "??0S@@QEAA@XZ", "g@8", "__imp_?f@@YAHXZ"];
+    let mut symbols = vec![Symbol("main", 0, 1, 0x20, 2)];
+    symbols.extend(wanted.map(|name| Symbol(name, 0, 0, 0, 2)));
+    let main = coff(&[code(&[0xC3], &[], false)], &symbols);
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let like = [
+        Symbol("f", 0, 1, 0x20, 2),
+        Symbol("?f@N@@YAHXZ", 0, 1, 0x20, 2),
+        Symbol("?f@@YAHH@Z", 0, 1, 0x20, 2),
+        Symbol("?f@@YAHD@Z", 0, 1, 0x20, 3),
+        Symbol("??0S@@QEAA@H@Z", 0, 1, 0x20, 2),
+        Symbol("g", 0, 1, 0x20, 2),
+    ];
+    let like = coff(&[code(&[0xC3], &[], false)], &like);
+    std::fs::write(dir.join("like.obj"), like).unwrap();
+    let lines = output_lines(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/NOENTRY",
+            "/OPT:NOREF",
+            "main.obj",
+            "like.obj",
+        ],
+    );
+    let lines: Vec<&str> = lines
+        .iter()
+        .map(|l| l.rsplit_once("error ").map_or(l.as_str(), |(_, said)| said))
+        .collect();
+    let hint = "  Hint on symbols that are defined and could potentially match:";
+    let after = |start: &str, n: usize| {
+        let at = lines.iter().position(|l| l.contains(start)).unwrap();
+        lines[at + 1..].iter().take(n).copied().collect::<Vec<_>>()
+    };
+    assert_eq!(
+        after("symbol \"int __cdecl f(void)\" (?f@@YAHXZ)", 4),
+        [
+            hint,
+            "    \"int __cdecl f(int)\" (?f@@YAHH@Z)",
+            "    \"int __cdecl N::f(void)\" (?f@N@@YAHXZ)",
+            "    f",
+        ]
+    );
+    assert_eq!(after("symbol g@8", 2), [hint, "    g"]);
+    for none in [
+        "(??0S@@QEAA@XZ)",
+        "symbol \"__declspec(dllimport) int __cdecl f(void)\" (__imp_?f@@YAHXZ)",
+    ] {
+        assert_ne!(after(none, 1), [hint], "{lines:?}");
+    }
+    assert!(
+        lines.last().unwrap().contains("LNK1120: 4 unresolved"),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A COMDAT is associated with an earlier section; with itself, a later
+/// one or none, LNK1243.
+#[test]
+fn an_associative_comdat_follows_its_parent() {
+    let dir = scratch("associative-order");
+    // (Each object in its own file: an object read stays mapped.)
+    let link = |with: u16| {
+        let mut parent = code(&[0xC3], &[], true);
+        parent.comdat = Some((2, 0));
+        let data = associative(".rdata", 0x4040_0040, &[1, 2, 3, 4], with);
+        let last = code(&[0xC3], &[], false);
+        let object = coff(&[parent, data, last], &[Symbol("f", 0, 1, 0x20, 2)]);
+        let name = format!("a{with}.obj");
+        std::fs::write(dir.join(&name), object).unwrap();
+        output_lines(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY", &name])
+    };
+    assert!(link(1).is_empty());
+    for with in [0, 2, 3, 9] {
+        let lines = link(with);
+        let said = format!(
+            "a{with}.obj : fatal error LNK1243: invalid or corrupt file: COMDAT section 0x2 \
+             associated with following section 0x{with:X}"
+        );
+        assert!(
+            lines.len() == 1 && lines[0].ends_with(&said),
+            "{with}: {lines:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Exporting a deleting destructor is LNK4102, by the name it is exported
+/// under.
+#[test]
+fn an_exported_deleting_destructor_is_warned_of() {
+    let dir = scratch("export-deleting-destructor");
+    let name = "??_GV@@UEAAPEAXI@Z";
+    std::fs::write(dir.join("v.obj"), defining(name)).unwrap();
+    let link = |export: &str| {
+        let option = format!("/EXPORT:{export}");
+        let lines = output_lines(
+            &dir,
+            &["/NODEFAULTLIB", "/DLL", "/NOENTRY", "v.obj", &option],
+        );
+        lines
+            .into_iter()
+            .filter(|l| l.contains("LNK"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        link(name),
+        ["LINK : warning LNK4102: export of deleting destructor \
+          'public: virtual void * __ptr64 __cdecl V::`scalar deleting destructor'(unsigned int) \
+          __ptr64'; image may not run correctly"]
+    );
+    assert!(link(&format!("d={name}")).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ARM64 image that asks to be fixed is refused before anything else is
+/// read; one that doesn't fit at its base, once it is laid out; and a file
+/// that isn't a PDB is not written over.
+#[test]
+fn links_that_cannot_be_made_are_refused() {
+    let dir = scratch("refused");
+    let arm = coff_for(
+        0xAA64,
+        &[code(&[0xC0, 0x03, 0x5F, 0xD6], &[], false)],
+        &[Symbol("f", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("arm.obj"), arm).unwrap();
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    let large = coff(
+        &[code(&[0xC3; 0x1_0000], &[], false)],
+        &[Symbol("f", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("large.obj"), large).unwrap();
+    std::fs::write(dir.join("out.pdb"), "something of the user's").unwrap();
+    let link = |words: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY"];
+        output_lines(&dir, &[&base[..], words].concat())
+    };
+    assert_eq!(
+        link(&["arm.obj", "missing.obj", "/FIXED"]),
+        [
+            "LINK : fatal error LNK1246: '/FIXED' not compatible with 'ARM64' target machine; \
+          link without '/FIXED'"
+        ]
+    );
+    assert!(link(&["one.obj", "/BASE:0xFFFFFFFFFFFF0000"]).is_empty());
+    let lines = link(&["large.obj", "/BASE:0xFFFFFFFFFFFF0000"]);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with(
+        "LINK : fatal error LNK1249: image exceeds maximum extent with base address \
+         FFFFFFFFFFFF0000 and size 0x"
+    ));
+    let lines = link(&["one.obj", "/DEBUG"]);
+    assert!(
+        lines.len() == 1 && lines[0].contains("fatal error LNK1201: error writing to program"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.pdb")).unwrap(),
+        "something of the user's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

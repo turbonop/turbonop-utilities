@@ -436,6 +436,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if !options_base_file && !read_base_file(&mut resolved.config, &mut out.diagnostics) {
         return out;
     }
+    // (A file of the PDB's name that is something else isn't written over.)
+    let pdb_path = crate::pdb::pdb_path(&resolved, &path);
+    if resolved.config.debug != crate::config::Debug::None && !crate::pdb::may_write_over(&pdb_path)
+    {
+        out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
+        return out;
+    }
     // `/SUBSYSTEM`'s version too low: LNK4010, the default assumed.
     if let Some(m) = resolved.config.settle_subsystem_version() {
         out.diagnostics.push(LinkError::warning(4010, m));
@@ -451,53 +458,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if merges.fatal {
         return out;
     }
-    // The image's base, as link.exe checks it: below 4 GB for a 64-bit
-    // image that can be above it, LNK4281; not on 64 KB, LNK1224. (And
-    // before it, x86's `/HIGHENTROPYVA`, or `:NO`: LNK1246.)
-    {
-        let c = &resolved.config;
-        if c.target_machine().is_x86() && c.high_entropy_va.is_some() {
-            out.diagnostics.push(LinkError {
-                code: 1246,
-                message: "'/HIGHENTROPYVA' not compatible with 'x86' target machine; link without '/HIGHENTROPYVA'".to_owned(),
-                warning: false,
-                source: None,
-            });
-            return out;
-        }
-        let base = crate::write::image_base(c);
-        let x64 = c.machine.is_none_or(|m| m == crate::config::Machine::X64);
-        // (`/SAFESEH` is x86's: on x64, LNK1246, the link ends.)
-        if x64 && c.safe_seh == Some(true) {
-            out.diagnostics.push(LinkError {
-                code: 1246,
-                message:
-                    "'/SAFESEH' not compatible with 'x64' target machine; link without '/SAFESEH'"
-                        .to_owned(),
-                warning: false,
-                source: None,
-            });
-            return out;
-        }
-        if x64 && c.large_address_aware.unwrap_or(true) && base < 1 << 32 {
-            out.diagnostics.push(LinkError {
-                code: 4281,
-                message: format!(
-                    "undesirable base address 0x{base:X} for x64 image; set base address above 4GB for best ASLR optimization"
-                ),
-                warning: true,
-                source: None,
-            });
-        }
-        if !base.is_multiple_of(0x1_0000) {
-            out.diagnostics.push(LinkError {
-                code: 1224,
-                message: format!("invalid image base 0x{base:X}"),
-                warning: false,
-                source: None,
-            });
-            return out;
-        }
+    // The image's base, as link.exe checks it.
+    let said = crate::base_address::check(&mut resolved.config);
+    let refused = said.last().is_some_and(|e| !e.warning);
+    out.diagnostics.extend(said);
+    if refused {
+        return out;
     }
     // `/ALIGN` below a section's alignment: link.exe's LNK1164 about the
     // first such section in the image, by the inputs' order (its number in
@@ -710,7 +676,6 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     } else {
         Vec::new()
     };
-    let pdb_path = crate::pdb::pdb_path(&resolved, &path);
     // (The incremental layout's state: its one file, `<out>.ilk`, mapped.)
     let state_file = resolved
         .config
@@ -952,6 +917,10 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         drop(image);
         (layout, written, pdb, ilk, map_body)
     });
+    if let Some(e) = crate::base_address::check_extent(&resolved.config, layout.image_size) {
+        out.diagnostics.push(e);
+        return out;
+    }
     // A .CRT section in the image (not merged into .rdata, as the CRT's
     // directives merge it): LNK4210, about each object in it, in the
     // order of its contributions (its groups by name), as link.exe's.
@@ -1457,16 +1426,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     }
                 };
                 lap("PDB written: the file", &mut out);
-                if let Err(e) = result {
-                    out.diagnostics.push(LinkError {
-                        code: 1201,
-                        message: format!(
-                            "error writing to program database '{}': {e}",
-                            pdb_path.display()
-                        ),
-                        warning: false,
-                        source: None,
-                    });
+                if result.is_err() {
+                    out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
                 } else if let Err(e) = crate::stripped::write(&resolved.config, &pdb_path) {
                     out.diagnostics.push(e);
                 }

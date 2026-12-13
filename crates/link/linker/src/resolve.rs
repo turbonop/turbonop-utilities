@@ -37,6 +37,7 @@ struct Members {
     hits: Vec<(u32, u64)>,
     upto: usize,
 }
+mod hints;
 mod wanted;
 
 use std::path::{Path, PathBuf};
@@ -2956,6 +2957,18 @@ pub fn resolve_with(
             })
             .and_then(crate::config::Machine::of_coff);
     }
+    // (Where link.exe refuses an option the machine rules out: once the
+    // first object says the machine, before the inputs after it.)
+    let first_object = read
+        .iter()
+        .find(|r| !matches!(r, Ok((_, Input::Library(_) | Input::Resources(_)))));
+    if matches!(first_object, Some(Ok(_)))
+        && let Some(refused) = crate::base_address::refused_option(&l.config)
+    {
+        errors.append(&mut l.errors);
+        errors.push(refused);
+        return None;
+    }
     let image_base = l.intern_symbol(b"__ImageBase");
     l.globals[image_base as usize].def = Def::Synthetic(Synthetic::ImageBase);
     let volatile = l.intern_symbol(b"__volatile_metadata");
@@ -3448,6 +3461,17 @@ pub fn resolve_with(
         .map(|&g| g as usize)
         .chain((0..l.globals.len()).filter(|&i| !wanted.contains(&crate::n32(i))))
         .collect();
+    // (Each symbol's hint, after its lines.)
+    let hints = hints::Hints::of(
+        &l,
+        l.globals
+            .iter()
+            .enumerate()
+            .filter(|&(i, g)| reported(i, g))
+            .map(|(_, g)| g.name)
+            .chain(late.iter().map(|symbol| symbol.as_bytes())),
+    );
+    let mut hint_lines = 0;
     let mut also: Map<u32, Vec<u32>> = Map::default();
     // (Those lines: LNK1120 counts symbols.)
     let mut also_lines = 0;
@@ -3493,6 +3517,11 @@ pub fn resolve_with(
             } else {
                 LinkError::error(code, message)
             };
+            let mut hint = |unresolved: &mut Vec<LinkError>| {
+                let hint = hints.lines(g.name);
+                hint_lines += hint.len();
+                unresolved.extend(hint);
+            };
             match export_from.get(g.name).copied() {
                 // (Said above.)
                 Some(ExportFrom::Options | ExportFrom::Def)
@@ -3504,6 +3533,7 @@ pub fn resolve_with(
                 Some(ExportFrom::Directive) => {
                     e.source.clone_from(&exp_name);
                     unresolved.push(e);
+                    hint(&mut unresolved);
                     continue;
                 }
                 _ => {}
@@ -3535,6 +3565,7 @@ pub fn resolve_with(
                     }
                     also_lines += referrers.len() - 1;
                 }
+                hint(&mut unresolved);
                 continue;
             }
             if let Some(f) = l.files.get(g.referenced_by as usize)
@@ -3550,6 +3581,7 @@ pub fn resolve_with(
                 unresolved.push(lnk2001().about(&l.files[k as usize].name));
                 also_lines += 1;
             }
+            hint(&mut unresolved);
         }
     }
     // (The exports' first, alone: the link ends there.)
@@ -3596,8 +3628,7 @@ pub fn resolve_with(
     let creating_library_at = l.errors.len();
     // The export object's references, after the objects' (as link.exe
     // loads it after them), by name: each about it, by its file's name,
-    // with link.exe's hint of what is defined and could be meant (the
-    // name before its `@`, or a C++ name's own).
+    // with link.exe's hint of what is defined and could be meant.
     late.sort_unstable();
     late.dedup();
     let exp_file = l
@@ -3619,20 +3650,11 @@ pub fn resolve_with(
         };
         e.source.clone_from(&exp_file);
         unresolved.push(e);
-        let defined = |n: &str| {
-            l.names
-                .get(n.as_bytes())
-                .is_some_and(|g| l.globals[g as usize].def != Def::Undefined)
-        };
-        if let Some(hint) = undecorated_hint(symbol).filter(|h| defined(h)) {
-            unresolved.push(LinkError::note(
-                "  Hint on symbols that are defined and could potentially match:".to_owned(),
-            ));
-            unresolved.push(LinkError::note(format!("    {hint}")));
-            also_lines += 2;
-        }
+        let hint = hints.lines(symbol.as_bytes());
+        hint_lines += hint.len();
+        unresolved.extend(hint);
     }
-    let unresolved_count = unresolved.len() - also_lines;
+    let unresolved_count = unresolved.len() - also_lines - hint_lines;
     l.errors.append(&mut unresolved);
     // A default library that is disallowed: LNK4098, about the object that
     // says so if it came first, else the link's.
@@ -3967,18 +3989,23 @@ pub fn undecorated(name: &[u8], x86: bool) -> &[u8] {
 
 /// A symbol as link.exe's messages name it: a C++ (Microsoft-decorated)
 /// name as undname shows it (without `__ptr64`), quoted, then as decorated (`"int __cdecl
-/// f(int)" (?f@@YAHH@Z)`); any other as it is.
+/// f(int)" (?f@@YAHH@Z)`), one imported with `__declspec(dllimport)`
+/// before it; any other as it is.
 pub fn shown_symbol(name: &str) -> String {
-    if name.starts_with('?') {
+    let (import, decorated) = match name.strip_prefix("__imp_") {
+        Some(imported) => ("__declspec(dllimport) ", imported),
+        None => ("", name),
+    };
+    if decorated.starts_with('?') {
         thread_local! {
             static DEMANGLER: std::cell::RefCell<turbonop_demangle::Demangler> =
                 std::cell::RefCell::new(turbonop_demangle::Demangler::new());
         }
         if let Some(d) = DEMANGLER.with(|d| {
             d.borrow_mut()
-                .demangle(name, turbonop_demangle::msvc::flags::NO_PTR64)
+                .demangle(decorated, turbonop_demangle::msvc::flags::NO_PTR64)
         }) {
-            return format!("\"{d}\" ({name})");
+            return format!("\"{import}{d}\" ({name})");
         }
     }
     name.to_owned()
@@ -4016,13 +4043,4 @@ fn leave_empty_image(config: &crate::config::Config) {
     if let Some(path) = &config.out {
         let _ = std::fs::write(path, []);
     }
-}
-
-/// What link.exe hints a decorated name unresolved could mean: the name
-/// before its first `@` (`g@8`: `g`; none for `@f@4`), or a C++ name's
-/// own (`?f@@YAHXZ`: `f`).
-fn undecorated_hint(symbol: &str) -> Option<&str> {
-    let name = symbol.strip_prefix('?').unwrap_or(symbol);
-    let base = name.split('@').next()?;
-    (!base.is_empty() && base != symbol).then_some(base)
 }

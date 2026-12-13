@@ -58,6 +58,38 @@ fn library_manager(rest: &[String]) -> i32 {
     }
 }
 
+/// The words of the command line, or the exit code once the one that isn't
+/// valid Unicode has been said.
+fn command_line() -> Result<Vec<String>, i32> {
+    std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().map_err(|a| not_unicode("argument", &a)))
+        .collect()
+}
+
+/// The environment variable `name`, if it is set.
+fn environment(name: &str) -> Result<Option<String>, i32> {
+    std::env::var_os(name)
+        .map(|v| {
+            v.into_string()
+                .map_err(|_| not_unicode("variable", name.as_ref()))
+        })
+        .transpose()
+}
+
+/// Says that the `kind` called `name` isn't valid Unicode: the exit code.
+fn not_unicode(kind: &str, name: &std::ffi::OsStr) -> i32 {
+    say(&error(
+        0,
+        false,
+        format!(
+            "the {kind} '{}' isn't valid Unicode",
+            name.to_string_lossy()
+        ),
+    ));
+    1
+}
+
 /// The link (or `/LIB`) of `argv`, and its exit code.
 fn run(argv: Vec<String>) -> i32 {
     let option = |a: &str, name: &str| {
@@ -71,8 +103,10 @@ fn run(argv: Vec<String>) -> i32 {
         turbonop_linker::say(USAGE);
         return 0;
     }
-    let link = std::env::var("LINK").ok();
-    let link_after = std::env::var("_LINK_").ok();
+    let (link, link_after) = match (environment("LINK"), environment("_LINK_")) {
+        (Ok(link), Ok(after)) => (link, after),
+        (Err(code), _) | (_, Err(code)) => return code,
+    };
     let written = match args::command_words(argv, link.as_deref(), link_after.as_deref(), &|p| {
         std::fs::read(p)
     }) {
@@ -204,9 +238,13 @@ fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
     let _ = turbonop_linker::GIVE_BACK_FREED.set(turbonop_global_alloc::give_back_freed);
-    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv = match command_line() {
+        Ok(argv) => argv,
+        Err(code) => std::process::exit(code),
+    };
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);
+        end_with_parent();
         let code = run(argv);
         // (The sign to the parent, last on each: its output is all written.)
         let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
@@ -218,6 +256,16 @@ fn main() -> ExitCode {
         std::process::exit(code);
     }
     std::process::exit(run(argv));
+}
+
+/// Ends this worker when its parent ends before it does (a build stopped):
+/// the link would go on, and write over the next one's files. The parent
+/// holds the other end of the worker's input, and writes nothing to it.
+fn end_with_parent() {
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(1);
+    });
 }
 
 /// Whether `/TURBONOP:in-process` is asked for: on the command line, or in
@@ -245,11 +293,13 @@ fn in_worker() -> Option<i32> {
     let mut child = std::process::Command::new(exe)
         .arg(WORKER)
         .args(std::env::args_os().skip(1))
-        .stdin(std::process::Stdio::inherit())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
+    // (Held to the end: see [`end_with_parent`].)
+    let _alive = child.stdin.take();
     let out = child.stdout.take()?;
     let err = child.stderr.take()?;
     // Each stream's lines passed on until the worker's sign: its code.

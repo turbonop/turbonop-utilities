@@ -38,7 +38,11 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
 
         token: 0,
     };
-    let bytes: &'static [u8] = Box::leak(turbonop_linker::ltcg::stand_in(&il).into_boxed_slice());
+    let bytes: &'static [u8] = Box::leak(
+        turbonop_linker::ltcg::stand_in(&il)
+            .unwrap()
+            .into_boxed_slice(),
+    );
     let object = Object::parse(bytes).expect("a valid COFF object");
     let find = |n: &str| {
         object
@@ -243,7 +247,9 @@ impl Ltcg for FakeBackEnd {
             token: 0,
         };
         Ok(Box::leak(
-            turbonop_linker::ltcg::stand_in(&il).into_boxed_slice(),
+            turbonop_linker::ltcg::stand_in(&il)
+                .unwrap()
+                .into_boxed_slice(),
         ))
     }
 
@@ -387,7 +393,9 @@ impl Ltcg for OneFunction {
             token: 0,
         };
         Ok(Box::leak(
-            turbonop_linker::ltcg::stand_in(&il).into_boxed_slice(),
+            turbonop_linker::ltcg::stand_in(&il)
+                .unwrap()
+                .into_boxed_slice(),
         ))
     }
 

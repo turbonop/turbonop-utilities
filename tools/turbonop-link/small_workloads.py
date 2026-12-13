@@ -69,6 +69,11 @@ def developer_environment(studio, target):
 def main():
     studio, directory, file = sys.argv[1:]
     directory = os.path.abspath(directory)
+    # (Read before the directory is emptied: it may be in it.)
+    made = {"work": os.path.join(directory, "work"), "workloads": []}
+    if os.path.exists(file):
+        with open(file, encoding="utf-8") as f:
+            made = json.load(f)
     if os.path.isdir(directory):
         shutil.rmtree(directory)
     workloads = []
@@ -110,10 +115,6 @@ def main():
         if name == "x64-c":  # What every link costs, however small.
             w.update(gates=["identity", "performance"], pairs=20, repeat=20)
         workloads.append(w)
-    made = {"work": os.path.join(directory, "work"), "workloads": []}
-    if os.path.exists(file):
-        with open(file, encoding="utf-8") as f:
-            made = json.load(f)
     names = {p[0] for p in PROGRAMS}
     made["workloads"] = workloads + [w for w in made["workloads"] if w["name"] not in names]
     with open(file, "w", encoding="utf-8") as f:

@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK015";
+const MAGIC: &[u8; 8] = b"TNILK016";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -433,6 +433,9 @@ pub struct State {
     /// inputs, in order (`Config::inputs`).
     pub command: Id,
     pub command_inputs: Vec<String>,
+    /// The `/ORDER` file's contents' hash (see `Config::order_contents`):
+    /// with another, the contributions' places aren't kept.
+    pub order: Id,
     /// The objects on the command line (not libraries' members), and the
     /// other files the link read (libraries, resource files: if one changes,
     /// a relink can't be a patch): each one's path and its file's stamp, if
@@ -1367,6 +1370,7 @@ pub fn state(
         link: 0,
         command: r.config.command,
         command_inputs: r.config.inputs.clone(),
+        order: r.config.order_contents,
         inputs,
         libraries,
         layouts,
@@ -1616,6 +1620,13 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
             p.fall_back.push(why);
         }
     };
+    if r.config.order_contents != last.order {
+        fall_back(
+            "the /ORDER file changed".to_owned(),
+            "order".to_owned(),
+            &mut p,
+        );
+    }
     let sections: Vec<(&[u8], u32)> = l
         .sections
         .iter()
@@ -2530,6 +2541,7 @@ pub fn encode(s: &State) -> Vec<u8> {
     for i in &s.command_inputs {
         bytes(&mut out, i.as_bytes());
     }
+    out.extend_from_slice(&s.order.to_le_bytes());
     let stamped = |out: &mut Vec<u8>, st: Option<Stamp>| {
         out.push(u8::from(st.is_some()));
         for v in st.unwrap_or_default() {
@@ -4286,6 +4298,7 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         s.command_inputs
             .push(String::from_utf8(r.bytes()?.to_vec()).ok()?);
     }
+    s.order = r.u128()?;
     let stamped = |r: &mut Reader<'_>| -> Option<Option<Stamp>> {
         let (&flag, rest) = r.data.split_first()?;
         r.data = rest;
@@ -4767,6 +4780,7 @@ mod tests {
         s.shapes = vec![(1, 15), (3, 16)];
         s.command = 99;
         s.command_inputs = vec!["a.obj".to_owned(), "x.lib".to_owned()];
+        s.order = 17;
         s.inputs = vec![
             ("a.obj".to_owned(), Some([1, 2, 3, 4])),
             ("b.obj".to_owned(), None),

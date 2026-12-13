@@ -3878,6 +3878,233 @@ fn a_default_library_is_an_input_of_its_file_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What the output and the files beside it are named without `/OUT`, as
+/// link.exe 14.52 names them: for the first input that isn't a library
+/// (with libraries alone, LNK1159); a `.def` file's `LIBRARY` names the
+/// image and the map, not the others.
+#[test]
+fn outputs_are_named_for_the_first_object() {
+    let dir = scratch("output-names");
+    write_all(
+        &dir,
+        &[
+            ("a.obj", defining("f")),
+            ("k.lib", archive(&[("g.obj", defining("g"), &["g"])])),
+            ("named.def", b"LIBRARY other\r\nEXPORTS f\r\n".to_vec()),
+        ],
+    );
+    let path = |n: &str| dir.join(n).display().to_string();
+    // The errors, and the files made. (In a process of its own, whose
+    // directory is `dir`: the names are in the current one.)
+    let link = |words: &[&str]| -> (Vec<u32>, Vec<String>) {
+        let before = files_of(&dir);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_link_in_its_directory",
+                "--ignored",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env("TURBONOP_RULES_WORDS", words.join("\n"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout).into_owned();
+        let codes = said
+            .lines()
+            .find_map(|l| l.split_once("codes=").map(|c| c.1))
+            .unwrap_or_else(|| panic!("{said}"))
+            .split_whitespace()
+            .map(|c| c.parse().unwrap())
+            .collect();
+        let mut made = files_of(&dir);
+        made.retain(|f| !before.contains(f));
+        for f in &made {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        (codes, made)
+    };
+    let library = std::fs::read(path("k.lib")).unwrap();
+    for (words, codes, made) in [
+        (
+            &["k.lib", "a.obj", "/EXPORT:f", "/DEBUG", "/MAP"][..],
+            &[][..],
+            &["a.dll", "a.exp", "a.lib", "a.map", "a.pdb"][..],
+        ),
+        (
+            &["a.obj", "/DEF:named.def", "/DEBUG", "/MAP"],
+            &[],
+            &["a.exp", "a.lib", "a.pdb", "other.dll", "other.map"],
+        ),
+        (
+            &["a.obj", "/DEF:named.def", "/OUT:x.dll"],
+            &[],
+            &["x.dll", "x.exp", "x.lib"],
+        ),
+        (&["k.lib", "/DEF:named.def"], &[1159], &[]),
+        // (An image that failed there is left, empty, if `/OUT` names it.)
+        (&["a.obj", "/EXPORT:h"], &[2001, 1120], &[]),
+        (
+            &["a.obj", "/EXPORT:h", "/OUT:x.dll"],
+            &[2001, 1120],
+            &["x.dll"],
+        ),
+    ] {
+        let (c, m) = link(words);
+        assert_eq!(
+            (&c[..], &m[..]),
+            (
+                codes,
+                &made.iter().map(|&m| m.to_owned()).collect::<Vec<_>>()[..]
+            ),
+            "{words:?}"
+        );
+    }
+    assert_eq!(std::fs::read(path("k.lib")).unwrap(), library);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The names of the files in `dir`, sorted.
+fn files_of(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    files
+}
+
+/// A DLL linked from the current directory, its command line
+/// `TURBONOP_RULES_WORDS` (one word a line), for
+/// [`outputs_are_named_for_the_first_object`]: the errors' codes, printed.
+#[test]
+#[ignore = "a test's link in a process of its own"]
+fn a_link_in_its_directory() {
+    let Ok(words) = std::env::var("TURBONOP_RULES_WORDS") else {
+        return;
+    };
+    let argv = ["/DLL", "/NOENTRY", "/NODEFAULTLIB"]
+        .into_iter()
+        .chain(words.lines())
+        .map(str::to_owned);
+    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+    let outcome = link::link(config::parse(&words, &mut Vec::new()));
+    let codes: Vec<String> = outcome
+        .diagnostics
+        .iter()
+        .filter(|d| !d.warning && d.code != u32::MAX)
+        .map(|d| d.code.to_string())
+        .collect();
+    println!("codes={}", codes.join(" "));
+}
+
+/// Default libraries as link.exe 14.52 searches them: the command line's
+/// before the objects', each opened only when the search comes to it with a
+/// name still undefined (a missing one, or a file that isn't a library, is
+/// nothing until then, and the link ends at the first), and none a
+/// `/NODEFAULTLIB` rules out, though a later object says so.
+#[test]
+fn default_libraries_are_searched_as_link_exe_does() {
+    let dir = scratch("default-libraries");
+    let directives: [(&str, &str); 8] = [
+        ("a", " /DEFAULTLIB:liba"),
+        ("b", " /DEFAULTLIB:libb"),
+        ("b_none", " /DEFAULTLIB:libb /DEFAULTLIB:none"),
+        ("none_b", " /DEFAULTLIB:none /DEFAULTLIB:libb"),
+        ("not", " /DEFAULTLIB:notone"),
+        ("no_a", " /NODEFAULTLIB:liba"),
+        ("no", " /NODEFAULTLIB"),
+        ("dis", " /DISALLOWLIB:none"),
+    ];
+    for (name, said) in directives {
+        std::fs::write(dir.join(format!("{name}.obj")), with_directives(name, said)).unwrap();
+    }
+    // (`x`, told apart by what it returns.)
+    let x = |byte: u8| object(&[0xB0, byte, 0xC3], &[], &[Sym("x", 1)]);
+    write_all(
+        &dir,
+        &[
+            ("start.obj", taking(&["x"])),
+            ("nothing.obj", defining("start")),
+            ("liba.lib", archive(&[("xa.obj", x(b'a'), &["x"])])),
+            ("libb.lib", archive(&[("xb.obj", x(b'b'), &["x"])])),
+            ("notone.lib", b"not a library".to_vec()),
+        ],
+    );
+    let at = format!("/LIBPATH:{}", dir.display());
+    // Which library's `x` the image has, or the errors.
+    let link = |words: &[&str]| -> Result<char, Vec<u32>> {
+        let mut all = vec!["/ENTRY:start", "/SUBSYSTEM:CONSOLE", at.as_str()];
+        all.extend_from_slice(words);
+        let image = run(&dir, &all)?;
+        let has = |byte| image.windows(3).any(|w| w == [0xB0, byte, 0xC3]);
+        Ok(match (has(b'a'), has(b'b')) {
+            (true, false) => 'a',
+            (false, true) => 'b',
+            (false, false) => '-',
+            (true, true) => '2',
+        })
+    };
+    // (In another case than the object's, where a file's name allows it.)
+    let libb = if cfg!(windows) {
+        "/DEFAULTLIB:LIBB.lib"
+    } else {
+        "/DEFAULTLIB:libb.lib"
+    };
+    for (words, want) in [
+        // The command line's first, though an object names another.
+        (&["start.obj", "b.obj", "/DEFAULTLIB:liba"][..], Ok('a')),
+        (&["start.obj", "a.obj", "b.obj", libb], Ok('b')),
+        (&["start.obj", "a.obj", "b.obj"], Ok('a')),
+        // A missing one: only if it is come to.
+        (&["nothing.obj", "none_b.obj"], Ok('-')),
+        (&["nothing.obj", "/DEFAULTLIB:none"], Ok('-')),
+        (&["nothing.obj", "not.obj"], Ok('-')),
+        (&["start.obj", "b_none.obj"], Ok('b')),
+        (&["start.obj", "none_b.obj"], Err(vec![1104])),
+        (&["start.obj", "b.obj", "/DEFAULTLIB:none"], Err(vec![1104])),
+        (&["start.obj", "not.obj"], Err(vec![1136])),
+        (&["start.obj", "b_none.obj", "/INCLUDE:y"], Err(vec![1104])),
+        // (But one disallowed before it is named is opened there.)
+        (&["start.obj", "dis.obj", "b_none.obj"], Err(vec![1104])),
+        (&["start.obj", "b_none.obj", "dis.obj"], Ok('b')),
+        // Ruled out, before or after it is named.
+        (&["start.obj", "a.obj", "no_a.obj", "b.obj"], Ok('b')),
+        (&["start.obj", "no_a.obj", "a.obj", "b.obj"], Ok('b')),
+        (
+            &["start.obj", "no_a.obj", "b.obj", "/DEFAULTLIB:liba"],
+            Ok('b'),
+        ),
+        (&["start.obj", "a.obj", "no.obj"], Err(vec![2019, 1120])),
+        (
+            &["start.obj", "none_b.obj", "no.obj"],
+            Err(vec![2019, 1120]),
+        ),
+        // An input that can't be opened ends the link: the first alone.
+        (
+            &["m1.obj", "start.obj", "m2.obj", "none_b.obj"],
+            Err(vec![1181]),
+        ),
+    ] {
+        assert_eq!(link(words), want, "{words:?}");
+    }
+    let missing = link_outcome(
+        &dir,
+        &[
+            "/ENTRY:start",
+            "/SUBSYSTEM:CONSOLE",
+            "start.obj",
+            "none_b.obj",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        missing.diagnostics[0].line(),
+        "LINK : fatal error LNK1104: cannot open file 'none.lib'"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `SECREL7`: the byte (signed) plus the target's offset in its section,
 /// which must fit in 7 bits (LNK2014, the link failing); `SREL32`: left as
 /// it is. (As link.exe 14.52 applies them.)
@@ -4528,6 +4755,41 @@ fn a_type_server_is_mapped_to_its_copy() {
     );
     // (The environment first: the directory may stay, its inputs mapped.)
     std::fs::remove_file(case.join("env.setting")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A repro case of an incremental relink has its objects' type servers,
+/// though the relink could copy their modules from the last PDB.
+#[cfg(windows)]
+#[test]
+fn a_relinks_repro_case_has_its_type_servers() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff");
+    let dir = scratch("repro-relink");
+    let case = dir.join("case");
+    std::fs::create_dir_all(&case).unwrap();
+    for name in ["objects-zi.obj", "objects-zi.pdb"] {
+        std::fs::copy(testdata.join(name), dir.join(name)).unwrap();
+    }
+    let mut words: Vec<String> = [
+        "/DLL",
+        "/NOENTRY",
+        "/NODEFAULTLIB",
+        "/FORCE:UNRESOLVED",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "objects-zi.obj",
+    ]
+    .map(str::to_owned)
+    .into();
+    words.push(format!("/OUT:{}", dir.join("x.dll").display()));
+    let outcome = link_outcome(&dir, &words);
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    words.push(format!("/LINKREPRO:{}", case.display()));
+    let outcome = link_outcome(&dir, &words);
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    let copied = case.join("objects-zi.pdb").is_file();
+    std::fs::remove_file(case.join("env.setting")).unwrap();
+    assert!(copied, "{:?}", outcome.messages);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6030,6 +6292,172 @@ fn link_in_a_process_of_its_own() {
     println!("patch={patch} errors={errors:?}");
 }
 
+/// Links `words` in `dir` in a process of its own, without errors: whether
+/// a patch relink did it.
+fn patched_apart(dir: &Path, words: &[&str]) -> bool {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "link_in_a_process_of_its_own",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("TURBONOP_RULES_DIR", dir)
+        .env("TURBONOP_RULES_WORDS", words.join("\n"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(said.contains("errors=[]"), "{said}");
+    said.contains("patch=true")
+}
+
+/// A file an option names (`/ORDER`'s, `/STUB`'s, `/BASE:@`'s) that changed
+/// makes the relink a full one, which takes the new file: its stub, its
+/// base, and its order (which the last layout, kept, wouldn't have). With
+/// the files as they were, a changed object is patched in.
+#[test]
+fn a_relink_takes_the_files_options_name() {
+    let dir = scratch("named-files");
+    let at = |n: &str| std::path::absolute(dir.join(n)).unwrap();
+    let options = [
+        format!("/ORDER:@{}", at("order.txt").display()),
+        format!("/STUB:{}", at("stub.exe").display()),
+        format!("/BASE:@{},me", at("bases.txt").display()),
+    ];
+    let mut words = vec![
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/OPT:NOREF",
+        "/TURBONOP:incremental",
+    ];
+    words.extend(options.iter().map(String::as_str));
+    words.push("main.obj");
+    let stub = |fill: u8| {
+        let mut b = vec![fill; 0x80];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x18] = 0x40;
+        b
+    };
+    for (what, fill, order, stub_fill, base, patched) in [
+        ("the first link", 1u8, "f g", 1u8, "0x180000000", false),
+        ("an object changed", 2, "f g", 1, "0x180000000", true),
+        ("the order changed", 2, "g f", 1, "0x180000000", false),
+        ("an object changed", 3, "g f", 1, "0x180000000", true),
+        ("the stub changed", 3, "g f", 2, "0x180000000", false),
+        ("an object changed", 4, "g f", 2, "0x180000000", true),
+        ("the base changed", 4, "g f", 2, "0x190000000", false),
+    ] {
+        // (main, f and g, each told by its first bytes.)
+        let body = |name: u8| code(&[0xB0, name, 0xB0, fill, 0xC3], &[], true);
+        let mut main = [body(0), body(b'f'), body(b'g')];
+        main[0].comdat = None;
+        let symbols = [
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("f", 0, 2, 0x20, 2),
+            Symbol("g", 0, 3, 0x20, 2),
+        ];
+        std::fs::write(dir.join("main.obj"), coff(&main, &symbols)).unwrap();
+        std::fs::write(dir.join("order.txt"), order.replace(' ', "\r\n")).unwrap();
+        std::fs::write(dir.join("stub.exe"), stub(stub_fill)).unwrap();
+        std::fs::write(dir.join("bases.txt"), format!("me {base} 0x10000000\r\n")).unwrap();
+        assert_eq!(patched_apart(&dir, &words), patched, "{what}: patched");
+
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let place = |name: u8| {
+            let wanted = [0xB0, name, 0xB0, fill, 0xC3];
+            let mut found = image.windows(5).enumerate().filter(|w| w.1 == wanted);
+            let at = found.next().expect("the function, as it is now").0;
+            assert!(found.next().is_none());
+            at
+        };
+        assert_eq!(
+            place(b'f') < place(b'g'),
+            order == "f g",
+            "{what}: the functions' order"
+        );
+        assert_eq!(image[0x7F], stub_fill, "{what}: the stub");
+        let pe = u32_at(&image, 0x3C) as usize;
+        assert_eq!(
+            format!(
+                "{:#x}",
+                u64::from_le_bytes(image[pe + 48..pe + 56].try_into().unwrap())
+            ),
+            base,
+            "{what}: the base"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With `/MAP` no relink is a patch, which writes no map: the map is the
+/// image's, each time.
+#[test]
+fn a_relink_writes_its_map() {
+    let dir = scratch("map-relink");
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "/MAP",
+        "main.obj",
+    ];
+    for fill in [1u8, 2] {
+        let main = [code(&[0xB0, fill, 0xC3], &[], false)];
+        std::fs::write(
+            dir.join("main.obj"),
+            coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(dir.join("out.map"));
+        assert!(!patched_apart(&dir, &words), "patched");
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        assert!(map.contains(" main "), "{map}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image made native by an object's directive has its checksum, after a
+/// relink too.
+#[test]
+fn a_native_images_relink_has_its_checksum() {
+    let dir = scratch("native-relink");
+    std::fs::write(
+        dir.join("says.obj"),
+        with_directives("says", " /SUBSYSTEM:NATIVE "),
+    )
+    .unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "main.obj",
+        "says.obj",
+    ];
+    for fill in [1u8, 2] {
+        let main = [code(&[0xB0, fill, 0xC3], &[], false)];
+        std::fs::write(
+            dir.join("main.obj"),
+            coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        )
+        .unwrap();
+        patched_apart(&dir, &words);
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let at = turbonop_linker::write::checksum_offset(&image);
+        assert_eq!(u16_at(&image, at + 4), 1, "a native image");
+        assert_eq!(
+            u32_at(&image, at),
+            turbonop_linker::write::checksum(&image),
+            "link {fill}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An incremental link keeps the imports apart, in `.idata`: one section,
 /// with the import library's characteristics (its null descriptor's, read
 /// and write), the directory's null entry right after the DLLs' (it once
@@ -6330,23 +6758,7 @@ fn a_patch_keeps_the_natvis_files() {
         )
         .unwrap();
         std::fs::write(&natvis, text).unwrap();
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "link_in_a_process_of_its_own",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("TURBONOP_RULES_DIR", &dir)
-            .env("TURBONOP_RULES_WORDS", words.join("\n"))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&child.stdout);
-        assert!(said.contains("errors=[]"), "{said}");
-        assert!(
-            said.contains(&format!("patch={patched}")),
-            "a patch relink: {said}"
-        );
+        assert_eq!(patched_apart(&dir, &words), patched, "a patch relink");
         let (sources, checksums) = injected_sources(&dir.join("out.pdb"));
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].4, text, "the file's bytes");

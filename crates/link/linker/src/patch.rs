@@ -1574,6 +1574,9 @@ pub fn relink(
         stable_id, stamp, stamp_of, types_hash,
     };
     use std::io::{Read as _, Seek, SeekFrom, Write};
+    if config.map.is_some() {
+        return Err("a map, which a patch doesn't write".to_owned());
+    }
     let path_of = |p: &str| std::path::PathBuf::from(p);
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {

@@ -126,7 +126,9 @@ overflow section. Whether the loader writes slots outside the IAT data
 directory's range, in a read-only section, needs testing.
 
 **Falling back.** A full link when:
-- an option, a library list or the entry point changed;
+- an option, a file an option names (`/ORDER`, `/STUB`, `/BASE:@`,
+  `/MANIFESTINPUT`, `/NATVIS`), a library list or the entry point changed;
+- a map is asked for (`/MAP`), which a patch doesn't write;
 - the `.CRT$X*` initializer arrays or the TLS template must grow beyond
   their slack (each must stay one range between its markers, and they
   rarely grow). (An object's piece of an initializer array that shrinks,

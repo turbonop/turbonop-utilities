@@ -331,11 +331,32 @@ pub struct Global {
     pub follows_leader: bool,
 }
 
+/// A default library that can't be opened, or isn't a library: an error
+/// only once the search comes to it with a name still undefined.
+struct Unopened {
+    /// Its name's stem ([`lib_stem`]).
+    stem: String,
+    /// Its place among the default libraries ([`Library::order`]).
+    order: u32,
+    error: LinkError,
+}
+
+/// What the search comes to: a library, or where one would be (each by its
+/// index).
+#[derive(Clone, Copy)]
+enum Searched {
+    Library(usize),
+    Unopened(usize),
+}
+
 /// A library being searched.
 struct Library {
     /// A default library (`/DEFAULTLIB`), searched after the command
-    /// line's.
-    default: bool,
+    /// line's: its name's stem ([`lib_stem`]).
+    default: Option<String>,
+    /// A default library's name as given, for a repro case: noted once the
+    /// search comes to it, as link.exe opens it only then.
+    unread: Option<String>,
     /// Its place in the search, among its kind (the command line's or the
     /// default libraries): when it was added, or when the command line
     /// named it (a default library the command line names later is the
@@ -607,6 +628,8 @@ struct Linker {
     library_paths: Set<String>,
     /// The next library's place in the search (see [`Library`]).
     next_library_order: u32,
+    /// The default libraries that couldn't be opened.
+    unopened: Vec<Unopened>,
     /// Each `/WHOLEARCHIVE:lib`'s library, once an input is it (see
     /// [`Loader::whole`]): its index in `libraries`.
     whole_taken: Vec<Option<usize>>,
@@ -673,9 +696,8 @@ struct Linker {
     /// from (skipped, as link.exe skips them: LNK4272 once the link's
     /// errors are said), with the member's machine; in order.
     wrong_machine: Vec<(u32, turbonop_coff::Machine)>,
-    /// /DISALLOWLIB's libraries: the name's stem (lower case, no `.lib`),
-    /// as written, by which file, and whether LNK4098 was said for it.
-    disallowed: Vec<(String, String, String, bool)>,
+    /// `/DISALLOWLIB`'s libraries, each once.
+    disallowed: Vec<Disallowed>,
     t_add: std::time::Duration,
 }
 
@@ -901,9 +923,13 @@ impl Linker {
                 // LNK4098 (named for this file if the library comes later).
                 for lib in &self.config.disallow_libs[disallow_before..] {
                     let stem = lib_stem(lib);
-                    if !self.disallowed.iter().any(|d| d.0 == stem) {
-                        self.disallowed
-                            .push((stem, lib.clone(), name.clone(), false));
+                    if !self.disallowed.iter().any(|d| d.stem == stem) {
+                        self.disallowed.push(Disallowed {
+                            stem,
+                            given: lib.clone(),
+                            by: name.clone(),
+                            named_after: false,
+                        });
                     }
                 }
                 // /FAILIFMISMATCH: the first value a key is given (in the
@@ -1426,73 +1452,114 @@ impl Linker {
         {
             return;
         }
-        if let Some(d) = self.disallowed.iter_mut().find(|d| d.0 == stem && !d.3) {
-            d.3 = true;
-            self.errors
-                .push(LinkError::warning(4098, disallowed(&d.1, Some(&d.2))));
+        let disallowed = self.disallowed.iter_mut().find(|d| d.stem == stem);
+        let already_disallowed = disallowed.is_some();
+        if let Some(d) = disallowed {
+            d.named_after = true;
         }
-        match self.find_library(name) {
-            Some(path) => {
-                if let Some(reads) = &self.config.reads {
-                    reads.note(crate::repro::Read::DefaultLib {
-                        given: name.to_owned(),
-                        path: path.clone(),
-                    });
+        // (Opened now, for its index to be made meanwhile; link.exe opens
+        // it when the search comes to it.)
+        let opened = match self.find_library(name) {
+            Some(path) => self.open_library(path, Some(&stem)),
+            None => Err(LinkError::error(
+                1104,
+                format!("cannot open file '{}'", with_lib(name)),
+            )),
+        };
+        match opened {
+            Ok(lib) => {
+                if self.config.reads.is_some() {
+                    self.libraries[lib].unread = Some(name.to_owned());
                 }
-                self.add_library(path, true);
             }
-            None => self
-                .errors
-                .push(LinkError::error(1104, format!("cannot open file '{name}'"))),
+            // (One disallowed already, link.exe opens as it is named.)
+            Err(error) if already_disallowed => self.errors.push(error),
+            Err(error) => {
+                let order = self.next_library_order;
+                self.next_library_order += 1;
+                self.unopened.push(Unopened { stem, order, error });
+            }
         }
     }
 
-    /// Adds the library at `path` to those searched (once); its index in
-    /// `libraries`, if it could be read.
     /// The libraries in the order they are searched: the command line's,
-    /// then the default libraries, each in their order.
-    fn search_order(&self) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..self.libraries.len()).collect();
-        order.sort_by_key(|&i| (self.libraries[i].default, self.libraries[i].order));
-        order
+    /// then the default libraries, each in their order. Without those a
+    /// `/NODEFAULTLIB` rules out, though an object says so after another
+    /// named them.
+    fn search_order(&self) -> Vec<Searched> {
+        let ruled_out = |stem: &str| match &self.config.no_default_lib {
+            NoDefaultLib::None => false,
+            NoDefaultLib::All => true,
+            NoDefaultLib::These(list) => list.iter().any(|n| lib_stem(n) == stem),
+        };
+        let mut order: Vec<((bool, u32), Searched)> = Vec::new();
+        for (i, l) in self.libraries.iter().enumerate() {
+            if !l.default.as_deref().is_some_and(ruled_out) {
+                order.push(((l.default.is_some(), l.order), Searched::Library(i)));
+            }
+        }
+        for (i, u) in self.unopened.iter().enumerate() {
+            if !ruled_out(&u.stem) {
+                order.push(((true, u.order), Searched::Unopened(i)));
+            }
+        }
+        order.sort_by_key(|&(place, _)| place);
+        order.into_iter().map(|(_, what)| what).collect()
     }
 
-    fn add_library(&mut self, path: PathBuf, default: bool) -> Option<usize> {
+    /// Whether a name the link refers to has no definition yet, so that
+    /// link.exe opens the next library: those it would define itself once
+    /// the libraries were searched (`__ImageBase`), and any weak external,
+    /// count.
+    fn anything_undefined(&self) -> bool {
+        self.globals.iter().any(|g| match g.def {
+            Def::Undefined => g.referenced_by != NONE || g.weak.is_some(),
+            Def::Alias(_) => g.alternate && g.referenced_by != NONE,
+            Def::Synthetic(_) => g.referenced_by != NONE,
+            _ => false,
+        }) || (self.load_config_wanted
+            && self
+                .names
+                .get(&self.config.symbol(b"_load_config_used")[..])
+                .is_some_and(|g| self.globals[g as usize].def == Def::Undefined))
+    }
+
+    /// Adds the command line's library at `path` to those searched (once);
+    /// its index in `libraries`, if it could be read.
+    fn add_library(&mut self, path: PathBuf) -> Option<usize> {
+        match self.open_library(path, None) {
+            Ok(lib) => Some(lib),
+            Err(e) => {
+                self.errors.push(e);
+                None
+            }
+        }
+    }
+
+    /// Adds the library at `path` to those searched, once (`default`: a
+    /// default library, of that stem); its index in `libraries`.
+    fn open_library(&mut self, path: PathBuf, default: Option<&str>) -> Result<usize, LinkError> {
         let key = path.to_string_lossy().to_ascii_lowercase();
         let order = self.next_library_order;
         self.next_library_order += 1;
-        if !self.library_paths.insert(key) {
+        if self.library_paths.contains(&key) {
             let same = |l: &Library| path.as_os_str().eq_ignore_ascii_case(l.path.as_os_str());
-            let at = self.libraries.iter().position(same);
-            if let Some(i) = at
-                && !default
-                && self.libraries[i].default
-            {
-                self.libraries[i].default = false;
-                self.libraries[i].order = order;
+            if let Some(i) = self.libraries.iter().position(same) {
+                if default.is_none() && self.libraries[i].default.is_some() {
+                    self.libraries[i].default = None;
+                    self.libraries[i].order = order;
+                }
+                return Ok(i);
             }
-            return at;
         }
-        let data = match map(&path) {
-            Ok(d) => d,
-            Err(e) => {
-                self.errors.push(LinkError::error(
-                    1104,
-                    format!("cannot open file '{}': {e}", path.display()),
-                ));
-                return None;
-            }
-        };
-        let archive = match Archive::parse(data) {
-            Ok(a) => a,
-            Err(e) => {
-                self.errors.push(
-                    LinkError::error(1136, format!("invalid or corrupt file ({e})"))
-                        .about(&path.display().to_string()),
-                );
-                return None;
-            }
-        };
+        let data = map(&path).map_err(|e| {
+            LinkError::error(1104, format!("cannot open file '{}': {e}", path.display()))
+        })?;
+        let archive = Archive::parse(data).map_err(|e| {
+            LinkError::error(1136, format!("invalid or corrupt file ({e})"))
+                .about(&path.display().to_string())
+        })?;
+        self.library_paths.insert(key);
         self.libraries.push(Library {
             order,
             path,
@@ -1504,10 +1571,11 @@ impl Linker {
             looked_upto: 0,
             found: Vec::new(),
             ordinals: None,
-            default,
+            default: default.map(str::to_owned),
+            unread: None,
             foreign: None,
         });
-        Some(self.libraries.len() - 1)
+        Ok(self.libraries.len() - 1)
     }
 
     /// Whether `/WHOLEARCHIVE` takes all of the library `lib` (an input,
@@ -2016,7 +2084,7 @@ impl Linker {
             let mut position = 0;
             // (Sorted again only when a library is added: each addition, and
             // nothing else, changes the order, and counts.)
-            let mut order: (u32, Vec<usize>) = (u32::MAX, Vec::new());
+            let mut order: (u32, Vec<Searched>) = (u32::MAX, Vec::new());
             // (The files there were when the pending names were last cut to
             // those still wanted: only a file added since (or an alias, or
             // the load configuration, between rounds) makes one unwanted.)
@@ -2025,10 +2093,32 @@ impl Linker {
                 if order.0 != self.next_library_order {
                     order = (self.next_library_order, self.search_order());
                 }
-                let Some(&lib) = order.1.get(position) else {
+                let Some(&searched) = order.1.get(position) else {
                     break;
                 };
                 position += 1;
+                let lib = match searched {
+                    Searched::Library(lib) => lib,
+                    // (Not opened if nothing is undefined any more; else
+                    // the link ends there.)
+                    Searched::Unopened(i) => {
+                        if self.anything_undefined() {
+                            self.errors.push(self.unopened[i].error.clone());
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                if self.libraries[lib].unread.is_some() && self.anything_undefined() {
+                    let library = &mut self.libraries[lib];
+                    if let (Some(given), Some(reads)) = (library.unread.take(), &self.config.reads)
+                    {
+                        reads.note(crate::repro::Read::DefaultLib {
+                            given,
+                            path: library.path.clone(),
+                        });
+                    }
+                }
                 // link.exe's walk: the undefined symbols in order, a member
                 // loaded as soon as one is found (what it leaves undefined
                 // joins the end of the list, and is reached in this walk).
@@ -2797,12 +2887,39 @@ fn lib_stem(name: &str) -> String {
     key.strip_suffix(".lib").unwrap_or(&key).to_owned()
 }
 
-/// LNK4098's message for disallowed library `lib` (by `file`, if said
-/// when the library came).
-fn disallowed(lib: &str, file: Option<&str>) -> String {
-    let what =
-        format!("defaultlib '{lib}' conflicts with use of other libs; use /NODEFAULTLIB:library");
-    file.map_or_else(|| what.clone(), |f| format!("{f}: {what}"))
+/// A library `name` as link.exe shows it: with `.lib`, if it has no
+/// extension.
+fn with_lib(name: &str) -> String {
+    if Path::new(name).extension().is_some() {
+        name.to_owned()
+    } else {
+        format!("{name}.lib")
+    }
+}
+
+/// Whether `errors` has a fatal one (link.exe's LNK1xxx), at which the link
+/// ends: nothing after the first of them is said.
+fn end_at_fatal(errors: &mut Vec<LinkError>) -> bool {
+    let first = errors
+        .iter()
+        .position(|e| !e.warning && (1000..2000).contains(&e.code));
+    if let Some(at) = first {
+        errors.truncate(at + 1);
+    }
+    first.is_some()
+}
+
+/// A library an object's `/DISALLOWLIB` says the link shouldn't use.
+struct Disallowed {
+    /// Its name's stem ([`lib_stem`]).
+    stem: String,
+    /// Its name as written.
+    given: String,
+    /// The object that says so.
+    by: String,
+    /// Whether the library was named (as a default library) only after the
+    /// object said so: the warning is then about the object.
+    named_after: bool,
 }
 
 /// The symbols the linker defines, for objects that refer to them.
@@ -2848,6 +2965,7 @@ pub fn resolve_with(
         libraries: Vec::new(),
         library_paths: Set::default(),
         next_library_order: 0,
+        unopened: Vec::new(),
         whole_taken: Vec::new(),
         default_libs_seen: Set::default(),
         default_lib_names: Map::default(),
@@ -2986,6 +3104,11 @@ pub fn resolve_with(
             l.globals[g as usize].def = Def::Synthetic(what);
         }
     }
+    // The command line's default libraries, searched before those the objects
+    // name.
+    for lib in l.config.default_libs.clone() {
+        l.add_default_lib(&lib);
+    }
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
     for (path, r) in inputs.iter().zip(read) {
@@ -3012,7 +3135,7 @@ pub fn resolve_with(
                 l.add(path.clone(), kind);
             }
             Ok((_, Input::Library(p))) => {
-                if let Some(lib) = l.add_library(p, false)
+                if let Some(lib) = l.add_library(p)
                     && l.whole(path, lib)
                 {
                     l.load_whole(lib);
@@ -3038,42 +3161,32 @@ pub fn resolve_with(
                         path: p.clone(),
                     });
                 }
-                if let Some(lib) = l.add_library(p, false) {
+                if let Some(lib) = l.add_library(p) {
                     l.load_whole(lib);
                 }
             }
             // (link.exe's LNK1356, the name with `.lib` if it has no
             // extension.)
             None => {
-                let lib = if Path::new(&w).extension().is_some() {
-                    w.clone()
-                } else {
-                    format!("{w}.lib")
-                };
                 l.errors.push(LinkError::error(
                     1356,
-                    format!("cannot find library `{lib}' specified to be whole archived"),
+                    format!(
+                        "cannot find library `{}' specified to be whole archived",
+                        with_lib(&w)
+                    ),
                 ));
             }
         }
     }
     // An input that can't be read stops the link there (link.exe's errors
     // LNK1xxx are fatal).
-    if l.errors
-        .iter()
-        .any(|e| !e.warning && (1000..2000).contains(&e.code))
-    {
+    if end_at_fatal(&mut l.errors) {
         errors.append(&mut l.errors);
         return None;
     }
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
-    let cmdline_defaults = l.config.default_libs.clone();
-    for lib in &cmdline_defaults {
-        l.add_default_lib(lib);
-    }
-
     // The entry point, the /INCLUDEs, and what the image needs if a
     // library has it, are wanted before the libraries are searched.
     // `/ENTRY` with `/NOENTRY`: the image has no entry point, but link.exe
@@ -3106,7 +3219,7 @@ pub fn resolve_with(
     lap = std::time::Instant::now();
     l.search_libraries();
     let no_code_generation = l.stand_ins.is_empty() && l.config.ltcg;
-    if !l.stand_ins.is_empty() {
+    if !l.stand_ins.is_empty() && !end_at_fatal(&mut l.errors) {
         times.push(("  library search (before code generation)", lap.elapsed()));
         lap = std::time::Instant::now();
         l.generate_code(entry);
@@ -3116,10 +3229,7 @@ pub fn resolve_with(
     // A member that can't be read (corrupt, or a thin library's file gone)
     // stops the link there, as an input does: link.exe's LNK1xxx are fatal,
     // so no LNK2019 follows for what it would have defined.
-    if l.errors
-        .iter()
-        .any(|e| !e.warning && (1000..2000).contains(&e.code))
-    {
+    if end_at_fatal(&mut l.errors) {
         errors.append(&mut l.errors);
         return None;
     }
@@ -3610,9 +3720,8 @@ pub fn resolve_with(
     }
     // An ordinal given twice ends the link as the export table is built,
     // after link.exe's line about the import library (which it doesn't
-    // leave): LNK1121 about the .def file if the repeat is its, else the
-    // link's.
-    if let Some((ordinal, k)) = crate::exports::repeated_ordinal(&l.config.exports) {
+    // leave): LNK1121 about the .def file if there is one, else the link's.
+    if let Some(ordinal) = crate::exports::repeated_ordinal(&l.config.exports) {
         errors.append(&mut l.errors);
         if let Some(note) = output
             .as_ref()
@@ -3621,9 +3730,7 @@ pub fn resolve_with(
             errors.push(LinkError::note(note));
         }
         let mut e = LinkError::error(1121, format!("duplicate ordinal number '{ordinal}'"));
-        if k < l.config.def_exports {
-            e.source.clone_from(&def_name);
-        }
+        e.source.clone_from(&def_name);
         errors.push(e);
         leave_empty_image(&l.config);
         return None;
@@ -3671,15 +3778,28 @@ pub fn resolve_with(
     }
     let unresolved_count = unresolved.len() - also_lines;
     l.errors.append(&mut unresolved);
-    // A default library disallowed after it was named: LNK4098, the link's.
-    for d in &mut l.disallowed {
-        if !d.3 && l.default_libs_seen.contains(&d.0) {
-            d.3 = true;
-            // (The library as the default library was named: 'MSVCRT'.)
-            let named = l.default_lib_names.get(&d.0).unwrap_or(&d.1);
-            l.errors
-                .push(LinkError::warning(4098, disallowed(named, None)));
+    // A default library that is disallowed: LNK4098, about the object that
+    // says so if it came first, else the link's.
+    for d in &l.disallowed {
+        if !l.default_libs_seen.contains(&d.stem) {
+            continue;
         }
+        // (The library as the default library was named: 'MSVCRT'.)
+        let named = match l.default_lib_names.get(&d.stem) {
+            Some(named) if !d.named_after => named,
+            _ => &d.given,
+        };
+        let warning = LinkError::warning(
+            4098,
+            format!(
+                "defaultlib '{named}' conflicts with use of other libs; use /NODEFAULTLIB:library"
+            ),
+        );
+        l.errors.push(if d.named_after {
+            warning.about(&d.by)
+        } else {
+            warning
+        });
     }
     // A library whose members were of another machine (skipped):
     // LNK4272, after the unresolved symbols, as link.exe says it.
@@ -3773,7 +3893,14 @@ pub fn resolve_with(
             "LINK : /LTCG specified but no code generation required; remove /LTCG from the link command line to improve linker performance",
         );
     }
-    let library_order = l.search_order().into_iter().map(crate::n32).collect();
+    let library_order = l
+        .search_order()
+        .into_iter()
+        .filter_map(|searched| match searched {
+            Searched::Library(lib) => Some(crate::n32(lib)),
+            Searched::Unopened(_) => None,
+        })
+        .collect();
     let library_paths = l.libraries.iter().map(|lib| lib.path.clone()).collect();
     let library_found_by = l
         .libraries
@@ -3981,9 +4108,9 @@ pub fn shown_symbol(name: &str) -> String {
 }
 
 /// What link.exe leaves of the image when its exports pass ends the link:
-/// the file it opened there, empty.
+/// the file it opened there, empty, if `/OUT` named it.
 fn leave_empty_image(config: &crate::config::Config) {
-    if let Some(path) = crate::link::output_path(config) {
+    if let Some(path) = &config.out {
         let _ = std::fs::write(path, []);
     }
 }

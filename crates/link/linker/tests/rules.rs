@@ -9232,11 +9232,18 @@ fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An object of `main` and `dropped` (COMDATs, `dropped` unreferenced),
-/// each with its symbols (`.debug$S`, associative: an `S_GPROC32` naming
-/// its type) and the types (`.debug$T`: an empty argument list, then
-/// `int ()` and `float ()`).
+/// An object of `main` and `dropped` ([`typed_procedures`]), `int ()` and
+/// `float ()`.
 fn procedures_with_types() -> Vec<u8> {
+    typed_procedures([("main", 0x74), ("dropped", 0x40)])
+}
+
+/// An object of two functions (COMDATs, unreferenced), each given by its
+/// name and the simple type it returns, with its symbols (`.debug$S`,
+/// associative: an `S_GPROC32` naming its type) and the types (`.debug$T`:
+/// an empty argument list, then the two functions').
+fn typed_procedures(procedures: [(&'static str, u32); 2]) -> Vec<u8> {
+    let [(first, first_returns), (second, second_returns)] = procedures;
     let symbols = |name: &str, ty: u32| {
         let mut body = Vec::new();
         for v in [0u32, 0, 0, 1, 0, 1, ty, 0] {
@@ -9261,7 +9268,7 @@ fn procedures_with_types() -> Vec<u8> {
     };
     let mut types = 4u32.to_le_bytes().to_vec();
     types.extend_from_slice(&[6, 0, 0x01, 0x12, 0, 0, 0, 0]); // LF_ARGLIST ()
-    for ret in [0x74u32, 0x40] {
+    for ret in [first_returns, second_returns] {
         types.extend_from_slice(&[14, 0, 0x08, 0x10]); // LF_PROCEDURE
         types.extend_from_slice(&ret.to_le_bytes());
         types.extend_from_slice(&[0, 0, 0, 0]);
@@ -9278,8 +9285,8 @@ fn procedures_with_types() -> Vec<u8> {
     let sections = [
         code(&[0xC3], &[], true),
         code(&[0x90, 0xC3], &[], true),
-        debug(symbols("main", 0x1001), 1, 10),
-        debug(symbols("dropped", 0x1002), 2, 11),
+        debug(symbols(first, 0x1001), 1, 10),
+        debug(symbols(second, 0x1002), 2, 11),
         Section {
             name: ".debug$T",
             characteristics: 0x4210_0040,
@@ -9290,11 +9297,128 @@ fn procedures_with_types() -> Vec<u8> {
     ];
     coff(
         &sections,
-        &[
-            Symbol("main", 0, 1, 0x20, 2),
-            Symbol("dropped", 0, 2, 0x20, 2),
-        ],
+        &[Symbol(first, 0, 1, 0x20, 2), Symbol(second, 0, 2, 0x20, 2)],
     )
+}
+
+/// Each function a PDB's modules have (`S_GPROC32`), sorted, with the
+/// simple type its type returns: `None` if it names no procedure type.
+fn returned_types(pdb: &Path) -> Vec<(String, Option<u32>)> {
+    let data = std::fs::read(pdb).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let returned: std::collections::HashMap<u32, u32> = (0x1000u32..)
+        .zip(pdb.types().unwrap().iter())
+        .filter(|(_, (_, r))| r.kind == 0x1008)
+        .map(|(i, (_, r))| (i, u32_at(r.data, 0)))
+        .collect();
+    let mut found = Vec::new();
+    for module in pdb.dbi().unwrap().modules().iter() {
+        let Some(stream) = pdb.module_stream(module).unwrap() else {
+            continue;
+        };
+        let mut rest = stream.symbol_bytes();
+        while rest.len() >= 4 {
+            let (record, next) = rest.split_at(2 + usize::from(u16_at(rest, 0)));
+            if u16_at(record, 2) == 0x1110 {
+                let name = record[39..].split(|&b| b == 0).next().unwrap();
+                found.push((
+                    String::from_utf8(name.to_vec()).unwrap(),
+                    returned.get(&u32_at(record, 28)).copied(),
+                ));
+            }
+            rest = next;
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A relink's unchanged objects keep their types when the PDB there isn't
+/// the last incremental link's: one a link without the incremental layout
+/// wrote since, say. (Their modules can't be copied from it.)
+#[test]
+fn a_relink_over_another_links_pdb_keeps_the_types() {
+    let dir = scratch("relink-other-pdb");
+    std::fs::write(dir.join("p.obj"), procedures_with_types()).unwrap();
+    let plain = debug_link(&["/OPT:NOREF", "p.obj"]);
+    let incremental = debug_link(&["/OPT:NOREF", "/TURBONOP:incremental", "p.obj"]);
+    let types = [
+        ("dropped".to_owned(), Some(0x40)),
+        ("main".to_owned(), Some(0x74)),
+    ];
+    for (what, words) in [
+        ("the first link", &incremental),
+        ("one without the layout", &plain),
+        ("a relink", &incremental),
+        ("another", &incremental),
+    ] {
+        patched_apart(&dir, words);
+        assert_eq!(returned_types(&dir.join("out.pdb")), types, "{what}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two members of a library with one name keep their own types through
+/// relinks, with neither changed and with each.
+#[test]
+fn members_of_one_name_keep_their_types() {
+    let dir = scratch("relink-twins");
+    std::fs::write(dir.join("p.obj"), procedures_with_types()).unwrap();
+    let words = debug_link(&[
+        "/OPT:NOREF",
+        "/TURBONOP:incremental",
+        "/INCLUDE:a",
+        "/INCLUDE:c",
+        "p.obj",
+        "twins.lib",
+    ]);
+    let full = debug_link(&[
+        "/OPT:NOREF",
+        "/INCLUDE:a",
+        "/INCLUDE:c",
+        "p.obj",
+        "twins.lib",
+    ]);
+    for (what, a, c) in [
+        ("the first link", 0x10, 0x20),
+        ("the first changed", 0x11, 0x20),
+        ("the second changed", 0x11, 0x21),
+        ("both changed", 0x10, 0x20),
+    ] {
+        let members = [
+            (
+                "util.obj/",
+                typed_procedures([("a", a), ("b", 0x12)]),
+                &["a", "b"][..],
+            ),
+            (
+                "util.obj/",
+                typed_procedures([("c", c), ("d", 0x13)]),
+                &["c", "d"][..],
+            ),
+        ];
+        std::fs::write(dir.join("twins.lib"), archive(&members)).unwrap();
+        patched_apart(&dir, &words);
+        let relinked = returned_types(&dir.join("out.pdb"));
+        let want = [
+            ("a", a),
+            ("b", 0x12),
+            ("c", c),
+            ("d", 0x13),
+            ("dropped", 0x40),
+            ("main", 0x74),
+        ];
+        assert_eq!(
+            relinked,
+            want.map(|(n, t)| (n.to_owned(), Some(t))),
+            "{what}"
+        );
+        // (And relinked with nothing changed, the PDB not the last one's.)
+        patched_apart(&dir, &full);
+        patched_apart(&dir, &words);
+        assert_eq!(returned_types(&dir.join("out.pdb")), relinked, "{what}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The PDB keeps the types of what /OPT:REF removed, as link.exe 14.52's

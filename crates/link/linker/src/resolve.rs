@@ -204,6 +204,12 @@ pub fn dll_stem(dll: &[u8]) -> &[u8] {
 /// (`x.lib(KERNEL32.dll)`: `KERNEL32.dll`): what is in the last
 /// parentheses (a library's path may have its own: `Program Files (x86)`).
 pub fn member_name(name: &str) -> Option<&str> {
+    library_and_member(name).map(|(_, member)| member)
+}
+
+/// The library's name and the member's in a library member's file name (as
+/// [`member_name`] tells them apart).
+pub fn library_and_member(name: &str) -> Option<(&str, &str)> {
     let n = name.strip_suffix(')')?;
     let mut depth = 0usize;
     n.char_indices().rev().find_map(|(i, c)| match c {
@@ -211,7 +217,7 @@ pub fn member_name(name: &str) -> Option<&str> {
             depth += 1;
             None
         }
-        '(' if depth == 0 => Some(&n[i + 1..]),
+        '(' if depth == 0 => Some((&n[..i], &n[i + 1..])),
         '(' => {
             depth -= 1;
             None

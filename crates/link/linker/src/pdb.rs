@@ -1327,13 +1327,14 @@ pub struct TypeWork {
 /// index, and what is new is numbered after it (the type and id streams
 /// append-only).
 ///
-/// The objects `copied` names (by file) have the same module as the last
+/// The objects `unchanged` names (by file) have the same module as the last
 /// link's: their records are its PDB's already, and their module streams
-/// are copied from it ([`build`]), so they take no part in the merge.
+/// are copied from it ([`build`]), so they take no part in the merge (but
+/// those [`copyable`] leaves out).
 pub fn types(
     r: &Resolved,
     last_pdb: Option<&Path>,
-    copied: &[bool],
+    unchanged: &[bool],
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
@@ -1342,7 +1343,7 @@ pub fn types(
         &all,
         r.config.time_detail,
         last_pdb,
-        copied,
+        &|last| copyable(r, unchanged, last),
         false,
         r.config.turbonop.incremental,
         ilk,
@@ -1374,14 +1375,15 @@ type HeaderHashes = (Vec<(u128, u8)>, bool);
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`; type
-/// servers looked for as `lookup` says; `hashes_kept`: whether the merge's
+/// servers looked for as `lookup` says; `copied`: the files whose records are
+/// the last PDB's (given its bytes) already; `hashes_kept`: whether the merge's
 /// records' hashes are wanted (an incremental link's, for the next).
 #[allow(clippy::too_many_arguments)]
 pub fn types_of(
     all: &[&crate::resolve::File],
     timing: bool,
     last_pdb: Option<&Path>,
-    copied: &[bool],
+    copied: &dyn Fn(&[u8]) -> Vec<bool>,
     servers_kept: bool,
     hashes_kept: bool,
     ilk: Option<&Arc<Ilk>>,
@@ -1436,6 +1438,9 @@ pub fn types_of(
         }
         lap("the last link's types");
     }
+    // (Without it, nothing to copy from: each object takes part, the PDB
+    // written afresh.)
+    let copied = last.as_deref().map(copied).unwrap_or_default();
     let mut types: Vec<Types> = Vec::with_capacity(n);
     // Precompiled headers by signature: their .debug$P records.
     let mut pch: turbonop_hash::Map<u32, std::sync::Arc<[&'static [u8]]>> =
@@ -1953,11 +1958,7 @@ pub fn types_of(
         types,
         prepared,
         warnings,
-        copied: if last.is_some() {
-            copied.to_vec()
-        } else {
-            Vec::new()
-        },
+        copied,
         last,
         servers: servers_now,
         pch_users,
@@ -2099,15 +2100,62 @@ fn index_refs(
     }
 }
 
+/// Of the objects `unchanged` names (by file), those whose module can be
+/// copied from the last PDB, which must be decided before the merge: an
+/// object not copied takes part in it. Not an import library's own pieces
+/// (the linker writes their modules' symbols itself), nor objects of one
+/// name, as two members of a library may be, in this link or the last PDB
+/// (`last`; which of its modules is whose isn't known); and none of x86's, whose frame data goes
+/// to the DBI's new FPO stream, made each link from the relocated debug
+/// sections.
+fn copyable(r: &Resolved, unchanged: &[bool], last: &[u8]) -> Vec<bool> {
+    if !unchanged.contains(&true) || has_x86(r) {
+        return Vec::new();
+    }
+    let last = turbonop_pdb::Pdb::parse(last).ok();
+    let Some(dbi) = last.as_ref().and_then(|p| p.dbi().ok()) else {
+        return Vec::new();
+    };
+    let mut theirs: turbonop_hash::Map<_, u32> = turbonop_hash::Map::default();
+    for m in dbi.modules().iter() {
+        *theirs.entry((&*m.name, &*m.object_name)).or_default() += 1;
+    }
+    let files: Vec<usize> = (0..r.files.len()).collect();
+    let keys = turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
+        FileKind::Object { .. } => Some(module_key(&r.files[f].name)),
+        FileKind::Import { .. } => None,
+    });
+    let mut named: turbonop_hash::Map<_, u32> = turbonop_hash::Map::default();
+    for key in keys.iter().flatten() {
+        *named.entry(key).or_default() += 1;
+    }
+    files
+        .iter()
+        .map(|&f| {
+            unchanged.get(f) == Some(&true)
+                && r.files[f].idata.is_none()
+                && keys[f].as_ref().is_some_and(|k| {
+                    named.get(k) == Some(&1) && theirs.get(&(&*k.0, &*k.1)) == Some(&1)
+                })
+        })
+        .collect()
+}
+
+/// Whether the link is x86's, or has an object of x86's.
+fn has_x86(r: &Resolved) -> bool {
+    r.config.machine == Some(crate::config::Machine::X86)
+        || r.files.iter().any(|f| {
+            matches!(&f.kind, FileKind::Object { object, .. }
+                if object.machine == turbonop_coff::Machine::I386)
+        })
+}
+
 /// A file's module's name and object name, as its PDB names them: a
 /// library member's, the member and the library; an object's, its path.
 fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
-    match name.rfind('(') {
-        Some(p) if name.ends_with(')') => (
-            name.as_bytes()[p + 1..name.len() - 1].to_vec(),
-            full_path(&name[..p]).into_bytes(),
-        ),
-        _ => {
+    match crate::resolve::library_and_member(name) {
+        Some((library, member)) => (member.as_bytes().to_vec(), full_path(library).into_bytes()),
+        None => {
             let abs = full_path(name).into_bytes();
             (abs.clone(), abs)
         }
@@ -2160,6 +2208,46 @@ fn globals_key(name: &[u8], obj: &[u8]) -> Vec<u8> {
     k.push(0);
     k.extend_from_slice(obj);
     k
+}
+
+/// The modules' keys in the kept globals ([`globals_key`]), each its own:
+/// the second module of one name and object (as two members of a library
+/// may be) and those after it have their number among them too.
+#[derive(Clone, Default)]
+struct ModuleKeys {
+    /// The keys more than one module may have, and how many had it so far.
+    repeated: turbonop_hash::Map<Vec<u8>, u32>,
+}
+
+impl ModuleKeys {
+    /// Of modules of the names and objects `modules`.
+    fn of<'m>(modules: impl Iterator<Item = (&'m [u8], &'m [u8])>) -> ModuleKeys {
+        let mut seen: turbonop_hash::Set<(&[u8], &[u8])> = turbonop_hash::Set::default();
+        ModuleKeys {
+            repeated: modules
+                .filter(|&m| !seen.insert(m))
+                .map(|(name, obj)| (globals_key(name, obj), 0))
+                .collect(),
+        }
+    }
+
+    /// Whether more than one module may be `name` of `obj`.
+    fn is_repeated(&self, name: &[u8], obj: &[u8]) -> bool {
+        !self.repeated.is_empty() && self.repeated.contains_key(&globals_key(name, obj))
+    }
+
+    /// The key of the next module (in the PDB's order), `name` of `obj`.
+    fn next(&mut self, name: &[u8], obj: &[u8]) -> Vec<u8> {
+        let mut key = globals_key(name, obj);
+        if let Some(had) = self.repeated.get_mut(&key) {
+            if *had > 0 {
+                key.push(0);
+                key.extend_from_slice(had.to_string().as_bytes());
+            }
+            *had += 1;
+        }
+        key
+    }
 }
 
 /// `globals` (a module's, whole records) with each reference's module
@@ -2525,40 +2613,27 @@ pub fn build(
         (publics, None)
     };
     // (Each module copied from the last PDB: its module there, and its
-    // stream. Not an import library's own pieces: the linker writes their
-    // modules' symbols itself. Decided once: a copied module's debug
-    // sections aren't relocated.)
-    // (Not for x86: its objects' frame data (FRAMEDATA) goes to the DBI's
-    // new FPO stream, made each link from the relocated debug sections.)
-    let x86 = r.config.machine == Some(crate::config::Machine::X86)
-        || r.files.iter().any(|f| {
-            matches!(&f.kind, FileKind::Object { object, .. }
-                if object.machine == turbonop_coff::Machine::I386)
-        });
+    // stream, as [`copyable`] decided before the merge. Decided once: a
+    // copied module's debug sections aren't relocated.)
     // (Each object's module's key: its name and object name. Objects of
     // one key are one module, as link.exe makes them: an import library's
-    // descriptor objects, say. Never copied from the last PDB.)
+    // descriptor objects, say.)
     let mut keys: Vec<Option<(Vec<u8>, Vec<u8>)>> =
         turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
             FileKind::Object { .. } => Some(module_key(&r.files[f].name)),
             FileKind::Import { .. } => None,
         });
-    let mut key_count: turbonop_hash::Map<&(Vec<u8>, Vec<u8>), u32> = turbonop_hash::Map::default();
-    for k in keys.iter().flatten() {
-        *key_count.entry(k).or_default() += 1;
-    }
+    let mut module_keys = ModuleKeys::of(
+        keys.iter()
+            .flatten()
+            .map(|(name, obj)| (name.as_slice(), obj.as_slice())),
+    );
     let copy_from = turbonop_par::map_balanced(&files, 16, |&f| {
-        if x86
-            || !copied.get(f).copied().unwrap_or(false)
-            || r.files[f].idata.is_some()
-            || keys[f]
-                .as_ref()
-                .is_some_and(|k| key_count.get(k) != Some(&1))
-        {
+        if !copied.get(f).copied().unwrap_or(false) {
             return None;
         }
         let p = last_parsed.as_ref()?;
-        let &old = last_modules.get(&module_key(&r.files[f].name))?;
+        let &old = last_modules.get(keys[f].as_ref()?)?;
         let om = last_dbi.as_ref()?.modules().get(old)?;
         Some((om, p.module_stream(om).ok()??))
     });
@@ -3072,9 +3147,10 @@ pub fn build(
                 b.stream.globals = g;
                 unchanged = true;
             }
+            let key = module_keys.next(&info.name, &info.obj);
             if incremental {
                 module_globals.push(crate::incremental::ModuleGlobals {
-                    key: globals_key(&info.name, &info.obj),
+                    key: key.clone(),
                     records: if unchanged {
                         Vec::new()
                     } else {
@@ -3086,11 +3162,7 @@ pub fn build(
             // (Each module's globals for the GSI: where they are in the last
             // PDB, or the buffer of them, if any.)
             let buffer = (!b.stream.globals.is_empty()).then_some(globals.len());
-            gsi_modules.push((
-                globals_key(&info.name, &info.obj),
-                m,
-                (!b.in_gsi).then_some(buffer),
-            ));
+            gsi_modules.push((key, m, (!b.in_gsi).then_some(buffer)));
             if !b.stream.globals.is_empty() {
                 globals.push(std::mem::take(&mut b.stream.globals));
             }
@@ -3270,7 +3342,8 @@ pub fn build(
     let compile3 = |link: &mut ModuleStream| compile3(link, cpu);
     let library_of = |f: u32| -> Vec<u8> {
         let n = &r.files[f as usize].name;
-        full_path(n.rfind('(').map_or(n.as_str(), |p| &n[..p])).into_bytes()
+        let library = crate::resolve::library_and_member(n).map_or(n.as_str(), |(l, _)| l);
+        full_path(library).into_bytes()
     };
     let mut import_modules = Vec::with_capacity(2 * dlls);
     // (Each `Import:` module's first thunk's section and offset, by the
@@ -4343,7 +4416,6 @@ pub fn build_patch(
         lap_at = std::time::Instant::now();
     };
     use turbonop_pdb_write::dbi::Contrib;
-    let copied: Vec<bool> = (0..files.len()).map(|f| f >= changed).collect();
     let TypeWork {
         types,
         prepared,
@@ -4357,7 +4429,7 @@ pub fn build_patch(
         files,
         timing,
         Some(pdb_path),
-        &copied,
+        &|_| (0..files.len()).map(|f| f >= changed).collect(),
         true,
         true,
         Some(ilk),
@@ -4446,6 +4518,7 @@ pub fn build_patch(
         .enumerate()
         .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
         .collect();
+    let module_keys = ModuleKeys::of(dbi.modules().iter().map(|m| (&*m.name, &*m.object_name)));
     // (The object the patch removed: its module left out, those after it
     // one lower.)
     // (A library member's: the module whose name, library and place among
@@ -4480,6 +4553,12 @@ pub fn build_patch(
     };
     if removed_member.is_some() && removed_module.is_none() {
         return Err("a library member removed, but its module not found".to_owned());
+    }
+    if removed_module
+        .and_then(|i| dbi.modules().get(i))
+        .is_some_and(|m| module_keys.is_repeated(&m.name, &m.object_name))
+    {
+        return Err("the removed object's name is another's too".to_owned());
     }
     // `/names`: the last PDB's strings first, at their offsets.
     let mut names = StringTable::default();
@@ -4528,6 +4607,10 @@ pub fn build_patch(
             continue;
         };
         let (name, obj) = module_key(&file.name);
+        // (Which of them is this object's isn't known.)
+        if module_keys.is_repeated(&name, &obj) {
+            return Err("a changed object's name is another's too".to_owned());
+        }
         // (An object the patch added: a module after the last PDB's.)
         let i = match by_key.get(&(name.clone(), obj.clone())) {
             Some(&i) => i,
@@ -4881,8 +4964,9 @@ pub fn build_patch(
         .map(|(k, index)| (k, index, None))
         .collect();
     let mut module_globals: Vec<crate::incremental::ModuleGlobals> = Vec::new();
+    let mut keys = module_keys.clone();
     for (i, (info, _)) in modules.iter().enumerate() {
-        let key = globals_key(&info.name, &info.obj);
+        let key = keys.next(&info.name, &info.obj);
         if let Some(&b) = fresh_globals.get(&i) {
             gsi_modules.retain(|g| g.0 != key);
             gsi_modules.push((key.clone(), crate::n16(i), Some(Some(b))));
@@ -4904,8 +4988,9 @@ pub fn build_patch(
             .ok_or("the last PDB's globals aren't at hand")?;
         let mut all: Vec<Vec<u8>> = Vec::new();
         let mut every: Vec<GsiModule> = Vec::new();
+        let mut keys = module_keys;
         for (i, (info, _)) in modules.iter().enumerate() {
-            let key = globals_key(&info.name, &info.obj);
+            let key = keys.next(&info.name, &info.obj);
             // (A kept module's references set to its number now, as when a
             // relink copies it.)
             // (A changed module's too: built with its number before a

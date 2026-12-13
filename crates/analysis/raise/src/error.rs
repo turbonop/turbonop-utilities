@@ -159,6 +159,9 @@ pub enum LowerError {
         /// The instruction's item.
         item: usize,
     },
+    /// Metadata couldn't be regenerated, and keeping functions in their
+    /// original order didn't help.
+    Metadata,
 }
 
 impl fmt::Display for LowerError {
@@ -212,6 +215,7 @@ impl fmt::Display for LowerError {
                 "section {} item {item}: a displaced reference doesn't take its new addend",
                 section.0 + 1
             ),
+            LowerError::Metadata => f.write_str("metadata can't be regenerated"),
         }
     }
 }

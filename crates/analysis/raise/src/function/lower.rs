@@ -11,6 +11,9 @@ use turbonop_isa_any::AnyIsa;
 use turbonop_isa_code::any::{AnyEncode, VisitCode};
 use turbonop_isa_code::{AnyCode, Code, Item};
 
+use turbonop_codeview::rebuild::{CodeMap, Widening};
+
+use super::rebuild::Kept;
 use super::{Function, FunctionModule, Piece, ReferenceLocation};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, Module};
@@ -24,6 +27,15 @@ pub struct Lowered<'data> {
     /// before lowering; `None` for what lowering added (a jump, an
     /// alignment).
     pub origins: Vec<Vec<Option<usize>>>,
+    /// From [`FunctionModule::lower_with_metadata`]: each function's code
+    /// map, if its blocks moved (else empty, or `None`).
+    pub maps: Vec<Option<CodeMap>>,
+    /// From [`FunctionModule::lower_with_metadata`]: the functions kept in
+    /// their original order, and why.
+    pub kept: Vec<Kept>,
+    /// From [`FunctionModule::lower_with_metadata`]: the lexical blocks
+    /// widened (`S_BLOCK32` holds one range), by function.
+    pub widenings: Vec<(usize, Widening)>,
 }
 
 impl<'data> FunctionModule<'data> {
@@ -127,7 +139,13 @@ impl<'data> FunctionModule<'data> {
         if changed.iter().any(|&c| c) {
             self.displace(&mut module, &changed, &origins)?;
         }
-        Ok(Lowered { module, origins })
+        Ok(Lowered {
+            module,
+            origins,
+            maps: Vec::new(),
+            kept: Vec::new(),
+            widenings: Vec::new(),
+        })
     }
 
     /// The displaced references to changed sections, given the addends the
@@ -406,7 +424,7 @@ impl<I: AnyEncode> Out<I> {
 }
 
 /// Resolves the section's own address; nothing else.
-struct Own(SectionId);
+pub(super) struct Own(pub(super) SectionId);
 
 impl turbonop_isa::Resolver for Own {
     fn value(&self, r: &Reference) -> Option<i64> {

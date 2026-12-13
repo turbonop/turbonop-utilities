@@ -36,6 +36,7 @@
 mod lower;
 mod metadata;
 mod raise;
+mod rebuild;
 mod shuffle;
 
 use alloc::vec::Vec;
@@ -47,6 +48,7 @@ use crate::module::Module;
 
 pub use lower::{Lowered, item_offsets};
 pub use raise::raise;
+pub use rebuild::{KeepReason, Kept};
 pub use shuffle::shuffle;
 
 /// A module raised to functions of blocks: its code sections' items, cut

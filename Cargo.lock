@@ -1739,6 +1739,7 @@ version = "0.0.7"
 dependencies = [
  "turbonop-archive",
  "turbonop-arm64",
+ "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1748,6 +1749,7 @@ dependencies = [
  "turbonop-isa-code",
  "turbonop-mmap",
  "turbonop-par",
+ "turbonop-pe-image",
  "turbonop-x86",
 ]
 

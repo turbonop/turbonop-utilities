@@ -5,7 +5,9 @@ tests, without making it slower. This is a plan for finding the work and
 doing it safely. The work itself is listed by the audit (phase 1), and
 nothing below "First impressions" is a finding yet.
 
-**Status:** approved 2026-12-13. Phase 0 under way; see "Progress".
+**Status:** approved 2026-12-13. The audit is done, and its findings
+([turbonop-link-architecture-findings.md](turbonop-link-architecture-findings.md))
+await review; see "Progress".
 
 ## The rules
 
@@ -398,8 +400,8 @@ Made by the user on 2026-12-13:
 
 | Phase | State |
 |---|---|
-| 0. Safety net | started 2026-12-13 |
-| 1. Audit | |
+| 0. Safety net | both gates run. Left: the `/Zi`, Rust, and unpatchable-relink workloads; the coverage report; the map of the hot code |
+| 1. Audit | done 2026-12-13; its findings await review |
 | 2. Tests and cleanup | |
 | 3. Architecture | |
 | 4. Closing | |

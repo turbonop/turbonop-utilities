@@ -201,6 +201,9 @@ fn functions_moved_in_pieces_keep_their_lines() {
                 guid: [7; 16],
                 age: 1,
                 fixups: None,
+                functions: &[],
+                contributions: &[],
+                changed: &[],
             },
         )
         .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -293,6 +296,9 @@ fn a_function_rebuild_refuses_is_refused() {
             guid: [0; 16],
             age: 1,
             fixups: None,
+            functions: &[],
+            contributions: &[],
+            changed: &[],
         },
     )
     .unwrap_err();

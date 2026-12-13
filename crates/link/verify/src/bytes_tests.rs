@@ -250,6 +250,45 @@ fn image_relative_words_are_inferred() {
     assert!(rep.failed("functions or data whose bytes differ"));
 }
 
+/// Jump tables as LLVM writes them for COFF: each entry a target's
+/// distance from the table.
+#[test]
+fn jump_table_distances_are_compared_by_what_they_name() {
+    let (a, b) = images();
+    // Two tables in the datum: f+0x10 and g from its start; then, at +8,
+    // h+4 and f+0x20 from there.
+    let tables = |at: u32, f: u32, g: u32, h: u32| {
+        let mut v = Vec::new();
+        for (base, target) in [(at, f + 0x10), (at, g), (at + 8, h + 4), (at + 8, f + 0x20)] {
+            v.extend((target.wrapping_sub(base) as i32).to_le_bytes());
+        }
+        v
+    };
+    let (rep, f) = run(
+        &a,
+        0x8000,
+        &tables(0x8000, 0x1000, 0x3000, 0x4000),
+        &b,
+        0x9000,
+        &tables(0x9000, 0x2000, 0x5000, 0x3000),
+        Isa::Data,
+    );
+    assert!(rep.passed(), "{}", rep.text());
+    // (f's entries are the same bytes in both: f moved with the table.)
+    assert_eq!(f.relative_data, 2);
+    // An entry naming another target is caught.
+    let (rep, _) = run(
+        &a,
+        0x8000,
+        &tables(0x8000, 0x1000, 0x3000, 0x4000),
+        &b,
+        0x9000,
+        &tables(0x9000, 0x2000, 0x3000, 0x3000),
+        Isa::Data,
+    );
+    assert!(rep.failed("functions or data whose bytes differ"));
+}
+
 /// `mov ecx, [rax + rcx*4 + table]`, then `ret`: MSVC's switch, the image
 /// base in rax and `table` the jump table's RVA.
 fn switch(table: u32) -> Vec<u8> {

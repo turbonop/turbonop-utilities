@@ -121,8 +121,8 @@ fn images_raising_refuses() {
 }
 
 /// Lowered with nothing moved, the PDB rewritten reads as the original:
-/// every stream the same bytes but the PDB's identity (the info stream's
-/// GUID and age, the DBI's age).
+/// every stream the same bytes, its identity too (the image, unchanged,
+/// keeps its GUID and age).
 #[test]
 fn x64_pdbs_rewrite_to_themselves() {
     for &(image, pdb) in IMAGES {
@@ -132,14 +132,13 @@ fn x64_pdbs_rewrite_to_themselves() {
         let debug = pe::Debug::read(&pdb).unwrap();
         let identity =
             rewrite::identity(&data, &pdb_data, &debug).unwrap_or_else(|e| panic!("{image}: {e}"));
-        // (The info stream; the DBI's age, if it wasn't 1.)
         assert!(
-            identity.differing == [1] || identity.differing == [1, 3],
+            identity.differing.is_empty(),
             "{image}: {:?}",
             identity.differing
         );
-        // turbonop-link's PDBs have no dead blocks: the same bytes but the
-        // identity. link.exe's have (the directory before last, and
+        // turbonop-link's PDBs have no dead blocks: the same bytes.
+        // link.exe's have (the directory before last, and
         // others), which the new file doesn't.
         if image.contains("-tnl") {
             assert_eq!(identity.file, None, "{image}");

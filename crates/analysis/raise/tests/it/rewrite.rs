@@ -1,10 +1,9 @@
 //! The PDB rewritten for a lowered image (raising 8.6.3), checked.
 //!
 //! - **Identity:** lowered with nothing moved, the PDB rewritten reads as
-//!   the original: every stream the same bytes, but the info stream's GUID
-//!   and age, the DBI's age, and `/src/headerblock`'s age (and stream 0,
-//!   the directory before last, emptied). A file with no dead blocks comes
-//!   out the same bytes but those.
+//!   the original: every stream the same bytes, its identity too (the
+//!   image keeps its GUID and age), but stream 0, the directory before
+//!   last, emptied. A file with no dead blocks comes out the same bytes.
 //! - **Moved:** lowered with bytes before every code piece
 //!   ([`spread`](super::spread)), then:
 //!   - `compare-images` (turbonop-verify) finds the original image and the
@@ -146,8 +145,9 @@ pub fn identity(data: &[u8], pdb: &[u8], debug: &Debug<'_>) -> Result<Identity, 
     }
     let new_pdb = Pdb::parse(&with.pdb).map_err(|e| e.to_string())?;
     let info = new_pdb.info();
-    if info.guid() != with.guid || info.age() != 1 {
-        return Err("the info stream doesn't hold the new GUID and age 1".into());
+    // (Nothing moved: the image, and so the PDB, keeps its identity.)
+    if info.guid() != with.guid || info.guid() != p.info().guid() || info.age() != p.info().age() {
+        return Err("the info stream doesn't hold the image's GUID and age".into());
     }
     Ok(Identity {
         file: file_beyond_identity(pdb, &with.pdb, header_block),
@@ -162,9 +162,7 @@ pub struct Moved {
     /// The lowered image and its PDB.
     pub with: WithPdb,
     /// Whether `compare-images` found the two equivalent: if not, its
-    /// report. (It reads PC-relative words only in code, as instructions'
-    /// operands: LLVM's jump tables in `.rdata`, `REL32` words that hold
-    /// a label's distance from the table, it finds changed.)
+    /// report.
     pub equivalent: Result<(), String>,
     /// The publics found at their moved addresses.
     pub publics: usize,
@@ -342,7 +340,16 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
     let again = pe::raise(&with.image, &again_debug).map_err(|e| format!("raised again: {e}"))?;
     let again_lowered = pe::lower(&again).map_err(|e| format!("lowered again: {e}"))?;
     if again_lowered.image != with.image {
-        return Err("raised again, the lowered image lowers differently".into());
+        let first = again_lowered
+            .image
+            .iter()
+            .zip(&with.image)
+            .position(|(x, y)| x != y);
+        return Err(format!(
+            "raised again, the lowered image lowers differently: {} bytes against {}, first at {first:x?}",
+            again_lowered.image.len(),
+            with.image.len()
+        ));
     }
     let n_fixups = again_debug.fixups.as_ref().map_or(0, Vec::len);
 

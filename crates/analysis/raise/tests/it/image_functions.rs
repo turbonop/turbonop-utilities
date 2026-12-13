@@ -1,0 +1,140 @@
+//! Images' functions of blocks (raising 8.6.4): the x64 images of
+//! tests/it/pe.rs raised to functions from their PDBs' procedures and
+//! `.pdata`, then lowered.
+//!
+//! - **Identity:** each function in its order, the image comes out the
+//!   same bytes, and its PDB rewritten keeps the image's identity.
+//! - **Shuffled:** each function's blocks in a seeded order, the image
+//!   lowers, its PDB is rewritten over the functions' code maps, and the
+//!   new image raises again from the new PDB's FIXUP stream and lowers to
+//!   the same bytes.
+
+use std::path::PathBuf;
+
+use turbonop_raise::function::shuffle_placed;
+use turbonop_raise::pe::{self, ImageFunctions};
+
+fn read(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testdata")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The x64 images, each with its PDB.
+const IMAGES: &[(&str, &str)] = &[
+    ("fixup/fixup-x64.exe", "fixup/fixup-x64.pdb"),
+    ("fixup/fixup-x64-ltcg.exe", "fixup/fixup-x64-ltcg.pdb"),
+    ("raise-image/image.dll", "raise-image/image.pdb"),
+    ("raise-image/image-tnl.dll", "raise-image/image-tnl.pdb"),
+    ("raise-image/fixup-tnl.exe", "raise-image/fixup-tnl.pdb"),
+];
+
+#[test]
+fn x64_image_functions_lower_to_themselves() {
+    for &(image, pdb) in IMAGES {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let parsed = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&parsed).unwrap();
+        let modules = pe::read_modules(&parsed).unwrap();
+        let module = pe::raise(&data, &debug).unwrap_or_else(|e| panic!("{image}: {e}"));
+        let functions =
+            ImageFunctions::new(module, &modules).unwrap_or_else(|e| panic!("{image}: {e}"));
+        assert!(
+            functions.functions.functions.len() > 20,
+            "{image}: {} functions",
+            functions.functions.functions.len()
+        );
+        let original = functions.lower_original().unwrap();
+        assert!(
+            original.image == data,
+            "{image}: lowered as raised, differently"
+        );
+        let lowered = functions
+            .lower(&functions.identity())
+            .unwrap_or_else(|e| panic!("{image}: {e}"));
+        let image_lowered = pe::lower(&lowered.lowered.module).unwrap();
+        assert!(
+            image_lowered.image == data,
+            "{image}: in order, lowered differently"
+        );
+        let fixups = debug.fixups.as_deref().unwrap();
+        let with = pe::with_pdb_functions(
+            &original,
+            &image_lowered,
+            &pdb_data,
+            fixups,
+            &lowered.procedures,
+        )
+        .unwrap_or_else(|e| panic!("{image}: {e}"));
+        assert!(with.image == data, "{image}: the image's identity changed");
+        let new_pdb = turbonop_pdb::Pdb::parse(&with.pdb).unwrap();
+        assert_eq!(new_pdb.info().guid(), parsed.info().guid(), "{image}");
+        assert_eq!(new_pdb.info().age(), parsed.info().age(), "{image}");
+    }
+}
+
+#[test]
+fn x64_image_functions_shuffle() {
+    for &(image, pdb) in IMAGES {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let parsed = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&parsed).unwrap();
+        let modules = pe::read_modules(&parsed).unwrap();
+        let module = pe::raise(&data, &debug).unwrap();
+        let functions = ImageFunctions::new(module, &modules).unwrap();
+        let original = functions.lower_original().unwrap();
+        let fm = &functions.functions;
+        let placements = fm.placements().unwrap();
+        for seed in [1u64, 2] {
+            let orders: Vec<Vec<usize>> = fm
+                .functions
+                .iter()
+                .zip(&placements)
+                .enumerate()
+                .map(|(k, (f, p))| shuffle_placed(f, p, seed.wrapping_mul(0x9E37_79B9) ^ k as u64))
+                .collect();
+            let moved = orders
+                .iter()
+                .filter(|o| o.windows(2).any(|w| w[0] > w[1]))
+                .count();
+            assert!(moved > 10, "{image}, seed {seed}: {moved} functions moved");
+            let lowered = functions
+                .lower(&orders)
+                .unwrap_or_else(|e| panic!("{image}, seed {seed}: {e}"));
+            let image_lowered = pe::lower(&lowered.lowered.module)
+                .unwrap_or_else(|e| panic!("{image}, seed {seed}: {e}"));
+            assert!(
+                image_lowered.image != data,
+                "{image}, seed {seed}: nothing moved"
+            );
+            let fixups = debug.fixups.as_deref().unwrap();
+            let with = pe::with_pdb_functions(
+                &original,
+                &image_lowered,
+                &pdb_data,
+                fixups,
+                &lowered.procedures,
+            )
+            .unwrap_or_else(|e| panic!("{image}, seed {seed}: {e}"));
+            assert_eq!(with.fixups.dropped, 0, "{image}, seed {seed}");
+            assert!(
+                with.rewritten.functions_rebuilt > 10,
+                "{image}, seed {seed}"
+            );
+
+            // Raised again from the new PDB, it lowers to itself.
+            let again_pdb = turbonop_pdb::Pdb::parse(&with.pdb).unwrap();
+            let again_debug = pe::Debug::read(&again_pdb).unwrap();
+            let again = pe::raise(&with.image, &again_debug)
+                .unwrap_or_else(|e| panic!("{image}, seed {seed}: raised again: {e}"));
+            let again_lowered = pe::lower(&again).unwrap();
+            assert!(
+                again_lowered.image == with.image,
+                "{image}, seed {seed}: raised again, lowered differently"
+            );
+        }
+    }
+}

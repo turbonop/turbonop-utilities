@@ -13,7 +13,7 @@ use turbonop_isa_code::{AnyCode, Code, Item};
 
 use turbonop_codeview::rebuild::{CodeMap, Widening};
 
-use super::rebuild::{Kept, ProcedureMap};
+use super::rebuild::{Kept, ProcedureMap, RebuiltProcedure};
 use super::{Function, FunctionModule, Piece, ReferenceLocation};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, Module};
@@ -39,6 +39,9 @@ pub struct Lowered<'data> {
     /// From [`FunctionModule::lower_with_metadata`]: the procedures over
     /// several functions with a moved one, and their joined maps.
     pub procedures: Vec<ProcedureMap>,
+    /// From [`FunctionModule::lower_with_metadata`]: every procedure whose
+    /// records were rebuilt, and the map they were rebuilt over.
+    pub rebuilt: Vec<RebuiltProcedure>,
 }
 
 impl<'data> FunctionModule<'data> {
@@ -161,6 +164,7 @@ impl<'data> FunctionModule<'data> {
             kept: Vec::new(),
             widenings: Vec::new(),
             procedures: Vec::new(),
+            rebuilt: Vec::new(),
         })
     }
 

@@ -214,13 +214,15 @@ impl<'a> Patcher<'a> {
             if self.relocator.refused(kind, target).is_some() {
                 return Err("a relocation link.exe may refuse".to_owned());
             }
-            self.relocator.relocate(
-                out,
-                rel.virtual_address.get() as usize,
-                kind,
-                target,
-                place.rva,
-            )?;
+            self.relocator
+                .relocate(
+                    out,
+                    rel.virtual_address.get() as usize,
+                    kind,
+                    target,
+                    place.rva,
+                )
+                .map_err(|bad| format!("a relocation that can't be applied ({bad:?})"))?;
         }
         Ok(())
     }

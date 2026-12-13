@@ -142,41 +142,18 @@ pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: boo
 }
 
 /// The section names the inputs have (`$` suffixes aside), each with its
-/// first section's attributes, in the order the link meets them; on every
-/// core.
+/// first section's attributes, in the order the link meets them.
 pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     let x86 = r.config.target_machine().is_x86();
-    // (A list for each stretch of files, not each file: the first of each
-    // name in the stretch, as the first in the link is the first in its
-    // stretch.)
-    let per_chunk = turbonop_par::map_chunks(&r.files, 256, |files| {
-        let mut names: Vec<(&'static [u8], u32)> = Vec::new();
-        // (Those seen, found by hash: 14 million sections each compared
-        // with every name before it took chrome.dll 0.4 s.)
-        let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
-        for file in files {
-            let FileKind::Object { object, .. } = &file.kind else {
-                continue;
-            };
-            for s in &object.sections {
-                let name = s.name(object);
-                let base = name
-                    .iter()
-                    .position(|&b| b == b'$')
-                    .map_or(name, |i| &name[..i]);
-                if seen.insert(base) {
-                    names.push((base, output_characteristics(name, s.characteristics, x86)));
-                }
-            }
-        }
-        vec![names]
-    });
     let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
     let mut all = Vec::new();
-    for names in per_chunk {
-        for (n, c) in names {
-            if seen.insert(n) {
-                all.push((n, c));
+    for file in &r.files {
+        let FileKind::Object { object, .. } = &file.kind else {
+            continue;
+        };
+        for &(name, characteristics) in &object.section_names {
+            if seen.insert(name) {
+                all.push((name, output_characteristics(name, characteristics, x86)));
             }
         }
     }

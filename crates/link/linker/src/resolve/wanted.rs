@@ -103,6 +103,7 @@ impl Linker {
             Some(count) => count,
             None => {
                 self.look_up_exports();
+                self.export_object_at = crate::n32(self.files.len());
                 self.config.exports.len()
             }
         };

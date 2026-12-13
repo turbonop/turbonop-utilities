@@ -7,6 +7,7 @@ mod map;
 
 use turbonop_hash::Map;
 
+use crate::bad_fixup::{BadFixup, Fixup, type_name};
 use crate::config::{Config, Debug, Machine, Subsystem};
 use crate::layout::{ChunkKind, Layout, align_up};
 use crate::object::{SymbolKind, scn};
@@ -74,17 +75,7 @@ impl Problem {
 /// link.exe's number and text for a relocation it refuses: `kind`'s, to
 /// `symbol`, in its object's section `section` (1-based).
 fn refusal(why: Refused, types: Types, kind: u16, symbol: &str, section: u32) -> (u32, String) {
-    let (machine, kind) = match types {
-        Types::I386 => (turbonop_coff::Machine::I386, kind),
-        // (REL32_1 to REL32_5: by REL32's name.)
-        Types::Amd64 if (amd64::REL32..=amd64::REL32_5).contains(&kind) => {
-            (turbonop_coff::Machine::AMD64, amd64::REL32)
-        }
-        Types::Amd64 => (turbonop_coff::Machine::AMD64, kind),
-        Types::Arm => (turbonop_coff::Machine::ARMNT, kind),
-        Types::Arm64 => (turbonop_coff::Machine::ARM64, kind),
-    };
-    let name = turbonop_coff::relocation::name(machine, kind).unwrap_or("unknown");
+    let name = type_name(types, kind);
     match why {
         Refused::AbsoluteTarget => (
             2016,
@@ -166,7 +157,7 @@ impl Relocator {
         kind: u16,
         target: Target,
         rva: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), BadFixup> {
         if self.types == Types::Arm64 {
             return self.relocate_arm64(out, at, kind, target, rva);
         }
@@ -181,13 +172,7 @@ impl Relocator {
                 i386::SECTION => amd64::SECTION,
                 i386::SECREL => amd64::SECREL,
                 i386::SECREL7 => amd64::SECREL7,
-                other => {
-                    return Err(format!(
-                        "relocation type {other:#x} ({}) is not supported",
-                        turbonop_coff::relocation::name(turbonop_coff::Machine::I386, other)
-                            .unwrap_or("unknown")
-                    ));
-                }
+                _ => return Err(BadFixup::UnknownType),
             }
         } else {
             kind
@@ -201,15 +186,9 @@ impl Relocator {
             amd64::SECREL7 => 1,
             _ => 4,
         };
-        let field = out
-            .get_mut(at..at + size)
-            .ok_or_else(|| format!("relocation at {at:#x} past its section's end"))?;
+        let field = out.get_mut(at..at + size).ok_or(BadFixup::PastSection)?;
         let s = match target {
-            Target::None => {
-                return Err(format!(
-                    "relocation (type {kind:#x}) at {place:#x} to a symbol not in the image"
-                ));
-            }
+            Target::None => return Err(BadFixup::NoTarget),
             t => t,
         };
         let va = |t: Target| -> u64 {
@@ -264,12 +243,11 @@ impl Relocator {
                 // bits (as link.exe's LNK2014 says).
                 let v = i64::from(field[0].cast_signed())
                     + i64::try_from(self.section_relative(s)).unwrap_or(i64::MAX);
-                let v = u8::try_from(v).ok().filter(|&b| b < 0x80).ok_or_else(|| {
-                    "TLS relative fixup overflow; .tls section is too large (LNK2014)".to_owned()
-                })?;
-                field[0] = v;
+                field[0] = (u8::try_from(v).ok())
+                    .filter(|&b| b < 0x80)
+                    .ok_or(BadFixup::SectionTooLarge)?;
             }
-            other => return Err(format!("relocation type {other:#x} is not supported yet")),
+            _ => return Err(BadFixup::UnknownType),
         }
         Ok(())
     }
@@ -286,7 +264,7 @@ impl Relocator {
         kind: u16,
         target: Target,
         rva: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), BadFixup> {
         let place = rva.wrapping_add(crate::n32(at));
         let size = match kind {
             arm64::ABSOLUTE => return Ok(()),
@@ -294,13 +272,9 @@ impl Relocator {
             arm64::SECTION => 2,
             _ => 4,
         };
-        let field = out
-            .get_mut(at..at + size)
-            .ok_or_else(|| format!("relocation at {at:#x} past its section's end"))?;
+        let field = out.get_mut(at..at + size).ok_or(BadFixup::PastSection)?;
         if target == Target::None {
-            return Err(format!(
-                "relocation (type {kind:#x}) at {place:#x} to a symbol not in the image"
-            ));
+            return Err(BadFixup::NoTarget);
         }
         let va = match target {
             Target::Rva(r) => self.base + u64::from(r),
@@ -328,12 +302,7 @@ impl Relocator {
             let imm = crate::low32(imm) & 0x1F_FFFF;
             (v & !((3 << 29) | (0x7_FFFF << 5))) | ((imm & 3) << 29) | ((imm >> 2) << 5)
         };
-        let invalid = || {
-            format!(
-                "relocation {} is invalid for the instruction ({old:08X}) (LNK2040)",
-                arm64_name(kind)
-            )
-        };
+        let invalid = BadFixup::WrongInstruction { instruction: old };
         // A load's or store's scale: its access's size (a 128-bit one's,
         // a vector register's with opc's high bit, 16).
         let scale = |v: u32| -> u64 {
@@ -344,16 +313,15 @@ impl Relocator {
                 1 << size
             }
         };
-        let low12_load = |offset: u64, put: &mut dyn FnMut(u32)| -> Result<(), String> {
+        let low12_load = |offset: u64, put: &mut dyn FnMut(u32)| -> Result<(), BadFixup> {
             let scale = scale(old);
             let v = offset.wrapping_add(u64::from(imm12(old)) * scale) & 0xFFF;
             if v % scale != 0 {
-                return Err(format!(
-                    "relocation {} is invalid for the instruction ({old:08X}), due to bad \
-                     alignment of offset to target ({v:X}); expected to be {scale} bytes aligned \
-                     (LNK2048)",
-                    arm64_name(kind)
-                ));
+                return Err(BadFixup::Misaligned {
+                    instruction: old,
+                    offset: crate::low32(v),
+                    size: crate::low32(scale),
+                });
             }
             put(with_imm12(old, v / scale));
             Ok(())
@@ -384,22 +352,23 @@ impl Relocator {
                 let d = s.wrapping_sub(p).cast_signed();
                 let reach = 1i64 << (bits + 1);
                 if d < -reach || d >= reach {
-                    return Err(format!(
-                        "relocation {} out of range: the target is {d:#x} bytes away",
-                        arm64_name(kind)
-                    ));
+                    return Err(BadFixup::OutOfReach);
                 }
                 let mask = (1u32 << bits) - 1;
                 put(old | ((crate::low32(d.cast_unsigned() >> 2) & mask) << shift));
             }
             arm64::PAGEBASE_REL21 => {
+                // (Only an `adrp`.)
+                if old & 0x9F00_0000 != 0x9000_0000 {
+                    return Err(invalid);
+                }
                 let pages = (s.wrapping_add(imm21(old)) >> 12).wrapping_sub(p >> 12);
                 put(with_imm21(old, pages));
             }
             arm64::REL21 => put(with_imm21(old, s.wrapping_add(imm21(old)).wrapping_sub(p))),
             arm64::PAGEOFFSET_12A | arm64::SECREL_LOW12A => {
                 if old & (1 << 22) != 0 {
-                    return Err(invalid());
+                    return Err(invalid);
                 }
                 let base = if kind == arm64::PAGEOFFSET_12A {
                     s
@@ -410,7 +379,7 @@ impl Relocator {
             }
             arm64::SECREL_HIGH12A => {
                 if old & (1 << 22) == 0 {
-                    return Err(invalid());
+                    return Err(invalid);
                 }
                 // (The immediate, signed, is an addend.)
                 let imm = u64::from(imm12(old));
@@ -420,7 +389,7 @@ impl Relocator {
             }
             arm64::PAGEOFFSET_12L => low12_load(s, &mut put)?,
             arm64::SECREL_LOW12L => low12_load(self.section_relative(target), &mut put)?,
-            other => return Err(format!("relocation type {other:#x} is not supported yet")),
+            _ => return Err(BadFixup::UnknownType),
         }
         Ok(())
     }
@@ -694,6 +663,7 @@ impl<'a> Image<'a> {
                 Def::Absolute(v) => Target::Absolute(v),
                 Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
                 Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
+                Def::Synthetic(Synthetic::Instrumented) => Target::Absolute(0x100),
                 Def::Synthetic(Synthetic::SafeSehTable) => self
                     .own_chunk(ChunkKind::SafeSehTable)
                     .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
@@ -1897,11 +1867,26 @@ impl<'a> Image<'a> {
                         problem(code, message);
                     }
                     // (A branch refused is out of reach too: said once.)
-                    if let Err(m) = self.relocate(out, at, kind, target, chunk.rva)
+                    if let Err(bad) = self.relocate(out, at, kind, target, chunk.rva)
                         && !(refused.is_some() && self.arm64())
                     {
-                        let from = String::from_utf8_lossy(name);
-                        problem(0, format!("{m} ({}, from {from})", symbol()));
+                        let offset = rel.virtual_address.get();
+                        // (Its symbol isn't one of the object's.)
+                        let symbols = object.symbols.len();
+                        let (code, message) = if rel.symbol_table_index.get() as usize >= symbols {
+                            (1235, "corrupt or invalid COFF symbol table".to_owned())
+                        } else {
+                            bad.message(&Fixup {
+                                types: self.relocator.types,
+                                kind,
+                                symbol: &symbol(),
+                                target,
+                                section: s + 1,
+                                offset,
+                                rva: chunk.rva + offset,
+                            })
+                        };
+                        problem(code, message);
                     }
                 }
             }
@@ -2162,8 +2147,8 @@ impl<'a> Image<'a> {
                         (AT + 4, arm64::PAGEOFFSET_12A, to),
                         (AT + 8, arm64::BRANCH26, helper),
                     ] {
-                        if let Err(m) = self.relocate(out, at, kind, to, chunk.rva) {
-                            problems.push(Problem::of_link(m));
+                        if let Err(bad) = self.relocate(out, at, kind, to, chunk.rva) {
+                            problems.push(self.own_problem(bad, at, kind, to, chunk.rva));
                         }
                     }
                     return problems;
@@ -2225,8 +2210,8 @@ impl<'a> Image<'a> {
                     (4, arm64::PAGEOFFSET_12A, slot),
                     (8, arm64::BRANCH26, tail),
                 ] {
-                    if let Err(m) = self.relocate(out, at, kind, to, chunk.rva) {
-                        problems.push(Problem::of_link(m));
+                    if let Err(bad) = self.relocate(out, at, kind, to, chunk.rva) {
+                        problems.push(self.own_problem(bad, at, kind, to, chunk.rva));
                     }
                 }
             }
@@ -2389,6 +2374,15 @@ impl<'a> Image<'a> {
     /// Every COFF group: its start, size (to the next group's start, or
     /// to its section's end), and name.
     fn coff_groups(&self) -> Vec<(u32, u32, &[u8])> {
+        let mut groups = self.coff_groups_and_empty();
+        // Only groups with contents (link.exe's list has no empty ones).
+        groups.retain(|g| g.1 != 0);
+        groups
+    }
+
+    /// [`Image::coff_groups`], and those whose sections are all empty, where
+    /// the contents before them end (link.exe's PDB has them).
+    pub(crate) fn coff_groups_and_empty(&self) -> Vec<(u32, u32, &[u8])> {
         let mut out = Vec::new();
         for s in &self.l.sections {
             if s.name == b".reloc" {
@@ -2410,21 +2404,28 @@ impl<'a> Image<'a> {
                 })
                 .collect();
             let end = s.rva + s.virtual_size;
-            for (i, (name, _)) in s.groups.iter().enumerate() {
-                let Some(start) = starts[i] else {
-                    continue;
-                };
+            let mut contents_end = s.rva;
+            for (i, (name, chunks)) in s.groups.iter().enumerate() {
                 let next = starts[i + 1..]
                     .iter()
                     .flatten()
                     .next()
                     .copied()
                     .unwrap_or(end);
+                let Some(start) = starts[i] else {
+                    // (Where its first section's copy would have been, if
+                    // it was there to be dropped.)
+                    let place = chunks.first().map_or_else(
+                        || contents_end.next_multiple_of(4),
+                        |&c| self.l.chunks[c as usize].rva,
+                    );
+                    out.push((place.min(next), 0, name.as_slice()));
+                    continue;
+                };
                 let start = start.min(next);
-                // Only groups with contents (link.exe lists no empty ones).
-                if next > start {
-                    out.push((start, next - start, name.as_slice()));
-                }
+                out.push((start, next - start, name.as_slice()));
+                let ends = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
+                contents_end = ends.map(|c| c.rva + c.size).max().unwrap_or(next);
             }
         }
         out
@@ -2441,8 +2442,29 @@ impl<'a> Image<'a> {
         kind: u16,
         target: Target,
         rva: u32,
-    ) -> Result<(), String> {
+    ) -> Result<(), BadFixup> {
         self.relocator.relocate(out, at, kind, target, rva)
+    }
+
+    /// A relocation of the linker's own code that can't be applied.
+    fn own_problem(
+        &self,
+        bad: BadFixup,
+        at: usize,
+        kind: u16,
+        target: Target,
+        rva: u32,
+    ) -> Problem {
+        let (_, message) = bad.message(&Fixup {
+            types: self.relocator.types,
+            kind,
+            symbol: "",
+            target,
+            section: 0,
+            offset: crate::n32(at),
+            rva: rva + crate::n32(at),
+        });
+        Problem::of_link(message)
     }
 
     fn section_number(&self, rva: u32) -> u16 {
@@ -3402,22 +3424,6 @@ pub(crate) fn vc_feature_counts(comp_id: Option<u32>, feat_00: Option<u32>) -> [
         (None, Some(feat)) if feat & 0x80 == 0 => [0; 5],
         (None, Some(feat)) => c_cpp(feat),
     }
-}
-
-/// An ARM64 relocation type's name, as link.exe's messages give it.
-fn arm64_name(kind: u16) -> String {
-    let name = match kind {
-        arm64::BRANCH26 => "BRANCH26",
-        arm64::BRANCH19 => "BRANCH19",
-        arm64::BRANCH14 => "BRANCH14",
-        arm64::PAGEOFFSET_12A => "PAGEOFFSET_12A",
-        arm64::PAGEOFFSET_12L => "PAGEOFFSET_12L",
-        arm64::SECREL_LOW12A => "SECREL_LOW12A",
-        arm64::SECREL_HIGH12A => "SECREL_HIGH12A",
-        arm64::SECREL_LOW12L => "SECREL_LOW12L",
-        _ => return format!("{kind:#x}"),
-    };
-    name.to_owned()
 }
 
 #[cfg(test)]

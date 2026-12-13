@@ -6,6 +6,8 @@
 //! (`'static`: inputs are never unmapped); they are validated once, as the
 //! object is read, so their accessors can't fail.
 
+mod damage;
+
 use turbonop_coff::raw::Relocation;
 use turbonop_coff::{ComdatSelection, Machine, StorageClass};
 use turbonop_coff_object::ObjectFile;
@@ -322,6 +324,12 @@ pub struct Object {
     /// not a `.drectve`'s or other `LNK_INFO` section's. Worked out as the
     /// object is read, for LNK4078.
     pub section_kinds: Vec<(&'static [u8], u32, u32)>,
+    /// Each name (without its `$` suffix) its sections have, once, in order,
+    /// with the characteristics of the first section of it.
+    pub section_names: Vec<(&'static [u8], u32)>,
+    /// The largest of its sections' alignments (1 without any), for
+    /// LNK1164.
+    pub largest_alignment: u32,
 }
 
 /// The characteristics LNK4078 doesn't compare: alignment, `LNK_COMDAT`,
@@ -333,14 +341,37 @@ pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800
 pub struct BadObject {
     /// link.exe's error for it.
     pub code: u32,
-    /// What is wrong with it.
-    pub why: String,
+    /// What it says.
+    pub message: String,
 }
 
 impl BadObject {
-    /// One link.exe has no better number for than LNK1136.
+    /// LNK1136, with what is wrong if link.exe has no better number for it.
     fn corrupt(why: String) -> BadObject {
-        BadObject { code: 1136, why }
+        BadObject {
+            code: 1136,
+            message: if why.is_empty() {
+                "invalid or corrupt file".to_owned()
+            } else {
+                format!("invalid or corrupt file: {why}")
+            },
+        }
+    }
+
+    /// Something in it ends at `end`, past the end of the file.
+    fn cannot_read(end: u64) -> BadObject {
+        BadObject {
+            code: 1107,
+            message: format!("invalid or corrupt file: cannot read at 0x{end:X}"),
+        }
+    }
+
+    /// Its symbol table isn't all there, or a symbol or a name isn't one.
+    fn symbol_table() -> BadObject {
+        BadObject {
+            code: 1235,
+            message: "corrupt or invalid COFF symbol table".to_owned(),
+        }
     }
 }
 
@@ -352,14 +383,15 @@ impl Object {
         // be associated with.)
         let following = |section: usize, what: &str, number: u32| BadObject {
             code: 1243,
-            why: format!(
-                "COMDAT section 0x{:X} associated with following {what} 0x{number:X}",
+            message: format!(
+                "invalid or corrupt file: COMDAT section 0x{:X} associated with following {what} 0x{number:X}",
                 section + 1
             ),
         };
         if u32::try_from(data.len()).is_err() {
             return Err(bad("larger than 4 GiB"));
         }
+        damage::check(data)?;
         let span = |part: &[u8]| Span::of(data, part).ok_or_else(|| bad("a name outside the file"));
         let file = ObjectFile::parse(data).map_err(|e| BadObject::corrupt(e.to_string()))?;
         // (Others are corrupt to link.exe 14.52, 32-bit Arm's too.)
@@ -384,10 +416,17 @@ impl Object {
             if h.raw_name().first() == Some(&b'/') && file.coff().strings().is_empty() {
                 return Err(BadObject {
                     code: 1328,
-                    why: "missing string table".to_owned(),
+                    message: "missing string table".to_owned(),
                 });
             }
             let name = file.section_name(h);
+            // (A long name's offset that isn't in the string table.)
+            if let [b'/', digits @ ..] = name
+                && !digits.is_empty()
+                && digits.iter().all(u8::is_ascii_digit)
+            {
+                return Err(BadObject::symbol_table());
+            }
             let size = h.size_of_raw_data.get();
             let (contents, data_offset) = if characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
                 (&[][..], 0)
@@ -398,7 +437,11 @@ impl Object {
                         u64::from(h.pointer_to_raw_data.get()),
                         u64::from(size),
                     )
-                    .map_err(|_| bad("section contents past the end of the file"))?,
+                    .map_err(|_| {
+                        BadObject::cannot_read(
+                            u64::from(h.pointer_to_raw_data.get()) + u64::from(size),
+                        )
+                    })?,
                     // (Within the file, which is no larger than 4 GiB.)
                     h.pointer_to_raw_data.get(),
                 )
@@ -408,16 +451,18 @@ impl Object {
             if characteristics & scn::LNK_NRELOC_OVFL != 0 && count == 0xFFFF {
                 // The first record's address is the count, itself included.
                 let first: &[Relocation] =
-                    read_slice_at(data, at, 1).map_err(|_| bad("relocations"))?;
+                    read_slice_at(data, at, 1).map_err(|_| BadObject::cannot_read(at + 10))?;
                 count = u64::from(first[0].virtual_address.get()).saturating_sub(1);
                 at += 10;
             }
-            let _: &[Relocation] = read_slice_at(data, at, count).map_err(|_| {
-                BadObject::corrupt(format!(
-                    "section {}: {count} relocations at {at:#x}, past the end",
-                    String::from_utf8_lossy(name)
-                ))
-            })?;
+            let end = at + count * size_of::<Relocation>() as u64;
+            if end > data.len() as u64 {
+                // (link.exe doesn't read those of what isn't in the image.)
+                if characteristics & (scn::LNK_INFO | scn::LNK_REMOVE) == 0 {
+                    return Err(BadObject::cannot_read(end));
+                }
+                count = 0;
+            }
             if name == b".drectve" && characteristics & scn::LNK_INFO != 0 {
                 directives.extend(crate::args::directives(contents));
             }
@@ -443,7 +488,7 @@ impl Object {
 
         let table = file
             .symbols()
-            .map_err(|_| bad("symbol table"))?
+            .map_err(|_| BadObject::symbol_table())?
             .unwrap_or_default();
         // (Each written once, in order: an auxiliary record's in its place,
         // as it's passed.)
@@ -465,8 +510,11 @@ impl Object {
             (usize::try_from(i).ok()? < headers.len()).then_some(i)
         };
         for s in table.iter() {
-            let name = table.name(&s).unwrap_or_default();
+            let name = table.name(&s).ok_or_else(BadObject::symbol_table)?;
             let index = s.index;
+            if usize::try_from(s.section).is_ok_and(|n| n > headers.len()) {
+                return Err(BadObject::symbol_table());
+            }
             let kind = match s.storage_class {
                 StorageClass::EXTERNAL => match s.section {
                     0 if s.value == 0 => SymbolKind::Undefined,
@@ -477,7 +525,8 @@ impl Object {
                             section,
                             value: s.value,
                         },
-                        None => return Err(bad("a symbol in a section that isn't there")),
+                        // (A number that means nothing, -3 and below.)
+                        None => SymbolKind::Other,
                     },
                 },
                 StorageClass::WEAK_EXTERNAL => {
@@ -576,7 +625,10 @@ impl Object {
         }) {
             return Err(BadObject {
                 code: 1143,
-                why: format!("no symbol for COMDAT section {:#x}", i + 1),
+                message: format!(
+                    "invalid or corrupt file: no symbol for COMDAT section {:#x}",
+                    i + 1
+                ),
             });
         }
         let hashes = symbols
@@ -585,12 +637,19 @@ impl Object {
             .map(|s| turbonop_hash::name_hash(s.name.get(data)))
             .collect();
         let mut section_kinds: Vec<(&'static [u8], u32, u32)> = Vec::new();
-        for s in &sections {
-            if s.characteristics & 0x800 != 0 {
-                continue;
+        let mut section_names: Vec<(&'static [u8], u32)> = Vec::new();
+        let mut note_name = |base, characteristics| {
+            if !section_names.iter().any(|&(b, _)| b == base) {
+                section_names.push((base, characteristics));
             }
+        };
+        for s in &sections {
             let name = s.name.get(data);
             let base = name.split(|&b| b == b'$').next().unwrap_or(name);
+            if s.characteristics & scn::LNK_REMOVE != 0 {
+                note_name(base, s.characteristics);
+                continue;
+            }
             let attributes = s.characteristics & !SECTION_ATTRIBUTES_IGNORED;
             // (The attributes compared first: they differ more cheaply.)
             if !section_kinds
@@ -598,8 +657,11 @@ impl Object {
                 .any(|&(b, a, _)| a == attributes && b == base)
             {
                 section_kinds.push((base, attributes, s.characteristics));
+                // (A section of a kind met has a name met.)
+                note_name(base, s.characteristics);
             }
         }
+        let largest_alignment = sections.iter().map(Section::alignment).max().unwrap_or(1);
         Ok(Object {
             bytes: data,
             machine: file.machine(),
@@ -611,6 +673,8 @@ impl Object {
             feat_00,
             comp_id,
             section_kinds,
+            section_names,
+            largest_alignment,
         })
     }
 }

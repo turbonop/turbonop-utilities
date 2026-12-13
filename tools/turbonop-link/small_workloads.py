@@ -37,6 +37,9 @@ CXX_MAIN = """extern "C" int total(int n);
 int main(int argc, char**) { return total(argc - 2); }
 """
 
+# A COFF object's machine (its first two bytes), by vcvarsall's argument.
+MACHINES = {"x64": 0x8664, "x64_x86": 0x014C, "x64_arm64": 0xAA64}
+
 # Name, vcvarsall's argument, cl's options, sources, whether it is a DLL,
 # and the linker's options.
 PROGRAMS = [
@@ -82,6 +85,14 @@ def main():
         if said.returncode:
             print(f"{name}: not made, its compiler failed:\n{said.stdout}{said.stderr}")
             continue
+        # (Where a target's compiler isn't installed, another's answers. An
+        # LTCG object has no machine here.)
+        if "/GL" not in flags:
+            with open(os.path.join(home, os.path.splitext(next(iter(sources)))[0] + ".obj"), "rb") as f:
+                machine = int.from_bytes(f.read(2), "little")
+            if machine != MACHINES[target]:
+                print(f"{name}: not made, no compiler for {target} (its object's machine is 0x{machine:04X})")
+                continue
         paths = [p for p in environment["LIB"].split(";") if p]
         lines = [os.path.splitext(s)[0] + ".obj" for s in sources]
         lines += [f'/LIBPATH:"{p}"' for p in paths]

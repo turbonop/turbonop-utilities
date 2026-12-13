@@ -8,9 +8,14 @@ before and the one after, over the workloads of docs/turbonop-link-architecture.
 `identity`: both write the same bytes (image, PDB, map, import library) and
 say the same, on each workload, and at 1, 3, and all threads.
 
-`performance`: paired links, interleaved. If any measure is worse by more
-than one standard error, a second run of twice as many pairs decides on its
-own: worse by more than two standard errors, and the gate fails.
+`performance`: paired links, interleaved, each linker in either directory for
+half of them. A measure worse by more than one standard error is measured again
+with twice as many pairs; worse by more than two and a half over both runs'
+pairs, again with four times as many; worse by more than that over all three
+runs' pairs, and the gate fails. Only the measures in doubt are judged again.
+(By simulation, two linkers that are the same fail about one measure in 800.
+Each run judged on its own let a small, steady slowdown pass: 2.1, 2.0 and 1.2
+errors worse are 2.8 together.)
 
 Exits 0 if the gate passes, 1 if it fails, 2 if it couldn't be run.
 
@@ -48,6 +53,10 @@ LINKER = "turbonop-link.exe"
 # Below this share of the measure, a difference is the clock's or the page's
 # size, not the linker's.
 RESOLUTION = 0.001
+# Each run of the performance gate: how many times the workload's pairs, and
+# how many standard errors worse a measure may be, over the pairs of all runs so
+# far, before the next run decides (the last one: before the gate fails).
+RUNS = ((1, 1), (2, 2.5), (4, 2.5))
 
 
 class CannotRun(Exception):
@@ -173,15 +182,19 @@ def identity(given, before, after, work, environment):
 
 def pairs(given, before, after, work, environment, count, show):
     """Paired links: each measure's values for each linker."""
-    exes, sides = (before, after), []
-    for side, exe in zip(("a", "b"), exes):
-        home = empty(os.path.join(work, "performance", side))
-        w = Workload(given, place_linker(exe, home), home, environment)
-        w.link()  # (Not measured: its inputs now cached, its outputs there.)
-        sides.append(w)
     repeat = given.get("repeat", 1)
-    values = [{m: [] for m in MEASURES} for _ in sides]
+    values = [{m: [] for m in MEASURES} for _ in range(2)]
+    sides = []
     for n in range(count):
+        # (Where a linker's files are can cost it something: halfway, the two
+        # change places.)
+        if n in (0, count // 2):
+            sides = []
+            for exe, name in zip((before, after), "ab" if n == 0 else "ba"):
+                home = empty(os.path.join(work, "performance", name))
+                w = Workload(given, place_linker(exe, home), home, environment)
+                w.link()  # (Not measured: its inputs now cached, its outputs there.)
+                sides.append(w)
         for side in ((0, 1) if n % 2 == 0 else (1, 0)):
             runs = [sides[side].link() for _ in range(repeat)]
             for m in MEASURES:
@@ -216,16 +229,28 @@ def show_judged(judged):
 def performance(given, before, after, work, environment, count):
     """Whether after is no slower than before, and the runs that say so."""
     show = (lambda s: print(s, end="", flush=True)) if sys.stdout.isatty() else (lambda s: None)
-    first = judge(pairs(given, before, after, work, environment, count, show))
-    print(f"  {count} pairs:")
-    show_judged(first)
-    doubtful = [m for m, j in first.items() if j["worse"] > 1]
-    if not doubtful:
-        return True, [first]
-    print(f"  {', '.join(doubtful)}: perhaps worse; {2 * count} pairs more decide:")
-    second = judge(pairs(given, before, after, work, environment, 2 * count, show))
-    show_judged(second)
-    return all(second[m]["worse"] <= 2 for m in MEASURES), [first, second]
+    doubtful, runs = list(MEASURES), []
+    total = [{m: [] for m in MEASURES} for _ in range(2)]
+    for times, limit in RUNS:
+        if runs:
+            print(f"  {', '.join(doubtful)}: perhaps worse; measured again:")
+        values = pairs(given, before, after, work, environment, times * count, show)
+        for so_far, new in zip(total, values):
+            for m in MEASURES:
+                so_far[m] += new[m]
+        print(f"  {times * count} pairs:")
+        show_judged(judge(values))
+        judged = judge(total)
+        if runs:
+            print(f"  all {len(total[0]['wall'])} pairs:")
+            show_judged(judged)
+        sys.stdout.flush()
+        runs.append({"run": judge(values), "so far": judged})
+        doubtful = [m for m in doubtful if judged[m]["worse"] > limit]
+        if not doubtful:
+            return True, runs
+    print(f"  worse: {', '.join(doubtful)}")
+    return False, runs
 
 
 def main():
@@ -256,17 +281,23 @@ def main():
     os.makedirs(work, exist_ok=True)
     if given.gate == "performance" and (load := measure.busy()) > 0.05:
         raise CannotRun(f"the machine is {load:.0%} busy: the times would mean nothing")
-    failed = []
+    failed, not_run = [], []
     for w in chosen:
         print(w["name"], flush=True)
-        if given.gate == "identity":
-            differing = identity(w, given.before, given.after, work, environment)
-            passed = not differing
-            for d in differing:
-                print(f"    differs: {d}")
-        else:
-            count = given.pairs or w.get("pairs", 12)
-            passed, runs = performance(w, given.before, given.after, work, environment, count)
+        try:
+            if given.gate == "identity":
+                differing = identity(w, given.before, given.after, work, environment)
+                passed = not differing
+                for d in differing:
+                    print(f"    differs: {d}")
+            else:
+                count = given.pairs or w.get("pairs", 12)
+                passed, runs = performance(w, given.before, given.after, work, environment, count)
+        except (CannotRun, OSError) as e:
+            print(f"  NOT RUN: {e}", flush=True)
+            not_run.append(w["name"])
+            continue
+        if given.gate == "performance":
             if given.record:
                 with open(given.record, "a", encoding="utf-8") as f:
                     f.write(json.dumps({
@@ -277,8 +308,10 @@ def main():
         print("  passes" if passed else "  FAILS", flush=True)
         if not passed:
             failed.append(w["name"])
-    print(f"{given.gate}: " + (f"FAILS on {', '.join(failed)}" if failed else "passes"))
-    return 1 if failed else 0
+    said = [f"FAILS on {', '.join(failed)}"] if failed else []
+    said += [f"not run: {', '.join(not_run)}"] if not_run else []
+    print(f"{given.gate}: " + ("; ".join(said) or "passes"))
+    return 1 if failed else 2 if not_run else 0
 
 
 if __name__ == "__main__":

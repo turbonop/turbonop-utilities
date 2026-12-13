@@ -17,8 +17,9 @@ beyond Python's standard library.
   (Not the `.ilk`: that format is ours to change.)
 - **`performance`** links in interleaved pairs. It passes if no measure
   (wall, user, kernel, peak commit) is worse by more than one standard
-  error; otherwise twice as many new pairs decide, at two. It refuses to
-  run on a machine that is busy.
+  error. Measures in doubt are run again with twice the pairs, then four
+  times, and judged over all the pairs so far; more than two and a half
+  errors worse over all three runs fails. It refuses to run on a machine that is busy.
 
 The workload file names the inputs, by paths on the machine that has them,
 so it isn't here. Its form is at the top of `gate.py`.

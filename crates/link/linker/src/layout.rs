@@ -590,7 +590,11 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
         }
     }
     let redirect = |i: usize| redirect.get(i).map_or(i, |&t| t as usize);
-    let live: Vec<AtomicBool> = (0..total).map(|_| AtomicBool::new(false)).collect();
+    // (A bit each: 1.8 MB for chrome.dll's 14 million sections, in cache.)
+    let live: Vec<std::sync::atomic::AtomicU64> = (0..total.div_ceil(64))
+        .map(|_| std::sync::atomic::AtomicU64::new(0))
+        .collect();
+    let is_live = |i: usize| live[i / 64].load(Ordering::Relaxed) & (1 << (i % 64)) != 0;
     let imports: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
     let thunks: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
     // Section `i`'s file, by its number.
@@ -601,7 +605,11 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     // everything refers to was taken back and forth by all of them.)
     let claim = |i: usize| {
         let i = redirect(i);
-        eligible[i] && !live[i].load(Ordering::Relaxed) && !live[i].swap(true, Ordering::Relaxed)
+        let bit = 1u64 << (i % 64);
+        let w = &live[i / 64];
+        eligible[i]
+            && w.load(Ordering::Relaxed) & bit == 0
+            && w.fetch_or(bit, Ordering::Relaxed) & bit == 0
     };
     // Sets `flag` (read first, as `claim`).
     let set = |flag: &AtomicBool| {
@@ -651,42 +659,65 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     // Every section reachable from the frontier, by whichever thread is
     // free (no steps to wait at: see turbonop_par::traverse).
     let parallel = total >= 4096;
-    let found = turbonop_par::traverse(frontier, parallel, Vec::new, |i, more, commons| {
-        let i = i as usize;
-        let f = file_of(i);
-        let s = i - base[f];
-        let mut c = first_child[i];
-        while c != u32::MAX {
-            if claim(c as usize) {
-                more.push(crate::n32(redirect(c as usize)));
+    // (Walked in batches, each step for a whole batch at once: a section's
+    // references are found through misses one after another (its file,
+    // its relocations, their globals, their definitions), and a batch's
+    // are independent of each other, so they overlap.)
+    const BATCH: usize = 256;
+    let batches: Vec<Vec<u32>> = frontier.chunks(BATCH).map(<[_]>::to_vec).collect();
+    drop(frontier);
+    type Scratch = (Vec<u32>, Vec<u32>, Vec<u32>);
+    let new_scratch = || -> Scratch { (Vec::new(), Vec::new(), Vec::new()) };
+    let found = turbonop_par::traverse(batches, parallel, new_scratch, |batch, more, scratch| {
+        let (commons, next, gs) = scratch;
+        next.clear();
+        gs.clear();
+        for &i in &batch {
+            let i = i as usize;
+            let mut c = first_child[i];
+            while c != u32::MAX {
+                if claim(c as usize) {
+                    next.push(crate::n32(redirect(c as usize)));
+                }
+                c = next_sibling[c as usize];
             }
-            c = next_sibling[c as usize];
         }
-        let FileKind::Object {
-            object, globals, ..
-        } = &r.files[f].kind
-        else {
-            return;
-        };
-        for rel in object.sections[s].relocations(object) {
-            let k = rel.symbol_table_index.get() as usize;
-            match globals.get(k) {
-                Some(&g) if g != crate::resolve::NONE => global(g, more, commons),
-                _ => {
-                    if let Some(sym) = object.symbols.get(k)
-                        && let SymbolKind::Local { section, .. } = sym.kind
-                    {
-                        let t = redirect(base[f] + section as usize);
-                        if claim(t) {
-                            more.push(crate::n32(t));
+        // (Each section's relocations' globals gathered, then their
+        // definitions read: each step's loads independent.)
+        for &i in &batch {
+            let i = i as usize;
+            let f = file_of(i);
+            let s = i - base[f];
+            let FileKind::Object {
+                object, globals, ..
+            } = &r.files[f].kind
+            else {
+                continue;
+            };
+            for rel in object.sections[s].relocations(object) {
+                let k = rel.symbol_table_index.get() as usize;
+                match globals.get(k) {
+                    Some(&g) if g != crate::resolve::NONE => gs.push(g),
+                    _ => {
+                        if let Some(sym) = object.symbols.get(k)
+                            && let SymbolKind::Local { section, .. } = sym.kind
+                        {
+                            let t = redirect(base[f] + section as usize);
+                            if claim(t) {
+                                next.push(crate::n32(t));
+                            }
                         }
                     }
                 }
             }
         }
+        for &g in gs.iter() {
+            global(g, next, commons);
+        }
+        more.extend(next.chunks(BATCH).map(<[_]>::to_vec));
     });
     for c in found {
-        commons.extend(c);
+        commons.extend(c.0);
     }
     if r.config.time {
         eprintln!(
@@ -728,11 +759,8 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     }
     commons.sort_unstable_by(|&a, &b| owner(a).cmp(&owner(b)));
     commons.dedup();
-    let sections = turbonop_par::map_range(n, 256, |f| {
-        (base[f]..base[f + 1])
-            .map(|i| live[i].load(Ordering::Relaxed))
-            .collect()
-    });
+    let sections =
+        turbonop_par::map_range(n, 256, |f| (base[f]..base[f + 1]).map(is_live).collect());
     let mut live = Live {
         sections,
         commons,

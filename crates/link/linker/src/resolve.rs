@@ -1267,8 +1267,22 @@ impl Linker {
     }
 
     fn add_default_lib(&mut self, name: &str) {
-        let key = name.to_ascii_lowercase();
-        let stem = key.strip_suffix(".lib").unwrap_or(&key);
+        // (Lowered on the stack: every object names its libraries again.)
+        let mut buf = [0u8; 256];
+        let lowered;
+        let key: &str = match buf.get_mut(..name.len()) {
+            Some(b) => {
+                b.copy_from_slice(name.as_bytes());
+                b.make_ascii_lowercase();
+                // (ASCII lowered in UTF-8 is still UTF-8.)
+                std::str::from_utf8(b).unwrap_or_else(|_| unreachable!())
+            }
+            None => {
+                lowered = name.to_ascii_lowercase();
+                &lowered
+            }
+        };
+        let stem = key.strip_suffix(".lib").unwrap_or(key);
         // (Seen already, as most are, object after object: nothing more
         // to do, whatever /NODEFAULTLIB says now.)
         if self.default_libs_seen.contains(stem) {
@@ -1279,7 +1293,7 @@ impl Linker {
             NoDefaultLib::These(list)
                 if list
                     .iter()
-                    .any(|n| n == &key || n.strip_suffix(".lib").unwrap_or(n) == stem) =>
+                    .any(|n| n == key || n.strip_suffix(".lib").unwrap_or(n) == stem) =>
             {
                 return;
             }

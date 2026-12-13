@@ -192,6 +192,9 @@ struct Layout<'data> {
     pieces: Vec<Piece>,
     base: u64,
     size_of_image: u32,
+    /// The file's length: no piece the file holds only part of is made
+    /// whole (with zeros) past this many bytes more.
+    file_size: usize,
     /// The base relocations' section, if the image has them.
     relocatable: bool,
     /// The POGO entry's groups: (RVA, size, name).
@@ -349,6 +352,7 @@ impl<'data> Layout<'data> {
             pieces,
             base: image.headers.image_base,
             size_of_image: image.headers.size_of_image,
+            file_size: file.data().len(),
             relocatable: relocations.address != 0,
             groups,
         })
@@ -1060,6 +1064,14 @@ impl<'data> Layout<'data> {
         }
         // The bytes, as an object's would be: each field holding its
         // addend.
+        // (A header may declare a section gigabytes long that the file
+        // holds a page of: what is made of it is bounded by the file.)
+        if p.size as usize - held.len() > self.file_size {
+            return Err(image_error(
+                p.rva + len32(held.len()),
+                ImageProblem::PartlyHeld,
+            ));
+        }
         let mut bytes = vec![0u8; p.size as usize];
         bytes[..held.len()].copy_from_slice(held);
         let mut located = Vec::with_capacity(references.len());

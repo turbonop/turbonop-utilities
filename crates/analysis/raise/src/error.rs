@@ -82,6 +82,9 @@ pub enum ImageProblem {
     SiteOutside,
     /// A FIXUP record's site is in bytes the file doesn't hold.
     SiteUninitialized,
+    /// A piece the file holds only the start of, its rest (zeros the
+    /// file doesn't hold) longer than the whole file.
+    PartlyHeld,
     /// Two references' fields overlap.
     FieldsOverlap,
     /// A reference's target isn't in any piece (nor the image's base).
@@ -188,6 +191,9 @@ impl fmt::Display for RaiseError {
                     ImageProblem::SiteOutside => "a FIXUP record's field isn't inside one piece",
                     ImageProblem::SiteUninitialized => {
                         "a FIXUP record's site has no bytes in the file"
+                    }
+                    ImageProblem::PartlyHeld => {
+                        "a piece the file holds only the start of runs on past it further than the file is long"
                     }
                     ImageProblem::FieldsOverlap => "two references' fields overlap",
                     ImageProblem::TargetOutside => "a reference's target is in no piece",

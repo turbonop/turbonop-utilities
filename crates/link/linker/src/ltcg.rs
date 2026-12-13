@@ -793,7 +793,9 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
 
 /// A COFF object standing in for a `/GL` object during the first
 /// resolution: its directives, each definition in a section of its own (a
-/// COMDAT as the IL's is), each reference undefined.
+/// COMDAT as the IL's is), each reference undefined. (A `/bigobj` object's
+/// form, whose section numbers are 32 bits: one object's definitions can be
+/// more than 16 bits number.)
 pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     let defs: Vec<&crate::c2::Public> = object
         .publics
@@ -815,8 +817,9 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
         }
         r
     };
+    const SYMBOL: usize = 20;
     let mut symbols = Vec::new();
-    let put = |name: [u8; 8], section: i16, class: u8, aux: u8, symbols: &mut Vec<u8>| {
+    let put = |name: [u8; 8], section: u32, class: u8, aux: u8, symbols: &mut Vec<u8>| {
         symbols.extend_from_slice(&name);
         symbols.extend_from_slice(&0u32.to_le_bytes());
         symbols.extend_from_slice(&section.to_le_bytes());
@@ -827,7 +830,8 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     // The directives' section, then one per definition (its section symbol
     // and its definition).
     let mut headers = Vec::new();
-    let headers_size = 20 + 40 * nsec;
+    const HEADER: usize = 56;
+    let headers_size = HEADER + 40 * nsec;
     let header = |name: &[u8; 8], size: u32, at: u32, chars: u32, headers: &mut Vec<u8>| {
         headers.extend_from_slice(name);
         for v in [0, 0, size, at, 0, 0] {
@@ -844,7 +848,7 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
         &mut headers,
     );
     for (k, d) in defs.iter().enumerate() {
-        let section = i16::try_from(k + 2).unwrap_or(i16::MAX);
+        let section = crate::n32(k + 2);
         let chars = if d.comdat.is_some() {
             0x6050_1020
         } else {
@@ -859,7 +863,7 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
                 1,
                 &mut symbols,
             );
-            let mut aux = [0u8; 18];
+            let mut aux = [0u8; SYMBOL];
             aux[14] = if selection == 0 { 2 } else { selection };
             symbols.extend_from_slice(&aux);
         }
@@ -870,17 +874,80 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Vec<u8> {
     }
     let total = u32::try_from(strings.len()).unwrap_or(0);
     strings[..4].copy_from_slice(&total.to_le_bytes());
-    let mut o = Vec::new();
-    o.extend_from_slice(&turbonop_coff::Machine::AMD64.0.to_le_bytes());
-    o.extend_from_slice(&u16::try_from(nsec).unwrap_or(0).to_le_bytes());
-    o.extend_from_slice(&0u32.to_le_bytes());
+    // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2, Machine,
+    // TimeDateStamp, ClassID, SizeOfData, Flags, MetaDataSize,
+    // MetaDataOffset, NumberOfSections, PointerToSymbolTable,
+    // NumberOfSymbols.
     let symbols_at = headers_size + object.directives.len();
-    o.extend_from_slice(&u32::try_from(symbols_at).unwrap_or(0).to_le_bytes());
-    o.extend_from_slice(&u32::try_from(symbols.len() / 18).unwrap_or(0).to_le_bytes());
+    let mut o = Vec::with_capacity(symbols_at + symbols.len() + strings.len());
+    for v in [0, 0xFFFF, 2, turbonop_coff::Machine::AMD64.0] {
+        o.extend_from_slice(&u16::to_le_bytes(v));
+    }
     o.extend_from_slice(&0u32.to_le_bytes());
+    o.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
+    o.extend_from_slice(&[0u8; 16]);
+    for v in [nsec, symbols_at, symbols.len() / SYMBOL] {
+        o.extend_from_slice(&crate::n32(v).to_le_bytes());
+    }
+    debug_assert_eq!(o.len(), HEADER);
     o.extend_from_slice(&headers);
     o.extend_from_slice(&object.directives);
     o.extend_from_slice(&symbols);
     o.extend_from_slice(&strings);
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::c2::Public;
+    use crate::object::{Object, SymbolKind};
+
+    /// A stand-in has each definition in a section of its own, in order, a
+    /// COMDAT as the IL's is, however many there are; and its references
+    /// and directives.
+    #[test]
+    fn a_stand_in_has_a_section_for_each_definition() {
+        let public = |name: String, kind, comdat| Public {
+            name: name.into_bytes(),
+            kind,
+            handle: 0,
+            comdat,
+            refs: Vec::new(),
+            size: 0,
+            default: None,
+        };
+        // (More than 16 bits number: 65,535.)
+        for n in [3usize, 40_000, 70_000] {
+            let mut publics = vec![public("reference".to_owned(), 1, None)];
+            publics.extend((0..n).map(|i| {
+                let comdat = (i % 2 == 1).then_some(2);
+                public(format!("definition{i}"), 2, comdat)
+            }));
+            let bytes = leak(stand_in(&IlObject {
+                publics,
+                directives: b"/INCLUDE:x".to_vec(),
+                token: 0,
+            }));
+            let object = Object::parse(bytes).expect("an object");
+            assert_eq!(object.sections.len(), 1 + n);
+            assert_eq!(object.directives.len(), 1);
+            let mut next = 0usize;
+            for s in &object.symbols {
+                let name = String::from_utf8_lossy(s.name(&object)).into_owned();
+                match s.kind {
+                    SymbolKind::Defined { section, .. } => {
+                        assert_eq!(name, format!("definition{next}"));
+                        assert_eq!(section as usize, 1 + next);
+                        let comdat = object.sections[section as usize].comdat;
+                        assert_eq!(comdat.is_some(), next % 2 == 1);
+                        next += 1;
+                    }
+                    SymbolKind::Undefined => assert_eq!(name, "reference"),
+                    _ => {}
+                }
+            }
+            assert_eq!(next, n);
+        }
+    }
 }

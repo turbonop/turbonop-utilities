@@ -282,7 +282,7 @@ addresses. Two ways:
 
 **The PDB's identity:** the rewritten PDB and its image get a new GUID
 (derived from the new image, so it is reproducible), with age 1
-(proposed). Keeping the old GUID would give two different PDBs one
+(decided). Keeping the old GUID would give two different PDBs one
 name on a symbol server.
 
 ## Images we won't raise yet

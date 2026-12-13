@@ -33,6 +33,9 @@ const SIGNATURE: [u8; 4] = *b"PE\0\0";
 /// Where the DOS header says the signature is (`e_lfanew`).
 const NEW_HEADER_FIELD: usize = 0x3C;
 
+/// The most `FileAlignment` may be.
+const MAX_FILE_ALIGNMENT: u32 = 0x1_0000;
+
 /// Where the optional header's `CheckSum` is, from its start (in both
 /// widths).
 const CHECKSUM_FIELD: usize = 64;
@@ -511,12 +514,20 @@ impl<'data> Image<'data> {
     /// What points into the file or the image (the directories, the entry
     /// point, a COFF symbol table's offset, the certificate table's) is
     /// the caller's to set, as are the header sizes of code and data.
-    /// Fails when the image grows past 4 GB.
+    /// Fails when the image grows past 4 GB, or when its alignments aren't
+    /// powers of two (or the file's is past 64 KB, the format's most).
     pub fn lay_out(&mut self) -> Result<()> {
         let too_big = || Error::new(ErrorKind::Unsupported, 0, "image size");
         let narrow = |value: u64| u32::try_from(value).map_err(|_| too_big());
         let file_alignment = self.headers.file_alignment;
         let section_alignment = self.headers.section_alignment;
+        // (The format's bounds: what lay_out pads to is file-aligned.)
+        if !file_alignment.is_power_of_two()
+            || file_alignment > MAX_FILE_ALIGNMENT
+            || !section_alignment.is_power_of_two()
+        {
+            return Err(Error::new(ErrorKind::Unsupported, 0, "alignment"));
+        }
 
         let data_end = self
             .sections

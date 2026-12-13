@@ -1272,6 +1272,190 @@ fn fixups_for_machine(machine: u16) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `/DEBUGTYPE:FIXUP` names each entry of the tables the linker makes of
+/// addresses, as link.exe 14.52's: an RVA's type (x64's `ADDR32NB`, x86's
+/// `DIR32NB`), flags 0x8000 (a function's, whatever the entry is), the
+/// entry's address (5 bytes apart with `/GUARDSYM`'s metadata) and its
+/// target. They come after the local imports' pointers and before the
+/// debug directory's CodeView entry: x86's SafeSEH table's, then the
+/// guard tables' (the functions', the address-taken imports', the long
+/// jumps' (none for the room after the targets), the EH continuations'),
+/// each by address.
+#[test]
+fn debug_type_fixup_names_the_guard_tables_entries() {
+    // x64: main (`mov rax, [__imp_x]`, the entry point) at 0, long-jump
+    // targets l1 and l2 at 0x10 and 0x20, f (address taken) at 0x30, an EH
+    // continuation e at 0x40; with and without /GUARDSYM's metadata.
+    for guardsym in [false, true] {
+        let dir = scratch(&format!("fixup-guard-{guardsym}"));
+        let mut text = vec![0xCC; 0x41];
+        text[..8].copy_from_slice(&[0x48, 0x8B, 0x05, 0, 0, 0, 0, 0xC3]);
+        for at in [0x10, 0x20, 0x30, 0x40] {
+            text[at] = 0xC3;
+        }
+        // (Symbols: two per section, six sections, then main (12), l1,
+        // l2, f, e, __imp_x (17).)
+        let listing = |name, symbols: &[u32]| Section {
+            name,
+            characteristics: 0x4030_0040,
+            data: symbols.iter().flat_map(|k| k.to_le_bytes()).collect(),
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        let sections = [
+            code(&text, &[(3, 17, 4)], false),
+            listing(".gfids$y", &[15]),
+            listing(".giats$y", &[17]),
+            listing(".gljmp$y", &[13, 13, 14]),
+            listing(".gehcont$y", &[16]),
+            Section {
+                name: ".drectve",
+                characteristics: 0x0010_0A00,
+                data: if guardsym {
+                    b" /GUARDSYM:main,S ".to_vec()
+                } else {
+                    b" ".to_vec()
+                },
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ];
+        let symbols = [
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("l1", 0x10, 1, 0, 3),
+            Symbol("l2", 0x20, 1, 0, 3),
+            Symbol("f", 0x30, 1, 0x20, 2),
+            Symbol("e", 0x40, 1, 0, 3),
+            Symbol("__imp_x", 0, 0, 0, 2),
+            feat(0x4800),
+        ];
+        std::fs::write(dir.join("main.obj"), coff(&sections, &symbols)).unwrap();
+        let x = archive(&[(
+            "x.dll",
+            import_for(0x8664, "x.dll", "x", 0),
+            &["x", "__imp_x"],
+        )]);
+        std::fs::write(dir.join("x.lib"), x).unwrap();
+        let (image, warnings) = run_with_warnings(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/GUARD:CF",
+                "/GUARD:EHCONT",
+                "/DEBUG",
+                "/DEBUGTYPE:CV,FIXUP",
+                "main.obj",
+                "x.lib",
+            ],
+        );
+        let image = image.expect("links");
+        // (LNK4266: no load configuration.)
+        assert_eq!(warnings, [4266]);
+        let list = fixup_list(&dir.join("out.pdb"));
+        let text = 0x1000;
+        let (iat, _) = directory(&image, 12);
+        let targets = [
+            text,
+            text + 0x30,
+            iat,
+            text + 0x10,
+            text + 0x20,
+            text + 0x40,
+        ];
+        // The tables' entries: the last but the CodeView entry's.
+        let (cv, rest) = list.split_last().unwrap();
+        let (debug, _) = directory(&image, 6);
+        assert_eq!(cv.2, debug + 20);
+        let entries = &rest[rest.len() - targets.len()..];
+        let size = if guardsym { 5 } else { 4 };
+        for (k, (&entry, &to)) in entries.iter().zip(&targets).enumerate() {
+            let (kind, flags, at, target) = entry;
+            assert_eq!((kind, flags, target), (3, 0x8000, to), "{k}: {list:x?}");
+            // (Each where its table holds its target.)
+            assert_eq!(u32_at(at_rva(&image, at, 4), 0), to, "{k}: {list:x?}");
+        }
+        // (The functions' a table, the long jumps' another: each entry
+        // `size` bytes after the one before.)
+        assert_eq!(entries[1].2, entries[0].2 + size, "{list:x?}");
+        assert_eq!(entries[4].2, entries[3].2 + size, "{list:x?}");
+        // Nothing else of them.
+        assert!(
+            !rest[..rest.len() - targets.len()]
+                .iter()
+                .any(|e| e.1 == 0x8000 && e.0 == 3),
+            "{list:x?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // x86: _main (the entry point) at 0, a SafeSEH handler _h at 0x10, _f
+    // (address taken) at 0x20.
+    let dir = scratch("fixup-guard-x86");
+    let mut text = vec![0xCC; 0x21];
+    for at in [0, 0x10, 0x20] {
+        text[at] = 0xC3;
+    }
+    // (Symbols: two per section, three sections, then _main (6), _h, _f.)
+    // (`.sxdata` information for the linker, as the compiler's.)
+    let listing = |name, characteristics, symbol: u32| Section {
+        name,
+        characteristics,
+        data: symbol.to_le_bytes().to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let sections = [
+        code(&text, &[], false),
+        listing(".sxdata", 0x200, 7),
+        listing(".gfids$y", 0x4030_0040, 8),
+    ];
+    let symbols = [
+        Symbol("_main", 0, 1, 0x20, 2),
+        Symbol("_h", 0x10, 1, 0x20, 2),
+        Symbol("_f", 0x20, 1, 0x20, 2),
+        feat(0x801),
+    ];
+    std::fs::write(dir.join("main.obj"), coff_for(0x14C, &sections, &symbols)).unwrap();
+    let (image, warnings) = run_with_warnings(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "/DEBUG",
+            "/DEBUGTYPE:CV,FIXUP",
+            "main.obj",
+        ],
+    );
+    let image = image.expect("links");
+    assert_eq!(warnings, [4266]);
+    let list = fixup_list(&dir.join("out.pdb"));
+    let text = 0x1000;
+    let (cv, rest) = list.split_last().unwrap();
+    assert_eq!(cv.0, 7);
+    let targets = [text + 0x10, text, text + 0x20];
+    assert_eq!(rest.len(), targets.len(), "{list:x?}");
+    for (k, (&(kind, flags, at, target), &to)) in rest.iter().zip(&targets).enumerate() {
+        assert_eq!((kind, flags, target), (7, 0x8000, to), "{k}: {list:x?}");
+        assert_eq!(u32_at(at_rva(&image, at, 4), 0), to, "{k}: {list:x?}");
+    }
+    assert_eq!(rest[2].2, rest[1].2 + 4, "{list:x?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `/DEBUGTYPE:FIXUP` stream of the PDB at `path`: each entry's type,
+/// flags, address and target.
+fn fixup_list(path: &Path) -> Vec<(u16, u16, u32, u32)> {
+    let fixups = debug_stream(path, 2).expect("the fixups");
+    assert_eq!(fixups.len() % 12, 0);
+    fixups
+        .chunks(12)
+        .map(|e| (u16_at(e, 0), u16_at(e, 2), u32_at(e, 4), u32_at(e, 8)))
+        .collect()
+}
+
 /// /DELAY:UNLOAD adds an unload table (a copy of the address table,
 /// relocated); /DELAY:NOBIND drops the bound table and its room.
 #[test]
@@ -2540,8 +2724,17 @@ fn coff_for(machine: u16, sections: &[Section], symbols: &[Symbol]) -> Vec<u8> {
             body.extend_from_slice(&symbol.to_le_bytes());
             body.extend_from_slice(&kind.to_le_bytes());
         }
-        let short = sec.name.as_bytes();
-        assert!(short.len() <= 8);
+        // (A name longer than 8 bytes: `/` and its offset in the string
+        // table, in decimal.)
+        let long;
+        let short = if sec.name.len() <= 8 {
+            sec.name.as_bytes()
+        } else {
+            long = format!("/{}", 4 + strings.len());
+            strings.extend_from_slice(sec.name.as_bytes());
+            strings.push(0);
+            long.as_bytes()
+        };
         let mut n = [0u8; 8];
         n[..short.len()].copy_from_slice(short);
         headers.extend_from_slice(&n);

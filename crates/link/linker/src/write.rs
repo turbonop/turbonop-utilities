@@ -931,6 +931,11 @@ impl<'a> Image<'a> {
                 to,
             );
         }
+        // (The tables the linker makes of functions' and other code's
+        // addresses: their entries, each an RVA, as a function's.)
+        for (at, to) in self.table_fixups() {
+            put(&mut list, types.rva, 0x8000, at, to);
+        }
         let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);
         if let (Some(dir), Some(cv)) =
             (chunk(ChunkKind::DebugDirectory), chunk(ChunkKind::CodeView))
@@ -947,6 +952,46 @@ impl<'a> Image<'a> {
             );
         }
         list.concat()
+    }
+
+    /// [`Image::fixups`]' of the tables the linker makes of addresses (each
+    /// entry's address and its target), in link.exe's order: x86's SafeSEH
+    /// table's, then the guard tables' (the functions', the address-taken
+    /// imports', the long jumps', the EH continuations'), each table's by
+    /// address. A long-jump table's room after its targets has none.
+    fn table_fixups(&self) -> Vec<(u32, u32)> {
+        let chunk = |k: ChunkKind| self.l.chunks.iter().find(|c| c.kind == k);
+        let mut out = Vec::new();
+        if let Some(table) = chunk(ChunkKind::SafeSehTable) {
+            let mut handlers: Vec<u32> = self
+                .l
+                .safe_seh
+                .iter()
+                .flatten()
+                .map(|&(c, off)| self.l.chunks[c as usize].rva + off)
+                .collect();
+            handlers.sort_unstable();
+            handlers.dedup();
+            out.extend((table.rva..).step_by(4).zip(handlers));
+        }
+        let g = &self.l.guard;
+        let size = crate::guard::entry_size(g) as usize;
+        for i in 0..4 {
+            let Some(table) = chunk(ChunkKind::GuardTable(i)) else {
+                continue;
+            };
+            let mut targets: Vec<u32> = g
+                .table(i)
+                .iter()
+                .filter_map(|p| match *p {
+                    crate::guard::Place::Chunk(c, off) => Some(self.l.chunks[c as usize].rva + off),
+                    crate::guard::Place::Slot(f) => self.import_slot(f),
+                })
+                .collect();
+            targets.sort_unstable();
+            out.extend((table.rva..).step_by(size).zip(targets));
+        }
+        out
     }
 
     /// The files in the order [`Image::fixups`] lists their entries, as

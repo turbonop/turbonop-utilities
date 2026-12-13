@@ -3,7 +3,7 @@
 
 use turbonop_pdb_write::merge::{Merged, Stream};
 use turbonop_pdb_write::streams::type_hash;
-use turbonop_pdb_write::{PART, Written, part_hash};
+use turbonop_pdb_write::{GUID_UNIT, PART, Written, part_hash};
 
 /// An LF_POINTER to `to`.
 fn ptr(to: u32) -> Vec<u8> {
@@ -51,6 +51,7 @@ fn written(block_size: u32) -> Written {
             gsi_update: None,
             gsi_built: None,
             file_info: None,
+            ahead: None,
         },
         block_size,
     )
@@ -69,7 +70,9 @@ fn by_parts(w: &mut Written) -> Vec<u8> {
     for i in 0..filler.parts() {
         let len = filler.part_len(i);
         filler.fill(i, &mut buffer[..len]);
-        hashes.push(part_hash(i, &buffer[..len]));
+        for (k, unit) in buffer[..len].chunks(GUID_UNIT).enumerate() {
+            hashes.push(part_hash(i * PART / GUID_UNIT + k, unit));
+        }
         file[i * PART..i * PART + len].copy_from_slice(&buffer[..len]);
     }
     drop(filler);

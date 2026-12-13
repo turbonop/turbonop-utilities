@@ -207,17 +207,14 @@ const DONE: &[u8] = b"\x01turbonop_link worker done ";
 fn main() -> ExitCode {
     // A batch program: keep freed memory for reuse (see the function).
     turbonop_global_alloc::for_batch_work();
+    let _ = turbonop_linker::GIVE_BACK_FREED.set(turbonop_global_alloc::give_back_freed);
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);
-        // (One link, then the exit: its inputs may be given back early.)
-        turbonop_linker::inputs::allow_giving_back_early();
         let code = run(argv);
-        // (The sign to the parent, last on each: its output is all written;
-        // the inputs given back before it, so that the build may rewrite
-        // them as soon as it hears.)
+        // (The sign to the parent, last on each: its output is all written.)
         let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
-        turbonop_linker::inputs::exit_given_back(code, &mark);
+        turbonop_linker::inputs::exit_done(code, &mark);
     }
     if !in_process(&argv)
         && let Some(code) = in_worker()

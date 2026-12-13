@@ -733,3 +733,86 @@ fn clangs_hashes_where_most_records_have_them() {
     assert_eq!(TypeHash::for_records(30, 10), TypeHash::Global);
     assert_eq!(TypeHash::for_records(10, 0), TypeHash::Global);
 }
+
+/// What [`RecordsOut`] is given, kept: each piece filled apart.
+struct Pieces {
+    sizes: &'static [usize],
+    bytes: std::sync::Mutex<Vec<u8>>,
+}
+
+impl RecordsOut for Pieces {
+    fn records(&self, len: usize, _: &[u32], fill: &(dyn Fn(usize, &mut [u8]) + Sync)) {
+        let mut out = vec![0u8; len];
+        let (mut at, mut k) = (0, 0);
+        while at < len {
+            let n = self.sizes[k % self.sizes.len()].min(len - at);
+            fill(at, &mut out[at..at + n]);
+            at += n;
+            k += 1;
+        }
+        *self.bytes.lock().unwrap() = out;
+    }
+}
+
+/// A merge's type records given out as they are made, filled by pieces
+/// that start and end within records, are the records it would hold;
+/// and their hashes and tags the same.
+#[test]
+fn records_given_out_by_pieces_are_those_held() {
+    // An enum of `int` named for its source's group, then pointers.
+    let enumeration = |name: &str| {
+        let mut b = 0u16.to_le_bytes().to_vec(); // count
+        b.extend_from_slice(&0u16.to_le_bytes()); // properties
+        b.extend_from_slice(&0x74u32.to_le_bytes()); // underlying type
+        b.extend_from_slice(&0u32.to_le_bytes()); // field list
+        b.extend_from_slice(name.as_bytes());
+        b.push(0);
+        rec(0x1507, &b)
+    };
+    let n = 600u32;
+    let records: Vec<Vec<Vec<u8>>> = (0..n)
+        .map(|s| {
+            vec![
+                enumeration(&format!("E{}_{}", s % 41, "x".repeat((s % 9) as usize))),
+                ptr(0x10 + s % 31),
+                ptr(0x1000),
+                arglist(&[0x1001, 0x1000]),
+            ]
+        })
+        .collect();
+    let sources = || -> Vec<SourceOrPrehashed<'_>> {
+        records
+            .iter()
+            .map(|r| {
+                SourceOrPrehashed::Source(Source::Object(r.iter().map(Vec::as_slice).collect()))
+            })
+            .collect()
+    };
+    let claiming = |maps: &[IndexMap], claim: &Claim| -> Vec<Vec<(bool, u32)>> {
+        keep_all(maps)
+            .iter()
+            .map(|(t, i)| {
+                let t = t.iter().filter_map(|&x| claim.claim(x, false));
+                let i = i.iter().filter_map(|&x| claim.claim(x, true));
+                t.chain(i).collect()
+            })
+            .collect()
+    };
+    let held = prepare_inputs(sources(), TypeHash::Folded).finish_claiming(claiming);
+    assert!(held.tags.hashes.len() >= 41);
+    for sizes in [&[1usize][..], &[7, 13, 1000], &[13]] {
+        let out = Pieces {
+            sizes,
+            bytes: std::sync::Mutex::new(Vec::new()),
+        };
+        let given =
+            prepare_inputs(sources(), TypeHash::Folded).finish_claiming_into(claiming, &out);
+        assert!(given.types.records.is_empty());
+        assert_eq!(*out.bytes.lock().unwrap(), held.types.records, "{sizes:?}");
+        assert_eq!(given.types.offsets, held.types.offsets);
+        assert_eq!(given.types.hashes, held.types.hashes);
+        assert_eq!(given.tags.at, held.tags.at);
+        assert_eq!(given.tags.hashes, held.tags.hashes);
+        assert_eq!(given.ids.records, held.ids.records);
+    }
+}

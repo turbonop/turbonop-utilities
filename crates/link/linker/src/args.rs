@@ -15,6 +15,8 @@ pub enum Arg {
         /// The name, in lower case (`out`, `defaultlib`, `opt`): a
         /// directive's not copied (see [`COMMON`]).
         name: std::borrow::Cow<'static, str>,
+        /// The letters of the name that were capitals, as messages show it.
+        capitals: Capitals,
         /// What follows the first `:`, as written (`/OPT:REF,ICF` has
         /// `REF,ICF`); `None` without a `:`.
         value: Option<String>,
@@ -22,6 +24,35 @@ pub enum Arg {
     /// An input: an object, a library, a `.res`, a `.def` (a word that
     /// isn't an option).
     Input(String),
+}
+
+/// Which of an option's name's letters were written as capitals: a bit for
+/// each, the first's the lowest (none for those past the 64th).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capitals(u64);
+
+impl Capitals {
+    /// `name`'s, as written.
+    pub fn of(name: &str) -> Capitals {
+        let bits = name.bytes().take(64).enumerate();
+        Capitals(bits.fold(0, |all, (i, b)| {
+            all | (u64::from(b.is_ascii_uppercase()) << i)
+        }))
+    }
+
+    /// `name` (in lower case) as it was written.
+    fn applied(self, name: &str) -> String {
+        let letters = name.char_indices();
+        letters
+            .map(|(i, c)| {
+                if i < 64 && self.0 >> i & 1 == 1 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
 }
 
 /// The names objects' directives give most (millions in a link), in lower
@@ -68,24 +99,31 @@ impl Arg {
         match rest.split_once(':') {
             Some((name, value)) => Arg::Option {
                 name: lower_name(name),
+                capitals: Capitals::of(name),
                 value: Some(value.to_owned()),
             },
             None => Arg::Option {
                 name: lower_name(rest),
+                capitals: Capitals::of(rest),
                 value: None,
             },
         }
     }
 }
 
+/// The word as link.exe's messages show it: an option's name as written,
+/// after a `/`.
 impl fmt::Display for Arg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Arg::Option { name, value: None } => write!(f, "/{}", name.to_ascii_uppercase()),
             Arg::Option {
                 name,
-                value: Some(v),
-            } => write!(f, "/{}:{v}", name.to_ascii_uppercase()),
+                capitals,
+                value,
+            } => {
+                write!(f, "/{}", capitals.applied(name))?;
+                value.as_ref().map_or(Ok(()), |v| write!(f, ":{v}"))
+            }
             Arg::Input(path) => f.write_str(path),
         }
     }

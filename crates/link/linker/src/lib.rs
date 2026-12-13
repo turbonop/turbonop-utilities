@@ -12,6 +12,7 @@ use turbonop_global_alloc as _;
 pub mod args;
 pub mod c2;
 pub mod config;
+pub mod directives;
 pub mod exp;
 pub mod exports;
 pub mod fixed_tie_sort;

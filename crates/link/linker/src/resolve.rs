@@ -37,7 +37,7 @@ use turbonop_archive::Archive;
 use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_hash::{Map, Set};
 
-use crate::config::{Config, NoDefaultLib};
+use crate::config::{Config, Entry, NoDefaultLib};
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
 
 /// Something wrong with the link, to report.
@@ -611,7 +611,7 @@ pub fn identify(data: &[u8]) -> InputKind {
 struct Linker {
     config: Config,
     /// The exports' names, as objects' directives add exports.
-    export_names: crate::exports::ExportNames,
+    directives: crate::directives::Directives,
     /// What the command line wants: the `/INCLUDE`s, in order, then the
     /// entry point (link.exe reports these first when unresolved).
     command_line_wants: Vec<u32>,
@@ -903,12 +903,12 @@ impl Linker {
                 let disallow_before = self.config.disallow_libs.len();
                 let exports_before = self.config.exports.len();
                 let export_messages_before = self.config.export_messages.len();
-                crate::config::apply_directives(
-                    &mut self.config,
-                    &object.directives,
-                    &mut diags,
-                    &mut self.export_names,
-                );
+                let merges_before = self.config.merges.len();
+                self.directives
+                    .apply(&mut self.config, &object.directives, &mut diags);
+                for merge in &mut self.config.merges[merges_before..] {
+                    merge.by = Some(name.clone());
+                }
                 // (Its exports' messages are about it.)
                 for e in &mut self.config.export_messages[export_messages_before..] {
                     *e = std::mem::take(e).about(&name);
@@ -963,11 +963,15 @@ impl Linker {
                 // fatal, LNK1117 a value it can't read; link.exe stops at
                 // the first of those.)
                 for d in diags {
-                    let fatal = matches!(d, crate::config::Diagnostic::Fatal(..));
+                    let fatal = matches!(
+                        d,
+                        crate::config::Diagnostic::Fatal(..)
+                            | crate::config::Diagnostic::Missing(_)
+                    );
                     let e = match d {
                         crate::config::Diagnostic::Bad(m) => LinkError::warning(4229, m),
-                        crate::config::Diagnostic::Missing(o) => LinkError::warning(
-                            4229,
+                        crate::config::Diagnostic::Missing(o) => LinkError::error(
+                            1146,
                             format!("no argument specified with option '{o}'"),
                         ),
                         crate::config::Diagnostic::Fatal(code, m) => LinkError::error(code, m),
@@ -2959,7 +2963,7 @@ pub fn resolve_with(
         .unwrap_or_default();
     let mut l = Linker {
         config,
-        export_names: crate::exports::ExportNames::default(),
+        directives: crate::directives::Directives::default(),
         command_line_wants: Vec::new(),
         section_attributes: Map::default(),
         files: Vec::new(),
@@ -3113,6 +3117,7 @@ pub fn resolve_with(
     for lib in l.config.default_libs.clone() {
         l.add_default_lib(&lib);
     }
+    let options_whole_archive = l.config.whole_archive.len();
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
     for (path, r) in inputs.iter().zip(read) {
@@ -3149,8 +3154,17 @@ pub fn resolve_with(
             Err(e) => l.errors.push(e),
         }
     }
-    // A `/WHOLEARCHIVE:lib` no input is: one, after them.
+    // A `/WHOLEARCHIVE` an object's directive gave: all of the libraries
+    // given, those read before it too.
     let whole_archive = l.config.whole_archive.clone();
+    if whole_archive[options_whole_archive..].contains(&None) {
+        for lib in 0..l.libraries.len() {
+            if l.libraries[lib].default.is_none() {
+                l.load_whole(lib);
+            }
+        }
+    }
+    // A `/WHOLEARCHIVE:lib` no input is: one, after them.
     l.whole_taken.resize(whole_archive.len(), None);
     for (k, w) in whole_archive.into_iter().enumerate() {
         let Some(w) = w else { continue };
@@ -3193,15 +3207,6 @@ pub fn resolve_with(
     lap = std::time::Instant::now();
     // The entry point, the /INCLUDEs, and what the image needs if a
     // library has it, are wanted before the libraries are searched.
-    // `/ENTRY` with `/NOENTRY`: the image has no entry point, but link.exe
-    // still looks the symbol up (LNK2001 if nothing defines it), as an
-    // `/INCLUDE` (x86's decorated, as its entry point's: `_main`).
-    if l.config.no_entry
-        && let Some(e) = &l.config.entry
-    {
-        let name = entry_symbol(e, l.config.target_machine().is_x86());
-        l.config.includes.push(name);
-    }
     let entry_name = match entry_point(&mut l) {
         Ok(name) => name,
         Err(e) => {
@@ -3669,12 +3674,16 @@ pub fn resolve_with(
             };
             let referrers = also.get(&i).map_or(&[][..], Vec::as_slice);
             if wanted.contains(&i) {
-                // (What the command line wants: each object's line, or the
-                // link's if none refers to it.)
+                // (What the command line wants: each object's line, or, if
+                // none refers to it, the object's whose directive wants it,
+                // or the link's.)
                 if g.name.starts_with(PRECOMPILED_HEADER) {
                     unresolved.push(precompiled_not_linked(&l, g.name));
                 } else if referrers.is_empty() {
-                    unresolved.push(lnk2001());
+                    unresolved.push(match l.files.get(g.referenced_by as usize) {
+                        Some(object) => lnk2001().about(&object.name),
+                        None => lnk2001(),
+                    });
                 } else {
                     for &k in referrers {
                         unresolved.push(lnk2001().about(&l.files[k as usize].name));
@@ -4007,12 +4016,11 @@ fn is_entry_match(symbol: &[u8], given: &[u8], x86: bool) -> bool {
 /// LNK1561.
 fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
     use crate::config::Subsystem;
-    if l.config.no_entry {
-        return Ok(None);
-    }
     let x86 = l.config.target_machine().is_x86();
-    if let Some(e) = &l.config.entry {
-        return Ok(Some(entry_symbol(e, x86)));
+    match &l.config.entry {
+        Entry::None => return Ok(None),
+        Entry::Named(name) => return Ok(Some(entry_symbol(name, x86))),
+        Entry::Inferred => {}
     }
     let subsystem = l.config.subsystem;
     let dll = l.config.dll;
@@ -4146,7 +4154,7 @@ fn precompiled_not_linked(l: &Linker, name: &[u8]) -> LinkError {
     e.warning = l.config.force_unresolved;
     let wants = |f: &&File| match &f.kind {
         FileKind::Object { object, .. } => object.directives.iter().any(|d| {
-            matches!(d, crate::args::Arg::Option { name: option, value: Some(v) }
+            matches!(d, crate::args::Arg::Option { name: option, value: Some(v), .. }
                 if option == "include" && v.as_bytes() == name)
         }),
         FileKind::Import { .. } => false,

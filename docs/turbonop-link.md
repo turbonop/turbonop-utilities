@@ -548,6 +548,29 @@ lists every COFF group with its address and size) and by experiment:
   target's offset in its section, which must come to 0..127 (otherwise
   LNK2014, "TLS relative fixup overflow", and the link fails, LNK1165).
   `SREL32` (span-dependent): link.exe leaves the field as it is.
+- **Which options an object's directives may give, and what counts**
+  (`directives.rs`; every option tried as one with link.exe 14.52; the
+  others are LNK4229, `/RELEASE`, `/DEPENDENTLOADFLAG`, `/LTCGOUT` and
+  `/NOENTRY` among them):
+  - `/BASE`, `/HEAP`, `/STACK`: the command line's, then the first
+    directive's. `/ALIGN`, `/SUBSYSTEM`, `/VERSION`: the last one's, over
+    the command line's.
+  - `/ENTRY`: the command line's `/ENTRY` or `/NOENTRY`, then the first
+    directive's; another name is LNK4258.
+  - `/OUT`: the image's name if the command line gives none (the import
+    library's, the map's and the manifest's too; the PDB is named for the
+    first object), LNK4070 if another was given.
+  - `/DLL` makes a DLL (named `.exe` without `/OUT`). `/WHOLEARCHIVE`
+    takes libraries read before the object too.
+  - `/EDITANDCONTINUE` (an object of `/ZI`) is LNK4075, said once, if
+    `/OPT:ICF`, `/OPT:REF`, `/DRIVER` or `/INCREMENTAL:NO` (the first that
+    does) rules it out.
+  - An `/INCLUDE`'s unresolved symbol (LNK2001) and a `/MERGE`'s warnings
+    are about the object.
+  - Not yet: `/HOTPATCHCOMPATIBLE` without `/FUNCTIONPADMIN:6` (LNK1367),
+    and `/CLRNETCORE`'s change to the image.
+- **`/ORDER`** orders COMDATs alone: a function whose section isn't one is
+  LNK4065, ignored.
 - **`/FAILIFMISMATCH` and `/DISALLOWLIB`** (objects' directives). The
   first value a `/FAILIFMISMATCH` key is given, in the order the files
   load, is what the rest must match: each file whose value differs is
@@ -600,8 +623,9 @@ lists every COFF group with its address and size) and by experiment:
     `/ALIGN`'s LNK4108; an x64 DLL stays large-address aware), and
     `/ALLOWISOLATION` in any form ends the link (LNK1295); `/DELAYSIGN`
     without `/KEYFILE` or `/KEYCONTAINER` is LNK1220; `/SAFESEH` on x64,
-    LNK1246. `/ENTRY` with `/NOENTRY` is still looked up (LNK2001), as an
-    `/INCLUDE`.
+    LNK1246. Of `/ENTRY` and `/NOENTRY` the last given counts.
+    `/DEBUG:FASTLINK` is `/DEBUG:FULL`, with LNK4315. Messages show an
+    option's name as it was written, after a `/`.
   - `/LINKREPRO`, `/LINKREPROTARGET` and `/LINKREPROFULLPATHRSP` without a
     value are unknown (LNK4044); empty, `/LINKREPRO` is LNK4046 and
     ignored, `/LINKREPROFULLPATHRSP` LNK1104 (the current directory).

@@ -58,13 +58,18 @@ fn common_options() {
     assert_eq!(c.machine, Some(Machine::X64));
     assert_eq!(c.subsystem, Some(Subsystem::Console));
     assert_eq!(c.subsystem_version, Some((6, 2)));
-    assert_eq!(c.entry.as_deref(), Some("mainCRTStartup"));
+    assert_eq!(c.entry, Entry::Named("mainCRTStartup".into()));
     assert_eq!(c.lib_paths, [PathBuf::from(r"C:\lib")]);
     assert_eq!(c.default_libs, ["kernel32.lib"]);
     assert_eq!(c.no_default_lib, NoDefaultLib::These(vec!["libcmt".into()]));
     assert_eq!(c.includes, ["sym"]);
     assert_eq!(c.alternate_names, [("a".into(), "b".into())]);
-    assert_eq!(c.merges, [(".rdata".into(), ".text".into())]);
+    let merge = Merge {
+        from: ".rdata".into(),
+        into: ".text".into(),
+        by: None,
+    };
+    assert_eq!(c.merges, [merge]);
     assert_eq!(c.stack, (0x20_0000, Some(0x1000)));
     assert_eq!(c.heap, (65536, None));
     assert_eq!(c.base, Some(0x1_4000_0000));
@@ -282,13 +287,13 @@ fn directives_are_limited() {
     let mut c = Config::default();
     let mut d = Vec::new();
     let args = crate::args::directives(
-        br#"/DEFAULTLIB:"LIBCMT" /FAILIFMISMATCH:"_MSC_VER=1900" /DISALLOWLIB:msvcrt.lib /OUT:x.exe"#,
+        br#"/DEFAULTLIB:"LIBCMT" /FAILIFMISMATCH:"_MSC_VER=1900" /DISALLOWLIB:msvcrt.lib /LIBPATH:x"#,
     );
-    apply_directives(&mut c, &args, &mut d, &mut Default::default());
+    crate::directives::Directives::default().apply(&mut c, &args, &mut d);
     assert_eq!(c.default_libs, ["LIBCMT"]);
     assert_eq!(c.fail_if_mismatch, [("_MSC_VER".into(), "1900".into())]);
     assert_eq!(c.disallow_libs, ["msvcrt.lib"]);
-    assert_eq!(c.out, None);
+    assert!(c.lib_paths.is_empty());
     assert_eq!(d.len(), 1);
 }
 
@@ -684,9 +689,11 @@ fn options_checked_as_link_exe_checks_them() {
     // (A DLL's LARGEADDRESSAWARE stays the default.)
     let (c, _) = config("/DLL /LARGEADDRESSAWARE:NO /TSAWARE");
     assert_eq!((c.large_address_aware, c.ts_aware), (None, None));
-    // /ENTRY with /NOENTRY: both kept (the link still looks it up).
+    // /ENTRY and /NOENTRY: the last given counts.
     let c = clean("/DLL /NOENTRY /ENTRY:start");
-    assert_eq!((c.no_entry, c.entry.as_deref()), (true, Some("start")));
+    assert_eq!(c.entry, Entry::Named("start".into()));
+    let c = clean("/DLL /ENTRY:start /NOENTRY");
+    assert_eq!(c.entry, Entry::None);
     // /DEPENDENTLOADFLAG: 16 bits; a list, LNK1117.
     assert_eq!(
         one("/DEPENDENTLOADFLAG:0x10000"),

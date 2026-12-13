@@ -24,6 +24,17 @@ pub struct Contrib {
 }
 
 impl Contrib {
+    /// A module's first contribution when it has none (of code).
+    pub const NONE: Contrib = Contrib {
+        section: 0xFFFF,
+        offset: 0,
+        size: u32::MAX,
+        characteristics: 0,
+        module: 0xFFFF,
+        data_crc: 0,
+        reloc_crc: 0,
+    };
+
     /// Its bytes in the section contributions substream.
     fn bytes(&self) -> [u8; CONTRIB_BYTES] {
         let mut b = [0u8; CONTRIB_BYTES];
@@ -37,6 +48,23 @@ impl Contrib {
         b
     }
 }
+
+impl From<&turbonop_pdb::dbi::SectionContrib> for Contrib {
+    fn from(c: &turbonop_pdb::dbi::SectionContrib) -> Contrib {
+        Contrib {
+            section: c.section.get(),
+            offset: c.offset.get().cast_unsigned(),
+            size: c.size.get().cast_unsigned(),
+            characteristics: c.characteristics.get(),
+            module: c.module_index.get(),
+            data_crc: c.data_crc.get(),
+            reloc_crc: c.reloc_crc.get(),
+        }
+    }
+}
+
+/// The header's flag of a PDB without private symbols.
+const FLAG_STRIPPED: u16 = 2;
 
 /// A section contribution's size (V60).
 const CONTRIB_BYTES: usize = 28;
@@ -156,6 +184,8 @@ pub struct Header {
     pub publics: u16,
     /// The symbol records' stream.
     pub records: u16,
+    /// Whether the PDB is without private symbols.
+    pub stripped: bool,
 }
 
 fn u32_of(n: usize) -> u32 {
@@ -230,10 +260,7 @@ pub fn dbi_stream(
         }
         entry(f, u16::try_from(i + 1).unwrap_or(u16::MAX), size);
     }
-    // (Its frame the section after the last; ARM64's 0, as link.exe
-    // writes it.)
-    let absolute_frame = if h.machine == 0xAA64 { 0 } else { n };
-    entry(0x0208, absolute_frame, u32::MAX);
+    entry(0x0208, 0, u32::MAX);
     // Source files: kept, or per module, offsets of its files' names.
     let made;
     let fi: &[u8] = match kept_files {
@@ -263,7 +290,8 @@ pub fn dbi_stream(
     out.extend_from_slice(&0u32.to_le_bytes()); // MFC type server
     out.extend_from_slice(&u32_of(dbg.len()).to_le_bytes());
     out.extend_from_slice(&u32_of(ec.len()).to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    let flags = if h.stripped { FLAG_STRIPPED } else { 0 };
+    out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&h.machine.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&modi);
@@ -339,6 +367,7 @@ mod tests {
             globals: 7,
             publics: 8,
             records: 9,
+            stripped: false,
         };
         let contribs = [Contrib::default()];
         let ec = StringTable::default();

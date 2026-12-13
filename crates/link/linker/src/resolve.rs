@@ -3199,11 +3199,7 @@ pub fn resolve_with(
     if l.config.no_entry
         && let Some(e) = &l.config.entry
     {
-        let name = if l.config.target_machine().is_x86() {
-            format!("_{e}")
-        } else {
-            e.clone()
-        };
+        let name = entry_symbol(e, l.config.target_machine().is_x86());
         l.config.includes.push(name);
     }
     let entry_name = match entry_point(&mut l) {
@@ -3248,11 +3244,14 @@ pub fn resolve_with(
         let x86 = l.config.target_machine().is_x86();
         let name = l.globals[g as usize].name;
         // (The name as given: x86's without the `_` the link added.)
-        let given = if x86 { &name[1..] } else { name };
+        let given = match name.strip_prefix(b"_") {
+            Some(given) if x86 => given,
+            _ => name,
+        };
         let mut found: Vec<u32> = (0..crate::n32(l.globals.len()))
             .filter(|&c| {
                 let global = &l.globals[c as usize];
-                matches!(global.def, Def::Section { .. }) && undecorated(global.name, x86) == given
+                matches!(global.def, Def::Section { .. }) && is_entry_match(global.name, given, x86)
             })
             .collect();
         found.sort_by_key(|&c| l.globals[c as usize].name);
@@ -3978,6 +3977,29 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
     None
 }
 
+/// The symbol `/ENTRY:name` names: x86's `name` with the `_` before it
+/// that a C function's has, as link.exe adds it, whatever `name` is but a
+/// C++ function's decorated name (`?f@@YAXXZ`).
+fn entry_symbol(name: &str, x86: bool) -> String {
+    if x86 && !name.starts_with('?') {
+        format!("_{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether a symbol is the one `/ENTRY:given` means, nothing being named
+/// `given` itself: `given` is its undecorated name ([`undecorated`]), or,
+/// for x86, its name but for the `@` before it (`f@8` for a `__fastcall`
+/// function's `@f@8`) or a `__vectorcall` one's whole name (`f@@8`). (Not
+/// another's: `_f` isn't `f`'s.)
+fn is_entry_match(symbol: &[u8], given: &[u8], x86: bool) -> bool {
+    let is_vectorcall = || symbol.windows(2).any(|w| w == b"@@") && !symbol.starts_with(b"?");
+    undecorated(symbol, x86) == given
+        || (x86
+            && (symbol.strip_prefix(b"@") == Some(given) || (symbol == given && is_vectorcall())))
+}
+
 /// The entry point's name: `/ENTRY`, or what `link.exe` picks for the
 /// subsystem (and, without `/SUBSYSTEM`, the subsystem from which of
 /// `main`, `wmain`, `WinMain`, `wWinMain` the objects define), if the image
@@ -3989,9 +4011,8 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
         return Ok(None);
     }
     let x86 = l.config.target_machine().is_x86();
-    // (x86's names decorated: link.exe adds the `_` to /ENTRY's too.)
     if let Some(e) = &l.config.entry {
-        return Ok(Some(if x86 { format!("_{e}") } else { e.clone() }));
+        return Ok(Some(entry_symbol(e, x86)));
     }
     let subsystem = l.config.subsystem;
     let dll = l.config.dll;

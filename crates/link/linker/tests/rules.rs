@@ -10652,3 +10652,424 @@ fn import_tables_in_the_pdb_are_the_images() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A `.debug$S` section of `subsections` (kind, contents), associative to
+/// section `with` (1-based) of its object; `relocations` by offset in it.
+fn debug_s(subsections: &[(u32, Vec<u8>)], with: u16, relocations: &[(u32, u32, u16)]) -> Section {
+    let mut data = 4u32.to_le_bytes().to_vec();
+    for (kind, contents) in subsections {
+        data.extend_from_slice(&kind.to_le_bytes());
+        data.extend_from_slice(&n32(contents.len()).to_le_bytes());
+        data.extend_from_slice(contents);
+        data.resize(data.len().next_multiple_of(4), 0);
+    }
+    Section {
+        name: ".debug$S",
+        characteristics: 0x4210_0040,
+        data,
+        relocations: relocations.to_vec(),
+        comdat: Some((5, with)),
+    }
+}
+
+/// `words`, a link to a console image with a PDB whose entry is `main`,
+/// without libraries.
+fn debug_link<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut all = vec![
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+    ];
+    all.extend_from_slice(words);
+    all
+}
+
+/// An object of `main`: `code_byte`, then a `ret`.
+fn main_returning(code_byte: u8) -> Vec<u8> {
+    coff(
+        &[code(&[code_byte, 0xC3], &[], false)],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    )
+}
+
+/// The source links of the PDB at `path`: the streams `sourcelink$1` and
+/// so on, as many as there are.
+fn source_links(path: &Path) -> Vec<Vec<u8>> {
+    let data = std::fs::read(path).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    (1..)
+        .map_while(|i| pdb.info().named_stream(&format!("sourcelink${i}")))
+        .map(|s| pdb.msf().stream(s).unwrap().to_vec())
+        .collect()
+}
+
+/// The `/SOURCELINK` files, in the PDB as link.exe 14.52 puts them there:
+/// each a stream, `sourcelink$1` and so on, and one more, empty; each a
+/// source file of `* Linker *`, with its SHA-256, in the command line's
+/// order among `/NATVIS`'s. One that can't be read is LNK1104, an empty
+/// one LNK1136, a `/NATVIS` file's error the first; without `/DEBUG` they
+/// aren't read.
+#[test]
+fn source_links_are_in_the_pdb_as_link_exes() {
+    let dir = scratch("sourcelink");
+    std::fs::write(dir.join("main.obj"), main_returning(0x90)).unwrap();
+    let full = |n: &str| {
+        let path = std::path::absolute(dir.join(n)).unwrap();
+        path.display().to_string()
+    };
+    let files = [
+        ("SOURCELINK", "one.json", &b"{\"documents\":{}}"[..]),
+        ("NATVIS", "a.natvis", b"<a/>"),
+        ("SOURCELINK", "two.json", b"not JSON"),
+    ];
+    for (_, name, bytes) in files {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let flags: Vec<String> = files
+        .iter()
+        .map(|(option, name, _)| format!("/{option}:{}", full(name)))
+        .collect();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    run(&dir, &debug_link(&[&flags[..], &["main.obj"]].concat())).expect("links");
+    let pdb = dir.join("out.pdb");
+    assert_eq!(
+        source_links(&pdb),
+        [files[0].2.to_vec(), files[2].2.to_vec(), Vec::new()]
+    );
+    let (injected, checksums) = injected_sources(&pdb);
+    assert_eq!(injected.len(), 1, "the /NATVIS file's alone");
+    let want = files.map(|(_, name, bytes)| {
+        use sha2::Digest;
+        (full(name), 3, sha2::Sha256::digest(bytes).to_vec())
+    });
+    assert_eq!(checksums, want);
+
+    std::fs::write(dir.join("empty"), []).unwrap();
+    let link = |n: &str| format!("/SOURCELINK:{}", full(n));
+    let visualizer = |n: &str| format!("/NATVIS:{}", full(n));
+    let (missing, empty) = (link("missing"), link("empty"));
+    let (missing_natvis, empty_natvis) = (visualizer("missing"), visualizer("empty"));
+    for (words, code) in [
+        (&[&missing][..], 1104),
+        (&[&empty], 1136),
+        (&[&empty_natvis], 1136),
+        (&[&empty, &missing_natvis], 1104),
+    ] {
+        let words: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
+        let words = debug_link(&[&words[..], &["main.obj"]].concat());
+        assert_eq!(run(&dir, &words), Err(vec![code]), "{words:?}");
+    }
+    let no_debug = ["/NODEFAULTLIB", "/ENTRY:main", &missing, "main.obj"];
+    run(&dir, &no_debug).expect("links: without /DEBUG the file isn't read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A patch relink keeps the last PDB's source link if its file is as it
+/// was, and makes the stripped PDB of the new one; a file that changed
+/// makes the relink a full one.
+#[test]
+fn a_patch_keeps_the_source_link_and_strips_again() {
+    let dir = scratch("sourcelink-patch");
+    let file = std::path::absolute(dir.join("a.json")).unwrap();
+    let flag = format!("/SOURCELINK:{}", file.display());
+    let words = debug_link(&["/TURBONOP:incremental", "/PDBSTRIPPED", &flag, "main.obj"]);
+    for (code_byte, text, patched) in [
+        (0x90u8, &b"{}"[..], false),
+        (0xCC, b"{}", true),
+        (0xCC, b"{ }", false),
+    ] {
+        std::fs::write(dir.join("main.obj"), main_returning(code_byte)).unwrap();
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(patched_apart(&dir, &words), patched, "a patch relink");
+        let pdb = dir.join("out.pdb");
+        assert_eq!(source_links(&pdb), [text.to_vec(), Vec::new()]);
+        let [full, stripped] = [pdb, dir.join("out.stripped.pdb")].map(|p| {
+            let data = std::fs::read(p).unwrap();
+            turbonop_pdb::Pdb::parse(&data).unwrap().info().guid()
+        });
+        assert_eq!(full, stripped, "the stripped PDB is the new one's");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/PDBSTRIPPED`, as link.exe 14.52's: a PDB of the same GUID and age,
+/// beside the PDB if not named (`out.stripped.pdb`), of the publics, the
+/// modules and, of their symbols, the local functions without their types;
+/// no types, source files or source link. A file there that is no PDB is
+/// LNK1201, the PDB itself LNK1212; without `/DEBUG` there is none.
+#[test]
+fn a_stripped_pdb_has_no_private_symbols() {
+    let dir = scratch("stripped");
+    // main, and a local function, each with its symbol (S_GPROC32,
+    // S_LPROC32), of type 0x1003 (no types: LF_... are none's here).
+    let proc = |kind: u16, offset: u32, name: &str| {
+        let mut b = kind.to_le_bytes().to_vec();
+        for v in [0, 0, 0, 1, 0, 0, 0x74, offset] {
+            b.extend_from_slice(&u32::to_le_bytes(v));
+        }
+        b.extend_from_slice(&[0, 0, 0]); // segment, flags
+        b.extend_from_slice(name.as_bytes());
+        b.push(0);
+        b.resize((b.len() + 2).next_multiple_of(4) - 2, 0);
+        let mut record = u16::try_from(b.len()).unwrap().to_le_bytes().to_vec();
+        record.extend(b);
+        record.extend([2, 0, 6, 0]); // S_END
+        record
+    };
+    let mut symbols = proc(0x1110, 0, "main");
+    let local_at = n32(symbols.len());
+    symbols.extend(proc(0x110F, 1, "local"));
+    // (The section's own contents begin 12 bytes in; each record's offset
+    // and section are 32 and 36 bytes in it.)
+    let main_symbol = 4;
+    let relocations: Vec<(u32, u32, u16)> = [0, local_at]
+        .iter()
+        .flat_map(|at| [(at + 44, main_symbol, 0x0B), (at + 48, main_symbol, 0x0A)])
+        .collect();
+    let object = coff(
+        &[
+            code(&[0xC3, 0xC3], &[], true),
+            debug_s(&[(0xF1, symbols)], 1, &relocations),
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("main.obj"), object).unwrap();
+    std::fs::write(dir.join("a.json"), "{}").unwrap();
+    let source_link = format!("/SOURCELINK:{}", dir.join("a.json").display());
+    run(
+        &dir,
+        &debug_link(&["/PDBSTRIPPED", &source_link, "main.obj"]),
+    )
+    .expect("links");
+    let full = std::fs::read(dir.join("out.pdb")).unwrap();
+    let full = turbonop_pdb::Pdb::parse(&full).unwrap();
+    let stripped = std::fs::read(dir.join("out.stripped.pdb")).unwrap();
+    let stripped = turbonop_pdb::Pdb::parse(&stripped).unwrap();
+    assert_eq!(stripped.info().guid(), full.info().guid());
+    assert_eq!(stripped.info().age(), full.info().age());
+    assert!(source_links(&dir.join("out.stripped.pdb")).is_empty());
+    let (f, s) = (full.dbi().unwrap(), stripped.dbi().unwrap());
+    let names = |modules: &[turbonop_pdb::dbi::Module<'_>]| -> Vec<Vec<u8>> {
+        modules.iter().map(|m| m.name.to_vec()).collect()
+    };
+    assert_eq!(names(f.modules()), names(s.modules()));
+    let count = full.publics().unwrap().address_map().len();
+    assert_eq!(stripped.publics().unwrap().address_map().len(), count);
+    for m in s.modules() {
+        let stream = stripped.module_stream(m).unwrap();
+        if !m.name.ends_with(b"main.obj") {
+            assert!(stream.is_none(), "{:?}", String::from_utf8_lossy(m.name));
+            continue;
+        }
+        let stream = stream.expect("its local function");
+        let symbols = stream.symbol_bytes();
+        let kinds: Vec<u16> = turbonop_pdb_write::gsi::records(symbols)
+            .map(|r| u16_at(r, 2))
+            .collect();
+        assert_eq!(kinds, [0x110F, 6], "S_LPROC32, S_END");
+        let first = turbonop_pdb_write::gsi::records(symbols).next().unwrap();
+        assert_eq!(u32_at(first, 28), 0, "its type");
+        assert_eq!((u32_at(first, 32), u16_at(first, 36)), (1, 1), "its place");
+        assert!(first[39..].starts_with(b"local\0"));
+        assert_eq!(stream.subsections().count(), 0, "no lines or checksums");
+    }
+    // (By name; over what isn't a PDB; over the PDB; and without /DEBUG.)
+    let path = |n: &str| dir.join(n).display().to_string();
+    let named = format!("/PDBSTRIPPED:{}", path("named.pdb"));
+    run(&dir, &debug_link(&[&named, "main.obj"])).expect("links");
+    run(&dir, &debug_link(&[&named, "main.obj"])).expect("links over a PDB");
+    std::fs::write(dir.join("named.pdb"), "text").unwrap();
+    let words = debug_link(&[&named, "main.obj"]);
+    assert_eq!(run(&dir, &words), Err(vec![1201]));
+    assert_eq!(std::fs::read(dir.join("named.pdb")).unwrap(), b"text");
+    let same = format!("/PDBSTRIPPED:{}", path("out.pdb"));
+    let words = debug_link(&[&same, "main.obj"]);
+    assert_eq!(run(&dir, &words), Err(vec![1212]));
+    std::fs::remove_file(dir.join("out.stripped.pdb")).unwrap();
+    let no_debug = ["/NODEFAULTLIB", "/ENTRY:main", "/PDBSTRIPPED", "main.obj"];
+    run(&dir, &no_debug).expect("links");
+    assert!(!dir.join("out.stripped.pdb").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// x86's frames (`FRAMEDATA`) in the PDB, by address, each naming its
+/// program among the PDB's names, in the stripped PDB too; and kept when
+/// one of the objects changes, whose relink isn't a patch.
+#[test]
+fn x86_frames_name_their_programs_in_the_pdb() {
+    let dir = scratch("x86-frames");
+    // A function, and its frame: 32 bytes, its program 20 bytes in, after
+    // the address the frames are relative to.
+    let object = |function: &'static str, code_byte: u8, program: &str| {
+        let mut frames = vec![0u8; 4 + 32];
+        frames[4 + 4] = 2; // the code's size
+        frames[4 + 20] = 1; // the program's name, after the empty one
+        let strings = format!("\0{program}\0").into_bytes();
+        let symbol = 4;
+        coff_for(
+            0x14C,
+            &[
+                code(&[code_byte, 0xC3], &[], true),
+                debug_s(&[(0xF5, frames), (0xF3, strings)], 1, &[(12, symbol, 0x07)]),
+            ],
+            &[Symbol(function, 0, 1, 0x20, 2), feat(1)],
+        )
+    };
+    let frames_of = |name: &str| -> Vec<(u32, String)> {
+        let path = dir.join(name);
+        let data = std::fs::read(&path).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let names = pdb.names().unwrap();
+        debug_stream(&path, 9)
+            .expect("the frames")
+            .chunks(32)
+            .map(|f| {
+                let program = names.get(u32_at(f, 20)).unwrap();
+                (u32_at(f, 0), String::from_utf8(program.to_vec()).unwrap())
+            })
+            .collect()
+    };
+    std::fs::write(dir.join("f.obj"), object("_f", 0x90, "$T0 .raSearch =")).unwrap();
+    let words = debug_link(&[
+        "/TURBONOP:incremental",
+        "/OPT:NOREF",
+        "/OPT:NOICF",
+        "/PDBSTRIPPED",
+        "main.obj",
+        "f.obj",
+    ]);
+    for code_byte in [0x90, 0xCC] {
+        let main = object("_main", code_byte, "$eip $T0 ^ =");
+        std::fs::write(dir.join("main.obj"), main).unwrap();
+        assert!(!patched_apart(&dir, &words), "a full relink");
+        let frames = frames_of("out.pdb");
+        let programs: Vec<&str> = frames.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(programs, ["$eip $T0 ^ =", "$T0 .raSearch ="]);
+        assert!(frames.is_sorted_by_key(|f| f.0));
+        assert_eq!(frames_of("out.stripped.pdb"), frames);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/PDBINJECT:MAPFILE`'s map is of the whole link: no relink with it is a
+/// patch, so the PDB has the new image's.
+#[test]
+fn a_relink_with_an_injected_map_is_a_full_one() {
+    let dir = scratch("map-patch");
+    let words = debug_link(&["/TURBONOP:incremental", "/PDBINJECT:MAPFILE", "main.obj"]);
+    for code_byte in [0x90, 0xCC] {
+        std::fs::write(dir.join("main.obj"), main_returning(code_byte)).unwrap();
+        assert!(!patched_apart(&dir, &words), "a full relink");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/DEBUGTYPE:PDATA` of an image without a function table: the PDB has
+/// both copies all the same, each a header alone.
+#[test]
+fn an_image_without_unwind_data_has_empty_copies() {
+    let dir = scratch("no-pdata");
+    std::fs::write(dir.join("main.obj"), main_returning(0x90)).unwrap();
+    let words = debug_link(&["/DEBUGTYPE:CV,PDATA", "main.obj"]);
+    run(&dir, &words).expect("links");
+    for slot in [7, 8] {
+        let copy = debug_stream(&dir.join("out.pdb"), slot).expect("the copy");
+        assert_eq!(copy.len(), 32, "slot {slot}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An `Import:` module's thunks: by their symbols' decorated names, the
+/// last first, each named as undecorated; the module's first contribution
+/// is its first thunk's, and a module without code has none.
+#[test]
+fn import_thunks_are_in_link_exes_order() {
+    let dir = scratch("import-thunks");
+    let names = ["b", "?get@N@@YAHXZ", "c"];
+    let mut object = vec![0x90u8];
+    let mut relocations = Vec::new();
+    for k in 0..n32(names.len()) {
+        object.push(0xE8);
+        relocations.push((n32(object.len()), 3 + k, 0x04));
+        object.extend_from_slice(&[0; 4]);
+    }
+    object.push(0xC3);
+    let main = coff(
+        &[code(&object, &relocations, false)],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol(names[0], 0, 0, 0x20, 2),
+            Symbol(names[1], 0, 0, 0x20, 2),
+            Symbol(names[2], 0, 0, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    let data = [x86_data(&[1, 2, 3, 4], 4, &[])];
+    std::fs::write(dir.join("data.obj"), coff(&data, &[])).unwrap();
+    let mut words = debug_link(&["/OPT:NOREF", "main.obj", "data.obj"]);
+    for (k, file) in ["0.obj", "1.obj", "2.obj"].into_iter().enumerate() {
+        std::fs::write(dir.join(file), import("x.dll", names[k], 0)).unwrap();
+        words.push(file);
+    }
+    run(&dir, &words).expect("links");
+    let data = std::fs::read(dir.join("out.pdb")).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let dbi = pdb.dbi().unwrap();
+    let module = |name: &[u8]| {
+        let mut modules = dbi.modules().iter();
+        modules.find(|m| m.name.ends_with(name)).unwrap()
+    };
+    let imports = module(b"Import:x.dll");
+    let stream = pdb.module_stream(imports).unwrap().unwrap();
+    let thunks: Vec<(Vec<u8>, u32)> = turbonop_pdb_write::gsi::records(stream.symbol_bytes())
+        .filter(|r| u16_at(r, 2) == 0x1102) // S_THUNK32
+        .map(|r| {
+            let name = r[25..].split(|&b| b == 0).next().unwrap();
+            (name.to_vec(), u32_at(r, 16))
+        })
+        .collect();
+    let in_order: Vec<&[u8]> = thunks.iter().map(|t| &t.0[..]).collect();
+    assert_eq!(in_order, [&b"c"[..], b"b", b"N::get"]);
+    let first = &imports.header.section_contrib;
+    assert_eq!(first.section.get(), 1);
+    assert_eq!(u32::try_from(first.offset.get()).unwrap(), thunks[0].1);
+    let none = &module(b"data.obj").header.section_contrib;
+    assert_eq!((none.section.get(), none.size.get()), (0xFFFF, -1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// x86's `/ENTRY`: a C++ function's decorated name is taken as it is (a C
+/// name gets its `_`); a `__fastcall` function's matches without its `@`,
+/// a `__vectorcall` one's whole; a C name already decorated doesn't.
+#[test]
+fn an_x86_entry_is_the_function_link_exe_finds() {
+    let dir = scratch("x86-entry");
+    let functions = ["?go@@YAHXZ", "_c", "@fast@8", "vector@@8"];
+    let mut symbols: Vec<Symbol> = (0..4u32)
+        .zip(functions)
+        .map(|(i, name)| Symbol(name, i, 1, 0x20, 2))
+        .collect();
+    symbols.push(feat(1));
+    let object = coff_for(0x14C, &[code(&[0xC3; 4], &[], false)], &symbols);
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    for (given, at) in [
+        ("?go@@YAHXZ", Some(0)),
+        ("c", Some(1)),
+        ("fast", Some(2)),
+        ("fast@8", Some(2)),
+        ("vector", Some(3)),
+        ("vector@@8", Some(3)),
+        ("_c", None),
+        ("@fast@8", None),
+    ] {
+        let entry = format!("/ENTRY:{given}");
+        let words = ["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE", &entry, "a.obj"];
+        let found = run(&dir, &words).map(|image| {
+            let text = sections(&image)[0].2;
+            u32_at(&image, optional_header(&image) + 16) - text
+        });
+        assert_eq!(found.ok(), at, "{entry}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

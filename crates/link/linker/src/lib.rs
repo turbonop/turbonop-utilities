@@ -31,10 +31,12 @@ pub mod object;
 pub mod output;
 pub mod patch;
 pub mod pdb;
+pub mod pdb_sources;
 pub mod repro;
 pub mod resolve;
 pub mod resources;
 pub mod rich;
+pub mod stripped;
 pub mod warm;
 pub mod write;
 

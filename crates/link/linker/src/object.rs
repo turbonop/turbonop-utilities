@@ -348,6 +348,15 @@ impl Object {
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
         let bad = |what: &str| BadObject::corrupt(what.to_owned());
+        // (A COMDAT section, 0-based, that names a section or symbol it can't
+        // be associated with.)
+        let following = |section: usize, what: &str, number: u32| BadObject {
+            code: 1243,
+            why: format!(
+                "COMDAT section 0x{:X} associated with following {what} 0x{number:X}",
+                section + 1
+            ),
+        };
         if u32::try_from(data.len()).is_err() {
             return Err(bad("larger than 4 GiB"));
         }
@@ -526,15 +535,14 @@ impl Object {
                         ComdatSelection::SAME_SIZE => Selection::SameSize,
                         ComdatSelection::EXACT_MATCH => Selection::ExactMatch,
                         ComdatSelection::ASSOCIATIVE => {
-                            match def
-                                .number
-                                .checked_sub(1)
-                                .filter(|&p| (p as usize) < headers.len())
-                            {
+                            // (Of an earlier section only, as link.exe
+                            // takes them.)
+                            match def.number.checked_sub(1).filter(|&p| (p as usize) < i) {
                                 Some(parent) => Selection::Associative(parent),
-                                None => return Err(bad("an associative COMDAT of no section")),
+                                None => return Err(following(i, "section", def.number)),
                             }
                         }
+                        ComdatSelection(8) => return Err(following(i, "symbol", def.number)),
                         ComdatSelection::LARGEST => Selection::Largest,
                         ComdatSelection::ANY => Selection::Any,
                         other => Selection::Other(other.0),

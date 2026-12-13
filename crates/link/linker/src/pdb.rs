@@ -33,6 +33,34 @@ pub fn pdb_path(r: &Resolved, out: &Path) -> PathBuf {
         .unwrap_or_else(|| out.with_extension("pdb"))
 }
 
+/// link.exe's LNK1201, about the PDB (or stripped PDB) at `path`.
+pub(crate) fn cannot_write(path: &Path) -> crate::resolve::LinkError {
+    crate::resolve::LinkError::error(
+        1201,
+        format!(
+            "error writing to program database '{}'; check for insufficient disk space, invalid path, or insufficient privilege",
+            full_path(&path.to_string_lossy())
+        ),
+    )
+}
+
+/// Whether a PDB may be written to `path`: not over a file that is
+/// something else, as link.exe refuses. (One whose start isn't written yet,
+/// as a link that was stopped leaves it, is written over.)
+pub(crate) fn may_write_over(path: &Path) -> bool {
+    use std::io::Read;
+    const MAGIC: &[u8] = b"Microsoft C/C++ ";
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut start = [0u8; MAGIC.len()];
+    match file.read_exact(&mut start) {
+        Ok(()) => start == MAGIC || start == [0; MAGIC.len()],
+        // (An empty file: nothing to lose.)
+        Err(_) => file.metadata().is_ok_and(|m| m.len() == 0),
+    }
+}
+
 /// The path the image names: `/PDBALTPATH` (with `%_PDB%` and `%_EXT%`
 /// expanded), or the PDB's absolute path.
 pub fn image_pdb_name(r: &Resolved, pdb: &Path) -> Vec<u8> {

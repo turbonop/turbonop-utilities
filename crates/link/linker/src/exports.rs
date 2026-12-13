@@ -651,6 +651,22 @@ pub fn drop_repeated(
     warnings
 }
 
+/// link.exe's LNK4102 for an export named for a deleting destructor
+/// (`??_G`, `??_E`): the program that imports it would free the memory with
+/// this image's `operator delete`.
+pub fn deleting_destructor(e: &Export) -> Option<LinkError> {
+    if !e.name.starts_with("??_G") && !e.name.starts_with("??_E") {
+        return None;
+    }
+    let shown = turbonop_demangle::Demangler::new()
+        .demangle(&e.name, 0)
+        .unwrap_or_else(|| e.name.clone());
+    Some(LinkError::warning(
+        4102,
+        format!("export of deleting destructor '{shown}'; image may not run correctly"),
+    ))
+}
+
 /// The exports as link.exe takes them, before the objects': the `.def`
 /// file's (`def_exports`, about `def`), then the command line's
 /// (`option_exports`), each name once ([`drop_repeated`]): the `.def`
@@ -658,17 +674,30 @@ pub fn drop_repeated(
 pub fn settle(c: &mut Config, def: Option<&str>) -> (Vec<LinkError>, Vec<LinkError>) {
     let options = c.exports.split_off(c.def_exports);
     let mut dropped = Vec::new();
-    let def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
+    let mut def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);
+    def_warnings.extend(c.exports.iter().filter_map(|e| {
+        let w = deleting_destructor(e)?;
+        Some(match def {
+            Some(def) => w.about_as_given(def),
+            None => w,
+        })
+    }));
     c.def_dropped_ordinals.extend(dropped);
     c.def_exports = c.exports.len();
     c.exports.extend(options);
     // (The command line's dropped ordinals count for nothing.)
-    let option_warnings = drop_repeated(&mut c.exports, c.def_exports, None, &mut Vec::new());
+    let mut option_warnings = drop_repeated(&mut c.exports, c.def_exports, None, &mut Vec::new());
+    option_warnings.extend(
+        c.exports[c.def_exports..]
+            .iter()
+            .filter_map(deleting_destructor),
+    );
     c.option_exports = c.exports.len() - c.def_exports;
     (def_warnings, option_warnings)
 }
 
-/// The symbol a forwarder (`f=other.g`) needs defined, as link.exe does:
+/// The symbol a forwarder (`f=other.g`) needs defined, in an object or in a
+/// library (no member is loaded for it), as link.exe does:
 /// what follows its last `.` (`g`), or for one by ordinal (`other.#5`)
 /// the export's own name. `None` for an export that isn't one.
 pub fn forwarded_symbol(e: &Export) -> Option<&str> {
@@ -791,10 +820,9 @@ pub fn import_symbol(e: &Export) -> String {
 }
 
 /// A forwarder's target (`/EXPORT:f=other.g` names `other.g`, a function
-/// of another DLL, when `other.g` isn't a symbol).
-pub fn forwarder(e: &Export, defined: impl Fn(&str) -> bool) -> Option<&str> {
-    let target = e.internal.as_deref()?;
-    (target.contains('.') && !defined(target)).then_some(target)
+/// of another DLL, even if `other.g` is a symbol too).
+pub fn forwarder(e: &Export) -> Option<&str> {
+    e.internal.as_deref().filter(|target| target.contains('.'))
 }
 
 /// The export directory's layout: its size, and where each part is.
@@ -896,9 +924,10 @@ impl Directory {
     /// The export object's symbols (link.exe's `.exp`, which it links into
     /// the image) and their offsets in the directory: the section, the
     /// address table (`rgpv`), the name pointers (`rgszName`), the
-    /// ordinals (`rgwOrd`), the DLL's name (`szName`), and each name's
-    /// string (`$N` and its export's ordinal, five digits). With no export
-    /// by name, no `rgszName` or `rgwOrd`, as link.exe's.
+    /// ordinals (`rgwOrd`), the DLL's name (`szName`), each name's string
+    /// (`$N` and its export's ordinal, five digits), and each forwarder's
+    /// (named as its export). With no export by name, no `rgszName` or
+    /// `rgwOrd`, as link.exe's.
     pub fn symbols(&self, dll_name: &str) -> Vec<(String, u32)> {
         let functions_at = 40u32;
         let names_at = functions_at + self.functions * 4;
@@ -914,10 +943,15 @@ impl Directory {
             out.push(("rgwOrd".to_owned(), ordinals_at));
         }
         out.push(("szName".to_owned(), strings_at));
-        let (name_at, _) = self.strings(dll_name);
+        let (name_at, forwarder_at) = self.strings(dll_name);
         for (_, i) in &self.names {
             let ordinal = self.exports[*i].ordinal.unwrap_or(self.base);
             out.push((format!("$N{ordinal:05}"), name_at[*i].unwrap_or(0)));
+        }
+        for (e, at) in self.exports.iter().zip(forwarder_at) {
+            if let Some(at) = at {
+                out.push((e.name.clone(), at));
+            }
         }
         out
     }

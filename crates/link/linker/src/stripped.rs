@@ -28,15 +28,6 @@ pub fn write(config: &Config, pdb: &Path) -> Result<(), LinkError> {
     let Some(stripped) = path(config, pdb) else {
         return Ok(());
     };
-    let cannot = |why: &str| {
-        LinkError::error(
-            1201,
-            format!(
-                "error writing to program database '{}': {why}",
-                stripped.display()
-            ),
-        )
-    };
     if is_same_file(pdb, &stripped) {
         return Err(LinkError::error(
             1212,
@@ -45,16 +36,16 @@ pub fn write(config: &Config, pdb: &Path) -> Result<(), LinkError> {
         .about_as_given(&crate::pdb::full_path(&pdb.to_string_lossy())));
     }
     // (Something else of that name isn't written over, as link.exe.)
-    if stripped.exists() && !is_pdb(&stripped) {
-        return Err(cannot("the file there isn't a program database"));
+    if !crate::pdb::may_write_over(&stripped) {
+        return Err(crate::pdb::cannot_write(&stripped));
     }
-    let map = turbonop_mmap::Mmap::open(pdb).map_err(|e| cannot(&e.to_string()))?;
-    let full = turbonop_pdb::Pdb::parse(&map).map_err(|e| cannot(&e.to_string()))?;
-    let mut written =
-        turbonop_pdb_write::strip::strip(&full, config.pdb_page_size).map_err(|e| cannot(&e))?;
+    let map = turbonop_mmap::Mmap::open(pdb).map_err(|_| crate::pdb::cannot_write(&stripped))?;
+    let full = turbonop_pdb::Pdb::parse(&map).map_err(|_| crate::pdb::cannot_write(&stripped))?;
+    let mut written = turbonop_pdb_write::strip::strip(&full, config.pdb_page_size)
+        .map_err(|_| crate::pdb::cannot_write(&stripped))?;
     let len = written.len();
     crate::output::write_by(&stripped, len, &mut |views| written.write_into(views))
-        .map_err(|e| cannot(&e.to_string()))
+        .map_err(|_| crate::pdb::cannot_write(&stripped))
 }
 
 /// Whether two paths, of which the first is a file's, name the same file.
@@ -63,9 +54,4 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
-}
-
-/// Whether the file at `path` is a PDB.
-fn is_pdb(path: &Path) -> bool {
-    turbonop_mmap::Mmap::open(path).is_ok_and(|map| turbonop_pdb::Pdb::parse(&map).is_ok())
 }

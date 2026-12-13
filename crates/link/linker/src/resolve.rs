@@ -11,8 +11,14 @@
 //! over from the first. So a symbol that becomes undefined while the third
 //! library is searched comes from the third library if it defines it,
 //! even if the first does too (lld-link takes it from the first, always).
-//! turbonop-link does as `link.exe` does. The members one step of a search
-//! loads are parsed in parallel, and added in the order of their offsets.
+//! turbonop-link does as `link.exe` does. Members are parsed ahead on other
+//! threads, and each is added as the walk reaches the name it defines.
+//!
+//! The names are in the order the link met them: the command line's
+//! `/INCLUDE`s and `/ENTRY`, then the objects' (a directive's `/INCLUDE`s
+//! after its object's symbols), then an inferred entry point. The exports
+//! join them only once nothing more is found, then weak externals' defaults
+//! and alternate names, then the load configuration.
 //!
 //! # `/GL` objects
 //!
@@ -31,6 +37,9 @@ struct Members {
     hits: Vec<(u32, u64)>,
     upto: usize,
 }
+mod hints;
+mod wanted;
+
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
@@ -615,6 +624,8 @@ struct Linker {
     /// What the command line wants: the `/INCLUDE`s, in order, then the
     /// entry point (link.exe reports these first when unresolved).
     command_line_wants: Vec<u32>,
+    /// How far the search for the exports' symbols is.
+    exports: wanted::ExportSearch,
     /// Each section name's (before any `$`) attribute sets so far, for
     /// LNK4078.
     section_attributes: Map<Vec<u8>, Vec<u32>>,
@@ -1672,151 +1683,6 @@ impl Linker {
         }
     }
 
-    /// The entry point, the `/INCLUDE`s and the exports are wanted (by
-    /// the command line: file 0, for messages).
-    fn want_named(&mut self, entry: Option<u32>) {
-        if let Some(g) = entry
-            && self.globals[g as usize].referenced_by == NONE
-        {
-            self.globals[g as usize].referenced_by = COMMAND_LINE;
-        }
-        self.command_line_wants.clear();
-        for name in self.config.includes.clone() {
-            let g = self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
-            if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = COMMAND_LINE;
-            }
-            if !self.command_line_wants.contains(&g) {
-                self.command_line_wants.push(g);
-            }
-        }
-        if let Some(g) = entry
-            && !self.command_line_wants.contains(&g)
-        {
-            self.command_line_wants.push(g);
-        }
-        // What is exported is wanted (a forwarder, `f=other.g`, names no
-        // symbol: it is optional; but link.exe wants `g` defined), by the
-        // name it is looked up by (x86's `_f` for an undecorated `f`).
-        for e in self.config.exports.clone() {
-            let target = crate::exports::given(&e).to_owned();
-            let forwarded = crate::exports::forwarded_symbol(&e).map(str::to_owned);
-            let g = if self.export_decorated(&e) {
-                self.intern_symbol(target.as_bytes())
-            } else {
-                self.intern(Box::leak(target.into_bytes().into_boxed_slice()))
-            };
-            if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = COMMAND_LINE;
-            }
-            if let Some(w) = forwarded {
-                self.globals[g as usize].optional = true;
-                let w = self.intern(Box::leak(w.into_bytes().into_boxed_slice()));
-                if self.globals[w as usize].referenced_by == NONE {
-                    self.globals[w as usize].referenced_by = COMMAND_LINE;
-                }
-            }
-        }
-    }
-
-    /// The exports nothing defines by the names they are looked up by,
-    /// once the libraries were searched: an undecorated name's (no `@`)
-    /// one symbol an object defines whose undecorated name it is, as
-    /// link.exe finds it (`/EXPORT:f` takes `_f@4`, `@f@8`, `f@@4`,
-    /// `?f@@YAXXZ`; on x64 too). More than one is LNK4022, with an LNK4002
-    /// for each, and the export unresolved; none, unresolved by the name
-    /// given (`f`, not x86's `_f`). Each export found as other than the
-    /// name given has it as its [`crate::config::Export::symbol`].
-    fn resolve_exports(&mut self) {
-        let x86 = self.config.target_machine().is_x86();
-        let mut by_undecorated: Option<Map<&'static [u8], Vec<u32>>> = None;
-        for k in 0..self.config.exports.len() {
-            let given = crate::exports::given(&self.config.exports[k]).to_owned();
-            if crate::exports::decorated(&given)
-                || given.contains('.')
-                || self.config.exports[k].as_symbol
-            {
-                continue;
-            }
-            let lookup = if x86 {
-                self.config.symbol(given.as_bytes())
-            } else {
-                given.as_bytes().to_vec()
-            };
-            let Some(g) = self.names.get(&lookup[..]) else {
-                continue;
-            };
-            if self.globals[g as usize].def != Def::Undefined {
-                if x86 {
-                    self.config.exports[k].symbol =
-                        Some(String::from_utf8_lossy(&lookup).into_owned());
-                }
-                continue;
-            }
-            // (Every defined symbol by its undecorated name, once: a .def
-            // file may list thousands of undecorated names.)
-            let index = by_undecorated.get_or_insert_with(|| {
-                let mut index: Map<&'static [u8], Vec<u32>> = Map::default();
-                for (c, global) in self.globals.iter().enumerate() {
-                    if matches!(global.def, Def::Section { .. }) {
-                        index
-                            .entry(undecorated(global.name, x86))
-                            .or_default()
-                            .push(crate::n32(c));
-                    }
-                }
-                index
-            });
-            let mut found = index.get(given.as_bytes()).cloned().unwrap_or_default();
-            found.sort_by_key(|&c| self.globals[c as usize].name);
-            // (The name looked up by no longer wanted: what was found, or
-            // the name given, is.)
-            if self.globals[g as usize].referenced_by == COMMAND_LINE {
-                self.globals[g as usize].referenced_by = NONE;
-            }
-            if let [one] = found[..] {
-                if self.globals[one as usize].referenced_by == NONE {
-                    self.globals[one as usize].referenced_by = COMMAND_LINE;
-                }
-                self.config.exports[k].symbol =
-                    Some(String::from_utf8_lossy(self.globals[one as usize].name).into_owned());
-                continue;
-            }
-            if !found.is_empty() {
-                self.errors.push(LinkError::warning(
-                    4022,
-                    format!("cannot find unique match for symbol '{given}'"),
-                ));
-                for &c in &found {
-                    let global = &self.globals[c as usize];
-                    let file = match global.def {
-                        Def::Section { file, .. } => shown_name(&self.files[file as usize].name),
-                        _ => String::new(),
-                    };
-                    self.errors.push(LinkError::warning(
-                        4002,
-                        format!("{} defined in {file}", String::from_utf8_lossy(global.name)),
-                    ));
-                }
-            }
-            let g = self.intern(Box::leak(given.into_bytes().into_boxed_slice()));
-            if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = COMMAND_LINE;
-            }
-        }
-    }
-
-    /// Whether an export given as `name` is looked up by its decorated
-    /// name: x86's undecorated `f` (no `@`), as `_f`. (A forwarder,
-    /// `other.g`, as given.)
-    fn export_decorated(&self, e: &crate::config::Export) -> bool {
-        let name = crate::exports::given(e);
-        self.config.target_machine().is_x86()
-            && !e.as_symbol
-            && !crate::exports::decorated(name)
-            && !name.contains('.')
-    }
-
     /// A `/GL` object, loaded: opened by the link's [`Ltcg`], its stand-in
     /// added in its place.
     fn add_il(&mut self, name: String, data: &'static [u8], path: Option<PathBuf>) {
@@ -2308,7 +2174,7 @@ impl Linker {
                 library.found = found;
                 library.looked_upto = crate::n32(self.globals.len());
             }
-            if !loaded_any && !self.resolve_aliases() {
+            if !loaded_any && !self.want_exports() && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
                 // configuration (a last round, if a library has it); with
                 // /GL objects, once their code is generated. Only for an
@@ -2965,6 +2831,7 @@ pub fn resolve_with(
         config,
         directives: crate::directives::Directives::default(),
         command_line_wants: Vec::new(),
+        exports: wanted::ExportSearch::default(),
         section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
@@ -3090,6 +2957,18 @@ pub fn resolve_with(
             })
             .and_then(crate::config::Machine::of_coff);
     }
+    // (Where link.exe refuses an option the machine rules out: once the
+    // first object says the machine, before the inputs after it.)
+    let first_object = read
+        .iter()
+        .find(|r| !matches!(r, Ok((_, Input::Library(_) | Input::Resources(_)))));
+    if matches!(first_object, Some(Ok(_)))
+        && let Some(refused) = crate::base_address::refused_option(&l.config)
+    {
+        errors.append(&mut l.errors);
+        errors.push(refused);
+        return None;
+    }
     let image_base = l.intern_symbol(b"__ImageBase");
     l.globals[image_base as usize].def = Def::Synthetic(Synthetic::ImageBase);
     let volatile = l.intern_symbol(b"__volatile_metadata");
@@ -3117,6 +2996,7 @@ pub fn resolve_with(
     for lib in l.config.default_libs.clone() {
         l.add_default_lib(&lib);
     }
+    l.name_command_line_wants();
     let options_whole_archive = l.config.whole_archive.len();
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
@@ -3205,8 +3085,8 @@ pub fn resolve_with(
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
-    // The entry point, the /INCLUDEs, and what the image needs if a
-    // library has it, are wanted before the libraries are searched.
+    // The entry point and the /INCLUDEs are wanted before the libraries
+    // are searched.
     let entry_name = match entry_point(&mut l) {
         Ok(name) => name,
         Err(e) => {
@@ -3253,16 +3133,11 @@ pub fn resolve_with(
             Some(given) if x86 => given,
             _ => name,
         };
-        let mut found: Vec<u32> = (0..crate::n32(l.globals.len()))
-            .filter(|&c| {
-                let global = &l.globals[c as usize];
-                matches!(global.def, Def::Section { .. }) && is_entry_match(global.name, given, x86)
-            })
-            .collect();
-        found.sort_by_key(|&c| l.globals[c as usize].name);
-        match found[..] {
+        let found = l.definitions(|symbol| is_entry_match(symbol, given, x86));
+        match &found[..] {
             [] => {}
             [one] => {
+                let one = l.intern(one.symbol);
                 // (A file that refers to the name as given gets the image's
                 // base, as link.exe gives it; an export's is unresolved.)
                 if l.globals[g as usize].referenced_by == COMMAND_LINE {
@@ -3277,21 +3152,7 @@ pub fn resolve_with(
             }
             _ => {
                 let given = String::from_utf8_lossy(given).into_owned();
-                l.errors.push(LinkError::warning(
-                    4022,
-                    format!("cannot find unique match for symbol '{given}'"),
-                ));
-                for &c in &found {
-                    let global = &l.globals[c as usize];
-                    let file = match global.def {
-                        Def::Section { file, .. } => shown_name(&l.files[file as usize].name),
-                        _ => String::new(),
-                    };
-                    l.errors.push(LinkError::warning(
-                        4002,
-                        format!("{} defined in {file}", String::from_utf8_lossy(global.name)),
-                    ));
-                }
+                l.errors.extend(wanted::ambiguous(&given, &found));
                 l.errors.push(LinkError::error(
                     1152,
                     "cannot resolve one or more undecorated symbols".to_owned(),
@@ -3301,7 +3162,7 @@ pub fn resolve_with(
             }
         }
     }
-    l.resolve_exports();
+    l.drop_late_exports();
     for &name in SYNTHETIC {
         if let Some(g) = l.names.get(&l.config.symbol(name)[..])
             && l.globals[g as usize].def == Def::Undefined
@@ -3520,9 +3381,8 @@ pub fn resolve_with(
     let def_name = l.config.def.as_ref().map(|d| d.display().to_string());
     // (The .def file's and the options' exports said first, one line for
     // each export whose symbol is undefined, by the exports' names, as
-    // link.exe; a forwarder's (`other.g`: `g`) even with /FORCE.)
+    // link.exe, even with /FORCE.)
     let mut export_from: Map<&[u8], ExportFrom> = Map::default();
-    let mut forwarded: Set<&[u8]> = Set::default();
     let mut early: Vec<(&str, LinkError)> = Vec::new();
     let mut late: Vec<&str> = Vec::new();
     let options_end = l.config.def_exports + l.config.option_exports;
@@ -3545,22 +3405,21 @@ pub fn resolve_with(
         if from == ExportFrom::Directive {
             continue;
         }
-        let needed = crate::exports::forwarded_symbol(e);
-        if let Some(n) = needed {
-            forwarded.insert(n.as_bytes());
-        }
+        // (A forwarder was only looked up: nothing defines its name here.)
+        let forwarded = crate::exports::forwarded_symbol(e);
         // (By the symbol it was found as, if any: x86's `_f` for `f`.)
-        let symbol = needed.unwrap_or(crate::exports::target(e));
-        let undefined = l
-            .names
-            .get(symbol.as_bytes())
-            .is_none_or(|g| l.globals[g as usize].def == Def::Undefined);
+        let symbol = forwarded.unwrap_or(crate::exports::target(e));
+        let undefined = l.exports.is_missing(k)
+            || forwarded.is_none()
+                && l.names
+                    .get(symbol.as_bytes())
+                    .is_none_or(|g| l.globals[g as usize].def == Def::Undefined);
         // (A name with an `@` (decorated, as link.exe takes it) is left to
         // the export object, which refers to it: said with the objects'
         // unresolved symbols, below.)
         // (Only these does /FORCE:UNRESOLVED let through, as link.exe:
         // exported with no address.)
-        if undefined && needed.is_none() && symbol.contains('@') {
+        if undefined && crate::exports::decorated(symbol) {
             late.push(symbol);
             continue;
         }
@@ -3589,7 +3448,6 @@ pub fn resolve_with(
             && g.def == Def::Undefined
             && g.referenced_by != NONE
             && !g.optional
-            && !forwarded.contains(g.name)
     };
     // (Each other object that refers to an unresolved symbol, in the
     // objects' order: LNK2001 about it, after the symbol's first line, as
@@ -3603,6 +3461,17 @@ pub fn resolve_with(
         .map(|&g| g as usize)
         .chain((0..l.globals.len()).filter(|&i| !wanted.contains(&crate::n32(i))))
         .collect();
+    // (Each symbol's hint, after its lines.)
+    let hints = hints::Hints::of(
+        &l,
+        l.globals
+            .iter()
+            .enumerate()
+            .filter(|&(i, g)| reported(i, g))
+            .map(|(_, g)| g.name)
+            .chain(late.iter().map(|symbol| symbol.as_bytes())),
+    );
+    let mut hint_lines = 0;
     let mut also: Map<u32, Vec<u32>> = Map::default();
     // (Those lines: LNK1120 counts symbols.)
     let mut also_lines = 0;
@@ -3648,6 +3517,11 @@ pub fn resolve_with(
             } else {
                 LinkError::error(code, message)
             };
+            let mut hint = |unresolved: &mut Vec<LinkError>| {
+                let hint = hints.lines(g.name);
+                hint_lines += hint.len();
+                unresolved.extend(hint);
+            };
             match export_from.get(g.name).copied() {
                 // (Said above.)
                 Some(ExportFrom::Options | ExportFrom::Def)
@@ -3659,6 +3533,7 @@ pub fn resolve_with(
                 Some(ExportFrom::Directive) => {
                     e.source.clone_from(&exp_name);
                     unresolved.push(e);
+                    hint(&mut unresolved);
                     continue;
                 }
                 _ => {}
@@ -3690,6 +3565,7 @@ pub fn resolve_with(
                     }
                     also_lines += referrers.len() - 1;
                 }
+                hint(&mut unresolved);
                 continue;
             }
             if let Some(f) = l.files.get(g.referenced_by as usize)
@@ -3705,6 +3581,7 @@ pub fn resolve_with(
                 unresolved.push(lnk2001().about(&l.files[k as usize].name));
                 also_lines += 1;
             }
+            hint(&mut unresolved);
         }
     }
     // (The exports' first, alone: the link ends there.)
@@ -3751,8 +3628,7 @@ pub fn resolve_with(
     let creating_library_at = l.errors.len();
     // The export object's references, after the objects' (as link.exe
     // loads it after them), by name: each about it, by its file's name,
-    // with link.exe's hint of what is defined and could be meant (the
-    // name before its `@`, or a C++ name's own).
+    // with link.exe's hint of what is defined and could be meant.
     late.sort_unstable();
     late.dedup();
     let exp_file = l
@@ -3774,20 +3650,11 @@ pub fn resolve_with(
         };
         e.source.clone_from(&exp_file);
         unresolved.push(e);
-        let defined = |n: &str| {
-            l.names
-                .get(n.as_bytes())
-                .is_some_and(|g| l.globals[g as usize].def != Def::Undefined)
-        };
-        if let Some(hint) = undecorated_hint(symbol).filter(|h| defined(h)) {
-            unresolved.push(LinkError::note(
-                "  Hint on symbols that are defined and could potentially match:".to_owned(),
-            ));
-            unresolved.push(LinkError::note(format!("    {hint}")));
-            also_lines += 2;
-        }
+        let hint = hints.lines(symbol.as_bytes());
+        hint_lines += hint.len();
+        unresolved.extend(hint);
     }
-    let unresolved_count = unresolved.len() - also_lines;
+    let unresolved_count = unresolved.len() - also_lines - hint_lines;
     l.errors.append(&mut unresolved);
     // A default library that is disallowed: LNK4098, about the object that
     // says so if it came first, else the link's.
@@ -4122,18 +3989,23 @@ pub fn undecorated(name: &[u8], x86: bool) -> &[u8] {
 
 /// A symbol as link.exe's messages name it: a C++ (Microsoft-decorated)
 /// name as undname shows it (without `__ptr64`), quoted, then as decorated (`"int __cdecl
-/// f(int)" (?f@@YAHH@Z)`); any other as it is.
+/// f(int)" (?f@@YAHH@Z)`), one imported with `__declspec(dllimport)`
+/// before it; any other as it is.
 pub fn shown_symbol(name: &str) -> String {
-    if name.starts_with('?') {
+    let (import, decorated) = match name.strip_prefix("__imp_") {
+        Some(imported) => ("__declspec(dllimport) ", imported),
+        None => ("", name),
+    };
+    if decorated.starts_with('?') {
         thread_local! {
             static DEMANGLER: std::cell::RefCell<turbonop_demangle::Demangler> =
                 std::cell::RefCell::new(turbonop_demangle::Demangler::new());
         }
         if let Some(d) = DEMANGLER.with(|d| {
             d.borrow_mut()
-                .demangle(name, turbonop_demangle::msvc::flags::NO_PTR64)
+                .demangle(decorated, turbonop_demangle::msvc::flags::NO_PTR64)
         }) {
-            return format!("\"{d}\" ({name})");
+            return format!("\"{import}{d}\" ({name})");
         }
     }
     name.to_owned()
@@ -4171,13 +4043,4 @@ fn leave_empty_image(config: &crate::config::Config) {
     if let Some(path) = &config.out {
         let _ = std::fs::write(path, []);
     }
-}
-
-/// What link.exe hints a decorated name unresolved could mean: the name
-/// before its first `@` (`g@8`: `g`; none for `@f@4`), or a C++ name's
-/// own (`?f@@YAHXZ`: `f`).
-fn undecorated_hint(symbol: &str) -> Option<&str> {
-    let name = symbol.strip_prefix('?').unwrap_or(symbol);
-    let base = name.split('@').next()?;
-    (!base.is_empty() && base != symbol).then_some(base)
 }

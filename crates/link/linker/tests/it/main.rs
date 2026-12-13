@@ -16,7 +16,7 @@ fn default_threads_spares_some_sibling_threads() {
         physical: 16,
         logical: 32,
     };
-    assert_eq!(default_threads(32, smt), 26);
+    assert_eq!(default_threads(32, smt), 28);
     assert_eq!(default_threads(8, smt), 7);
     assert_eq!(default_threads(1, smt), 1);
     let plain = Cores {

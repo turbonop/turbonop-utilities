@@ -478,7 +478,8 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// present, the long-jump table present (and with `/GUARD:EHCONT` the EH
 /// continuation table).
 /// The function table's stride (its entries' metadata bytes) is the top
-/// nibble.
+/// nibble: link.exe's entry size less 4, also when it has no table (0 less
+/// 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     let mut f = 0x0001_7500;
     // (Without the long-jump table with /GUARD:NOLONGJMP.)
@@ -495,5 +496,10 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if r.config.guard_memcpy {
         f |= 0x0200_0000;
     }
-    (entry_size(t) - 4) << 28 | f
+    let entry = if t.functions.is_empty() {
+        0
+    } else {
+        entry_size(t)
+    };
+    entry.wrapping_sub(4) << 28 | f
 }

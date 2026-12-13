@@ -11322,3 +11322,77 @@ fn exports_are_looked_up_in_objects_and_libraries() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An absolute symbol's address needs no base relocation, but an image
+/// with only such addresses has a `.reloc`: one block, with none.
+#[test]
+fn an_absolute_address_alone_makes_an_empty_relocation_block() {
+    let dir = scratch("absolute-address");
+    let pointers = |name: &'static str, to: &'static str| {
+        coff(
+            &[Section {
+                name: ".rdata",
+                characteristics: 0x4040_0040,
+                data: vec![0; 8],
+                relocations: vec![(0, 3, 1)],
+                comdat: None,
+            }],
+            &[Symbol(name, 0, 1, 0, 2), Symbol(to, 0, 0, 0, 2)],
+        )
+    };
+    let absolute = coff(
+        &[code(&[0xC3], &[], false)],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("absolute", 0x1234, -1, 0, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), absolute).unwrap();
+    std::fs::write(dir.join("a.obj"), pointers("a", "absolute")).unwrap();
+    std::fs::write(dir.join("b.obj"), pointers("b", "main")).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "main.obj",
+    ];
+    let relocations = |objects: &[&str]| {
+        let image = run(&dir, &[&base[..], objects].concat()).unwrap();
+        let (rva, size) = directory(&image, 5);
+        let block = (size > 0).then(|| at_rva(&image, rva, size as usize).to_vec());
+        block.map(|b| (u32_at(&b, 0), u32_at(&b, 4), b.len()))
+    };
+    assert_eq!(relocations(&[]), None);
+    assert_eq!(relocations(&["a.obj"]), Some((0, 8, 8)));
+    assert_eq!(relocations(&["a.obj", "b.obj"]), Some((0x2000, 12, 12)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The map's `__guard_flags`: 0 unless the image is instrumented (an object
+/// compiled with `/guard:cf`, or exports); with `/GUARD:CF` and no function
+/// table, a stride of 0 less 4 in the top nibble.
+#[test]
+fn the_maps_guard_flags_are_link_exes() {
+    let dir = scratch("map-guard-flags");
+    // (cl's @feat.00.)
+    let object = coff(
+        &[code(&[0xC3], &[], false)],
+        &[
+            Symbol("f", 0, 1, 0x20, 2),
+            Symbol("@feat.00", 0x8001_0090, -1, 0, 3),
+        ],
+    );
+    std::fs::write(dir.join("f.obj"), object).unwrap();
+    let flags = |words: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/MAP", "f.obj"];
+        let (image, _) = run_with_warnings(&dir, &[&base[..], words].concat());
+        assert!(image.is_ok(), "{words:?}");
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        let line = map.lines().find(|l| l.contains(" __guard_flags ")).unwrap();
+        line.split_whitespace().next().unwrap().to_owned()
+    };
+    assert_eq!(flags(&[]), "0000:00000000");
+    assert_eq!(flags(&["/EXPORT:f"]), "0000:00000100");
+    assert_eq!(flags(&["/GUARD:CF"]), "0000:c0017400");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -796,7 +796,9 @@ lists every COFF group with its address and size) and by experiment:
   a function override's name (`f_$fo$`) nor its default's
   (`f_$fo_default$`). The flags say only whether the symbol's type is a
   function's (2): a label in an assembler's code has none, nor an alias of
-  one. An image with exports is "instrumented" (`__guard_flags` has 0x100)
+  one. An image whose only addresses are absolute symbols' has a `.reloc`
+  of one block without entries, at page 0. An image with exports is
+  "instrumented" (`__guard_flags` has 0x100)
   though none of its objects is: link.exe counts its own `.exp`.
 - **The PDB's types** are those the objects' symbols and inlinee lines
   name, and what those name (the merge's walk from them), as link.exe's.

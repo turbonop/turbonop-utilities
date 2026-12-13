@@ -1670,10 +1670,61 @@ impl<'a> Image<'a> {
         (pdata.unwrap_or_else(nothing), xdata.unwrap_or_else(nothing))
     }
 
-    pub fn base_relocation_sites(&self) -> Vec<(u32, u16)> {
+    /// The `.reloc` section's contents (none: no section). With addresses
+    /// of absolute symbols alone, which need no base relocation, one block
+    /// without any, as link.exe's.
+    pub fn base_relocations(&self) -> Vec<u8> {
         if self.r.config.fixed() {
             return Vec::new();
         }
+        let sites = self.base_relocation_sites();
+        if sites.is_empty() && self.has_absolute_address() {
+            return [0u32.to_le_bytes(), 8u32.to_le_bytes()].concat();
+        }
+        base_relocation_blocks(&sites)
+    }
+
+    /// The machine's relocations that are addresses: 64 bits, 32 bits.
+    fn address_relocations(&self) -> (u16, u16) {
+        match self.relocator.types {
+            Types::Arm64 => (arm64::ADDR64, arm64::ADDR32),
+            // (x86 has no 64-bit address.)
+            Types::I386 => (u16::MAX, i386::DIR32),
+            _ => (amd64::ADDR64, amd64::ADDR32),
+        }
+    }
+
+    /// Whether a section in the image has an absolute symbol's address.
+    fn has_absolute_address(&self) -> bool {
+        let (addr64, addr32) = self.address_relocations();
+        self.l
+            .sections
+            .iter()
+            .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
+            .flat_map(|sec| &sec.chunks)
+            .any(|&c| {
+                let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
+                    return false;
+                };
+                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                    return false;
+                };
+                object.sections[s as usize]
+                    .relocations(object)
+                    .iter()
+                    .any(|rel| {
+                        [addr64, addr32].contains(&rel.kind.get())
+                            && matches!(
+                                self.symbol(f, rel.symbol_table_index.get()),
+                                Target::Absolute(_)
+                            )
+                    })
+            })
+    }
+
+    /// Each address in the image that moves with it, and its base
+    /// relocation's type, in order.
+    fn base_relocation_sites(&self) -> Vec<(u32, u16)> {
         // (The input chunks' sites found on every core, a run of chunks
         // each, the runs in the image's order.)
         let chunks: Vec<u32> = self
@@ -1683,12 +1734,7 @@ impl<'a> Image<'a> {
             .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
             .flat_map(|sec| sec.chunks.iter().copied())
             .collect();
-        let (addr64, addr32) = match self.relocator.types {
-            Types::Arm64 => (arm64::ADDR64, arm64::ADDR32),
-            // (x86 has no 64-bit address.)
-            Types::I386 => (u16::MAX, i386::DIR32),
-            _ => (amd64::ADDR64, amd64::ADDR32),
-        };
+        let (addr64, addr32) = self.address_relocations();
         let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
             let mut sites = Vec::new();
             for &c in run {

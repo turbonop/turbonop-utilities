@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::config::Config;
 use crate::resolve::{self, LinkError};
-use crate::write::{Image, base_relocation_blocks};
+use crate::write::Image;
 use crate::{exports, implib, layout};
 
 /// What a link did.
@@ -787,8 +787,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             incremental_ids = Some((prepared.ids, prepared.contents));
         }
         lap("layout", &mut out);
-        let sites = Image::new(&resolved, &layout).base_relocation_sites();
-        layout.add_base_relocations(base_relocation_blocks(&sites));
+        let blocks = Image::new(&resolved, &layout).base_relocations();
+        layout.add_base_relocations(blocks);
         lap("base relocations", &mut out);
         let image = Image::new(&resolved, &layout);
         // (The incremental layout's state for the next link, encoded at

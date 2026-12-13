@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK016";
+const MAGIC: &[u8; 8] = b"TNILK017";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1131,13 +1131,15 @@ pub fn stable_id_parallel(parts: &[&[u8]]) -> Id {
 
 /// A stable hash of `parts` (the same in every process, unlike
 /// `turbonop_hash`'s, which is seeded for each): two lanes of
-/// multiply-and-rotate over each part's length and bytes.
+/// multiply-and-rotate over each part's length and bytes. (Each lane by
+/// its own rotation: a word's top bits' change is otherwise the same in
+/// both, and one change of the next word undoes it.)
 pub fn stable_id(parts: &[&[u8]]) -> Id {
-    const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
+    const K: [(u64, u32); 2] = [(0x9E37_79B9_7F4A_7C15, 29), (0xC2B2_AE3D_27D4_EB4F, 37)];
     let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344u64];
     let mut mix = |w: u64| {
-        for (lane, k) in h.iter_mut().zip(K) {
-            *lane = (*lane ^ w).wrapping_mul(k).rotate_left(29);
+        for (lane, (k, by)) in h.iter_mut().zip(K) {
+            *lane = (*lane ^ w).wrapping_mul(k).rotate_left(by);
         }
     };
     for part in parts {
@@ -2613,7 +2615,7 @@ pub fn set_image_stamp(state: &mut [u8], image: Option<Stamp>) {
 }
 
 /// The symbol table side file's first bytes (and its format's version).
-const SYMS_MAGIC: &[u8; 8] = b"TNSYM001";
+const SYMS_MAGIC: &[u8; 8] = b"TNSYM002";
 
 /// The symbol table's header (magic, link, base, TLS range, stubs, count)
 /// and each entry (name's hash, value, kind, stub).
@@ -2678,7 +2680,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF014";
+const REFS_MAGIC: &[u8; 8] = b"TNREF015";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -3392,7 +3394,7 @@ pub fn write_moved(side: &Side, entries: &[(usize, u32)]) -> std::io::Result<()>
 }
 
 /// The precompiled headers' hashes side file's first bytes.
-const PCH_MAGIC: &[u8; 8] = b"TNPCH001";
+const PCH_MAGIC: &[u8; 8] = b"TNPCH002";
 
 /// Writes each precompiled header's records' hashes and flags (see
 /// `merge::hash_records`), by its records' hash, to `path`.
@@ -3438,7 +3440,7 @@ pub fn load_pch_hashes(side: &Side) -> Map<Id, Vec<(u128, u8)>> {
 }
 
 /// The type servers' hashes side file's first bytes.
-const TSH_MAGIC: &[u8; 8] = b"TNTSH003";
+const TSH_MAGIC: &[u8; 8] = b"TNTSH004";
 
 /// How many of a type server's records one of [`ServerHashes`]' chunk
 /// ids is of: each chunk's bytes hashed apart, on every core.
@@ -3508,7 +3510,7 @@ pub fn save_server_hashes(
 }
 
 /// The precompiled headers' indices side's first bytes.
-const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI001";
+const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI002";
 
 /// Writes each precompiled header's records' indices in the PDB `guid`
 /// (by its records' hash; 0 for a record not numbered): its users' records
@@ -3608,7 +3610,7 @@ pub fn load_server_hashes(side: &Side) -> TypeServers {
 }
 
 /// The GSI side file's first bytes (and its format's version).
-const GSI_MAGIC: &[u8; 8] = b"TNGSI003";
+const GSI_MAGIC: &[u8; 8] = b"TNGSI004";
 
 /// Where the last PDB's global and public records are in its symbol
 /// record stream, so that a relink updates its tables rather than making
@@ -4757,9 +4759,16 @@ mod tests {
         // (Where one part ends and the next begins counts.)
         assert_ne!(a, stable_id(&[b"a.ob", b"j.text$mn"]));
         assert_ne!(a, stable_id(&[b"a.obj", b".text$mn", b""]));
+        // (A word's top bit, changed, moves to one bit alone: the lanes
+        // rotate apart, so that no one change of the next word undoes it
+        // in both. Rotated alike, it did: bit 28.)
+        let words = |a: u64, b: u64| stable_id(&[&[a.to_le_bytes(), b.to_le_bytes()].concat()]);
+        for bit in 0..64 {
+            assert_ne!(words(1, 2), words(1 ^ 1 << 63, 2 ^ 1 << bit), "bit {bit}");
+        }
         // (Fixed: a change of the hash makes every state file stale, so a
         // new format's version with it.)
-        assert_eq!(a, 0x07ec_f918_fe50_01c0_6f67_8e58_d7f2_2a31);
+        assert_eq!(a, 0x07ec_f918_fe50_01c0_5753_5dad_dd41_7468);
     }
 
     #[test]

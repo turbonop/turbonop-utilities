@@ -681,13 +681,13 @@ impl<'a> Unrelocated<'a> {
                 _ => 0,
             };
             let target = i64::from(r.target);
-            let base = i64::try_from(self.base).unwrap_or(0);
+            let base = i64::from_le_bytes(self.base.to_le_bytes());
             // (What the object's field held: the value, less what the
             // linker added; 32 bits of it, but for an address's 64.)
             let added = match r.kind {
-                _ if wide => Some(base + target),
+                _ if wide => Some(base.wrapping_add(target)),
                 k if (x64 && k == amd64::ADDR32) || (arm64 && k == arm64::ADDR32) => {
-                    Some(base + target)
+                    Some(base.wrapping_add(target))
                 }
                 k if (x64 && k == amd64::ADDR32NB) || (arm64 && k == arm64::ADDR32NB) => {
                     Some(target)

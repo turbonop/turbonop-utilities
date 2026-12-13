@@ -160,6 +160,10 @@ pub struct PieceFormat<'data> {
     /// The relocation types its references had where the map would choose
     /// another: what the FIXUP stream said.
     pub kinds: Vec<KindChoice>,
+    /// Whether lowering keeps it at its RVA ([`rva`](Self::rva)), whatever
+    /// moves around it: tiers B and C pin what something they couldn't
+    /// account for may point into.
+    pub pinned: bool,
 }
 
 /// How a piece's entries are sorted at lowering: by the 32-bit value

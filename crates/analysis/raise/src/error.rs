@@ -338,6 +338,13 @@ pub enum LowerError {
     /// table, or the base relocations come before a section with absolute
     /// references.
     Layout,
+    /// A pinned piece can't keep its RVA: what is before it in its
+    /// section grew past it, or its section moved, or it grew into the
+    /// next pinned piece.
+    Pinned {
+        /// Its RVA.
+        rva: u32,
+    },
 }
 
 impl fmt::Display for LowerError {
@@ -399,6 +406,10 @@ impl fmt::Display for LowerError {
                 section.0 + 1
             ),
             LowerError::Layout => f.write_str("the pieces don't lay out as an image"),
+            LowerError::Pinned { rva } => write!(
+                f,
+                "RVA {rva:#x}: a pinned piece can't keep its place (what is before it grew past it)"
+            ),
         }
     }
 }

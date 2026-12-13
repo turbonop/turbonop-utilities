@@ -109,6 +109,10 @@ pub enum Source {
     /// own RVA), class hierarchies, base classes, catchable types, and
     /// throw information.
     Rtti,
+    /// A thread-local's offset in the TLS template, in code that reads
+    /// the thread's block (`_tls_index`, then x64's `gs:[58h]` or ARM64's
+    /// `[x18, #58h]`): a `SECREL` field.
+    ThreadLocal,
 }
 
 impl Source {
@@ -127,6 +131,7 @@ impl Source {
             Source::DelayImport => "delay-load imports",
             Source::GuardTable => "guard tables",
             Source::Rtti => "RTTI and throw information",
+            Source::ThreadLocal => "thread-local offset",
         }
     }
 }
@@ -220,7 +225,7 @@ pub fn infer<'data>(
         ),
         None => (Tier::C, made(&file, &image, machine)),
     };
-    let layout = Layout::new(&image, &file, &debug)?;
+    let layout = Layout::new(&image, &file, &debug, None)?;
     let symbols: Vec<u32> = {
         let mut v: Vec<u32> = debug
             .symbols
@@ -239,6 +244,21 @@ pub fn infer<'data>(
         tier,
         base: image.headers.image_base,
         names: names(&file, &image, &debug, machine),
+        tls: file.tls().and_then(|t| {
+            let rva = |va: turbonop_core::Va| {
+                va.get()
+                    .checked_sub(image.headers.image_base)
+                    .and_then(|r| u32::try_from(r).ok())
+            };
+            // (Its raw data, as a section offset's value counts it: a
+            // thread-local in the zero fill after is no section's.)
+            let (start, end) = (rva(t.start_of_raw_data)?, rva(t.end_of_raw_data)?);
+            Some(Tls {
+                index: rva(t.address_of_index)?,
+                start,
+                size: end.checked_sub(start)?,
+            })
+        }),
     };
     let mut found = Vec::new();
     cx.base_relocations(&mut found)?;
@@ -279,6 +299,25 @@ pub fn infer<'data>(
             continue;
         }
         inferred.push(i);
+    }
+    // ARM64's range-extension thunks: where the image's code has the
+    // rooms its linker leaves for them, found as tier A finds them, a
+    // branch through a thunk names the thunk's target, and the rooms'
+    // thunks are no records' (lowering makes them again).
+    if machine == Machine::ARM64 {
+        let records: Vec<Fixup> = inferred.iter().map(|i| i.record).collect();
+        let rooms = Layout::new(&image, &file, &debug, Some(&records))?.rooms;
+        if !rooms.spans.is_empty() {
+            inferred.retain(|i| !rooms.holds(i.record.site));
+            for i in &mut inferred {
+                if let Some(&to) = rooms.through.get(&i.record.site)
+                    && let Some((target, c)) = cx.entry_of(to)
+                {
+                    i.record.target = target;
+                    i.confidence = i.confidence.max(c);
+                }
+            }
+        }
     }
     Ok(Inference {
         tier,
@@ -365,7 +404,8 @@ fn width(machine: Machine, kind: u16) -> u32 {
             | amd64::REL32_2
             | amd64::REL32_3
             | amd64::REL32_4
-            | amd64::REL32_5 => 4,
+            | amd64::REL32_5
+            | amd64::SECREL => 4,
             _ => 0,
         }
     } else {
@@ -379,7 +419,10 @@ fn width(machine: Machine, kind: u16) -> u32 {
             | arm64::PAGEBASE_REL21
             | arm64::REL21
             | arm64::PAGEOFFSET_12A
-            | arm64::PAGEOFFSET_12L => 4,
+            | arm64::PAGEOFFSET_12L
+            | arm64::SECREL_LOW12A
+            | arm64::SECREL_HIGH12A
+            | arm64::SECREL_LOW12L => 4,
             _ => 0,
         }
     }
@@ -424,7 +467,7 @@ fn made<'data>(
     let exception = dir(directory::EXCEPTION);
     let stride = if machine == Machine::ARM64 { 8 } else { 12 };
     if exception.address != 0 {
-        let mut entries: Vec<(u32, u32)> = Vec::new();
+        let mut entries: Vec<(u32, u32, bool)> = Vec::new();
         for i in 0..exception.size / stride {
             let at = exception.address + i * stride;
             let Some(begin) = read32(at) else { break };
@@ -440,15 +483,28 @@ fn made<'data>(
                 let Some(end) = read32(at + 4) else { break };
                 end
             };
+            // (A part of a function: x64's chained unwind information,
+            // ARM64's packed unwind data for a fragment.)
+            let part = if machine == Machine::ARM64 {
+                read32(at + 4).is_some_and(|w| match w & 3 {
+                    2 => true,
+                    0 => arm64_no_prolog(file, w),
+                    _ => false,
+                })
+            } else {
+                read32(at + 8)
+                    .and_then(|u| file.bytes_at_rva(Rva(u), 1).ok())
+                    .is_some_and(|b| (b[0] >> 3) & 4 != 0)
+            };
             if end > begin {
-                entries.push((begin, end));
+                entries.push((begin, end, part));
             }
         }
         entries.sort_unstable();
-        // Entries that abut (a function's chained parts) are one function.
-        for (begin, end) in entries {
+        // A part that abuts the function before it is of that function.
+        for (begin, end, part) in entries {
             match ends.last_key_value() {
-                Some((&b, &e)) if e == begin => {
+                Some((&b, &e)) if e == begin && part => {
                     ends.insert(b, end);
                 }
                 _ => {
@@ -575,17 +631,31 @@ fn made<'data>(
             }
             for (i, &start) in here.iter().enumerate() {
                 let next = here.get(i + 1).copied().unwrap_or(va + held);
-                // (Up to its `.pdata` end, where only fill follows.)
+                // (Up to its `.pdata` end, where only fill follows, or
+                // ARM64's room for range-extension thunks: thunks, then
+                // zeros.)
+                let after = |e: u32| {
+                    let bytes = &s.data[(e - va) as usize..(next - va) as usize];
+                    let thunks = if machine == Machine::ARM64 {
+                        bytes
+                            .as_chunks::<{ super::thunks::THUNK as usize }>()
+                            .0
+                            .iter()
+                            .enumerate()
+                            .take_while(|&(i, slot)| {
+                                let at = e + super::thunks::THUNK * u32::try_from(i).unwrap_or(0);
+                                super::thunks::thunk_target(at, slot).is_some()
+                            })
+                            .count()
+                    } else {
+                        0
+                    };
+                    bytes[thunks * super::thunks::THUNK as usize..]
+                        .iter()
+                        .all(|&b| b == fill)
+                };
                 let end = match ends.get(&start) {
-                    Some(&e)
-                        if e > start
-                            && e < next
-                            && s.data[(e - va) as usize..(next - va) as usize]
-                                .iter()
-                                .all(|&b| b == fill) =>
-                    {
-                        e
-                    }
+                    Some(&e) if e > start && e < next && after(e) => e,
                     _ => next,
                 };
                 contributions.push(Contribution {
@@ -658,6 +728,31 @@ fn made<'data>(
         symbols,
         machine: 0,
     }
+}
+
+/// Whether ARM64 unwind information at `rva` (`.xdata`) describes no
+/// prolog (its first unwind code is `end` or `end_c`): a fragment of a
+/// function, or code with no frame.
+fn arm64_no_prolog(file: &ImageFile<'_>, rva: u32) -> bool {
+    let read32 = |rva: u32| -> Option<u32> {
+        let b = file.bytes_at_rva(Rva(rva), 4).ok()?;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    };
+    let Some(w) = read32(rva) else { return false };
+    let (mut epilogs, mut words, mut at) = ((w >> 22) & 0x1F, (w >> 27) & 0x1F, rva + 4);
+    if epilogs == 0 && words == 0 {
+        let Some(x) = read32(at) else { return false };
+        epilogs = x & 0xFFFF;
+        words = (x >> 16) & 0xFF;
+        at += 4;
+    }
+    if w & (1 << 21) == 0 {
+        at += 4 * epilogs;
+    }
+    words != 0
+        && file
+            .bytes_at_rva(Rva(at), 1)
+            .is_ok_and(|b| matches!(b[0], 0xE4 | 0xE5))
 }
 
 /// The targets of the direct calls in `code`, at `rva`: x64's `call
@@ -873,6 +968,17 @@ struct Context<'a, 'data> {
     base: u64,
     /// Names of code, by RVA.
     names: BTreeMap<u32, Vec<u8>>,
+    /// The TLS directory's: `_tls_index`'s RVA, and the template's RVA
+    /// and size (its raw data's).
+    tls: Option<Tls>,
+}
+
+/// What code that reads a thread-local needs of the TLS directory.
+#[derive(Clone, Copy, Debug)]
+struct Tls {
+    index: u32,
+    start: u32,
+    size: u32,
 }
 
 /// What a field says of the place it names.
@@ -1049,13 +1155,32 @@ impl Context<'_, '_> {
                     )));
                 }
             };
+            // (A 32-bit field holds an address's low half: from the base's.)
+            let base = if kind == addr32 {
+                self.base & 0xFFFF_FFFF
+            } else {
+                self.base
+            };
             let point = value
-                .checked_sub(self.base)
+                .checked_sub(base)
                 .and_then(|p| u32::try_from(p).ok())
-                .ok_or_else(|| image_error(site, ImageProblem::SiteValue))?;
-            let (target, confidence) = self
-                .value_of(point)
-                .ok_or_else(|| image_error(site, ImageProblem::SiteValue))?;
+                .filter(|&p| p <= self.layout.size_of_image);
+            let (target, confidence) = match point.and_then(|p| self.value_of(p)) {
+                Some(t) => t,
+                // A value outside the image, which the loader relocates
+                // all the same: from the place its low half names (a far
+                // pointer: a selector above a 32-bit offset), else from
+                // the image's base.
+                None => {
+                    let low =
+                        (value & 0xFFFF_FFFF).wrapping_sub(self.base & 0xFFFF_FFFF) & 0xFFFF_FFFF;
+                    let named = u32::try_from(low)
+                        .ok()
+                        .filter(|&l| l < self.layout.size_of_image)
+                        .and_then(|l| self.value_of(l));
+                    (named.map_or(0, |n| n.0), Confidence::Likely)
+                }
+            };
             out.push(Self::record(
                 kind,
                 site,
@@ -1697,6 +1822,11 @@ impl Context<'_, '_> {
         let mut short = 0;
         // Registers holding the image's address, by index.
         let mut base: u32 = 0;
+        // Thread-locals: registers holding `_tls_index`, the thread's
+        // array of TLS blocks (`gs:[58h]`), and its block for this image;
+        // and registers holding an offset that may be a thread-local's
+        // (`mov r32, imm32`: its field's RVA and value).
+        let mut tls = TlsRegisters::default();
         let mut at = 0u32;
         let next_anchor = |at: u32| -> u32 {
             let i = anchors.partition_point(|&a| a <= at);
@@ -1709,12 +1839,17 @@ impl Context<'_, '_> {
             if tables.contains(&(p.rva + at)) {
                 at = next_anchor(at);
                 base = 0;
+                tls = TlsRegisters::default();
                 continue;
             }
             let end = next_anchor(at);
+            if anchors.binary_search(&at).is_ok() {
+                tls = TlsRegisters::default();
+            }
             let Ok(i) = decode(&bytes[at as usize..end as usize], Mode::Bits64) else {
                 at += 1;
                 base = 0;
+                tls = TlsRegisters::default();
                 continue;
             };
             let n = u32::try_from(i.len()).unwrap_or(1).max(1);
@@ -1865,6 +2000,11 @@ impl Context<'_, '_> {
                     _ => {}
                 }
             }
+            if let Some(t) = self.tls
+                && code
+            {
+                self.thread_locals_x64(&i, ops, ib, p.rva + at, &disp_at, t, &mut tls, &mut out);
+            }
             // (A register written isn't the image's address any more.)
             if let Some(Operand::Register(r)) = ops.first()
                 && gpr(*r)
@@ -1891,6 +2031,259 @@ impl Context<'_, '_> {
             }
         }
         (out, merged, short)
+    }
+
+    /// x64's thread-locals: what instruction `i` (at `rva`, its bytes
+    /// `ib`) tells of the registers `tls` tracks, and a `SECREL` record for
+    /// an offset it adds to this image's TLS block.
+    ///
+    /// MSVC reads a thread-local as `mov eax, [_tls_index]`, `mov rcx,
+    /// gs:[58h]`, `mov rcx, [rcx + rax*8]`, then `[rcx + offset]`, the
+    /// offset a displacement or a register loaded with `mov r32, imm32`.
+    #[allow(clippy::too_many_arguments)]
+    fn thread_locals_x64(
+        &self,
+        i: &turbonop_x86::EncodedInstruction,
+        ops: &[turbonop_x86::Operand],
+        ib: &[u8],
+        rva: u32,
+        disp_at: &dyn Fn(i64) -> Option<u32>,
+        t: Tls,
+        tls: &mut TlsRegisters,
+        out: &mut Vec<Inferred>,
+    ) {
+        use turbonop_x86::{Mnemonic, Operand, RegisterClass};
+        let bit = |r: turbonop_x86::Register| 1u32 << (r.index() & 31);
+        let gpr = |r: &turbonop_x86::Register| {
+            matches!(r.class(), RegisterClass::Gpr64 | RegisterClass::Gpr32)
+        };
+        let n = u32::try_from(ib.len()).unwrap_or(0);
+        let mut emit = |site: u32, value: u32| {
+            if value < t.size
+                && let Some((target, _)) = self.target_of(t.start + value)
+            {
+                out.push(Self::record(
+                    amd64::SECREL,
+                    site,
+                    target,
+                    Confidence::Likely,
+                    Source::ThreadLocal,
+                ));
+            }
+        };
+        // Uses: an offset added to the block.
+        for op in ops {
+            let Operand::Memory(m) = op else { continue };
+            if m.is_rip_relative() || m.segment.is_some() {
+                continue;
+            }
+            let in_block =
+                |r: Option<turbonop_x86::Register>| r.is_some_and(|r| tls.block & bit(r) != 0);
+            let offset_in = |r: Option<turbonop_x86::Register>| {
+                r.and_then(|r| tls.offsets[usize::from(r.index() & 31)])
+            };
+            if m.scale == 1 {
+                for (b, x) in [(m.base, m.index), (m.index, m.base)] {
+                    if in_block(b)
+                        && let Some((site, value)) = offset_in(x)
+                    {
+                        emit(site, value);
+                    }
+                }
+            }
+            if in_block(m.base)
+                && m.displacement_size == 4
+                && let Ok(value) = u32::try_from(m.displacement)
+                && let Some(o) = disp_at(m.displacement)
+            {
+                emit(rva + o, value);
+            }
+        }
+        // Definitions.
+        let mut defined: Option<(u8, u8)> = None; // (register, what)
+        if i.mnemonic() == Mnemonic::Mov
+            && let [Operand::Register(d), source] = ops
+            && gpr(d)
+        {
+            match source {
+                Operand::Memory(m)
+                    if m.is_rip_relative()
+                        && i64::from(rva + n) + m.displacement == i64::from(t.index) =>
+                {
+                    defined = Some((d.index(), 0));
+                }
+                Operand::Memory(m)
+                    if m.segment
+                        .is_some_and(|s| s.class() == RegisterClass::Segment && s.index() == 5)
+                        && m.base.is_none()
+                        && m.index.is_none()
+                        && m.displacement == 0x58 =>
+                {
+                    defined = Some((d.index(), 1));
+                }
+                // (An executable's index is 0, which LTCG knows: `[rax]`.)
+                Operand::Memory(m)
+                    if m.displacement == 0
+                        && m.base.is_some_and(|b| tls.array & bit(b) != 0)
+                        && match m.index {
+                            Some(x) => m.scale == 8 && tls.index & bit(x) != 0,
+                            None => true,
+                        } =>
+                {
+                    defined = Some((d.index(), 2));
+                }
+                Operand::Immediate(x)
+                    if d.class() == RegisterClass::Gpr32
+                        && n >= 5
+                        && let Ok(value) = u32::try_from(x.value)
+                        && ib[(n - 4) as usize..] == value.to_le_bytes()
+                        && value < t.size =>
+                {
+                    defined = Some((d.index(), 3));
+                    let k = usize::from(d.index() & 31);
+                    tls.clear(k);
+                    tls.offsets[k] = Some((rva + n - 4, value));
+                }
+                _ => {}
+            }
+        }
+        // What it writes isn't what it was; a call writes the volatile
+        // registers.
+        let mut written: u32 = 0;
+        for r in i.written_registers().registers() {
+            if gpr(&r) || r.class() == RegisterClass::Gpr16 || r.class() == RegisterClass::Gpr8 {
+                written |= bit(r);
+            }
+        }
+        if i.mnemonic() == Mnemonic::Call {
+            written |= 0b1111_0000_0111; // rax, rcx, rdx, r8-r11
+        }
+        for k in 0..32 {
+            if written & (1 << k) != 0 && defined.is_none_or(|(d, _)| usize::from(d & 31) != k) {
+                tls.clear(k);
+            }
+        }
+        if let Some((d, what)) = defined {
+            let k = usize::from(d & 31);
+            if what != 3 {
+                tls.clear(k);
+            }
+            match what {
+                0 => tls.index |= 1 << k,
+                1 => tls.array |= 1 << k,
+                2 => tls.block |= 1 << k,
+                _ => {}
+            }
+        }
+    }
+
+    /// ARM64's thread-locals: what word `w` at `pc` tells of the
+    /// registers `tls` tracks, and `SECREL` records for the offset it adds
+    /// to this image's TLS block: `ldr x8, [x18, #58h]`, `ldr x8, [x8, w9,
+    /// uxtw #3]` (or `[x8]`, an executable's), then `add x8, x8,
+    /// #hi, lsl #12` (`SECREL_HIGH12A`) and `add` or a load or store
+    /// with `#lo` (`SECREL_LOW12A`, `SECREL_LOW12L`).
+    fn thread_locals_arm64(
+        &self,
+        w: u32,
+        pc: u32,
+        t: Tls,
+        tls: &mut Arm64Tls,
+        out: &mut Vec<Inferred>,
+    ) {
+        use turbonop_arm64::Register;
+        let rd = w & 0x1F;
+        let rn = (w >> 5) & 0x1F;
+        let bit = |r: u32| 1u32 << (r & 31);
+        let in_block = tls.block & bit(rn) != 0 && rn != 31;
+        let high = if rn == 31 {
+            None
+        } else {
+            tls.high[rn as usize]
+        };
+        let mut emit = |site: u32, kind: u16, value: u32| {
+            if value < t.size
+                && let Some((target, _)) = self.target_of(t.start + value)
+            {
+                out.push(Self::record(
+                    kind,
+                    site,
+                    target,
+                    Confidence::Likely,
+                    Source::ThreadLocal,
+                ));
+            }
+        };
+        // What it defines: (register, array / block / high, the high
+        // part's site and value).
+        type Defined = (u32, u8, Option<(u32, u32)>);
+        let mut defined: Option<Defined> = None;
+        // (MSVC takes a thread-local's offset alone from a register it
+        // zeroed: `mov x8, #0`, `add x8, x8, #hi, lsl #12`, `add x21, x8,
+        // #lo`.)
+        let in_block = in_block || (tls.zero & bit(rn) != 0 && rn != 31);
+        if w & 0xFFC0_0000 == 0x9140_0000 && in_block {
+            // add xd, xn, #imm, lsl #12
+            defined = Some((rd, 2, Some((pc, ((w >> 10) & 0xFFF) << 12))));
+        } else if w & 0xFFC0_0000 == 0x9100_0000 && (in_block || high.is_some()) {
+            let hi = high.map_or(0, |h| h.1);
+            let value = hi + ((w >> 10) & 0xFFF);
+            if let Some((site, _)) = high {
+                emit(site, arm64::SECREL_HIGH12A, value);
+            }
+            emit(pc, arm64::SECREL_LOW12A, value);
+        } else if w & 0x3B00_0000 == 0x3900_0000 && (in_block || high.is_some()) {
+            let size = w >> 30;
+            let simd = w & 0x0400_0000 != 0;
+            let scale = if simd && size == 0 && (w >> 23) & 1 == 1 {
+                4
+            } else {
+                size
+            };
+            let hi = high.map_or(0, |h| h.1);
+            let value = hi + (((w >> 10) & 0xFFF) << scale);
+            if let Some((site, _)) = high {
+                emit(site, arm64::SECREL_HIGH12A, value);
+            }
+            emit(pc, arm64::SECREL_LOW12L, value);
+        } else if w & 0xFFFF_FFE0 == 0xD280_0000 {
+            // mov xd, #0
+            defined = Some((rd, 3, None));
+        } else if w & 0xFFFF_FC00 == 0xF940_2C00 && rn == 18 {
+            // ldr xd, [x18, #0x58]
+            defined = Some((rd, 0, None));
+        } else if tls.array & bit(rn) != 0
+            && rn != 31
+            && (w & 0xFFE0_0C00 == 0xF860_0800 && (w >> 12) & 1 == 1
+                || w & 0xFFFF_FC00 == 0xF940_0000)
+        {
+            // ldr xd, [xn, xm/wm, (lsl|uxtw) #3], or ldr xd, [xn]
+            defined = Some((rd, 1, None));
+        }
+        if let Ok(i) = turbonop_arm64::decode(w) {
+            let written = i.written_registers();
+            for r in 0..31u32 {
+                if written.contains(Register::X(u8::try_from(r).unwrap_or(0)))
+                    && defined.is_none_or(|d| d.0 != r)
+                {
+                    tls.clear(r);
+                }
+            }
+        }
+        if w & 0xFC00_0000 == 0x9400_0000 || w & 0xFFFF_FC1F == 0xD63F_0000 {
+            *tls = Arm64Tls::default();
+        }
+        if let Some((r, what, h)) = defined
+            && r != 31
+        {
+            tls.clear(r);
+            match what {
+                0 => tls.array |= bit(r),
+                1 => tls.block |= bit(r),
+                3 => tls.zero |= bit(r),
+                _ => tls.high[r as usize] = h,
+            }
+        }
     }
 
     /// ARM64 piece `k` decoded: its words the flow of control reaches.
@@ -1940,6 +2333,9 @@ impl Context<'_, '_> {
             let at = 4 * u32::try_from(j).unwrap_or(0);
             pools.iter().any(|&(from, to)| from <= at && at < to)
         };
+        // Each completion's page and its first `ADRP`, as found.
+        let mut completed_by: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+        let mut tls = Arm64Tls::default();
         for (j, &w) in words.iter().enumerate() {
             let confidence = if reached.get(j).copied().unwrap_or(false) {
                 confidence
@@ -1978,62 +2374,41 @@ impl Context<'_, '_> {
                     ));
                 }
             } else if w & 0x9F00_0000 == 0x9000_0000 {
-                // ADRP, and the instructions after it that complete it
-                // (an `ADD` or a load or store from its register).
+                // ADRP, and the instructions that complete it (an `ADD`
+                // or a load or store from its register, or from a copy
+                // of it), wherever the flow of control takes it.
                 let page = adrp_page(w, pc);
-                let register = w & 0x1F;
-                let mut across = false;
                 let mut first: Option<(u32, Confidence)> = None;
-                for (d, &u) in words.iter().enumerate().skip(j + 1).take(32) {
-                    if targets.contains(&d) {
-                        across = true;
-                    }
-                    let upc = p.rva + 4 * u32::try_from(d).unwrap_or(0);
-                    let rn = (u >> 5) & 0x1F;
-                    let completion = if u & 0xFFC0_0000 == 0x9100_0000 && rn == register {
-                        Some((arm64::PAGEOFFSET_12A, (u >> 10) & 0xFFF))
-                    } else if u & 0x3B00_0000 == 0x3900_0000 && rn == register {
-                        let size = u >> 30;
-                        let simd = u & 0x0400_0000 != 0;
-                        let scale = if simd && size == 0 && (u >> 23) & 1 == 1 {
-                            4
-                        } else {
-                            size
-                        };
-                        Some((arm64::PAGEOFFSET_12L, ((u >> 10) & 0xFFF) << scale))
-                    } else {
-                        None
+                let mut straight: Option<(u32, Confidence)> = None;
+                for c in adrp_completions(&words, j, &targets, &anchors) {
+                    let upc = p.rva + 4 * u32::try_from(c.word).unwrap_or(0);
+                    let Some((target, named)) = self.value_of(page.wrapping_add(c.low)) else {
+                        continue;
                     };
-                    if let Some((kind, low)) = completion
-                        && let Some((target, named)) = self.value_of(page.wrapping_add(low))
-                    {
-                        let c = if across {
-                            Confidence::Likely
-                        } else {
-                            confidence.max(named)
-                        };
-                        first.get_or_insert((target, c));
-                        out.push(Self::record(kind, upc, target, c, Source::Operand));
+                    let shared = completed_by
+                        .get(&c.word)
+                        .is_some_and(|&(other, _)| other != page);
+                    let confidence = if c.across || shared {
+                        Confidence::Likely
+                    } else {
+                        confidence.max(named)
+                    };
+                    completed_by.entry(c.word).or_insert((page, upc));
+                    // (The ADRP names what its first completion on its
+                    // own path names, else its first.)
+                    if !c.across && straight.is_none() {
+                        straight = Some((target, confidence));
                     }
-                    // (The register written, or the block ended.)
-                    let writes = u & 0x1F == register && u & 0x3B00_0000 != 0x3900_0000
-                        || (u & 0x3B00_0000 == 0x3900_0000
-                            && (u >> 22) & 1 == 1
-                            && u & 0x1F == register);
-                    let ends = branch(u).is_some_and(|(_, _)| {
-                        u & 0x7C00_0000 == 0x1400_0000 && u & 0x8000_0000 == 0
-                    }) || u & 0xFE00_0000 == 0xD600_0000;
-                    if u & 0xFF00_0010 == 0x5400_0000
-                        || u & 0x7E00_0000 == 0x3400_0000
-                        || u & 0x7E00_0000 == 0x3600_0000
-                    {
-                        across = true;
-                    }
-                    if writes || ends {
-                        break;
-                    }
+                    first.get_or_insert((target, confidence));
+                    out.push(Self::record(
+                        c.kind,
+                        upc,
+                        target,
+                        confidence,
+                        Source::Operand,
+                    ));
                 }
-                let (target, c) = match first {
+                let (target, c) = match straight.or(first) {
                     Some(t) => t,
                     None => (page, Confidence::Likely),
                 };
@@ -2047,8 +2422,189 @@ impl Context<'_, '_> {
                     ));
                 }
             }
+            if let Some(t) = self.tls
+                && code
+                && reached.get(j).copied().unwrap_or(false)
+            {
+                if targets.contains(&j) || anchors.contains(&(4 * u32::try_from(j).unwrap_or(0))) {
+                    tls = Arm64Tls::default();
+                }
+                self.thread_locals_arm64(w, pc, t, &mut tls, &mut out);
+            }
         }
         (out, Vec::new(), 0)
+    }
+}
+
+/// A completion of an ARM64 `ADRP`: its word, its type and the low
+/// bits it adds, and whether the flow of control reached it from the
+/// `ADRP` only through a branch or a place others may branch to.
+#[derive(Clone, Copy, Debug)]
+struct Completion {
+    word: usize,
+    kind: u16,
+    low: u32,
+    across: bool,
+}
+
+/// What completes the `ADRP` at word `j` of `words`: each `ADD` (no
+/// shift) or load or store (unsigned offset) whose base is its register
+/// or a copy of it (`mov`), along every path of the flow of control in
+/// the piece from it until each register holding the page is written (a
+/// call writes x0-x18 and x30), in the order a breadth-first walk finds
+/// them. `targets` are the words branches in the piece go to, `anchors`
+/// the offsets others may enter at.
+fn adrp_completions(
+    words: &[u32],
+    j: usize,
+    targets: &BTreeSet<usize>,
+    anchors: &[u32],
+) -> Vec<Completion> {
+    use turbonop_arm64::Register;
+    // (A walk that visits more than this gives up the rest.)
+    const LIMIT: usize = 4096;
+    let entered = |d: usize| {
+        targets.contains(&d)
+            || anchors
+                .binary_search(&(4 * u32::try_from(d).unwrap_or(0)))
+                .is_ok()
+    };
+    let register = words[j] & 0x1F;
+    let mut out: Vec<Completion> = Vec::new();
+    let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
+    let mut queue: alloc::collections::VecDeque<(usize, u32, bool)> =
+        alloc::collections::VecDeque::new();
+    queue.push_back((j + 1, 1 << register, false));
+    let mut visits = 0;
+    while let Some((d, held, across)) = queue.pop_front() {
+        let Some(&u) = words.get(d) else { continue };
+        let across = across || entered(d);
+        if !seen.insert((d, held)) {
+            continue;
+        }
+        visits += 1;
+        if visits > LIMIT {
+            break;
+        }
+        let rn = (u >> 5) & 0x1F;
+        let from = held & (1 << rn) != 0 && rn != 31;
+        let completion = if !from {
+            None
+        } else if u & 0xFFC0_0000 == 0x9100_0000 {
+            Some((arm64::PAGEOFFSET_12A, (u >> 10) & 0xFFF))
+        } else if u & 0x3B00_0000 == 0x3900_0000 {
+            let size = u >> 30;
+            let simd = u & 0x0400_0000 != 0;
+            let scale = if simd && size == 0 && (u >> 23) & 1 == 1 {
+                4
+            } else {
+                size
+            };
+            Some((arm64::PAGEOFFSET_12L, ((u >> 10) & 0xFFF) << scale))
+        } else {
+            None
+        };
+        if let Some((kind, low)) = completion
+            && !out.iter().any(|c| c.word == d)
+        {
+            out.push(Completion {
+                word: d,
+                kind,
+                low,
+                across,
+            });
+        }
+        // What holds the page after it.
+        let mut after = held;
+        let Ok(i) = turbonop_arm64::decode(u) else {
+            continue;
+        };
+        let written = i.written_registers();
+        for r in 0..31u8 {
+            if written.contains(Register::X(r)) {
+                after &= !(1 << r);
+            }
+        }
+        // (`mov xd, xn`, which is `orr xd, xzr, xn`: a copy.)
+        if u & 0xFFE0_FFE0 == 0xAA00_03E0 && held & (1 << ((u >> 16) & 0x1F)) != 0 {
+            after |= 1 << (u & 0x1F);
+        }
+        let call = u & 0xFC00_0000 == 0x9400_0000 || u & 0xFFFF_FC1F == 0xD63F_0000;
+        if call {
+            after &= !0x4007_FFFF; // x0-x18, x30
+        }
+        if after == 0 {
+            continue;
+        }
+        let here = i64::try_from(d).unwrap_or(0);
+        let mut go = |t: i64, taken: bool| {
+            if let Ok(t) = usize::try_from(t)
+                && t < words.len()
+            {
+                queue.push_back((t, after, across || taken));
+            }
+        };
+        if u & 0xFE00_0000 == 0xD600_0000 && !call {
+            // BR, RET, ERET: nowhere we follow.
+            continue;
+        }
+        match branch(u) {
+            Some((arm64::BRANCH26, off)) if u & 0x8000_0000 == 0 => go(here + off, true),
+            Some((arm64::BRANCH26, _)) => go(here + 1, false),
+            Some((_, off)) => {
+                go(here + 1, false);
+                go(here + off, true);
+            }
+            None => go(here + 1, false),
+        }
+    }
+    out
+}
+
+/// ARM64's thread-local code, as [`TlsRegisters`] tracks x64's: registers
+/// holding the thread's array of TLS blocks (`[x18, #58h]`), this image's
+/// block, and the block (or zero) plus a `SECREL_HIGH12A` part (its
+/// field's RVA and value).
+#[derive(Clone, Copy, Debug, Default)]
+struct Arm64Tls {
+    array: u32,
+    block: u32,
+    /// Registers `mov xd, #0` zeroed.
+    zero: u32,
+    high: [Option<(u32, u32)>; 32],
+}
+
+impl Arm64Tls {
+    fn clear(&mut self, r: u32) {
+        let keep = !(1u32 << (r & 31));
+        self.array &= keep;
+        self.block &= keep;
+        self.zero &= keep;
+        self.high[(r & 31) as usize] = None;
+    }
+}
+
+/// Registers holding what code that reads a thread-local builds, by
+/// register index.
+#[derive(Clone, Copy, Debug, Default)]
+struct TlsRegisters {
+    /// `_tls_index`.
+    index: u32,
+    /// The thread's array of TLS blocks.
+    array: u32,
+    /// This image's TLS block.
+    block: u32,
+    /// An offset that may be a thread-local's: its field's RVA and value.
+    offsets: [Option<(u32, u32)>; 32],
+}
+
+impl TlsRegisters {
+    fn clear(&mut self, k: usize) {
+        let keep = !(1u32 << (k & 31));
+        self.index &= keep;
+        self.array &= keep;
+        self.block &= keep;
+        self.offsets[k & 31] = None;
     }
 }
 
@@ -2135,7 +2691,8 @@ pub fn score<'data>(
     let file = ImageFile::parse(data)?;
     let image = model::Image::parse(data)?;
     let machine = Machine(image.headers.machine);
-    let layout = Layout::new(&image, &file, &inference.debug)?;
+    let records = inference.records();
+    let layout = Layout::new(&image, &file, &inference.debug, Some(&records))?;
     let found = inferred_references(data, inference)?;
     let section_name = |rva: u32| -> alloc::string::String {
         image

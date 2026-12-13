@@ -418,8 +418,35 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
             }
             OutputContents::BaseRelocations => core::mem::take(&mut relocations_bytes),
         };
+        let mut data = data;
+        // (What the file held past the section's size in memory, up to its
+        // size in the file, some linkers' padding: kept where the section
+        // is as long as it was.)
+        if let Some(o) = image.sections.get(i)
+            && let Some(tail) = o.data.get(o.extent() as usize..)
+            && data.len() == o.extent() as usize
+            && tail.iter().any(|&b| b != 0)
+        {
+            data.extend_from_slice(tail);
+        }
+        let mut extent = place.extent;
+        // (A base relocation section some tools left longer than its
+        // blocks, zeros after them: as long again, where that moves no
+        // other section.)
+        if output.contents == OutputContents::BaseRelocations
+            && let Some(o) = image.sections.get(i)
+            && o.extent() > extent
+            && (align_up(o.extent(), section_alignment) == align_up(extent, section_alignment)
+                || i + 1 == format.outputs.len())
+            && o.data
+                .get(data.len()..o.extent() as usize)
+                .is_some_and(|t| t.iter().all(|&b| b == 0))
+        {
+            extent = o.extent();
+            data.resize(extent as usize, 0);
+        }
         let s = new.sections.get_mut(i).ok_or(LowerError::Layout)?;
-        s.virtual_size = place.extent;
+        s.virtual_size = extent;
         s.data = Cow::Owned(data);
     }
     let original_sections: Vec<&[u8]> = image.sections.iter().map(|s| &s.data[..]).collect();
@@ -440,29 +467,61 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
             .and_then(|rva| u32::try_from(i64::from(rva) + entry.addend).ok())
             .ok_or(LowerError::Layout)?;
     }
-    let (mut code, mut initialized, mut uninitialized) = (0u32, 0u32, 0u32);
-    let mut base_of_code = None;
     // (Each section's size in memory, file-aligned, as link.exe counts:
-    // `.bss` merged into `.data` counts as initialized.)
-    for s in &new.sections {
-        let size = align_up(s.extent(), file_alignment);
-        if s.characteristics & scn::CNT_CODE != 0 {
-            code += size;
-            base_of_code.get_or_insert(s.virtual_address);
+    // `.bss` merged into `.data` counts as initialized. Some linkers count
+    // each section's size in the file instead: where the original's
+    // counts are those, so are the new image's.)
+    let counts = |sections: &[model::Section<'_>], in_file: bool| {
+        let (mut code, mut initialized, mut uninitialized) = (0u32, 0u32, 0u32);
+        for s in sections {
+            let size = if in_file {
+                s.size_of_raw_data
+            } else {
+                align_up(s.extent(), file_alignment)
+            };
+            if s.characteristics & scn::CNT_CODE != 0 {
+                code = code.wrapping_add(size);
+            }
+            if s.characteristics & scn::CNT_INITIALIZED_DATA != 0 {
+                initialized = initialized.wrapping_add(size);
+            }
+            if s.characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
+                uninitialized = uninitialized.wrapping_add(size);
+            }
         }
-        if s.characteristics & scn::CNT_INITIALIZED_DATA != 0 {
-            initialized += size;
-        }
-        if s.characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
-            uninitialized += size;
-        }
+        (code, initialized, uninitialized)
+    };
+    let given = (
+        image.headers.size_of_code,
+        image.headers.size_of_initialized_data,
+        image.headers.size_of_uninitialized_data,
+    );
+    let in_file = counts(&image.sections, true) == given && counts(&image.sections, false) != given;
+    // (Where neither rule gives the original's counts, other linkers'
+    // own: kept where every section is as big as it was.)
+    let same_sizes = new.sections.len() == image.sections.len()
+        && new.sections.iter().zip(&image.sections).all(|(n, o)| {
+            n.extent() == o.extent()
+                && n.size_of_raw_data == o.size_of_raw_data
+                && n.characteristics == o.characteristics
+        });
+    let (code, initialized, uninitialized) =
+        if same_sizes && counts(&image.sections, in_file) != given {
+            given
+        } else {
+            counts(&new.sections, in_file)
+        };
+    let h = &mut new.headers;
+    if let Some(b) = new
+        .sections
+        .iter()
+        .find(|s| s.characteristics & scn::CNT_CODE != 0)
+    {
+        h.base_of_code = b.virtual_address;
     }
     h.size_of_code = code;
     h.size_of_initialized_data = initialized;
     h.size_of_uninitialized_data = uninitialized;
-    if let Some(b) = base_of_code {
-        h.base_of_code = b;
-    }
     let changed = new
         .sections
         .iter()
@@ -891,6 +950,39 @@ fn patch(
     })
 }
 
+/// The original image's base relocation table, if output section `i` held
+/// it from its start.
+fn original_base_relocations<'a>(format: &'a super::ImageFormat<'_>, i: usize) -> Option<&'a [u8]> {
+    let d = format
+        .image
+        .directories
+        .get(turbonop_pe_image::directory::BASERELOC)?;
+    let s = format.image.sections.get(i)?;
+    (d.address == s.virtual_address).then_some(())?;
+    s.data.get(..d.size as usize)
+}
+
+/// A base relocation table's entries, page and offset and type, sorted
+/// (`ABSOLUTE` padding aside); `None` if it doesn't read.
+fn table_entries(table: &[u8]) -> Option<Vec<(u32, u16)>> {
+    let mut out = Vec::new();
+    let mut rest = table;
+    while !rest.is_empty() {
+        let page = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
+        let size = u32::from_le_bytes(rest.get(4..8)?.try_into().ok()?) as usize;
+        let block = rest.get(8..size.max(8))?;
+        for &[lo, hi] in block.as_chunks::<2>().0 {
+            let e = u16::from_le_bytes([lo, hi]);
+            if e >> 12 != 0 {
+                out.push((page + u32::from(e & 0xFFF), e >> 12));
+            }
+        }
+        rest = rest.get(size.max(8)..)?;
+    }
+    out.sort_unstable();
+    Some(out)
+}
+
 /// What [`lay_out`] gives: each output section's place, each piece's RVA,
 /// and the base relocations' table.
 type LaidOut = (Vec<Placed>, Vec<u32>, Vec<u8>);
@@ -938,6 +1030,14 @@ fn lay_out(
             OutputContents::BaseRelocations => {
                 let sites = absolute_sites(module, outs, &piece_rvas, map);
                 relocations_bytes = base_relocation_table(&sites);
+                // (Where the original's table says the same in other blocks,
+                // some linkers' own: the original's, as it was.)
+                if let Some(original) = original_base_relocations(format, i)
+                    && original != relocations_bytes
+                    && table_entries(original) == table_entries(&relocations_bytes)
+                {
+                    relocations_bytes = original.to_vec();
+                }
                 relocation_sites = Some(sites);
                 let size =
                     u32::try_from(relocations_bytes.len()).map_err(|_| LowerError::Layout)?;

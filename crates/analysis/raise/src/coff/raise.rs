@@ -218,6 +218,7 @@ fn locate(
             kind: r.kind,
             mapping,
             addend,
+            certainty: Certainty::Certain,
         });
     }
     let order = if located.is_sorted_by_key(|r| r.offset) {

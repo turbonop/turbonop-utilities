@@ -12,7 +12,7 @@ use turbonop_raise::{RaiseError, Unsupported, pe};
 
 use super::{rewrite, spread};
 
-fn read(name: &str) -> Vec<u8> {
+pub(crate) fn read(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../testdata")
         .join(name);
@@ -20,7 +20,7 @@ fn read(name: &str) -> Vec<u8> {
 }
 
 /// The x64 and ARM64 images, each with its PDB.
-const IMAGES: &[(&str, &str)] = &[
+pub(crate) const IMAGES: &[(&str, &str)] = &[
     ("fixup/fixup-x64.exe", "fixup/fixup-x64.pdb"),
     ("fixup/fixup-x64-ltcg.exe", "fixup/fixup-x64-ltcg.pdb"),
     ("raise-image/image.dll", "raise-image/image.pdb"),
@@ -42,7 +42,7 @@ const IMAGES: &[(&str, &str)] = &[
 /// (`tbz`'s, `cbz`'s, and `b`'s past their reach), each with its PDB:
 /// link.exe's (whose FIXUP stream and linker module list the thunks) and
 /// turbonop-link's (whose don't).
-const THUNK_IMAGES: &[(&str, &str)] = &[
+pub(crate) const THUNK_IMAGES: &[(&str, &str)] = &[
     ("raise-image/thunk-arm64.exe", "raise-image/thunk-arm64.pdb"),
     (
         "raise-image/thunk-arm64-tnl.exe",

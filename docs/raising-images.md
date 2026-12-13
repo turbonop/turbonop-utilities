@@ -366,7 +366,7 @@ real bottlenecks named.
 | 8.6.2 | Layer 2, tier A, x64: pieces from contributions, symbols from the PDB, references from FIXUP and the tables, the cross-check; lowering with layout, assembly, and derived tables; the identity check | 2–3 days | reproducing link.exe's padding, fill, and table order exactly — **done**, see *As built, 8.6.2* below |
 | 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
 | 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — **done**, see *As built, 8.6.4* below (x64, then ARM64) |
-| 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over System32 | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines |
+| 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over System32 | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines — **done** (raising, scoring, the identity check; moving is next), see *As built, 8.6.5* below |
 | 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables |
 | 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
 
@@ -941,6 +941,131 @@ It doesn't warn on a raise alone, or on seed 0, which lowers the same
 bytes and keeps the certificate. A test signs `image-arm64.dll` with a
 fake `WIN_CERTIFICATE`: seed 1 drops the certificate and warns, and
 seed 0 keeps it.
+
+## As built, 8.6.5
+
+Tiers B and C raise and lower images without a FIXUP stream:
+`pe::infer` (crates/analysis/raise/src/pe/infer.rs) makes FIXUP-shaped
+records from the image (and, in tier B, the PDB's contributions and
+symbols), each with a confidence and a source, and `pe::raise_inferred`
+raises them through tier A's own path (`raise_with`), every inferred
+reference marked `Certainty::Inferred`. Nothing new is lowered: the same
+lowering, the same derived tables. `pe::score` compares an inference with
+tier A's references (`pe::references`), and the `infer` example prints the
+scores, or, with `--identity <directory>...`, raises and lowers every PE
+file under the directories in tier C on every core.
+
+**Where the references come from**, each with its confidence:
+
+| Source | What it gives | Confidence |
+|---|---|---|
+| base relocations | `ADDR64` (and `HIGHLOW`) sites, their values' targets | certain; one of two at a boundary between data pieces |
+| `.pdata` | each function's begin, end, unwind information | certain |
+| unwind information | chained entries; handlers; handler data by the handler's name (`__C_specific_handler`'s scope tables, FH3 and FH4 tables) | certain |
+| imports, delay imports | descriptors, lookup tables, unbound IATs | certain |
+| guard tables | every entry of the CF, IAT, long-jump and EH-continuation tables | certain |
+| RTTI and throw information | type descriptors (a base relocation's site followed by `.?A`), complete object locators (signature 1, their own RVA), class hierarchies, catchable types, throw information | likely |
+| x64 operands | RIP-relative displacements, `rel32` branches out of their piece | certain in code; one of two at a data boundary |
+| x64 image-base operands | `[base + index*4 + T]` after `lea base, [__ImageBase]` | likely |
+| x64 switch tables | the entries of those tables, each a case label | likely |
+| ARM64 operands | `B`/`BL`, `B.cond`/`CBZ`/`TBZ`, `ADR`, `ADRP` with its `ADD` or load/store within 32 words | certain; likely across a branch target or for an unpaired `ADRP` or code not reached |
+
+Certain means the place the field names is proved (the bytes and a
+format say so). Which piece is named is the cuts': in tier C, a
+reference into a function that starts no piece names the piece before it
+plus an offset. Data the references don't fully explain stays where it
+is: a code piece whose operands don't all account for themselves is kept
+as data (pinned), as are data spans found inside code (switch tables).
+
+**Tier C's pieces**: code sections cut at `.pdata` begins (abutting
+entries merged), the entry point, exports, guard CF entries, and direct
+call targets (x64 `call rel32`, ARM64 `BL`) decoded from the `.pdata`
+functions on every core; data sections at the data directories', guard
+tables' and TLS template's bounds. One module, `* Image *`; exports name
+publics.
+
+**Scores against tier A** on the fixtures with FIXUP (all byte-identical
+in both tiers; same = same target and addend, place = the same address
+named another way, other = the same address in another piece, label =
+a branch to a label tier A names otherwise):
+
+| Image | Tier | Tier A's | Same | Place | Other | Label | Missed | Wrong | False positives | Certain (right) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fixup-x64.exe | B | 900 | 888 | 6 | 4 | 0 | 2 | 0 | 0 | 570 (570) |
+| fixup-x64.exe | C | 900 | 878 | 18 | 1 | 1 | 2 | 0 | 0 | 721 (720) |
+| fixup-x64-ltcg.exe | B | 902 | 890 | 6 | 4 | 0 | 2 | 0 | 0 | 574 (574) |
+| fixup-x64-ltcg.exe | C | 902 | 880 | 19 | 0 | 1 | 2 | 0 | 0 | 720 (720) |
+| image.dll, image-tnl.dll | B | 653 | 645 | 2 | 3 | 1 | 2 | 0 | 0 | 399 (399) |
+| image.dll, image-tnl.dll | C | 653 | 633 | 17 | 0 | 1 | 2 | 0 | 0 | 486 (486) |
+| fixup-arm64.exe (and -tnl) | B | 976 | 945 | 12 | 5 | 0 | 11 | 3 | 0 | 532 (532) |
+| fixup-arm64.exe (and -tnl) | C | 976 | 907 | 42 | 4 | 9 | 11 | 3 | 0 | 662 (654) |
+| image-arm64.dll | B | 694 | 676 | 2 | 5 | 0 | 11 | 0 | 0 | 363 (363) |
+| image-arm64.dll | C | 694 | 641 | 39 | 3 | 0 | 11 | 0 | 0 | 426 (420) |
+| thunk-arm64.exe | B | 38 | 32 | 1 | 0 | 0 | 0 | 5 | 6 | 20 (11) |
+| thunk-arm64.exe | C | 38 | 29 | 3 | 0 | 1 | 5 | 0 | 6 | 14 (10) |
+
+fixup-tnl.exe scores as fixup-x64.exe; image-arm64-tnl.dll as
+image-arm64.dll but for 2 wrong. In tier B every certain reference
+names tier A's place; one of two names it 96–98% of the time
+(155 of 159 in fixup-x64.exe, 261 of 266 in fixup-arm64.exe); likely 95%
+or more. The x64 misses are `SECREL` (TLS) operands in code; the ARM64
+misses are `ADRP` completions farther than 32 words or across blocks.
+The ARM64 wrongs are `ADRP`s left unpaired (likely). The thunk images'
+wrongs and false positives are range-extension thunks: inferred, a
+branch names the thunk it lands on and the thunk's `ADRP`/`ADD` name
+the final target; tier A names the final target from the branch and
+makes the thunk again. Both lower to the same bytes.
+
+A test (tests/it/infer.rs) holds these: tiers B and C lower all eleven
+fixtures to themselves; tier B's certain references name tier A's
+place; 90% or more found and at most 2% missed in every image; no wrong
+reference and no false positive in the x64 images. The `image-infer`
+fuzz target raises arbitrary bytes in tier C.
+
+**The identity check over this PC's system directory** (tier C, every
+PE file under it, release, 8 threads, read only, nothing run): 21,751
+files, 9,870 images, 8,878.5 MB, in 188 s (47 MB/s, reading included;
+the time is the large images'). Raised and lowered: 1,569 images; **1,537
+byte-identical (4,465.8 MB)**, 95.4 M references inferred, 4.6 M code
+pieces. No image that lowers lowers differently. Refused, each with its
+reason:
+
+| Count | Refused because |
+|---|---|
+| 4,880 | a dynamic value relocation table (ARM64X, hot patching, retpoline: their fixups aren't values yet) |
+| 3,281 | x86 (8.6.6) |
+| 126 | `/clr` or IL-only (a COM descriptor) |
+| 14 | XFG (the function hashes aren't modelled) |
+
+and failed:
+
+| Count | Failed because |
+|---|---|
+| 17 | a reference's target is inside a table lowering sorts (`.pdata` or a guard table; large images of one vendor, not yet found which reference) |
+| 8 | a reference's target is in no piece (resource-only DLLs, at an RVA past their sections; not from an inferred record) |
+| 5 | a site doesn't hold its target plus an addend inside the image |
+| 2 | an `ADDR64` record's type has no mapping where it is (two hypervisor images; not yet looked at) |
+
+Lowering learned other linkers' habits on the way, all carried as the
+original had them: section sizes counted in the file (not in memory) in
+the optional header's code and data sizes, or neither rule (counts kept
+where every section is as big as it was); bytes past a section's size in
+memory up to its size in the file (`PADDINGXX`); a base relocation
+section longer than its blocks; and a base relocation table in other
+blocks but saying the same (the original's kept).
+
+**Speed** (release): the fixtures infer in 0.2–0.5 ms, raise in
+0.4–3.8 ms and lower in 0.1–0.4 ms. A 3.1 MB DLL with 13,546 code pieces
+infers 141,136 references in 33 ms, raises in 149 ms and lowers in 21
+ms. Inference decodes every code piece on every core
+(`turbonop_par::map_balanced`), and the identity check runs one image per
+core.
+
+**Not done in 8.6.5** (TODO.md): moving with tiers B and C — lowering
+that keeps pinned pieces at their RVAs and `turbonop-shuffle` on images
+without a FIXUP stream; `ADRP` pairs past 32 words and across blocks;
+range thunks resolved to their final target; `SECREL` operands in code;
+the four failures above.
 
 ## Decisions
 

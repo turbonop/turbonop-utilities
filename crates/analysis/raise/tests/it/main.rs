@@ -6,6 +6,7 @@ mod check;
 mod coff;
 mod function;
 mod image_functions;
+mod infer;
 mod metadata;
 mod pe;
 mod relocation;

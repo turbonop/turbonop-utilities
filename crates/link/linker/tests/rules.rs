@@ -6715,6 +6715,14 @@ fn link_in_a_process_of_its_own() {
 /// Links `words` in `dir` in a process of its own, without errors: whether
 /// a patch relink did it.
 fn patched_apart(dir: &Path, words: &[&str]) -> bool {
+    let said = linked_apart(dir, words);
+    assert!(said.contains("errors=[]"), "{said}");
+    said.contains("patch=true")
+}
+
+/// Links `words` in `dir` in a process of its own: what it said (its
+/// errors' codes too, `errors=[...]`).
+fn linked_apart(dir: &Path, words: &[&str]) -> String {
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -6726,9 +6734,315 @@ fn patched_apart(dir: &Path, words: &[&str]) -> bool {
         .env("TURBONOP_RULES_WORDS", words.join("\n"))
         .output()
         .unwrap();
-    let said = String::from_utf8_lossy(&child.stdout);
-    assert!(said.contains("errors=[]"), "{said}");
-    said.contains("patch=true")
+    String::from_utf8_lossy(&child.stdout).into_owned()
+}
+
+/// [`debug_link`]'s words in the incremental layout, nothing unreferenced
+/// left out.
+fn incremental_link<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut all = debug_link(&["/OPT:NOREF", "/TURBONOP:incremental"]);
+    all.extend_from_slice(words);
+    all
+}
+
+/// Code told by `name`, its first bytes `mov al, name`, of `size` bytes.
+fn named_code(name: u8, size: usize) -> Vec<u8> {
+    let mut bytes = vec![0x90; size];
+    bytes[..2].copy_from_slice(&[0xB0, name]);
+    bytes[size - 1] = 0xC3;
+    bytes
+}
+
+/// What the function at `rva` of `image` is told by ([`named_code`]), by way
+/// of the stubs that lead there.
+fn name_at(image: &[u8], mut rva: u32) -> u8 {
+    loop {
+        match at_rva(image, rva, 5) {
+            [0xE9, offset @ ..] => {
+                let offset = i32::from_le_bytes(offset.try_into().unwrap());
+                rva = (rva + 5).wrapping_add_signed(offset);
+            }
+            [0xB0, name, ..] => return *name,
+            other => panic!("{other:x?} at {rva:#x}"),
+        }
+    }
+}
+
+/// What the function that `main` (the entry point) calls first is told by.
+fn called_by_main(image: &[u8]) -> u8 {
+    let main = u32_at(image, optional_header(image) + 16);
+    let call = at_rva(image, main, 5);
+    assert_eq!(call[0], 0xE8);
+    let offset = i32::from_le_bytes(call[1..].try_into().unwrap());
+    name_at(image, (main + 5).wrapping_add_signed(offset))
+}
+
+/// `main`, which calls `callee`.
+fn main_calling(callee: &'static str) -> Vec<u8> {
+    coff(
+        &[code(&[0xE8, 0, 0, 0, 0, 0xC3], &[(1, 3, 4)], false)],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol(callee, 0, 0, 0x20, 2)],
+    )
+}
+
+/// `bytes` written to `path`, as a file of ten seconds ago: one whose time
+/// a relink trusts.
+fn write_aged(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
+}
+
+/// A thin library's members change without it: each relink reads them.
+#[test]
+fn relinks_read_a_thin_librarys_members() {
+    let dir = scratch("relink-thin");
+    write_aged(&dir.join("main.obj"), &main_calling("f"));
+    let member = |name: u8| {
+        coff(
+            &[code(&named_code(name, 16), &[], true)],
+            &[Symbol("f", 0, 1, 0x20, 2)],
+        )
+    };
+    std::fs::write(dir.join("f.obj"), member(1)).unwrap();
+    let thin = thin_archive(&dir, "thin.lib", &[("f.obj", &["f"])]);
+    write_aged(&dir.join("thin.lib"), &thin);
+    let words = incremental_link(&["main.obj", "thin.lib"]);
+    for name in 1..5u8 {
+        std::fs::write(dir.join("f.obj"), member(name)).unwrap();
+        patched_apart(&dir, &words);
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        assert_eq!(called_by_main(&image), name);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An object whose symbol table alone changed, another function's name in
+/// the place of the one it called, calls that one after a relink.
+#[test]
+fn a_relink_sees_a_symbols_other_name() {
+    let dir = scratch("relink-symbol");
+    let functions = coff(
+        &[
+            code(&named_code(1, 16), &[], true),
+            code(&named_code(2, 16), &[], true),
+        ],
+        &[Symbol("foo", 0, 1, 0x20, 2), Symbol("bar", 0, 2, 0x20, 2)],
+    );
+    std::fs::write(dir.join("functions.obj"), functions).unwrap();
+    let words = incremental_link(&["main.obj", "functions.obj"]);
+    for (callee, name) in [("foo", 1u8), ("bar", 2), ("foo", 1)] {
+        std::fs::write(dir.join("main.obj"), main_calling(callee)).unwrap();
+        patched_apart(&dir, &words);
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        assert_eq!(called_by_main(&image), name, "{callee}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function that moved within its object's section, one before it grown,
+/// is exported, or the entry point, where it is now.
+#[test]
+fn a_relink_moves_the_exports_and_entry_point() {
+    let dir = scratch("relink-shifted");
+    for (what, options) in [
+        ("exported", &["/DLL", "/EXPORT:g"][..]),
+        ("the entry point", &["/ENTRY:g"][..]),
+    ] {
+        let _ = std::fs::remove_file(dir.join("out.ilk"));
+        let mut words = incremental_link(options);
+        if what == "exported" {
+            words.push("/NOENTRY");
+            words.retain(|w| *w != "/ENTRY:main");
+        }
+        words.push("fg.obj");
+        for size in [16usize, 19, 17] {
+            let mut both = named_code(1, size);
+            both.extend(named_code(2, 16));
+            let object = coff(
+                &[code(&both, &[], false)],
+                &[
+                    Symbol("f", 0, 1, 0x20, 2),
+                    Symbol("g", n32(size), 1, 0x20, 2),
+                ],
+            );
+            std::fs::write(dir.join("fg.obj"), object).unwrap();
+            patched_apart(&dir, &words);
+            let image = std::fs::read(dir.join("out.img")).unwrap();
+            let g = if what == "exported" {
+                let (exports, _) = directory(&image, 0);
+                let addresses = u32_at(at_rva(&image, exports, 40), 28);
+                u32_at(at_rva(&image, addresses, 4), 0)
+            } else {
+                u32_at(&image, optional_header(&image) + 16)
+            };
+            assert_eq!(name_at(&image, g), 2, "{what}, f of {size} bytes");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two members of a library with one name, their sections alike, each keep
+/// a place of their own in a relink that isn't a patch (`/MAP`'s).
+#[test]
+fn a_relink_keeps_members_of_one_name_apart() {
+    let dir = scratch("relink-twins-placed");
+    let member = |symbol: &'static str, name: u8| {
+        coff(
+            &[code(&named_code(name, 32), &[], false)],
+            &[Symbol(symbol, 0, 1, 0x20, 2)],
+        )
+    };
+    let words = incremental_link(&["/MAP", "/INCLUDE:a", "/INCLUDE:b", "main.obj", "twins.lib"]);
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    for (a, b) in [(0x11u8, 0x12u8), (0x11, 0x13), (0x14, 0x13)] {
+        let members = [
+            ("util.obj/", member("a", a), &["a"][..]),
+            ("util.obj/", member("b", b), &["b"][..]),
+        ];
+        std::fs::write(dir.join("twins.lib"), archive(&members)).unwrap();
+        patched_apart(&dir, &words);
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        for name in [a, b] {
+            let code = named_code(name, 32);
+            assert!(image.windows(32).any(|w| w == code), "{name:#x}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A datum whose alignment grew is aligned after a relink that isn't a
+/// patch, too.
+#[test]
+fn a_relink_aligns_what_needs_more() {
+    let dir = scratch("relink-aligned");
+    let data = |fill: u8, size: usize, alignment: u32| {
+        let section = Section {
+            name: ".data",
+            characteristics: 0xC000_0040 | alignment,
+            data: vec![fill; size],
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        coff(&[section], &[])
+    };
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    std::fs::write(dir.join("first.obj"), data(0x55, 4, 0x0030_0000)).unwrap();
+    for options in [&["/MAP"][..], &[]] {
+        let _ = std::fs::remove_file(dir.join("out.ilk"));
+        let mut words = incremental_link(options);
+        words.extend(["main.obj", "first.obj", "v.obj"]);
+        for (alignment, bytes) in [(0x0030_0000, 4u32), (0x0050_0000, 16)] {
+            std::fs::write(dir.join("v.obj"), data(0x77, 16, alignment)).unwrap();
+            patched_apart(&dir, &words);
+            let image = std::fs::read(dir.join("out.img")).unwrap();
+            let at = image.windows(16).position(|w| w == [0x77; 16]).unwrap();
+            let (_, _, rva, _, file) = sections(&image)
+                .into_iter()
+                .filter(|s| s.4 as usize <= at)
+                .max_by_key(|s| s.4)
+                .unwrap();
+            let rva = rva + n32(at) - file;
+            assert!(rva.is_multiple_of(bytes), "{rva:#x}, {options:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An import library that couldn't be written, or that is gone, is written
+/// by the next relink, though nothing changed.
+#[test]
+fn a_relink_writes_a_missing_import_library() {
+    let dir = scratch("relink-implib");
+    let object = coff(
+        &[code(&named_code(1, 16), &[], true)],
+        &[Symbol("g", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("g.obj"), object).unwrap();
+    let mut words = incremental_link(&["/DLL", "/NOENTRY", "/EXPORT:g", "g.obj"]);
+    words.retain(|w| *w != "/ENTRY:main");
+    // (A directory of its name: it can't be written.)
+    let library = dir.join("out.lib");
+    std::fs::create_dir(&library).unwrap();
+    let said = linked_apart(&dir, &words);
+    assert!(said.contains("errors=[1104]"), "{said}");
+    std::fs::remove_dir(&library).unwrap();
+    for what in ["after it couldn't be", "once it was removed"] {
+        patched_apart(&dir, &words);
+        assert!(library.is_file(), "{what}");
+        std::fs::remove_file(&library).unwrap();
+    }
+    patched_apart(&dir, &words);
+    assert!(dir.join("out.exp").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A relink with `/Brepro` is never a patch, which doesn't hash the whole
+/// image: its time stamp is a full link's.
+#[test]
+fn a_reproducible_relink_has_its_hash() {
+    let dir = scratch("relink-brepro");
+    let words = incremental_link(&["/Brepro", "main.obj", "f.obj"]);
+    std::fs::write(dir.join("main.obj"), main_calling("f")).unwrap();
+    for name in [1u8, 2] {
+        let object = coff(
+            &[code(&named_code(name, 16), &[], true)],
+            &[Symbol("f", 0, 1, 0x20, 2)],
+        );
+        std::fs::write(dir.join("f.obj"), object).unwrap();
+        assert!(!patched_apart(&dir, &words));
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        assert_ne!(u32_at(&image, u32_at(&image, 0x3C) as usize + 8), 0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A warning `/WX` makes an error of is one again in the next relink.
+#[test]
+fn a_relink_says_again_what_wx_refused() {
+    let dir = scratch("relink-wx");
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    let words = incremental_link(&["/WX", "/SECTION:.none,R", "main.obj"]);
+    for _ in 0..3 {
+        let said = linked_apart(&dir, &words);
+        assert!(said.contains("errors=[1218]"), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A link that can't replace the image (it is running, say) leaves its PDB
+/// as it was.
+#[cfg(windows)]
+#[test]
+fn an_image_that_stays_keeps_its_pdb() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 1;
+    let dir = scratch("image-locked");
+    for words in [debug_link(&["main.obj"]), incremental_link(&["main.obj"])] {
+        std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+        patched_apart(&dir, &words);
+        let pdb = std::fs::read(dir.join("out.pdb")).unwrap();
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let running = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(dir.join("out.img"))
+            .unwrap();
+        let main = [code(&named_code(1, 64), &[], false)];
+        let main = coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]);
+        std::fs::write(dir.join("main.obj"), main).unwrap();
+        let said = linked_apart(&dir, &words);
+        assert!(said.contains("errors=[1104]"), "{said}");
+        drop(running);
+        assert!(std::fs::read(dir.join("out.img")).unwrap() == image);
+        assert!(std::fs::read(dir.join("out.pdb")).unwrap() == pdb);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A file an option names (`/ORDER`'s, `/STUB`'s, `/BASE:@`'s) that changed
@@ -9312,7 +9626,7 @@ fn returned_types(pdb: &Path) -> Vec<(String, Option<u32>)> {
         .map(|(i, (_, r))| (i, u32_at(r.data, 0)))
         .collect();
     let mut found = Vec::new();
-    for module in pdb.dbi().unwrap().modules().iter() {
+    for module in pdb.dbi().unwrap().modules() {
         let Some(stream) = pdb.module_stream(module).unwrap() else {
             continue;
         };

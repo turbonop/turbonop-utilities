@@ -376,6 +376,15 @@ impl BadObject {
 }
 
 impl Object {
+    /// Its symbol table's bytes and its string table's, as they are in the
+    /// file.
+    pub fn symbol_table_bytes(&self) -> [&'static [u8]; 2] {
+        ObjectFile::parse(self.bytes)
+            .ok()
+            .and_then(|file| file.symbols().ok()?)
+            .map_or([&[], &[]], |table| table.bytes())
+    }
+
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
         let bad = |what: &str| BadObject::corrupt(what.to_owned());

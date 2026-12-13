@@ -1419,8 +1419,26 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     let unordered = image.unordered_function_table();
     lap("write (and PDB)", &mut out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
+    // What ends the link without an image: known before the PDB is put in
+    // its place, so that the last link's two stay together.
+    let exported_too_many = layout.exports.as_ref().is_some_and(|t| {
+        // (The import library's objects, three and one per export, number at
+        // most 65,535: past that link.exe fails (LNK1189), even with
+        // /NOIMPLIB, and writes no image.)
+        3 + t.directory.exports.iter().filter(|e| !e.private).count() > 0xFFFF
+    });
+    let refused = problems.iter().any(|p| p.code != 0 && !p.warning);
+    let locked = crate::output::cannot_replace(&path);
+    let no_image = exported_too_many
+        || unordered.is_some()
+        || locked.is_some()
+        || problems.iter().any(|p| !p.warning)
+        || out.diagnostics.iter().any(|d| !d.warning);
     if let Some(pdb) = pdb {
         match pdb {
+            Ok(crate::pdb::BuiltPdb { warnings, .. }) if no_image => {
+                out.diagnostics.extend(warnings);
+            }
             Ok(crate::pdb::BuiltPdb {
                 mut written,
                 file: pdb_file,
@@ -1479,12 +1497,16 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     // (The last PDB updated in place: its GUID kept, its
                     // age the next.)
                     crate::pdb::PdbOut::Updated(u) => {
+                        // (What the `.ilk` describes is written over.)
+                        let begun = state_ref.map_or(Ok(()), |f| f.begin());
                         if let Some(at) = guid_at {
                             put(&mut held, &mut bytes, at, &u.guid);
                             put(&mut held, &mut bytes, at + 16, &u.age.to_le_bytes());
                         }
                         (
-                            crate::output::write_updates(&pdb_path, u.len, &u.writes),
+                            begun.and_then(|()| {
+                                crate::output::write_updates(&pdb_path, u.len, &u.writes)
+                            }),
                             u.guid,
                             u.age,
                         )
@@ -1555,7 +1577,6 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         }
         lap("map", &mut out);
     }
-    let refused = problems.iter().any(|p| p.code != 0 && !p.warning);
     // (link.exe stops at the first fatal one.)
     if let Some(fatal) = problems.iter().find(|p| p.is_fatal()) {
         out.diagnostics.push(fatal.clone());
@@ -1576,14 +1597,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             source: Some(resolved.files[f as usize].name.clone()),
         });
     }
-    // The import library's objects (three, and one per export) number at
-    // most 65,535: past that link.exe fails (LNK1189), even with
-    // /NOIMPLIB, and writes no image.
-    if let Some(t) = &layout.exports {
-        let objects = 3 + t.directory.exports.iter().filter(|e| !e.private).count();
-        if objects > 0xFFFF {
-            out.diagnostics.push(exports::too_many());
-        }
+    if exported_too_many {
+        out.diagnostics.push(exports::too_many());
     }
     if out.diagnostics.iter().any(|d| !d.warning) {
         return out;
@@ -1596,7 +1611,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         bytes[at..at + 4].copy_from_slice(&sum.to_le_bytes());
     }
     // (In the incremental layout, the pages that changed alone.)
-    let written = if let Some(h) = held {
+    let written = if let Some(e) = locked {
+        Err(e)
+    } else if let Some(h) = held {
         h.finish()
     } else if resolved.config.turbonop.incremental {
         crate::output::write_changed(&path, &bytes)
@@ -1613,6 +1630,23 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         return out;
     }
     lap("output", &mut out);
+    // The import library, for a DLL (or anything exporting), and link.exe's
+    // line about it, where its exports pass ended.
+    if let Some(t) = &layout.exports {
+        match write_export_files(&resolved.config, t, &path) {
+            Ok(note) => {
+                let at = resolved.creating_library_at.min(out.diagnostics.len());
+                let differs = export_object_out_differs(&resolved.config, &path);
+                out.diagnostics
+                    .splice(at..at, note.map(LinkError::note).into_iter().chain(differs));
+                lap("import library and export object", &mut out);
+            }
+            Err(e) => {
+                out.diagnostics.push(e);
+                return out;
+            }
+        }
+    }
     // The incremental layout's state, for the next link: last, so that it
     // never describes an image not written.
     if let Some((mut state, saved)) = ilk {
@@ -1637,8 +1671,16 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         lap("GSI state written", &mut out);
     }
     // (All of the state the `.ilk`'s at once: its new directory, then its
-    // superblock. Not if the image wasn't written: it's the last link's.)
-    if let Some(f) = &state_file {
+    // superblock. Not if the image wasn't written: it's the last link's. Nor
+    // if `/WX` makes an error of a warning: the next link, a full one, says
+    // it again.)
+    let warned = out.diagnostics.iter().any(|d| {
+        d.warning
+            && d.code != LinkError::NOTE
+            && !resolved.config.ignore_warnings.contains(&d.code)
+            && resolved.config.treats_as_error(d.code)
+    });
+    if let Some(f) = state_file.as_ref().filter(|_| !warned) {
         if let Err(e) = f.commit() {
             crate::tell(&format!(
                 "turbonop-link: {}: {e}",
@@ -1646,23 +1688,6 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             ));
         }
         lap(".ilk committed", &mut out);
-    }
-    // The import library, for a DLL (or anything exporting), and link.exe's
-    // line about it, where its exports pass ended.
-    if let Some(t) = &layout.exports {
-        match write_export_files(&resolved.config, t, &path) {
-            Ok(note) => {
-                let at = resolved.creating_library_at.min(out.diagnostics.len());
-                let differs = export_object_out_differs(&resolved.config, &path);
-                out.diagnostics
-                    .splice(at..at, note.map(LinkError::note).into_iter().chain(differs));
-                lap("import library and export object", &mut out);
-            }
-            Err(e) => {
-                out.diagnostics.push(e);
-                return out;
-            }
-        }
     }
     out.written = true;
     out

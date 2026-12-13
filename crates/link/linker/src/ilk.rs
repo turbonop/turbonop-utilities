@@ -278,6 +278,22 @@ impl Ilk {
         p.removed.push(kind);
     }
 
+    /// Makes what is there no `.ilk`, until [`Ilk::commit`]: before the first
+    /// write over what it describes (the image, the PDB, its own regions). A
+    /// link cut short, or that fails, then leaves nothing for the next to
+    /// trust: that one is a full link. (Of a fresh `.ilk`, nothing: the
+    /// file it takes the place of isn't one, or isn't there.)
+    pub fn begin(&self) -> std::io::Result<()> {
+        if self.fresh {
+            return Ok(());
+        }
+        let mut p = self.lock();
+        for slot in [0, PAGE] {
+            self.write(&mut p, slot, &[0; MAGIC.len()])?;
+        }
+        Ok(())
+    }
+
     /// The update made the file's: the directory written after the new
     /// pages, then the other superblock, last. A fresh `.ilk` is written
     /// beside the old one and put in its place. (Once: the `Ilk` reads as
@@ -672,6 +688,35 @@ mod tests {
         // A damaged file is an empty one.
         std::fs::write(&path, b"not an ilk").unwrap();
         assert_eq!(Ilk::open(&path).get(kind::STATE), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Once an update has begun, there is no `.ilk` to read until it is
+    /// committed, all of it then.
+    #[test]
+    fn an_update_begun_is_trusted_once_committed() {
+        let d = dir("begun");
+        let path = d.join("p.ilk");
+        let ilk = Ilk::open(&path);
+        ilk.begin().unwrap();
+        ilk.replace(kind::STATE, b"state one").unwrap();
+        ilk.replace(kind::GSI, b"gsi").unwrap();
+        ilk.commit().unwrap();
+        drop(ilk);
+        for state in [b"state two", b"state 333"] {
+            let ilk = Ilk::open(&path);
+            assert_eq!(ilk.get(kind::GSI), Some(&b"gsi"[..]));
+            ilk.begin().unwrap();
+            ilk.write_at(kind::STATE, 0, state).unwrap();
+            assert!(!Ilk::open(&path).has(kind::GSI));
+            ilk.commit().unwrap();
+            drop(ilk);
+            assert_eq!(Ilk::open(&path).get(kind::STATE), Some(&state[..]));
+        }
+        let ilk = Ilk::open(&path);
+        ilk.begin().unwrap();
+        drop(ilk);
+        assert!(!Ilk::open(&path).has(kind::STATE));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

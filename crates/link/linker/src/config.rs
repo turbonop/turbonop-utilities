@@ -1097,7 +1097,17 @@ impl Config {
         use crate::incremental::stable_id;
         let id = |p: &Path| std::fs::read(p).map_or(0, |b| stable_id(&[&b]));
         self.order_contents = self.order.as_deref().map_or(0, id);
-        let mut ids = vec![self.command, self.order_contents];
+        // (`LIB`'s directories, which libraries are looked for in; and this
+        // linker's own version, whose images alone it patches.)
+        let searched = std::env::var_os("LIB").unwrap_or_default();
+        let mut ids = vec![
+            self.command,
+            self.order_contents,
+            stable_id(&[
+                searched.as_encoded_bytes(),
+                env!("CARGO_PKG_VERSION").as_bytes(),
+            ]),
+        ];
         ids.extend(self.stub.as_deref().map(id));
         ids.extend(self.base_file.as_ref().map(|(p, _)| id(p)));
         ids.extend(self.manifest_inputs.iter().map(|p| id(p)));

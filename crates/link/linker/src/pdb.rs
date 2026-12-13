@@ -2117,8 +2117,8 @@ fn copyable(r: &Resolved, unchanged: &[bool], last: &[u8]) -> Vec<bool> {
         return Vec::new();
     };
     let mut theirs: turbonop_hash::Map<_, u32> = turbonop_hash::Map::default();
-    for m in dbi.modules().iter() {
-        *theirs.entry((&*m.name, &*m.object_name)).or_default() += 1;
+    for m in dbi.modules() {
+        *theirs.entry((m.name, m.object_name)).or_default() += 1;
     }
     let files: Vec<usize> = (0..r.files.len()).collect();
     let keys = turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
@@ -4518,7 +4518,7 @@ pub fn build_patch(
         .enumerate()
         .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
         .collect();
-    let module_keys = ModuleKeys::of(dbi.modules().iter().map(|m| (&*m.name, &*m.object_name)));
+    let module_keys = ModuleKeys::of(dbi.modules().iter().map(|m| (m.name, m.object_name)));
     // (The object the patch removed: its module left out, those after it
     // one lower.)
     // (A library member's: the module whose name, library and place among
@@ -4556,7 +4556,7 @@ pub fn build_patch(
     }
     if removed_module
         .and_then(|i| dbi.modules().get(i))
-        .is_some_and(|m| module_keys.is_repeated(&m.name, &m.object_name))
+        .is_some_and(|m| module_keys.is_repeated(m.name, m.object_name))
     {
         return Err("the removed object's name is another's too".to_owned());
     }

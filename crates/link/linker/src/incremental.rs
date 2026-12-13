@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK017";
+const MAGIC: &[u8; 8] = b"TNILK018";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1160,6 +1160,16 @@ pub fn stable_id(parts: &[&[u8]]) -> Id {
     id.max(1)
 }
 
+/// The name `file`'s sections' identities are by: its own, but for a
+/// library's member whose name others before it have (in the incremental
+/// layout), with its place among them.
+pub fn identity_name(file: &crate::resolve::File) -> std::borrow::Cow<'_, str> {
+    match file.member_ordinal {
+        None | Some(0) => (&*file.name).into(),
+        Some(n) => format!("{}#{n}", file.name).into(),
+    }
+}
+
 /// The identities of `object`'s sections (its file named `name`): each
 /// one's by its name, its COMDAT's symbol, and its ordinal among those
 /// alike (see [`identities`]).
@@ -1234,7 +1244,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
         let FileKind::Object { object, .. } = &file.kind else {
             return Vec::new();
         };
-        section_identities(&file.name, object)
+        section_identities(&identity_name(file), object)
     });
     // The chunks: an input's by its section's; the linker's by group.
     let mut out = vec![0; l.chunks.len()];
@@ -1477,7 +1487,8 @@ fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
 }
 
 /// An object's sections' hash: each one's name, characteristics, size and
-/// relocations, then its bytes, as they are (not copied). See
+/// relocations, then its bytes, as they are (not copied); and its symbols'
+/// (which name what its relocations refer to, and where). See
 /// [`State::stamps`].
 pub fn sections_hash(object: &crate::object::Object) -> Id {
     let heads: Vec<Vec<u8>> = object
@@ -1502,6 +1513,8 @@ pub fn sections_hash(object: &crate::object::Object) -> Id {
         parts.push(head);
         parts.push(sec.data(object));
     }
+    let symbols = object.symbol_table_bytes();
+    parts.extend(symbols);
     stable_id(&parts)
 }
 
@@ -1620,6 +1633,18 @@ pub struct Plan {
     pub in_place: Vec<bool>,
 }
 
+/// Whether `chunk` stays at `was` in a relink: as large as it was, or with
+/// room there to grow into (`roomy`), and as aligned as it needs.
+fn stays(chunk: &crate::layout::Chunk, was: &Place, roomy: bool) -> bool {
+    (chunk.size == was.size || roomy && chunk.size <= was.size.saturating_add(was.room))
+        && was.rva.is_multiple_of(chunk.align.max(1))
+}
+
+/// The overflow sections an image may have: past them a relink that would
+/// add more is a full link (each relink that overflows adds its own, up to
+/// one of each kind; their headers have room for many more).
+const MOST_OVERFLOWS: usize = 16;
+
 /// What a relink of `l` (`ids`: see [`identities`]) pinned to `last` would
 /// do.
 pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last: &State) -> Plan {
@@ -1695,6 +1720,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         Overflowed,
         Added,
         Changed(u32),
+        Misaligned,
         New,
     }
     let outcomes = turbonop_par::map_range(l.chunks.len(), 1 << 14, |c| {
@@ -1714,8 +1740,11 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
         let roomy = l.slack.has(crate::n32(c));
         match was {
-            Some(was) if was.size == chunk.size => Outcome::Same,
-            Some(was) if roomy && chunk.size <= was.size + was.room => Outcome::InRoom,
+            Some(was) if !stays(chunk, was, roomy) && was.size == chunk.size && !roomy => {
+                Outcome::Misaligned
+            }
+            Some(was) if stays(chunk, was, roomy) && was.size == chunk.size => Outcome::Same,
+            Some(was) if stays(chunk, was, roomy) => Outcome::InRoom,
             Some(_) if roomy => Outcome::Overflowed,
             None if roomy => Outcome::Added,
             Some(was) => Outcome::Changed(was.size),
@@ -1757,6 +1786,15 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
                     &mut p,
                 );
             }
+            Outcome::Misaligned => {
+                matched += 1;
+                let kind = kind_of(r, l, c);
+                fall_back(
+                    format!("{kind} is aligned past its place"),
+                    format!("{kind} is aligned past its place"),
+                    &mut p,
+                );
+            }
             Outcome::New => {
                 let kind = kind_of(r, l, c);
                 fall_back(format!("{kind} is new"), format!("{kind} is new"), &mut p);
@@ -1764,6 +1802,14 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     }
     p.removed = crate::n32(last.places.len()).saturating_sub(matched);
+    let overflows = last.sections.iter().filter(|s| s.name.starts_with(b".ov"));
+    if p.overflowed + p.added > 0 && overflows.count() >= MOST_OVERFLOWS {
+        fall_back(
+            "the image has many overflow sections".to_owned(),
+            "overflow sections".to_owned(),
+            &mut p,
+        );
+    }
     // The stubs: each global keeps its number; new ones take the room.
     let new_stubs = l
         .stubs
@@ -1778,6 +1824,21 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         );
     }
     p
+}
+
+/// The stubs' numbers, each the one it `had`, else the lowest free: none is
+/// past their count and the numbers given up, which the room holds.
+fn stub_numbers(had: &[Option<u32>]) -> Vec<u32> {
+    let mut kept: Vec<u32> = had.iter().flatten().copied().collect();
+    kept.sort_unstable();
+    let mut kept = kept.into_iter().peekable();
+    let mut free = (0u32..).filter(|&n| {
+        while kept.next_if(|&k| k < n).is_some() {}
+        kept.peek() != Some(&n)
+    });
+    had.iter()
+        .map(|&n| n.unwrap_or_else(|| free.next().expect("numbers without end")))
+        .collect()
 }
 
 /// A relink's pins (see [`Layout::pin`]) from the last link's state, and
@@ -1799,7 +1860,7 @@ fn pins(
             // (The stubs where they were, as many as there was room for.)
             chunk.size = 5 * last.stub_room;
             at.insert(crate::n32(c), was.rva);
-        } else if chunk.size == was.size || (roomy && chunk.size <= was.size + was.room) {
+        } else if stays(chunk, &was, roomy) {
             at.insert(crate::n32(c), was.rva);
             // (Its room: what's left of the last link's.)
             if roomy {
@@ -1807,17 +1868,13 @@ fn pins(
             }
         }
     }
-    let mut next = last.stubs.map().values().max().map_or(0, |&n| n + 1);
     let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
     globals.sort_unstable();
-    for g in globals {
-        let n = match last.stubs.map().get(r.globals[g as usize].name) {
-            Some(&n) => n,
-            None => {
-                next += 1;
-                next - 1
-            }
-        };
+    let had: Vec<Option<u32>> = globals
+        .iter()
+        .map(|&g| last.stubs.map().get(r.globals[g as usize].name).copied())
+        .collect();
+    for (g, n) in globals.into_iter().zip(stub_numbers(&had)) {
         l.stubs.insert(g, n);
     }
     crate::layout::Pins {
@@ -2750,12 +2807,13 @@ impl References {
             let FileKind::Object { object, kept, .. } = &file.kind else {
                 return None;
             };
-            let (layout, sections) = section_layouts(&file.name, object);
-            let forms = section_forms(&file.name, object)
+            let name = identity_name(file);
+            let (layout, sections) = section_layouts(&name, object);
+            let forms = section_forms(&name, object)
                 .into_iter()
                 .map(|f| f.1)
                 .collect();
-            let ids = section_identities(&file.name, object);
+            let ids = section_identities(&name, object);
             // (Each identity's section, the first that has it: found by a
             // map, not a search of all of them for each, as an object can
             // have tens of thousands.)
@@ -4604,6 +4662,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A stub keeps its number; a new one takes the lowest free, those given
+    /// up among them, so that the numbers stay within their room.
+    #[test]
+    fn new_stubs_take_the_numbers_given_up() {
+        assert_eq!(
+            stub_numbers(&[Some(1), None, Some(2), Some(5), None, None]),
+            [1, 0, 2, 5, 3, 4]
+        );
+        assert_eq!(stub_numbers(&[None, None]), [0, 1]);
     }
 
     /// The hashes table: written whole, then updates' new records added

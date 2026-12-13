@@ -7,6 +7,15 @@ use std::path::Path;
 #[cfg(windows)]
 const MAPPED_MIN: usize = 8 << 20;
 
+/// Why the image at `path` couldn't be replaced, if it couldn't: on Windows,
+/// a program that is running, say. (Elsewhere a file that is in use can be.)
+pub fn cannot_replace(path: &Path) -> Option<io::Error> {
+    if !cfg!(windows) || !path.is_file() {
+        return None;
+    }
+    std::fs::OpenOptions::new().write(true).open(path).err()
+}
+
 /// Writes `bytes` to `path`, replacing it. A large file is written on
 /// every core, through views (written at offsets from many threads, NTFS
 /// would zero-fill ahead of each write out of order; a view's pages are

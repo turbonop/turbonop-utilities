@@ -2619,7 +2619,7 @@ pub fn build(
     // given back to the system: the link's peak, its records made next,
     // not on top of it.)
     if let Some(&give_back) = crate::GIVE_BACK_FREED.get() {
-        turbonop_par::on_every_thread(give_back);
+        turbonop_par::on_every_thread_soon(give_back);
     }
     lap("freed memory given back");
     // (The types' records, in a whole PDB written into its file as they
@@ -2973,7 +2973,7 @@ pub fn build(
     // (The modules' buffers, written, given back to the system: the
     // streams' last parts are made next, not on top of them.)
     if let Some(&give_back) = crate::GIVE_BACK_FREED.get() {
-        turbonop_par::on_every_thread(give_back);
+        turbonop_par::on_every_thread_soon(give_back);
     }
     lap("freed memory given back again");
     let mut modules: Vec<(ModuleInfo, Option<StreamBytes>)> = {

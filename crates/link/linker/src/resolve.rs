@@ -246,6 +246,53 @@ pub enum FileKind {
     },
 }
 
+/// The DLLs of the Windows subsystems and their C runtimes, which a native
+/// image (a driver, or what runs before Windows does) can't import from:
+/// link.exe's list.
+const WIN32_DLLS: [&str; 15] = [
+    "ADVAPI32.DLL",
+    "GDI32.DLL",
+    "KERNEL32.DLL",
+    "MSVCR100.DLL",
+    "MSVCR110.DLL",
+    "MSVCR120.DLL",
+    "MSVCR70.DLL",
+    "MSVCR71.DLL",
+    "MSVCR80.DLL",
+    "MSVCR90.DLL",
+    "MSVCRT.DLL",
+    "NETAPI32.DLL",
+    "USER32.DLL",
+    "WS2_32.DLL",
+    "WSOCK32.DLL",
+];
+
+/// LNK4237 for each of [`WIN32_DLLS`] that `files` import from, in that
+/// order, about the first import of it: what link.exe says of a native
+/// image without `/DRIVER`.
+fn win32_imports(files: &[File]) -> Vec<LinkError> {
+    let mut first: [Option<&File>; WIN32_DLLS.len()] = [None; WIN32_DLLS.len()];
+    for file in files {
+        if let FileKind::Import { import, .. } = &file.kind
+            && let Some(k) = WIN32_DLLS
+                .iter()
+                .position(|dll| import.dll.eq_ignore_ascii_case(dll.as_bytes()))
+        {
+            first[k].get_or_insert(file);
+        }
+    }
+    WIN32_DLLS
+        .iter()
+        .zip(first)
+        .filter_map(|(dll, file)| {
+            let message = format!(
+                "a native image can't import from {dll}, which needs a Windows subsystem: give /SUBSYSTEM:CONSOLE or /SUBSYSTEM:WINDOWS"
+            );
+            Some(LinkError::warning(4237, message).about(&file?.name))
+        })
+        .collect()
+}
+
 /// No global.
 pub const NONE: u32 = u32::MAX;
 
@@ -3627,6 +3674,10 @@ pub fn resolve_with(
     // (The import library is written here, its line said here: before
     // the unresolved symbols' lines.)
     let creating_library_at = l.errors.len();
+    if l.config.subsystem == Some(crate::config::Subsystem::Native) && l.config.driver.is_none() {
+        let said = win32_imports(&l.files);
+        l.errors.extend(said);
+    }
     // The export object's references, after the objects' (as link.exe
     // loads it after them), by name: each about it, by its file's name,
     // with link.exe's hint of what is defined and could be meant.

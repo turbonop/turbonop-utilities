@@ -1992,6 +1992,19 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             "'/MANIFEST' can't be combined with '/DRIVER'; remove '/MANIFEST'".to_owned(),
         ));
     }
+    if !c.delay_load.is_empty()
+        && let Some(reason) = match (c.driver, c.subsystem) {
+            (Some(_), _) => Some("/DRIVER"),
+            (None, Some(Subsystem::Native)) => Some("/SUBSYSTEM:NATIVE"),
+            _ => None,
+        }
+    {
+        c.delay_load.clear();
+        diags.push(Diagnostic::Warning(
+            4075,
+            format!("'/DELAYLOAD' has no effect together with '{reason}'"),
+        ));
+    }
     // (An image with a checksum, written whole: the patch doesn't keep
     // it.)
     if c.needs_checksum() {

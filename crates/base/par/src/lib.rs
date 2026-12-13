@@ -60,6 +60,16 @@ pub fn on_every_thread(f: impl Fn() + Sync) {
     }
 }
 
+/// `f` run on the caller's thread now, and once on each of the pool's threads
+/// as each next has nothing else to do: nothing waits for a thread in the
+/// middle of other work (another step's, run at once with the caller's).
+pub fn on_every_thread_soon(f: fn()) {
+    f();
+    if let Some(pool) = POOL.get() {
+        pool.spawn_broadcast(move |_| f());
+    }
+}
+
 /// Each of `tasks` run on the pool, each inheriting [`inherited`]; their
 /// results in order. A task's panic is passed on once all have ended.
 fn run_all<R: Send, F: FnOnce() -> R + Send>(tasks: Vec<F>) -> Vec<R> {

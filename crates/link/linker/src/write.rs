@@ -9,7 +9,7 @@ use turbonop_hash::Map;
 
 use crate::bad_fixup::{BadFixup, Fixup, type_name};
 use crate::config::{Config, Debug, Machine, Subsystem};
-use crate::layout::{ChunkKind, Layout, align_up};
+use crate::layout::{Chunk, ChunkKind, Layout, align_up};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, LinkError, NONE, Resolved, Synthetic};
 
@@ -916,9 +916,6 @@ impl<'a> Image<'a> {
                             continue;
                         }
                         for (s, sec) in object.sections.iter().enumerate() {
-                            if sec.characteristics & scn::MEM_DISCARDABLE != 0 {
-                                continue;
-                            }
                             let Some(&c) = self
                                 .l
                                 .section_chunks
@@ -1671,7 +1668,6 @@ impl<'a> Image<'a> {
         self.l
             .sections
             .iter()
-            .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
             .flat_map(|sec| &sec.chunks)
             .any(|&c| {
                 let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
@@ -1702,7 +1698,6 @@ impl<'a> Image<'a> {
             .l
             .sections
             .iter()
-            .filter(|sec| sec.characteristics & scn::MEM_DISCARDABLE == 0)
             .flat_map(|sec| sec.chunks.iter().copied())
             .collect();
         let (addr64, addr32) = self.address_relocations();
@@ -1814,14 +1809,8 @@ impl<'a> Image<'a> {
                 // image, DWARF's to a discarded COMDAT's: left as it is,
                 // as link.exe leaves it.)
                 let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
-                // (In the incremental layout, code and data refer to each
-                // function through its stub; unwind and exception data, to
-                // the function.)
-                let name = sec.name(object);
                 let through_stubs = !self.l.stubs.is_empty()
-                    && !discardable
-                    && !name.starts_with(b".pdata")
-                    && !name.starts_with(b".xdata");
+                    && crate::incremental::refers_through_stubs(sec.name(object));
                 for rel in sec.relocations(object) {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
@@ -2719,6 +2708,24 @@ impl<'a> Image<'a> {
         }
     }
 
+    /// Whether `chunk`, in a code section, is code: an object's, by its
+    /// section, or the linker's (thunks and stubs), not data merged there.
+    fn is_code(&self, chunk: &Chunk) -> bool {
+        match chunk.kind {
+            ChunkKind::Input(f, s) => match &self.r.files[f as usize].kind {
+                FileKind::Object { object, .. } => {
+                    object.sections[s as usize].characteristics & scn::CNT_CODE != 0
+                }
+                FileKind::Import { .. } => false,
+            },
+            ChunkKind::Thunk(_)
+            | ChunkKind::Stubs
+            | ChunkKind::TailMerge(_)
+            | ChunkKind::DelayThunk(_) => true,
+            _ => false,
+        }
+    }
+
     /// Writes the whole image.
     pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<LinkError>) {
         let mut out = vec![0u8; self.l.file_size as usize];
@@ -2742,18 +2749,33 @@ impl<'a> Image<'a> {
             at += sec.raw_size;
             let mut mine = mine;
             let mut offset = 0u32;
-            // Code's padding between chunks is int3 (0xCC), as link.exe's;
-            // after the last chunk with contents (before an empty group's
-            // place at the end), zeros. (Up to an empty section an object
-            // has, int3 too: x86 LIBCMT's llshl.obj's, after a DLL's code.)
-            let code = sec.characteristics & scn::CNT_CODE != 0;
-            let arm64 = self.arm64();
+            // Padding after code in a code section, up to the next chunk
+            // with contents, is int3 (0xCC), as link.exe's: part of the
+            // code's piece here. After data merged there, after the last
+            // such chunk (before an empty group's place at the end), and in
+            // ARM64's, zeros. (Up to an empty section an object has, int3
+            // too: x86 LIBCMT's llshl.obj's, after a DLL's code.)
+            let padded = sec.characteristics & scn::CNT_CODE != 0 && !self.arm64();
+            // (The last chunk with contents, its piece split off once what
+            // follows it is known: `offset` is where it starts until then.)
+            let mut last: Option<(u32, usize)> = None;
             for &c in &sec.chunks {
                 let chunk = &self.l.chunks[c as usize];
                 if chunk.size == 0 && !matches!(chunk.kind, ChunkKind::Input(..)) {
                     continue;
                 }
                 let start = chunk.rva - sec.rva;
+                if let Some((last, size)) = last.take() {
+                    let size = if padded && !chunk.uninitialized {
+                        (start - offset) as usize
+                    } else {
+                        size
+                    };
+                    let (part, tail) = std::mem::take(&mut mine).split_at_mut(size);
+                    parts.push((last, part));
+                    mine = tail;
+                    offset += crate::n32(size);
+                }
                 if chunk.uninitialized {
                     // (Uninitialized data among initialized: zeros in the
                     // file, and the padding before it.)
@@ -2766,21 +2788,28 @@ impl<'a> Image<'a> {
                     offset = start + chunk.size;
                     continue;
                 }
-                let (gap, tail) = mine.split_at_mut((start - offset) as usize);
-                // (ARM64's: zeros, as link.exe's.)
-                if code && !arm64 {
+                let (gap, tail) = std::mem::take(&mut mine).split_at_mut((start - offset) as usize);
+                // (Before the first: `/FUNCTIONPADMIN`'s.)
+                if padded && offset == 0 {
                     gap.fill(0xCC);
                 }
-                let (part, tail) = tail.split_at_mut(chunk.size as usize);
-                parts.push((c, part));
                 mine = tail;
-                offset = start + chunk.size;
+                offset = start;
+                last = Some((c, chunk.size as usize));
+            }
+            if let Some((last, size)) = last {
+                parts.push((last, mine.split_at_mut(size).0));
             }
         }
         let problems = std::sync::Mutex::new(Vec::new());
         turbonop_par::for_each_chunk_mut(&mut parts, 64, |part| {
             let mut mine = Vec::new();
             for (c, bytes) in part.iter_mut() {
+                let chunk = &self.l.chunks[*c as usize];
+                let (bytes, padding) = bytes.split_at_mut(chunk.size as usize);
+                if !padding.is_empty() && self.is_code(chunk) {
+                    padding.fill(0xCC);
+                }
                 mine.extend(self.chunk(*c, bytes));
             }
             if !mine.is_empty() {
@@ -2964,13 +2993,8 @@ impl<'a> Image<'a> {
         let code = sum(&|ch| ch & scn::CNT_CODE != 0);
         let data = sum(&|ch| ch & scn::CNT_INITIALIZED_DATA != 0);
         let bss = sum(&|ch| ch & scn::CNT_UNINITIALIZED_DATA != 0);
-        let base_of_code = sections
-            .iter()
-            .find(|s| {
-                s.characteristics & scn::CNT_CODE != 0
-                    && s.characteristics & scn::MEM_DISCARDABLE == 0
-            })
-            .map_or(0x1000, |s| s.rva); // (link.exe's, with no code but discardable code)
+        // (The first section's, whatever it holds, as link.exe's.)
+        let base_of_code = sections.first().map_or(0x1000, |s| s.rva);
         w.u16(if is64 { 0x20B } else { 0x10B });
         w.bytes(&[14, 52]); // linker version (link.exe 14.52's, whose output this is)
         w.u32(code);
@@ -3102,19 +3126,14 @@ impl<'a> Image<'a> {
             .iter()
             .position(|c| c.kind == ChunkKind::Exports)
         {
-            // Its size to 4 bytes, as link.exe gives it, unless nothing
-            // follows it in its section (then its own size).
+            // Its size up to what follows it in its section, as link.exe
+            // gives it; its own if nothing does.
             let e = &self.l.chunks[i];
-            let last = self
-                .l
-                .sections
-                .iter()
-                .any(|s| s.chunks.last() == Some(&crate::n32(i)));
-            let size = if last {
-                e.size
-            } else {
-                crate::layout::align_up(e.size, 4)
-            };
+            let next = self.l.sections.iter().find_map(|s| {
+                let at = s.chunks.iter().position(|&c| c as usize == i)?;
+                s.chunks.get(at + 1)
+            });
+            let size = next.map_or(e.size, |&n| self.l.chunks[n as usize].rva - e.rva);
             dirs[0] = (e.rva, size);
         }
         if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {

@@ -341,8 +341,11 @@ lists every COFF group with its address and size) and by experiment:
   order, a discarded section's name too, the linker's own where it makes
   them), then those a `/MERGE` made. So an object's code section of its
   own (a driver's `PAGE`) follows `.text`, and a `#pragma bss_seg`
-  section comes before `.rdata`. With no code (or only discardable code),
-  BaseOfCode is 0x1000.
+  section comes before `.rdata`. A section `/SECTION:x,!P` pins comes
+  first of all, `/DRIVER` or not. BaseOfCode is the first section's
+  address, whatever it holds.
+- **What isn't in the image:** `.debug`, `.debug$...`, `.chks64` and the
+  `/GUARD` tables' sections. DWARF's (`.debug_info`...) are, as any.
 - **`/MERGE`** is carried out as link.exe does it (`merge.rs`): in the
   order given, over the sections that exist (the inputs', and those
   link.exe always has: `.rdata`, `.data`, `.bss`, `.pdata`, `.edata`,
@@ -376,6 +379,18 @@ lists every COFF group with its address and size) and by experiment:
   `.tls` went, and changes no attributes: `/MERGE:.tls=.x` takes `.x`
   into `.rdata` (`.tls=.text` takes the code there, `.rdata` staying
   read-only data), and `.tls=.rdata` is LNK1145 for `.rdata`.
+- **Where link.exe's own contents go** follows the attributes that
+  `/MERGE` and `/SECTION` leave:
+  - `.xdata` and `.edata` go to `.rdata` only if it has their attributes;
+    else they are sections of their own (`/SECTION:.rdata,RW`).
+  - `.idata` (with `.00cfg`) is a section of its own when `.rdata` was
+    merged into a writable or executable one: that one alone counts, not
+    where a later `/MERGE` took it.
+  - The delay-load address tables (`.didat$5`) go where `.data` goes, or
+    with `/GUARD:CF` to a `.didat` of their own, after `.pdata`.
+  - `.bss` follows `.data` only if both have the same access.
+  - An `.edata` the command line merged is a group as any, by its name.
+    The export directory's size reaches to what follows it.
 - **Inputs:** an object named twice is taken once (LNK4042); NULs
   separate directives as spaces do; an external absolute symbol defines
   its name; `/WHOLEARCHIVE[:lib]` loads every member (a `/WHOLEARCHIVE:lib`
@@ -403,7 +418,8 @@ lists every COFF group with its address and size) and by experiment:
 - **Groups' alignment:** a group starts at the largest alignment of its
   contributions (an 8-byte `.bss` starts on 16 when another `.bss` of the
   group wants 16). Uninitialized groups (`.bss`) come after the rest.
-  Padding between contributions in code is `int3` (0xCC). A group
+  Padding after code in a code section is `int3` (0xCC), after data merged
+  there zeros. A group
   whose every section `/OPT:REF` discarded is kept, empty, and still
   starts at their alignment: guard_support.obj's 128-byte-aligned
   `.rdata$CastGuardVftablesA` and `C` put the next group (`.rdata$r`,
@@ -677,7 +693,11 @@ lists every COFF group with its address and size) and by experiment:
   as link.exe 14.52 makes an x64 driver:
   - Every section is `NOT_PAGED` but those whose names start `PAGE` (in
     capitals), discardable ones and `.reloc`; `INIT` is discardable, even
-    with `/SECTION:INIT,!D`. `/SECTION:x,!P` pins a section (even a
+    with `/SECTION:INIT,!D`. Its exports are always in an `.edata` of
+    their own; its import directory, lookup tables and names in `INIT`
+    (made if no input has it), the address tables in `.rdata`.
+    `/DELAYLOAD` is ignored (LNK4075; a native image's too).
+    `/SECTION:x,!P` pins a section (even a
     discardable one); `P` changes nothing. The sections go non-paged,
     then paged, then `.rsrc`, then discardable ones, then `.reloc`, each
     class in input order (code, data, `.bss` within it).
@@ -694,6 +714,12 @@ lists every COFF group with its address and size) and by experiment:
   carries, then the file's length) is written for `/RELEASE` and for a
   native image (a driver's), not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:
   0). A native image's `.rsrc` is discardable.
+- **A native image without `/DRIVER`** that imports from a DLL of the
+  Windows subsystems (KERNEL32, USER32, MSVCRT...) is LNK4237, once for
+  each, by name, about the first library member of it.
+- **Base relocations** cover every section, discardable ones too (a
+  driver's initialization data). A shared, writable section with some is
+  LNK4092; a shared, writable `.idata` LNK4238.
 - **`/SUBSYSTEM`'s version** (x64): a console, GUI or native image's at
   least 5.02, the others' a major version of at least 1; one below is
   LNK4010 "X isn't a possible subsystem version, so the default one
@@ -792,7 +818,7 @@ lists every COFF group with its address and size) and by experiment:
     - the site's RVA (in `.pdata`, the sorted entry's) and the symbol's
       RVA (u32 each, without the addend).
 
-    The list covers the objects' sections that aren't discardable, and
+    The list covers the objects' sections in the image, and
     the tables turbonop-link builds where link.exe relocates import
     library pieces: the import and delay-load tables, thunks, tail merges
     and descriptors. It also holds the debug directory's CodeView entry.

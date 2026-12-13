@@ -401,61 +401,21 @@ fn output_name(name: &[u8], merges: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// The `/MERGE`s a link with `config` makes: the command line's, then the
-/// defaults it doesn't change (see [`DEFAULT_MERGES`]).
-pub(crate) fn merges_of(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
-        .merges
-        .iter()
-        .map(|m| (m.from.as_bytes().to_vec(), m.into.as_bytes().to_vec()))
-        .collect();
-    // (The incremental layout keeps apart what link.exe keeps apart in an
-    // incremental image: the imports, delay-load imports, load
-    // configuration's guard pointers, and the TLS template.)
-    let apart: &[&str] = if config.turbonop.incremental {
-        &[".idata", ".didat", ".00cfg", ".tls"]
-    } else {
-        &[]
-    };
-    for (a, b) in DEFAULT_MERGES {
-        if !apart.contains(a) && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
-            merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
-        }
-    }
-    merges
-}
-
 /// The output section an input section named `name` goes to in a link
 /// with `config`.
 pub(crate) fn output_section(name: &[u8], config: &Config) -> Vec<u8> {
-    output_name(name, &merges_of(config))
+    output_name(name, &crate::merge::usual(config))
 }
 
-const DEFAULT_MERGES: &[(&str, &str)] = &[
-    (".idata", ".rdata"),
-    (".didat", ".rdata"),
-    (".edata", ".rdata"),
-    (".xdata", ".rdata"),
-    (".00cfg", ".rdata"),
-    (".bss", ".data"),
-    // /GUARD's tables: read by the link, empty in the image (link.exe
-    // lists them among .rdata's groups).
-    (".gfids", ".rdata"),
-    (".giats", ".rdata"),
-    (".gljmp", ".rdata"),
-    (".gehcont", ".rdata"),
-    // The TLS template (only the loader reads it: link.exe puts it among
-    // .rdata's groups, .rdata staying read-only).
-    (".tls", ".rdata"),
-];
-
 /// Sections that are never in the image (`/GUARD`'s tables, which the
-/// link reads instead, and what only debuggers want).
+/// link reads instead, and the objects' debug information: `.debug`,
+/// `.debug$S`...; DWARF's `.debug_info` and the like are in it).
 fn dropped(name: &[u8]) -> bool {
     matches!(
         name,
         b".gfids$y" | b".gfids$x" | b".giats$y" | b".gljmp$y" | b".gehcont$y" | b".chks64"
-    ) || name.starts_with(b".debug")
+    ) || name == b".debug"
+        || name.starts_with(b".debug$")
 }
 
 /// What is live: input sections, commons, imports, thunks.
@@ -909,8 +869,13 @@ pub fn layout(
                 if guard_cf {
                     b".didat".to_vec()
                 } else {
-                    b".data".to_vec()
+                    output_name(b".data", &merges)
                 }
+            } else if let Some(directory) = &plan.import_directory
+                && name.starts_with(b".idata$")
+                && name != b".idata$5"
+            {
+                output_name(directory, &merges)
             } else {
                 let base = name
                     .iter()
@@ -1570,7 +1535,7 @@ pub fn layout(
         // them: with other characteristics its `.idata$3` would be a section
         // of its own, and the directory would have no null entry after it.)
         let data = match null_descriptor {
-            Some((_, chars)) if output_section(b".idata$2", config) == b".idata" => chars,
+            Some((_, chars)) if config.turbonop.incremental => chars,
             _ => scn::CNT_INITIALIZED_DATA | scn::MEM_READ,
         };
         // (In the incremental layout, null slots after each DLL's entries:
@@ -1613,9 +1578,10 @@ pub fn layout(
         );
         // (With its object's characteristics: in one group with the other
         // objects' .idata$3, put in its object's place below.)
+        let apart = output_name(b".idata$2", &merges) == b".idata";
         add(
             b".idata$3",
-            null_descriptor.map_or(data, |(_, chars)| chars),
+            null_descriptor.map_or(data, |(_, chars)| if apart { data } else { chars }),
             Chunk {
                 kind: ChunkKind::NullImportDescriptor,
                 align: piece_align(b".idata$3"),
@@ -2186,10 +2152,11 @@ pub fn layout(
     // (Where each name was first met: by the inputs' sections, discarded
     // ones too, in the link's order, as link.exe makes its sections; the
     // linker's own after them.)
-    let met: Map<&[u8], usize> = crate::merge::existing(r)
-        .into_iter()
+    let met: Map<&[u8], usize> = plan
+        .inputs
+        .iter()
         .enumerate()
-        .map(|(i, (n, _))| (n, i))
+        .map(|(i, (n, _))| (*n, i))
         .collect();
     // (A section of the linker's own goes where it was made among the
     // inputs': after the input sections made before it.)
@@ -2222,7 +2189,10 @@ pub fn layout(
         }
     }
     partials.sort_by(|a, b| a.0.cmp(&b.0));
-    const ORDER: &[&[u8]] = &[b".bss", b".rdata", b".data", b".pdata", b".tls"];
+    const ORDER: &[&[u8]] = &[
+        b".bss", b".rdata", b".data", b".pdata", b".idata", b".didat", b".edata", b".xdata",
+        b".tls",
+    ];
     // The output sections: each a name and its own groups'
     // characteristics (a group is the section's own when its name is the
     // section's, `$` suffix aside; the rest were merged into it). Sections
@@ -2315,11 +2285,12 @@ pub fn layout(
     // What `/SECTION` and `/DRIVER` make discardable or pageable, by the
     // section's name.
     let discardable = |name: &[u8], chars: u32| discardable_section(config, name, chars);
-    let paged = |name: &[u8]| paged_section(config, name);
-    // link.exe's order: code, then uninitialized data, then initialized
-    // data (then a driver's pageable sections, then the resources, then
-    // what is discardable, `/SECTION`'s `D` and a driver's `INIT` too);
-    // within each,
+    let kept_in_memory = |name: &[u8]| kept_in_memory(config, name);
+    // link.exe's order: what is never paged (a driver's sections, but the
+    // pageable, or `/SECTION`'s `!P`), then the rest, then the resources,
+    // then what is discardable (`/SECTION`'s `D` and a driver's `INIT`
+    // too); within each, code, then uninitialized data, then initialized
+    // data; within those,
     // the sections link.exe makes first (in `ORDER`'s order), then as the
     // link met them, then those the merges made.
     let rank =
@@ -2340,10 +2311,10 @@ pub fn layout(
                 3
             } else if name == b".rsrc" {
                 2
-            } else if paged(name) {
-                1
-            } else {
+            } else if kept_in_memory(name) {
                 0
+            } else {
+                1
             };
             let kind = if chars & scn::CNT_CODE != 0 {
                 0
@@ -2410,24 +2381,27 @@ pub fn layout(
         // link.exe's order (as its COFF groups record it): every group
         // (input section name) by its name, the merged ones among the
         // section's own; except the imports': the address table
-        // (`.idata$5`) first, the rest of `.idata$` last.
+        // (`.idata$5`) first, the rest of `.idata$` last, after the
+        // delay-load tables, then uninitialized data that went where .data
+        // went.
         // (The export directory goes in below.)
         mine.sort_by(|a, b| {
-            let rank = |i: &[u8]| {
+            let rank = |p: &Partial| {
+                let i = p.0.1.as_slice();
                 if i == b".idata$5" {
                     0
-                } else if i.starts_with(b".idata$") || i.starts_with(b".didat$") {
-                    // (The delay-load tables sort among them too.)
+                } else if tail_groups.contains(i) {
+                    3
+                } else if i.starts_with(b".idata$") {
+                    4
+                } else if i.starts_with(b".didat$") && (i != b".didat$5" || p.0.0 == b".didat") {
                     2
                 } else {
                     1
                 }
             };
             let (ia, ib) = (&a.0.1, &b.0.1);
-            // Uninitialized data (.bss) that went where .data went, after
-            // the rest, as it is laid out; the rest by name.
-            let tail = |p: &Partial| tail_groups.contains(p.0.1.as_slice());
-            (tail(a), rank(ia), ia).cmp(&(tail(b), rank(ib), ib))
+            (rank(a), ia).cmp(&(rank(b), ib))
         });
         // The export directory, as link.exe places it: after the inputs'
         // groups, among the last ones by name (after .didat$, before
@@ -2437,7 +2411,10 @@ pub fn layout(
         // them: a DLL without imports or unwind data has .rdata, .edata,
         // .rdata$voltmd; with unwind data, .rdata, .rdata$voltmd,
         // .rdata$zzzdbg, .xdata, .edata.
-        if let Some(e) = mine.iter().position(|p| p.0.1.as_slice() == b".edata") {
+        // (Not where a `/MERGE` put it: there it is a group as any.)
+        if plan.exports_placed
+            && let Some(e) = mine.iter().position(|p| p.0.1.as_slice() == b".edata")
+        {
             let edata = mine.remove(e);
             let late =
                 |p: &Partial| matches!(p.0.1.as_slice(), b".rdata$voltmd" | b".rdata$zzzdbg");
@@ -2485,36 +2462,24 @@ pub fn layout(
     // Empty sections aren't written (the loader refuses a section of no
     // size).
     sections.retain(|s| s.chunks.iter().any(|&c| chunks[c as usize].size > 0));
-    // `/SECTION` attributes, as link.exe 14.52 gives them: read, write or
-    // execute given are the section's access, those alone (`.data,E`:
-    // execute only); the others are added.
-    const ACCESS: u32 = 0x4000_0000 | 0x8000_0000 | 0x2000_0000;
-    for a in &config.sections {
-        // (Every section of the name, as link.exe sets them.)
-        for s in sections.iter_mut().filter(|s| s.name == a.name.as_bytes()) {
-            let kept = if a.set & ACCESS == 0 {
-                s.characteristics
-            } else {
-                s.characteristics & !ACCESS
-            };
-            s.characteristics = (kept | a.set) & !a.clear;
-        }
+    // `/SECTION`'s attributes, every section of the name's, as link.exe sets
+    // them.
+    for s in &mut sections {
+        s.characteristics = crate::merge::attributes_given(config, &s.name, s.characteristics);
     }
-    // A driver's sections stay in memory (NOT_PAGED) but for its `PAGE...`
+    // A driver's sections stay in memory (NOT_PAGED) but for its pageable
     // ones and what is discardable (unless `/SECTION` gives them `!P`); its
-    // `INIT` is discardable, whatever `/SECTION` says.
+    // `INIT` is discardable, whatever `/SECTION` says (and stays in memory
+    // if no input has one: the import tables' alone).
     if config.driver.is_some() {
         for s in &mut sections {
             if s.name == b"INIT" {
                 s.characteristics |= scn::MEM_DISCARDABLE;
+                if !plan.inputs.iter().any(|i| i.0 == b"INIT") {
+                    s.characteristics |= scn::MEM_NOT_PAGED;
+                }
             }
-            let pinned = config
-                .sections
-                .iter()
-                .any(|a| a.not_paged && a.name.as_bytes() == s.name.as_slice());
-            if pinned
-                || !paged_section(config, &s.name) && s.characteristics & scn::MEM_DISCARDABLE == 0
-            {
+            if kept_in_memory(&s.name) && s.characteristics & scn::MEM_DISCARDABLE == 0 {
                 s.characteristics |= scn::MEM_NOT_PAGED;
             }
         }
@@ -3336,15 +3301,15 @@ fn discardable_section(config: &crate::config::Config, name: &[u8], chars: u32) 
     discardable
 }
 
-/// Whether a driver's section `name` is pageable: named `PAGE...` (in
-/// that case), unless `/SECTION` gives it `!P`.
-fn paged_section(config: &crate::config::Config, name: &[u8]) -> bool {
-    config.driver.is_some()
-        && name.starts_with(b"PAGE")
-        && !config
-            .sections
-            .iter()
-            .any(|a| a.not_paged && a.name.as_bytes() == name)
+/// Whether section `name` is never paged: `/SECTION` gives it `!P`, or it
+/// is a driver's, but for those named `PAGE...` (in that case) and the
+/// export directory.
+fn kept_in_memory(config: &crate::config::Config, name: &[u8]) -> bool {
+    config
+        .sections
+        .iter()
+        .any(|a| a.not_paged && a.name.as_bytes() == name)
+        || config.driver.is_some() && !name.starts_with(b"PAGE") && name != b".edata"
 }
 
 impl Layout {
@@ -3643,6 +3608,21 @@ impl Layout {
         }
         self.image_size = rva;
         self.file_size = file;
+    }
+
+    /// Whether `section` has base relocations (type 0, padding, too: a
+    /// block is of a page of one section).
+    pub fn has_base_relocations(&self, section: &OutputSection) -> bool {
+        let pages = section.rva..section.rva + section.virtual_size;
+        let mut rest = &self.base_relocations[..];
+        while let Some((&[a, b, c, d, e, f, g, h], _)) = rest.split_first_chunk() {
+            if pages.contains(&u32::from_le_bytes([a, b, c, d])) {
+                return true;
+            }
+            let size = u32::from_le_bytes([e, f, g, h]).max(8) as usize;
+            rest = rest.get(size..).unwrap_or_default();
+        }
+        false
     }
 
     /// Adds the `.reloc` section (after every other section).

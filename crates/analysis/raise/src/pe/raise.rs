@@ -44,6 +44,100 @@ use crate::relocation::{self, Addend, Mapping, RelocationMap};
 /// its piece with no reference, a table disagreeing with FIXUP, or
 /// contributions, sites, or targets where no piece is.
 pub fn raise<'data>(data: &'data [u8], debug: &Debug<'data>) -> Result<Module<'data>, RaiseError> {
+    let fixups = debug
+        .fixups
+        .as_ref()
+        .ok_or(RaiseError::Unsupported(Unsupported::NoFixups))?;
+    raise_with(data, debug, fixups, &Hints::default())
+}
+
+/// What tiers B and C tell the raise beyond their records
+/// (docs/raising-images.md): which records were inferred, the spans of
+/// code pieces known to be data, and whether a code piece that doesn't
+/// raise as code (a PC-relative operand nothing accounts for) is kept as
+/// data rather than refused.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Hints<'h> {
+    /// The sites of the records that were inferred, sorted.
+    pub inferred: &'h [u32],
+    /// Spans (RVAs, sorted, apart) of code pieces that are data: switch
+    /// tables, their index tables.
+    pub data: &'h [(u32, u32)],
+    /// Keep a code piece that doesn't raise as code as data.
+    pub lenient: bool,
+}
+
+/// The image `data` raised from `fixups` (the FIXUP stream's, or records
+/// inferred in their form) and what else `debug` gives.
+pub(super) fn raise_with<'data>(
+    data: &'data [u8],
+    debug: &Debug<'data>,
+    fixups: &[Fixup],
+    hints: &Hints<'_>,
+) -> Result<Module<'data>, RaiseError> {
+    let (layout, references, image, file, map, isa) = prepare(data, debug, fixups, hints)?;
+    layout.raise(image, &file, debug, references, map, isa, hints)
+}
+
+/// The references an image's raise finds (its records' and the tables'),
+/// before any module is made: what tiers B and C are scored on.
+pub(super) fn references_with<'data>(
+    data: &'data [u8],
+    debug: &Debug<'data>,
+    fixups: &[Fixup],
+    hints: &Hints<'_>,
+) -> Result<Vec<super::ImageReference>, RaiseError> {
+    let (_, references, ..) = prepare(data, debug, fixups, hints)?;
+    Ok(references
+        .iter()
+        .map(|r| super::ImageReference {
+            site: r.site,
+            width: r.width,
+            target: r.target,
+            addend: r.addend,
+            kind: r.kind,
+            relation: r.relation,
+            certainty: r.certainty,
+            table: r.mapping.is_none(),
+        })
+        .collect())
+}
+
+/// What [`prepare`] gives.
+type Prepared<'data> = (
+    Layout<'data>,
+    Vec<Found>,
+    model::Image<'data>,
+    ImageFile<'data>,
+    &'static RelocationMap,
+    AnyIsa,
+);
+
+/// The references the image's raise finds from its PDB's FIXUP stream and
+/// the tables the format defines (tier A), checked as the raise checks
+/// them, before any module is made: tiers B and C are scored on these.
+///
+/// # Errors
+///
+/// As [`raise`].
+pub fn references<'data>(
+    data: &'data [u8],
+    debug: &Debug<'data>,
+) -> Result<Vec<super::ImageReference>, RaiseError> {
+    let fixups = debug
+        .fixups
+        .as_ref()
+        .ok_or(RaiseError::Unsupported(Unsupported::NoFixups))?;
+    references_with(data, debug, fixups, &Hints::default())
+}
+
+/// The image's layout and its references, checked.
+fn prepare<'data>(
+    data: &'data [u8],
+    debug: &Debug<'data>,
+    fixups: &[Fixup],
+    hints: &Hints<'_>,
+) -> Result<Prepared<'data>, RaiseError> {
     let file = ImageFile::parse(data)?;
     let image = model::Image::parse(data)?;
     let machine = Machine(image.headers.machine);
@@ -55,10 +149,6 @@ pub fn raise<'data>(data: &'data [u8], debug: &Debug<'data>) -> Result<Module<'d
             debug.machine,
         ))));
     }
-    let fixups = debug
-        .fixups
-        .as_ref()
-        .ok_or(RaiseError::Unsupported(Unsupported::NoFixups))?;
     refuse(&file, &image)?;
     let map = relocation::coff(machine).ok_or(RaiseError::Machine(machine))?;
     let isa =
@@ -66,19 +156,43 @@ pub fn raise<'data>(data: &'data [u8], debug: &Debug<'data>) -> Result<Module<'d
 
     let layout = Layout::new(&image, &file, debug)?;
     let mut references = layout.fixups(fixups, map, machine)?;
+    for r in &mut references {
+        if hints.inferred.binary_search(&r.site).is_ok() {
+            r.certainty = Certainty::Inferred;
+        }
+    }
     layout.check_base_relocations(&file, &references)?;
     layout.tables(&file, &mut references)?;
     references.sort_by_key(|r| r.site);
+    if hints.lenient {
+        // (An inferred reference whose field overlaps a table's gives way:
+        // the table's format says what its field is.)
+        let mut kept: Vec<Found> = Vec::with_capacity(references.len());
+        for r in references {
+            match kept.last() {
+                Some(last) if r.site < last.site + last.width => {
+                    if last.certainty == Certainty::Inferred && r.certainty != Certainty::Inferred {
+                        kept.pop();
+                        kept.push(r);
+                    } else if r.certainty != Certainty::Inferred {
+                        return Err(image_error(r.site, ImageProblem::FieldsOverlap));
+                    }
+                }
+                _ => kept.push(r),
+            }
+        }
+        references = kept;
+    }
     for pair in references.windows(2) {
         if pair[1].site < pair[0].site + pair[0].width {
             return Err(image_error(pair[1].site, ImageProblem::FieldsOverlap));
         }
     }
-    layout.raise(image, &file, debug, references, map, isa)
+    Ok((layout, references, image, file, map, isa))
 }
 
 /// Refuses images this doesn't raise.
-fn refuse(file: &ImageFile<'_>, image: &model::Image<'_>) -> Result<(), RaiseError> {
+pub(super) fn refuse(file: &ImageFile<'_>, image: &model::Image<'_>) -> Result<(), RaiseError> {
     let directory = |index: usize| image.directories.get(index).copied().unwrap_or_default();
     if directory(directory::COM_DESCRIPTOR).address != 0 {
         return Err(RaiseError::Unsupported(Unsupported::Clr));
@@ -120,15 +234,15 @@ pub(super) fn align_up(value: u32, alignment: u32) -> u32 {
 }
 
 /// An output section of the image being raised.
-struct Output<'data> {
-    rva: u32,
+pub(super) struct Output<'data> {
+    pub(super) rva: u32,
     /// How far it extends in memory.
-    extent: u32,
+    pub(super) extent: u32,
     /// Its bytes in the file.
-    bytes: &'data [u8],
-    characteristics: u32,
-    fill: u8,
-    contents: OutputContents,
+    pub(super) bytes: &'data [u8],
+    pub(super) characteristics: u32,
+    pub(super) fill: u8,
+    pub(super) contents: OutputContents,
 }
 
 impl Output<'_> {
@@ -147,17 +261,17 @@ impl Output<'_> {
 
 /// A piece: a contribution, or bytes none covers.
 #[derive(Clone, Copy, Debug)]
-struct Piece {
-    output: u16,
-    rva: u32,
-    size: u32,
-    alignment: u32,
-    characteristics: u32,
-    module: Option<u16>,
+pub(super) struct Piece {
+    pub(super) output: u16,
+    pub(super) rva: u32,
+    pub(super) size: u32,
+    pub(super) alignment: u32,
+    pub(super) characteristics: u32,
+    pub(super) module: Option<u16>,
 }
 
 impl Piece {
-    fn end(&self) -> u32 {
+    pub(super) fn end(&self) -> u32 {
         self.rva + self.size
     }
 }
@@ -184,15 +298,17 @@ struct Found {
     end: bool,
     /// For a difference, the RVA it is from.
     from: Option<u32>,
+    /// Whether it was inferred.
+    certainty: Certainty,
 }
 
 /// The image's pieces, and where things are.
-struct Layout<'data> {
-    outputs: Vec<Output<'data>>,
+pub(super) struct Layout<'data> {
+    pub(super) outputs: Vec<Output<'data>>,
     /// The pieces, by RVA.
-    pieces: Vec<Piece>,
-    base: u64,
-    size_of_image: u32,
+    pub(super) pieces: Vec<Piece>,
+    pub(super) base: u64,
+    pub(super) size_of_image: u32,
     /// The file's length: no piece the file holds only part of is made
     /// whole (with zeros) past this many bytes more.
     file_size: usize,
@@ -232,7 +348,7 @@ impl Places for Layout<'_> {
 
 impl<'data> Layout<'data> {
     /// The image's output sections and pieces.
-    fn new(
+    pub(super) fn new(
         image: &model::Image<'data>,
         file: &ImageFile<'data>,
         debug: &Debug<'_>,
@@ -509,7 +625,7 @@ impl<'data> Layout<'data> {
     }
 
     /// The piece holding `rva`, by index.
-    fn piece_holding(&self, rva: u32) -> Option<usize> {
+    pub(super) fn piece_holding(&self, rva: u32) -> Option<usize> {
         let k = self
             .pieces
             .partition_point(|p| p.rva <= rva)
@@ -519,7 +635,7 @@ impl<'data> Layout<'data> {
 
     /// Where `rva` is, as a target: the piece holding it, or the piece it
     /// ends; and its offset there.
-    fn place(&self, rva: u32) -> Option<(usize, u32)> {
+    pub(super) fn place(&self, rva: u32) -> Option<(usize, u32)> {
         if let Some(k) = self.piece_holding(rva) {
             return Some((k, rva - self.pieces[k].rva));
         }
@@ -543,7 +659,7 @@ impl<'data> Layout<'data> {
 
     /// The bytes of `piece` the file holds (fewer than its size where the
     /// rest is zero-fill).
-    fn held(&self, piece: &Piece) -> &'data [u8] {
+    pub(super) fn held(&self, piece: &Piece) -> &'data [u8] {
         let o = &self.outputs[usize::from(piece.output)];
         let start = (piece.rva - o.rva) as usize;
         let end = start + piece.size as usize;
@@ -656,6 +772,7 @@ impl<'data> Layout<'data> {
                 flags: f.flags,
                 end: false,
                 from: None,
+                certainty: Certainty::Certain,
             });
         }
         Ok(out)
@@ -838,6 +955,7 @@ impl<'data> Layout<'data> {
                 flags: 0,
                 end: false,
                 from: None,
+                certainty: Certainty::Certain,
             });
             Ok(())
         };
@@ -904,6 +1022,7 @@ impl<'data> Layout<'data> {
                                 flags: 0,
                                 end: true,
                                 from: Some(rva),
+                                certainty: Certainty::Certain,
                             });
                         }
                         // (The name, NUL-terminated, padded to 4 bytes.)
@@ -1019,7 +1138,7 @@ impl<'data> Layout<'data> {
     }
 
     /// The module.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     fn raise(
         self,
         image: model::Image<'data>,
@@ -1028,6 +1147,7 @@ impl<'data> Layout<'data> {
         references: Vec<Found>,
         map: &'static RelocationMap,
         isa: AnyIsa,
+        hints: &Hints<'_>,
     ) -> Result<Module<'data>, RaiseError> {
         let n = self.pieces.len();
         let sorts = self.sorted_tables(&image, file);
@@ -1233,6 +1353,7 @@ impl<'data> Layout<'data> {
                 first_labels[k],
                 map,
                 &isa,
+                hints,
             )
         });
         let mut sections = Vec::with_capacity(n);
@@ -1298,13 +1419,18 @@ impl<'data> Layout<'data> {
                 modules: debug.modules.clone(),
                 relocatable: self.relocatable,
                 tls,
-                thunk_rooms: self.rooms.found,
+                // (Tiers B and C don't find rooms: whatever was there is a
+                // piece, and lowering makes none.)
+                thunk_rooms: match self.rooms.found {
+                    None if hints.lenient => Some(false),
+                    found => found,
+                },
             }),
         })
     }
 
     /// Whether piece `k` is code.
-    fn is_code(&self, p: &Piece) -> bool {
+    pub(super) fn is_code(&self, p: &Piece) -> bool {
         p.module.is_some()
             && p.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0
             && self.outputs[usize::from(p.output)].characteristics & scn::MEM_EXECUTE != 0
@@ -1390,6 +1516,7 @@ impl<'data> Layout<'data> {
         first_label: u32,
         map: &'static RelocationMap,
         isa: &AnyIsa,
+        hints: &Hints<'_>,
     ) -> Result<(Contents, Vec<Label>, Vec<KindChoice>), RaiseError> {
         let p = &self.pieces[k];
         let held = self.held(p);
@@ -1447,6 +1574,7 @@ impl<'data> Layout<'data> {
                         kind: r.kind,
                         mapping,
                         addend: r.addend,
+                        certainty: r.certainty,
                     });
                 }
                 None => tables.push((offset, r, symbol, from)),
@@ -1454,7 +1582,25 @@ impl<'data> Layout<'data> {
         }
         if self.is_code(p) && tables.is_empty() {
             let section = SectionId(u32::try_from(k).unwrap_or(u32::MAX));
-            let raise = |data: &[(u32, u32)]| {
+            // (What tiers B and C found to be data in it.)
+            let known: Vec<(u32, u32)> = hints
+                .data
+                .iter()
+                .filter(|&&(from, to)| from < p.end() && to > p.rva)
+                .map(|&(from, to)| (from.max(p.rva) - p.rva, to.min(p.end()) - p.rva))
+                .collect();
+            let raise = |more: &[(u32, u32)]| {
+                let mut data = known.clone();
+                data.extend_from_slice(more);
+                data.sort_unstable();
+                let mut merged: Vec<(u32, u32)> = Vec::with_capacity(data.len());
+                for (from, to) in data {
+                    match merged.last_mut() {
+                        Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                        _ => merged.push((from, to)),
+                    }
+                }
+                let data = &merged[..];
                 code::raise(
                     isa,
                     &CodeSection {
@@ -1503,10 +1649,15 @@ impl<'data> Layout<'data> {
                         raised = again;
                     }
                 }
-                if let Some(&at) = raised.outside.first() {
-                    return Err(image_error(p.rva + at, ImageProblem::PcRelativeUnaccounted));
+                match raised.outside.first() {
+                    Some(&at) if !hints.lenient => {
+                        return Err(image_error(p.rva + at, ImageProblem::PcRelativeUnaccounted));
+                    }
+                    Some(_) => {}
+                    None => {
+                        return Ok((Contents::Code(raised.code), raised.anchors, raised.choices));
+                    }
                 }
-                return Ok((Contents::Code(raised.code), raised.anchors, raised.choices));
             }
         }
         // Data: each field zeroed, its reference holding the addend.
@@ -1540,7 +1691,7 @@ impl<'data> Layout<'data> {
                     addend: r.addend.wrapping_add(bias(field, m)),
                     relation: m.relation,
                     part: m.part,
-                    certainty: Certainty::Certain,
+                    certainty: r.certainty,
                 },
             });
         }
@@ -1560,7 +1711,7 @@ impl<'data> Layout<'data> {
                     addend: r.addend,
                     relation,
                     part: Part::Whole,
-                    certainty: Certainty::Certain,
+                    certainty: r.certainty,
                 },
             });
         }
@@ -1665,7 +1816,7 @@ const GUARD_TABLES: [(Field, Field, SortedTable); 4] = [
 /// and `entries` (its symbols but data's): through each word that falls through, and
 /// each direct branch's target in the code. A word reached only through
 /// an indirect branch (a jump table's case) isn't.
-fn arm64_reached(code: &[u8], entries: &[u32]) -> Vec<bool> {
+pub(super) fn arm64_reached(code: &[u8], entries: &[u32]) -> Vec<bool> {
     let words: Vec<u32> = code
         .as_chunks::<4>()
         .0
@@ -1718,7 +1869,7 @@ fn arm64_reached(code: &[u8], entries: &[u32]) -> Vec<bool> {
 /// The bytes ARM64 literal loads (`LDR` and `LDRSW` (literal), to a
 /// general or a SIMD register) in `code` read: each one's offset range,
 /// for every word that decodes as one.
-fn literal_loads(code: &[u8]) -> Vec<(u32, u32)> {
+pub(super) fn literal_loads(code: &[u8]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for (k, w) in code.as_chunks::<4>().0.iter().enumerate() {
         let word = u32::from_le_bytes(*w);

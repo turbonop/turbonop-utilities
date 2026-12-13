@@ -1278,6 +1278,19 @@ pub(crate) fn image_raise(data: &[u8], _: &crate::Scratch) {
     let _ = turbonop_raise::pe::lower(&module);
 }
 
+/// Images raised from the image alone (tier C): references inferred,
+/// unprovable data pinned. Never a panic; and one that raises lowers, or
+/// says why.
+pub(crate) fn image_infer(data: &[u8], _: &crate::Scratch) {
+    let Ok(inference) = turbonop_raise::pe::infer(data, None) else {
+        return;
+    };
+    let Ok(module) = turbonop_raise::pe::raise_inferred(data, &inference) else {
+        return;
+    };
+    let _ = turbonop_raise::pe::lower(&module);
+}
+
 /// The editable PE image: written back unchanged, the same bytes; laid
 /// out afresh, read back, written the same again, and laid out again
 /// unchanged.

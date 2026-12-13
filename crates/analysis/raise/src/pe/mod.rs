@@ -36,6 +36,7 @@
 
 mod debug;
 mod functions;
+mod infer;
 mod lower;
 mod pdb;
 mod raise;
@@ -44,17 +45,21 @@ mod value;
 
 pub use debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
 pub use functions::{ImageFunctions, LoweredFunctions, ModuleDebug, read_modules};
+pub use infer::{
+    Confidence, Inference, Inferred, Score, ScoreLine, Source, Tier, infer, inferred_references,
+    raise_inferred, score,
+};
 pub use lower::{LabelPlace, Lowered, Relocation, SortedPiece, lower, lower_pieces};
 pub use pdb::{
     FixupCounts, FixupError, PdbError, WithPdb, address_map, fixups, identify, with_pdb,
     with_pdb_functions,
 };
-pub use raise::raise;
+pub use raise::{raise, references};
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
-use turbonop_isa::Reference;
+use turbonop_isa::{Certainty, Reference, Relation};
 use turbonop_pe_image::model;
 
 pub use crate::code::KindChoice;
@@ -204,4 +209,28 @@ pub enum SymbolKind {
     },
     /// The image's base (`__ImageBase`): RVA 0, the headers.
     ImageBase,
+}
+
+/// A reference an image's raise found, before its module is made: from a
+/// record (the FIXUP stream's, or one inferred in its form) or from a table
+/// the format defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageReference {
+    /// Its field's RVA.
+    pub site: u32,
+    /// Its field's size.
+    pub width: u32,
+    /// The RVA of what it names, without the addend.
+    pub target: u32,
+    /// Its addend, as an object's bytes would hold it.
+    pub addend: i64,
+    /// Its record's COFF relocation type; 0 for a table's.
+    pub kind: u16,
+    /// Its relation.
+    pub relation: Relation,
+    /// Whether it was inferred.
+    pub certainty: Certainty,
+    /// Whether it is a table's the raise read itself (exports, resources,
+    /// the debug directory, the guard tables), not a record's.
+    pub table: bool,
 }

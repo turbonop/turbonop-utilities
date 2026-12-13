@@ -2194,6 +2194,12 @@ pub const TARGETS: &[Target] = &[
         run: models::image_raise,
     },
     Target {
+        name: "image-infer",
+        about: "x64 and ARM64 images raised without a FIXUP stream or a PDB (tier C: references inferred, data pinned), and lowered",
+        seeds: is_pe,
+        run: models::image_infer,
+    },
+    Target {
         name: "raise",
         about: "COFF objects raised into turbonop-raise's module, and lowered back the same",
         seeds: is_coff_or_archive,

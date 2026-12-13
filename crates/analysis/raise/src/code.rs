@@ -46,6 +46,9 @@ pub(crate) struct Located {
     pub mapping: &'static Mapping,
     /// Its addend, as the bytes hold it.
     pub addend: i64,
+    /// Whether a relocation said so, or it was inferred (an image raised
+    /// without its FIXUP stream).
+    pub certainty: Certainty,
 }
 
 impl Located {
@@ -242,7 +245,7 @@ impl Symbolizer for Symbols<'_> {
             addend,
             relation: m.relation,
             part: m.part,
-            certainty: Certainty::Certain,
+            certainty: r.certainty,
         })
     }
 
@@ -567,7 +570,7 @@ impl<I: AnyEncode> Builder<'_, '_, I> {
                     addend: r.addend.wrapping_add(bias(field, m)),
                     relation: m.relation,
                     part: m.part,
-                    certainty: Certainty::Certain,
+                    certainty: r.certainty,
                 },
             });
             if !matches!(field, DataField::Instruction(_))

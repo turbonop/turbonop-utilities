@@ -250,8 +250,7 @@ relocations are the original's, every absolute address was found.
 
 The image layout is our own, in `turbonop-raise`. It uses nothing from
 turbonop-link. The leaf pieces it needs (base relocation blocks, the
-checksum) are small and are written again in `turbonop-pe-image`
-(proposed); turbonop-link may adopt them later only if that costs it
+checksum) are small and are written again in `turbonop-pe-image`; turbonop-link may adopt them later only if that costs it
 nothing, measured.
 
 ## The PDB
@@ -260,7 +259,7 @@ The PDB must describe the new layout, so that debuggers, dbghelp, and
 our own tools see lines, locals, inline frames, and stacks at the moved
 addresses. Two ways:
 
-- **Rewrite** (proposed). Every stream with an address in it is rebuilt
+- **Rewrite** (decided). Every stream with an address in it is rebuilt
   over a `CodeMap` from old addresses to new ones, given by the labels:
   - module streams: symbols through `turbonop_codeview::rebuild_symbols`
     (8.4), and their C13 lines;
@@ -274,7 +273,7 @@ addresses. Two ways:
   unchanged and carried over. `turbonop-pdb-write`'s `msf::Update`
   writes only the streams that changed. This is the same regeneration
   as objects, so it is tested the same way.
-- **OMAP.** Keep the PDB as it is, and add the `OMAP_TO_SRC` and
+- **OMAP** (decided against). Keep the PDB as it is, and add the `OMAP_TO_SRC` and
   `OMAP_FROM_SRC` streams and the original section headers. It is
   small and fast, and dbghelp and WinDbg apply it. But our own reader,
   symbolizer, and debugger don't (nothing here applies OMAP today), a
@@ -369,7 +368,7 @@ the layout already allows.
 
 ## Decisions
 
-Decided (2026-12-12):
+Decided (2026-12-12), all of them:
 
 1. **v1 is tier A:** images raise from the FIXUP stream and the PDB,
    every reference certain. Tiers B and C come after, scored against
@@ -387,10 +386,11 @@ Decided (2026-12-12):
    changed, an image that was signed.
 7. **Order after x64:** ARM64, then x86, then ARM64EC and ARM64X.
 
-Still open:
-
-3. **The PDB is rewritten,** not given OMAP; OMAP may come later as an
-   option. *Proposed: rewrite.*
+3. **The PDB is rewritten, never given OMAP.** The lowered PDB is clean:
+   every stream says the new layout.
 4. **The editable PE image lives in `turbonop-pe-image`,** and lowering's
-   layout in `turbonop-raise`, sharing no code with turbonop-link.
-   *Proposed: yes.*
+   layout in `turbonop-raise`, sharing no code with turbonop-link, for
+   now. Consolidating the linker and the lowerer is for later, once
+   images work.
+
+The plan (8.6.0–8.6.7) is approved.

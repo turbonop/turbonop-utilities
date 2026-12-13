@@ -2632,7 +2632,7 @@ impl Prepared<'_, '_> {
             for (q, b) in dst[r.len()..].iter_mut().enumerate() {
                 *b = 0xF0 + u8::try_from(pad - q).expect("small");
             }
-            let len = u16::try_from(n - 2).expect("a record under 64 KB");
+            let len = u16::try_from(n - 2).expect("a length its source's record could have");
             dst[..2].copy_from_slice(&len.to_le_bytes());
             let kind = u16::from_le_bytes([r[2], r[3]]);
             refs.clear();
@@ -2672,7 +2672,7 @@ impl Prepared<'_, '_> {
                     }
                     _ => record(p).len(),
                 };
-                u32::try_from(len.next_multiple_of(4)).expect("small")
+                crate::n32(padded(len))
             });
             let mut offsets = Vec::with_capacity(sizes.len());
             let mut total = 0u32;
@@ -2835,6 +2835,18 @@ impl Prepared<'_, '_> {
             known: known_counts,
             tags,
         }
+    }
+}
+
+/// How many bytes a record of `len` bytes takes in a stream: padded to a
+/// multiple of 4, but for the longest a record can be (its length 0xFFFF),
+/// whose padded length its 16 bits couldn't say: as it is.
+fn padded(len: usize) -> usize {
+    const LONGEST: usize = 2 + u16::MAX as usize;
+    if len == LONGEST {
+        len
+    } else {
+        len.next_multiple_of(4)
     }
 }
 

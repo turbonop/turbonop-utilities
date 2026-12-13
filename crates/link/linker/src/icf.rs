@@ -178,14 +178,6 @@ fn is_bookkeeping(name: &[u8]) -> bool {
         )
 }
 
-/// Whether an object is a compiler's (C or C++, by its `@comp.id`, or one
-/// that doesn't say: LLVM's), not an assembler's (MASM's).
-pub(crate) fn is_compiled(object: &crate::object::Object) -> bool {
-    object
-        .comp_id
-        .is_none_or(|id| (0x104..=0x109).contains(&(id >> 16)))
-}
-
 /// Whether file `f`'s section `s` is one `/OPT:ICF` may fold (if it is in
 /// the image): a read-only COMDAT of code, unwind data or a vtable, or a
 /// read-only section associated with one. (The PDB's section contributions
@@ -197,7 +189,7 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
     let Some(sec) = object.sections.get(s) else {
         return false;
     };
-    let Some((selection, _)) = sec.comdat else {
+    let Some(selection) = sec.comdat else {
         return false;
     };
     // An assembler's code folds too (x86's libvcruntime memmove.obj into
@@ -323,14 +315,14 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             // the allocator shim's `ret`, which has none).
             if with_debug
                 && sec.name(object).starts_with(b".debug$")
-                && let Some((Selection::Associative(parent), _)) = sec.comdat
+                && let Some(Selection::Associative(parent)) = sec.comdat
             {
                 debug.push(parent);
             }
             if !live[f][s] {
                 continue;
             }
-            let Some((selection, _)) = sec.comdat else {
+            let Some(selection) = sec.comdat else {
                 continue;
             };
             let c = sec.characteristics;

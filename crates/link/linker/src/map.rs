@@ -375,14 +375,12 @@ impl Image<'_> {
             let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
                 return false;
             };
-            matches!(
-                object.sections[s as usize].comdat,
-                Some((Selection::Any, _))
-            ) && object
-                .comdat_leaders
-                .get(s as usize)
-                .and_then(|&k| object.symbols.get(k as usize))
-                .is_some_and(crate::object::Symbol::is_external)
+            matches!(object.sections[s as usize].comdat, Some(Selection::Any))
+                && object
+                    .comdat_leaders
+                    .get(s as usize)
+                    .and_then(|&k| object.symbols.get(k as usize))
+                    .is_some_and(crate::object::Symbol::is_external)
         };
         let chunk_of = |f: u32, s: u32| self.chunk_of(f, s);
         let names_rva = self.names_rva();
@@ -726,7 +724,7 @@ impl Image<'_> {
                 // copy of won: its guard section is associated with it.
                 // One whose function /OPT:REF dropped is listed.)
                 let lost = match object.sections.get(section as usize).and_then(|x| x.comdat) {
-                    Some((Selection::Associative(parent), _)) => object
+                    Some(Selection::Associative(parent)) => object
                         .comdat_leaders
                         .get(parent as usize)
                         .and_then(|&k| globals.get(k as usize))
@@ -1091,7 +1089,7 @@ impl Image<'_> {
             return None;
         };
         let sec = object.sections.get(s as usize)?;
-        let Some((Selection::Associative(parent), _)) = sec.comdat else {
+        let Some(Selection::Associative(parent)) = sec.comdat else {
             return None;
         };
         let (lf, lp) = self.l.folded.get(f, parent)?;
@@ -1101,7 +1099,7 @@ impl Image<'_> {
                     .filter(|&k| {
                         let x = &object.sections[k as usize];
                         x.name(object) == name
-                            && matches!(x.comdat, Some((Selection::Associative(p), _)) if p == parent)
+                            && matches!(x.comdat, Some(Selection::Associative(p)) if p == parent)
                     })
                     .collect(),
                 FileKind::Import { .. } => Vec::new(),

@@ -8,6 +8,7 @@
 use crate::ilk::{Ilk, kind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use turbonop_codeview::types::leaf;
 use turbonop_pdb_write::dbi::ModuleFiles;
@@ -58,7 +59,7 @@ pub fn image_pdb_name(r: &Resolved, pdb: &Path) -> Vec<u8> {
 /// `.debug$S` not a COMDAT's, or one whose COMDAT is in the image.
 fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool {
     match object.sections[s].comdat {
-        Some((Selection::Associative(parent), _)) => placed(parent as usize),
+        Some(Selection::Associative(parent)) => placed(parent as usize),
         Some(_) => false,
         None => true,
     }
@@ -1724,20 +1725,17 @@ pub fn types_of(
     }
 }
 
-/// Each input section's contents' CRC, as link.exe gives its section
+/// Each input section's data CRC, as link.exe gives its section
 /// contribution (`inputs`: (file, section), the file `u32::MAX` for what the
 /// linker makes, whose CRC is 0), on every core.
 ///
-/// Without `/OPT:ICF`, the PDB's CRC-32 of the section's bytes as the object
-/// has them (before relocation; [`turbonop_core::crc32::update`] from 0, no
-/// inversion; uninitialized data's 0), but 0 for an assembler's object
-/// (MASM's: libcmt's chkstk.obj). With it, what ICF hashed instead:
-/// the object's own checksum of the section (the low half of its `.chks64`
-/// entry: the first 8 bytes of the contents' SHA-256, which MSVC writes),
-/// else, for a section ICF may fold (but a function's associated data
-/// other than its unwind data: LLVM's exception tables), the first 4 bytes
-/// of the contents' SHA-256, and 0 for the rest (link.exe hashes nothing
-/// else).
+/// Without `/OPT:ICF`, the checksum its object gives it ([`data_crc`]).
+/// With it, what ICF hashed instead: the object's own checksum of the
+/// section (the low half of its `.chks64` entry: the first 8 bytes of the
+/// contents' SHA-256, which MSVC writes), else, for a section ICF may fold
+/// (but a function's associated data other than its unwind data: LLVM's
+/// exception tables), the first 4 bytes of the contents' SHA-256, and 0 for
+/// the rest (link.exe hashes nothing else).
 fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
     let icf = r.config.icf();
     // (Each object's `.chks64` section, if it has one: found once.)
@@ -1761,12 +1759,7 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
             return 0;
         };
         if !icf {
-            // (An assembler's object: none.)
-            return if crate::icf::is_compiled(object) {
-                turbonop_core::crc32::update(0, sec.data(object))
-            } else {
-                0
-            };
+            return data_crc(sec);
         }
         if let Some(Some(c)) = checksums.get(f as usize) {
             let at = 8 * s as usize;
@@ -1776,7 +1769,7 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         }
         // (Not a function's other associated data, its exception tables in
         // .rdata: only its code and unwind data.)
-        let associated_data = matches!(sec.comdat, Some((Selection::Associative(_), _)))
+        let associated_data = matches!(sec.comdat, Some(Selection::Associative(_)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
             && !sec.name(object).starts_with(b".xdata");
         if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
@@ -1786,6 +1779,19 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         }
         0
     })
+}
+
+/// A section's data CRC in a PDB without `/OPT:ICF`, as link.exe has it: the
+/// checksum in the section's definition, whatever its contents are. (The
+/// PDB's own CRC-32 of them where a compiler made it, but for the padding
+/// after a structure: MSVC's RTTI. MASM gives none, 0.) None for
+/// uninitialized data.
+fn data_crc(sec: &crate::object::Section) -> u32 {
+    if sec.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+        sec.checksum
+    } else {
+        0
+    }
 }
 
 /// A `/NATVIS` file, read: its name as given, its full path, its bytes.
@@ -2029,16 +2035,37 @@ fn previous_identity(path: &Path) -> Option<([u8; 16], u32)> {
     Some((info.guid(), info.age()))
 }
 
+/// Whether `name` is a function override's (`memcpy_$fo$`) or its
+/// default's (`memcpy_$fo_default$`): link.exe lists neither in the PDB.
+fn is_override(name: &[u8]) -> bool {
+    name.ends_with(b"_$fo$") || name.ends_with(b"_$fo_default$")
+}
+
+/// The flags (`CV_PUBSYMFLAGS`) of a public whose symbol has type `ty`:
+/// whether it's a function's. (There's a flag for code too, which link.exe
+/// never sets.)
+pub fn public_flags(ty: u16) -> u32 {
+    function_flag(is_function_type(ty))
+}
+
+/// Whether a symbol's type is a function's.
+fn is_function_type(ty: u16) -> bool {
+    ty & 0xF0 == 0x20
+}
+
+fn function_flag(function: bool) -> u32 {
+    if function { 2 } else { 0 }
+}
+
 /// The publics: every external definition in the image (`files`: every
 /// file's number), the thunks, and the import address table's entries.
 fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -> Vec<Public> {
     // 7. Publics: every external definition in the image, the thunks,
     // and the import address table's entries.
-    let code_section = |seg: u16| {
-        l.sections
-            .get(usize::from(seg).wrapping_sub(1))
-            .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
-    };
+    // (Which globals an object's symbol says are functions, by its type: a
+    // label in an assembler's code isn't one, and link.exe gives it no
+    // flag, not that for code.)
+    let functions: Vec<AtomicBool> = r.globals.iter().map(|_| AtomicBool::new(false)).collect();
     // (Each file's, on every core, in the files' order.)
     let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(files, 16, |&f| {
         let file = &r.files[f];
@@ -2050,29 +2077,34 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                 ..
             } => {
                 for (i, s) in object.symbols.iter().enumerate() {
-                    let SymbolKind::Defined { section, value } = s.kind else {
-                        continue;
-                    };
                     let g = gl[i];
                     if g == crate::resolve::NONE {
                         continue;
                     }
+                    let function = is_function_type(s.ty);
+                    let SymbolKind::Defined { section, value } = s.kind else {
+                        if function
+                            && matches!(s.kind, SymbolKind::Common(_) | SymbolKind::Absolute(_))
+                        {
+                            functions[g as usize].store(true, Ordering::Relaxed);
+                        }
+                        continue;
+                    };
                     let mine = matches!(r.globals[g as usize].def, Def::Section { file, section: sec, value: v } if file as usize == f && sec == section && v == value);
                     if !mine {
                         continue;
                     }
+                    if function {
+                        functions[g as usize].store(true, Ordering::Relaxed);
+                    }
+                    if is_override(s.name(object)) {
+                        continue;
+                    }
                     let Some(rva) = image.rva_of(g) else { continue };
                     let (segment, offset) = image.section_offset(rva);
-                    let flags = if s.ty & 0xF0 == 0x20 {
-                        2
-                    } else if code_section(segment) {
-                        1
-                    } else {
-                        0
-                    };
                     publics.push(Public {
                         name: s.name(object).into(),
-                        flags,
+                        flags: function_flag(function),
                         segment,
                         offset,
                     });
@@ -2102,7 +2134,8 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
     }
     // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
     // at their targets'; absolute symbols, in the section after the last
-    // (as link.exe lists them: `__guard_flags`).
+    // (as link.exe lists them), an object's or the linker's own (the
+    // `/GUARD` tables' counts, and the addresses of those there aren't).
     let absolute = u16::try_from(l.sections.len() + 1).unwrap_or(u16::MAX);
     // link.exe's own absolute zero.
     let absolute_zero = r.config.symbol(b"__AbsoluteZero");
@@ -2118,6 +2151,12 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             offset: 0,
         });
     }
+    // (An alias is a function if what it names is.)
+    let is_function = |g: u32| {
+        let g = image.unaliased(g);
+        functions[g as usize].load(Ordering::Relaxed)
+            || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
+    };
     // (Each stretch of the globals' on every core, in order.)
     const STRETCH: usize = 1 << 16;
     let stretches: Vec<Vec<Public>> =
@@ -2125,51 +2164,34 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             let mut publics = Vec::new();
             let end = ((k + 1) * STRETCH).min(r.globals.len());
             for (g, global) in r.globals.iter().enumerate().take(end).skip(k * STRETCH) {
-                let g32 = crate::n32(g);
-                match global.def {
-                    Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) => {
-                        if let Some(rva) = image.rva_of(g32) {
-                            let (segment, offset) = image.section_offset(rva);
-                            let flags = if code_section(segment) { 2 } else { 0 };
-                            publics.push(Public {
-                                name: global.name.into(),
-                                flags,
-                                segment,
-                                offset,
-                            });
-                        }
+                let listed = match global.def {
+                    Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) | Def::Absolute(_) => {
+                        !is_override(global.name)
                     }
-                    Def::Absolute(v) => publics.push(Public {
-                        name: global.name.into(),
-                        flags: 0,
-                        segment: absolute,
-                        offset: u32::try_from(v).unwrap_or(u32::MAX),
-                    }),
-                    // (ARM64 has no volatile metadata: what refers to it, the load
-                    // configuration, finds an absolute 0, as link.exe lists it.)
-                    Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
-                        if global.referenced_by != crate::resolve::NONE
-                            && r.config.target_machine().is_arm64() =>
-                    {
-                        publics.push(Public {
-                            name: global.name.into(),
-                            flags: 0,
-                            segment: absolute,
-                            offset: 0,
-                        });
+                    Def::Synthetic(s) => {
+                        s != crate::resolve::Synthetic::ImageBase
+                            && global.referenced_by != crate::resolve::NONE
                     }
-                    Def::Synthetic(crate::resolve::Synthetic::Zero)
-                        if global.referenced_by != crate::resolve::NONE =>
-                    {
-                        publics.push(Public {
-                            name: global.name.into(),
-                            flags: 0,
-                            segment: absolute,
-                            offset: 0,
-                        });
-                    }
-                    _ => {}
+                    _ => false,
+                };
+                if !listed {
+                    continue;
                 }
+                let g = crate::n32(g);
+                let (segment, offset) = match (image.global_place(g).0, &global.def) {
+                    (crate::write::Target::Rva(rva), _) => image.section_offset(rva),
+                    // (Not an alias of one.)
+                    (crate::write::Target::Absolute(v), Def::Absolute(_) | Def::Synthetic(_)) => {
+                        (absolute, u32::try_from(v).unwrap_or(u32::MAX))
+                    }
+                    _ => continue,
+                };
+                publics.push(Public {
+                    name: global.name.into(),
+                    flags: function_flag(is_function(g)),
+                    segment,
+                    offset,
+                });
             }
             publics
         });
@@ -2193,30 +2215,34 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                 offset,
             });
         };
-        for (d, dll) in l.dlls.iter().enumerate() {
+        for (slot, &d) in l.directory_order.iter().enumerate() {
+            let dll = &l.dlls[d as usize];
             let stem = match dll.name.iter().rposition(|&b| b == b'.') {
                 Some(p) => &dll.name[..p],
                 None => dll.name,
             };
             push(
                 [b"__IMPORT_DESCRIPTOR_".as_slice(), stem].concat(),
-                dir.rva + 20 * crate::n32(d),
+                dir.rva + 20 * crate::n32(slot),
             );
             if let Some(iat) = l
                 .chunks
                 .iter()
-                .find(|c| c.kind == ChunkKind::ImportAddresses(crate::n32(d)))
+                .find(|c| c.kind == ChunkKind::ImportAddresses(d))
             {
                 push(
                     [b"\x7f".as_slice(), stem, b"_NULL_THUNK_DATA"].concat(),
-                    iat.rva + 8 * crate::n32(dll.imports.len()),
+                    iat.rva + l.pointer * crate::n32(dll.imports.len()),
                 );
             }
         }
-        push(
-            b"__NULL_IMPORT_DESCRIPTOR".to_vec(),
-            dir.rva + 20 * crate::n32(l.dlls.len()),
-        );
+        if let Some(null) = l
+            .chunks
+            .iter()
+            .find(|c| c.kind == ChunkKind::NullImportDescriptor)
+        {
+            push(b"__NULL_IMPORT_DESCRIPTOR".to_vec(), null.rva);
+        }
     }
     publics
 }
@@ -2501,7 +2527,7 @@ pub fn build(
                         if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
                             continue;
                         }
-                        let Some((Selection::Associative(parent), _)) = sec.comdat else {
+                        let Some(Selection::Associative(parent)) = sec.comdat else {
                             continue;
                         };
                         if !kept.get(parent as usize).copied().unwrap_or(false) {
@@ -3099,7 +3125,35 @@ pub fn build(
         })
         .unwrap_or(or)
     };
+    // (A table of pointers': initialized data, read and written, aligned to
+    // one.)
+    let pointers = if l.pointer == 8 {
+        0xC040_0040
+    } else {
+        0xC030_0040
+    };
     let module_or = |f: Option<usize>, or: u16| f.and_then(|f| module_of[f]).unwrap_or(or);
+    // (Characteristics with the alignment a piece was placed at: a guarded
+    // function's is raised to 16.)
+    let aligned = |characteristics: u32, align: u32| {
+        characteristics & !scn::ALIGN_MASK | (align.max(1).trailing_zeros() + 1) << 20
+    };
+    // (Not the base relocations, nor the function table's, which the linker
+    // sorts: link.exe lists neither.)
+    let is_contribution = |chunk: &crate::layout::Chunk| match chunk.kind {
+        ChunkKind::BaseRelocations => false,
+        ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+            FileKind::Object { object, .. } => {
+                l.pointer == 4
+                    || incremental
+                    || !object.sections[s as usize]
+                        .name(object)
+                        .starts_with(b".pdata")
+            }
+            FileKind::Import { .. } => false,
+        },
+        _ => true,
+    };
     // (Each chunk's pieces: offset in the chunk, size, module,
     // characteristics. Made on every core, by stretches of the chunks in
     // order, each chunk's section with it.)
@@ -3124,7 +3178,7 @@ pub fn build(
         for &(section, c) in &order[k * STRETCH..((k + 1) * STRETCH).min(order.len())] {
             let sec = &l.sections[usize::from(section) - 1];
             let chunk = &l.chunks[c as usize];
-            if chunk.size == 0 {
+            if chunk.size == 0 || !is_contribution(chunk) {
                 continue;
             }
             pieces.clear();
@@ -3137,9 +3191,29 @@ pub fn build(
                         0,
                         chunk.size,
                         module_of[f as usize].unwrap_or(0xFFFF),
-                        object.sections[s as usize].characteristics,
+                        aligned(object.sections[s as usize].characteristics, chunk.align),
                     ));
                 }
+                // (The export directory, as link.exe has it: no alignment.)
+                ChunkKind::Exports => pieces.push((
+                    0,
+                    chunk.size,
+                    crate::n16(linker_module),
+                    sec.characteristics,
+                )),
+                // (A common: a COMDAT of uninitialized data.)
+                ChunkKind::Common(_) => pieces.push((
+                    0,
+                    chunk.size,
+                    crate::n16(linker_module),
+                    aligned(
+                        scn::CNT_UNINITIALIZED_DATA
+                            | scn::LNK_COMDAT
+                            | scn::MEM_READ
+                            | scn::MEM_WRITE,
+                        chunk.align,
+                    ),
+                )),
                 ChunkKind::Thunk(f) => {
                     let d = l.import_slots.get(&f).map_or(0, |s| s.0 as usize);
                     pieces.push((0, chunk.size, import_module(d), 0x6010_1020));
@@ -3151,7 +3225,12 @@ pub fn build(
                     let d = d as usize;
                     let count = l.dlls.get(d).map_or(0, |dll| dll.imports.len());
                     for k in 0..count {
-                        pieces.push((crate::n32(8 * k), 8, import_module(d), 0xC040_1040));
+                        pieces.push((
+                            l.pointer * crate::n32(k),
+                            l.pointer,
+                            import_module(d),
+                            pointers | 0x1000,
+                        ));
                     }
                     let thunk = piece(d, 1);
                     let name: &[u8] = if matches!(chunk.kind, ChunkKind::ImportLookup(_)) {
@@ -3160,10 +3239,10 @@ pub fn build(
                         b".idata$5"
                     };
                     pieces.push((
-                        crate::n32(8 * count),
-                        8,
+                        l.pointer * crate::n32(count),
+                        l.pointer,
                         module_or(thunk, dll_module.get(d).copied().unwrap_or(0xFFFF)),
-                        object_chars(thunk, name, 0xC040_0040),
+                        object_chars(thunk, name, pointers),
                     ));
                 }
                 ChunkKind::ImportDirectory => {
@@ -3211,7 +3290,7 @@ pub fn build(
                     0,
                     chunk.size,
                     crate::n16(linker_module),
-                    sec.characteristics,
+                    aligned(sec.characteristics, chunk.align),
                 )),
             };
             made_pieces();
@@ -3533,9 +3612,12 @@ fn publics_delta(
 ) -> Result<PublicsChange, String> {
     let mut m = Vec::new();
     let mut a = Vec::new();
+    // (Names added that are no public's: known by their addresses alone.)
+    let mut unlisted = 0usize;
     for (name, &rva) in moved {
         let (segment, offset) = place_in(headers, rva)?;
         match added.get(name) {
+            Some(_) if is_override(name) => unlisted += 1,
             Some(&flags) => a.push(Public {
                 name: name.clone().into(),
                 flags,
@@ -3545,7 +3627,7 @@ fn publics_delta(
             None => m.push((name.clone(), segment, offset)),
         }
     }
-    if a.len() != added.len() {
+    if a.len() + unlisted != added.len() {
         return Err("an added public without an address".to_owned());
     }
     Ok(PublicsChange::Delta { moved: m, added: a })
@@ -3600,7 +3682,7 @@ fn publics_moved(
         Ok((crate::n16(i + 1), rva - sections[i].0))
     };
     let mut out = Vec::with_capacity(publics.address_map().len() + added.len());
-    for (name, &flags) in added {
+    for (name, &flags) in added.iter().filter(|(name, _)| !is_override(name)) {
         let rva = *moved
             .get(name)
             .ok_or("an added public without an address")?;
@@ -4173,24 +4255,6 @@ pub fn build_patch(
     // (Added sections' contributions: RVA, size, characteristics, module,
     // CRC.)
     let mut added_contribs: Vec<(u32, u32, u32, u16, u32)> = Vec::new();
-    // (The changed objects' sections' CRCs, on every core.)
-    let crcs: Vec<Vec<u32>> = turbonop_par::map_balanced(&files[..changed], 1, |file| {
-        let FileKind::Object { object, .. } = &file.kind else {
-            return Vec::new();
-        };
-        let compiled = crate::icf::is_compiled(object);
-        object
-            .sections
-            .iter()
-            .map(|sec| {
-                if compiled {
-                    turbonop_core::crc32::update(0, sec.data(object))
-                } else {
-                    0
-                }
-            })
-            .collect()
-    });
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     let mut added_modules = 0usize;
     // (A changed object that shares its module with another, as a full
@@ -4231,7 +4295,7 @@ pub fn build_patch(
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(p) = places[s] {
                 // (Added: a contribution of its own, after.)
-                let crc = crcs[f].get(s).copied().unwrap_or(0);
+                let crc = data_crc(&object.sections[s]);
                 if patcher.last.places.get(&ids[s]).is_none() {
                     added_contribs.push((p.rva, sec.size, sec.characteristics, m, crc));
                     continue;

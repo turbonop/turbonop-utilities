@@ -1566,7 +1566,7 @@ impl<'a> Image<'a> {
     }
 
     /// Global `g`, through aliases, to the global defined.
-    fn unaliased(&self, g: u32) -> u32 {
+    pub(crate) fn unaliased(&self, g: u32) -> u32 {
         let mut g = g;
         for _ in 0..64 {
             match self.r.globals[g as usize].def {

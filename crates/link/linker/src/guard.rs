@@ -171,9 +171,7 @@ pub fn tables(
             // its function (in the image, or folded into one that is), the
             // rest with the object.
             let wanted = match sec.comdat {
-                Some((Selection::Associative(parent), _)) => {
-                    chunk_of(crate::n32(f), parent) != u32::MAX
-                }
+                Some(Selection::Associative(parent)) => chunk_of(crate::n32(f), parent) != u32::MAX,
                 _ => kept.get(s).copied().unwrap_or(false),
             };
             if !wanted {
@@ -306,6 +304,17 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
             functions.contains(&g) || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
         })
         .collect()
+}
+
+/// Whether the image is "instrumented": an object was compiled with
+/// `/guard:cf`, or the image has exports (link.exe's own object of them,
+/// the `.exp`, says it was).
+pub fn instrumented(config: &crate::config::Config, files: &[crate::resolve::File]) -> bool {
+    !config.exports.is_empty()
+        || config.def.is_some()
+        || files
+            .iter()
+            .any(|f| matches!(&f.kind, FileKind::Object { object, .. } if guarded(object)))
 }
 
 /// Whether an object was compiled with `/guard:cf` (`@feat.00`'s 0x800).
@@ -476,12 +485,7 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if !r.config.guard_longjmp {
         f &= !0x0001_0000;
     }
-    // (Instrumented only if an object was compiled with /guard:cf.)
-    if !r
-        .files
-        .iter()
-        .any(|f| matches!(&f.kind, FileKind::Object { object, .. } if guarded(object)))
-    {
+    if !instrumented(&r.config, &r.files) {
         f &= !0x100;
     }
     if r.config.guard_ehcont {

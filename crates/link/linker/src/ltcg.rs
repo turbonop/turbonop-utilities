@@ -443,7 +443,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         }
         let fi = crate::n32(f);
         for (s, sec) in object.sections.iter().enumerate() {
-            if let Some((Selection::Associative(parent), _)) = sec.comdat {
+            if let Some(Selection::Associative(parent)) = sec.comdat {
                 children
                     .entry((fi, parent))
                     .or_default()

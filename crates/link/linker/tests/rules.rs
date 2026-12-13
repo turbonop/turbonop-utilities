@@ -6357,10 +6357,20 @@ fn contribution_crcs(pdb: &Path) -> Vec<(u32, u32)> {
     out
 }
 
+/// `object` ([`coff`]'s) with its first sections' definitions' checksums.
+fn with_checksums(mut object: Vec<u8>, checksums: &[u32]) -> Vec<u8> {
+    let symbols = u32_at(&object, 8) as usize;
+    for (i, checksum) in checksums.iter().enumerate() {
+        // (Each section's symbol, then its definition: two records.)
+        let at = symbols + 18 * (2 * i + 1) + 8;
+        object[at..at + 4].copy_from_slice(&checksum.to_le_bytes());
+    }
+    object
+}
+
 /// Section contributions' data CRCs, as link.exe 14.52 writes them.
-/// Without /OPT:ICF: the PDB's CRC-32 (from 0, no inversion) of each input
-/// section's bytes as its object has them, but 0 for an assembler's object
-/// (`@comp.id` MASM's). With /OPT:ICF, what ICF hashed: the object's own
+/// Without /OPT:ICF: the checksum each input section's definition gives,
+/// whatever its bytes are (an assembler's gives 0). With /OPT:ICF, what ICF hashed: the object's own
 /// `.chks64` entry's low half if it has one, else for code and unwind data
 /// that may fold the first four bytes of their SHA-256, and 0 for the rest
 /// (a function's exception table among them).
@@ -6386,9 +6396,10 @@ fn contribution_crcs_are_link_exes() {
     table.comdat = Some((5, 1));
     let constant = section(".rdata", rdata, 20, 3);
     let main = [text, unwind, table, constant];
+    let main_sums = [0x1111_0000, 0x1222_0000, 0x1333_0000, 0x1444_0000];
     std::fs::write(
         dir.join("main.obj"),
-        coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        with_checksums(coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]), &main_sums),
     )
     .unwrap();
     // A compiler's object with its checksums (.chks64: each section's 8
@@ -6404,7 +6415,10 @@ fn contribution_crcs_are_link_exes() {
         .collect();
     std::fs::write(
         dir.join("checked.obj"),
-        coff(&checked, &[Symbol("helper", 0, 1, 0x20, 2)]),
+        with_checksums(
+            coff(&checked, &[Symbol("helper", 0, 1, 0x20, 2)]),
+            &[0x2111_0000, 0x2222_0000],
+        ),
     )
     .unwrap();
     // An assembler's (MASM 14's @comp.id).
@@ -6420,7 +6434,6 @@ fn contribution_crcs_are_link_exes() {
         ),
     )
     .unwrap();
-    let crc = |s: &Section| turbonop_core::crc32::update(0, &s.data);
     let sha = |s: &Section| {
         use sha2::Digest;
         let h = sha2::Sha256::digest(&s.data);
@@ -6445,12 +6458,12 @@ fn contribution_crcs_are_link_exes() {
         contribution_crcs(&dir.join("out.pdb"))
     };
     let mut want = vec![
-        (16, crc(&main[0])),
-        (12, crc(&main[1])),
-        (28, crc(&main[2])),
-        (20, crc(&main[3])),
-        (24, crc(&checked[0])),
-        (36, crc(&checked[1])),
+        (16, main_sums[0]),
+        (12, main_sums[1]),
+        (28, main_sums[2]),
+        (20, main_sums[3]),
+        (24, 0x2111_0000),
+        (36, 0x2222_0000),
         (40, 0),
     ];
     want.sort_unstable();
@@ -6730,8 +6743,8 @@ fn an_incremental_links_import_directory_ends_with_its_null_entry() {
 }
 
 /// An incremental link's contributions carry their sections' CRCs as a
-/// full link's do (an incremental link folds nothing: the CRC-32 of each
-/// one's bytes), and a patch relink works out a changed section's afresh.
+/// full link's do (an incremental link folds nothing: the checksum each
+/// one's definition gives), and a patch relink has a changed section's.
 #[test]
 fn a_patch_relinks_contribution_crcs() {
     let dir = scratch("crcs-patch");
@@ -6761,7 +6774,10 @@ fn a_patch_relinks_contribution_crcs() {
         let d = [data(seed)];
         std::fs::write(
             dir.join("data.obj"),
-            coff(&d, &[Symbol("table", 0, 1, 0, 2)]),
+            with_checksums(
+                coff(&d, &[Symbol("table", 0, 1, 0, 2)]),
+                &[0x5000_0000 | u32::from(seed)],
+            ),
         )
         .unwrap();
         // (Each link in a process of its own: a link's inputs stay mapped
@@ -6784,7 +6800,7 @@ fn a_patch_relinks_contribution_crcs() {
             "a patch relink: {said}"
         );
         let crcs = contribution_crcs(&dir.join("out.pdb"));
-        let want = (44, turbonop_core::crc32::update(0, &d[0].data));
+        let want = (44, 0x5000_0000 | u32::from(seed));
         assert!(crcs.contains(&want), "{want:x?} in {crcs:x?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -10318,4 +10334,321 @@ fn the_entry_point_is_link_exes() {
     assert_eq!(ends(&["/SUBSYSTEM:NATIVE", "/DLL"]).0, []);
     assert_eq!(ends(&["/SUBSYSTEM:BOOT_APPLICATION", "/DLL"]).0, []);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Commons as link.exe 14.52 places them: by the first object that
+/// declares each, though a later one's is larger, and each object's from
+/// its last symbol to its first.
+#[test]
+fn commons_are_in_link_exes_order() {
+    let dir = scratch("commons-order");
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 32],
+        relocations: (0..4).map(|k| (8 * k, 5 + k, 1)).collect(),
+        comdat: None,
+    };
+    let common = |name, size| Symbol(name, size, 0, 0, 2);
+    write_all(
+        &dir,
+        &[
+            (
+                "first.obj",
+                coff(
+                    &[code(&[0xC3], &[], false), data],
+                    &[
+                        Symbol("main", 0, 1, 0x20, 2),
+                        common("b", 8),
+                        common("d", 8),
+                        common("a", 8),
+                        common("c", 0),
+                    ],
+                ),
+            ),
+            (
+                "second.obj",
+                coff(
+                    &[code(&[0xC3], &[], false)],
+                    &[common("c", 8), common("b", 16), common("a", 4)],
+                ),
+            ),
+        ],
+    );
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "first.obj",
+            "second.obj",
+        ],
+    )
+    .expect("links");
+    let data = sections(&image)
+        .into_iter()
+        .find(|s| s.0 == ".data")
+        .expect(".data");
+    let mut places: Vec<(u64, &str)> = ["b", "d", "a", "c"]
+        .into_iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let at = at_rva(&image, data.2 + 8 * n32(k), 8);
+            (u64::from_le_bytes(at.try_into().unwrap()), name)
+        })
+        .collect();
+    places.sort_unstable();
+    let order: Vec<&str> = places.iter().map(|p| p.1).collect();
+    // (c is the second object's: the first only refers to it.)
+    assert_eq!(order, ["a", "d", "b", "c"]);
+    assert_eq!(places[3].0 - places[2].0, 16, "b's larger size");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `__guard_flags` without `/GUARD:CF` says "instrumented" (0x100) of an
+/// image with exports, though no object was compiled for it: link.exe's
+/// own object of them, the `.exp`, says it was.
+#[test]
+fn an_image_with_exports_is_instrumented() {
+    let dir = scratch("exports-instrumented");
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 8],
+        relocations: vec![(0, 5, 1)],
+        comdat: None,
+    };
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(
+            &[code(&[0xC3], &[], false), data],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("__guard_flags", 0, 0, 0, 2),
+            ],
+        ),
+    )
+    .unwrap();
+    for (option, flags) in [("/EXPORT:main", 0x100), ("/OPT:REF", 0)] {
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "main.obj",
+                option,
+            ],
+        )
+        .expect("links");
+        let data = sections(&image).into_iter().find(|s| s.0 == ".data");
+        let at = data.expect(".data").2;
+        assert_eq!(u32_at(at_rva(&image, at, 4), 0), flags, "{option}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDB's publics: each one's name, section, offset and flags, by name.
+fn publics_of(path: &Path) -> Vec<(String, u16, u32, u32)> {
+    let data = std::fs::read(path).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let records = pdb.symbol_records();
+    let mut out = Vec::new();
+    for record in turbonop_codeview::symbols::SymbolIter::new(records, 0) {
+        if let Ok(turbonop_codeview::symbols::Symbol::Public {
+            flags,
+            offset,
+            segment,
+            name,
+        }) = record.parse()
+        {
+            let name = String::from_utf8_lossy(name).into_owned();
+            out.push((name, segment, offset, flags));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The PDB's publics as link.exe 14.52 lists them: a function's flag by its
+/// symbol's type alone (a label in code has none, nor an alias of one), a
+/// common's and an absolute symbol's too; no function override's name or
+/// its default's; what the linker defines, where it is.
+#[test]
+fn publics_are_link_exes() {
+    let dir = scratch("publics");
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 32],
+        relocations: vec![(0, 6, 1), (8, 7, 1), (16, 8, 1), (24, 9, 1)],
+        comdat: None,
+    };
+    let directives = Section {
+        name: ".drectve",
+        characteristics: 0x0010_0A00,
+        data: b" /ALTERNATENAME:to_code=main /ALTERNATENAME:to_label=label".to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(
+            &[code(&[0xC3; 32], &[], false), data, directives],
+            &[
+                Symbol("to_code", 0, 0, 0, 2),
+                Symbol("to_label", 0, 0, 0x20, 2),
+                Symbol("__guard_flags", 0, 0, 0, 2),
+                Symbol("__guard_fids_table", 0, 0, 0, 2),
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("label", 8, 1, 0, 2),
+                Symbol("f_$fo_default$", 12, 1, 0x20, 2),
+                Symbol("g$fo_default$", 13, 1, 0x20, 2),
+                Symbol("absolute", 0x1234, -1, 0, 2),
+                Symbol("absolute_function", 0x77, -1, 0x20, 2),
+                Symbol("common_function", 16, 0, 0x20, 2),
+            ],
+        ),
+    )
+    .unwrap();
+    run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+            "main.obj",
+        ],
+    )
+    .expect("links");
+    let publics = publics_of(&dir.join("out.pdb"));
+    let absolute = publics
+        .iter()
+        .find(|p| p.0 == "absolute")
+        .expect("absolute")
+        .1;
+    let of = |name: &str, segment, offset, flags| (name.to_owned(), segment, offset, flags);
+    assert_eq!(
+        publics,
+        [
+            of("__guard_fids_table", absolute, 0, 0),
+            of("__guard_flags", absolute, 0, 0),
+            of("absolute", absolute, 0x1234, 0),
+            of("absolute_function", absolute, 0x77, 2),
+            of("common_function", 3, 0x20, 2),
+            of("g$fo_default$", 1, 13, 2),
+            of("label", 1, 8, 0),
+            of("main", 1, 0, 2),
+            of("to_code", 1, 0, 2),
+            of("to_label", 1, 8, 0),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The import tables in the PDB are where they are in the image: an x86
+/// address table's entries and its end (`\x7f<dll>_NULL_THUNK_DATA`) are 4
+/// bytes each, and each `__IMPORT_DESCRIPTOR_<dll>` is that DLL's entry in
+/// the directory. Nor are the base relocations a contribution.
+#[test]
+fn import_tables_in_the_pdb_are_the_images() {
+    for (machine, pointer) in [(0x14Cu16, 4u32), (0x8664, 8)] {
+        let dir = scratch(&format!("import-publics-{machine:x}"));
+        let x86 = machine == 0x14C;
+        let kind = if x86 { 6 } else { 1 };
+        let names: [&'static str; 3] = if x86 {
+            ["__imp__one", "__imp__two", "__imp__three"]
+        } else {
+            ["__imp_one", "__imp_two", "__imp_three"]
+        };
+        let data = Section {
+            name: ".data",
+            characteristics: 0xC030_0040,
+            data: vec![0; 24],
+            relocations: (0..3).map(|k| (8 * k, 5 + k, kind)).collect(),
+            comdat: None,
+        };
+        let main = coff_for(
+            machine,
+            &[code(&[0xC3], &[], false), data],
+            &[
+                Symbol(if x86 { "_main" } else { "main" }, 0, 1, 0x20, 2),
+                Symbol(names[0], 0, 0, 0, 2),
+                Symbol(names[1], 0, 0, 0, 2),
+                Symbol(names[2], 0, 0, 0, 2),
+            ],
+        );
+        let symbol = |name: &str| {
+            if x86 {
+                format!("_{name}")
+            } else {
+                name.to_owned()
+            }
+        };
+        write_all(
+            &dir,
+            &[
+                ("main.obj", main),
+                // (zz.dll's first, so first in the directory.)
+                ("one.obj", import_for(machine, "zz.dll", &symbol("one"), 0)),
+                ("two.obj", import_for(machine, "aa.dll", &symbol("two"), 0)),
+                (
+                    "three.obj",
+                    import_for(machine, "aa.dll", &symbol("three"), 0),
+                ),
+            ],
+        );
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DEBUG",
+                "main.obj",
+                "one.obj",
+                "two.obj",
+                "three.obj",
+            ],
+        )
+        .expect("links");
+        let sections = sections(&image);
+        let publics = publics_of(&dir.join("out.pdb"));
+        let rva = |name: &str| {
+            let p = publics.iter().find(|p| p.0 == name).expect(name);
+            sections[usize::from(p.1) - 1].2 + p.2
+        };
+        for (dll, imports) in [("zz", 1), ("aa", 2)] {
+            let entry = rva(&format!("__IMPORT_DESCRIPTOR_{dll}"));
+            let entry = at_rva(&image, entry, 20);
+            let name = at_rva(&image, u32_at(entry, 12), 7);
+            assert_eq!(name, format!("{dll}.dll\0").as_bytes());
+            let end = rva(&format!("\x7f{dll}_NULL_THUNK_DATA"));
+            assert_eq!(end, u32_at(entry, 16) + pointer * imports, "{dll}");
+        }
+        assert_eq!(at_rva(&image, rva("__NULL_IMPORT_DESCRIPTOR"), 20), [0; 20]);
+        // The contributions: three entries in each table, and their ends.
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let contributions = pdb.dbi().unwrap().section_contribs().unwrap();
+        let align = if pointer == 8 {
+            0x0040_0000
+        } else {
+            0x0030_0000
+        };
+        let entries = contributions
+            .iter()
+            .filter(|c| c.characteristics.get() == 0xC000_1040 | align)
+            .filter(|c| c.size.get() == pointer.cast_signed());
+        assert_eq!(entries.count(), 6);
+        let relocated = sections.iter().position(|s| s.0 == ".reloc").unwrap() + 1;
+        assert!(
+            contributions
+                .iter()
+                .all(|c| usize::from(c.section.get()) != relocated)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

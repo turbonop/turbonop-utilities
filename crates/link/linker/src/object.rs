@@ -148,8 +148,11 @@ pub struct Section {
     pub size: u32,
     /// Its relocations' offset in the object's bytes, and their count.
     relocations: Span,
-    /// For a COMDAT, its selection, and its checksum (for `EXACT_MATCH`).
-    pub comdat: Option<(Selection, u32)>,
+    /// For a COMDAT, its selection.
+    pub comdat: Option<Selection>,
+    /// Its contents' checksum, as its definition (the section symbol's
+    /// auxiliary record) gives it: 0 without one.
+    pub checksum: u32,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -425,6 +428,7 @@ impl Object {
                 size,
                 relocations,
                 comdat: None,
+                checksum: 0,
             });
         }
 
@@ -515,6 +519,7 @@ impl Object {
                 && let Some(i) = section_index(s.section)
             {
                 let i = i as usize;
+                sections[i].checksum = def.checksum;
                 if sections[i].characteristics & scn::LNK_COMDAT != 0 {
                     let selection = match def.selection {
                         ComdatSelection::NODUPLICATES => Selection::NoDuplicates,
@@ -534,7 +539,7 @@ impl Object {
                         ComdatSelection::ANY => Selection::Any,
                         other => Selection::Other(other.0),
                     };
-                    sections[i].comdat = Some((selection, def.checksum));
+                    sections[i].comdat = Some(selection);
                     awaiting_leader[i] = !matches!(selection, Selection::Associative(_));
                 }
             } else if let SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. } =

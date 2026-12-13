@@ -56,7 +56,7 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
     for n in ["printf", "_OptionsStorage_long_name"] {
         assert!(matches!(
             object.sections[section_of(n)].comdat,
-            Some((Selection::Any, _))
+            Some(Selection::Any)
         ));
     }
     assert_ne!(section_of("main"), section_of("printf"));

@@ -367,7 +367,9 @@ lists every COFF group with its address and size) and by experiment:
   in a group that keeps others too: LIBCMTD's `.rdata` starts on 32
   bytes though nothing kept in it wants more than 16.
 - **Commons** go at the end of `.bss`, module by module: the command
-  line's objects in order, then each library's, the last loaded first.
+  line's objects in order, then each library's, the last loaded first. Each
+  is the first object's that declares it, though a later one's is larger,
+  and an object's go from its last symbol to its first.
 - **What link.exe adds to `.rdata`:** the volatile metadata
   (`.rdata$voltmd`, 24 bytes, `__volatile_metadata`, for x64's load
   configuration but in every x64 image, with no load configuration
@@ -734,16 +736,23 @@ lists every COFF group with its address and size) and by experiment:
   - `FIXUP` makes the image non-incremental, as link.exe's (no
     `/TURBONOP:incremental`). A patch relink doesn't make `PDATA`'s
     copies yet, so with `PDATA` a relink links in full.
-- **The PDB's section contributions' data CRCs** (`pdb::data_crcs`), as
-  link.exe 14.52 writes them, found by matching its values against the
-  inputs (C objects, and a Rust program's LLVM objects, which have no
-  `.chks64`). The relocations' CRC is always 0, and so is the data CRC of
-  what the linker makes (import tables, thunks, `* Linker *`'s pieces).
-  - Without `/OPT:ICF`: the PDB's CRC-32 (`SigForPbCb`: the reflected
-    IEEE polynomial from 0, no inversion; `turbonop_core::crc32::update(0,
-    ...)`) of the input section's bytes as its object has them, before
-    relocation (uninitialized data's is 0); but 0 for every section of
-    an assembler's object (MASM's `@comp.id`: chkstk.obj, amdsecgs.obj).
+- **The PDB's section contributions** are those link.exe 14.52 lists: each
+  input section's, the linker's own pieces' and the import tables' (an
+  entry 8 bytes, x86's 4), but none of the function table (`.pdata`, which
+  the linker sorts) nor of the base relocations. A piece's characteristics
+  have the alignment it was placed at (a function `/GUARD:CF` raises to 16
+  bytes says so), the export directory's none; a common's are a COMDAT's of
+  uninitialized data. (The incremental layout keeps the function table's.)
+- **Their data CRCs** (`pdb::data_crcs`), found by matching link.exe's
+  values against the inputs, then by objects with made-up checksums. The
+  relocations' CRC is always 0, and so is the data CRC of what the linker
+  makes (import tables, thunks, `* Linker *`'s pieces).
+  - Without `/OPT:ICF`: the checksum in the section's definition (its
+    symbol's auxiliary record), whatever the section's bytes are;
+    uninitialized data's is 0. Compilers write the PDB's CRC-32 of the
+    bytes there (`SigForPbCb`: the reflected IEEE polynomial from 0, no
+    inversion), MSVC's RTTI without the padding after each structure; MASM
+    writes 0.
   - With `/OPT:ICF` (which `/OPT:REF` implies), what ICF hashed: the low
     half of the section's `.chks64` entry, if its object has one (MSVC
     writes the first 8 bytes of each section's SHA-256 there), for every
@@ -751,10 +760,15 @@ lists every COFF group with its address and size) and by experiment:
     code or unwind data, the first 4 bytes of its bytes' SHA-256; else 0
     (LLVM's constants and a function's exception table in `.rdata` among
     them).
-
-  Computed on every core, as the contributions are listed; a patch relink
-  works out its changed sections' afresh (an incremental link folds
-  nothing).
+- **The PDB's publics**: each external definition in the image, an alias at
+  its target, and what the linker defines that something refers to (the
+  `/GUARD` tables' addresses and counts, `__guard_flags`,
+  `__volatile_metadata`; absolute ones in the section after the last). Not
+  a function override's name (`f_$fo$`) nor its default's
+  (`f_$fo_default$`). The flags say only whether the symbol's type is a
+  function's (2): a label in an assembler's code has none, nor an alias of
+  one. An image with exports is "instrumented" (`__guard_flags` has 0x100)
+  though none of its objects is: link.exe counts its own `.exp`.
 - **The PDB's types** are those the objects' symbols and inlinee lines
   name, and what those name (the merge's walk from them), as link.exe's.
   `/OPT:REF` and `/OPT:ICF` don't change them: link.exe 14.52 keeps the
@@ -1066,7 +1080,7 @@ libraries (kernel32.lib twice), `/defaultlib:msvcrt`, `/NXCOMPAT`,
   2026-12-09).
 - **The PDBs are not yet logically link.exe's** (images identical): see
   TODO.md (natvis files, import libraries' modules, types under
-  `/OPT:REF`, contributions' CRCs).
+  `/OPT:REF`).
 - **Speed**: about 2.5 times link.exe's on the large links; the small ones
   (0.2 s) are mostly fixed cost. In hexcavator's opt-level 0 link (1.8 s),
   the PDB takes 0.95 s (type numbering 0.39 s, merge 0.18 s, GSI 0.13 s),
@@ -1195,12 +1209,8 @@ on these machines). What differs from x64, and how turbonop-link does it:
   and without `/GUARD:NOLONGJMP`; delay loading; a DLL), and every object
   made to measure a rule here.
 - **The PDB** is as logically link.exe's as x64's is (the same known
-  differences: import libraries' modules, contributions' CRCs, IPI's
-  source lines), but for `* Linker *`'s contributions for the room for
-  thunks, and, with the static CRT, the publics of assembler labels in
-  code (link.exe's flags 0, turbonop-link's 1: `__NLG_Dispatch2`,
-  `_memcpy_strict_align`) and `<name>_$fo_default$` absolute publics that
-  link.exe doesn't list.
+  differences: import libraries' modules, IPI's source lines), but for
+  `* Linker *`'s contributions for the room for thunks.
 - **Not yet:** the `.exp`'s ARM64 specifics, `/TURBONOP:incremental`
   (x64's only), Rust's `aarch64-pc-windows-msvc` links, ARM64EC and ARM64X.
 

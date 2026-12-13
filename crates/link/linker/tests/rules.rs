@@ -4045,13 +4045,16 @@ fn default_libraries_are_searched_as_link_exe_does() {
             (true, true) => '2',
         })
     };
+    // (In another case than the object's, where a file's name allows it.)
+    let libb = if cfg!(windows) {
+        "/DEFAULTLIB:LIBB.lib"
+    } else {
+        "/DEFAULTLIB:libb.lib"
+    };
     for (words, want) in [
         // The command line's first, though an object names another.
         (&["start.obj", "b.obj", "/DEFAULTLIB:liba"][..], Ok('a')),
-        (
-            &["start.obj", "a.obj", "b.obj", "/DEFAULTLIB:LIBB.lib"],
-            Ok('b'),
-        ),
+        (&["start.obj", "a.obj", "b.obj", libb], Ok('b')),
         (&["start.obj", "a.obj", "b.obj"], Ok('a')),
         // A missing one: only if it is come to.
         (&["nothing.obj", "none_b.obj"], Ok('-')),

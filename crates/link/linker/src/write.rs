@@ -799,10 +799,8 @@ impl<'a> Image<'a> {
         }
     }
 
-    /// The addresses (relative to the image base) of the locations that
-    /// hold absolute addresses: what the loader adds its displacement to.
     /// `/DEBUGTYPE:FIXUP`'s stream: each relocation of the image's input
-    /// sections (not discardable ones) to a place in it, 12 bytes: its type
+    /// sections (discardable ones too) to a place in it, 12 bytes: its type
     /// (u16), flags (u16: 0x8000 if the symbol is a function, 0x4000 if a
     /// label), the address it is at and the address it refers to (u32
     /// each); in the image's order, as link.exe lists them.

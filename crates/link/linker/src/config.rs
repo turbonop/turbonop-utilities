@@ -715,6 +715,9 @@ pub struct Config {
     pub exports: Vec<Export>,
     /// `/DEF`.
     pub def: Option<PathBuf>,
+    /// Its bytes, as the link read them: what the export object says of it
+    /// is their hash.
+    pub def_contents: Option<Vec<u8>>,
     /// The `.def` file's `LIBRARY` name: the DLL's name in its export
     /// directory (else the output's file name).
     pub library_name: Option<String>,
@@ -956,6 +959,7 @@ impl Default for Config {
             exports: Vec::new(),
             def: None,
             library_name: None,
+            def_contents: None,
             def_directives: None,
             implib: None,
             no_implib: false,

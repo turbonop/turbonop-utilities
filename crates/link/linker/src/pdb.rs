@@ -272,9 +272,13 @@ const MODULE_BATCH: usize = 4096;
 /// batch is finished, on a thread of its own (on every core: modules
 /// placed one after another written together), their records then given
 /// back. The next batch waits only if the one before last isn't written.
+///
+/// Dropped, it waits for its thread too: a link that ends early then leaves
+/// nobody writing the file it removes.
 struct ModuleWriter {
-    send: std::sync::mpsc::SyncSender<Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>>,
-    thread: std::thread::JoinHandle<()>,
+    /// (Until [`ModuleWriter::finish`] or the drop.)
+    send: Option<std::sync::mpsc::SyncSender<Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ModuleWriter {
@@ -293,7 +297,10 @@ impl ModuleWriter {
                 });
             }
         });
-        ModuleWriter { send, thread }
+        ModuleWriter {
+            send: Some(send),
+            thread: Some(thread),
+        }
     }
 
     /// Sends the streams placed among `modules` to be written: each then
@@ -308,19 +315,34 @@ impl ModuleWriter {
                 batch.push((p, st));
             }
         }
-        if !batch.is_empty() {
+        if let Some(send) = &self.send
+            && !batch.is_empty()
+        {
             // (The writer gone (it panicked): its panic is passed on by
             // `finish`.)
-            let _ = self.send.send(batch);
+            let _ = send.send(batch);
         }
     }
 
     /// Waits for every batch sent to be written.
-    fn finish(self) {
-        drop(self.send);
-        if let Err(e) = self.thread.join() {
+    fn finish(mut self) {
+        if let Err(e) = self.ended() {
             std::panic::resume_unwind(e);
         }
+    }
+
+    /// Sends no more, and waits for the thread.
+    fn ended(&mut self) -> std::thread::Result<()> {
+        self.send = None;
+        self.thread
+            .take()
+            .map_or(Ok(()), std::thread::JoinHandle::join)
+    }
+}
+
+impl Drop for ModuleWriter {
+    fn drop(&mut self) {
+        let _ = self.ended();
     }
 }
 

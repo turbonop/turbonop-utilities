@@ -261,6 +261,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     exports::apply_def(&mut config, &d);
                 }
                 def_messages.extend(messages);
+                config.def_contents = Some(b);
             }
         }
     }
@@ -1875,7 +1876,6 @@ pub(crate) fn with_export_object<R>(
     let exe = std::env::current_exe()
         .map(|d| d.display().to_string())
         .unwrap_or_default();
-    let def_text = c.def.as_ref().and_then(|d| std::fs::read(d).ok());
     let def_path = c
         .def
         .as_ref()
@@ -1885,7 +1885,7 @@ pub(crate) fn with_export_object<R>(
         dll_name: &t.dll_name,
         directives: c.def_directives.as_deref(),
         machine: c.machine.unwrap_or(crate::config::Machine::X64).coff(),
-        def: def_path.as_deref().zip(def_text.as_deref()),
+        def: def_path.as_deref().zip(c.def_contents.as_deref()),
         cwd: &directory,
         exe: &exe,
         ordinals_given: &ordinals_given(c),

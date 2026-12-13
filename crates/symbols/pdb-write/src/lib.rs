@@ -161,6 +161,15 @@ struct TypesAhead {
     writing: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Waits for the thread: a PDB given up then has nobody writing into it.
+impl Drop for TypesAhead {
+    fn drop(&mut self) {
+        if let Some(thread) = self.writing.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The longest write of a type stream written ahead: a large stream's
 /// runs written on every core, each a write.
 const TYPES_RUN: usize = 8 << 20;

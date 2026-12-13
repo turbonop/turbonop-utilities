@@ -13001,11 +13001,34 @@ fn damaged_debug_information_is_said() {
     assert!(said.len() == 1 && said[0].contains("LNK4209"), "{said:?}");
     assert!(typedefs.is_empty(), "{typedefs:?}");
     let end = [2, 0, 6, 0];
-    let (said, _) = link("scopes", vec![symbols(&[&end])]);
+    // (With many types, still being written into the PDB when the link
+    // ends: its temporary file is gone all the same.)
+    let pointers = |n: u32| {
+        (0..n).flat_map(|i| {
+            let to = if i == 0 { 0x74 } else { 0x1000 + i - 1 };
+            [0x1002_000A, to, 0x0001_000C]
+                .map(u32::to_le_bytes)
+                .concat()
+        })
+    };
+    let mut types = symbols(&[]);
+    types.name = ".debug$T";
+    types.data = 4u32
+        .to_le_bytes()
+        .into_iter()
+        .chain(pointers(200_000))
+        .collect();
+    let (said, _) = link("scopes", vec![types, symbols(&[&end])]);
     assert!(
         said.len() == 1 && said[0].starts_with("scopes.obj : fatal error LNK1103: "),
         "{said:?}"
     );
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

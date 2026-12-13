@@ -184,23 +184,32 @@ fn order_run(
     publics: &[Public],
     key: &impl Fn(u32, usize) -> u128,
 ) {
-    if run
-        .iter()
-        .all(|&(_, i)| publics[i as usize].name.len() <= depth)
-    {
-        run.sort_by(|a, b| {
-            let (x, y) = (&publics[a.1 as usize], &publics[b.1 as usize]);
-            x.name
-                .cmp(&y.name)
-                .then(x.segment.cmp(&y.segment))
-                .then(x.offset.cmp(&y.offset))
-        });
-        return;
+    // (What all of them share passed over here, not a call for each 16
+    // bytes of it: names can be 64 KB long.)
+    let mut depth = depth;
+    loop {
+        if run
+            .iter()
+            .all(|&(_, i)| publics[i as usize].name.len() <= depth)
+        {
+            run.sort_by(|a, b| {
+                let (x, y) = (&publics[a.1 as usize], &publics[b.1 as usize]);
+                x.name
+                    .cmp(&y.name)
+                    .then(x.segment.cmp(&y.segment))
+                    .then(x.offset.cmp(&y.offset))
+            });
+            return;
+        }
+        for k in run.iter_mut() {
+            k.0 = key(k.1, depth);
+        }
+        run.sort_unstable_by_key(|k| k.0);
+        if run.first().map(|k| k.0) != run.last().map(|k| k.0) {
+            break;
+        }
+        depth += 16;
     }
-    for k in run.iter_mut() {
-        k.0 = key(k.1, depth);
-    }
-    run.sort_unstable_by_key(|k| k.0);
     let mut rest = run;
     while !rest.is_empty() {
         let first = rest[0].0;
@@ -999,6 +1008,10 @@ mod tests {
             b"0123456789abcdef0".to_vec(),
             b"0123456789abcdee\xff".to_vec(),
         ];
+        // (As long as a name can be, the same to their last byte.)
+        for last in *b"zyx" {
+            names.push([vec![b'n'; 65_000], vec![last]].concat());
+        }
         for i in 0..50_000u32 {
             names.push(format!("??$name_{:07}@@", (i * 7919) % 50_000).into_bytes());
         }

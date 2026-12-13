@@ -138,11 +138,11 @@ impl Ltcg for Host {
             imports: &imports,
             dead: &dead,
         };
-        // (link.exe's lines around code generation, on its output, with
+        // (Said where link.exe says it, on the link's output; with
         // /LTCG:STATUS too: its progress meter isn't drawn.)
-        crate::say("Generating code");
+        crate::say("Compiling the /GL objects");
         let mut generated = backend.generate(&switches, &lists).map_err(err)?;
-        crate::say("Finished generating code");
+        crate::say("Compiled the /GL objects");
         if let Some(p) = &link.config.turbonop.ltcg_keep_raw {
             // (The generated object as the back end gives it, before its
             // sections are put in link.exe's order: for study.)

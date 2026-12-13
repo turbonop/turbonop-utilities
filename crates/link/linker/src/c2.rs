@@ -733,11 +733,15 @@ mod imp {
             // (PbDirectives, slot 8).
             let mut m = 0u16;
             // SAFETY: Machine(WORD*), CloseCache(int).
-            unsafe {
-                slot::<unsafe extern "system" fn(*mut c_void, *mut u16) -> Hr>(file, 7)(
+            let hr = unsafe {
+                let hr = slot::<unsafe extern "system" fn(*mut c_void, *mut u16) -> Hr>(file, 7)(
                     file, &raw mut m,
                 );
                 slot::<unsafe extern "system" fn(*mut c_void, i32) -> Hr>(file, 4)(file, 0);
+                hr
+            };
+            if hr < 0 {
+                return Err(format!("Machine: {hr:#x}"));
             }
             let directives = take_bytes(get_obj(file, 8, "PbDirectives")?)?;
             // Its publics: IObjFile2::EnumPublics (slot 5), IEnumPublics::
@@ -769,7 +773,10 @@ mod imp {
                         ) -> Hr,
                     >(e, 3)(e, 1, &raw mut sym, &raw mut got)
                 };
-                if hr < 0 || got == 0 || sym.is_null() {
+                if hr < 0 {
+                    return Err(format!("the publics: {hr:#x}"));
+                }
+                if got == 0 || sym.is_null() {
                     break;
                 }
                 // IPublicSym: FComdat 3, ISym 4, SzName 6, SymType 7,
@@ -965,6 +972,9 @@ mod imp {
                 if hr < 0 {
                     return Err(format!("PbContents: {hr:#x}"));
                 }
+                if got != size {
+                    return Err(format!("PbContents: {got} bytes of {size}"));
+                }
             }
             let relocs = if nrelocs > 0 {
                 let r = data(get_obj(c, 12, "RgRelocs")?)?;
@@ -1032,23 +1042,28 @@ mod imp {
             let mut section = 0i32;
             let mut ty = 0u16;
             // SAFETY: getters of a BYTE*, BYTE*, int*, WORD*.
-            unsafe {
-                slot::<unsafe extern "system" fn(*mut c_void, *mut u8) -> Hr>(s, 3)(
-                    s,
-                    &raw mut naux,
-                );
-                slot::<unsafe extern "system" fn(*mut c_void, *mut u8) -> Hr>(s, 6)(
-                    s,
-                    &raw mut class,
-                );
-                slot::<unsafe extern "system" fn(*mut c_void, *mut i32) -> Hr>(s, 4)(
-                    s,
-                    &raw mut section,
-                );
-                slot::<unsafe extern "system" fn(*mut c_void, *mut u16) -> Hr>(s, 10)(
-                    s,
-                    &raw mut ty,
-                );
+            let results = unsafe {
+                [
+                    slot::<unsafe extern "system" fn(*mut c_void, *mut u8) -> Hr>(s, 3)(
+                        s,
+                        &raw mut naux,
+                    ),
+                    slot::<unsafe extern "system" fn(*mut c_void, *mut u8) -> Hr>(s, 6)(
+                        s,
+                        &raw mut class,
+                    ),
+                    slot::<unsafe extern "system" fn(*mut c_void, *mut i32) -> Hr>(s, 4)(
+                        s,
+                        &raw mut section,
+                    ),
+                    slot::<unsafe extern "system" fn(*mut c_void, *mut u16) -> Hr>(s, 10)(
+                        s,
+                        &raw mut ty,
+                    ),
+                ]
+            };
+            if let Some(hr) = results.into_iter().find(|&hr| hr < 0) {
+                return Err(format!("symbol {isym}: {hr:#x}"));
             }
             let value = get_u32(s, 11, "Value")?;
             let n = bytes_to_nul(get_obj(s, 8, "SzName")?)?;
@@ -1101,7 +1116,10 @@ mod imp {
                     // from their fields, as link.exe reads them. ICOFFAuxSym:
                     // Length 5, CRelocs 6, CLineNo 7, CheckSum 8, ISection 9,
                     // SelType 10, TagIndex 11, MiscTotalSize 14.)
-                    if class == 3 && section > 0 && n.starts_with(b".") {
+                    let defined = usize::try_from(section)
+                        .ok()
+                        .and_then(|s| sections.get(s.checked_sub(1)?));
+                    if class == 3 && value == 0 && defined.is_some_and(|s| s.name == n) {
                         let length = get_u32(a, 5, "Length")?;
                         let relocs = get_u32(a, 6, "CRelocs")?;
                         let lines = get_u32(a, 7, "CLineNo")?;
@@ -1109,15 +1127,18 @@ mod imp {
                         let mut number = 0i32;
                         let mut selection = 0u8;
                         // SAFETY: getters of an int* and a BYTE*.
-                        unsafe {
-                            slot::<unsafe extern "system" fn(*mut c_void, *mut i32) -> Hr>(a, 9)(
-                                a,
-                                &raw mut number,
-                            );
-                            slot::<unsafe extern "system" fn(*mut c_void, *mut u8) -> Hr>(a, 10)(
-                                a,
-                                &raw mut selection,
-                            );
+                        let results = unsafe {
+                            [
+                                slot::<unsafe extern "system" fn(*mut c_void, *mut i32) -> Hr>(
+                                    a, 9,
+                                )(a, &raw mut number),
+                                slot::<unsafe extern "system" fn(*mut c_void, *mut u8) -> Hr>(
+                                    a, 10,
+                                )(a, &raw mut selection),
+                            ]
+                        };
+                        if let Some(hr) = results.into_iter().find(|&hr| hr < 0) {
+                            return Err(format!("section definition {isym}: {hr:#x}"));
                         }
                         aux[0..4].copy_from_slice(&length.to_le_bytes());
                         aux[4..6].copy_from_slice(&(relocs as u16).to_le_bytes());

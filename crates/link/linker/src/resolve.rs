@@ -855,11 +855,17 @@ impl Linker {
         let machine = match &kind {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),
-            LoadedKind::Il { .. } => None,
+            // (Its header's: the machine it was compiled for.)
+            LoadedKind::Il { data, .. } => data
+                .get(6..8)
+                .map(|m| turbonop_coff::Machine(u16::from_le_bytes([m[0], m[1]]))),
         }
         .filter(|&m| m != turbonop_coff::Machine::UNKNOWN);
         if let Some(m) = machine {
             match self.config.machine {
+                // (Set once it's opened: the back end is told of the first
+                // one's that it isn't known yet.)
+                None if matches!(kind, LoadedKind::Il { .. }) => {}
                 None if m == turbonop_coff::Machine::ARM64EC => self.errors.push(
                     LinkError::error(
                         1392,
@@ -1794,6 +1800,22 @@ impl Linker {
                 .push(LinkError::error(1257, format!("an LTCG (/GL) object, {why}")).about(&name));
             return;
         };
+        let machine = data
+            .get(6..8)
+            .map_or(0, |m| u16::from_le_bytes([m[0], m[1]]));
+        if ![0, turbonop_coff::Machine::AMD64.0].contains(&machine) {
+            self.errors.push(
+                LinkError::error(
+                    1257,
+                    format!(
+                        "an LTCG (/GL) object for {}: link-time code generation is only for x64 yet",
+                        crate::config::machine_name(turbonop_coff::Machine(machine))
+                    ),
+                )
+                .about(&name),
+            );
+            return;
+        }
         let stand_in = ltcg
             .open(&self.config, place, &file, offset, data)
             .and_then(|b| {
@@ -1809,9 +1831,59 @@ impl Linker {
                     ));
                 }
                 self.stand_ins.push(place);
+                self.config
+                    .machine
+                    .get_or_insert(crate::config::Machine::X64);
                 self.add_file(name, LoadedKind::Object(object));
             }
             Err(m) => self.errors.push(LinkError::error(1257, m)),
+        }
+    }
+
+    /// For an entry point nothing defines by its name (`g`), once the
+    /// libraries were searched for it: the one symbol an object defines whose
+    /// undecorated name is the name given (`/ENTRY:f` takes `_f@4`, `@f@4`,
+    /// `?f@@YAXXZ` or `f@4`), as link.exe matches it, wanted in its place.
+    /// More than one is LNK4022, with an LNK4002 for each, and LNK1152 ends
+    /// the link.
+    fn match_entry(&mut self, g: u32) -> Result<Option<u32>, Vec<LinkError>> {
+        if self.globals[g as usize].def != Def::Undefined {
+            return Ok(None);
+        }
+        let x86 = self.config.target_machine().is_x86();
+        let name = self.globals[g as usize].name;
+        // (The name as given: x86's without the `_` the link added.)
+        let given = match name.strip_prefix(b"_") {
+            Some(given) if x86 => given,
+            _ => name,
+        };
+        let found = self.definitions(|symbol| is_entry_match(symbol, given, x86));
+        match &found[..] {
+            [] => Ok(None),
+            [one] => {
+                let one = self.intern(one.symbol);
+                // (A file that refers to the name as given gets the image's
+                // base, as link.exe gives it; an export's is unresolved.)
+                if self.globals[g as usize].referenced_by == COMMAND_LINE {
+                    self.globals[g as usize].referenced_by = NONE;
+                } else {
+                    self.globals[g as usize].def = Def::Synthetic(Synthetic::ImageBase);
+                }
+                if self.globals[one as usize].referenced_by == NONE {
+                    self.globals[one as usize].referenced_by = COMMAND_LINE;
+                }
+                Ok(Some(one))
+            }
+            _ => {
+                let given = String::from_utf8_lossy(given).into_owned();
+                let mut errors: Vec<LinkError> =
+                    wanted::ambiguous(&given, &found).into_iter().collect();
+                errors.push(LinkError::error(
+                    1152,
+                    "some undecorated names match no symbol".to_owned(),
+                ));
+                Err(errors)
+            }
         }
     }
 
@@ -1915,6 +1987,14 @@ impl Linker {
                     .map_or(0, |&p| p),
             })
             .collect();
+        // (The export object's place: as many of the files left before it.)
+        self.export_object_at = 1 + crate::n32(
+            stand_in
+                .iter()
+                .take(self.export_object_at as usize)
+                .filter(|&&s| !s)
+                .count(),
+        );
         self.renumber_files(&new_place);
         self.ltcg_join = crate::n32(self.files.len());
         self.stand_ins.clear();
@@ -3182,6 +3262,11 @@ pub fn resolve_with(
     if !l.stand_ins.is_empty() && !end_at_fatal(&mut l.errors) {
         times.push(("  library search (before code generation)", lap.elapsed()));
         lap = std::time::Instant::now();
+        // (Matched first: what only it refers to is generated. One that is
+        // ambiguous is said after, as without code generation.)
+        if let Some(Ok(Some(matched))) = entry.map(|g| l.match_entry(g)) {
+            entry = Some(matched);
+        }
         l.generate_code(entry);
         times.push(("  code generation, and the search after it", lap.elapsed()));
         lap = std::time::Instant::now();
@@ -3193,48 +3278,13 @@ pub fn resolve_with(
         errors.append(&mut l.errors);
         return None;
     }
-    // An entry point nothing defines by its name, once the libraries were
-    // searched for it: the one symbol an object defines whose undecorated
-    // name is the name given (`/ENTRY:f` takes `_f@4`, `@f@4`, `?f@@YAXXZ`
-    // or `f@4`), as link.exe matches it. More than one is LNK4022, with an
-    // LNK4002 for each, and LNK1152 ends the link.
-    if let Some(g) = entry
-        && l.globals[g as usize].def == Def::Undefined
-    {
-        let x86 = l.config.target_machine().is_x86();
-        let name = l.globals[g as usize].name;
-        // (The name as given: x86's without the `_` the link added.)
-        let given = match name.strip_prefix(b"_") {
-            Some(given) if x86 => given,
-            _ => name,
-        };
-        let found = l.definitions(|symbol| is_entry_match(symbol, given, x86));
-        match &found[..] {
-            [] => {}
-            [one] => {
-                let one = l.intern(one.symbol);
-                // (A file that refers to the name as given gets the image's
-                // base, as link.exe gives it; an export's is unresolved.)
-                if l.globals[g as usize].referenced_by == COMMAND_LINE {
-                    l.globals[g as usize].referenced_by = NONE;
-                } else {
-                    l.globals[g as usize].def = Def::Synthetic(Synthetic::ImageBase);
-                }
-                if l.globals[one as usize].referenced_by == NONE {
-                    l.globals[one as usize].referenced_by = COMMAND_LINE;
-                }
-                entry = Some(one);
-            }
-            _ => {
-                let given = String::from_utf8_lossy(given).into_owned();
-                l.errors.extend(wanted::ambiguous(&given, &found));
-                l.errors.push(LinkError::error(
-                    1152,
-                    "some undecorated names match no symbol".to_owned(),
-                ));
-                errors.append(&mut l.errors);
-                return None;
-            }
+    match entry.map_or(Ok(None), |g| l.match_entry(g)) {
+        Ok(None) => {}
+        Ok(matched) => entry = matched,
+        Err(mut ambiguous) => {
+            l.errors.append(&mut ambiguous);
+            errors.append(&mut l.errors);
+            return None;
         }
     }
     l.drop_late_exports();

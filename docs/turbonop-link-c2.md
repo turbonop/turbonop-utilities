@@ -655,8 +655,8 @@ What `link.exe /LTCG` does [obs], and `ltcg-drive` repeats [drive]:
   own. Run from elsewhere, `Init` failed with `C1510`. turbonop-link would
   have to run from there, or we'd need to find another way to load it.
 - **Our object's debug information.** For the two-object program,
-  `link.exe` warns `LNK4255` about the written object ("multiple objects
-  of the same name"; it is linked as if without debug information). Its
+  `link.exe` warns `LNK4255` about the written object (another object
+  has its name; it is linked as if without debug information). Its
   `.debug$S` presumably needs the treatment link.exe gives it.
 
 ## How hard is LTCG for turbonop-link?

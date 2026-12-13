@@ -1567,6 +1567,21 @@ impl<'a> Image<'a> {
         g
     }
 
+    /// The globals that are another's names: that one's, and their own.
+    pub(crate) fn aliases(&self) -> Vec<(&'static [u8], &'static [u8])> {
+        self.r
+            .globals
+            .iter()
+            .filter_map(|g| match g.def {
+                Def::Alias(t) => {
+                    let target = self.unaliased(t);
+                    Some((self.r.globals[target as usize].name, g.name))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Where an address in the function table (`.pdata`) ends up once the
     /// table is sorted (its entries are, once relocated): the address in
     /// the same entry, wherever the entry goes. Others are as they are.

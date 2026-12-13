@@ -903,6 +903,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                                                     stubs,
                                                     &places,
                                                 )
+                                                .and_then(|()| {
+                                                    f.side(kind::ALIASES).write(&[])?;
+                                                    crate::incremental::add_aliases(
+                                                        &f.side(kind::ALIASES),
+                                                        &image.aliases(),
+                                                    )
+                                                })
                                                 .map_err(|e| {
                                                     format!("turbonop-link: the symbol table: {e}")
                                                 })

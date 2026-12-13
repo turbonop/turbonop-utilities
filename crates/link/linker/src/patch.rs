@@ -47,6 +47,28 @@ pub struct Patcher<'a> {
     pub rich_padding: std::cell::Cell<Option<u32>>,
 }
 
+/// State being saved on a thread of its own: waited for whatever becomes
+/// of the patch, not left writing into an `.ilk` the full link after it has.
+struct Saving<T>(Option<std::thread::JoinHandle<T>>);
+
+impl<T: Send + 'static> Saving<T> {
+    fn start(save: impl FnOnce() -> T + Send + 'static) -> Saving<T> {
+        Saving(Some(std::thread::spawn(save)))
+    }
+
+    fn join(mut self) -> std::thread::Result<T> {
+        self.0.take().expect("joined once").join()
+    }
+}
+
+impl<T> Drop for Saving<T> {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// A DLL's import lookup or address table that a patch adds entries to.
 pub struct GrownTable {
     pub rva: u32,
@@ -1177,11 +1199,7 @@ fn removal_analysis(
             takeovers.push((s.key, *n));
             continue;
         }
-        if refs
-            .objects
-            .iter()
-            .any(|o| o.names.binary_search(n).is_ok())
-        {
+        if refs.objects.iter().any(|o| o.refers_to(n)) {
             return Err(format!(
                 "{p}: removed, but what it defined is referred to elsewhere"
             ));
@@ -1839,9 +1857,11 @@ pub fn relink(
             .copied()
             .collect();
         for n in &removed_names {
-            let elsewhere = refs.objects.iter().enumerate().any(|(j, o)| {
-                j != i && (o.names.binary_search(n).is_ok() || o.defines.binary_search(n).is_ok())
-            });
+            let elsewhere = refs
+                .objects
+                .iter()
+                .enumerate()
+                .any(|(j, o)| j != i && (o.refers_to(n) || o.defines.binary_search(n).is_ok()));
             if elsewhere {
                 return Err(format!(
                     "{p}: a name removed that another object refers to or defines"
@@ -3074,6 +3094,46 @@ pub fn relink(
             patcher.add_symbol(sym.name(&r.object), default.map_or(0, |d| d.ty));
         }
     }
+    // (The other names of what moved, its weak externals' and
+    // `/ALTERNATENAME`s', with it; and those the added object gives.)
+    let mut added_aliases: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for r in changed.iter().filter(|r| Some(r.key) == added_key) {
+        for sym in &r.object.symbols {
+            if let SymbolKind::Weak { default, .. } = sym.kind
+                && let Some(default) = r.object.symbols.get(default as usize)
+                && patcher.added_symbols.contains_key(sym.name(&r.object))
+            {
+                added_aliases.push((
+                    default.name(&r.object).to_vec(),
+                    sym.name(&r.object).to_vec(),
+                ));
+            }
+        }
+    }
+    if !patcher.moved_symbols.is_empty() {
+        let moved: turbonop_hash::Map<crate::incremental::Id, (Option<Target>, u32)> = patcher
+            .moved_symbols
+            .iter()
+            .map(|(name, &now)| {
+                let was = syms.place(name).map(|p| p.target);
+                (stable_id(&[name]), (was, now))
+            })
+            .collect();
+        let of = moved.keys().copied().collect();
+        for (target, alias) in crate::incremental::aliases_of(&ilk.side(kind::ALIASES), &of)
+            .ok_or("no other names of the last link's globals")?
+        {
+            let (was, now) = moved[&target];
+            // (Its own address the same as what it names: not given up
+            // since, nor another's now.)
+            if was.is_some()
+                && syms.place(&alias).map(|p| p.target) == was
+                && !patcher.moved_symbols.contains_key(&alias)
+            {
+                patcher.moved_symbols.insert(alias, now);
+            }
+        }
+    }
     // (The added imports' thunks: in the tail of `.text`, packed, as a
     // full link packs them among the code; each one `jmp [its address
     // entry]`, its name a function's public.)
@@ -3270,7 +3330,7 @@ pub fn relink(
             for o in refs
                 .objects
                 .iter()
-                .filter(|o| !mine.contains(&o.key) && o.names.binary_search(&id).is_ok())
+                .filter(|o| !mine.contains(&o.key) && o.refers_to(&id))
             {
                 let path = last
                     .inputs
@@ -3643,7 +3703,7 @@ pub fn relink(
                 age: u.age,
             },
         );
-        std::thread::spawn(move || {
+        Saving::start(move || {
             if servers.is_empty() {
                 return Ok(false);
             }
@@ -3707,7 +3767,7 @@ pub fn relink(
             },
             built.last.map(|l| l.0),
         );
-        std::thread::spawn(move || match (g, changes, from) {
+        Saving::start(move || match (g, changes, from) {
             (Some(g), Some((m, sh)), Some(from)) => {
                 crate::incremental::save_gsi_changes(&p, from, k, &g, &m, &sh)
             }
@@ -3764,6 +3824,12 @@ pub fn relink(
             .collect::<Vec<_>>(),
     )
     .map_err(|e| e.to_string())?;
+    let added_aliases: Vec<(&[u8], &[u8])> = added_aliases
+        .iter()
+        .map(|(target, alias)| (&target[..], &alias[..]))
+        .collect();
+    crate::incremental::add_aliases(&ilk.side(kind::ALIASES), &added_aliases)
+        .map_err(|e| e.to_string())?;
     lap("symbol table updated");
     let mut records = crate::incremental::ChangedRecords::default();
     // (Places or kept bits added: the state written whole, not in place.)

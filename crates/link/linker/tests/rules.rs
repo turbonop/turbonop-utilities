@@ -6967,6 +6967,73 @@ fn a_patch_gives_added_imports_their_contributions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A function's other name (an `/ALTERNATENAME`'s here) moves with it in a
+/// patch: its public is where the function is.
+#[test]
+fn a_patch_moves_a_functions_other_names() {
+    let dir = scratch("relink-other-name-moved");
+    let f = |size: usize| {
+        coff(
+            &[code(&named_code(1, size), &[], false)],
+            &[Symbol("f", 0, 1, 0x20, 2)],
+        )
+    };
+    write_aged(&dir.join("main.obj"), &main_calling("other"));
+    write_aged(&dir.join("f.obj"), &f(32));
+    let words = incremental_link(&["/ALTERNATENAME:other=f", "main.obj", "f.obj"]);
+    patched_apart(&dir, &words);
+    let place = |name: &str| {
+        let publics = publics_of(&dir.join("out.pdb"));
+        let p = publics.iter().find(|p| p.0 == name).expect(name);
+        (p.1, p.2)
+    };
+    let first = place("f");
+    assert_eq!(place("other"), first);
+    std::fs::write(dir.join("f.obj"), f(400)).unwrap();
+    let said = linked_apart(&dir, &words);
+    assert!(said.contains("patch=true"), "{said}");
+    assert_ne!(place("f"), first, "moved");
+    assert_eq!(place("other"), place("f"));
+    assert_eq!(
+        called_by_main(&std::fs::read(dir.join("out.img")).unwrap()),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A definition removed that another object has as a weak external: that
+/// object's is its default again.
+#[test]
+fn a_relink_gives_a_weak_external_its_default_back() {
+    let dir = scratch("relink-weak-default");
+    write_aged(&dir.join("main.obj"), &weak_alias(3));
+    let b = |name: &'static str| {
+        coff(
+            &[
+                code(&named_code(7, 32), &[], false),
+                code(&named_code(8, 32), &[], false),
+            ],
+            &[Symbol("b", 0, 1, 0x20, 2), Symbol(name, 0, 2, 0x20, 2)],
+        )
+    };
+    write_aged(&dir.join("b.obj"), &b("alias"));
+    let words = incremental_link(&["main.obj", "b.obj"]);
+    patched_apart(&dir, &words);
+    let read = || std::fs::read(dir.join("out.img")).unwrap();
+    assert_eq!(called_by_main(&read()), 8);
+    std::fs::write(dir.join("b.obj"), b("unrelated")).unwrap();
+    patched_apart(&dir, &words);
+    let image = read();
+    let mut at = u32_at(&image, optional_header(&image) + 16);
+    // (The call, then any stubs, to `target`: a `ret`.)
+    while let [0xE8 | 0xE9, offset @ ..] = at_rva(&image, at, 5) {
+        let offset = i32::from_le_bytes(offset.try_into().unwrap());
+        at = (at + 5).wrapping_add_signed(offset);
+    }
+    assert_eq!(at_rva(&image, at, 1), [0xC3]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Two members of a library with one name, their sections alike, each keep
 /// a place of their own in a relink that isn't a patch (`/MAP`'s).
 #[test]

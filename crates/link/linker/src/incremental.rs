@@ -3068,7 +3068,7 @@ fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectRe
     };
     let layout = r.u128()?;
     let (comp_id, feat_00) = (r.u32()?, r.u32()?);
-    let n = r.u32()? as usize;
+    let n = r.count(49)?;
     let mut sections = Vec::with_capacity(n);
     let mut kept = Vec::with_capacity(n);
     let mut plain = Vec::with_capacity(n);
@@ -3101,6 +3101,14 @@ fn decode_object_references(data: &[u8], key: Id, order: u32) -> Option<ObjectRe
         comp_id,
         feat_00,
     })
+}
+
+impl ObjectReferences {
+    /// Whether it refers to the name (its [`stable_id`]) `n`: plainly, or
+    /// as a weak external, whose definition elsewhere is what it gets.
+    pub fn refers_to(&self, n: &Id) -> bool {
+        self.names.binary_search(n).is_ok() || self.weaks.binary_search(n).is_ok()
+    }
 }
 
 /// The references region's header and index, as read (see
@@ -3420,6 +3428,34 @@ pub fn add_syms(side: &Side, added: &[(&[u8], u32)]) -> std::io::Result<()> {
     }
     drop(data);
     side.write(&out)
+}
+
+/// Adds to the aliases' region (see [`crate::ilk::kind::ALIASES`]) the
+/// names that are another global's: each one's, that global's first.
+pub fn add_aliases(side: &Side, aliases: &[(&[u8], &[u8])]) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    for (target, alias) in aliases {
+        out.extend_from_slice(&stable_id(&[target]).to_le_bytes());
+        out.extend_from_slice(&crate::n32(alias.len()).to_le_bytes());
+        out.extend_from_slice(alias);
+    }
+    side.append(&out)
+}
+
+/// The other names of the globals `of` (their names' [`stable_id`]s), each
+/// with the one it is a name of. `None` if the region can't be read.
+pub fn aliases_of(side: &Side, of: &turbonop_hash::Set<Id>) -> Option<Vec<(Id, Vec<u8>)>> {
+    let data = side.read()?;
+    let mut r = Reader { data: &data };
+    let mut found = Vec::new();
+    while !r.data.is_empty() {
+        let target = r.u128()?;
+        let alias = r.bytes()?;
+        if of.contains(&target) {
+            found.push((target, alias.to_vec()));
+        }
+    }
+    Some(found)
 }
 
 /// Marks the globals whose names' [`stable_id`]s are `gone` as no longer in
@@ -4180,7 +4216,7 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
     let _base_end = r.u64()?;
     // (The base's modules: where each one's record is, its lists skipped;
     // its records kept once: where they start.)
-    let n = r.u32()? as usize;
+    let n = r.count(16)?;
     let mut modules = Vec::with_capacity(n);
     let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
@@ -4486,7 +4522,7 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
     if r.u128()? != s.link || r.u32()? as usize != s.places.base_len() {
         return None;
     }
-    let n = r.u32()? as usize;
+    let n = r.count(28)?;
     let mut extra = Vec::with_capacity(n);
     for _ in 0..n {
         let id = r.u128()?;
@@ -4499,13 +4535,13 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
             },
         ));
     }
-    let n = r.u32()? as usize;
+    let n = r.count(16)?;
     let mut gone = Vec::with_capacity(n);
     for _ in 0..n {
         gone.push(r.u128()?);
     }
     s.places.apply_overlay(extra, &gone)?;
-    let n = r.u32()? as usize;
+    let n = r.count(20)?;
     let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
         let key = r.u128()?;
@@ -4641,6 +4677,13 @@ impl<'a> Reader<'a> {
         let (v, rest) = self.data.split_first_chunk::<16>()?;
         self.data = rest;
         Some(u128::from_le_bytes(*v))
+    }
+
+    /// A count of records of at least `each` bytes, which what is left
+    /// has room for (a damaged count isn't room to make).
+    fn count(&mut self, each: usize) -> Option<usize> {
+        let n = self.u32()? as usize;
+        (n.checked_mul(each)? <= self.data.len()).then_some(n)
     }
 
     fn bytes(&mut self) -> Option<&'a [u8]> {

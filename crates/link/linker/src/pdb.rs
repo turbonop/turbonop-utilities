@@ -691,7 +691,7 @@ fn finish_module(
 /// globals kept where `typedef_kept` says (filtered as they are added: no
 /// copy of them all after).
 fn module_built(
-    d: &ObjectDebug,
+    d: &Patched<'_>,
     map: &IndexMap,
     func_type: &(dyn Fn(u32) -> u32 + Sync),
     m: u16,
@@ -707,7 +707,7 @@ fn module_built(
 /// [`module_built`], in `stream` (empty).
 fn module_built_in(
     mut stream: ModuleStream,
-    d: &ObjectDebug,
+    d: &Patched<'_>,
     map: &IndexMap,
     func_type: &(dyn Fn(u32) -> u32 + Sync),
     m: u16,
@@ -724,7 +724,7 @@ fn module_built_in(
     // (And the symbols' room for the C13 subsections and the file
     // checksums' subsection, put after them when the stream is finished.)
     let (mut symbols, mut c13, mut checksums_len) = (0usize, 0usize, 0usize);
-    for (kind, _, range) in &d.subsections {
+    for (kind, _, range) in &d.debug.subsections {
         match *kind {
             sub::SYMBOLS => symbols += range.len(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS | sub::INLINEE_LINES => {
@@ -736,7 +736,7 @@ fn module_built_in(
     }
     stream.reserve(symbols + symbols / 64 + c13 + checksums_len + 32, c13);
     stream.globals.reserve(symbols / 4);
-    for (kind, s, range) in &d.subsections {
+    for (kind, s, range) in &d.debug.subsections {
         let (kind, (section, patches)) = (*kind, d.section(*s));
         let data = &section[range.clone()];
         // (The subsection relocated: patched, as a copy, where any patch
@@ -821,7 +821,6 @@ fn module_built_in(
 
 /// What one object gives the PDB, read in parallel: its subsections, and
 /// the patches that relocate them.
-#[derive(Clone)]
 struct ObjectDebug {
     /// The sections: each its bytes, its patches' run of `patches`, and
     /// (if its patches are made later) its object and its index there.
@@ -835,42 +834,77 @@ struct ObjectDebug {
     fpo: Vec<u8>,
 }
 
-impl ObjectDebug {
+/// An object's debug information with its sections' patches
+/// ([`ObjectDebug::patched`]): each section's run of `patches`.
+struct Patched<'a> {
+    debug: &'a ObjectDebug,
+    patches: &'a [Patch],
+    runs: &'a [std::ops::Range<u32>],
+}
+
+impl Patched<'_> {
     /// Section `s`: its bytes, and the patches that relocate them.
     fn section(&self, s: usize) -> (&[u8], PatchList<'_>) {
-        let (data, run, _) = &self.sections[s];
+        let run = &self.runs[s];
         (
-            data,
+            &self.debug.sections[s].0,
             PatchList(&self.patches[run.start as usize..run.end as usize]),
         )
     }
+}
 
-    /// It with its sections' patches made (`patches_into(f, s, list)`: the
+thread_local! {
+    /// Each thread's lists for [`ObjectDebug::patched`]: their room kept
+    /// from module to module, and given back once all are built
+    /// ([`patches_given_back`]).
+    static PATCHES: std::cell::RefCell<(Vec<Patch>, Vec<std::ops::Range<u32>>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Every thread's [`PATCHES`]' room given back: the modules are built.
+fn patches_given_back() {
+    turbonop_par::on_every_thread(|| PATCHES.set((Vec::new(), Vec::new())));
+}
+
+impl ObjectDebug {
+    /// It with its sections' patches (`patches_into(f, s, list)`: the
     /// patches of object `f`'s section `s`, added to `list`), where
-    /// [`object_debug`] left them for later.
-    fn relocated(&self, patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>)) -> Cow<'_, ObjectDebug> {
+    /// [`object_debug`] left them for later: made into `list` (with each
+    /// section's run of it in `runs`), lists a thread keeps from module to
+    /// module (not a list made, grown and given back for each: 1.3 GB of
+    /// chrome.dll's allocations).
+    fn patched<'a>(
+        &'a self,
+        patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>),
+        list: &'a mut Vec<Patch>,
+        runs: &'a mut Vec<std::ops::Range<u32>>,
+    ) -> Patched<'a> {
+        list.clear();
+        runs.clear();
         if self.sections.iter().all(|x| x.2.is_none()) {
-            return Cow::Borrowed(self);
+            runs.extend(self.sections.iter().map(|x| x.1.clone()));
+            return Patched {
+                debug: self,
+                patches: &self.patches,
+                runs,
+            };
         }
-        let mut patches = self.patches.clone();
-        let sections = self
-            .sections
-            .iter()
-            .map(|(data, run, origin)| match *origin {
+        list.extend_from_slice(&self.patches);
+        for (_, run, origin) in &self.sections {
+            runs.push(match *origin {
                 Some((f, s)) => {
-                    let first = crate::n32(patches.len());
-                    patches_into(f, s, &mut patches);
-                    (data.clone(), first..crate::n32(patches.len()), None)
+                    let first = crate::n32(list.len());
+                    patches_into(f, s, list);
+                    first..crate::n32(list.len())
                 }
-                None => (data.clone(), run.clone(), None),
-            })
-            .collect();
-        Cow::Owned(ObjectDebug {
-            sections,
-            patches,
-            subsections: self.subsections.clone(),
-            fpo: Vec::new(),
-        })
+                None => run.clone(),
+            });
+        }
+        Patched {
+            debug: self,
+            patches: list,
+            runs,
+        }
     }
 
     /// The subsections, in order: (kind, data), not relocated (their
@@ -2580,9 +2614,10 @@ pub fn build(
                 in_gsi,
             });
         }
-        let d = debug[f].as_ref()?.relocated(&patches_into);
-        Some(module_built(&d, map_of(f), &func_type, m, &|g| {
-            lookups.wanted(g)
+        let d = debug[f].as_ref()?;
+        Some(PATCHES.with_borrow_mut(|(list, runs)| {
+            let d = d.patched(&patches_into, list, runs);
+            module_built(&d, map_of(f), &func_type, m, &|g| lookups.wanted(g))
         }))
     };
 
@@ -2721,6 +2756,7 @@ pub fn build(
     if let Some(w) = module_writer {
         w.finish();
     }
+    patches_given_back();
     lap("modules");
     // (The GSI made on a thread of its own from here, while the rest is:
     // its publics' part made already, or being made. The globals given
@@ -4104,6 +4140,8 @@ pub fn build_patch(
             Types::Source(s) | Types::Server(s) => &merged.maps[s],
             Types::None => &none,
         };
+        let (mut list, mut runs) = (Vec::new(), Vec::new());
+        let d = d.patched(&|_, _, _| {}, &mut list, &mut runs);
         let mut b = module_built(&d, map, &func_type, m, &|g| lookups.wanted(g));
         let mut info = ModuleInfo {
             name,

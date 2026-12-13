@@ -2772,6 +2772,12 @@ pub fn build(
             (built, globals)
         })
     });
+    // (The modules' buffers, written, given back to the system: the
+    // streams' last parts are made next, not on top of them.)
+    if let Some(&give_back) = crate::GIVE_BACK_FREED.get() {
+        turbonop_par::on_every_thread(give_back);
+    }
+    lap("freed memory given back again");
     let mut modules: Vec<(ModuleInfo, Option<StreamBytes>)> = {
         let mut list = modules;
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {

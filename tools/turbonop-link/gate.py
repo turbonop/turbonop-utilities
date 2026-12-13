@@ -256,17 +256,23 @@ def main():
     os.makedirs(work, exist_ok=True)
     if given.gate == "performance" and (load := measure.busy()) > 0.05:
         raise CannotRun(f"the machine is {load:.0%} busy: the times would mean nothing")
-    failed = []
+    failed, not_run = [], []
     for w in chosen:
         print(w["name"], flush=True)
-        if given.gate == "identity":
-            differing = identity(w, given.before, given.after, work, environment)
-            passed = not differing
-            for d in differing:
-                print(f"    differs: {d}")
-        else:
-            count = given.pairs or w.get("pairs", 12)
-            passed, runs = performance(w, given.before, given.after, work, environment, count)
+        try:
+            if given.gate == "identity":
+                differing = identity(w, given.before, given.after, work, environment)
+                passed = not differing
+                for d in differing:
+                    print(f"    differs: {d}")
+            else:
+                count = given.pairs or w.get("pairs", 12)
+                passed, runs = performance(w, given.before, given.after, work, environment, count)
+        except (CannotRun, OSError) as e:
+            print(f"  NOT RUN: {e}", flush=True)
+            not_run.append(w["name"])
+            continue
+        if given.gate == "performance":
             if given.record:
                 with open(given.record, "a", encoding="utf-8") as f:
                     f.write(json.dumps({
@@ -277,8 +283,10 @@ def main():
         print("  passes" if passed else "  FAILS", flush=True)
         if not passed:
             failed.append(w["name"])
-    print(f"{given.gate}: " + (f"FAILS on {', '.join(failed)}" if failed else "passes"))
-    return 1 if failed else 0
+    said = [f"FAILS on {', '.join(failed)}"] if failed else []
+    said += [f"not run: {', '.join(not_run)}"] if not_run else []
+    print(f"{given.gate}: " + ("; ".join(said) or "passes"))
+    return 1 if failed else 2 if not_run else 0
 
 
 if __name__ == "__main__":

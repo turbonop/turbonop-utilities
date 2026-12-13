@@ -713,7 +713,7 @@ impl Image<'_> {
                 if sym.class != turbonop_coff::StorageClass::STATIC
                     || sym.aux != 0
                     || object.sections.get(section as usize).is_some_and(|x| {
-                        (x.name == b".pdata" && !r.config.map_pdata) || x.size == 0
+                        (x.name(object) == b".pdata" && !r.config.map_pdata) || x.size == 0
                     })
                 {
                     continue;
@@ -721,7 +721,7 @@ impl Image<'_> {
                 let sec_name = object
                     .sections
                     .get(section as usize)
-                    .map_or(&[][..], |x| x.name);
+                    .map_or(&[][..], |x| x.name(object));
                 // (Not one whose function was a COMDAT another object's
                 // copy of won: its guard section is associated with it.
                 // One whose function /OPT:REF dropped is listed.)
@@ -760,7 +760,7 @@ impl Image<'_> {
                             va: self.base + u64::from(value),
                             section: u16::try_from(number).unwrap_or(0),
                             offset: value.wrapping_sub(start),
-                            name: sym.name.to_vec(),
+                            name: sym.name(object).to_vec(),
                             function: false,
                             inline: false,
                             origin: origin(&file.name, file.library.is_some()),
@@ -770,7 +770,7 @@ impl Image<'_> {
                 }
                 let rva = if let Some(piece) = &file.idata {
                     // The DLL's name, in the names table.
-                    match (piece, sym.name) {
+                    match (piece, sym.name(object)) {
                         (IdataPiece::Descriptor(_), b".idata$6") => {
                             let rva = self.dll_name_rva(piece);
                             // A DLL none of whose imports is left (all of
@@ -790,7 +790,7 @@ impl Image<'_> {
                                         va: self.base + u64::from(value),
                                         section: u16::try_from(i + 1).unwrap_or(0),
                                         offset: value.wrapping_sub(s.rva),
-                                        name: sym.name.to_vec(),
+                                        name: sym.name(object).to_vec(),
                                         function: false,
                                         inline: false,
                                         origin: origin(&file.name, file.library.is_some()),
@@ -814,7 +814,7 @@ impl Image<'_> {
                         (f, crate::n32(k)),
                         at(
                             rva,
-                            sym.name.to_vec(),
+                            sym.name(object).to_vec(),
                             function,
                             function && inline_chunk(c),
                             symbol_origin(f, Some(k)),
@@ -1100,16 +1100,16 @@ impl Image<'_> {
                 FileKind::Object { object, .. } => (0..crate::n32(object.sections.len()))
                     .filter(|&k| {
                         let x = &object.sections[k as usize];
-                        x.name == name
+                        x.name(object) == name
                             && matches!(x.comdat, Some((Selection::Associative(p), _)) if p == parent)
                     })
                     .collect(),
                 FileKind::Import { .. } => Vec::new(),
             }
         };
-        let mine = kids(f, parent, sec.name);
+        let mine = kids(f, parent, sec.name(object));
         let at = mine.iter().position(|&k| k == s)?;
-        let theirs = kids(lf, lp, sec.name);
+        let theirs = kids(lf, lp, sec.name(object));
         own(lf, *theirs.get(at)?)
     }
 

@@ -37,19 +37,25 @@ fn public_len(p: &Public) -> usize {
 
 /// `p`'s `S_PUB32` record, added to `r`.
 fn put_public(p: &Public, r: &mut Vec<u8>) {
-    let len = public_len(p);
     let start = r.len();
-    r.extend_from_slice(
-        &u16::try_from(len - 2)
-            .expect("a name under 64 KB")
-            .to_le_bytes(),
-    );
-    r.extend_from_slice(&0x110Eu16.to_le_bytes());
-    r.extend_from_slice(&p.flags.to_le_bytes());
-    r.extend_from_slice(&p.offset.to_le_bytes());
-    r.extend_from_slice(&p.segment.to_le_bytes());
-    r.extend_from_slice(&p.name);
-    r.resize(start + len, 0);
+    r.resize(start + public_len(p), 0);
+    put_public_into(p, &mut r[start..]);
+}
+
+/// `p`'s `S_PUB32` record, written at the start of `dst` (zeroed, at
+/// least [`public_len`] long); the rest of `dst` returned.
+fn put_public_into<'d>(p: &Public, dst: &'d mut [u8]) -> &'d mut [u8] {
+    let len = public_len(p);
+    let (r, rest) = dst.split_at_mut(len);
+    let length = u16::try_from(len - 2).expect("a name under 64 KB");
+    r[0..2].copy_from_slice(&length.to_le_bytes());
+    r[2..4].copy_from_slice(&0x110Eu16.to_le_bytes());
+    r[4..8].copy_from_slice(&p.flags.to_le_bytes());
+    r[8..12].copy_from_slice(&p.offset.to_le_bytes());
+    r[12..14].copy_from_slice(&p.segment.to_le_bytes());
+    r[14..14 + p.name.len()].copy_from_slice(&p.name);
+    // (The name's NUL and the padding: zeroed already.)
+    rest
 }
 
 /// How many parts the globals are deduplicated in.
@@ -759,23 +765,28 @@ pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
         pub_offsets.push(u32::try_from(total).expect("under 4 GB"));
         total += public_len(p);
     }
+    // (Each part of them written in its own place in the one buffer, at
+    // once: not made apart and gathered, a copy of them all.)
     const PART: usize = 1 << 14;
-    let parts: Vec<Vec<u8>> = turbonop_par::map_range(publics.len().div_ceil(PART), 1, |k| {
-        let list = &publics[k * PART..((k + 1) * PART).min(publics.len())];
-        let mut r = Vec::with_capacity(list.iter().map(public_len).sum());
-        for p in list {
-            put_public(p, &mut r);
+    let mut records = vec![0u8; total];
+    {
+        let mut work: Vec<(&[Public], &mut [u8])> = Vec::new();
+        let mut rest: &mut [u8] = &mut records;
+        for list in publics.chunks(PART) {
+            let (part, after) = rest.split_at_mut(list.iter().map(public_len).sum());
+            work.push((list, part));
+            rest = after;
         }
-        r
-    });
-    lap("publics' records made");
-    let records_len: usize = parts.iter().map(Vec::len).sum();
-    debug_assert_eq!(records_len, total);
-    let mut records = Vec::with_capacity(total);
-    for part in &parts {
-        records.extend_from_slice(part);
+        turbonop_par::for_each_chunk_mut(&mut work, 1, |chunk| {
+            for (list, part) in chunk {
+                let mut at: &mut [u8] = part;
+                for p in *list {
+                    at = put_public_into(p, at);
+                }
+            }
+        });
     }
-    lap("publics' records gathered");
+    lap("publics' records made");
     let pub_names: Vec<&[u8]> = publics.iter().map(|p| &p.name[..]).collect();
     let pub_table = hash_table(&pub_names, &pub_offsets);
     lap("publics' hash table");

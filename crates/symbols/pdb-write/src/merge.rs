@@ -421,7 +421,8 @@ pub struct Merged {
     /// on its own: two million on chrome.dll).
     pub src_names: Vec<u8>,
     /// Each kept type's and id's hash, in order (the TPI's, the IPI's): a
-    /// next merge's [`Prehashed::from_hashes`] for this one's PDB.
+    /// next merge's [`Prehashed::from_hashes`] for this one's PDB (empty if not
+    /// kept: [`prepare_inputs_keeping`]).
     pub hashes: [Vec<u128>; 2],
     /// How many of the types and ids (first) a [`Source::Known`] has: not
     /// in `types` and `ids`, which hold the records after them.
@@ -1573,6 +1574,7 @@ pub fn prepare_hashed_by<'s, 'a>(sources: &'s [Source<'a>], kind: TypeHash) -> P
         &vec![None; sources.len()],
         (0..sources.len()).map(|_| None).collect(),
         kind,
+        true,
     );
     Prepared {
         sources: Held::Lent(sources),
@@ -1597,9 +1599,17 @@ pub fn prepare_owned<'a>(sources: Vec<Source<'a>>) -> Prepared<'a, 'a> {
 /// The merge's first part ([`Prepared`]), of inputs it keeps (and frees
 /// with it): those hashed already aren't hashed again (by `kind`, as the
 /// rest are hashed: the caller's to see).
-pub fn prepare_inputs<'a>(
+pub fn prepare_inputs<'a>(inputs: Vec<SourceOrPrehashed<'a>>, kind: TypeHash) -> Prepared<'a, 'a> {
+    prepare_inputs_keeping(inputs, kind, true)
+}
+
+/// [`prepare_inputs`]; `hashes_kept`: whether the merge's records' hashes
+/// are wanted ([`Merged::hashes`], for a next merge): if not, none are
+/// made or held (0.4 GB on chrome.dll, from numbering to the finish).
+pub fn prepare_inputs_keeping<'a>(
     mut inputs: Vec<SourceOrPrehashed<'a>>,
     kind: TypeHash,
+    hashes_kept: bool,
 ) -> Prepared<'a, 'a> {
     // (The bins of the hashed sources this merge alone has: taken, and
     // freed shard by shard as they're numbered. Those another holds too,
@@ -1616,7 +1626,7 @@ pub fn prepare_inputs<'a>(
     let refs: Vec<&Source<'_>> = inputs.iter().map(SourceOrPrehashed::source).collect();
     let pre: Vec<Option<&Prehashed<'_>>> =
         inputs.iter().map(SourceOrPrehashed::prehashed).collect();
-    let (ty, id, maps, hashes, base) = number(&refs, &pre, taken, kind);
+    let (ty, id, maps, hashes, base) = number(&refs, &pre, taken, kind, hashes_kept);
     Prepared {
         sources: Held::Own(inputs),
         ty,
@@ -1642,6 +1652,7 @@ fn number(
     pre: &[Option<&Prehashed<'_>>],
     taken: Vec<Option<Bins>>,
     kind: TypeHash,
+    hashes_kept: bool,
 ) -> (
     Vec<Winner>,
     Vec<Winner>,
@@ -2079,8 +2090,12 @@ fn number(
     drop(hashed);
     drop(fresh);
     lap("maps");
-    // (Each winner's hash, in order: a merge's record hashes, for the next.)
+    // (Each winner's hash, in order: a merge's record hashes, for the next,
+    // if wanted.)
     let hashes = [&ty, &id].map(|list| {
+        if !hashes_kept {
+            return Vec::new();
+        }
         turbonop_par::map(list, 1 << 14, |&(_, k, slot)| {
             shards[k as usize].hashes[slot as usize]
         })

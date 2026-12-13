@@ -1,8 +1,10 @@
 //! A COFF object, read once into what the link needs: its sections (with
 //! their COMDAT selections), its symbols (one entry per symbol table
 //! record, so that relocations' symbol indices index it directly), and
-//! its directives. Names and contents borrow from the input's bytes,
-//! which live as long as the link (`'static`: inputs are never unmapped).
+//! its directives. Names, contents and relocations are offsets into the
+//! input's bytes ([`Object::bytes`]), which live as long as the link
+//! (`'static`: inputs are never unmapped); they are validated once, as the
+//! object is read, so their accessors can't fail.
 
 use turbonop_coff::raw::Relocation;
 use turbonop_coff::{ComdatSelection, StorageClass};
@@ -46,24 +48,90 @@ pub enum Selection {
     Largest,
 }
 
+/// A range of an object's bytes: where it starts, and how long it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Span {
+    offset: u32,
+    len: u32,
+}
+
+impl Span {
+    /// Where `part` (a part of `bytes`, or empty) is in `bytes`.
+    fn of(bytes: &[u8], part: &[u8]) -> Option<Span> {
+        if part.is_empty() {
+            return Some(Span::default());
+        }
+        let offset = part.as_ptr().addr().checked_sub(bytes.as_ptr().addr())?;
+        let end = offset.checked_add(part.len())?;
+        (end <= bytes.len()).then_some(Span {
+            offset: u32::try_from(offset).ok()?,
+            len: u32::try_from(part.len()).ok()?,
+        })
+    }
+
+    /// The bytes of `bytes` it covers (empty if it doesn't fit, which
+    /// [`Object::parse`] has made sure never happens).
+    #[inline]
+    fn get(self, bytes: &[u8]) -> &[u8] {
+        let start = self.offset as usize;
+        bytes
+            .get(start..start + self.len as usize)
+            .unwrap_or_default()
+    }
+}
+
 /// One section of an object.
 #[derive(Clone, Debug)]
 pub struct Section {
-    /// Its name (`.text$mn`).
-    pub name: &'static [u8],
+    /// Its name (`.text$mn`), in the object's bytes.
+    name: Span,
     /// Its characteristics.
     pub characteristics: u32,
-    /// Its contents (empty for uninitialized data).
-    pub data: &'static [u8],
+    /// Where its contents are in the object's bytes (`size` of them; none
+    /// for uninitialized data).
+    data_offset: u32,
     /// Its size (for uninitialized data, the size it occupies).
     pub size: u32,
-    /// Its relocations.
-    pub relocations: &'static [Relocation],
+    /// Its relocations' offset in the object's bytes, and their count.
+    relocations: Span,
     /// For a COMDAT, its selection, and its checksum (for `EXACT_MATCH`).
     pub comdat: Option<(Selection, u32)>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Section>() == 40);
+
 impl Section {
+    /// Its name (`.text$mn`).
+    #[inline]
+    pub fn name(&self, object: &Object) -> &'static [u8] {
+        self.name.get(object.bytes)
+    }
+
+    /// Its contents (empty for uninitialized data).
+    #[inline]
+    pub fn data(&self, object: &Object) -> &'static [u8] {
+        if self.characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
+            return &[];
+        }
+        Span {
+            offset: self.data_offset,
+            len: self.size,
+        }
+        .get(object.bytes)
+    }
+
+    /// Its relocations.
+    #[inline]
+    pub fn relocations(&self, object: &Object) -> &'static [Relocation] {
+        read_slice_at(
+            object.bytes,
+            u64::from(self.relocations.offset),
+            u64::from(self.relocations.len),
+        )
+        .unwrap_or_default()
+    }
+
     /// Its alignment in bytes (1 if none is given; a COMDAT or data
     /// section without one is aligned to 16, as link.exe does).
     pub fn alignment(&self) -> u32 {
@@ -75,9 +143,9 @@ impl Section {
 
     /// Whether the section is part of the image: not removed, not
     /// information for the linker or a debugger.
-    pub fn is_image(&self) -> bool {
+    pub fn is_image(&self, object: &Object) -> bool {
         self.characteristics & (scn::LNK_REMOVE | scn::LNK_INFO) == 0
-            && !self.name.starts_with(b".debug$")
+            && !self.name(object).starts_with(b".debug$")
     }
 }
 
@@ -124,8 +192,8 @@ pub enum SymbolKind {
 /// One record of the symbol table.
 #[derive(Clone, Copy, Debug)]
 pub struct Symbol {
-    /// Its name (empty for auxiliary records).
-    pub name: &'static [u8],
+    /// Its name (empty for auxiliary records), in the object's bytes.
+    name: Span,
     /// What it is.
     pub kind: SymbolKind,
     /// The `Type` field (0x20 for functions).
@@ -137,7 +205,16 @@ pub struct Symbol {
     pub aux: u8,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Symbol>() == 24);
+
 impl Symbol {
+    /// Its name (empty for auxiliary records).
+    #[inline]
+    pub fn name(&self, object: &Object) -> &'static [u8] {
+        self.name.get(object.bytes)
+    }
+
     /// Whether the symbol is external (in the link's symbol table). An
     /// absolute symbol is external only by its storage class: `@feat.00`
     /// and `@comp.id` are static, a PCH object's `__@@_PchSym_` (cl's
@@ -157,6 +234,9 @@ impl Symbol {
 /// A COFF object, read.
 #[derive(Debug)]
 pub struct Object {
+    /// The file's bytes, which its sections' and symbols' names, contents
+    /// and relocations are in.
+    pub bytes: &'static [u8],
     /// The machine.
     pub machine: turbonop_coff::Machine,
     /// The sections, in order (0-based; COFF numbers them from 1).
@@ -203,6 +283,10 @@ impl Object {
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
         let bad = |what: &str| BadObject(what.to_owned());
+        if u32::try_from(data.len()).is_err() {
+            return Err(bad("larger than 4 GiB"));
+        }
+        let span = |part: &[u8]| Span::of(data, part).ok_or_else(|| bad("a name outside the file"));
         let file = ObjectFile::parse(data).map_err(|e| BadObject(e.to_string()))?;
         let headers = file.sections();
         let mut sections = Vec::with_capacity(headers.len());
@@ -214,15 +298,19 @@ impl Object {
             }
             let name = file.section_name(h);
             let size = h.size_of_raw_data.get();
-            let contents = if characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
-                &[][..]
+            let (contents, data_offset) = if characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
+                (&[][..], 0)
             } else {
-                turbonop_core::bytes_at(
-                    data,
-                    u64::from(h.pointer_to_raw_data.get()),
-                    u64::from(size),
+                (
+                    turbonop_core::bytes_at(
+                        data,
+                        u64::from(h.pointer_to_raw_data.get()),
+                        u64::from(size),
+                    )
+                    .map_err(|_| bad("section contents past the end of the file"))?,
+                    // (Within the file, which is no larger than 4 GiB.)
+                    h.pointer_to_raw_data.get(),
                 )
-                .map_err(|_| bad("section contents past the end of the file"))?
             };
             let mut count = u64::from(h.number_of_relocations.get());
             let mut at = u64::from(h.pointer_to_relocations.get());
@@ -233,7 +321,7 @@ impl Object {
                 count = u64::from(first[0].virtual_address.get()).saturating_sub(1);
                 at += 10;
             }
-            let relocations = read_slice_at(data, at, count).map_err(|_| {
+            let _: &[Relocation] = read_slice_at(data, at, count).map_err(|_| {
                 BadObject(format!(
                     "section {}: {count} relocations at {at:#x}, past the end",
                     String::from_utf8_lossy(name)
@@ -242,10 +330,19 @@ impl Object {
             if name == b".drectve" && characteristics & scn::LNK_INFO != 0 {
                 directives.extend(crate::args::directives(contents));
             }
+            // (None anywhere if there are none; else within the file.)
+            let relocations = match u32::try_from(count) {
+                Ok(0) => Span::default(),
+                Ok(len) => Span {
+                    offset: u32::try_from(at).map_err(|_| bad("relocations"))?,
+                    len,
+                },
+                Err(_) => return Err(bad("relocations")),
+            };
             sections.push(Section {
-                name,
+                name: span(name)?,
                 characteristics,
-                data: contents,
+                data_offset,
                 size,
                 relocations,
                 comdat: None,
@@ -259,7 +356,7 @@ impl Object {
         // (Each written once, in order: an auxiliary record's in its place,
         // as it's passed.)
         const AUX: Symbol = Symbol {
-            name: b"",
+            name: Span { offset: 0, len: 0 },
             kind: SymbolKind::Aux,
             ty: 0,
             class: StorageClass::NULL,
@@ -370,7 +467,7 @@ impl Object {
             }
             symbols.resize(index, AUX);
             symbols.push(Symbol {
-                name,
+                name: span(name)?,
                 kind,
                 ty: s.kind,
                 class: s.storage_class,
@@ -381,14 +478,15 @@ impl Object {
         let hashes = symbols
             .iter()
             .filter(|s| s.is_external())
-            .map(|s| turbonop_hash::name_hash(s.name))
+            .map(|s| turbonop_hash::name_hash(s.name.get(data)))
             .collect();
         let mut section_kinds: Vec<(&'static [u8], u32, u32)> = Vec::new();
         for s in &sections {
             if s.characteristics & 0x800 != 0 {
                 continue;
             }
-            let base = s.name.split(|&b| b == b'$').next().unwrap_or(s.name);
+            let name = s.name.get(data);
+            let base = name.split(|&b| b == b'$').next().unwrap_or(name);
             let attributes = s.characteristics & !SECTION_ATTRIBUTES_IGNORED;
             // (The attributes compared first: they differ more cheaply.)
             if !section_kinds
@@ -399,6 +497,7 @@ impl Object {
             }
         }
         Ok(Object {
+            bytes: data,
             machine: file.machine(),
             sections,
             symbols,

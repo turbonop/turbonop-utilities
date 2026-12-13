@@ -316,38 +316,20 @@ impl ModuleStream {
         }
     }
 
-    /// Emptied, its buffers' room kept: a module built in it next makes no
-    /// allocation it already has room for.
-    pub fn clear(&mut self) {
-        self.symbols.clear();
-        self.c13.clear();
-        self.globals.clear();
-        self.scopes.clear();
-        self.file_statics.clear();
-        self.unknown_kinds.clear();
-    }
-
     /// Its buffers' room in all (bytes).
     pub fn capacity(&self) -> usize {
         self.symbols.capacity() + self.c13.capacity() + self.globals.capacity()
     }
 
-    /// A copy in buffers of just its size (the symbols' with room for the
-    /// C13 subsections and `more` bytes of those still to be added, so
-    /// that [`ModuleStream::finish`] needn't grow it): a module built in a
-    /// reused scratch stream ([`ModuleStream::clear`]) kept apart from it.
-    pub fn copied(&self, more: usize) -> ModuleStream {
-        let mut symbols = Vec::with_capacity(self.symbols.len() + self.c13.len() + more + 4);
-        symbols.extend_from_slice(&self.symbols);
-        ModuleStream {
-            symbols,
-            c13: self.c13.clone(),
-            globals: self.globals.clone(),
-            scopes: self.scopes.clone(),
-            refs: Vec::new(),
-            file_statics: self.file_statics.clone(),
-            unknown_kinds: self.unknown_kinds.clone(),
-        }
+    /// It, built, its symbols' buffer with room for its C13 subsections
+    /// and `more` bytes of those still to be added (so that
+    /// [`ModuleStream::finish`] needn't grow it): grown now only if the
+    /// room [`ModuleStream::reserve`]d was short. Its record fields' room
+    /// given back.
+    pub fn sized(mut self, more: usize) -> ModuleStream {
+        self.symbols.reserve(self.c13.len() + more + 4);
+        self.refs = Vec::new();
+        self
     }
 
     /// The symbols' size, with the signature (`SymByteSize`).

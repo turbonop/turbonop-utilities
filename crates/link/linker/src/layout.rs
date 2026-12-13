@@ -537,7 +537,7 @@ impl MarkGraph {
                 };
                 let m = object.sections.len();
                 for (s, sec) in object.sections.iter().enumerate() {
-                    if !kept[s] || !sec.is_image() || dropped(sec.name) {
+                    if !kept[s] || !sec.is_image(object) || dropped(sec.name(object)) {
                         continue;
                     }
                     let i = base[f] + s;
@@ -668,7 +668,7 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
         else {
             return;
         };
-        for rel in object.sections[s].relocations {
+        for rel in object.sections[s].relocations(object) {
             let k = rel.symbol_table_index.get() as usize;
             match globals.get(k) {
                 Some(&g) if g != crate::resolve::NONE => global(g, more, commons),
@@ -945,7 +945,7 @@ pub fn layout(
                 // folded into .text$di: an empty .text$yd still on 16
                 // bytes).
                 fates.push(Fate::Discarded(
-                    sec.name,
+                    sec.name(object),
                     sec.characteristics,
                     sec.alignment(),
                 ));
@@ -957,12 +957,12 @@ pub fn layout(
                 // any discarded section does (an x86 or x64 group starts on
                 // 64 bytes when a discarded copy of one of its COMDATs
                 // wants 64, the copy kept 1).
-                if (kept_section(r, f, s) || sec.comdat.is_some()) && sec.is_image() {
-                    if dropped(sec.name) {
-                        fates.push(Fate::EmptyGroup(sec.name, sec.characteristics));
+                if (kept_section(r, f, s) || sec.comdat.is_some()) && sec.is_image(object) {
+                    if dropped(sec.name(object)) {
+                        fates.push(Fate::EmptyGroup(sec.name(object), sec.characteristics));
                     } else {
                         fates.push(Fate::Discarded(
-                            sec.name,
+                            sec.name(object),
                             sec.characteristics,
                             sec.alignment(),
                         ));
@@ -979,7 +979,7 @@ pub fn layout(
                 continue;
             }
             if !folded.is_empty()
-                && sec.name == b".pdata"
+                && sec.name(object) == b".pdata"
                 && pdata_function(r, f, s).is_some_and(|t| folded.contains(t.0, t.1))
             {
                 // The .pdata of a function folded into another (a C++
@@ -993,8 +993,8 @@ pub fn layout(
             fates.push(Fate::Chunk {
                 s: crate::n32(s),
                 align,
-                hash: turbonop_hash::name_hash(sec.name),
-                name: sec.name,
+                hash: turbonop_hash::name_hash(sec.name(object)),
+                name: sec.name(object),
                 characteristics: sec.characteristics,
                 size: sec.size,
             });
@@ -1063,8 +1063,8 @@ pub fn layout(
                 let code_section = |s: usize| {
                     object.sections.get(s).is_some_and(|sec| {
                         sec.characteristics & scn::CNT_CODE != 0
-                            || sec.name == b".xdata"
-                            || sec.name == b".pdata"
+                            || sec.name(object) == b".xdata"
+                            || sec.name(object) == b".pdata"
                     })
                 };
                 let code = |s: u32| {
@@ -1533,7 +1533,7 @@ pub fn layout(
                     object
                         .sections
                         .iter()
-                        .find(|s| s.name == b".idata$3")
+                        .find(|s| s.name(object) == b".idata$3")
                         .map_or(scn::CNT_INITIALIZED_DATA | scn::MEM_READ, |s| {
                             s.characteristics
                         }),
@@ -1572,8 +1572,7 @@ pub fn layout(
                     FileKind::Object { object, .. } => Some(object),
                     FileKind::Import { .. } => None,
                 })
-                .flat_map(|o| o.sections.iter())
-                .filter(|s| s.name == name)
+                .flat_map(|o| o.sections.iter().filter(move |s| s.name(o) == name))
                 .map(crate::object::Section::alignment)
                 .fold(4, u32::max)
         };
@@ -3244,7 +3243,7 @@ fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32, u32)>> {
             };
             let align = chunk.align.max(1);
             let mut places = Vec::new();
-            for rel in section.relocations {
+            for rel in section.relocations(object) {
                 let width = match rel.kind.get() {
                     k if k == addr64 => 8,
                     k if k == addr32 => 4,
@@ -3727,8 +3726,12 @@ fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>
     let mut handlers: Vec<(u32, u32)> = Vec::new();
     let mut seen: turbonop_hash::Set<(u32, u32)> = turbonop_hash::Set::default();
     for (f, object, globals) in objects() {
-        for sec in object.sections.iter().filter(|s| s.name == b".sxdata") {
-            for entry in sec.data.as_chunks::<4>().0 {
+        for sec in object
+            .sections
+            .iter()
+            .filter(|s| s.name(object) == b".sxdata")
+        {
+            for entry in sec.data(object).as_chunks::<4>().0 {
                 let i = u32::from_le_bytes(*entry) as usize;
                 let at = match object.symbols.get(i).map(|s| s.kind) {
                     Some(
@@ -3888,7 +3891,7 @@ fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
         return None;
     };
     let rel = object.sections[s]
-        .relocations
+        .relocations(object)
         .iter()
         .find(|rel| rel.virtual_address.get() == 0)?;
     let k = rel.symbol_table_index.get() as usize;

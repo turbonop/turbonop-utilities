@@ -85,7 +85,7 @@ fn object_debug(
     let mut patches = Vec::new();
     let mut fpo = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
-        if sec.name == b".debug$F" && kept_debug(object, placed, s) {
+        if sec.name(object) == b".debug$F" && kept_debug(object, placed, s) {
             // (Its whole records, relocated where they're put: not copied
             // first.)
             // (Its patches wanted only here: taken off after.)
@@ -95,12 +95,12 @@ fn object_debug(
             fpo.extend_from_slice(&data[..data.len() / 16 * 16]);
             PatchList(&patches[first..]).apply(0, &mut fpo[at..]);
             patches.truncate(first);
-        } else if sec.name == b".debug$S" && kept_debug(object, placed, s) {
+        } else if sec.name(object) == b".debug$S" && kept_debug(object, placed, s) {
             // (The subsections are ranges of it, not copies; relocations
             // change none of their kinds or lengths.)
             let first = crate::n32(patches.len());
             let data = match later {
-                Some(_) => Cow::Borrowed(object.sections[s].data),
+                Some(_) => Cow::Borrowed(object.sections[s].data(object)),
                 None => relocated(s, &mut patches),
             };
             let at = sections.len();
@@ -691,41 +691,23 @@ fn finish_module(
 /// globals kept where `typedef_kept` says (filtered as they are added: no
 /// copy of them all after).
 fn module_built(
-    d: &ObjectDebug,
+    d: &Patched<'_>,
     map: &IndexMap,
     func_type: &(dyn Fn(u32) -> u32 + Sync),
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
-    // (Built in this thread's scratch stream, whose room stays from module
-    // to module, then copied out at its size: one allocation of each
-    // buffer per module, none given back to grow it or to shrink it,
-    // which left the allocator's freed blocks (on chrome.dll, 6 GB made
-    // and given back) committed but scattered.)
-    SCRATCH.with_borrow_mut(|stream| {
-        stream.clear();
-        module_built_in(stream, d, map, func_type, m, typedef_kept)
-    })
+    // (Built in buffers of its own, their room made once from its
+    // subsections' sizes: not built in a scratch stream and copied out,
+    // 3.6 GB of copies on chrome.dll. Its modules are built by batches, so
+    // only a batch's buffers are held at once.)
+    module_built_in(ModuleStream::default(), d, map, func_type, m, typedef_kept)
 }
 
-thread_local! {
-    /// Each thread's module stream to build in ([`module_built`]): its
-    /// room kept from module to module, and given back once all are built
-    /// ([`scratch_given_back`]).
-    static SCRATCH: std::cell::RefCell<ModuleStream> =
-        std::cell::RefCell::new(ModuleStream::default());
-}
-
-/// Every thread's scratch module stream's room given back: the modules
-/// are built.
-fn scratch_given_back() {
-    turbonop_par::on_every_thread(|| SCRATCH.with_borrow_mut(|s| *s = ModuleStream::default()));
-}
-
-/// [`module_built`], in `stream` (empty, its room reused).
+/// [`module_built`], in `stream` (empty).
 fn module_built_in(
-    stream: &mut ModuleStream,
-    d: &ObjectDebug,
+    mut stream: ModuleStream,
+    d: &Patched<'_>,
     map: &IndexMap,
     func_type: &(dyn Fn(u32) -> u32 + Sync),
     m: u16,
@@ -739,19 +721,22 @@ fn module_built_in(
     // and leave for the globals (on chrome.dll, 2.5 of 3.8 GB stay; the
     // globals kept, 0.7 GB, are under a quarter in most modules); the
     // subsections grow by their headers and padding.)
-    let (mut symbols, mut c13) = (0usize, 0usize);
-    for (kind, _, range) in &d.subsections {
+    // (And the symbols' room for the C13 subsections and the file
+    // checksums' subsection, put after them when the stream is finished.)
+    let (mut symbols, mut c13, mut checksums_len) = (0usize, 0usize, 0usize);
+    for (kind, _, range) in &d.debug.subsections {
         match *kind {
             sub::SYMBOLS => symbols += range.len(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS | sub::INLINEE_LINES => {
                 c13 += range.len() + 12;
             }
+            sub::CHECKSUMS if checksums_len == 0 => checksums_len = range.len(),
             _ => {}
         }
     }
-    stream.reserve(symbols + symbols / 64, c13);
+    stream.reserve(symbols + symbols / 64 + c13 + checksums_len + 32, c13);
     stream.globals.reserve(symbols / 4);
-    for (kind, s, range) in &d.subsections {
+    for (kind, s, range) in &d.debug.subsections {
         let (kind, (section, patches)) = (*kind, d.section(*s));
         let data = &section[range.clone()];
         // (The subsection relocated: patched, as a copy, where any patch
@@ -821,10 +806,9 @@ fn module_built_in(
             _ => {}
         }
     }
-    // (Copied out at its size, with room for the file checksums'
-    // subsection still to come.)
+    // (With room for the file checksums' subsection still to come.)
     Built {
-        stream: stream.copied(checksums.len() + 16),
+        stream: stream.sized(checksums.len() + 16),
         strings,
         checksums,
         frames,
@@ -837,7 +821,6 @@ fn module_built_in(
 
 /// What one object gives the PDB, read in parallel: its subsections, and
 /// the patches that relocate them.
-#[derive(Clone)]
 struct ObjectDebug {
     /// The sections: each its bytes, its patches' run of `patches`, and
     /// (if its patches are made later) its object and its index there.
@@ -851,42 +834,77 @@ struct ObjectDebug {
     fpo: Vec<u8>,
 }
 
-impl ObjectDebug {
+/// An object's debug information with its sections' patches
+/// ([`ObjectDebug::patched`]): each section's run of `patches`.
+struct Patched<'a> {
+    debug: &'a ObjectDebug,
+    patches: &'a [Patch],
+    runs: &'a [std::ops::Range<u32>],
+}
+
+impl Patched<'_> {
     /// Section `s`: its bytes, and the patches that relocate them.
     fn section(&self, s: usize) -> (&[u8], PatchList<'_>) {
-        let (data, run, _) = &self.sections[s];
+        let run = &self.runs[s];
         (
-            data,
+            &self.debug.sections[s].0,
             PatchList(&self.patches[run.start as usize..run.end as usize]),
         )
     }
+}
 
-    /// It with its sections' patches made (`patches_into(f, s, list)`: the
+thread_local! {
+    /// Each thread's lists for [`ObjectDebug::patched`]: their room kept
+    /// from module to module, and given back once all are built
+    /// ([`patches_given_back`]).
+    static PATCHES: std::cell::RefCell<(Vec<Patch>, Vec<std::ops::Range<u32>>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Every thread's [`PATCHES`]' room given back: the modules are built.
+fn patches_given_back() {
+    turbonop_par::on_every_thread(|| PATCHES.set((Vec::new(), Vec::new())));
+}
+
+impl ObjectDebug {
+    /// It with its sections' patches (`patches_into(f, s, list)`: the
     /// patches of object `f`'s section `s`, added to `list`), where
-    /// [`object_debug`] left them for later.
-    fn relocated(&self, patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>)) -> Cow<'_, ObjectDebug> {
+    /// [`object_debug`] left them for later: made into `list` (with each
+    /// section's run of it in `runs`), lists a thread keeps from module to
+    /// module (not a list made, grown and given back for each: 1.3 GB of
+    /// chrome.dll's allocations).
+    fn patched<'a>(
+        &'a self,
+        patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>),
+        list: &'a mut Vec<Patch>,
+        runs: &'a mut Vec<std::ops::Range<u32>>,
+    ) -> Patched<'a> {
+        list.clear();
+        runs.clear();
         if self.sections.iter().all(|x| x.2.is_none()) {
-            return Cow::Borrowed(self);
+            runs.extend(self.sections.iter().map(|x| x.1.clone()));
+            return Patched {
+                debug: self,
+                patches: &self.patches,
+                runs,
+            };
         }
-        let mut patches = self.patches.clone();
-        let sections = self
-            .sections
-            .iter()
-            .map(|(data, run, origin)| match *origin {
+        list.extend_from_slice(&self.patches);
+        for (_, run, origin) in &self.sections {
+            runs.push(match *origin {
                 Some((f, s)) => {
-                    let first = crate::n32(patches.len());
-                    patches_into(f, s, &mut patches);
-                    (data.clone(), first..crate::n32(patches.len()), None)
+                    let first = crate::n32(list.len());
+                    patches_into(f, s, list);
+                    first..crate::n32(list.len())
                 }
-                None => (data.clone(), run.clone(), None),
-            })
-            .collect();
-        Cow::Owned(ObjectDebug {
-            sections,
-            patches,
-            subsections: self.subsections.clone(),
-            fpo: Vec::new(),
-        })
+                None => run.clone(),
+            });
+        }
+        Patched {
+            debug: self,
+            patches: list,
+            runs,
+        }
     }
 
     /// The subsections, in order: (kind, data), not relocated (their
@@ -1032,6 +1050,7 @@ pub fn types(
         last_pdb,
         copied,
         false,
+        r.config.turbonop.incremental,
         ilk,
         &r.header_hashes,
         &crate::repro::ServerLookup {
@@ -1060,7 +1079,8 @@ type HeaderHashes = (Vec<(u128, u8)>, bool);
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`; type
-/// servers looked for as `lookup` says.
+/// servers looked for as `lookup` says; `hashes_kept`: whether the merge's
+/// records' hashes are wanted (an incremental link's, for the next).
 #[allow(clippy::too_many_arguments)]
 pub fn types_of(
     all: &[&crate::resolve::File],
@@ -1068,6 +1088,7 @@ pub fn types_of(
     last_pdb: Option<&Path>,
     copied: &[bool],
     servers_kept: bool,
+    hashes_kept: bool,
     ilk: Option<&Arc<Ilk>>,
     ahead: &crate::warm::HeaderHashes,
     lookup: &crate::repro::ServerLookup<'_>,
@@ -1133,9 +1154,9 @@ pub fn types_of(
             let FileKind::Object { object, .. } = &all[f].kind else {
                 return Default::default();
             };
-            let find = |name: &[u8]| object.sections.iter().find(|s| s.name == name);
+            let find = |name: &[u8]| object.sections.iter().find(|s| s.name(object) == name);
             let header: Header = find(b".debug$P")
-                .map(|s| type_records(s.data))
+                .map(|s| type_records(s.data(object)))
                 .filter(|h| !h.is_empty())
                 .map(|h| {
                     let sig = header_signature(&h);
@@ -1150,9 +1171,9 @@ pub fn types_of(
             // again.)
             let types = find(b".debug$T")
                 .map(|s| {
-                    let records = merge::ObjectRecords::of_section(s.data);
+                    let records = merge::ObjectRecords::of_section(s.data(object));
                     match find(b".debug$H") {
-                        Some(h) => records.with_global_hashes(h.data),
+                        Some(h) => records.with_global_hashes(h.data(object)),
                         None => records,
                     }
                 })
@@ -1589,7 +1610,7 @@ pub fn types_of(
         }
     }
     lap("type sources");
-    let prepared = merge::prepare_inputs(sources, hashing);
+    let prepared = merge::prepare_inputs_keeping(sources, hashing, hashes_kept);
     lap("types numbered");
     TypeWork {
         types,
@@ -1630,8 +1651,8 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
             FileKind::Object { object, .. } => object
                 .sections
                 .iter()
-                .find(|s| s.name == b".chks64")
-                .map(|s| s.data),
+                .find(|s| s.name(object) == b".chks64")
+                .map(|s| s.data(object)),
             FileKind::Import { .. } => None,
         })
     } else {
@@ -1647,7 +1668,7 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         if !icf {
             // (An assembler's object: none.)
             return if crate::icf::is_compiled(object) {
-                turbonop_core::crc32::update(0, sec.data)
+                turbonop_core::crc32::update(0, sec.data(object))
             } else {
                 0
             };
@@ -1662,10 +1683,10 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         // .rdata: only its code and unwind data.)
         let associated_data = matches!(sec.comdat, Some((Selection::Associative(_), _)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
-            && !sec.name.starts_with(b".xdata");
+            && !sec.name(object).starts_with(b".xdata");
         if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
             use sha2::Digest;
-            let h = sha2::Sha256::digest(sec.data);
+            let h = sha2::Sha256::digest(sec.data(object));
             return u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
         }
         0
@@ -1955,7 +1976,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                         0
                     };
                     publics.push(Public {
-                        name: s.name.into(),
+                        name: s.name(object).into(),
                         flags,
                         segment,
                         offset,
@@ -2230,7 +2251,7 @@ pub fn build(
         if cfg!(debug_assertions)
             && let FileKind::Object { object, .. } = &r.files[f as usize].kind
         {
-            let mut patched = object.sections[s as usize].data.to_vec();
+            let mut patched = object.sections[s as usize].data(object).to_vec();
             PatchList(&patches[first..]).apply(0, &mut patched);
             assert_eq!(patched, image.relocated(f, s));
         }
@@ -2250,7 +2271,7 @@ pub fn build(
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
             &|s, patches| {
                 patches_into(crate::n32(f), crate::n32(s), patches);
-                Cow::Borrowed(object.sections[s].data)
+                Cow::Borrowed(object.sections[s].data(object))
             },
             Some(crate::n32(f)),
         ))
@@ -2379,7 +2400,7 @@ pub fn build(
                     let chunks = &l.section_chunks[f];
                     let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
                     for (s, sec) in object.sections.iter().enumerate() {
-                        if sec.name != b".debug$S" || kept_debug(object, &placed, s) {
+                        if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
                             continue;
                         }
                         let Some((Selection::Associative(parent), _)) = sec.comdat else {
@@ -2389,8 +2410,9 @@ pub fn build(
                             continue;
                         }
                         // (Not relocated: only their index fields are read.)
-                        for (kind, range) in subsections(sec.data) {
-                            index_refs(kind, &sec.data[range], map, &mut refs, &mut found);
+                        let data = sec.data(object);
+                        for (kind, range) in subsections(data) {
+                            index_refs(kind, &data[range], map, &mut refs, &mut found);
                         }
                     }
                 }
@@ -2596,9 +2618,10 @@ pub fn build(
                 in_gsi,
             });
         }
-        let d = debug[f].as_ref()?.relocated(&patches_into);
-        Some(module_built(&d, map_of(f), &func_type, m, &|g| {
-            lookups.wanted(g)
+        let d = debug[f].as_ref()?;
+        Some(PATCHES.with_borrow_mut(|(list, runs)| {
+            let d = d.patched(&patches_into, list, runs);
+            module_built(&d, map_of(f), &func_type, m, &|g| lookups.wanted(g))
         }))
     };
 
@@ -2737,7 +2760,7 @@ pub fn build(
     if let Some(w) = module_writer {
         w.finish();
     }
-    scratch_given_back();
+    patches_given_back();
     lap("modules");
     // (The GSI made on a thread of its own from here, while the rest is:
     // its publics' part made already, or being made. The globals given
@@ -2750,6 +2773,12 @@ pub fn build(
             (built, globals)
         })
     });
+    // (The modules' buffers, written, given back to the system: the
+    // streams' last parts are made next, not on top of them.)
+    if let Some(&give_back) = crate::GIVE_BACK_FREED.get() {
+        turbonop_par::on_every_thread(give_back);
+    }
+    lap("freed memory given back again");
     let mut modules: Vec<(ModuleInfo, Option<StreamBytes>)> = {
         let mut list = modules;
         turbonop_par::for_each_chunk_mut(&mut list, 16, |chunk| {
@@ -2965,7 +2994,7 @@ pub fn build(
             FileKind::Object { object, .. } => object
                 .sections
                 .iter()
-                .find(|s| s.name == name)
+                .find(|s| s.name(object) == name)
                 .map(|s| s.characteristics),
             FileKind::Import { .. } => None,
         })
@@ -3163,9 +3192,9 @@ pub fn build(
                 let input = &object.sections[s as usize];
                 let end = chunk.rva + chunk.size;
                 match groups.last_mut() {
-                    Some(g) if g.0 == input.name => g.2 = end,
+                    Some(g) if g.0 == input.name(object) => g.2 = end,
                     _ => groups.push((
-                        input.name,
+                        input.name(object),
                         chunk.rva,
                         end,
                         input.characteristics & scn::OUTPUT_MASK,
@@ -3891,6 +3920,7 @@ pub fn build_patch(
         Some(pdb_path),
         &copied,
         true,
+        true,
         Some(ilk),
         &crate::warm::HeaderHashes::default(),
         &crate::repro::ServerLookup {
@@ -4051,7 +4081,7 @@ pub fn build_patch(
             .iter()
             .map(|sec| {
                 if compiled {
-                    turbonop_core::crc32::update(0, sec.data)
+                    turbonop_core::crc32::update(0, sec.data(object))
                 } else {
                     0
                 }
@@ -4121,6 +4151,8 @@ pub fn build_patch(
             Types::Source(s) | Types::Server(s) => &merged.maps[s],
             Types::None => &none,
         };
+        let (mut list, mut runs) = (Vec::new(), Vec::new());
+        let d = d.patched(&|_, _, _| {}, &mut list, &mut runs);
         let mut b = module_built(&d, map, &func_type, m, &|g| lookups.wanted(g));
         let mut info = ModuleInfo {
             name,

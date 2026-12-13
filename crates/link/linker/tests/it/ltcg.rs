@@ -44,7 +44,7 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
         object
             .symbols
             .iter()
-            .find(|s| s.name == n.as_bytes())
+            .find(|s| s.name(&object) == n.as_bytes())
             .unwrap_or_else(|| panic!("{n}"))
     };
     // Definitions, each in a section of its own; a COMDAT as the IL's is.
@@ -65,7 +65,7 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
         find("__imp___stdio_common_vfprintf").kind,
         SymbolKind::Undefined
     ));
-    assert!(object.symbols.iter().all(|s| s.name != b"square"));
+    assert!(object.symbols.iter().all(|s| s.name(&object) != b"square"));
     // The directives.
     assert_eq!(object.directives.len(), 2);
 }

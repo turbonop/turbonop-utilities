@@ -156,7 +156,7 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
                 continue;
             };
             for s in &object.sections {
-                let name = s.name;
+                let name = s.name(object);
                 let base = name
                     .iter()
                     .position(|&b| b == b'$')

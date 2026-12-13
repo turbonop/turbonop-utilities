@@ -455,7 +455,9 @@ impl<'a> Image<'a> {
             if templated
                 && let ChunkKind::Input(f, s) = c.kind
                 && let FileKind::Object { object, .. } = &r.files[f as usize].kind
-                && object.sections[s as usize].name.starts_with(b".tls")
+                && object.sections[s as usize]
+                    .name(object)
+                    .starts_with(b".tls")
             {
                 let (lo, hi) = tls.unwrap_or((u32::MAX, 0));
                 tls = Some((lo.min(c.rva), hi.max(c.rva + c.size.max(1))));
@@ -852,7 +854,7 @@ impl<'a> Image<'a> {
                             if chunk.kind != ChunkKind::Input(f, crate::n32(s)) {
                                 continue;
                             }
-                            for rel in sec.relocations {
+                            for rel in sec.relocations(object) {
                                 let kind = rel.kind.get();
                                 let i = rel.symbol_table_index.get();
                                 let Target::Rva(target) = self.symbol(f, i) else {
@@ -1275,7 +1277,7 @@ impl<'a> Image<'a> {
                 };
                 let inside = chunk.rva..chunk.rva + chunk.size;
                 let mine: Vec<BranchSite> = object.sections[s as usize]
-                    .relocations
+                    .relocations(object)
                     .iter()
                     .filter(|rel| {
                         matches!(
@@ -1363,13 +1365,14 @@ impl<'a> Image<'a> {
                     continue;
                 };
                 let input = &object.sections[s as usize];
-                if input.name != b".pdata" {
+                if input.name(object) != b".pdata" {
                     continue;
                 }
+                let input_data = input.data(object);
                 begins.clear();
                 begins.extend(
                     input
-                        .relocations
+                        .relocations(object)
                         .iter()
                         .filter(|rel| rel.virtual_address.get() % entry == 0)
                         .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
@@ -1379,7 +1382,7 @@ impl<'a> Image<'a> {
                                 let at = rel.virtual_address.get();
                                 let addend = usize::try_from(at)
                                     .ok()
-                                    .and_then(|at| turbonop_core::u32_le_at(input.data, at))
+                                    .and_then(|at| turbonop_core::u32_le_at(input_data, at))
                                     .unwrap_or(0);
                                 Some((at, t.wrapping_add(addend)))
                             }
@@ -1415,7 +1418,7 @@ impl<'a> Image<'a> {
                 };
                 let inside = chunk.rva..chunk.rva + chunk.size;
                 let mut targets: Vec<u32> = object.sections[s as usize]
-                    .relocations
+                    .relocations(object)
                     .iter()
                     .filter(|rel| {
                         matches!(
@@ -1585,7 +1588,7 @@ impl<'a> Image<'a> {
                 let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
                     continue;
                 };
-                for rel in object.sections[s as usize].relocations {
+                for rel in object.sections[s as usize].relocations(object) {
                     let kind = rel.kind.get();
                     let ty = match kind {
                         k if k == addr64 => 10, // DIR64
@@ -1677,7 +1680,8 @@ impl<'a> Image<'a> {
                     return problems;
                 };
                 let sec = &object.sections[s as usize];
-                out[..sec.data.len()].copy_from_slice(sec.data);
+                let data = sec.data(object);
+                out[..data.len()].copy_from_slice(data);
                 // (A discardable section's reference to what isn't in the
                 // image, DWARF's to a discarded COMDAT's: left as it is,
                 // as link.exe leaves it.)
@@ -1685,11 +1689,12 @@ impl<'a> Image<'a> {
                 // (In the incremental layout, code and data refer to each
                 // function through its stub; unwind and exception data, to
                 // the function.)
+                let name = sec.name(object);
                 let through_stubs = !self.l.stubs.is_empty()
                     && !discardable
-                    && !sec.name.starts_with(b".pdata")
-                    && !sec.name.starts_with(b".xdata");
-                for rel in sec.relocations {
+                    && !name.starts_with(b".pdata")
+                    && !name.starts_with(b".xdata");
+                for rel in sec.relocations(object) {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
                     let target = if through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION)
@@ -1714,12 +1719,12 @@ impl<'a> Image<'a> {
                             .symbols
                             .get(rel.symbol_table_index.get() as usize)
                             .map_or_else(String::new, |s| {
-                                String::from_utf8_lossy(s.name).into_owned()
+                                String::from_utf8_lossy(s.name(object)).into_owned()
                             });
                         problems.push(format!(
                             "{}: {m} ({symbol}, from {})",
                             self.r.files[f as usize].name,
-                            String::from_utf8_lossy(sec.name)
+                            String::from_utf8_lossy(name)
                         ));
                     }
                 }
@@ -2272,18 +2277,19 @@ impl<'a> Image<'a> {
             return Vec::new();
         };
         let sec = &object.sections[s as usize];
-        let mut out = sec.data.to_vec();
+        let data = sec.data(object);
+        let mut out = data.to_vec();
         // (A SECREL in a thread-local's record, S_LTHREAD32 or S_GTHREAD32,
         // is its offset in the TLS template, as in code; in any other
         // record, as link.exe writes it, its offset in its section: the
         // TLS template's own symbols, `_tls_start`, are data.)
-        let thread = if sec.name.starts_with(b".debug$S") {
-            Self::thread_records(sec.data)
+        let thread = if sec.name(object).starts_with(b".debug$S") {
+            Self::thread_records(data)
         } else {
             Vec::new()
         };
         let secrel = self.relocator.types.secrel();
-        for rel in sec.relocations {
+        for rel in sec.relocations(object) {
             let at = rel.virtual_address.get() as usize;
             let target = self.symbol(f, rel.symbol_table_index.get());
             if rel.kind.get() == secrel
@@ -2318,14 +2324,16 @@ impl<'a> Image<'a> {
             return;
         };
         let sec = &object.sections[s as usize];
+        let data = sec.data(object);
+        let relocations = sec.relocations(object);
         // (The thread-local records matter only to a SECREL to the TLS
         // template: elsewhere, its offset in its section either way. Found
         // only then, as they need every record read.)
-        let debug_s = sec.name.starts_with(b".debug$S");
+        let debug_s = sec.name(object).starts_with(b".debug$S");
         let thread = std::cell::OnceCell::new();
         let in_thread_record = |at: usize| {
             let ranges: &Vec<std::ops::Range<usize>> =
-                thread.get_or_init(|| Self::thread_records(sec.data));
+                thread.get_or_init(|| Self::thread_records(data));
             let i = ranges.partition_point(|r| r.end <= at);
             ranges.get(i).is_some_and(|r| r.contains(&at))
         };
@@ -2344,7 +2352,7 @@ impl<'a> Image<'a> {
         let mut streaming = true;
         // (Room for one patch per two relocations: a symbols section's come
         // in pairs, SECREL and SECTION, whose 6 bytes make one patch.)
-        patches.reserve(sec.relocations.len().div_ceil(2));
+        patches.reserve(relocations.len().div_ceil(2));
         // (This section's patches: those from here on.)
         let start = patches.len();
         // (Byte `b` at `o`, after every patch's bytes: joined to the last
@@ -2363,16 +2371,16 @@ impl<'a> Image<'a> {
                 patches.push((o, 1, bytes));
             }
         };
-        for rel in sec.relocations {
+        for rel in relocations {
             let at = rel.virtual_address.get() as usize;
-            let Some(len) = sec.data.len().checked_sub(at).filter(|&n| n > 0) else {
+            let Some(len) = data.len().checked_sub(at).filter(|&n| n > 0) else {
                 continue;
             };
             let w = len.min(8);
             // The field as it is now: the section's bytes, with what earlier
             // relocations changed among them.
             let mut field = [0u8; 8];
-            field[..w].copy_from_slice(&sec.data[at..at + w]);
+            field[..w].copy_from_slice(&data[at..at + w]);
             if streaming && at < end {
                 streaming = false;
                 changed = patches
@@ -3023,7 +3031,7 @@ impl<'a> Image<'a> {
                         return None;
                     };
                     let o = (rva - chunk.rva) as usize;
-                    let d = object.sections[s].data.get(o..o + 4)?;
+                    let d = object.sections[s].data(object).get(o..o + 4)?;
                     return Some(u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
                 }
             }

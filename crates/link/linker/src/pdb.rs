@@ -2401,6 +2401,13 @@ pub fn build(
     };
     // (In the incremental layout, nothing is pruned: every record is kept,
     // so that each keeps its index from one link to the next.)
+    // (What the steps before left free (the merge's numbering's tables)
+    // given back to the system: the link's peak, its records made next,
+    // not on top of it.)
+    if let Some(&give_back) = crate::GIVE_BACK_FREED.get() {
+        turbonop_par::on_every_thread(give_back);
+    }
+    lap("freed memory given back");
     // (The types' records, in a whole PDB written into its file as they
     // are made, not held: 2.2 GB on chrome.dll.)
     let mut merged = if incremental {

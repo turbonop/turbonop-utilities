@@ -720,6 +720,10 @@ pub struct Config {
     pub ilk: Option<PathBuf>,
     /// `/ORDER:@file`.
     pub order: Option<PathBuf>,
+    /// The hash of the `/ORDER` file's contents (0 without one): an
+    /// incremental relink keeps the last layout only if it's the same. Set
+    /// as the link starts ([`Config::count_files`]).
+    pub order_contents: u128,
     /// `/DELAYLOAD` DLLs.
     pub delay_load: Vec<String>,
     /// `/DELAY:UNLOAD`.
@@ -823,7 +827,8 @@ pub struct Config {
     pub throwing_new: bool,
     /// The command line's options' hash (their words, after response files
     /// and `LINK`; its inputs are `inputs`): an incremental relink patches
-    /// only an image the same options made.
+    /// only an image the same options made. ([`Config::count_files`] adds
+    /// the contents of the files they name.)
     pub command: u128,
     /// The command line's words, as written (`LINK`'s, the command line's
     /// with response files expanded, `_LINK_`'s): a repro case's
@@ -929,6 +934,7 @@ impl Default for Config {
             debug_fixup: false,
             ilk: None,
             order: None,
+            order_contents: 0,
             delay_load: Vec::new(),
             delay_unload: false,
             delay_nobind: false,
@@ -1035,6 +1041,24 @@ impl Config {
                 || self.order.is_some()
                 || self.release
                 || self.driver.is_some())
+    }
+
+    /// Counts the contents of the files the options name (`/ORDER`'s,
+    /// `/STUB`'s, `/BASE:@`'s, `/MANIFESTINPUT`'s) in the options' hash, so
+    /// that an incremental relink sees one that changed. (Not `/DEF`'s,
+    /// with which no relink is a patch, nor `/NATVIS`'s, which a patch
+    /// compares with the PDB's.) One that can't be read counts as none: the
+    /// link says so when it needs it.
+    pub fn count_files(&mut self) {
+        use crate::incremental::stable_id;
+        let id = |p: &Path| std::fs::read(p).map_or(0, |b| stable_id(&[&b]));
+        self.order_contents = self.order.as_deref().map_or(0, id);
+        let mut ids = vec![self.command, self.order_contents];
+        ids.extend(self.stub.as_deref().map(id));
+        ids.extend(self.base_file.as_ref().map(|(p, _)| id(p)));
+        ids.extend(self.manifest_inputs.iter().map(|p| id(p)));
+        let ids: Vec<[u8; 16]> = ids.iter().map(|i| i.to_le_bytes()).collect();
+        self.command = stable_id(&[ids.as_flattened()]);
     }
 
     /// Whether the image has a checksum: `/RELEASE`'s, or any native

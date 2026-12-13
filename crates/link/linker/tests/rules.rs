@@ -4531,6 +4531,41 @@ fn a_type_server_is_mapped_to_its_copy() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A repro case of an incremental relink has its objects' type servers,
+/// though the relink could copy their modules from the last PDB.
+#[cfg(windows)]
+#[test]
+fn a_relinks_repro_case_has_its_type_servers() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff");
+    let dir = scratch("repro-relink");
+    let case = dir.join("case");
+    std::fs::create_dir_all(&case).unwrap();
+    for name in ["objects-zi.obj", "objects-zi.pdb"] {
+        std::fs::copy(testdata.join(name), dir.join(name)).unwrap();
+    }
+    let mut words: Vec<String> = [
+        "/DLL",
+        "/NOENTRY",
+        "/NODEFAULTLIB",
+        "/FORCE:UNRESOLVED",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "objects-zi.obj",
+    ]
+    .map(str::to_owned)
+    .into();
+    words.push(format!("/OUT:{}", dir.join("x.dll").display()));
+    let outcome = link_outcome(&dir, &words);
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    words.push(format!("/LINKREPRO:{}", case.display()));
+    let outcome = link_outcome(&dir, &words);
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    let copied = case.join("objects-zi.pdb").is_file();
+    std::fs::remove_file(case.join("env.setting")).unwrap();
+    assert!(copied, "{:?}", outcome.messages);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The image's CodeView record: the PDB's GUID and age.
 fn codeview(image: &[u8]) -> ([u8; 16], u32) {
     let (rva, size) = directory(image, 6);
@@ -6030,6 +6065,172 @@ fn link_in_a_process_of_its_own() {
     println!("patch={patch} errors={errors:?}");
 }
 
+/// Links `words` in `dir` in a process of its own, without errors: whether
+/// a patch relink did it.
+fn patched_apart(dir: &Path, words: &[&str]) -> bool {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "link_in_a_process_of_its_own",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("TURBONOP_RULES_DIR", dir)
+        .env("TURBONOP_RULES_WORDS", words.join("\n"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(said.contains("errors=[]"), "{said}");
+    said.contains("patch=true")
+}
+
+/// A file an option names (`/ORDER`'s, `/STUB`'s, `/BASE:@`'s) that changed
+/// makes the relink a full one, which takes the new file: its stub, its
+/// base, and its order (which the last layout, kept, wouldn't have). With
+/// the files as they were, a changed object is patched in.
+#[test]
+fn a_relink_takes_the_files_options_name() {
+    let dir = scratch("named-files");
+    let at = |n: &str| std::path::absolute(dir.join(n)).unwrap();
+    let options = [
+        format!("/ORDER:@{}", at("order.txt").display()),
+        format!("/STUB:{}", at("stub.exe").display()),
+        format!("/BASE:@{},me", at("bases.txt").display()),
+    ];
+    let mut words = vec![
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/OPT:NOREF",
+        "/TURBONOP:incremental",
+    ];
+    words.extend(options.iter().map(String::as_str));
+    words.push("main.obj");
+    let stub = |fill: u8| {
+        let mut b = vec![fill; 0x80];
+        b[..2].copy_from_slice(b"MZ");
+        b[0x18] = 0x40;
+        b
+    };
+    for (what, fill, order, stub_fill, base, patched) in [
+        ("the first link", 1u8, "f g", 1u8, "0x180000000", false),
+        ("an object changed", 2, "f g", 1, "0x180000000", true),
+        ("the order changed", 2, "g f", 1, "0x180000000", false),
+        ("an object changed", 3, "g f", 1, "0x180000000", true),
+        ("the stub changed", 3, "g f", 2, "0x180000000", false),
+        ("an object changed", 4, "g f", 2, "0x180000000", true),
+        ("the base changed", 4, "g f", 2, "0x190000000", false),
+    ] {
+        // (main, f and g, each told by its first bytes.)
+        let body = |name: u8| code(&[0xB0, name, 0xB0, fill, 0xC3], &[], true);
+        let mut main = [body(0), body(b'f'), body(b'g')];
+        main[0].comdat = None;
+        let symbols = [
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("f", 0, 2, 0x20, 2),
+            Symbol("g", 0, 3, 0x20, 2),
+        ];
+        std::fs::write(dir.join("main.obj"), coff(&main, &symbols)).unwrap();
+        std::fs::write(dir.join("order.txt"), order.replace(' ', "\r\n")).unwrap();
+        std::fs::write(dir.join("stub.exe"), stub(stub_fill)).unwrap();
+        std::fs::write(dir.join("bases.txt"), format!("me {base} 0x10000000\r\n")).unwrap();
+        assert_eq!(patched_apart(&dir, &words), patched, "{what}: patched");
+
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let place = |name: u8| {
+            let wanted = [0xB0, name, 0xB0, fill, 0xC3];
+            let mut found = image.windows(5).enumerate().filter(|w| w.1 == wanted);
+            let at = found.next().expect("the function, as it is now").0;
+            assert!(found.next().is_none());
+            at
+        };
+        assert_eq!(
+            place(b'f') < place(b'g'),
+            order == "f g",
+            "{what}: the functions' order"
+        );
+        assert_eq!(image[0x7F], stub_fill, "{what}: the stub");
+        let pe = u32_at(&image, 0x3C) as usize;
+        assert_eq!(
+            format!(
+                "{:#x}",
+                u64::from_le_bytes(image[pe + 48..pe + 56].try_into().unwrap())
+            ),
+            base,
+            "{what}: the base"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With `/MAP` no relink is a patch, which writes no map: the map is the
+/// image's, each time.
+#[test]
+fn a_relink_writes_its_map() {
+    let dir = scratch("map-relink");
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "/MAP",
+        "main.obj",
+    ];
+    for fill in [1u8, 2] {
+        let main = [code(&[0xB0, fill, 0xC3], &[], false)];
+        std::fs::write(
+            dir.join("main.obj"),
+            coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(dir.join("out.map"));
+        assert!(!patched_apart(&dir, &words), "patched");
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        assert!(map.contains(" main "), "{map}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image made native by an object's directive has its checksum, after a
+/// relink too.
+#[test]
+fn a_native_images_relink_has_its_checksum() {
+    let dir = scratch("native-relink");
+    std::fs::write(
+        dir.join("says.obj"),
+        with_directives("says", " /SUBSYSTEM:NATIVE "),
+    )
+    .unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "main.obj",
+        "says.obj",
+    ];
+    for fill in [1u8, 2] {
+        let main = [code(&[0xB0, fill, 0xC3], &[], false)];
+        std::fs::write(
+            dir.join("main.obj"),
+            coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        )
+        .unwrap();
+        patched_apart(&dir, &words);
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let at = turbonop_linker::write::checksum_offset(&image);
+        assert_eq!(u16_at(&image, at + 4), 1, "a native image");
+        assert_eq!(
+            u32_at(&image, at),
+            turbonop_linker::write::checksum(&image),
+            "link {fill}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An incremental link keeps the imports apart, in `.idata`: one section,
 /// with the import library's characteristics (its null descriptor's, read
 /// and write), the directory's null entry right after the DLLs' (it once
@@ -6330,23 +6531,7 @@ fn a_patch_keeps_the_natvis_files() {
         )
         .unwrap();
         std::fs::write(&natvis, text).unwrap();
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "link_in_a_process_of_its_own",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("TURBONOP_RULES_DIR", &dir)
-            .env("TURBONOP_RULES_WORDS", words.join("\n"))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&child.stdout);
-        assert!(said.contains("errors=[]"), "{said}");
-        assert!(
-            said.contains(&format!("patch={patched}")),
-            "a patch relink: {said}"
-        );
+        assert_eq!(patched_apart(&dir, &words), patched, "a patch relink");
         let (sources, checksums) = injected_sources(&dir.join("out.pdb"));
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].4, text, "the file's bytes");

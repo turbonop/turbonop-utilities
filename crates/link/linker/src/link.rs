@@ -267,6 +267,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         });
         return out;
     };
+    if config.turbonop.incremental {
+        config.count_files();
+    }
     // (A patch relink, if it can: the changed objects alone linked into the
     // last image and PDB, in place.)
     // (Not with `/DEBUGTYPE:PDATA`: a patch doesn't make the PDB's copies
@@ -396,6 +399,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     // `/SUBSYSTEM`'s version too low: LNK4010, the default assumed.
     if let Some(m) = resolved.config.settle_subsystem_version() {
         out.diagnostics.push(LinkError::warning(4010, m));
+    }
+    // (A native image's checksum, which a patch doesn't keep: the subsystem
+    // known only now, if a directive gave it.)
+    if resolved.config.needs_checksum() {
+        resolved.config.turbonop.incremental = false;
     }
     // `/MERGE`, carried out as link.exe does, with its diagnostics.
     let merges = crate::merge::plan(&resolved);
@@ -728,8 +736,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }
             if debug && relink {
                 // (The modules the same as the last link's copied, their
-                // objects left out of the merge.)
-                let copied = if COPY_MODULES {
+                // objects left out of the merge. Not for a repro case, which
+                // needs every type server the objects name.)
+                let copied = if COPY_MODULES && resolved_ref.config.reads.is_none() {
                     prepared.unchanged
                 } else {
                     Vec::new()

@@ -1649,8 +1649,9 @@ impl<'a> Image<'a> {
 
     /// `/DEBUGTYPE:PDATA`'s streams: a copy of the function table (the
     /// image's `.pdata`, sorted), and of the unwind information (the
-    /// `.xdata` sections' place); each `None` if the image has none.
-    pub fn debug_pdata(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    /// `.xdata` sections' place, up to what comes after them); each a copy
+    /// of nothing if the image has none.
+    pub fn debug_pdata(&self) -> (Vec<u8>, Vec<u8>) {
         let pdata = self.l.function_table().map(|(i, rva, size)| {
             let mut bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
             sort_function_table(&mut bytes, self.function_entry() as usize);
@@ -1660,10 +1661,13 @@ impl<'a> Image<'a> {
             let (_, chunks) = sec.groups.iter().find(|(g, _)| g == b".xdata")?;
             let placed = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
             let from = placed.clone().map(|c| c.rva).min()?;
-            let to = placed.map(|c| c.rva + c.size).max()?;
+            let last = placed.map(|c| c.rva + c.size).max()?;
+            let after = sec.chunks.iter().map(|&c| self.l.chunks[c as usize].rva);
+            let to = after.filter(|&rva| rva >= last).min().unwrap_or(last);
             Some(self.debug_copy(from, &self.section_bytes(sec, from, to)))
         });
-        (pdata, xdata)
+        let nothing = || self.debug_copy(0, &[]);
+        (pdata.unwrap_or_else(nothing), xdata.unwrap_or_else(nothing))
     }
 
     pub fn base_relocation_sites(&self) -> Vec<(u32, u16)> {

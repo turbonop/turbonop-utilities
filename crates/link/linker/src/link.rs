@@ -303,11 +303,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     // (A patch relink, if it can: the changed objects alone linked into the
     // last image and PDB, in place.)
     // (Not with `/DEBUGTYPE:PDATA`: a patch doesn't make the PDB's copies
-    // of the function table and unwind information again.)
+    // of the function table and unwind information again; nor with
+    // `/PDBINJECT:MAPFILE`, whose map is the whole link's.)
     if config.turbonop.incremental
         && config.turbonop.patches()
         && config.debug != crate::config::Debug::None
         && !config.debug_pdata
+        && !config.pdb_inject_map
     {
         let pdb = config
             .pdb
@@ -681,17 +683,12 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         None => turbonop_hash::Map::default(),
     };
     let debug = resolved.config.debug != crate::config::Debug::None;
-    // (The `/NATVIS` files, for the PDB.)
-    let natvis = if debug {
-        match crate::pdb::read_natvis(&resolved.config.natvis) {
-            Ok(n) => n,
-            Err(m) => {
-                out.diagnostics.push(LinkError {
-                    code: 1104,
-                    message: m,
-                    warning: false,
-                    source: None,
-                });
+    // (The `/NATVIS` and `/SOURCELINK` files, for the PDB.)
+    let pdb_sources = if debug {
+        match crate::pdb_sources::read(&resolved.config.pdb_sources) {
+            Ok(read) => read,
+            Err(e) => {
+                out.diagnostics.push(e);
                 return out;
             }
         }
@@ -921,7 +918,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             let waited = std::time::Instant::now();
                             let mut work =
                                 t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                            work.natvis = natvis;
+                            work.sources = pdb_sources;
                             if resolved.config.time_detail {
                                 crate::tell(&format!(
                                     "pdb: waited for the types: {:.1} ms",
@@ -1341,7 +1338,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 None,
                 None,
                 &resolved.config.pdb_maps,
-                &resolved.config.natvis,
+                &resolved.config.pdb_sources,
             ) {
                 Err(e) => format!("not made: {e}"),
                 Ok(crate::pdb::BuiltPdb {
@@ -1455,6 +1452,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         warning: false,
                         source: None,
                     });
+                } else if let Err(e) = crate::stripped::write(&resolved.config, &pdb_path) {
+                    out.diagnostics.push(e);
                 }
                 // (Its records' hashes, and its modules' globals, for the
                 // next incremental link.)

@@ -3533,7 +3533,7 @@ pub fn relink(
         removed_object.as_deref(),
         removed_member,
         &config.pdb_maps,
-        &config.natvis,
+        &config.pdb_sources,
     )?;
     lap("PDB made");
     // (What moved, for the state and the symbol table: the patcher done.)
@@ -3619,6 +3619,7 @@ pub fn relink(
             u.writes.len()
         ));
     }
+    crate::stripped::write(config, pdb_path).map_err(|e| e.message)?;
     lap("the PDB written");
     // (The GSI's state written meanwhile, once the PDB is: of its key.)
     let gsi_saving = {

@@ -120,7 +120,7 @@ fn object_debug(
 }
 
 /// `DEBUG_S_*` subsection kinds.
-mod sub {
+pub mod sub {
     pub const SYMBOLS: u32 = 0xF1;
     pub const LINES: u32 = 0xF2;
     pub const STRINGS: u32 = 0xF3;
@@ -285,7 +285,7 @@ enum Types {
 /// `libs/x.lib` become what `GetFullPathNameW` makes of them). Elsewhere
 /// its `.` and `..` are taken away as `GetFullPathNameW` takes them, by
 /// the words alone (`std::path::absolute` keeps them off Windows).
-fn full_path(path: &str) -> String {
+pub fn full_path(path: &str) -> String {
     let Ok(p) = std::path::absolute(path) else {
         return path.to_owned();
     };
@@ -678,6 +678,28 @@ fn sort_frames(new_fpo: &mut Vec<u8>) {
     *new_fpo = records.into_iter().flatten().copied().collect();
 }
 
+/// The string at `at` in an object's string table (empty, past its end).
+fn string_at(strings: &[u8], at: u32) -> &[u8] {
+    strings
+        .get(at as usize..)
+        .and_then(|rest| rest.split(|&b| b == 0).next())
+        .unwrap_or_default()
+}
+
+/// A module's first contribution, as its entry among the modules gives it:
+/// of `contribs`, the first of its code's, if it has any.
+fn first_contribution(contribs: &[Contrib], module: usize) -> Contrib {
+    contribs
+        .iter()
+        .find(|c| usize::from(c.module) == module && c.characteristics & scn::CNT_CODE != 0)
+        .copied()
+        .unwrap_or(Contrib::NONE)
+}
+
+/// Where a frame's program is in its record (`FRAMEDATA`): an offset in a
+/// string table.
+const FRAME_PROGRAM: std::ops::Range<usize> = 20..24;
+
 /// A module's finishing steps (`b`, built: see [`module_built`]): a fresh
 /// one's file statics' and checksums' names put in `/names` (`names`), and
 /// its files (`files`); its frame data put in `new_fpo`; the symbol kinds it
@@ -693,13 +715,8 @@ fn finish_module(
     // the PDB's.)
     if !b.copied {
         let strings = &b.strings;
-        b.stream.remap_file_statics(&mut |off| {
-            let name = strings
-                .get(off as usize..)
-                .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                .unwrap_or_default();
-            names.insert(name)
-        });
+        b.stream
+            .remap_file_statics(&mut |off| names.insert(string_at(strings, off)));
     }
     if !b.copied && !b.checksums.is_empty() {
         // Each entry: name offset (in the object's string table), size,
@@ -707,11 +724,8 @@ fn finish_module(
         // (Changed where they are: wanted no more as they were.)
         let mut c = std::mem::take(&mut b.checksums);
         let name_at = |c: &[u8], at: usize| {
-            let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4")) as usize;
-            b.strings
-                .get(off..)
-                .map(|s| &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())])
-                .unwrap_or_default()
+            let off = u32::from_le_bytes(c[at..at + 4].try_into().expect("4"));
+            string_at(&b.strings, off)
         };
         // (The names counted first: the module's list made at its size.)
         let (mut count, mut bytes, mut at) = (0usize, 0usize, 0usize);
@@ -731,6 +745,12 @@ fn finish_module(
             at = (at + 6 + len).next_multiple_of(4);
         }
         b.stream.add_subsection(sub::CHECKSUMS, &c);
+    }
+    // (Each frame's program, from the object's string table to the PDB's.)
+    for frame in b.frames.as_chunks_mut::<32>().0 {
+        let at = u32::from_le_bytes(frame[FRAME_PROGRAM].try_into().expect("4"));
+        let program = string_at(&b.strings, at);
+        frame[FRAME_PROGRAM].copy_from_slice(&names.insert(program).to_le_bytes());
     }
     new_fpo.extend_from_slice(&b.frames);
     for k in &b.stream.unknown_kinds {
@@ -1002,6 +1022,20 @@ fn codeview_cpu(machine: u16) -> u16 {
     }
 }
 
+/// An imported function's name in its thunk's record, as link.exe gives it:
+/// of `symbol`'s decorated name, the name alone (`N::f` for a C++ name, `f`
+/// for x86's `_f@4`).
+fn thunk_name(symbol: &[u8], x86: bool) -> Cow<'_, [u8]> {
+    if symbol.starts_with(b"?")
+        && let Ok(text) = std::str::from_utf8(symbol)
+        && let Some(name) = turbonop_demangle::Demangler::new()
+            .demangle(text, turbonop_demangle::msvc::flags::NAME_ONLY)
+    {
+        return Cow::Owned(name.into_bytes());
+    }
+    Cow::Borrowed(crate::resolve::undecorated(symbol, x86))
+}
+
 /// An import thunk's records in its DLL's `Import:` module (`module`):
 /// the DLL's name as an object's, the compiler's, the thunk (`S_THUNK32`,
 /// at `(segment, offset)`, `size` bytes, named `name`) and its end.
@@ -1079,9 +1113,9 @@ pub struct TypeWork {
     /// they were given, fixed (see [`crate::incremental::save_pch_indices`]).
     pch_users: Vec<(usize, crate::incremental::Id, usize)>,
     pch_fixed: turbonop_hash::Map<crate::incremental::Id, Vec<u32>>,
-    /// The `/NATVIS` files ([`read_natvis`]), set by the caller (read
+    /// The `/NATVIS` and `/SOURCELINK` files, set by the caller (read
     /// first, so that one that can't be read stops the link).
-    pub natvis: Vec<Natvis>,
+    pub sources: Vec<crate::pdb_sources::SourceFile>,
 }
 
 /// The PDB's types for the link `r`, before its layout ([`TypeWork`]).
@@ -1721,7 +1755,7 @@ pub fn types_of(
         servers: servers_now,
         pch_users,
         pch_fixed,
-        natvis: Vec::new(),
+        sources: Vec::new(),
     }
 }
 
@@ -1792,94 +1826,6 @@ fn data_crc(sec: &crate::object::Section) -> u32 {
     } else {
         0
     }
-}
-
-/// A `/NATVIS` file, read: its name as given, its full path, its bytes.
-pub struct Natvis {
-    pub given: String,
-    pub full: String,
-    pub bytes: Vec<u8>,
-}
-
-/// The `/NATVIS` files `paths`, read (on every core); link.exe's LNK1104
-/// message if one can't be.
-pub fn read_natvis(paths: &[PathBuf]) -> Result<Vec<Natvis>, String> {
-    turbonop_par::map(paths, 1, |p| {
-        let given = p.to_string_lossy().into_owned();
-        let bytes = std::fs::read(p).map_err(|_| format!("cannot open file '{}'", p.display()))?;
-        Ok(Natvis {
-            full: full_path(&given),
-            given,
-            bytes,
-        })
-    })
-    .into_iter()
-    .collect()
-}
-
-/// The `/NATVIS` files in the PDB, as link.exe 14.52 puts them there:
-///
-/// - `* Linker *` names each one (a `/NATVIS` given twice, twice) as a
-///   source file by its full path, with its SHA-256 among its file
-///   checksums (`linker`'s subsection; the names into `names`);
-/// - each is an injected source (`/src/headerblock`'s entry: its name as
-///   given, no object, its virtual name the name in lower case; its
-///   contents in `/src/files/<virtual name>`, the last one given of a
-///   virtual name kept). The header's time is the image's time stamp's.
-///
-/// What [`natvis_sources`] makes: `* Linker *`'s source files, and the
-/// named streams (name, bytes).
-#[derive(Default)]
-struct NatvisSources {
-    files: Vec<Vec<u8>>,
-    streams: Vec<(String, Vec<u8>)>,
-}
-
-fn natvis_sources(
-    natvis: &[Natvis],
-    linker: &mut ModuleStream,
-    names: &mut StringTable,
-    time_stamp: u32,
-) -> NatvisSources {
-    if natvis.is_empty() {
-        return NatvisSources::default();
-    }
-    let mut checksums = Vec::new();
-    let mut files = Vec::new();
-    for n in natvis {
-        use sha2::Digest;
-        let hash = sha2::Sha256::digest(&n.bytes);
-        checksums.extend_from_slice(&names.insert(n.full.as_bytes()).to_le_bytes());
-        checksums.extend_from_slice(&[32, 3]); // SHA-256's size and kind
-        checksums.extend_from_slice(&hash);
-        while !checksums.len().is_multiple_of(4) {
-            checksums.push(0);
-        }
-        files.push(n.full.clone().into_bytes());
-    }
-    linker.add_subsection(sub::CHECKSUMS, &checksums);
-    let mut sources = Vec::new();
-    let mut streams: Vec<(String, Vec<u8>)> = Vec::new();
-    for n in natvis {
-        let virtual_name = n.given.to_lowercase();
-        sources.push(turbonop_pdb_write::streams::SourceFile {
-            file: names.insert(n.given.as_bytes()),
-            object: names.insert(b""),
-            virtual_name: names.insert(virtual_name.as_bytes()),
-            sig: turbonop_core::crc32::update(0, &n.bytes),
-            size: crate::n32(n.bytes.len()),
-        });
-        let name = format!("/src/files/{virtual_name}");
-        match streams.iter_mut().find(|s| s.0 == name) {
-            Some(s) => s.1.clone_from(&n.bytes),
-            None => streams.push((name, n.bytes.clone())),
-        }
-    }
-    // (A FILETIME: 100 ns since 1601.)
-    let filetime = (u64::from(time_stamp) + 11_644_473_600) * 10_000_000;
-    let block = turbonop_pdb_write::streams::source_header_block(1, filetime, &sources);
-    streams.insert(0, ("/src/headerblock".to_owned(), block));
-    NatvisSources { files, streams }
 }
 
 thread_local! {
@@ -2267,7 +2213,7 @@ pub fn build(
         servers: _,
         pch_users: _,
         pch_fixed: _,
-        natvis,
+        sources: pdb_sources,
     } = work;
     // (The last PDB's modules, by key, for those copied.)
     let last_parsed = last_pdb
@@ -2784,11 +2730,7 @@ pub fn build(
             let mut info = ModuleInfo {
                 name: module_name,
                 obj: obj_name,
-                first: Contrib {
-                    section: 0xFFFF,
-                    module: 0xFFFF,
-                    ..Contrib::default()
-                },
+                first: Contrib::NONE,
                 ..ModuleInfo::default()
             };
             let _ = m;
@@ -3027,6 +2969,9 @@ pub fn build(
         full_path(n.rfind('(').map_or(n.as_str(), |p| &n[..p])).into_bytes()
     };
     let mut import_modules = Vec::with_capacity(2 * dlls);
+    // (Each `Import:` module's first thunk's section and offset, by the
+    // module: where its first contribution is.)
+    let mut first_thunks: Vec<(usize, (u16, u32))> = Vec::new();
     for &d in &order {
         let dll = &l.dlls[d];
         if piece(d, 0).and_then(|f| module_of[f]).is_some() {
@@ -3044,11 +2989,7 @@ pub fn build(
             name: dll.name.to_vec(),
             obj: lib,
             sym_bytes: s.sym_bytes(),
-            first: Contrib {
-                section: 0xFFFF,
-                module: 0xFFFF,
-                ..Contrib::default()
-            },
+            first: Contrib::NONE,
             ..ModuleInfo::default()
         };
         import_modules.push((info, Some(s.finish())));
@@ -3061,22 +3002,33 @@ pub fn build(
             .map(|&f| library_of(f))
             .unwrap_or_default();
         let mut s = ModuleStream::default();
-        for &f in &dll.imports {
-            let Some(&c) = l.thunk_chunks.get(&f) else {
-                continue;
-            };
+        // (By their symbols' names, the last first, as link.exe has them.)
+        let mut thunks: Vec<(&[u8], u32)> = dll
+            .imports
+            .iter()
+            .filter_map(|f| match r.files[*f as usize].kind {
+                FileKind::Import { thunk: Some(g), .. } => {
+                    Some((r.globals[g as usize].name, *l.thunk_chunks.get(f)?))
+                }
+                _ => None,
+            })
+            .collect();
+        thunks.sort_by(|a, b| b.0.cmp(a.0));
+        let module = import_module(d);
+        for (k, &(symbol, c)) in thunks.iter().enumerate() {
             let chunk = &l.chunks[c as usize];
-            let FileKind::Import { thunk: Some(g), .. } = r.files[f as usize].kind else {
-                continue;
-            };
+            let place = image.section_offset(chunk.rva);
+            if k == 0 {
+                first_thunks.push((usize::from(module), place));
+            }
             thunk_symbols(
                 &mut s,
                 cpu,
                 dll.name,
-                image.section_offset(chunk.rva),
+                place,
                 u16::try_from(chunk.size).unwrap_or(0),
-                r.globals[g as usize].name,
-                import_module(d),
+                &thunk_name(symbol, cpu == 0x03),
+                module,
             );
         }
         let mut name = b"Import:".to_vec();
@@ -3085,11 +3037,7 @@ pub fn build(
             name,
             obj: lib,
             sym_bytes: s.sym_bytes(),
-            first: Contrib {
-                section: 0xFFFF,
-                module: 0xFFFF,
-                ..Contrib::default()
-            },
+            first: Contrib::NONE,
             ..ModuleInfo::default()
         };
         let stream = (!s.is_empty()).then(|| s.finish());
@@ -3321,9 +3269,21 @@ pub fn build(
     for (c, crc) in contribs.iter_mut().zip(data_crcs(r, &inputs)) {
         c.data_crc = crc;
     }
+    for (module, place) in first_thunks {
+        let at = contribs.partition_point(|c| (c.section, c.offset) < place);
+        if let Some((info, _)) = modules.get_mut(module)
+            && let Some(c) = contribs.get(at)
+            && usize::from(c.module) == module
+        {
+            info.first = *c;
+        }
+    }
+    // (Of the others, the first of their code's: see
+    // [`first_contribution`].)
     for c in &contribs {
-        if let Some((info, _)) = modules.get_mut(usize::from(c.module))
-            && info.first.section == 0xFFFF
+        if c.characteristics & scn::CNT_CODE != 0
+            && let Some((info, _)) = modules.get_mut(usize::from(c.module))
+            && info.first.section == Contrib::NONE.section
         {
             info.first = *c;
         }
@@ -3391,12 +3351,12 @@ pub fn build(
             }
         }
     }
-    // The `/NATVIS` files: `* Linker *`'s source files (each one's SHA-256),
-    // and the PDB's injected sources.
-    let NatvisSources {
+    // The `/NATVIS` and `/SOURCELINK` files: `* Linker *`'s source files,
+    // and the PDB's named streams.
+    let crate::pdb_sources::Added {
         files: linker_files,
         streams: named_streams,
-    } = natvis_sources(&natvis, &mut linker, &mut names, image.time_stamp());
+    } = crate::pdb_sources::add(&pdb_sources, &mut linker, &mut names, image.time_stamp());
     let mut ec_names = StringTable::default();
     let pdb_abs = std::path::absolute(pdb_path).unwrap_or_else(|_| pdb_path.to_path_buf());
     let linker_info = ModuleInfo {
@@ -3405,11 +3365,7 @@ pub fn build(
         sym_bytes: linker.sym_bytes(),
         c13_bytes: linker.c13_bytes(),
         files: linker_files.into(),
-        first: Contrib {
-            section: 0xFFFF,
-            module: 0xFFFF,
-            ..Contrib::default()
-        },
+        first: first_contribution(&contribs, linker_module),
         pdb_path_ni: ec_names.insert(pdb_abs.to_string_lossy().as_bytes()),
         ..ModuleInfo::default()
     };
@@ -3466,11 +3422,11 @@ pub fn build(
     }
     if r.config.debug_pdata {
         let (pdata, xdata) = image.debug_pdata();
-        debug_streams.extend(xdata.map(|x| (debug_stream::XDATA, x)));
-        debug_streams.extend(pdata.map(|p| (debug_stream::PDATA, p)));
+        debug_streams.push((debug_stream::XDATA, xdata));
+        debug_streams.push((debug_stream::PDATA, pdata));
     }
     // (`/PDBINJECT:MAPFILE`: the map, as `/MAP` writes it, compressed.)
-    // (After the `/NATVIS` files' injected sources.)
+    // (After those of `/NATVIS` and `/SOURCELINK`.)
     let mut named_streams = named_streams;
     if r.config.pdb_inject_map {
         let path = crate::link::output_path(&r.config).unwrap_or_default();
@@ -3504,6 +3460,7 @@ pub fn build(
             .0,
         age: previous.map_or(1, |(_, age)| age.saturating_add(1)),
         signature: image.time_stamp(),
+        stripped: false,
         merged,
         modules,
         contribs,
@@ -4072,7 +4029,7 @@ pub fn build_patch(
     removed: Option<&str>,
     removed_member: Option<crate::incremental::Id>,
     pdb_maps: &[(String, PathBuf)],
-    natvis: &[PathBuf],
+    sources: &[crate::config::PdbSource],
 ) -> Result<BuiltPdb, String> {
     let mut lap_at = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -4146,24 +4103,9 @@ pub fn build_patch(
     let record_hashes = merged.hashes.clone();
     let last_known = merged.known;
     let last = turbonop_pdb::Pdb::parse(&old).map_err(|e| e.to_string())?;
-    // The injected sources (`/NATVIS`'s): the last PDB's, kept, if the files
-    // are as they were (their list is the command line's, the same); else
-    // a full link makes them (and `* Linker *`'s checksums) again.
-    let mut named_streams: Vec<(String, Vec<u8>)> = Vec::new();
-    for &(name, s) in last.info().named_streams() {
-        if name.starts_with(b"/src/") {
-            let bytes = last.msf().stream(s).map_err(|e| e.to_string())?;
-            named_streams.push((String::from_utf8_lossy(name).into_owned(), bytes.to_vec()));
-        }
-    }
-    for n in read_natvis(natvis)? {
-        let name = format!("/src/files/{}", n.given.to_lowercase());
-        if !named_streams.iter().any(|s| s.0 == name && s.1 == n.bytes) {
-            return Err(format!("a /NATVIS file changed: {}", n.given));
-        }
-    }
-    // (In the order the last PDB numbered them: the header block first.)
-    named_streams.sort_by_key(|s| s.0 != "/src/headerblock");
+    // The `/NATVIS` and `/SOURCELINK` files' streams: the last PDB's, if the
+    // files are as they were.
+    let named_streams = crate::pdb_sources::kept(&last, sources)?;
     let last_key = crate::incremental::PdbKey {
         guid: last.info().guid(),
         age: last.info().age(),
@@ -4184,6 +4126,14 @@ pub fn build_patch(
         }
     }
     let dbi = last.dbi().map_err(|e| e.to_string())?;
+    // (Every object's frames, which a patch, with the changed objects' alone,
+    // can't make again.)
+    if [debug_stream::FPO, debug_stream::NEW_FPO]
+        .into_iter()
+        .any(|slot| dbi.debug_stream(slot).is_some())
+    {
+        return Err("the PDB has x86's frames".to_owned());
+    }
     let msf = last.msf();
     let lookups = TypeLookups::new(&mut merged, Some(msf));
     let func_type = |id: u32| lookups.func_type(id);
@@ -4502,17 +4452,6 @@ pub fn build_patch(
         if Some(i) == removed_module {
             continue;
         }
-        let first_of = |module: usize| {
-            contribs
-                .iter()
-                .find(|c| usize::from(c.module) == module)
-                .copied()
-                .unwrap_or(Contrib {
-                    section: 0xFFFF,
-                    module: 0xFFFF,
-                    ..Contrib::default()
-                })
-        };
         // (`* Linker *`: its COFF groups' sizes, those that end where a
         // resized contribution ended, now.)
         if om.name == b"* Linker *"
@@ -4562,18 +4501,7 @@ pub fn build_patch(
                             .map(|v| v.into_iter().collect())
                             .unwrap_or_default()
                     },
-                    first: {
-                        let c = &h.section_contrib;
-                        Contrib {
-                            section: c.section.get(),
-                            offset: u32::try_from(c.offset.get()).unwrap_or(0),
-                            size: u32::try_from(c.size.get()).unwrap_or(0),
-                            characteristics: c.characteristics.get(),
-                            module: c.module_index.get(),
-                            data_crc: c.data_crc.get(),
-                            reloc_crc: c.reloc_crc.get(),
-                        }
-                    },
+                    first: Contrib::from(&h.section_contrib),
                     pdb_path_ni: h.pdb_file_path_name_index.get(),
                 };
                 kept.push(None);
@@ -4582,7 +4510,13 @@ pub fn build_patch(
             }
         }
         if let Some((mut info, stream, g)) = fresh.remove(&i) {
-            info.first = first_of(i);
+            // (An `Import:` module's is its first thunk's, which a patch, which
+            // adds thunks after the others, leaves.)
+            info.first = if om.name.starts_with(b"Import:") {
+                Contrib::from(&om.header.section_contrib)
+            } else {
+                first_contribution(&contribs, i)
+            };
             info.pdb_path_ni = om.header.pdb_file_path_name_index.get();
             if !g.is_empty() {
                 fresh_globals.insert(i, globals.len());
@@ -4608,18 +4542,7 @@ pub fn build_patch(
             },
             // (As the last PDB has it: the link writes no first
             // contribution for some modules, the DLLs' and its own.)
-            first: {
-                let c = &h.section_contrib;
-                Contrib {
-                    section: c.section.get(),
-                    offset: u32::try_from(c.offset.get()).unwrap_or(0),
-                    size: u32::try_from(c.size.get()).unwrap_or(0),
-                    characteristics: c.characteristics.get(),
-                    module: c.module_index.get(),
-                    data_crc: c.data_crc.get(),
-                    reloc_crc: c.reloc_crc.get(),
-                }
-            },
+            first: Contrib::from(&h.section_contrib),
             pdb_path_ni: h.pdb_file_path_name_index.get(),
         };
         match om.stream() {
@@ -4635,15 +4558,7 @@ pub fn build_patch(
         let Some((mut info, stream, g)) = fresh.remove(&i) else {
             continue;
         };
-        info.first = contribs
-            .iter()
-            .find(|c| usize::from(c.module) == i)
-            .copied()
-            .unwrap_or(Contrib {
-                section: 0xFFFF,
-                module: 0xFFFF,
-                ..Contrib::default()
-            });
+        info.first = first_contribution(&contribs, i);
         if !g.is_empty() {
             fresh_globals.insert(i, globals.len());
             globals.push(g);
@@ -4782,6 +4697,7 @@ pub fn build_patch(
             machine,
             age: 1,
             signature: time_stamp,
+            stripped: false,
             merged,
             modules: modules
                 .into_iter()
@@ -4889,6 +4805,7 @@ pub fn build_patch(
         machine,
         age: 1,
         signature: time_stamp,
+        stripped: false,
         merged,
         modules: modules
             .into_iter()

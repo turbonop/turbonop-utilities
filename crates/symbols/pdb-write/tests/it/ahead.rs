@@ -86,6 +86,7 @@ fn input(modules: Vec<(ModuleInfo, Option<StreamBytes>)>, ahead: Option<Ahead>) 
         machine: 0x8664,
         age: 1,
         signature: 0x1234_5678,
+        stripped: false,
         merged: Merged {
             types: stream(&records),
             ids: stream(&[ptr(0x74)]),

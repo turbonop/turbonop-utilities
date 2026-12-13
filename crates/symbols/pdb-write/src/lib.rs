@@ -21,6 +21,7 @@ pub mod module;
 pub mod moved;
 pub mod msf;
 pub mod streams;
+pub mod strip;
 
 pub use streams::StringTable;
 
@@ -32,6 +33,8 @@ pub struct Input {
     pub age: u32,
     /// The signature (the image's time stamp).
     pub signature: u32,
+    /// Whether it is without private symbols ([`strip::strip`]'s).
+    pub stripped: bool,
     /// The types (TPI) and ids (IPI).
     pub merged: merge::Merged,
     /// The modules, each with its stream (if it has one): its bytes, or
@@ -1034,6 +1037,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
         machine,
         age,
         signature,
+        stripped,
         merged,
         modules,
         contribs,
@@ -1141,6 +1145,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
             globals: n16(stream::GLOBALS),
             publics: n16(stream::PUBLICS),
             records: n16(stream::RECORDS),
+            stripped,
         },
         &infos,
         &contribs,

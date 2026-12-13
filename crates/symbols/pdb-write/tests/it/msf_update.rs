@@ -494,6 +494,7 @@ fn an_updated_pdb_is_a_full_links() {
         machine: 0x8664,
         age,
         signature: 0x1234_5678,
+        stripped: false,
         merged: Merged {
             types: stream(records),
             ids: stream(&[ptr(0x74)]),
@@ -576,6 +577,7 @@ fn a_pdb_updated_with_appended_types_is_as_written_whole() {
         machine: 0x8664,
         age,
         signature: 0x1234_5678,
+        stripped: false,
         merged: Merged {
             types: stream(records),
             ids: stream(ids),

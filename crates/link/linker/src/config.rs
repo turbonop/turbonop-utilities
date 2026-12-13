@@ -556,6 +556,31 @@ impl Turbonop {
     }
 }
 
+/// `/PDBSTRIPPED`: where the PDB without private symbols goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StrippedPdb {
+    /// No name given: beside the PDB (`x.pdb`'s is `x.stripped.pdb`).
+    BesidePdb,
+    /// The path given.
+    At(PathBuf),
+}
+
+/// A file the command line puts in the PDB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdbSource {
+    pub kind: PdbSourceKind,
+    pub path: PathBuf,
+}
+
+/// What a [`PdbSource`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdbSourceKind {
+    /// `/NATVIS`: how a debugger shows types.
+    Natvis,
+    /// `/SOURCELINK`: where a debugger finds the sources.
+    SourceLink,
+}
+
 /// What a command line asks for.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -699,14 +724,12 @@ pub struct Config {
     /// `/PDBALTPATH`.
     pub pdb_alt_path: Option<String>,
     /// `/PDBSTRIPPED`.
-    pub pdb_stripped: Option<PathBuf>,
+    pub pdb_stripped: Option<StrippedPdb>,
     /// `/PDBPAGESIZE`: the PDB's block size (4096, 8192, 16384 or
     /// 32768; 4096 by default).
     pub pdb_page_size: u32,
-    /// `/NATVIS` files.
-    pub natvis: Vec<PathBuf>,
-    /// `/SOURCELINK`.
-    pub source_link: Option<PathBuf>,
+    /// `/NATVIS` and `/SOURCELINK` files, in the order given.
+    pub pdb_sources: Vec<PdbSource>,
     /// `/MAP` (and its file, if named).
     pub map: Option<Option<PathBuf>>,
     /// `/MAPINFO:EXPORTS`.
@@ -929,8 +952,7 @@ impl Default for Config {
             pdb_alt_path: None,
             pdb_stripped: None,
             pdb_page_size: 4096,
-            natvis: Vec::new(),
-            source_link: None,
+            pdb_sources: Vec::new(),
             map: None,
             map_exports: false,
             map_pdata: false,
@@ -1051,8 +1073,8 @@ impl Config {
     /// Counts the contents of the files the options name (`/ORDER`'s,
     /// `/STUB`'s, `/BASE:@`'s, `/MANIFESTINPUT`'s) in the options' hash, so
     /// that an incremental relink sees one that changed. (Not `/DEF`'s,
-    /// with which no relink is a patch, nor `/NATVIS`'s, which a patch
-    /// compares with the PDB's.) One that can't be read counts as none: the
+    /// with which no relink is a patch, nor `/NATVIS`'s and
+    /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that can't be read counts as none: the
     /// link says so when it needs it.
     pub fn count_files(&mut self) {
         use crate::incremental::stable_id;
@@ -2440,14 +2462,24 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         "pdb" => c.pdb = need(d).map(PathBuf::from),
         "ilk" => c.ilk = need(d).map(PathBuf::from),
         "pdbaltpath" => c.pdb_alt_path = need(d),
-        // (No value: no stripped PDB, as link.exe.)
-        "pdbstripped" => c.pdb_stripped = value.map(PathBuf::from),
-        "natvis" => {
+        "pdbstripped" => {
+            c.pdb_stripped = Some(match value {
+                Some(path) => StrippedPdb::At(path.into()),
+                None => StrippedPdb::BesidePdb,
+            });
+        }
+        "natvis" | "sourcelink" => {
             if let Some(v) = need(d) {
-                c.natvis.push(v.into());
+                c.pdb_sources.push(PdbSource {
+                    kind: if name == "natvis" {
+                        PdbSourceKind::Natvis
+                    } else {
+                        PdbSourceKind::SourceLink
+                    },
+                    path: v.into(),
+                });
             }
         }
-        "sourcelink" => c.source_link = need(d).map(PathBuf::from),
         "map" => c.map = Some(value.filter(|v| !v.is_empty()).map(PathBuf::from)),
         "mapinfo" => match value.map(str::to_ascii_lowercase).as_deref() {
             Some("exports") => c.map_exports = true,

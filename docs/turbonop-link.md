@@ -876,7 +876,7 @@ lists every COFF group with its address and size) and by experiment:
     name. With no export by name, no name pointers or ordinals and both
     addresses 0.
 - **`/NATVIS` files** go in the PDB as link.exe 14.52 puts them
-  (`pdb::natvis_sources`; rustc passes four):
+  (`pdb_sources`; rustc passes four):
   - Each is an injected source. `/src/headerblock` is a `SrcHeaderBlock`
     (version 19980827, its size, a FILETIME (ours the image's time
     stamp's), the PDB's age, 44 zero bytes), then the reference
@@ -892,11 +892,48 @@ lists every COFF group with its address and size) and by experiment:
   - `* Linker *` lists each one as a source file by its full path (one
     given twice, twice), with its SHA-256 among its file checksums (kind
     3).
-  - A file that can't be read is LNK1104 (`cannot open file 'x.natvis'`).
-    Without `/DEBUG` the files aren't read.
+  - A file that can't be read is LNK1104 (`cannot open file 'x.natvis'`),
+    an empty one LNK1136. Without `/DEBUG` the files aren't read.
   - A patch relink keeps the last PDB's `/src/` streams if every file's
     bytes are as they were. Otherwise it links in full; a changed list
     is a changed command line.
+- **`/SOURCELINK` files** (the option may be given several times) go in
+  the PDB as link.exe 14.52 puts them (`pdb_sources`):
+  - Each is a named stream of its bytes (whatever they are: JSON isn't
+    checked), `sourcelink$1`, `sourcelink$2` and so on, and one more
+    stream after the last, empty.
+  - `* Linker *` lists each as it does a `/NATVIS` file, the two options'
+    files in the command line's order.
+  - The errors are `/NATVIS`'s: LNK1104, then LNK1136, of each the
+    `/NATVIS` files' first. A patch relink keeps or refuses them as it
+    does those.
+- **`/PDBSTRIPPED[:file]`** writes a second PDB without private symbols,
+  made from the first once that is written (`pdb_write::strip`), after a
+  patch relink too. Without a name it is `x.stripped.pdb` beside `x.pdb`.
+  As link.exe 14.52's:
+  - The GUID, signature and age are the PDB's. The DBI's flags say
+    stripped (2).
+  - It has the publics, the modules' names, the section contributions
+    (CRCs 0), the section headers, and what unwinding needs: `FPO`,
+    `FRAMEDATA` (with the programs it names in `/names`), and the copies
+    of the function table and unwind data. Not the fixups.
+  - A module's symbols are its `S_LPROC32`s, type 0, each with an `S_END`,
+    and their references among the globals. No types, lines, source files
+    or named streams of files.
+  - LNK1201 if it can't be written or the file there isn't a PDB, LNK1212
+    if it is the PDB itself.
+  - Differing: the module link.exe makes for the `.exp`, as in the PDB;
+    and the modules' lists of the globals they refer to, which
+    turbonop-link leaves empty in both PDBs.
+- **x86's frames** (`FRAMEDATA`) are in the PDB by address, each naming its
+  program in `/names`. (Those of functions folded to one address are the
+  same as link.exe's in another order.) A patch relink can't make them
+  again, so a PDB with frames is linked in full; so is one with
+  `/PDBINJECT:MAPFILE`'s map.
+- **A module's first contribution** is its first code's; without code it
+  is none (section 0xFFFF, size -1). An `Import:` module's is its first
+  thunk's: its thunks are by decorated name, the last first, each named as
+  undecorated (`N::f`; x86's `_Sleep@4` is `Sleep`).
 - **The PDB's modules** are as link.exe 14.52 makes them: one per
   module name and object name.
   - Objects of one name in one library are one module, where the first
@@ -1194,8 +1231,8 @@ on these machines). What differs from x64, and how turbonop-link does it:
   table's entries have a byte of it (0 but the functions'), 5 bytes each.
   Without a load configuration (LNK4266) the map lists
   `_load_config_used` at the image's base.
-- **The PDB:** CodeView's machine is 0xF6; the section map's absolute
-  entry has frame 0 (x64's has the section after the last).
+- **The PDB:** CodeView's machine is 0xF6. (The section map's absolute
+  entry has frame 0, as every machine's.)
 - **Byte for byte link.exe's** (`/Brepro`, `/INCREMENTAL:NO`; the
   images, and their maps where compared): C with the dynamic CRT (10,752
   bytes), C++ with exceptions, thread-locals and virtual calls with the

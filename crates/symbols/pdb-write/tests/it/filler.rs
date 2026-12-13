@@ -32,6 +32,7 @@ fn written(block_size: u32) -> Written {
             machine: 0x8664,
             age: 1,
             signature: 0x1234_5678,
+            stripped: false,
             merged: Merged {
                 types: stream(&records),
                 ids: stream(&[ptr(0x74)]),

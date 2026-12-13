@@ -697,34 +697,16 @@ fn module_built(
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
-    // (Built in this thread's scratch stream, whose room stays from module
-    // to module, then copied out at its size: one allocation of each
-    // buffer per module, none given back to grow it or to shrink it,
-    // which left the allocator's freed blocks (on chrome.dll, 6 GB made
-    // and given back) committed but scattered.)
-    SCRATCH.with_borrow_mut(|stream| {
-        stream.clear();
-        module_built_in(stream, d, map, func_type, m, typedef_kept)
-    })
+    // (Built in buffers of its own, their room made once from its
+    // subsections' sizes: not built in a scratch stream and copied out,
+    // 3.6 GB of copies on chrome.dll. Its modules are built by batches, so
+    // only a batch's buffers are held at once.)
+    module_built_in(ModuleStream::default(), d, map, func_type, m, typedef_kept)
 }
 
-thread_local! {
-    /// Each thread's module stream to build in ([`module_built`]): its
-    /// room kept from module to module, and given back once all are built
-    /// ([`scratch_given_back`]).
-    static SCRATCH: std::cell::RefCell<ModuleStream> =
-        std::cell::RefCell::new(ModuleStream::default());
-}
-
-/// Every thread's scratch module stream's room given back: the modules
-/// are built.
-fn scratch_given_back() {
-    turbonop_par::on_every_thread(|| SCRATCH.with_borrow_mut(|s| *s = ModuleStream::default()));
-}
-
-/// [`module_built`], in `stream` (empty, its room reused).
+/// [`module_built`], in `stream` (empty).
 fn module_built_in(
-    stream: &mut ModuleStream,
+    mut stream: ModuleStream,
     d: &ObjectDebug,
     map: &IndexMap,
     func_type: &(dyn Fn(u32) -> u32 + Sync),
@@ -739,17 +721,20 @@ fn module_built_in(
     // and leave for the globals (on chrome.dll, 2.5 of 3.8 GB stay; the
     // globals kept, 0.7 GB, are under a quarter in most modules); the
     // subsections grow by their headers and padding.)
-    let (mut symbols, mut c13) = (0usize, 0usize);
+    // (And the symbols' room for the C13 subsections and the file
+    // checksums' subsection, put after them when the stream is finished.)
+    let (mut symbols, mut c13, mut checksums_len) = (0usize, 0usize, 0usize);
     for (kind, _, range) in &d.subsections {
         match *kind {
             sub::SYMBOLS => symbols += range.len(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS | sub::INLINEE_LINES => {
                 c13 += range.len() + 12;
             }
+            sub::CHECKSUMS if checksums_len == 0 => checksums_len = range.len(),
             _ => {}
         }
     }
-    stream.reserve(symbols + symbols / 64, c13);
+    stream.reserve(symbols + symbols / 64 + c13 + checksums_len + 32, c13);
     stream.globals.reserve(symbols / 4);
     for (kind, s, range) in &d.subsections {
         let (kind, (section, patches)) = (*kind, d.section(*s));
@@ -821,10 +806,9 @@ fn module_built_in(
             _ => {}
         }
     }
-    // (Copied out at its size, with room for the file checksums'
-    // subsection still to come.)
+    // (With room for the file checksums' subsection still to come.)
     Built {
-        stream: stream.copied(checksums.len() + 16),
+        stream: stream.sized(checksums.len() + 16),
         strings,
         checksums,
         frames,
@@ -2737,7 +2721,6 @@ pub fn build(
     if let Some(w) = module_writer {
         w.finish();
     }
-    scratch_given_back();
     lap("modules");
     // (The GSI made on a thread of its own from here, while the rest is:
     // its publics' part made already, or being made. The globals given

@@ -15,6 +15,11 @@
 //! - [`coff`]: COFF objects, raised ([`coff::raise`]) and lowered
 //!   ([`coff::lower`]): a module raised and not changed lowers to the
 //!   bytes it was raised from.
+//! - [`pe`]: x64 PE images, raised from the image, its PDB, and the
+//!   PDB's FIXUP stream ([`pe::raise`]) and lowered back ([`pe::lower`]):
+//!   each section contribution a piece, every relocation the linker
+//!   applied a reference; an image raised and not changed lowers to the
+//!   same bytes.
 //! - [`function`]: layer 3, a module's code as functions of basic blocks
 //!   ([`function::raise`]), lowered with each function's blocks in any
 //!   order ([`function::FunctionModule::lower`]), jumps added where
@@ -42,9 +47,10 @@ pub mod coff;
 mod error;
 pub mod function;
 mod module;
+pub mod pe;
 pub mod relocation;
 
-pub use error::{LowerError, RaiseError, RelocationProblem};
+pub use error::{ImageProblem, LowerError, RaiseError, RelocationProblem, Unsupported};
 pub use module::{
     Binding, Contents, Definition, FormatData, Group, Module, Section, SectionFormat, SectionKind,
     Selection, Symbol, SymbolFormat, Uninitialized,

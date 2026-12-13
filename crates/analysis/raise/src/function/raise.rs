@@ -19,7 +19,7 @@ use super::{
     Block, CodeLayout, DebugRecords, DisplacedReference, Function, FunctionError, FunctionModule,
     Piece, Pin, PinnedRegion, ReferenceLocation, Terminator,
 };
-use crate::module::{Contents, Definition, FormatData, Module, SectionKind, SymbolFormat};
+use crate::module::{Contents, Definition, Module, SectionKind, SymbolFormat};
 
 /// What an item of a code section is, as assembled.
 #[derive(Clone, Copy, Debug)]
@@ -378,9 +378,7 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
     let positions = positions(&module, &analyses);
 
     // `.pdata`.
-    let machine = match &module.format {
-        FormatData::Coff(f) => f.object.machine,
-    };
+    let machine = module.machine();
     let code: Vec<bool> = analyses.iter().map(Option::is_some).collect();
     let pdata = metadata::pdata(&module, &positions, &code, machine)?;
 

@@ -72,6 +72,35 @@ pub mod base_relocation_type {
     pub const DIR64: u8 = 10;
 }
 
+/// A base relocation table, as link.exe writes it: `sites` (each an RVA
+/// and an `IMAGE_REL_BASED_*` type, sorted by RVA) in a block per 4 KB
+/// page, each block padded with an `ABSOLUTE` entry to a multiple of 4
+/// bytes.
+pub fn base_relocation_table(sites: &[(u32, u8)]) -> alloc::vec::Vec<u8> {
+    let mut out = alloc::vec::Vec::with_capacity(sites.len() * 2 + 16);
+    let mut at = 0;
+    while at < sites.len() {
+        let page = sites[at].0 & !0xFFF;
+        let end = at + sites[at..].partition_point(|s| s.0 & !0xFFF == page);
+        let count = end - at;
+        let padded = count + count % 2;
+        let size = 8 + 2 * padded;
+        out.extend_from_slice(&page.to_le_bytes());
+        // (At most 4,096 entries of 2 bytes, and a header.)
+        #[allow(clippy::cast_possible_truncation)]
+        out.extend_from_slice(&(size as u32).to_le_bytes());
+        for &(rva, kind) in &sites[at..end] {
+            let entry = (u16::from(kind) << 12) | (rva & 0xFFF) as u16;
+            out.extend_from_slice(&entry.to_le_bytes());
+        }
+        if padded != count {
+            out.extend_from_slice(&[0, 0]);
+        }
+        at = end;
+    }
+    out
+}
+
 /// One base relocation: a type and the RVA it applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BaseRelocation {

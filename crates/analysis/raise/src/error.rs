@@ -31,6 +31,83 @@ pub enum RaiseError {
         /// Why.
         problem: RelocationProblem,
     },
+    /// An image raising doesn't support (yet, or in tier A).
+    Unsupported(Unsupported),
+    /// Part of an image can't be raised: at an RVA, and why.
+    Image {
+        /// Where.
+        rva: u32,
+        /// Why.
+        problem: ImageProblem,
+    },
+}
+
+/// An image raising doesn't support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Unsupported {
+    /// Its machine: only x64 is raised (ARM64 comes in 8.6.4, x86 in
+    /// 8.6.6).
+    Machine(Machine),
+    /// The PDB describes another machine's image.
+    DebugMachine(Machine),
+    /// Its PDB has no FIXUP stream: tier A needs `/DEBUGTYPE:FIXUP`.
+    NoFixups,
+    /// A `/clr` or IL-only image (it has a COM descriptor).
+    Clr,
+    /// An ARM64EC or ARM64X image (it has hybrid metadata).
+    Hybrid,
+    /// It has a dynamic value relocation table.
+    DynamicRelocations,
+    /// XFG: its hashes before functions aren't modelled yet.
+    Xfg,
+    /// Its base relocations don't fill an output section of their own.
+    BaseRelocations,
+    /// A base relocation of a type other than `DIR64` and `HIGHLOW`.
+    BaseRelocationType(u8),
+}
+
+/// Why part of an image can't be raised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ImageProblem {
+    /// A section contribution lies outside its section.
+    ContributionOutside,
+    /// Two section contributions overlap.
+    ContributionsOverlap,
+    /// A FIXUP record's type has no mapping.
+    FixupType(u16),
+    /// A FIXUP record's site isn't in any piece, or its field runs past
+    /// its piece.
+    SiteOutside,
+    /// A FIXUP record's site is in bytes the file doesn't hold.
+    SiteUninitialized,
+    /// Two references' fields overlap.
+    FieldsOverlap,
+    /// A reference's target isn't in any piece (nor the image's base).
+    TargetOutside,
+    /// A reference's target is inside a table whose entries lowering
+    /// sorts.
+    TargetInSortedTable,
+    /// A reference's site doesn't hold its target plus a small addend: it
+    /// points outside the image.
+    SiteValue,
+    /// Its addend doesn't fit its field as an object's would.
+    Addend,
+    /// A base relocation's site holds no absolute reference.
+    BaseRelocationUnaccounted,
+    /// An absolute reference has no base relocation, in an image that has
+    /// them.
+    NoBaseRelocation,
+    /// A decoded PC-relative operand leaves its piece with no reference.
+    PcRelativeUnaccounted,
+    /// A table the format defines disagrees with the FIXUP record at the
+    /// same site.
+    TableDisagrees,
+    /// A data directory points where no piece is.
+    DirectoryOutside,
+    /// A sorted table's entries don't fill its piece.
+    SortedTable,
 }
 
 /// Why a relocation can't be raised.
@@ -70,6 +147,79 @@ impl fmt::Display for RaiseError {
                     RelocationProblem::Overlaps => " overlaps another",
                     RelocationProblem::Symbol => " names no symbol",
                 })
+            }
+            RaiseError::Unsupported(u) => match u {
+                Unsupported::Machine(m) => write!(
+                    f,
+                    "machine {:#06x}: only x64 images are raised (ARM64 comes in 8.6.4, x86 in 8.6.6)",
+                    m.0
+                ),
+                Unsupported::DebugMachine(m) => {
+                    write!(f, "the PDB is for machine {:#06x}, not the image's", m.0)
+                }
+                Unsupported::NoFixups => f.write_str(
+                    "the PDB has no FIXUP stream: raising an image needs /DEBUGTYPE:CV,FIXUP",
+                ),
+                Unsupported::Clr => {
+                    f.write_str("a /clr or IL-only image (it has a COM descriptor)")
+                }
+                Unsupported::Hybrid => f.write_str("an ARM64EC or ARM64X image"),
+                Unsupported::DynamicRelocations => {
+                    f.write_str("an image with a dynamic value relocation table")
+                }
+                Unsupported::Xfg => {
+                    f.write_str("an XFG image: its function hashes aren't modelled yet")
+                }
+                Unsupported::BaseRelocations => {
+                    f.write_str("the base relocations don't fill an output section of their own")
+                }
+                Unsupported::BaseRelocationType(t) => {
+                    write!(f, "a base relocation of type {t}")
+                }
+            },
+            RaiseError::Image { rva, problem } => {
+                write!(f, "RVA {rva:#x}: ")?;
+                f.write_str(match problem {
+                    ImageProblem::ContributionOutside => {
+                        "a section contribution lies outside its section"
+                    }
+                    ImageProblem::ContributionsOverlap => "two section contributions overlap",
+                    ImageProblem::FixupType(_) => "a FIXUP record's type has no mapping",
+                    ImageProblem::SiteOutside => "a FIXUP record's field isn't inside one piece",
+                    ImageProblem::SiteUninitialized => {
+                        "a FIXUP record's site has no bytes in the file"
+                    }
+                    ImageProblem::FieldsOverlap => "two references' fields overlap",
+                    ImageProblem::TargetOutside => "a reference's target is in no piece",
+                    ImageProblem::TargetInSortedTable => {
+                        "a reference's target is inside a table lowering sorts"
+                    }
+                    ImageProblem::SiteValue => {
+                        "the site doesn't hold its target plus an addend inside the image"
+                    }
+                    ImageProblem::Addend => "the addend doesn't fit its field",
+                    ImageProblem::BaseRelocationUnaccounted => {
+                        "a base relocation whose site holds no absolute reference"
+                    }
+                    ImageProblem::NoBaseRelocation => {
+                        "an absolute reference with no base relocation"
+                    }
+                    ImageProblem::PcRelativeUnaccounted => {
+                        "a PC-relative operand leaves its piece, and no FIXUP record names it"
+                    }
+                    ImageProblem::TableDisagrees => {
+                        "a table the format defines disagrees with the FIXUP record there"
+                    }
+                    ImageProblem::DirectoryOutside => "a data directory points where no piece is",
+                    ImageProblem::SortedTable => "a sorted table's entries don't fill its piece",
+                })?;
+                if let ImageProblem::FixupType(kind) = problem {
+                    match turbonop_coff::relocation::name(Machine::AMD64, *kind) {
+                        Some(name) => write!(f, " ({name})")?,
+                        None => write!(f, " (type {kind:#x})")?,
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -162,6 +312,21 @@ pub enum LowerError {
     /// Metadata couldn't be regenerated, and keeping functions in their
     /// original order didn't help.
     Metadata,
+    /// The module isn't of the format asked for.
+    Format,
+    /// A reference's value can't be written: its referent has no address,
+    /// or the value doesn't fit its field.
+    Value {
+        /// Its section.
+        section: SectionId,
+        /// Its field's offset.
+        offset: u64,
+    },
+    /// The pieces don't lay out as an image can be: a sorted table's
+    /// entries don't fill it, an absolute reference lies in a sorted
+    /// table, or the base relocations come before a section with absolute
+    /// references.
+    Layout,
 }
 
 impl fmt::Display for LowerError {
@@ -216,6 +381,13 @@ impl fmt::Display for LowerError {
                 section.0 + 1
             ),
             LowerError::Metadata => f.write_str("metadata can't be regenerated"),
+            LowerError::Format => f.write_str("the module isn't of this format"),
+            LowerError::Value { section, offset } => write!(
+                f,
+                "section {} at {offset:#x}: a reference's value can't be written",
+                section.0 + 1
+            ),
+            LowerError::Layout => f.write_str("the pieces don't lay out as an image"),
         }
     }
 }

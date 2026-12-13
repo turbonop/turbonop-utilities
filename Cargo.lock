@@ -1750,6 +1750,7 @@ dependencies = [
  "turbonop-isa-code",
  "turbonop-mmap",
  "turbonop-par",
+ "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-x86",
 ]

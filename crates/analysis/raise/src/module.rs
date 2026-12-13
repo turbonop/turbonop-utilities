@@ -9,7 +9,7 @@ use turbonop_isa::{Label, SectionId, SymbolId};
 use turbonop_isa_any::{AnyField, AnyIsa};
 use turbonop_isa_code::{AnyCode, Data};
 
-use crate::coff;
+use crate::{coff, pe};
 
 /// The program model: sections of code and data, symbols, and groups.
 ///
@@ -50,6 +50,14 @@ impl Module<'_> {
     /// The symbol `id`.
     pub fn symbol(&self, id: SymbolId) -> Option<&Symbol<'_>> {
         self.symbols.get(id.0 as usize)
+    }
+
+    /// The machine it was raised from (COFF's numbering).
+    pub fn machine(&self) -> turbonop_coff::Machine {
+        match &self.format {
+            FormatData::Coff(f) => f.object.machine,
+            FormatData::Pe(f) => turbonop_coff::Machine(f.image.headers.machine),
+        }
     }
 }
 
@@ -202,6 +210,8 @@ pub enum Selection {
 pub enum FormatData<'data> {
     /// A COFF object's.
     Coff(coff::ObjectFormat<'data>),
+    /// A PE image's.
+    Pe(pe::ImageFormat<'data>),
 }
 
 /// What a section the module doesn't interpret.
@@ -211,6 +221,8 @@ pub enum SectionFormat<'data> {
     New,
     /// A COFF section's.
     Coff(coff::SectionFormat<'data>),
+    /// A piece of a PE image's.
+    Pe(pe::PieceFormat<'data>),
 }
 
 /// What of a symbol the module doesn't interpret.
@@ -220,4 +232,6 @@ pub enum SymbolFormat<'data> {
     New,
     /// A COFF symbol's: its record as read.
     Coff(coff::SymbolFormat<'data>),
+    /// A PE image's symbol: where in its PDB it came from.
+    Pe(pe::SymbolFormat),
 }

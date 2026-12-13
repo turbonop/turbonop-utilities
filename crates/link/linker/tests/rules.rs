@@ -4927,11 +4927,11 @@ fn a_precompiled_headers_object_is_needed() {
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors[1].ends_with("fatal error LNK1120: 1 undefined symbols"));
 
-    // (.debug$T: LF_PRECOMP, 1 record from 0x1000, signature 7, h.obj.)
+    // (.debug$T: LF_PRECOMP, 2 records from 0x1000, signature 7, h.obj.)
     let mut types = vec![4, 0, 0, 0];
     types.extend_from_slice(&22u16.to_le_bytes());
     types.extend_from_slice(&0x1509u16.to_le_bytes());
-    for v in [0x1000u32, 1, 7] {
+    for v in [0x1000u32, 2, 7] {
         types.extend_from_slice(&v.to_le_bytes());
     }
     types.extend_from_slice(b"h.obj\0\xF2\xF1");
@@ -4947,27 +4947,46 @@ fn a_precompiled_headers_object_is_needed() {
         &[Symbol("start", 0, 1, 0x20, 2)],
     );
     std::fs::write(dir.join("w.obj"), user).unwrap();
-    let words = [
-        "/NODEFAULTLIB",
-        "/ENTRY:start",
-        "/SUBSYSTEM:CONSOLE",
-        "/DEBUG",
-        "w.obj",
-        &format!("/OUT:{}", dir.join("w.exe").display()),
-    ];
-    let outcome = link_outcome(&dir, &words.map(str::to_owned));
-    assert!(outcome.written);
-    let said: Vec<String> = outcome
-        .diagnostics
-        .iter()
-        .map(turbonop_linker::resolve::LinkError::line)
-        .collect();
-    assert_eq!(
-        said,
-        [
-            "w.obj : warning LNK4206: its precompiled header's types can't be found: 'h.obj' isn't in the link, or has changed; its debug information is left out"
+    // (h.obj made again, of that signature, with one record: an
+    // LF_ENDPRECOMP.)
+    let mut records = vec![4, 0, 0, 0, 6, 0, 0x14, 0];
+    records.extend_from_slice(&7u32.to_le_bytes());
+    let header = Section {
+        name: ".debug$P",
+        characteristics: 0x4210_0040,
+        data: records,
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    std::fs::write(dir.join("h.obj"), coff(&[header], &[])).unwrap();
+    for objects in [&["w.obj"][..], &["w.obj", "h.obj"]] {
+        let out = format!("/OUT:{}", dir.join("w.exe").display());
+        let words = [
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:start",
+                "/SUBSYSTEM:CONSOLE",
+                "/DEBUG",
+                &out,
+            ][..],
+            objects,
         ]
-    );
+        .concat();
+        let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
+        let outcome = link_outcome(&dir, &words);
+        assert!(outcome.written);
+        let said: Vec<String> = outcome
+            .diagnostics
+            .iter()
+            .map(turbonop_linker::resolve::LinkError::line)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "w.obj : warning LNK4206: its precompiled header's types can't be found: 'h.obj' isn't in the link, or has changed; its debug information is left out"
+            ]
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6734,7 +6753,8 @@ fn linked_apart(dir: &Path, words: &[&str]) -> String {
         .env("TURBONOP_RULES_WORDS", words.join("\n"))
         .output()
         .unwrap();
-    String::from_utf8_lossy(&child.stdout).into_owned()
+    // (Its errors too: why a relink wasn't a patch, say.)
+    String::from_utf8_lossy(&[child.stdout, child.stderr].concat()).into_owned()
 }
 
 /// [`debug_link`]'s words in the incremental layout, nothing unreferenced
@@ -6884,6 +6904,66 @@ fn a_relink_moves_the_exports_and_entry_point() {
             assert_eq!(name_at(&image, g), 2, "{what}, f of {size} bytes");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A patch that adds an import gives it what a full link does in the PDB's
+/// contributions: one for each entry of its DLL's tables, the tables' ends
+/// after them, one for its name; all in their places' order.
+#[test]
+fn a_patch_gives_added_imports_their_contributions() {
+    let dir = scratch("relink-added-import");
+    // (`call [__imp_one]`, and `two` too.)
+    let main = |imports: &[&'static str]| {
+        let mut bytes = Vec::new();
+        let mut relocations = Vec::new();
+        let mut symbols = vec![Symbol("main", 0, 1, 0x20, 2)];
+        for (k, &name) in (0u32..).zip(imports) {
+            bytes.extend_from_slice(&[0xFF, 0x15, 0, 0, 0, 0]);
+            relocations.push((6 * k + 2, 3 + k, 4));
+            symbols.push(Symbol(name, 0, 0, 0, 2));
+        }
+        // (As long with one as with two.)
+        bytes.resize(15, 0x90);
+        bytes.push(0xC3);
+        coff(&[code(&bytes, &relocations, false)], &symbols)
+    };
+    let library = archive(&[
+        (
+            "one.obj/",
+            import("a.dll", "one", 0),
+            &["one", "__imp_one"][..],
+        ),
+        (
+            "two.obj/",
+            import("a.dll", "two", 0),
+            &["two", "__imp_two"][..],
+        ),
+    ]);
+    write_aged(&dir.join("a.lib"), &library);
+    let words = incremental_link(&["main.obj", "a.lib"]);
+    write_aged(&dir.join("main.obj"), &main(&["__imp_one"]));
+    patched_apart(&dir, &words);
+    std::fs::write(dir.join("main.obj"), main(&["__imp_one", "__imp_two"])).unwrap();
+    let said = linked_apart(&dir, &words);
+    assert!(said.contains("patch=true"), "{said}");
+    let data = std::fs::read(dir.join("out.pdb")).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let all = pdb.dbi().unwrap().section_contribs().unwrap();
+    let place =
+        |c: &turbonop_pdb::dbi::SectionContrib| (c.section.get(), c.offset.get(), c.size.get());
+    let places: Vec<_> = all.iter().map(place).collect();
+    for w in places.windows(2) {
+        assert!((w[0].0, w[0].1 + w[0].2) <= (w[1].0, w[1].1), "{places:?}");
+    }
+    let count = |characteristics: u32, size: i32| {
+        all.iter()
+            .filter(|c| c.characteristics.get() == characteristics && c.size.get() == size)
+            .count()
+    };
+    // (Two entries in each of two tables; two names, "one" and "two".)
+    assert_eq!(count(0xC040_1040, 8), 4);
+    assert_eq!(count(0xC020_1040, 6), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -12887,5 +12967,21 @@ fn very_long_names_are_said() {
     assert_eq!(link(65_522, &words), too_long);
     let without = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
     assert!(link(70_000, &without).is_empty());
+    // (Names that aren't a section's: an absolute, a common.)
+    let long: &'static str = Box::leak("x".repeat(70_000).into_boxed_str());
+    for (value, section) in [(5, -1), (8, 0)] {
+        let object = coff(
+            &[code(&[0xC3], &[], false)],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol(long, value, section, 0, 2),
+            ],
+        );
+        let file = format!("other{section}.obj");
+        std::fs::write(dir.join(&file), object).unwrap();
+        let lines = output_lines(&dir, &[&words[..], &[&file]].concat());
+        let codes: Vec<&str> = lines.iter().filter_map(|l| l.split(": ").nth(1)).collect();
+        assert_eq!(codes, too_long, "{section}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -39,6 +39,20 @@ pub struct ModuleStream {
 /// still be one.
 const LONGEST: usize = 0xFFFE;
 
+/// The most a symbol record holds after its length and kind.
+const MOST_BODY: usize = 0xFFFC;
+
+/// A symbol record's body that ends in a name, the name cut (its NUL kept)
+/// if the record would be too long.
+pub fn fitting(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if body.len() <= MOST_BODY {
+        return body.into();
+    }
+    let mut cut = body[..MOST_BODY].to_vec();
+    cut[MOST_BODY - 1] = 0;
+    cut.into()
+}
+
 /// An open scope's place ([`ModuleStream::scopes`]) when its record has no
 /// field for the scope's end.
 const NO_PLACE: u32 = u32::MAX;
@@ -306,8 +320,10 @@ impl ModuleStream {
         }
     }
 
-    /// Adds one record built by the linker (`* Linker *`'s).
+    /// Adds one record built by the linker (`* Linker *`'s). One too long
+    /// for a record (its name, last in it) is cut short.
     pub fn add_record(&mut self, kind: u16, body: &[u8]) {
+        let body = &*fitting(body);
         let n = (4 + body.len()).next_multiple_of(4);
         let l = u16::try_from(n - 2).expect("small");
         if kind == S_FILESTATIC && n >= 12 {
@@ -460,6 +476,20 @@ fn procref(rec: &[u8], kind: u16, offset: u32, module: u16, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name too long for its record is cut, not panicked on.
+    #[test]
+    fn a_record_too_long_is_cut() {
+        let mut module = ModuleStream::default();
+        let mut body = vec![b'n'; 70_000];
+        body.push(0);
+        module.add_record(0x1101, &body);
+        module.add_record(0x1101, b"after\0");
+        let length = usize::from(u16_at(&module.symbols, 4));
+        assert_eq!(length + 2, 0x1_0000);
+        assert_eq!(module.symbols[4 + length + 1], 0);
+        assert_eq!(&module.symbols[4 + length + 2 + 4..][..6], b"after\0");
+    }
 
     fn record(kind: u16, body: &[u8]) -> Vec<u8> {
         let length = u16::try_from(2 + body.len()).unwrap();

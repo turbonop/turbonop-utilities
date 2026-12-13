@@ -34,15 +34,25 @@ pub struct Patcher<'a> {
     pub removed: Vec<(u32, u32)>,
     pub removed_names: turbonop_hash::Set<crate::incremental::Id>,
     /// The DLLs' import lookup and address tables a patch adds entries to:
-    /// each one's RVA and its entries' size now, its terminator's among
-    /// them (their PDB contributions').
-    pub import_tables: Vec<(u32, u32)>,
+    /// each one's RVA, and how many entries it had and has now.
+    pub import_tables: Vec<GrownTable>,
+    /// The hint/name entries of the imports a patch adds: each one's
+    /// DLL's address table's RVA, its own, its size.
+    pub added_import_names: Vec<(u32, u32, u32)>,
     /// The thunks of the imports a patch adds: each one's DLL's name (as
     /// its import descriptor has it), its name, its RVA.
     pub added_thunks: Vec<(Vec<u8>, Vec<u8>, u32)>,
     /// The Rich header's padding now, if a recount changed it (its key
     /// did): the PE header moved after it (see [`move_pe_header`]).
     pub rich_padding: std::cell::Cell<Option<u32>>,
+}
+
+/// A DLL's import lookup or address table that a patch adds entries to.
+pub struct GrownTable {
+    pub rva: u32,
+    /// Its entries before, and now (its terminator not among them).
+    pub was: u32,
+    pub now: u32,
 }
 
 impl<'a> Patcher<'a> {
@@ -105,6 +115,7 @@ impl<'a> Patcher<'a> {
             removed: Vec::new(),
             removed_names: turbonop_hash::Set::default(),
             import_tables: Vec::new(),
+            added_import_names: Vec::new(),
             added_thunks: Vec::new(),
             rich_padding: std::cell::Cell::new(None),
         }
@@ -2509,13 +2520,20 @@ pub fn relink(
             if let Some(thunk) = &imp.thunk {
                 new_thunks.push((t.name.clone(), thunk.clone(), t.addresses + 8 * k));
             }
+            patcher
+                .added_import_names
+                .push((t.addresses, names_at, len));
             names_at += len;
             used[imp.dll] += 1;
         }
         for (t, &n) in tables.iter().zip(&used) {
             if n != t.entries {
                 for table in [t.lookup, t.addresses] {
-                    patcher.import_tables.push((table, 8 * (n + 1)));
+                    patcher.import_tables.push(GrownTable {
+                        rva: table,
+                        was: t.entries,
+                        now: n,
+                    });
                 }
                 // (The address table's terminator, a public, after them.)
                 let stem = t

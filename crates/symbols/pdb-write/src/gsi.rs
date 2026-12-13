@@ -83,6 +83,20 @@ fn gsi_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     })
 }
 
+/// Sorts a bucket with names that aren't ASCII. (Those and ASCII ones
+/// compare in circles: `a12` before `B12`, whatever its case, `B12` before
+/// `Z\u{e9}` and that before `a12`, by their bytes. The standard sorts may
+/// panic at such an order; this one ends in some order, the same each time.)
+fn insertion_sort(bucket: &mut [u32], order: &dyn Fn(u32, u32) -> std::cmp::Ordering) {
+    for i in 1..bucket.len() {
+        let mut at = i;
+        while at > 0 && order(bucket[at - 1], bucket[at]).is_gt() {
+            bucket.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+}
+
 /// The publics stream: its header, the publics' hash table (`table`),
 /// and the address map, of `publics` (sorted by name), whose records are
 /// at `offsets` in the symbol record stream.
@@ -540,10 +554,15 @@ pub fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
     }
     turbonop_par::for_each_chunk_mut(&mut ranges, 64, |part| {
         for r in part.iter_mut() {
-            r.sort_by(|&x, &y| {
+            let order = |x: u32, y: u32| {
                 gsi_cmp(names[x as usize], names[y as usize])
                     .then(offsets[x as usize].cmp(&offsets[y as usize]))
-            });
+            };
+            if r.iter().all(|&x| names[x as usize].is_ascii()) {
+                r.sort_by(|&x, &y| order(x, y));
+            } else {
+                insertion_sort(r, &order);
+            }
         }
     });
     drop(ranges);
@@ -930,6 +949,25 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bucket with names that aren't ASCII, whose order goes in circles
+    /// (see [`insertion_sort`]), is made, the same each time.
+    #[test]
+    fn names_that_compare_in_circles_are_sorted() {
+        let circle: [&[u8]; 3] = [b"a12", b"B12", b"Z\xC3\xA9"];
+        for k in 0..3 {
+            assert!(gsi_cmp(circle[k], circle[(k + 1) % 3]).is_lt());
+        }
+        let order = |x: u32, y: u32| {
+            gsi_cmp(circle[x as usize % 3], circle[y as usize % 3]).then(x.cmp(&y))
+        };
+        let mut bucket: Vec<u32> = (0..300).rev().collect();
+        insertion_sort(&mut bucket, &order);
+        let mut all = bucket.clone();
+        all.sort_unstable();
+        assert_eq!(all, (0..300).collect::<Vec<u32>>());
+        assert!(bucket.windows(2).all(|w| order(w[0], w[1]).is_lt()));
+    }
 
     /// [`by_name`]'s order is the names' (then section, offset): names the
     /// same for 16 bytes and more, one ending where another goes on (with

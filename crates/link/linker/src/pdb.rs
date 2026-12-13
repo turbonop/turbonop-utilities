@@ -484,6 +484,10 @@ struct Server {
     source: Source<'static>,
 }
 
+/// The PDBs read that an object's types aren't in: each one's GUID, if it
+/// could be read.
+type UnusableServers = std::sync::Mutex<turbonop_hash::Map<PathBuf, Option<[u8; 16]>>>;
+
 /// Reads the type server an object names (a `/Zi` object's
 /// `LF_TYPESERVER2`): the first of its [`server_candidates`] with the GUID
 /// the object gives (a PDB made again since has another, and its types
@@ -495,7 +499,13 @@ fn read_server(
     object_path: &str,
     member: bool,
     lookup: &crate::repro::ServerLookup<'_>,
+    unusable: &UnusableServers,
 ) -> Result<Server, LinkError> {
+    let known = || {
+        unusable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let name = String::from_utf8_lossy(server.name).into_owned();
     let mut last = PathBuf::new();
     let mut problem = None;
@@ -505,9 +515,27 @@ fn read_server(
             problem = None;
             continue;
         }
+        let mismatched = Some((4204, "has no types for"));
+        // (Not read again for each of the objects that name it.)
+        match known().get(&last) {
+            Some(Some(guid)) if *guid == server.guid => {}
+            Some(Some(_)) => {
+                problem = mismatched;
+                continue;
+            }
+            Some(None) => {
+                problem = Some((4203, ""));
+                continue;
+            }
+            None => {}
+        }
         let read = crate::inputs::read(&last)
             .map_err(|e| e.to_string())
             .and_then(server_source);
+        let guid = read.as_ref().ok().map(|s| s.0);
+        if guid != Some(server.guid) {
+            known().insert(last.clone(), guid);
+        }
         match read {
             Ok((guid, age, source)) if guid == server.guid => {
                 return Ok(Server {
@@ -516,7 +544,7 @@ fn read_server(
                     source,
                 });
             }
-            Ok(_) => problem = Some((4204, "has no types for")),
+            Ok(_) => problem = mismatched,
             Err(_) => problem = Some((4203, "")),
         }
     }
@@ -1267,16 +1295,14 @@ fn thunk_symbols(
     s.add_symbols(&record(0x0006, &[]), &|t, _| t, &|t| t, module);
 }
 
-/// A whole symbol record of `kind` and `body` (as a subsection holds it).
+/// A whole symbol record of `kind` and `body` (as a subsection holds it),
+/// its name cut if it's too long for one.
 fn record(kind: u16, body: &[u8]) -> Vec<u8> {
+    let body = turbonop_pdb_write::module::fitting(body);
     let mut v = Vec::with_capacity(4 + body.len());
-    v.extend_from_slice(
-        &u16::try_from(2 + body.len())
-            .unwrap_or(u16::MAX)
-            .to_le_bytes(),
-    );
+    v.extend_from_slice(&crate::n16(2 + body.len()).to_le_bytes());
     v.extend_from_slice(&kind.to_le_bytes());
-    v.extend_from_slice(body);
+    v.extend_from_slice(&body);
     v
 }
 
@@ -1629,13 +1655,22 @@ pub fn types_of(
     }
     let indices_kept = last_key.is_some() && kept_servers.key == last_key;
     lap("type sources: servers' hashes read");
+    let unusable = UnusableServers::default();
     #[allow(clippy::type_complexity)]
     let read_all: Vec<(
         Result<(PathBuf, u32, SourceOrPrehashed<'static>), LinkError>,
         Option<(String, crate::incremental::ServerHashes)>,
     )> = turbonop_par::map_balanced(&first_named, 1, |(server, f)| {
         let file = &all[*f];
-        let read_now = || read_server(server, &file.name, file.library.is_some(), lookup);
+        let read_now = || {
+            read_server(
+                server,
+                &file.name,
+                file.library.is_some(),
+                lookup,
+                &unusable,
+            )
+        };
         if kept_path.is_none() {
             let read = read_now().map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)));
             return (read, None);
@@ -1733,8 +1768,14 @@ pub fn types_of(
                     // (Read again, from this object's directory, when the
                     // first object naming it couldn't find it.)
                     let found = read.remove(&key).unwrap_or_else(|| {
-                        read_server(&server, &file.name, file.library.is_some(), lookup)
-                            .map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)))
+                        read_server(
+                            &server,
+                            &file.name,
+                            file.library.is_some(),
+                            lookup,
+                            &unusable,
+                        )
+                        .map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)))
                     });
                     match found {
                         Ok((path, age, src)) => {
@@ -1780,7 +1821,9 @@ pub fn types_of(
                 let sig = rec
                     .get(12..16)
                     .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")));
-                match pch.get(&sig) {
+                // (One with fewer records than the object counts isn't the
+                // one it was compiled with.)
+                match pch.get(&sig).filter(|h| count as usize <= h.len()) {
                     Some(h) => {
                         // (Its own records only, for one whose header is
                         // hashed, as they are (packed, not listed again):
@@ -2322,18 +2365,18 @@ fn image_publics(
     let functions: Vec<AtomicBool> = r.globals.iter().map(|_| AtomicBool::new(false)).collect();
     // (Each file's, on every core, in the files' order.)
     // (And those with a very long name, seldom any: said after.)
-    let long_names: std::sync::Mutex<Vec<(usize, &[u8])>> = std::sync::Mutex::default();
+    let long_names: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::default();
+    let note_length = |f: usize, name: &[u8]| {
+        if name.len() > LONG_NAME {
+            long_names
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((f, name.to_vec()));
+        }
+    };
     let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(files, 16, |&f| {
         let file = &r.files[f];
         let mut publics = Vec::new();
-        let note_length = |name: &'static [u8]| {
-            if name.len() > LONG_NAME {
-                long_names
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((f, name));
-            }
-        };
         match &file.kind {
             FileKind::Object {
                 object,
@@ -2366,7 +2409,7 @@ fn image_publics(
                     }
                     let Some(rva) = image.rva_of(g) else { continue };
                     let (segment, offset) = image.section_offset(rva);
-                    note_length(s.name(object));
+                    note_length(f, s.name(object));
                     publics.push(Public {
                         name: s.name(object).into(),
                         flags: function_flag(function),
@@ -2380,7 +2423,7 @@ fn image_publics(
                     let Some(g) = g else { continue };
                     if let Some(rva) = image.rva_of(g) {
                         let (segment, offset) = image.section_offset(rva);
-                        note_length(r.globals[g as usize].name);
+                        note_length(f, r.globals[g as usize].name);
                         publics.push(Public {
                             name: r.globals[g as usize].name.into(),
                             flags,
@@ -2393,31 +2436,6 @@ fn image_publics(
         }
         publics
     });
-    let mut long_names = long_names
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    long_names.sort_by_key(|&(f, _)| f);
-    for (f, name) in long_names {
-        let shown = format!("{}...", String::from_utf8_lossy(&name[..LONG_NAME_SHOWN]));
-        let length = name.len();
-        warnings.push(
-            LinkError::warning(
-                4318,
-                format!("'{shown}' is a name of {length} bytes: some debuggers can't read it"),
-            )
-            .about(&r.files[f].name),
-        );
-        if length > turbonop_pdb_write::gsi::LONGEST_NAME {
-            warnings.push(
-                LinkError::error(
-                    4319,
-                    format!("'{shown}' is a name of {length} bytes: too long for a PDB"),
-                )
-                .about(&r.files[f].name),
-            );
-            return None;
-        }
-    }
     // (Moved, not cloned as `concat` would.)
     let mut publics: Vec<Public> = Vec::with_capacity(per_file.iter().map(Vec::len).sum());
     for list in per_file {
@@ -2477,6 +2495,8 @@ fn image_publics(
                     }
                     _ => continue,
                 };
+                // (By an object that names it, if one does.)
+                note_length(global.referenced_by as usize, global.name);
                 publics.push(Public {
                     name: global.name.into(),
                     flags: function_flag(is_function(g)),
@@ -2499,6 +2519,7 @@ fn image_publics(
     {
         let mut push = |name: Vec<u8>, rva: u32| {
             let (segment, offset) = image.section_offset(rva);
+            note_length(usize::MAX, &name);
             publics.push(Public {
                 name: name.into(),
                 flags: 0,
@@ -2533,6 +2554,29 @@ fn image_publics(
             .find(|c| c.kind == ChunkKind::NullImportDescriptor)
         {
             push(b"__NULL_IMPORT_DESCRIPTOR".to_vec(), null.rva);
+        }
+    }
+    let mut long_names = long_names
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    long_names.sort();
+    for (f, name) in long_names {
+        let shown = format!("{}...", String::from_utf8_lossy(&name[..LONG_NAME_SHOWN]));
+        let length = name.len();
+        let about = |e: LinkError| match r.files.get(f) {
+            Some(file) => e.about(&file.name),
+            None => e,
+        };
+        warnings.push(about(LinkError::warning(
+            4318,
+            format!("'{shown}' is a name of {length} bytes: some debuggers can't read it"),
+        )));
+        if length > turbonop_pdb_write::gsi::LONGEST_NAME {
+            warnings.push(about(LinkError::error(
+                4319,
+                format!("'{shown}' is a name of {length} bytes: too long for a PDB"),
+            )));
+            return None;
         }
     }
     Some(publics)
@@ -2882,10 +2926,15 @@ pub fn build(
     };
     for (i, m) in merged.maps.iter().enumerate() {
         if let Some(e) = &m.error {
-            warnings.push(LinkError::warning(
-                4099,
-                format!("type source {i}: {e}; its types are not in the PDB"),
-            ));
+            let warning = LinkError::warning(4099, format!("{e}; its types are not in the PDB"));
+            // (A type server's: by the first object that uses it.)
+            let object = types
+                .iter()
+                .position(|t| matches!(t, Types::Source(s) | Types::Server(s) if *s == i));
+            warnings.push(match object {
+                Some(f) => warning.about(&r.files[f].name),
+                None => warning,
+            });
         }
     }
     // The kept UDTs' source lines, as link.exe writes them:
@@ -3458,11 +3507,6 @@ pub fn build(
         0xC030_0040
     };
     let module_or = |f: Option<usize>, or: u16| f.and_then(|f| module_of[f]).unwrap_or(or);
-    // (Characteristics with the alignment a piece was placed at: a guarded
-    // function's is raised to 16.)
-    let aligned = |characteristics: u32, align: u32| {
-        characteristics & !scn::ALIGN_MASK | (align.max(1).trailing_zeros() + 1) << 20
-    };
     // (Not the base relocations, nor the function table's, which the linker
     // sorts: link.exe lists neither.)
     let is_contribution = |chunk: &crate::layout::Chunk| match chunk.kind {
@@ -3541,7 +3585,7 @@ pub fn build(
                 )),
                 ChunkKind::Thunk(f) => {
                     let d = l.import_slots.get(&f).map_or(0, |s| s.0 as usize);
-                    pieces.push((0, chunk.size, import_module(d), 0x6010_1020));
+                    pieces.push((0, chunk.size, import_module(d), THUNK_CHARACTERISTICS));
                 }
                 // (Its entries and their terminator, not the null slots the
                 // incremental layout leaves after them for the imports a
@@ -3597,7 +3641,12 @@ pub fn build(
                                 (l.name_offsets.get(&f), import.import_name())
                             {
                                 let size = crate::n32((2 + n.len() + 1 + 1) & !1);
-                                pieces.push((at, size, import_module(d), 0xC020_1040));
+                                pieces.push((
+                                    at,
+                                    size,
+                                    import_module(d),
+                                    IMPORT_NAME_CHARACTERISTICS,
+                                ));
                             }
                         }
                         if let Some(&at) = l.dll_name_offsets.get(d) {
@@ -3847,7 +3896,14 @@ pub fn build(
     lap("publics, headers");
     let written = match &last_pdb {
         Some(old) => {
-            PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept).map_err(not_made)?)
+            PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept).map_err(|e| {
+                // (It may not fit: the next link writes one afresh,
+                // not this one's update again.)
+                if let Some(i) = ilk {
+                    let _ = i.begin();
+                }
+                not_made(e)
+            })?)
         }
         None => {
             let mut whole = turbonop_pdb_write::write(input, r.config.pdb_page_size)
@@ -4382,6 +4438,19 @@ fn gsi_state_of(
     st
 }
 
+/// An import thunk's section's characteristics, in its contribution: a
+/// COMDAT of code, on a byte.
+const THUNK_CHARACTERISTICS: u32 = 0x6010_1020;
+
+/// An import's hint/name entry's: a COMDAT of data, on 2 bytes.
+const IMPORT_NAME_CHARACTERISTICS: u32 = 0xC020_1040;
+
+/// `characteristics` with the alignment a piece was placed at: a guarded
+/// function's is raised to 16.
+fn aligned(characteristics: u32, align: u32) -> u32 {
+    characteristics & !scn::ALIGN_MASK | (align.max(1).trailing_zeros() + 1) << 20
+}
+
 /// A patch relink's PDB: the last one updated for the changed objects
 /// alone, from the last link's state (`patcher`) and PDB, without this
 /// link's resolution or layout. `files`: the changed objects (the first
@@ -4442,12 +4511,16 @@ pub fn build_patch(
     );
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
     let mut merged = prepared.finish_all();
+    // (A full link says whose, and links it without its types.)
+    if let Some(e) = merged.maps.iter().find_map(|m| m.error.as_ref()) {
+        return Err(format!("a changed object's types: {e}"));
+    }
     // (The precompiled headers' records' indices now, for the next patch:
     // kept if they're more than the last ones.)
     let mut pch_now: turbonop_hash::Map<crate::incremental::Id, Vec<u32>> = pch_fixed.clone();
     let mut pch_new = false;
     for &(s, key, count) in &pch_users {
-        let Some(map) = merged.maps.get(s).filter(|m| m.error.is_none()) else {
+        let Some(map) = merged.maps.get(s) else {
             continue;
         };
         // (Through `map`: a user of a header merged once has the header's
@@ -4466,7 +4539,7 @@ pub fn build_patch(
     let servers: Vec<(String, crate::incremental::ServerHashes)> = servers
         .into_iter()
         .map(|(s, path, mut sh)| {
-            if let Some(m) = merged.maps.get(s).filter(|m| m.error.is_none()) {
+            if let Some(m) = merged.maps.get(s) {
                 sh.indices = [m.types.clone(), m.ids.clone()];
             }
             (path, sh)
@@ -4630,13 +4703,16 @@ pub fn build_patch(
             if let Some(p) = places[s] {
                 // (Added: a contribution of its own, after.)
                 let crc = data_crc(&object.sections[s]);
+                let characteristics = aligned(sec.characteristics, sec.alignment());
                 if patcher.last.places.get(&ids[s]).is_none() {
-                    added_contribs.push((p.rva, sec.size, sec.characteristics, m, crc));
+                    if sec.size != 0 {
+                        added_contribs.push((p.rva, sec.size, characteristics, m, crc));
+                    }
                     continue;
                 }
                 // (By where it was: a moved one's contribution moves.)
                 let was = patcher.last.places.get(&ids[s]).unwrap_or(p);
-                sizes.insert(was.rva, (p.rva, sec.size, sec.characteristics, crc));
+                sizes.insert(was.rva, (p.rva, sec.size, characteristics, crc));
             }
         }
         let d = if matches!(types[f], Types::Lost) {
@@ -4705,7 +4781,7 @@ pub fn build_patch(
                 .ok_or("an added thunk outside every section")?;
             let at = (crate::n16(k + 1), rva - sec.rva);
             thunk_symbols(&mut s, codeview_cpu(machine), dll, at, 6, thunk, m);
-            added_contribs.push((*rva, 6, sec.characteristics, m, 0));
+            added_contribs.push((*rva, 6, THUNK_CHARACTERISTICS, m, 0));
         }
         let info = ModuleInfo {
             name,
@@ -4792,13 +4868,42 @@ pub fn build_patch(
             }
         })
         .collect();
-    // (The import tables a patch adds entries to: as far as their
-    // terminators now.)
-    for c in &mut contribs {
-        let rva = section_rva(c.section) + c.offset;
-        if let Some(&(_, size)) = patcher.import_tables.iter().find(|t| t.0 == rva) {
-            c.size = size;
+    // (The import tables a patch adds entries to: each entry's, as its
+    // DLL's first one's, the terminators' after them; and their names'.)
+    if !patcher.import_tables.is_empty() {
+        // (Pointers: a patch adds imports to 64-bit images alone.)
+        let entry = 8;
+        let at = |rva: u32| {
+            contribs
+                .iter()
+                .position(|c| section_rva(c.section) + c.offset == rva)
+        };
+        let mut added = Vec::new();
+        let mut ends = Vec::new();
+        for t in &patcher.import_tables {
+            let first = at(t.rva).ok_or("an import table without a contribution")?;
+            let end = at(t.rva + entry * t.was).ok_or("an import table without an end")?;
+            ends.push((end, entry * (t.now - t.was)));
+            let first = contribs[first];
+            added.extend((t.was..t.now).map(|k| Contrib {
+                offset: first.offset + entry * k,
+                ..first
+            }));
         }
+        for &(table, rva, size) in &patcher.added_import_names {
+            let first = at(table).ok_or("an import table without a contribution")?;
+            added_contribs.push((
+                rva,
+                size,
+                IMPORT_NAME_CHARACTERISTICS,
+                contribs[first].module,
+                0,
+            ));
+        }
+        for (end, by) in ends {
+            contribs[end].offset += by;
+        }
+        contribs.extend(added);
     }
     // (Removed sections' contributions left out.)
     if !patcher.removed.is_empty() {
@@ -4822,10 +4927,8 @@ pub fn build_patch(
             reloc_crc: 0,
         });
     }
-    // (By section and offset again: moved ones, with them.)
-    if !patcher.moved.is_empty() {
-        contribs.sort_by_key(|c| (c.section, c.offset));
-    }
+    // (By section and offset again: moved and added ones, with them.)
+    contribs.sort_by_key(|c| (c.section, c.offset));
     // The modules: the last PDB's (their streams kept), the changed ones
     // afresh.
     let mut modules: Vec<(ModuleInfo, Option<Vec<u8>>)> = Vec::new();

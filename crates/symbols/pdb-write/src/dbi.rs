@@ -319,6 +319,33 @@ pub fn dbi_stream(
 mod tests {
     use super::*;
 
+    /// A module with more files than its count can say has as many as it
+    /// can: the next module's are where its count puts them.
+    #[test]
+    fn a_module_has_at_most_65535_files() {
+        let mut files = ModuleFiles::default();
+        for _ in 0..65_540 {
+            files.push(b"a.h");
+        }
+        let modules = [
+            ModuleInfo {
+                files,
+                ..ModuleInfo::default()
+            },
+            ModuleInfo {
+                files: [b"b.h".to_vec()].into_iter().collect(),
+                ..ModuleInfo::default()
+            },
+        ];
+        let info = file_info(&modules);
+        let u16_at = |at: usize| turbonop_core::u16_le_at(&info, at).unwrap();
+        assert_eq!((u16_at(8), u16_at(10)), (65_535, 1));
+        // (The offsets, after the counts: the second module's one last.)
+        let last = turbonop_core::u32_le_at(&info, 12 + 4 * 65_535).unwrap() as usize;
+        let names = 12 + 4 * 65_536;
+        assert_eq!(&info[names + last..names + last + 4], b"b.h\0");
+    }
+
     /// Each file's name once, in order of first naming; each module's
     /// files' offsets among them.
     #[test]
@@ -409,8 +436,12 @@ impl ModuleFiles {
         self.ends.reserve(names);
     }
 
-    /// Adds a name.
+    /// Adds a name. (Past the most a module can have, left out: their
+    /// count has 16 bits, and a reader finds the next module's by it.)
     pub fn push(&mut self, name: &[u8]) {
+        if self.ends.len() == usize::from(u16::MAX) {
+            return;
+        }
         self.bytes.extend_from_slice(name);
         self.ends.push(u32_of(self.bytes.len()));
     }

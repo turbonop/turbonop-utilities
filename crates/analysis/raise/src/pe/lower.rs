@@ -201,6 +201,15 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
         file_alignment,
     )
     .max(headers.size_of_headers);
+    // (Headers past the first section's address: no image a loader maps,
+    // and laying it out would write them whole.)
+    if image
+        .sections
+        .first()
+        .is_some_and(|s| size_of_headers > s.virtual_address)
+    {
+        return Err(LowerError::Layout);
+    }
     let mut by_output: Vec<Vec<usize>> = vec![Vec::new(); format.outputs.len()];
     for (k, p) in pieces.iter().enumerate() {
         by_output

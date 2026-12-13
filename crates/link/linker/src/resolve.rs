@@ -2461,6 +2461,9 @@ impl Linker {
 }
 
 /// A command-line input, read.
+// (Nearly every input is an object: the others' room is nothing, and a box
+// for each object would be an allocation.)
+#[allow(clippy::large_enum_variant)]
 enum Input {
     /// An object or import object, and its full path as shown (for
     /// LNK4042).

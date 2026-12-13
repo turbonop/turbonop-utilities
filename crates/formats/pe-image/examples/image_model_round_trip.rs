@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! cargo build --release -p turbonop-pe-image --example image_model_round_trip
-//! target\release\examples\image_model_round_trip.exe C:\Windows\System32
+//! target\release\examples\image_model_round_trip.exe <directory>...
 //! ```
 
 use std::path::{Path, PathBuf};

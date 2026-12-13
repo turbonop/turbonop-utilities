@@ -333,10 +333,17 @@ impl<'data> Image<'data> {
             optional..optional + directories,
             self.section_table_offset()..self.headers_end(),
         ];
-        held.extend(self.sections.iter().map(|s| {
-            let start = s.pointer_to_raw_data as usize;
-            start..start + s.data.len()
-        }));
+        // (A section with no bytes in the file holds none, wherever its
+        // header says they are.)
+        held.extend(
+            self.sections
+                .iter()
+                .filter(|s| !s.data.is_empty())
+                .map(|s| {
+                    let start = s.pointer_to_raw_data as usize;
+                    start..start + s.data.len()
+                }),
+        );
         held
     }
 
@@ -360,7 +367,7 @@ impl<'data> Image<'data> {
         for f in &self.filler {
             put(f.offset, &f.bytes);
         }
-        for s in &self.sections {
+        for s in self.sections.iter().filter(|s| !s.data.is_empty()) {
             put(s.pointer_to_raw_data as usize, &s.data);
         }
 

@@ -15,7 +15,7 @@ use turbonop_pe_image::{directory, model};
 
 use super::raise::align_up;
 use super::thunks;
-use super::value::{Places, field_value, fits};
+use super::value::{Places, field_value, fits, in_width};
 use super::{DirectoryFormat, OutputContents, PieceFormat, SymbolKind};
 use crate::code::{self, KindChoice};
 use crate::error::LowerError;
@@ -521,12 +521,18 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
             counts(&new.sections, in_file)
         };
     let h = &mut new.headers;
-    if let Some(b) = new
-        .sections
-        .iter()
-        .find(|s| s.characteristics & scn::CNT_CODE != 0)
+    // (The first code section's address, where the original's was that;
+    // some linkers' own value is kept.)
+    let first_code = |sections: &[model::Section<'_>]| {
+        sections
+            .iter()
+            .find(|s| s.characteristics & scn::CNT_CODE != 0)
+            .map(|s| s.virtual_address)
+    };
+    if let Some(b) = first_code(&new.sections)
+        && first_code(&image.sections).is_none_or(|o| o == image.headers.base_of_code)
     {
-        h.base_of_code = b.virtual_address;
+        h.base_of_code = b;
     }
     h.size_of_code = code;
     h.size_of_initialized_data = initialized;
@@ -863,16 +869,22 @@ fn patch(
             };
             let target = i64::from(resolve(r.reference.referent).ok_or_else(failed)?);
             let site = i64::from(rva + r.offset);
-            let base = i64::try_from(places.base).map_err(|_| failed())?;
+            // (A base above 2^63, a kernel image's, wraps as the address
+            // arithmetic does.)
+            let base = i64::from_le_bytes(places.base.to_le_bytes());
             let point = target.wrapping_add(r.reference.addend);
             let value = match (r.reference.relation, relative) {
-                (Relation::Address, false) => base.wrapping_add(point),
+                (Relation::Address, false) => in_width(base.wrapping_add(point), width),
                 (Relation::Address, true) => point - (site + i64::from(width)),
                 (Relation::ImageRelative, false) => point,
                 (Relation::SectionRelative, false) => {
-                    let (_, start) = places
-                        .section_of(u32::try_from(target).map_err(|_| failed())?)
-                        .ok_or_else(failed)?;
+                    let t = u32::try_from(target).map_err(|_| failed())?;
+                    // (A thread-local's: from the TLS template's start, as
+                    // in code.)
+                    let start = match places.tls {
+                        Some((start, end)) if (start..=end).contains(&t) => start,
+                        _ => places.section_of(t).ok_or_else(failed)?.1,
+                    };
                     point - i64::from(start)
                 }
                 (Relation::SectionIndex, false) => {
@@ -1021,20 +1033,64 @@ fn lay_out(
     for (i, output) in format.outputs.iter().enumerate() {
         let (extent, held) = match output.contents {
             OutputContents::Pieces => {
-                let mut cursor = address;
-                let mut held = 0;
-                for &k in &by_output[i] {
-                    let rva = align_up(cursor, module.sections[k].alignment);
-                    piece_rvas[k] = rva;
-                    cursor = rva
-                        .checked_add(outs[k].size)
-                        .and_then(|c| c.checked_add(rooms[k]))
-                        .ok_or(LowerError::Layout)?;
-                    if !outs[k].uninitialized {
-                        held = cursor - address;
+                let span = |k: usize| outs[k].size.checked_add(rooms[k]);
+                // Pinned pieces keep their RVAs (and so does their
+                // section); each other piece goes after the last, at its
+                // alignment, or past a pinned piece it would overlap.
+                let pinned: Vec<(u32, u32)> = by_output[i]
+                    .iter()
+                    .filter(|&&k| piece_format(module, k).is_some_and(|p| p.pinned))
+                    .map(|&k| {
+                        let rva = piece_format(module, k).map_or(0, |p| p.rva);
+                        Some((rva, rva.checked_add(span(k)?)?))
+                    })
+                    .collect::<Option<_>>()
+                    .ok_or(LowerError::Layout)?;
+                if !pinned.is_empty()
+                    && format.image.sections.get(i).map(|s| s.virtual_address) != Some(address)
+                {
+                    return Err(LowerError::Pinned { rva: pinned[0].0 });
+                }
+                for pair in pinned.windows(2) {
+                    if pair[1].0 < pair[0].1 {
+                        return Err(LowerError::Pinned { rva: pair[1].0 });
                     }
                 }
-                (cursor - address, held)
+                let mut cursor = address;
+                let mut end = address;
+                let mut held = 0;
+                for &k in &by_output[i] {
+                    let size = span(k).ok_or(LowerError::Layout)?;
+                    let rva = match piece_format(module, k).filter(|p| p.pinned) {
+                        Some(p) => {
+                            if p.rva < address {
+                                return Err(LowerError::Pinned { rva: p.rva });
+                            }
+                            p.rva
+                        }
+                        None => {
+                            let alignment = module.sections[k].alignment;
+                            let mut rva = align_up(cursor, alignment);
+                            // (Past each pinned piece it would overlap.)
+                            loop {
+                                let next = rva.checked_add(size).ok_or(LowerError::Layout)?;
+                                match pinned.iter().find(|q| q.0 < next.max(rva + 1) && rva < q.1) {
+                                    Some(q) => rva = align_up(q.1, alignment),
+                                    None => break,
+                                }
+                            }
+                            rva
+                        }
+                    };
+                    piece_rvas[k] = rva;
+                    let after = rva.checked_add(size).ok_or(LowerError::Layout)?;
+                    cursor = cursor.max(after);
+                    end = end.max(after);
+                    if !outs[k].uninitialized {
+                        held = held.max(after - address);
+                    }
+                }
+                (end - address, held)
             }
             OutputContents::BaseRelocations => {
                 let sites = absolute_sites(module, outs, &piece_rvas, map);
@@ -1157,4 +1213,12 @@ fn thunk_rooms(
         rooms[k] = thunks::THUNK * u32::try_from(targets.len()).unwrap_or(0);
     }
     rooms
+}
+
+/// Piece `k`'s format, if it is an image's piece.
+fn piece_format<'a>(module: &'a Module<'_>, k: usize) -> Option<&'a PieceFormat<'a>> {
+    match &module.sections.get(k)?.format {
+        SectionFormat::Pe(p) => Some(p),
+        _ => None,
+    }
 }

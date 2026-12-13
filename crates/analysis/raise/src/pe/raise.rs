@@ -154,8 +154,8 @@ fn prepare<'data>(
     let isa =
         AnyIsa::new(machine.arch(), &Config::default()).ok_or(RaiseError::Machine(machine))?;
 
-    let layout = Layout::new(&image, &file, debug)?;
-    let mut references = layout.fixups(fixups, map, machine)?;
+    let layout = Layout::new(&image, &file, debug, Some(fixups))?;
+    let mut references = layout.fixups(fixups, map, machine, hints.lenient)?;
     for r in &mut references {
         if hints.inferred.binary_search(&r.site).is_ok() {
             r.certainty = Certainty::Inferred;
@@ -321,7 +321,7 @@ pub(super) struct Layout<'data> {
     tls: Option<(u32, u32)>,
     /// ARM64's rooms for range-extension thunks, and the branches through
     /// thunks.
-    rooms: Rooms,
+    pub(super) rooms: Rooms,
 }
 
 impl Places for Layout<'_> {
@@ -347,11 +347,14 @@ impl Places for Layout<'_> {
 }
 
 impl<'data> Layout<'data> {
-    /// The image's output sections and pieces.
+    /// The image's output sections and pieces; ARM64's rooms for
+    /// range-extension thunks found from `records`' branches (the FIXUP
+    /// stream's, or inferred records), if given.
     pub(super) fn new(
         image: &model::Image<'data>,
         file: &ImageFile<'data>,
         debug: &Debug<'_>,
+        records: Option<&[Fixup]>,
     ) -> Result<Self, RaiseError> {
         let relocations = image
             .directories
@@ -429,7 +432,7 @@ impl<'data> Layout<'data> {
         for list in &mut contributions {
             list.sort_by_key(|c| c.0);
         }
-        let rooms = Self::rooms(image, &outputs, &mut contributions, debug);
+        let rooms = Self::rooms(image, &outputs, &mut contributions, debug, records);
         let groups: Vec<(u32, u32, &[u8])> = file
             .debug_entries()
             .find_map(|e| e.pogo())
@@ -569,8 +572,9 @@ impl<'data> Layout<'data> {
         outputs: &[Output<'data>],
         contributions: &mut [Vec<(u32, u32, u32, u16)>],
         debug: &Debug<'_>,
+        records: Option<&[Fixup]>,
     ) -> Rooms {
-        let Some(fixups) = debug.fixups.as_deref() else {
+        let Some(fixups) = records else {
             return Rooms::default();
         };
         let executable = |o: &Output<'_>| o.characteristics & scn::CNT_CODE != 0;
@@ -644,6 +648,37 @@ impl<'data> Layout<'data> {
         (p.end() == rva).then_some((k, p.size))
     }
 
+    /// Where a table's field that names `rva` names it from, when no
+    /// symbol can be there: inside a table lowering sorts (`table`: only a
+    /// table's field, such as a POGO group's bounds), or in no piece (in
+    /// padding, or past every piece of its section: [`beyond`](Self::beyond)).
+    /// The piece, and how far past its start.
+    fn rebased(&self, rva: u32, sorts: &[Option<Sort>], table: bool) -> Option<(usize, u32)> {
+        match self.place(rva) {
+            Some((k, offset)) if offset != 0 && sorts[k].is_some() && table => Some((k, offset)),
+            Some(_) => None,
+            None if rva != 0 => self.beyond(rva),
+            None => None,
+        }
+    }
+
+    /// Where `rva`, in no piece, is from the last piece before it in its
+    /// output section, if the section's pages hold it (past what its
+    /// header says it holds): that piece, and how far past its start.
+    fn beyond(&self, rva: u32) -> Option<(usize, u32)> {
+        let k = self
+            .pieces
+            .partition_point(|p| p.rva <= rva)
+            .checked_sub(1)?;
+        let p = &self.pieces[k];
+        let o = usize::from(p.output);
+        let end = self
+            .outputs
+            .get(o + 1)
+            .map_or(self.size_of_image, |next| next.rva);
+        (rva < end).then_some((k, rva - p.rva))
+    }
+
     /// Where a range's end `rva` is: the last piece starting before it,
     /// and how far past that piece's start (past its end, where the range
     /// takes in the padding after it).
@@ -653,8 +688,16 @@ impl<'data> Layout<'data> {
             .partition_point(|p| p.rva < rva)
             .checked_sub(1)?;
         let p = &self.pieces[k];
-        let section = &self.outputs[usize::from(p.output)];
-        (rva <= section.rva + section.extent).then_some((k, rva - p.rva))
+        let o = usize::from(p.output);
+        let section = &self.outputs[o];
+        // (Or past what its header says it holds, in its pages: a POGO
+        // group's end some images put there.)
+        let end = (section.rva + section.extent).max(
+            self.outputs
+                .get(o + 1)
+                .map_or(self.size_of_image, |next| next.rva),
+        );
+        (rva <= end).then_some((k, rva - p.rva))
     }
 
     /// The bytes of `piece` the file holds (fewer than its size where the
@@ -675,6 +718,7 @@ impl<'data> Layout<'data> {
         fixups: &[Fixup],
         map: &'static RelocationMap,
         machine: Machine,
+        lenient: bool,
     ) -> Result<Vec<Found>, RaiseError> {
         // (A thunk's records are dropped with its room; a branch through a
         // thunk goes to the thunk's target.)
@@ -754,8 +798,11 @@ impl<'data> Layout<'data> {
                     }
                 }
             };
-            // The cross-check: what it points at is in the image.
-            if mapping.relation != Relation::SectionIndex {
+            // The cross-check: what it points at is in the image. (Tiers
+            // B and C name an absolute value outside it from the image's
+            // base or a place its low half names: a far pointer, a value
+            // a program offsets by a constant.)
+            if mapping.relation != Relation::SectionIndex && !(lenient && is_absolute(mapping)) {
                 let points = i64::from(f.target) + addend;
                 if !(0..=i64::from(self.size_of_image)).contains(&points) {
                     return Err(image_error(f.site, ImageProblem::SiteValue));
@@ -1224,8 +1271,16 @@ impl<'data> Layout<'data> {
                 // A range's end: where the next piece in its section
                 // starts, if one starts there (the padding before it is
                 // the range's); else its last piece's start, plus.
+                // (A POGO group's end past the image, which a tool that
+                // took sections out of it left: from the last piece.)
+                let past = || {
+                    let k = self.pieces.len().checked_sub(1)?;
+                    let start = self.pieces[k].rva;
+                    (r.mapping.is_none() && r.target >= start).then(|| (k, r.target - start))
+                };
                 let (k, offset) = self
                     .end_place(r.target)
+                    .or_else(past)
                     .ok_or_else(|| image_error(r.target, ImageProblem::TargetOutside))?;
                 match self.pieces.get(k + 1) {
                     Some(next) if next.rva == r.target && next.output == self.pieces[k].output => {
@@ -1237,8 +1292,23 @@ impl<'data> Layout<'data> {
                     }
                 }
             } else {
+                // A table's field that names a place inside a table
+                // lowering sorts (a POGO group's bounds), or past every
+                // piece of its section (a resource's data an image left
+                // out): from the piece's start, plus.
+                if let Some((k, offset)) = self.rebased(r.target, &sorts, r.mapping.is_none()) {
+                    r.target = self.pieces[k].rva;
+                    r.addend += i64::from(offset);
+                }
                 targets.symbol(r.target, r.flags)?
             };
+            // (A difference from such a place: from the piece's start, less.)
+            if let Some(from) = r.from
+                && let Some((k, offset)) = self.rebased(from, &sorts, true)
+            {
+                r.from = Some(self.pieces[k].rva);
+                r.addend -= i64::from(offset);
+            }
             let from = r.from.map(|from| targets.symbol(from, 0)).transpose()?;
             let k = self
                 .piece_holding(r.site)
@@ -1380,6 +1450,7 @@ impl<'data> Layout<'data> {
                     group: group.map(|g| Cow::Owned(g.to_vec())),
                     sort: sorts[k],
                     kinds,
+                    pinned: false,
                 }),
             });
             anchor_labels.push(labels);

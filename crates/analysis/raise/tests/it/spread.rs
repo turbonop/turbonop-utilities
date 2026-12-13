@@ -70,6 +70,7 @@ pub fn spread<'data>(module: &Module<'data>, padding: u32) -> Module<'data> {
                     group: None,
                     sort: None,
                     kinds: Vec::new(),
+                    pinned: false,
                 }),
             });
         }

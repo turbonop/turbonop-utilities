@@ -7,24 +7,17 @@ leave this list when they ship.
 ## TurboNOP's tools
 
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
-  8.6.5*): tiers B and C infer, raise and lower byte-identical; left:
+  8.6.5*): tiers B and C infer, raise and lower byte-identical (every image
+  the identity check raises); left:
   - Moving with tiers B and C: lowering that keeps pinned pieces at their
     RVAs (pinned data, functions an unknown RVA may name), and
     `turbonop-shuffle` on images without a FIXUP stream (tier B: the PDB
     rewritten without one; tier C: no PDB), shuffling only within
     functions whose handlers we read; checked with `turbonop-shuffle
     check` and our own programs run.
-  - ARM64: `ADRP` completions past 32 words or across blocks (most of
-    the 11 misses per image); range-extension thunks named at the thunk,
-    not the final target as tier A names them (the image lowers the
-    same, but moving it would need the thunks made again).
   - Tier C's cuts: functions reached only through tables the image
     doesn't describe (jump tables in data, vtables) start no piece, so
     references into them name the piece before plus an offset.
-  - SECREL (TLS) operands in code aren't inferred (their data is pinned).
-  - The tier C identity check's 32 failures of 1,569 (as-built table):
-    references into tables lowering sorts (17), targets in no piece (8),
-    sites not holding their targets (5), `ADDR64` with no mapping (2).
   - Images refused today that tier C could take once modelled: dynamic
     value relocation tables (4,880 in the identity check), XFG (14).
 - **turbonop-link's `/INCREMENTAL`** (docs/turbonop-link-incremental.md).

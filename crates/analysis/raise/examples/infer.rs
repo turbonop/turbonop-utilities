@@ -12,7 +12,7 @@
 //! core: the count, the bytes, the failures by cause, and the throughput.
 //! Nothing is run, and nothing is written.
 //!
-//!     cargo run --release -p turbonop-raise --example infer -- [-v] [--pieces] <image>[=<pdb>]...
+//!     cargo run --release -p turbonop-raise --example infer -- [-v] [--pieces] [--near RVA] [--out FILE] <image>[=<pdb>]...
 //!     cargo run --release -p turbonop-raise --example infer -- --identity [--list] <directory>...
 
 use std::collections::BTreeMap;
@@ -36,6 +36,18 @@ fn main() -> ExitCode {
     };
     let verbose = flag(&mut args, "-v");
     let show_pieces = flag(&mut args, "--pieces");
+    // `--near RVA`: the inferred records whose sites or targets are near
+    // it, and the pieces there, before raising (to see why one fails).
+    let near = args.iter().position(|a| a == "--near").and_then(|k| {
+        args.remove(k);
+        (k < args.len()).then(|| args.remove(k))
+    });
+    let near = near.and_then(|n| u32::from_str_radix(n.trim_start_matches("0x"), 16).ok());
+    // `--out FILE`: tier C's lowered image, written (to compare).
+    let out = args.iter().position(|a| a == "--out").and_then(|k| {
+        args.remove(k);
+        (k < args.len()).then(|| PathBuf::from(args.remove(k)))
+    });
     let identity = flag(&mut args, "--identity");
     let list = flag(&mut args, "--list");
     if args.is_empty() {
@@ -53,7 +65,7 @@ fn main() -> ExitCode {
             Some((i, p)) => (PathBuf::from(i), PathBuf::from(p)),
             None => (PathBuf::from(arg), Path::new(arg).with_extension("pdb")),
         };
-        if let Err(e) = one(&image, &pdb, verbose, show_pieces) {
+        if let Err(e) = one(&image, &pdb, verbose, show_pieces, near, out.as_deref()) {
             println!("{}: {e}", image.display());
             failed = true;
         }
@@ -86,7 +98,14 @@ fn pieces(module: &Module<'_>) -> (usize, u64, usize, u64) {
     (code, code_bytes, data, data_bytes)
 }
 
-fn one(image: &Path, pdb: &Path, verbose: bool, show_pieces: bool) -> Result<(), String> {
+fn one(
+    image: &Path,
+    pdb: &Path,
+    verbose: bool,
+    show_pieces: bool,
+    near: Option<u32>,
+    out: Option<&Path>,
+) -> Result<(), String> {
     let data = std::fs::read(image).map_err(|e| e.to_string())?;
     let pdb_data = std::fs::read(pdb).ok();
     let parsed = pdb_data
@@ -121,12 +140,54 @@ fn one(image: &Path, pdb: &Path, verbose: bool, show_pieces: bool) -> Result<(),
         let start = Instant::now();
         let inference = pe::infer(&data, given).map_err(|e| format!("tier {tier:?}: {e}"))?;
         let inferred = start.elapsed();
+        if let Some(rva) = near {
+            let close = |x: u32| x.abs_diff(rva) <= 32;
+            for i in &inference.inferred {
+                if close(i.record.site) || close(i.record.target) {
+                    println!(
+                        "  tier {tier:?}: {:08x} type {:2} -> {:08x} {:?} {}",
+                        i.record.site,
+                        i.record.kind,
+                        i.record.target,
+                        i.confidence,
+                        i.source.name()
+                    );
+                }
+            }
+            match pe::inferred_references(&data, &inference) {
+                Ok(found) => {
+                    for r in found.iter().filter(|r| r.table) {
+                        if close(r.site) || close(r.target) {
+                            println!(
+                                "  tier {tier:?}: {:08x} table -> {:08x}+{} {:?}",
+                                r.site, r.target, r.addend, r.relation
+                            );
+                        }
+                    }
+                }
+                Err(e) => println!("  tier {tier:?}: the references: {e}"),
+            }
+            for c in &inference.debug.contributions {
+                let start = data_rva(&data, c.section, c.offset);
+                if let Some(start) = start
+                    && start <= rva.saturating_add(32)
+                    && rva <= start.saturating_add(c.size).saturating_add(32)
+                {
+                    println!("  tier {tier:?}: piece {start:08x} size {:#x}", c.size);
+                }
+            }
+        }
         let module =
             pe::raise_inferred(&data, &inference).map_err(|e| format!("tier {tier:?}: {e}"))?;
         let raised = start.elapsed();
         let lowered = pe::lower(&module).map_err(|e| format!("tier {tier:?}: lowering: {e}"))?;
         let total = start.elapsed();
         let same = lowered.image == data;
+        if let Some(out) = out
+            && tier == pe::Tier::C
+        {
+            std::fs::write(out, &lowered.image).map_err(|e| format!("{}: {e}", out.display()))?;
+        }
         let (code, code_bytes, data_pieces, data_bytes) = pieces(&module);
         if show_pieces {
             for s in &module.sections {
@@ -489,4 +550,11 @@ fn identity_check(roots: &[String], list: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The RVA of `offset` in section `section` (1-based) of the image `data`.
+fn data_rva(data: &[u8], section: u16, offset: u32) -> Option<u32> {
+    let image = turbonop_pe_image::model::Image::parse(data).ok()?;
+    let s = image.sections.get(usize::from(section).checked_sub(1)?)?;
+    s.virtual_address.checked_add(offset)
 }

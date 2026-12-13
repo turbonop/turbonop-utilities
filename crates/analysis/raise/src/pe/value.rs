@@ -58,7 +58,14 @@ pub(crate) fn field_value(
         // (PC-relative: from the end of the field, and `after` bytes more.)
         (Relation::Address, _, Addend::Little(width)) => match mapping.after {
             Some(after) => point - (site + i64::from(width) + i64::from(after)),
-            None => i64::try_from(places.base()).ok()?.wrapping_add(point),
+            // (A base above 2^63, a kernel image's, wraps as the address
+            // arithmetic does.)
+            // (A 32-bit address holds its low half, as the loader
+            // relocates it: a 64-bit image's base may be above 4 GB.)
+            None => in_width(
+                i64::from_le_bytes(places.base().to_le_bytes()).wrapping_add(point),
+                u32::from(width),
+            ),
         },
         (Relation::ImageRelative, _, Addend::Little(_)) => point,
         // (SECREL7's bits too: the field's width keeps them.)

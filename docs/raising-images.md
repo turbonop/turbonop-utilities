@@ -464,7 +464,7 @@ never run here, and their PDBs aren't rewritten (8.6.3 does both).
 read in 25 ms, raised in 0.79 s (24 MB/s), lowered in 85 ms
 (220 MB/s). Raising is the bottleneck, and within it the code
 symbolizer shared with objects: about 4 s of CPU for 2.7 million
-instructions, 1.5 �s each, spread across the cores; the rest of raising
+instructions, 1.5 µs each, spread across the cores; the rest of raising
 is about 150 ms, mostly on one thread (the references sorted and handed
 to their pieces, the symbols' places). Lowering is copying and
 patching, every core busy.
@@ -968,7 +968,9 @@ file under the directories in tier C on every core.
 | x64 operands | RIP-relative displacements, `rel32` branches out of their piece | certain in code; one of two at a data boundary |
 | x64 image-base operands | `[base + index*4 + T]` after `lea base, [__ImageBase]` | likely |
 | x64 switch tables | the entries of those tables, each a case label | likely |
-| ARM64 operands | `B`/`BL`, `B.cond`/`CBZ`/`TBZ`, `ADR`, `ADRP` with its `ADD` or load/store within 32 words | certain; likely across a branch target or for an unpaired `ADRP` or code not reached |
+| ARM64 operands | `B`/`BL`, `B.cond`/`CBZ`/`TBZ`, `ADR`, `ADRP` with every `ADD` or load/store that completes it, followed through the piece's branches (register copies followed; a write, a call or a return ends the search) | certain; likely across a branch target, when an `ADRP` of another page completes it too, for an unpaired `ADRP` or code not reached |
+| thread-local operands | x64: an offset (`mov r32, imm32` or a displacement) added to the block found from `_tls_index`, `gs:[58h]` and the array; ARM64: `ADD ..., LSL #12` and its low 12 bits on the block found from `[x18, #58h]` | likely |
+| range-extension thunks (ARM64) | the thunk rooms tier A finds, found from the inferred records: references inside a room dropped, a branch to a thunk named by the thunk's final target | as the branch |
 
 Certain means the place the field names is proved (the bytes and a
 format say so). Which piece is named is the cuts': in tier C, a
@@ -989,32 +991,39 @@ in both tiers; same = same target and addend, place = the same address
 named another way, other = the same address in another piece, label =
 a branch to a label tier A names otherwise):
 
-| Image | Tier | Tier A's | Same | Place | Other | Label | Missed | Wrong | False positives | Certain (right) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| fixup-x64.exe | B | 900 | 888 | 6 | 4 | 0 | 2 | 0 | 0 | 570 (570) |
-| fixup-x64.exe | C | 900 | 878 | 18 | 1 | 1 | 2 | 0 | 0 | 721 (720) |
-| fixup-x64-ltcg.exe | B | 902 | 890 | 6 | 4 | 0 | 2 | 0 | 0 | 574 (574) |
-| fixup-x64-ltcg.exe | C | 902 | 880 | 19 | 0 | 1 | 2 | 0 | 0 | 720 (720) |
-| image.dll, image-tnl.dll | B | 653 | 645 | 2 | 3 | 1 | 2 | 0 | 0 | 399 (399) |
-| image.dll, image-tnl.dll | C | 653 | 633 | 17 | 0 | 1 | 2 | 0 | 0 | 486 (486) |
-| fixup-arm64.exe (and -tnl) | B | 976 | 945 | 12 | 5 | 0 | 11 | 3 | 0 | 532 (532) |
-| fixup-arm64.exe (and -tnl) | C | 976 | 907 | 42 | 4 | 9 | 11 | 3 | 0 | 662 (654) |
-| image-arm64.dll | B | 694 | 676 | 2 | 5 | 0 | 11 | 0 | 0 | 363 (363) |
-| image-arm64.dll | C | 694 | 641 | 39 | 3 | 0 | 11 | 0 | 0 | 426 (420) |
-| thunk-arm64.exe | B | 38 | 32 | 1 | 0 | 0 | 0 | 5 | 6 | 20 (11) |
-| thunk-arm64.exe | C | 38 | 29 | 3 | 0 | 1 | 5 | 0 | 6 | 14 (10) |
+| Image | Tier | Tier A's | Same | Place | Other | Label | Missed | Wrong | False positives | Certain (right) | One of two (right) | Likely (right) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fixup-x64.exe (and fixup-tnl.exe) | B | 900 | 890 | 6 | 4 | 0 | 0 | 0 | 0 | 570 (570) | 159 (155) | 61 (61) |
+| fixup-x64.exe (and fixup-tnl.exe) | C | 900 | 882 | 16 | 1 | 1 | 0 | 0 | 0 | 721 (720) | 7 (7) | 61 (61) |
+| fixup-x64-ltcg.exe | B | 902 | 892 | 6 | 4 | 0 | 0 | 0 | 0 | 574 (574) | 157 (153) | 61 (61) |
+| fixup-x64-ltcg.exe | C | 902 | 884 | 17 | 0 | 1 | 0 | 0 | 0 | 720 (720) | 10 (10) | 61 (61) |
+| image.dll, image-tnl.dll | B | 653 | 647 | 2 | 3 | 1 | 0 | 0 | 0 | 399 (399) | 92 (89) | 52 (52) |
+| image.dll, image-tnl.dll | C | 653 | 638 | 14 | 0 | 1 | 0 | 0 | 0 | 486 (486) | 5 (5) | 52 (52) |
+| fixup-arm64.exe (and -tnl) | B | 976 | 959 | 12 | 5 | 0 | 0 | 0 | 0 | 533 (533) | 268 (263) | 67 (67) |
+| fixup-arm64.exe (and -tnl) | C | 976 | 941 | 24 | 10 | 1 | 0 | 0 | 0 | 741 (725) | 48 (48) | 84 (84) |
+| image-arm64.dll (and -tnl) | B | 694 | 687 | 2 | 5 | 0 | 0 | 0 | 0 | 365 (365) | 157 (152) | 65 (65) |
+| image-arm64.dll (and -tnl) | C | 694 | 667 | 16 | 11 | 0 | 0 | 0 | 0 | 486 (469) | 21 (21) | 86 (86) |
+| thunk-arm64.exe (and -tnl) | B | 38 | 37 | 1 | 0 | 0 | 0 | 0 | 0 | 16 (16) | 0 | 0 |
+| thunk-arm64.exe (and -tnl) | C | 38 | 34 | 3 | 0 | 1 | 0 | 0 | 0 | 13 (13) | 0 | 2 (2) |
 
-fixup-tnl.exe scores as fixup-x64.exe; image-arm64-tnl.dll as
-image-arm64.dll but for 2 wrong. In tier B every certain reference
-names tier A's place; one of two names it 96–98% of the time
-(155 of 159 in fixup-x64.exe, 261 of 266 in fixup-arm64.exe); likely 95%
-or more. The x64 misses are `SECREL` (TLS) operands in code; the ARM64
-misses are `ADRP` completions farther than 32 words or across blocks.
-The ARM64 wrongs are `ADRP`s left unpaired (likely). The thunk images'
-wrongs and false positives are range-extension thunks: inferred, a
-branch names the thunk it lands on and the thunk's `ADRP`/`ADD` name
-the final target; tier A names the final target from the branch and
-makes the thunk again. Both lower to the same bytes.
+Nothing is missed, nothing is wrong and nothing is made up in any
+fixture, in either tier (before the gaps below were closed: 2 missed in
+each x64 image, 11 missed and up to 3 wrong in each ARM64 image, 5 wrong
+and 6 false positives in the thunk images). "Right" is naming tier A's
+place; the certain references that name another place in tier C are
+branches and operands into a function that starts no piece of tier C's
+cuts (it names the piece before plus an offset: the same address), and
+one of two names tier A's place 96-98% of the time in tier B. The gaps
+closed:
+
+- `SECREL` (TLS) operands in code (the x64 misses): the thread-local
+  chains above.
+- `ADRP` completions farther than 32 words or across blocks (the ARM64
+  misses and wrongs): the search follows the piece's control flow, as
+  far as 4,096 instructions.
+- Range-extension thunks (the thunk images' wrongs and false
+  positives): rooms found from the inferred records, so tiers B and C
+  name the final target as tier A does.
 
 A test (tests/it/infer.rs) holds these: tiers B and C lower all eleven
 fixtures to themselves; tier B's certain references name tier A's
@@ -1024,11 +1033,10 @@ fuzz target raises arbitrary bytes in tier C.
 
 **The identity check over this PC's system directory** (tier C, every
 PE file under it, release, 8 threads, read only, nothing run): 21,751
-files, 9,870 images, 8,878.5 MB, in 188 s (47 MB/s, reading included;
-the time is the large images'). Raised and lowered: 1,569 images; **1,537
-byte-identical (4,465.8 MB)**, 95.4 M references inferred, 4.6 M code
-pieces. No image that lowers lowers differently. Refused, each with its
-reason:
+files, 9,870 images, 8,878.5 MB, in 258 s (34.5 MB/s, reading included;
+the time is the large images'). Raised and lowered: 1,569 images, **all
+1,569 byte-identical (4,996.0 MB)**, 99.0 M references inferred, 6.4 M
+code pieces. Refused, each with its reason:
 
 | Count | Refused because |
 |---|---|
@@ -1037,14 +1045,21 @@ reason:
 | 126 | `/clr` or IL-only (a COM descriptor) |
 | 14 | XFG (the function hashes aren't modelled) |
 
-and failed:
+The first run failed 32 images; each cause, fixed:
 
-| Count | Failed because |
-|---|---|
-| 17 | a reference's target is inside a table lowering sorts (`.pdata` or a guard table; large images of one vendor, not yet found which reference) |
-| 8 | a reference's target is in no piece (resource-only DLLs, at an RVA past their sections; not from an inferred record) |
-| 5 | a site doesn't hold its target plus an addend inside the image |
-| 2 | an `ADDR64` record's type has no mapping where it is (two hypervisor images; not yet looked at) |
+| Count | Failed because | The cause, and the fix |
+|---|---|---|
+| 17 | a reference's target inside a table lowering sorts | a POGO group's bounds inside `.pdata` or a guard table (a field naming a place inside a sorted table, or its end): named from the piece holding it rather than from an entry, which moves |
+| 8 | a reference's target in no piece | resource-only DLLs whose POGO group ends past their sections, or past the image: named from the last piece before it, plus an offset |
+| 5 | a site not holding its target plus an addend in the image | a 32-bit image's far pointer, a `HIGHLOW` in a 64-bit image (the base's low 32 bits), a `DIR64` of a constant far outside the image: an absolute value outside the image names the image's base (or, for `HIGHLOW`, the place its low 32 bits name), likely |
+| 2 | an `ADDR64` with no mapping | hypervisor images based at 2^63 or above (the base read as signed) |
+
+Along the way two images that lowered differently (24 bytes, a TLS
+offset in code kept as data, named from its section rather than the TLS
+template) were fixed, and the tier C pieces of `.pdata` entries that
+abut were merged only when the second is a part of the first (x64
+chained unwind information; ARM64 packed fragments, or unwind data with
+no prolog).
 
 Lowering learned other linkers' habits on the way, all carried as the
 original had them: section sizes counted in the file (not in memory) in
@@ -1062,10 +1077,8 @@ ms. Inference decodes every code piece on every core
 core.
 
 **Not done in 8.6.5** (TODO.md): moving with tiers B and C — lowering
-that keeps pinned pieces at their RVAs and `turbonop-shuffle` on images
-without a FIXUP stream; `ADRP` pairs past 32 words and across blocks;
-range thunks resolved to their final target; `SECREL` operands in code;
-the four failures above.
+keeps pinned pieces at their RVAs (`PieceFormat::pinned`), and
+`turbonop-shuffle` on images without a FIXUP stream is the next PR.
 
 ## Decisions
 

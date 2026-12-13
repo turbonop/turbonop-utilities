@@ -1477,11 +1477,16 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                             Some(f) if written.written_ahead() => {
                                 written.write_rest().and_then(|()| f.finish(len as u64))
                             }
-                            _ => write_pdb_by_parts(&pdb_path, written).or_else(|_| {
-                                crate::output::write_by(&pdb_path, len, &mut |views| {
-                                    written.write_into(views);
-                                })
-                            }),
+                            // (One that can't be replaced, a debugger having it
+                            // open: not written twice to find that out.)
+                            _ => match crate::output::cannot_replace(&pdb_path) {
+                                Some(e) => Err(e),
+                                None => write_pdb_by_parts(&pdb_path, written).or_else(|_| {
+                                    crate::output::write_by(&pdb_path, len, &mut |views| {
+                                        written.write_into(views);
+                                    })
+                                }),
+                            },
                         };
                         if !resolved.config.repro
                             && let Some(at) = guid_at
@@ -1567,7 +1572,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             Some(body) => text.extend_from_slice(body),
             None => text.extend_from_slice(&image.map_body(&path)),
         }
-        if let Err(e) = std::fs::write(&map_path, text) {
+        if let Err(e) = crate::output::write_whole(&map_path, &text) {
             out.diagnostics.push(LinkError {
                 code: 1104,
                 message: format!("cannot open file '{}': {e}", map_path.display()),
@@ -1708,7 +1713,7 @@ fn codeview_guid_at(layout: &layout::Layout) -> Option<usize> {
 /// the pages that changed, and checks a patch against its bytes) written
 /// at once, as it is made, while the PDB is still being made, and its
 /// bytes freed: chrome.dll's 473 MB otherwise waited, held, for the PDB.
-/// Its first page kept (the map's header reads its time stamp); and, to
+/// Its headers' start kept (the map's header reads its time stamp); and, to
 /// be changed once the PDB is written, its PDB's GUID and age (see
 /// [`output::Held`]). If it can't be written so, its bytes as they were.
 fn hold_image(
@@ -1722,7 +1727,11 @@ fn hold_image(
     }
     let keep = codeview_guid_at(layout).map(|at| at..at + 20);
     match crate::output::Held::write(path, &bytes, keep, resolved.config.needs_checksum()) {
-        Ok(held) => (bytes[..bytes.len().min(4096)].to_vec(), Some(held)),
+        Ok(held) => {
+            // (To the PE header's checksum, past its time stamp.)
+            let headers = crate::write::checksum_offset(&bytes) + 4;
+            (bytes[..headers].to_vec(), Some(held))
+        }
         Err(_) => (bytes, None),
     }
 }
@@ -1914,8 +1923,8 @@ pub(crate) fn write_export_files(
             &ordinals_given(c),
         )
     });
-    if let Some(lib) = lib
-        && let Err(e) = std::fs::write(&lib_path, lib)
+    if let Some(lib) = lib.transpose()?
+        && let Err(e) = crate::output::write_whole(&lib_path, &lib)
     {
         return Err(LinkError {
             code: 1104,
@@ -1929,7 +1938,7 @@ pub(crate) fn write_export_files(
     if !c.no_exp {
         let exp_path = export_object_path(c, path);
         let exp = with_export_object(c, t, path, |x| crate::exp::write(&t.directory, x));
-        if let Err(e) = std::fs::write(&exp_path, exp) {
+        if let Err(e) = crate::output::write_whole(&exp_path, &exp) {
             return Err(LinkError {
                 code: 1104,
                 message: format!("cannot open file '{}': {e}", exp_path.display()),

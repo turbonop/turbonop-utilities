@@ -10306,6 +10306,159 @@ fn refused_relocations_are_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A label past the last of its section's data is in that section, as
+/// link.exe 14.52 has it: its SECTION and SECREL are the section's number
+/// and its size.
+#[test]
+fn a_label_at_its_sections_end_is_in_it() {
+    let dir = scratch("end-label");
+    let plain = |name, characteristics, data, relocations| Section {
+        name,
+        characteristics,
+        data,
+        relocations,
+        comdat: None,
+    };
+    let object = coff(
+        &[
+            code(&[0xC3], &[], false),
+            plain(".data", 0xC050_0040, vec![0x11; 100], vec![]),
+            plain(
+                ".rdata",
+                0x4050_0040,
+                vec![0; 8],
+                vec![(0, 7, 0x0A), (4, 7, 0x0B)],
+            ),
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol("tail", 100, 2, 0, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "a.obj",
+        ],
+    )
+    .expect("links");
+    let all = sections(&image);
+    let data = all.iter().position(|s| s.0 == ".data").unwrap();
+    let rdata = all.iter().find(|s| s.0 == ".rdata").unwrap();
+    let field = at_rva(&image, rdata.2, 8);
+    assert_eq!(usize::from(u16_at(field, 0)), data + 1);
+    assert_eq!(u32_at(field, 4), 100);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ARM64 branch to what isn't on 4 bytes is refused, as link.exe 14.52
+/// refuses it (LNK2008); the low bits were dropped.
+#[test]
+fn a_misaligned_branch_is_refused() {
+    let dir = scratch("misaligned-branch");
+    let object = coff_for(
+        0xAA64,
+        &[code(
+            &[0, 0, 0, 0x94, 0xC0, 0x03, 0x5F, 0xD6, 0, 0, 0, 0],
+            &[(0, 3, 3)],
+            false,
+        )],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol("odd", 10, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "a.obj",
+    ];
+    assert_eq!(run(&dir, &words).unwrap_err(), [2008, 1165]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/DEPENDENTLOADFLAG` with a load configuration `/FORCE` let be
+/// undefined changes nothing: its flags went into the DOS stub.
+#[test]
+fn an_undefined_load_configuration_takes_no_flags() {
+    let dir = scratch("forced-load-config");
+    let object = coff(
+        &[code(&[0xE8, 0, 0, 0, 0, 0xC3], &[(1, 3, 4)], false)],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("_load_config_used", 0, 0, 0, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let image = |more: &[&'static str]| {
+        let words = [
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/FORCE",
+                "/BREPRO",
+                "a.obj",
+            ][..],
+            more,
+        ]
+        .concat();
+        run(&dir, &words).expect("forced")
+    };
+    let flagged = image(&["/DEPENDENTLOADFLAG:0x800"]);
+    assert_eq!(flagged[..0x80], image(&[])[..0x80]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Debug information whose relocations aren't in their places' order is
+/// relocated as any.
+#[test]
+fn relocations_out_of_order_are_applied() {
+    let dir = scratch("relocations-out-of-order");
+    let object = procedures_with_types();
+    let mut swapped = object.clone();
+    for symbol in [10u32, 11] {
+        let record = |at: u32, kind: u16| {
+            let mut r = at.to_le_bytes().to_vec();
+            r.extend_from_slice(&symbol.to_le_bytes());
+            r.extend_from_slice(&kind.to_le_bytes());
+            r
+        };
+        let (first, second) = (record(44, 0x0B), record(48, 0x0A));
+        let pair = [&first[..], &second].concat();
+        let at = swapped.windows(20).position(|w| w == pair).unwrap();
+        swapped[at..at + 20].copy_from_slice(&[&second[..], &first].concat());
+    }
+    let pdb = |object: &[u8]| {
+        std::fs::write(dir.join("a.obj"), object).unwrap();
+        linked_apart(&dir, &debug_link(&["/OPT:NOREF", "a.obj"]));
+        std::fs::read(dir.join("out.pdb")).unwrap()
+    };
+    let functions = |data: &[u8]| -> Vec<(u32, u16)> {
+        let pdb = turbonop_pdb::Pdb::parse(data).unwrap();
+        let mut found = Vec::new();
+        for module in pdb.dbi().unwrap().modules() {
+            let Some(stream) = pdb.module_stream(module).unwrap() else {
+                continue;
+            };
+            let mut rest = stream.symbol_bytes();
+            while rest.len() >= 4 {
+                let (record, next) = rest.split_at(2 + usize::from(u16_at(rest, 0)));
+                if u16_at(record, 2) == 0x1110 {
+                    found.push((u32_at(record, 32), u16_at(record, 36)));
+                }
+                rest = next;
+            }
+        }
+        found
+    };
+    let expected = functions(&pdb(&object));
+    assert!(expected.iter().all(|&(_, section)| section == 1));
+    assert_eq!(expected.len(), 2);
+    assert_eq!(functions(&pdb(&swapped)), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A group nothing is in but sections `/OPT:REF` dropped isn't among the
 /// COFF groups, and the padding after its place is the last one's, as in
 /// link.exe 14.52's image of the same object: here the unwind data's, of

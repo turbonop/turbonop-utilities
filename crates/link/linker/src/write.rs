@@ -355,6 +355,9 @@ impl Relocator {
                 if d < -reach || d >= reach {
                     return Err(BadFixup::OutOfReach);
                 }
+                if d % 4 != 0 {
+                    return Err(BadFixup::BranchMisaligned);
+                }
                 let mask = (1u32 << bits) - 1;
                 put(old | ((crate::low32(d.cast_unsigned() >> 2) & mask) << shift));
             }
@@ -416,12 +419,24 @@ impl Relocator {
         }
     }
 
+    /// The number (from 1) of the section `rva` is in, or past whose end it
+    /// is (a label after the last of its data); 0 in the headers.
     pub fn section_number(&self, rva: u32) -> u16 {
+        // (The sections are in the order of their addresses.)
         self.sections
             .iter()
-            .position(|&(start, size)| rva >= start && rva < start + size.max(1))
+            .rposition(|&(start, _)| rva >= start)
             .map_or(0, |i| u16::try_from(i + 1).unwrap_or(0))
     }
+}
+
+/// The global named `name` (as the image's machine decorates it), if it is
+/// defined: /FORCE:UNRESOLVED gives an undefined one an address, 0, and
+/// link.exe no directory.
+fn defined(r: &Resolved, name: &[u8]) -> Option<u32> {
+    r.names
+        .get(&r.config.symbol(name)[..])
+        .filter(|&g| r.globals[g as usize].def != Def::Undefined)
 }
 
 /// What the writer needs to find targets.
@@ -443,7 +458,13 @@ pub struct Image<'a> {
     relocator: Relocator,
     /// The link's time stamp: taken once, for every place that holds it.
     stamp: u32,
+    /// Each object's associative sections, if a map asks for them.
+    children: std::sync::OnceLock<Vec<Children>>,
 }
+
+/// An object's associative sections, once asked for: each with the one it
+/// goes with, (parent, child), in order.
+type Children = std::sync::OnceLock<Vec<(u32, u32)>>;
 
 /// ARM64's import thunk, before its two relocations: `adrp x16, 0`,
 /// `ldr x16, [x16]`, `br x16`.
@@ -536,7 +557,7 @@ impl<'a> Image<'a> {
         // (Only an image with a TLS directory has a template: without one,
         // link.exe's SECREL to a .tls variable is from its section's start
         // as any.)
-        let templated = r.names.contains_key(&r.config.symbol(b"_tls_used")[..]);
+        let templated = defined(r, b"_tls_used").is_some();
         let mut add_tls = |c: &crate::layout::Chunk| {
             if templated
                 && let ChunkKind::Input(f, s) = c.kind
@@ -586,6 +607,7 @@ impl<'a> Image<'a> {
             stubs,
             relocator,
             stamp: timestamp(&r.config),
+            children: std::sync::OnceLock::new(),
         }
     }
 
@@ -653,7 +675,7 @@ impl<'a> Image<'a> {
                     section,
                     value,
                 } => match self.section_rva(file, section) {
-                    Some(s) => Target::Rva(s + value),
+                    Some(s) => Target::Rva(s.wrapping_add(value)),
                     // (In a copy of a COMDAT that isn't the one kept.)
                     None if !self.r.keeps(file, section) => Target::Rva(0),
                     None => Target::None,
@@ -770,7 +792,7 @@ impl<'a> Image<'a> {
             _ => match object.symbols.get(i as usize).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => self
                     .section_rva(f, section)
-                    .map_or(Target::None, |s| Target::Rva(s + value)),
+                    .map_or(Target::None, |s| Target::Rva(s.wrapping_add(value))),
                 Some(SymbolKind::Absolute(v)) => Target::Absolute(u64::from(v)),
                 _ => Target::None,
             },
@@ -2486,7 +2508,7 @@ impl<'a> Image<'a> {
             let at = rel.virtual_address.get() as usize;
             let target = self.symbol(f, rel.symbol_table_index.get());
             if rel.kind.get() == secrel
-                && !thread.iter().any(|r| r.contains(&at))
+                && !holds(&thread, at)
                 && let Target::Rva(rva) = target
                 && let Some(field) = out.get_mut(at..at + 4)
             {
@@ -2524,25 +2546,13 @@ impl<'a> Image<'a> {
         // only then, as they need every record read.)
         let debug_s = sec.name(object).starts_with(b".debug$S");
         let thread = std::cell::OnceCell::new();
-        let in_thread_record = |at: usize| {
-            let ranges: &Vec<std::ops::Range<usize>> =
-                thread.get_or_init(|| Self::thread_records(data));
-            let i = ranges.partition_point(|r| r.end <= at);
-            ranges.get(i).is_some_and(|r| r.contains(&at))
-        };
+        let in_thread_record =
+            |at: usize| holds(thread.get_or_init(|| Self::thread_records(data)), at);
         let tls = self.relocator.tls;
         let secrel = self.relocator.types.secrel();
-        // (Each byte changed, (offset, byte), in the order changed: a field
-        // relocated twice, the second relocation applied to the first's
-        // result, as `relocated` applies them in turn. `end`: past the
-        // last changed byte, while they're in order.)
-        let mut changed: Vec<(u32, u8)> = Vec::new();
+        // (Past the last changed byte. While no field starts before it, as
+        // is usual, the bytes changed go straight into the patches.)
         let mut end = 0usize;
-        let mut ordered = true;
-        // (While no field starts before the last changed byte's end, as is
-        // usual, the bytes go straight into the patches: `streaming`. Once
-        // one does, the patches are bytes again and go the long way.)
-        let mut streaming = true;
         // (Room for one patch per two relocations: a symbols section's come
         // in pairs, SECREL and SECTION, whose 6 bytes make one patch.)
         patches.reserve(relocations.len().div_ceil(2));
@@ -2570,25 +2580,21 @@ impl<'a> Image<'a> {
                 continue;
             };
             let w = len.min(8);
-            // The field as it is now: the section's bytes, with what earlier
-            // relocations changed among them.
+            // The field's bytes in the object.
             let mut field = [0u8; 8];
             field[..w].copy_from_slice(&data[at..at + w]);
-            if streaming && at < end {
-                streaming = false;
-                changed = patches
-                    .drain(start..)
-                    .flat_map(|(o, n, bytes)| {
-                        (0..n).map(move |k| (o + u32::from(k), bytes[usize::from(k)]))
-                    })
-                    .collect();
-            }
-            if !streaming && (!ordered || at < end) {
-                for &(o, b) in &changed {
-                    if let Some(k) = (o as usize).checked_sub(at).filter(|&k| k < w) {
-                        field[k] = b;
+            if at < end {
+                // (Out of order, or a field relocated twice, the second
+                // relocation applied to the first's result: the section
+                // relocated whole, and what differs.)
+                patches.truncate(start);
+                let relocated = self.relocated(f, s);
+                for (o, (&new, &old)) in relocated.iter().zip(data).enumerate() {
+                    if new != old {
+                        put(patches, crate::n32(o), new);
                     }
                 }
+                return;
             }
             let before = field;
             let target = self.symbol(f, rel.symbol_table_index.get());
@@ -2610,29 +2616,10 @@ impl<'a> Image<'a> {
             }
             for k in 0..w {
                 if field[k] != before[k] {
-                    let o = at + k;
-                    if o < end {
-                        ordered = false;
-                    }
-                    end = end.max(o + 1);
-                    if streaming {
-                        put(patches, crate::n32(o), field[k]);
-                    } else {
-                        changed.push((crate::n32(o), field[k]));
-                    }
+                    end = at + k + 1;
+                    put(patches, crate::n32(at + k), field[k]);
                 }
             }
-        }
-        if streaming {
-            return;
-        }
-        // (By offset, each byte's last value.)
-        if !ordered {
-            changed.sort_by_key(|&(o, _)| o);
-        }
-        // (Runs of changed bytes, up to 8 to a patch.)
-        for (o, b) in changed {
-            put(patches, o, b);
         }
     }
 
@@ -2847,7 +2834,7 @@ impl<'a> Image<'a> {
         }
         // The TLS directory's Characteristics: the TLS data's alignment (its
         // .tls groups' largest), as link.exe fills it in.
-        if let Some(g) = self.r.names.get(&self.r.config.symbol(b"_tls_used")[..])
+        if let Some(g) = defined(self.r, b"_tls_used")
             && let Some(rva) = self.rva_of(g)
         {
             let align = self
@@ -2869,10 +2856,7 @@ impl<'a> Image<'a> {
         // `/DEPENDENTLOADFLAG`: the load configuration's
         // DependentLoadFlags, if its Size takes them in.
         if let Some(flags) = self.r.config.dependent_load_flag
-            && let Some(g) = self
-                .r
-                .names
-                .get(&self.r.config.symbol(b"_load_config_used")[..])
+            && let Some(g) = defined(self.r, b"_load_config_used")
             && let Some(rva) = self.rva_of(g)
         {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
@@ -3173,20 +3157,12 @@ impl<'a> Image<'a> {
         if let Some(r) = sections.iter().find(|s| s.name == b".reloc") {
             dirs[5] = (r.rva, r.virtual_size);
         }
-        // (Only if defined: /FORCE:UNRESOLVED gives an undefined symbol an
-        // address, 0, and link.exe no directory.)
-        let find = |name: &[u8]| {
-            self.r
-                .names
-                .get(name)
-                .filter(|&g| self.r.globals[g as usize].def != Def::Undefined)
-        };
-        if let Some(g) = find(&c.symbol(b"_tls_used"))
+        if let Some(g) = defined(self.r, b"_tls_used")
             && let Some(rva) = self.rva_of(g)
         {
             dirs[9] = (rva, if is64 { 0x28 } else { 0x18 });
         }
-        if let Some(g) = find(&c.symbol(b"_load_config_used"))
+        if let Some(g) = defined(self.r, b"_load_config_used")
             && let Some(rva) = self.rva_of(g)
         {
             // (x86's: 0x40, whatever its own size says, as link.exe
@@ -3663,6 +3639,12 @@ mod tests {
             }
         }
     }
+}
+
+/// Whether one of `ranges` (in order, apart) has `at`.
+fn holds(ranges: &[std::ops::Range<usize>], at: usize) -> bool {
+    let i = ranges.partition_point(|r| r.end <= at);
+    ranges.get(i).is_some_and(|r| r.contains(&at))
 }
 
 /// An input section's relocations as patches ([`Image::relocation_patches`]):

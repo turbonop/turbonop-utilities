@@ -249,6 +249,20 @@ impl<'a> ObjectRecords<'a> {
         }
     }
 
+    /// Record `i`'s length: [`ObjectRecords::get`]'s, but a packed one's
+    /// from where the next starts (they're one after another), its bytes
+    /// not read; the last's read.
+    #[inline]
+    pub fn len_of(&self, i: usize) -> Option<usize> {
+        match self {
+            ObjectRecords::Packed { starts, .. } => match (starts.get(i), starts.get(i + 1)) {
+                (Some(&at), Some(&next)) => Some((next - at) as usize),
+                _ => self.get(i).map(<[u8]>::len),
+            },
+            ObjectRecords::Slices(v) => v.get(i).map(|r| r.len()),
+        }
+    }
+
     /// The records, in order.
     pub fn iter(&self) -> ObjectRecordsIter<'_, 'a> {
         match self {
@@ -713,6 +727,22 @@ fn object_record<'a>(source: &Source<'a>, i: usize) -> Option<&'a [u8]> {
                 head.get(i).copied()
             } else {
                 own.get(i - n)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// [`object_record`]'s length, read from where the next record starts
+/// where it can be ([`ObjectRecords::len_of`]).
+fn object_record_len(source: &Source<'_>, i: usize) -> Option<usize> {
+    match source {
+        Source::Object(r) => r.len_of(i),
+        Source::Prefixed { head, n, own } => {
+            if i < *n {
+                head.get(i).map(|r| r.len())
+            } else {
+                own.len_of(i - n)
             }
         }
         _ => None,
@@ -2639,8 +2669,17 @@ impl Prepared<'_, '_> {
                 out.extend(part.iter().map(|x| x.0).filter(|p| !known(p.0)));
                 out
             });
+            // (An object's records' lengths from where each starts, their
+            // bytes not read: they're read once, as they're made.)
             let sizes: Vec<u32> = turbonop_par::map(&places, 1 << 14, |p| {
-                u32::try_from(record(p).len().next_multiple_of(4)).expect("small")
+                let len = match &sources[p.0 as usize] {
+                    Source::Object(_) | Source::Prefixed { .. } => {
+                        object_record_len(sources[p.0 as usize], p.2 as usize)
+                            .expect("a winner's record")
+                    }
+                    _ => record(p).len(),
+                };
+                u32::try_from(len.next_multiple_of(4)).expect("small")
             });
             let mut offsets = Vec::with_capacity(sizes.len());
             let mut total = 0u32;

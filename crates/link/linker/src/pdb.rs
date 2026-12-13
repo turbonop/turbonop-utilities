@@ -1171,11 +1171,10 @@ pub fn types_of(
             // again.)
             let types = find(b".debug$T")
                 .map(|s| {
-                    let records = merge::ObjectRecords::of_section(s.data(object));
-                    match find(b".debug$H") {
-                        Some(h) => records.with_global_hashes(h.data(object)),
-                        None => records,
-                    }
+                    merge::ObjectRecords::of_section_with(
+                        s.data(object),
+                        find(b".debug$H").map(|h| h.data(object)),
+                    )
                 })
                 .unwrap_or_default();
             (types, header)

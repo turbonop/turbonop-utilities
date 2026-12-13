@@ -2248,8 +2248,6 @@ same but for the PDB's GUID, age, and name.
   - The map of a `/DEBUG` delay-loading program: link.exe's empty
     `.edata` group sits 2 bytes before the end of `.didat$7`'s room
     (0x...ea where turbonop-link has 0x...ec); the image is the same.
-  - `/DEBUGTYPE:FIXUP`'s entries for the delay-load pieces use x64's
-    relocation types.
   - A map without `/Brepro` prints its time stamp's time in UTC; link.exe's
     in local time.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,

@@ -41,6 +41,17 @@ pub struct Relocator {
 /// target's address.
 pub type BranchSite = (u32, u16, u32);
 
+/// The relocation types `/DEBUGTYPE:FIXUP` gives what the linker makes, as
+/// link.exe gives them for the image's machine.
+#[derive(Clone, Copy)]
+struct FixupTypes {
+    /// A pointer's: x64's and ARM64's `ADDR64`, x86's `DIR32`.
+    pointer: u16,
+    /// An address relative to the image base's: `ADDR32NB`, x86's
+    /// `DIR32NB`.
+    rva: u16,
+}
+
 impl Relocator {
     /// Applies one relocation at `at` in `out` (a chunk at `rva`).
     pub fn relocate(
@@ -707,12 +718,20 @@ impl<'a> Image<'a> {
         for g in defined_functions.into_iter().flatten() {
             functions[g as usize] = true;
         }
+        // (An import's thunk is a function too.)
+        for (g, global) in self.r.globals.iter().enumerate() {
+            if matches!(global.def, Def::ImportThunk(_)) {
+                functions[g] = true;
+            }
+        }
+        let types = self.fixup_types();
         let table = self.l.function_table();
         let site = self.function_table_moves();
-        // (Each file's, in the files' order, as link.exe lists them: an
+        // (Each file's, in link.exe's order (see `fixup_file_order`): an
         // object's by its sections' order; an import's for its address
         // table entry, thunk and lookup table entry; a DLL's import
         // descriptor's for its lookup table, name and address table.)
+        let walk = self.fixup_file_order();
         let names = self.names_rva();
         let directory = self
             .l
@@ -754,7 +773,7 @@ impl<'a> Image<'a> {
             e[8..12].copy_from_slice(&to.to_le_bytes());
             out.push(e);
         };
-        let list = turbonop_par::map_chunks(&files, 64, |run| {
+        let list = turbonop_par::map_chunks(&walk, 64, |run| {
             let mut out = Vec::new();
             for &f in run {
                 let file = &self.r.files[f as usize];
@@ -776,13 +795,15 @@ impl<'a> Image<'a> {
                         let slot = self.import_slot(f);
                         let name = self.l.name_offsets.get(&f).map(|&o| names + o);
                         if let (Some(at), Some(to)) = (slot, name) {
-                            put(&mut out, amd64::ADDR32NB, 0, at, to);
+                            put(&mut out, types.rva, 0, at, to);
                         }
                         if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
-                            put(&mut out, amd64::REL32, 0, t + 2, to);
+                            self.thunk_fixups(t, to, &mut |kind, flags, at, to| {
+                                put(&mut out, kind, flags, at, to);
+                            });
                         }
                         if let (Some(at), Some(to)) = (lookups[d as usize], name) {
-                            put(&mut out, amd64::ADDR32NB, 0, at + 8 * k, to);
+                            put(&mut out, types.rva, 0, at + self.l.pointer * k, to);
                         }
                     }
                     FileKind::Object {
@@ -802,15 +823,15 @@ impl<'a> Image<'a> {
                                 let iat = self.l.chunks[self.iat[d] as usize].rva;
                                 put(
                                     &mut out,
-                                    amd64::ADDR32NB,
+                                    types.rva,
                                     0,
                                     at + 12,
                                     names + self.l.dll_name_offsets[d],
                                 );
                                 if let Some(lookup) = lookups[d] {
-                                    put(&mut out, amd64::ADDR32NB, 0, at, lookup);
+                                    put(&mut out, types.rva, 0, at, lookup);
                                 }
-                                put(&mut out, amd64::ADDR32NB, 0, at + 16, iat);
+                                put(&mut out, types.rva, 0, at + 16, iat);
                             }
                             continue;
                         }
@@ -904,7 +925,7 @@ impl<'a> Image<'a> {
         for (at, to, function) in local {
             put(
                 &mut list,
-                amd64::ADDR64,
+                types.pointer,
                 if function { 0x8000 } else { 0 },
                 at,
                 to,
@@ -919,7 +940,7 @@ impl<'a> Image<'a> {
         {
             put(
                 &mut list,
-                amd64::ADDR32NB,
+                types.rva,
                 0,
                 dir.rva + 28 * crate::n32(i) + 20,
                 cv.rva,
@@ -928,12 +949,87 @@ impl<'a> Image<'a> {
         list.concat()
     }
 
+    /// The files in the order [`Image::fixups`] lists their entries, as
+    /// link.exe walks its modules (as for the Rich header, see
+    /// [`crate::rich`]): the command line's objects from the last to the
+    /// first, then library by library as they are searched, each one's
+    /// members from the last in the archive to the first.
+    fn fixup_file_order(&self) -> Vec<u32> {
+        let mut walk: Vec<u32> = (0..crate::n32(self.r.files.len()))
+            .rev()
+            .filter(|&f| self.r.files[f as usize].library.is_none())
+            .collect();
+        let mut by_library: Map<u32, Vec<(Option<u64>, u32)>> = Map::default();
+        for (f, file) in self.r.files.iter().enumerate() {
+            if let Some(library) = file.library {
+                by_library
+                    .entry(library)
+                    .or_default()
+                    .push((file.member, crate::n32(f)));
+            }
+        }
+        for library in &self.r.library_order {
+            if let Some(mut members) = by_library.remove(library) {
+                members.sort_by_key(|&(member, f)| std::cmp::Reverse((member, f)));
+                walk.extend(members.into_iter().map(|(_, f)| f));
+            }
+        }
+        // (Any library not searched in order: after the rest, as loaded.)
+        let mut rest: Vec<u32> = by_library.keys().copied().collect();
+        rest.sort_unstable();
+        for library in rest {
+            if let Some(members) = by_library.get(&library) {
+                walk.extend(members.iter().map(|&(_, f)| f));
+            }
+        }
+        walk
+    }
+
+    /// The relocation types of [`Image::fixups`]' entries for what the
+    /// linker makes, as link.exe gives them for the image's machine.
+    fn fixup_types(&self) -> FixupTypes {
+        if self.x86() {
+            FixupTypes {
+                pointer: i386::DIR32,
+                rva: i386::DIR32NB,
+            }
+        } else if self.arm64() {
+            FixupTypes {
+                pointer: arm64::ADDR64,
+                rva: arm64::ADDR32NB,
+            }
+        } else {
+            FixupTypes {
+                pointer: amd64::ADDR64,
+                rva: amd64::ADDR32NB,
+            }
+        }
+    }
+
+    /// [`Image::fixups`]' of the import thunk at `thunk` (each given to
+    /// `put`: type, flags, where, to what), which jumps through `slot`:
+    /// x64's `jmp [rip + slot]` and x86's `jmp [slot]`, at their
+    /// displacement or address; ARM64's `adrp x16, slot` and `ldr x16,
+    /// [x16, slot's offset]`.
+    fn thunk_fixups(&self, thunk: u32, slot: u32, put: &mut dyn FnMut(u16, u16, u32, u32)) {
+        if self.x86() {
+            put(i386::DIR32, 0, thunk + 2, slot);
+        } else if self.arm64() {
+            put(arm64::PAGEBASE_REL21, 0, thunk, slot);
+            put(arm64::PAGEOFFSET_12L, 0, thunk + 4, slot);
+        } else {
+            put(amd64::REL32, 0, thunk + 2, slot);
+        }
+    }
+
     /// [`Image::fixups`]' of delay-loaded import `f` (each given to `put`:
-    /// type, flags, where, to what), as link.exe lists them: its address
-    /// table entry, its thunk's (if it has one), and its name table entry;
-    /// then its `__imp_load_` thunk's two. With its DLL's first import
-    /// (`first`), the DLL's tail merge's (after the thunk's) and its
-    /// descriptor's (after the name table entry's).
+    /// type, flags, where, to what), as link.exe lists them for the image's
+    /// machine. On x64 and ARM64: its address table entry, its thunk's (if
+    /// it has one), and its name table entry; then its `__imp_load_`
+    /// thunk's. With its DLL's first import (`first`), the DLL's tail
+    /// merge's (after the thunk's) and its descriptor's and the tail
+    /// merge's function table entry's (after the name table entry's). On
+    /// x86, another order (see below).
     fn delay_fixups(
         &self,
         f: u32,
@@ -941,53 +1037,38 @@ impl<'a> Image<'a> {
         thunks: &Map<u32, u32>,
         put: &mut dyn FnMut(u16, u16, u32, u32),
     ) {
-        use crate::layout::{TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
         let Some(&(d, k)) = self.l.delay_slots.get(&f) else {
             return;
         };
+        let types = self.fixup_types();
         let rva = |kind| self.delay_rva(kind);
         let slot = self.import_slot(f);
         let load = rva(ChunkKind::DelayThunk(f));
         let tail = rva(ChunkKind::TailMerge(d));
         let leads = first.get(d as usize) == Some(&f);
-        if let (Some(at), Some(to)) = (slot, load) {
-            put(amd64::ADDR64, 0x8000, at, to);
-        }
-        if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
-            put(amd64::REL32, 0, t + 2, to);
-        }
-        if leads && let Some(tail) = tail {
-            if let Some(dir) = rva(ChunkKind::DelayDirectory) {
-                put(
-                    amd64::REL32,
-                    0,
-                    tail + crate::n32(TAIL_MERGE_DESCRIPTOR),
-                    dir + 32 * d,
-                );
-            }
+        let helper = || {
             let helper = self
                 .r
                 .names
                 .get(self.r.config.target_machine().delay_load_helper())
                 .map(|g| self.global(g));
-            if let Some(Target::Rva(h)) = helper {
-                put(
-                    amd64::REL32,
-                    0x8000,
-                    tail + crate::n32(TAIL_MERGE_HELPER),
-                    h,
-                );
+            match helper {
+                Some(Target::Rva(h)) => Some(h),
+                _ => None,
             }
-        }
-        let names = rva(ChunkKind::DelayHintNames);
-        if let (Some(table), Some(names), Some(&o)) = (
+        };
+        let name = match (
             rva(ChunkKind::DelayNames(d)),
-            names,
+            rva(ChunkKind::DelayHintNames),
             self.l.delay_name_offsets.get(&f),
         ) {
-            put(amd64::ADDR32NB, 0, table + 8 * k, names + o);
-        }
-        if leads && let Some(dir) = rva(ChunkKind::DelayDirectory) {
+            (Some(table), Some(names), Some(&o)) => Some((table + self.l.pointer * k, names + o)),
+            _ => None,
+        };
+        let descriptor = |put: &mut dyn FnMut(u16, u16, u32, u32)| {
+            let Some(dir) = rva(ChunkKind::DelayDirectory) else {
+                return;
+            };
             let c = &self.r.config;
             let at = dir + 32 * d;
             let fields = [
@@ -1006,23 +1087,126 @@ impl<'a> Image<'a> {
             ];
             for (o, to) in fields {
                 if let Some(to) = to {
-                    put(amd64::ADDR32NB, 0, at + o, to);
+                    put(types.rva, 0, at + o, to);
                 }
             }
-            // (The tail merge's function table entry: its start, its end
-            // (the symbol's address, as the others), its unwind data.)
+        };
+        if self.x86() {
+            use crate::layout::{X86_TAIL_MERGE_DESCRIPTOR, X86_TAIL_MERGE_HELPER};
+            // The DLL's descriptor's (with its first import); the address
+            // table entry's and the name table entry's; the `__imp_load_`
+            // thunk's (`mov eax, slot`, `jmp` to the tail merge); the
+            // thunk's; then the tail merge's (`push` of the descriptor,
+            // `call` of the helper).
+            if leads {
+                descriptor(put);
+            }
+            if let (Some(at), Some(to)) = (slot, load) {
+                put(types.pointer, 0x8000, at, to);
+            }
+            if let Some((at, to)) = name {
+                put(types.rva, 0, at, to);
+            }
+            if let (Some(load), Some(slot)) = (load, slot) {
+                put(i386::DIR32, 0, load + 1, slot);
+                if let Some(tail) = tail {
+                    put(i386::REL32, 0, load + 6, tail);
+                }
+            }
+            if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
+                self.thunk_fixups(t, to, put);
+            }
+            if leads && let Some(tail) = tail {
+                if let Some(dir) = rva(ChunkKind::DelayDirectory) {
+                    put(
+                        i386::DIR32,
+                        0,
+                        tail + crate::n32(X86_TAIL_MERGE_DESCRIPTOR),
+                        dir + 32 * d,
+                    );
+                }
+                if let Some(h) = helper() {
+                    put(
+                        i386::REL32,
+                        0x8000,
+                        tail + crate::n32(X86_TAIL_MERGE_HELPER),
+                        h,
+                    );
+                }
+            }
+            return;
+        }
+        if let (Some(at), Some(to)) = (slot, load) {
+            put(types.pointer, 0x8000, at, to);
+        }
+        if let (Some(&t), Some(to)) = (thunks.get(&f), slot) {
+            self.thunk_fixups(t, to, put);
+        }
+        if leads && let Some(tail) = tail {
+            let dir = rva(ChunkKind::DelayDirectory).map(|dir| dir + 32 * d);
+            if self.arm64() {
+                // (`adrp x0, descriptor`, `add x0, x0, its offset`, `bl`
+                // the helper.)
+                let at = tail + crate::n32(crate::layout::ARM64_TAIL_MERGE_DESCRIPTOR);
+                if let Some(dir) = dir {
+                    put(arm64::PAGEBASE_REL21, 0, at, dir);
+                    put(arm64::PAGEOFFSET_12A, 0, at + 4, dir);
+                }
+                if let Some(h) = helper() {
+                    put(arm64::BRANCH26, 0x8000, at + 8, h);
+                }
+            } else {
+                use crate::layout::{TAIL_MERGE_DESCRIPTOR, TAIL_MERGE_HELPER};
+                if let Some(dir) = dir {
+                    put(
+                        amd64::REL32,
+                        0,
+                        tail + crate::n32(TAIL_MERGE_DESCRIPTOR),
+                        dir,
+                    );
+                }
+                if let Some(h) = helper() {
+                    put(
+                        amd64::REL32,
+                        0x8000,
+                        tail + crate::n32(TAIL_MERGE_HELPER),
+                        h,
+                    );
+                }
+            }
+        }
+        if let Some((at, to)) = name {
+            put(types.rva, 0, at, to);
+        }
+        if leads {
+            descriptor(put);
+            // (The tail merge's function table entry: its start, and on x64
+            // its end (the symbol's address, as the others) and its unwind
+            // data; ARM64's packed unwind data has no address.)
             if let (Some(e), Some(tail)) = (rva(ChunkKind::TailMergeFunction(d)), tail) {
-                put(amd64::ADDR32NB, 0, e, tail);
-                put(amd64::ADDR32NB, 0, e + 4, tail);
-                if let Some(u) = rva(ChunkKind::TailMergeUnwind(d)) {
-                    put(amd64::ADDR32NB, 0, e + 8, u);
+                put(types.rva, 0, e, tail);
+                if !self.arm64() {
+                    put(types.rva, 0, e + 4, tail);
+                    if let Some(u) = rva(ChunkKind::TailMergeUnwind(d)) {
+                        put(types.rva, 0, e + 8, u);
+                    }
                 }
             }
         }
         if let (Some(load), Some(slot)) = (load, slot) {
-            put(amd64::REL32, 0, load + 3, slot);
-            if let Some(tail) = tail {
-                put(amd64::REL32, 0, load + 8, tail);
+            if self.arm64() {
+                // (`adrp x17, slot`, `add x17, x17, its offset`, `b` the
+                // tail merge.)
+                put(arm64::PAGEBASE_REL21, 0, load, slot);
+                put(arm64::PAGEOFFSET_12A, 0, load + 4, slot);
+                if let Some(tail) = tail {
+                    put(arm64::BRANCH26, 0, load + 8, tail);
+                }
+            } else {
+                put(amd64::REL32, 0, load + 3, slot);
+                if let Some(tail) = tail {
+                    put(amd64::REL32, 0, load + 8, tail);
+                }
             }
         }
     }

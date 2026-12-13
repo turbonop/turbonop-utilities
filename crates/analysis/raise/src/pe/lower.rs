@@ -569,12 +569,16 @@ fn patch(
     }
     if let Some(sort) = piece.sort {
         let stride = sort.stride as usize;
-        if stride < 4 || !bytes.len().is_multiple_of(stride) {
+        if stride < 4 {
             return Err(LowerError::Layout);
         }
-        let mut entries: Vec<&[u8]> = bytes.chunks(stride).collect();
+        // A table whose entries are 5 bytes may end in padding; it stays.
+        let whole = bytes.len() - bytes.len() % stride;
+        let mut entries: Vec<&[u8]> = bytes[..whole].chunks(stride).collect();
         entries.sort_by_key(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
-        bytes = entries.concat();
+        let mut sorted = entries.concat();
+        sorted.extend_from_slice(&bytes[whole..]);
+        bytes = sorted;
     }
     Ok(bytes)
 }

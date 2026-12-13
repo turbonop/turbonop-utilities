@@ -270,14 +270,24 @@ impl<'data> Layout<'data> {
             contributions[k - 1].push((c.offset, c.size, c.characteristics, c.module));
         }
 
-        // The base relocations: an output section of their own.
+        // The base relocations: an output section of their own. link.exe
+        // records no contribution there; turbonop-link records one, the
+        // linker's, that is exactly the table.
         if relocations.address != 0 {
             let k = outputs
                 .iter()
                 .position(|o| o.rva == relocations.address)
-                .filter(|&k| contributions[k].is_empty() && relocations.size <= outputs[k].extent)
+                .filter(|&k| {
+                    relocations.size <= outputs[k].extent
+                        && match contributions[k].as_slice() {
+                            [] => true,
+                            [(0, size, _, _)] => *size == relocations.size,
+                            _ => false,
+                        }
+                })
                 .ok_or(RaiseError::Unsupported(Unsupported::BaseRelocations))?;
             outputs[k].contents = OutputContents::BaseRelocations;
+            contributions[k].clear();
         }
 
         let mut pieces = Vec::new();
@@ -648,7 +658,7 @@ impl<'data> Layout<'data> {
 
         // The guard tables' entries.
         if let Some(config) = file.load_config() {
-            let stride = u32::try_from(config.guard_table_stride()).unwrap_or(0);
+            let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
             for (table, count, _) in GUARD_TABLES {
                 let (Some(va), Some(n)) = (config.get(table), config.get(count)) else {
                     continue;
@@ -926,12 +936,14 @@ impl<'data> Layout<'data> {
     fn sorted_tables(&self, image: &model::Image<'_>, file: &ImageFile<'_>) -> Vec<Option<Sort>> {
         let mut sorts = vec![None; self.pieces.len()];
         let mut mark = |rva: u32, size: u32, stride: u32, table: SortedTable, contributed: bool| {
-            if rva == 0 || size == 0 || stride == 0 || !size.is_multiple_of(stride) {
+            if rva == 0 || size == 0 || stride < 4 || !size.is_multiple_of(stride) {
                 return;
             }
+            // The piece is the table, but for padding to 4 bytes after
+            // entries of 5.
             if let Some(k) = self.piece_holding(rva)
                 && self.pieces[k].rva == rva
-                && self.pieces[k].size == size
+                && (size..size.saturating_add(4)).contains(&self.pieces[k].size)
                 && (contributed || self.pieces[k].module.is_none())
             {
                 sorts[k] = Some(Sort { stride, table });
@@ -950,7 +962,7 @@ impl<'data> Layout<'data> {
             false,
         );
         if let Some(config) = file.load_config() {
-            let stride = u32::try_from(config.guard_table_stride()).unwrap_or(0);
+            let stride = 4 + u32::try_from(config.guard_table_stride()).unwrap_or(0);
             for (table, count, which) in GUARD_TABLES {
                 let (Some(va), Some(n)) = (config.get(table), config.get(count)) else {
                     continue;

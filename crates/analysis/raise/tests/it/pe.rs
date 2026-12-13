@@ -1,5 +1,7 @@
 //! x64 images raised from their PDBs' FIXUP streams and lowered back:
-//! testdata/fixup's (link.exe, plain and LTCG), byte for byte; and moved,
+//! testdata/fixup's (link.exe, plain and LTCG) and testdata/raise-image's
+//! (a DLL with exports, resources, TLS and guard tables, linked by link.exe
+//! and by turbonop-link), byte for byte; and moved,
 //! with bytes inserted before every code piece, then raised again from
 //! the moved image and found the same, reference by reference.
 
@@ -20,6 +22,9 @@ fn read(name: &str) -> Vec<u8> {
 const IMAGES: &[(&str, &str)] = &[
     ("fixup/fixup-x64.exe", "fixup/fixup-x64.pdb"),
     ("fixup/fixup-x64-ltcg.exe", "fixup/fixup-x64-ltcg.pdb"),
+    ("raise-image/image.dll", "raise-image/image.pdb"),
+    ("raise-image/image-tnl.dll", "raise-image/image-tnl.pdb"),
+    ("raise-image/fixup-tnl.exe", "raise-image/fixup-tnl.pdb"),
 ];
 
 #[test]

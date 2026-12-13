@@ -132,8 +132,25 @@ pub fn check(data: &[u8], debug: &Debug<'_>, padding: u32) -> Result<Moved, Stri
         f.site = map(f.site).ok_or_else(|| format!("site {:#x} in no piece", f.site))?;
         f.target = map(f.target).ok_or_else(|| format!("target {:#x} in no piece", f.target))?;
     }
+    // The base relocations, which turbonop-link's PDB records as the
+    // linker's contribution: the moved image's table.
+    let relocations = |file: &ImageFile<'_>| {
+        file.data_directory(turbonop_pe_image::directory::BASERELOC)
+            .map_or((0, 0), |d| (d.virtual_address.get(), d.size.get()))
+    };
+    let (old_relocations, new_relocations) = (relocations(&old_file), relocations(&new_file));
     for c in &mut moved.contributions {
         if c.size == 0 {
+            continue;
+        }
+        let start = usize::from(c.section)
+            .checked_sub(1)
+            .and_then(|k| old_sections.get(k));
+        if old_relocations.0 != 0 && start.map(|s| s + c.offset) == Some(old_relocations.0) {
+            let k = new_sections.partition_point(|&s| s <= new_relocations.0);
+            c.section = u16::try_from(k).map_err(|e| e.to_string())?;
+            c.offset = new_relocations.0 - new_sections[k - 1];
+            c.size = new_relocations.1;
             continue;
         }
         let (section, offset) =

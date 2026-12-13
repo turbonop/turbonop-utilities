@@ -122,56 +122,30 @@ impl<'a> ObjectRecords<'a> {
     /// signature first: 4), packed: those that fit, in order; none if the
     /// signature isn't 4.
     pub fn of_section(data: &'a [u8]) -> ObjectRecords<'a> {
-        ObjectRecords::of_section_with(data, None)
-    }
-
-    /// [`ObjectRecords::of_section`], and [`with_global_hashes`] of
-    /// `global_hashes` (an object's `.debug$H`) if there is one, in one
-    /// walk of the records: each record's start and kind read once.
-    ///
-    /// (A link's objects' records are gigabytes, read from memory: walked
-    /// once, into this thread's lists, then copied at their sizes (a
-    /// tenth as many bytes, in the cache); not counted first, then walked
-    /// again, then their kinds read in a third pass.)
-    ///
-    /// [`with_global_hashes`]: ObjectRecords::with_global_hashes
-    pub fn of_section_with(data: &'a [u8], global_hashes: Option<&'a [u8]>) -> ObjectRecords<'a> {
-        thread_local! {
-            static SCRATCH: std::cell::RefCell<(Vec<u32>, Vec<u8>)> =
-                const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
-        }
         let signed =
             data.len() >= 4 && u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == 4;
-        let hashes = global_hashes.and_then(crate::ghash::of_section);
-        SCRATCH.with_borrow_mut(|(starts, kinds)| {
-            starts.clear();
-            kinds.clear();
-            // Each record's start, in turn, while they fit (and its flags,
-            // if the hashes might be used: they are if one each).
+        // Each record's start, in turn, while they fit.
+        let starts = || {
             let mut at = if signed { 4usize } else { data.len() };
-            while let Some(head) = data.get(at..at + 4) {
-                let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+            std::iter::from_fn(move || {
+                let len = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
                 let end = at + 2 + len;
-                if len < 2 || end > data.len() {
-                    break;
+                if at + 4 > data.len() || len < 2 || end > data.len() {
+                    return None;
                 }
-                starts.push(crate::n32(at));
-                if hashes.is_some() {
-                    kinds.push(flags_of(u16::from_le_bytes([head[2], head[3]])));
-                }
-                at = end;
-            }
-            let (hashes, flags) = match hashes {
-                Some(h) if h.len() == starts.len() * 8 => (h, kinds.clone()),
-                _ => (&[][..], Vec::new()),
-            };
-            ObjectRecords::Packed {
-                data,
-                starts: starts.clone(),
-                hashes,
-                flags,
-            }
-        })
+                Some(crate::n32(std::mem::replace(&mut at, end)))
+            })
+        };
+        // (Counted first: one allocation, of the size, not one doubling
+        // after another; the second pass reads what the first brought in.)
+        let mut out = Vec::with_capacity(starts().count());
+        out.extend(starts());
+        ObjectRecords::Packed {
+            data,
+            starts: out,
+            hashes: &[],
+            flags: Vec::new(),
+        }
     }
 
     /// The records with clang's hashes of them: `section`, the object's

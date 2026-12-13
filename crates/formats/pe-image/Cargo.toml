@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-pe-image"
-description = "Zero-copy PE image reader: headers, data directories, RVA mapping, and the tables images hold (imports, exports, relocations, load config, exception data, resources, TLS, debug directory)"
+description = "Zero-copy PE image reader: headers, data directories, RVA mapping, and the tables images hold (imports, exports, relocations, load config, exception data, resources, TLS, debug directory); an editable image that writes back"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

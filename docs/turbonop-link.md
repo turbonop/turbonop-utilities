@@ -372,6 +372,19 @@ lists every COFF group with its address and size) and by experiment:
   its name; `/WHOLEARCHIVE[:lib]` loads every member (a `/WHOLEARCHIVE:lib`
   not among the inputs is one); an input that can't be read stops the link
   (LNK1xxx); a long section name with no string table is LNK1328.
+- **Damaged objects** (`object::damage`), each kind with its error:
+  - LNK1107 "cannot read at 0xN" for headers past the file's end (N the
+    file's size), or a section's contents or relocations (N where they
+    end; not the relocations of what isn't in the image).
+  - LNK1235 for a symbol table past the end, a symbol in a section past the
+    last, a name whose offset isn't in the string table, and a relocation
+    to a symbol past the last. LNK1106 for a string table past the end, or
+    none after a symbol table.
+  - An empty file is LNK1136.
+- **Relocations that can't be applied** (`bad_fixup`): LNK1430 past the
+  section's end and LNK1190 for a type that isn't one are fatal, the first
+  said alone. LNK2013 (out of reach), LNK2014, LNK2040 (not the
+  instruction it is for) and LNK2048 are errors, then LNK1165.
 - **`/FORCE`:** unresolved symbols are reported and linked to the image
   base (LNK4088); a discardable section's reference to a discarded symbol
   (DWARF's) is left as it is. An import library past 65,535 objects (three
@@ -782,6 +795,24 @@ lists every COFF group with its address and size) and by experiment:
   - `FIXUP` makes the image non-incremental, as link.exe's (no
     `/TURBONOP:incremental`). A patch relink doesn't make `PDATA`'s
     copies yet, so with `PDATA` a relink links in full.
+- **The export object's module:** an image with exports has its `.exp` as
+  a module of the PDB, as link.exe 14.52 links it as an object:
+  - It comes after the files loaded before the exports were looked up, so
+    before a library member loaded for an export, and before the `Import:`
+    modules. Its names are the `.exp`'s full path.
+  - It has what the `.exp`'s `.debug$S` has: `S_OBJNAME`, `S_COMPILE3`,
+    `S_ENVBLOCK`, an `S_EXPORT` for each export, and the `.def` file as its
+    source. The export directory is its contribution.
+  - It is there with `/NOEXP` and `/NOIMPLIB` too. With `/NOEXP` link.exe
+    names it for a temporary file (`lnk{GUID}.tmp`), turbonop-link for the
+    `.exp` there would be.
+- **`* Linker *`'s symbols**, as link.exe 14.52's:
+  - An `S_COFFGROUP` for each COFF group: the image's own list, and the
+    groups whose sections are all empty (`.gfids$y`), of size 0.
+  - `S_ENVBLOCK`'s `cmd`: the options given (`LINK`'s, response files' and
+    `_LINK_`'s too), each after a space and in quotes if it has a space,
+    without the inputs; left out where the record would be over 64 KB.
+    `/TURBONOP:` options aren't listed.
 - **The PDB's section contributions** are those link.exe 14.52 lists: each
   input section's, the linker's own pieces' and the import tables' (an
   entry 8 bytes, x86's 4), but none of the function table (`.pdata`, which
@@ -988,8 +1019,7 @@ lists every COFF group with its address and size) and by experiment:
     or named streams of files.
   - LNK1201 if it can't be written or the file there isn't a PDB, LNK1212
     if it is the PDB itself.
-  - Differing: the module link.exe makes for the `.exp`, as in the PDB;
-    and the modules' lists of the globals they refer to, which
+  - Differing: the modules' lists of the globals they refer to, which
     turbonop-link leaves empty in both PDBs.
 - **x86's frames** (`FRAMEDATA`) are in the PDB by address, each naming its
   program in `/names`. (Those of functions folded to one address are the

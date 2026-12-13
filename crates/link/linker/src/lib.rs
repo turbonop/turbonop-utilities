@@ -10,6 +10,7 @@
 use turbonop_global_alloc as _;
 
 pub mod args;
+mod bad_fixup;
 mod base_address;
 pub mod c2;
 pub mod config;

@@ -277,6 +277,17 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         .iter()
         .all(|p| input_kind(p) == resolve::InputKind::Library);
     if no_objects {
+        // (One that can't be opened is all link.exe says.)
+        let directories = resolve::library_directories();
+        let missing =
+            |path: &&String| !resolve::find_input(path, &config.lib_paths, &directories).is_file();
+        if let Some(path) = config.inputs.iter().find(missing) {
+            out.diagnostics.push(LinkError::error(
+                1181,
+                format!("cannot open input file '{path}'"),
+            ));
+            return out;
+        }
         out.diagnostics.push(LinkError::warning(
             4001,
             "no object files specified; libraries used".to_owned(),
@@ -474,6 +485,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             let resolve::FileKind::Object { object, .. } = &file.kind else {
                 continue;
             };
+            if object.largest_alignment <= align {
+                continue;
+            }
             if let Some((k, s)) = object
                 .sections
                 .iter()
@@ -495,6 +509,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             }
         }
     }
+    lap("checks before the layout", &mut out);
     out.times.extend(resolved.times.iter().copied());
     for line in &resolved.log {
         crate::tell(line);
@@ -1496,8 +1511,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         lap("map", &mut out);
     }
     let refused = problems.iter().any(|p| p.code != 0 && !p.warning);
-    out.diagnostics.extend(problems);
-    if refused {
+    // (link.exe stops at the first fatal one.)
+    if let Some(fatal) = problems.iter().find(|p| p.is_fatal()) {
+        out.diagnostics.push(fatal.clone());
+    } else {
+        out.diagnostics.extend(problems);
+    }
+    if refused && out.diagnostics.last().is_none_or(|last| !last.is_fatal()) {
         out.diagnostics.push(LinkError::error(
             1165,
             "link failed because of fixup errors".to_owned(),
@@ -1734,11 +1754,7 @@ pub(crate) fn export_object_out_differs(
     if name.eq_ignore_ascii_case(&file) {
         return None;
     }
-    let exp = c
-        .implib
-        .clone()
-        .unwrap_or_else(|| path.with_extension("lib"))
-        .with_extension("exp");
+    let exp = export_object_path(c, path);
     Some(
         LinkError::warning(
             4070,
@@ -1749,6 +1765,56 @@ pub(crate) fn export_object_out_differs(
         )
         .about(&exp.display().to_string()),
     )
+}
+
+/// Where the export object of the image at `path` goes: beside its import
+/// library.
+pub(crate) fn export_object_path(
+    c: &crate::config::Config,
+    path: &std::path::Path,
+) -> std::path::PathBuf {
+    c.implib.as_deref().unwrap_or(path).with_extension("exp")
+}
+
+/// What `with` makes of what the export object of table `t`, for the image
+/// at `path`, says besides the exports.
+pub(crate) fn with_export_object<R>(
+    c: &crate::config::Config,
+    t: &exports::ExportTable,
+    path: &std::path::Path,
+    with: impl FnOnce(&crate::exp::Inputs<'_>) -> R,
+) -> R {
+    let directory = std::env::current_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let exe = std::env::current_exe()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let def_text = c.def.as_ref().and_then(|d| std::fs::read(d).ok());
+    let def_path = c
+        .def
+        .as_ref()
+        .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()));
+    with(&crate::exp::Inputs {
+        path: &export_object_path(c, path),
+        dll_name: &t.dll_name,
+        directives: c.def_directives.as_deref(),
+        machine: c.machine.unwrap_or(crate::config::Machine::X64).coff(),
+        def: def_path.as_deref().zip(def_text.as_deref()),
+        cwd: &directory,
+        exe: &exe,
+        ordinals_given: &ordinals_given(c),
+    })
+}
+
+/// The exports given an ordinal (`@n`), by exported name: imported by it,
+/// and so marked in the export object.
+fn ordinals_given(c: &crate::config::Config) -> turbonop_hash::Set<&str> {
+    c.exports
+        .iter()
+        .filter(|e| e.ordinal.is_some())
+        .map(crate::exports::exported_name)
+        .collect()
 }
 
 /// Writes the import library (unless /NOIMPLIB) and the export object
@@ -1768,14 +1834,6 @@ pub(crate) fn write_export_files(
     for (k, (_, i)) in t.directory.names.iter().enumerate() {
         hints[*i] = u16::try_from(k).unwrap_or(0);
     }
-    // The exports given an ordinal (`@n`): imported by it, and so
-    // marked in the .exp.
-    let ordinals_given: turbonop_hash::Set<&str> = c
-        .exports
-        .iter()
-        .filter(|e| e.ordinal.is_some())
-        .map(crate::exports::exported_name)
-        .collect();
     // (Not with /NOIMPLIB; the export object still, as link.exe.)
     let lib = (!c.no_implib).then(|| {
         implib::write(
@@ -1784,7 +1842,7 @@ pub(crate) fn write_export_files(
             machine.is_64(),
             &t.directory.exports,
             &hints,
-            &ordinals_given,
+            &ordinals_given(c),
         )
     });
     if let Some(lib) = lib
@@ -1800,31 +1858,8 @@ pub(crate) fn write_export_files(
     let note = creating_library(c, path);
     // The export object beside it (link.exe's .exp), unless /NOEXP.
     if !c.no_exp {
-        let exp_path = lib_path.with_extension("exp");
-        let cwd = std::env::current_dir()
-            .map(|d| d.display().to_string())
-            .unwrap_or_default();
-        let exe = std::env::current_exe()
-            .map(|d| d.display().to_string())
-            .unwrap_or_default();
-        let def_text = c.def.as_ref().and_then(|d| std::fs::read(d).ok());
-        let def_path = c
-            .def
-            .as_ref()
-            .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()));
-        let exp = crate::exp::write(
-            &t.directory,
-            &crate::exp::Inputs {
-                path: &exp_path,
-                dll_name: &t.dll_name,
-                directives: c.def_directives.as_deref(),
-                machine: machine.coff(),
-                def: def_path.as_deref().zip(def_text.as_deref()),
-                cwd: &cwd,
-                exe: &exe,
-                ordinals_given: &ordinals_given,
-            },
-        );
+        let exp_path = export_object_path(c, path);
+        let exp = with_export_object(c, t, path, |x| crate::exp::write(&t.directory, x));
         if let Err(e) = std::fs::write(&exp_path, exp) {
             return Err(LinkError {
                 code: 1104,

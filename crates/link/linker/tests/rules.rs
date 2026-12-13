@@ -5169,6 +5169,181 @@ fn a_file_of_another_machine() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A PDB's module's symbol records: each one's kind and contents.
+fn module_records(pdb: &turbonop_pdb::Pdb<'_>, module: usize) -> Vec<(u16, Vec<u8>)> {
+    let dbi = pdb.dbi().unwrap();
+    let stream = pdb.module_stream(&dbi.modules()[module]).unwrap();
+    let stream = stream.expect("its stream");
+    let b = stream.symbol_bytes();
+    let mut records = Vec::new();
+    let mut at = 0usize;
+    while at + 4 <= b.len() {
+        let end = at + 2 + usize::from(u16_at(b, at));
+        records.push((u16_at(b, at + 2), b[at + 4..end].to_vec()));
+        at = end;
+    }
+    records
+}
+
+/// The export object (the `.exp`) is a module of the PDB, as link.exe
+/// 14.52 links it into the image: after the objects loaded before the
+/// exports were looked up, before an import's modules. It has an `S_EXPORT`
+/// for each export, by its name (its ordinal; 1 `CONSTANT`, 2 `DATA`, 4
+/// `PRIVATE`, 8 `NONAME`, 0x10 an ordinal given, 0x20 a forwarder; the
+/// symbol's name, a forwarder's own), the `.def` file as its source, and
+/// the export directory. (`__guard_flags` is no public, if nothing but the
+/// linker knows it.)
+#[test]
+fn the_export_object_is_a_module_of_the_pdb() {
+    let dir = scratch("export-module");
+    let symbols = [Sym("main", 1), Sym("other", 1)];
+    std::fs::write(dir.join("main.obj"), object(&[0xC3], &[], &symbols)).unwrap();
+    let def = dir.join("x.def");
+    std::fs::write(
+        &def,
+        "EXPORTS\n e=main CONSTANT\n d=other @9 NONAME DATA\n c=main PRIVATE\n b=x.other\n a=main @4\n",
+    )
+    .unwrap();
+    let link = |more: &[&str]| {
+        let mut words = vec!["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        words.extend(["/DEBUG", "main.obj"]);
+        words.extend(more);
+        run(&dir, &words).expect("links");
+        std::fs::read(dir.join("out.pdb")).unwrap()
+    };
+    let names = |pdb: &turbonop_pdb::Pdb<'_>| -> Vec<Vec<u8>> {
+        let dbi = pdb.dbi().unwrap();
+        dbi.modules().iter().map(|m| m.name.to_vec()).collect()
+    };
+    let path = |name: &str| {
+        let path = std::path::absolute(dir.join(name)).unwrap();
+        path.display().to_string().into_bytes()
+    };
+
+    let data = link(&[&format!("/DEF:{}", def.display())]);
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let linker = b"* Linker *".to_vec();
+    assert_eq!(
+        names(&pdb),
+        [path("main.obj"), path("out.exp"), linker.clone()]
+    );
+    let records = module_records(&pdb, 1);
+    let kinds: Vec<u16> = records.iter().map(|r| r.0).collect();
+    assert_eq!(kinds[..3], [0x1101, 0x113C, 0x113D]);
+    let exports: Vec<(u16, u16, String)> = records[3..]
+        .iter()
+        .map(|(kind, b)| {
+            assert_eq!(*kind, 0x1138);
+            let name = b[4..].split(|&b| b == 0).next().unwrap();
+            let name = String::from_utf8_lossy(name).into_owned();
+            (u16_at(b, 0), u16_at(b, 2), name)
+        })
+        .collect();
+    let of = |ordinal, flags, name: &str| (ordinal, flags, name.to_owned());
+    assert_eq!(
+        exports,
+        [
+            of(4, 0x10, "main"),
+            of(5, 0x20, "b"),
+            of(6, 4, "main"),
+            of(9, 0x1A, "other"),
+            of(7, 1, "main"),
+        ]
+    );
+    let dbi = pdb.dbi().unwrap();
+    let files: Vec<Vec<u8>> = dbi
+        .module_files(1)
+        .unwrap()
+        .iter()
+        .map(|f| f.to_vec())
+        .collect();
+    assert_eq!(files, [path("x.def")]);
+    let image = std::fs::read(dir.join("out.img")).unwrap();
+    let mine: Vec<u32> = dbi
+        .section_contribs()
+        .unwrap()
+        .iter()
+        .filter(|c| c.module_index.get() == 1)
+        .map(|c| n32(usize::try_from(c.size.get()).unwrap()))
+        .collect();
+    assert_eq!(mine, [directory(&image, 0).1]);
+    let publics = publics_of(&dir.join("out.pdb"));
+    assert!(
+        publics.iter().all(|p| p.0 != "__guard_flags"),
+        "{publics:?}"
+    );
+
+    // With /NOEXP too; without exports, none.
+    let data = link(&["/EXPORT:main", "/NOEXP"]);
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    assert_eq!(names(&pdb).len(), 3);
+    let data = link(&[]);
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    assert_eq!(names(&pdb), [path("main.obj"), linker]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `* Linker *` lists the image's COFF groups (`S_COFFGROUP`) as the
+/// image's own list has them, as link.exe 14.52 does: the linker's own
+/// too (`.edata`, `.rdata$voltmd`), each up to the next one's start; and
+/// those whose sections are all empty, which the image's list hasn't.
+#[test]
+fn the_linkers_coff_groups_are_the_images() {
+    let dir = scratch("linker-groups");
+    let guard = Section {
+        name: ".gfids$y",
+        characteristics: 0x4030_0040,
+        data: vec![0; 4],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(
+            &[code(&[0xC3], &[], false), guard],
+            &[Symbol("main", 0, 1, 0x20, 2)],
+        ),
+    )
+    .unwrap();
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+            "/EXPORT:main",
+            "main.obj",
+        ],
+    )
+    .expect("links");
+    let data = std::fs::read(dir.join("out.pdb")).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let starts: Vec<u32> = sections(&image).iter().map(|s| s.2).collect();
+    let last = pdb.dbi().unwrap().modules().len() - 1;
+    let mut characteristics = Vec::new();
+    let groups: Vec<(u32, u32, String)> = module_records(&pdb, last)
+        .iter()
+        .filter(|r| r.0 == 0x1137)
+        .map(|(_, b)| {
+            let name = b[14..].split(|&b| b == 0).next().unwrap();
+            let name = String::from_utf8_lossy(name).into_owned();
+            characteristics.push((name.clone(), u32_at(b, 4)));
+            let section = usize::from(u16_at(b, 12)) - 1;
+            (starts[section] + u32_at(b, 8), u32_at(b, 0), name)
+        })
+        .collect();
+    let (empty, groups): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| g.1 == 0);
+    assert_eq!(groups, coff_groups(&image));
+    let empty: Vec<&str> = empty.iter().map(|g| g.2.as_str()).collect();
+    assert_eq!(empty, [".gfids$y"]);
+    for (name, expected) in [(".edata", 0x4000_0040), (".rdata$voltmd", 0x4000_0040)] {
+        let found = characteristics.iter().find(|c| c.0 == name);
+        assert_eq!(found.map(|c| c.1), Some(expected), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `/PDBINJECT:MAPFILE`: the map (as `/MAP` writes it) in the PDB, its
 /// `/CompressedMapFile` stream: a 32-byte header (`SLPM`, 1, 1 (zstd), 32,
 /// the frame's size and the map's, u64 each), then a zstd frame; with
@@ -6006,9 +6181,16 @@ fn an_arm64_load_at_a_misaligned_offset_is_an_error() {
         "/SUBSYSTEM:CONSOLE",
         "main.obj",
     ];
+    // (ldr x0 of an address 4 bytes in.)
+    let lines = output_lines(&dir, &words);
+    assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
-        run(&dir, &words).is_err(),
-        "ldr x0 of an address 4 bytes in"
+        lines[0].ends_with(
+            "main.obj : error LNK2048: relocation PAGEOFFSET_12L targeting 'd' (00003004) is \
+             invalid for the instruction (F9400000 at RVA 00001000) at section 0x1 offset 0x0, \
+             due to bad alignment of offset to target (4); expected to be 8 bytes aligned"
+        ),
+        "{lines:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -11565,6 +11747,141 @@ fn links_that_cannot_be_made_are_refused() {
     assert_eq!(
         std::fs::read_to_string(dir.join("out.pdb")).unwrap(),
         "something of the user's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a relocation can't be applied to, as link.exe says it: errors, then
+/// LNK1165; or the first fatal one, alone.
+#[test]
+fn relocations_that_cannot_be_applied_are_link_exes_errors() {
+    let dir = scratch("bad-fixups");
+    let link = |name: &str, object: Vec<u8>| {
+        std::fs::write(dir.join(name), object).unwrap();
+        let lines = output_lines(
+            &dir,
+            &["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/OPT:NOREF", name],
+        );
+        let said = |l: &String| l.split_once(" : ").unwrap().1.to_owned();
+        lines.iter().map(said).collect::<Vec<_>>()
+    };
+    let x64 = |relocations: &[(u32, u32, u16)]| {
+        coff(
+            &[code(&[0xC3; 8], relocations, false)],
+            &[Symbol("f", 0, 1, 0x20, 2)],
+        )
+    };
+    let arm64 = |instruction: u32, kind| {
+        coff_for(
+            0xAA64,
+            &[arm64_code(&[0xD503_201F, instruction], &[(4, 2, kind)])],
+            &[Symbol("f", 0, 1, 0x20, 2)],
+        )
+    };
+    let failed = "fatal error LNK1165: link failed because of fixup errors";
+    assert_eq!(
+        link("type.obj", x64(&[(0, 2, 0x77), (4, 2, 0x78)])),
+        ["fatal error LNK1190: invalid fixup found, type 0x0077"]
+    );
+    assert_eq!(
+        link("past.obj", x64(&[(0, 2, 4), (5, 2, 4)])),
+        [
+            "fatal error LNK1430: invalid or corrupt COFF object; bad relocation in section 0x1 at \
+          offset 0x5"
+        ]
+    );
+    assert_eq!(
+        link("symbol.obj", x64(&[(0, 9, 4)])),
+        ["fatal error LNK1235: corrupt or invalid COFF symbol table"]
+    );
+    // (An `add`'s relocation on a load, an `adrp`'s on a `nop`, and as they
+    // should be.)
+    for (name, instruction, kind, of) in [
+        ("add.obj", 0xB940_0100, 6, "PAGEOFFSET_12A"),
+        ("adrp.obj", 0xD503_201F, 4, "PAGEBASE_REL21"),
+    ] {
+        assert_eq!(
+            link(name, arm64(instruction, kind)),
+            [
+                format!(
+                    "error LNK2040: relocation {of} targeting 'f' (00001000) is invalid for the \
+                     instruction ({instruction:08X}) at section 0x1 offset 0x4"
+                ),
+                failed.to_owned()
+            ]
+        );
+    }
+    assert!(link("good.obj", arm64(0x9000_0008, 4)).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A damaged object is the error link.exe has for what is wrong with it,
+/// and a name or section number that means nothing is never taken.
+#[test]
+fn damaged_objects_are_link_exes_errors() {
+    let dir = scratch("damaged");
+    let good = coff(
+        &[code(&[0xC3; 8], &[(0, 2, 4)], false)],
+        &[
+            Symbol("f", 0, 1, 0x20, 2),
+            Symbol("a_long_name", 1, 1, 0x20, 2),
+        ],
+    );
+    let symbols = u32_at(&good, 8) as usize;
+    let patched = |at: usize, bytes: &[u8]| {
+        let mut o = good.clone();
+        o[at..at + bytes.len()].copy_from_slice(bytes);
+        o
+    };
+    let far = 0x1000_0000u32.to_le_bytes();
+    let table = "fatal error LNK1235: corrupt or invalid COFF symbol table";
+    let cases: Vec<(&str, Vec<u8>, String)> = vec![
+        (
+            "empty",
+            Vec::new(),
+            "LNK1136: invalid or corrupt file".to_owned(),
+        ),
+        (
+            "short",
+            good[..10].to_vec(),
+            "LNK1107: invalid or corrupt file: cannot read at 0xA".to_owned(),
+        ),
+        (
+            "contents",
+            patched(20 + 20, &far),
+            "LNK1107: invalid or corrupt file: cannot read at 0x10000008".to_owned(),
+        ),
+        (
+            "relocations",
+            patched(20 + 24, &far),
+            "LNK1107: invalid or corrupt file: cannot read at 0x1000000A".to_owned(),
+        ),
+        ("symbols", patched(8, &far), table.to_owned()),
+        (
+            "section",
+            patched(symbols + 18 * 2 + 12, &[9, 0]),
+            table.to_owned(),
+        ),
+        (
+            "name",
+            patched(symbols + 18 * 3 + 4, &[0xFF]),
+            table.to_owned(),
+        ),
+        ("section-name", patched(20, b"/999\0"), table.to_owned()),
+    ];
+    for (name, object, said) in cases {
+        let file = format!("{name}.obj");
+        std::fs::write(dir.join(&file), object).unwrap();
+        let lines = output_lines(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY", &file]);
+        assert!(
+            lines.len() == 1 && lines[0].ends_with(&said),
+            "{name}: {lines:?}"
+        );
+    }
+    let missing = output_lines(&dir, &["/DLL", "/NOENTRY", "missing.lib"]);
+    assert!(
+        missing.len() == 1 && missing[0].contains("LNK1181"),
+        "{missing:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

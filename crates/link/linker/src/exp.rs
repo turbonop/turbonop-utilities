@@ -46,11 +46,7 @@ pub struct Inputs<'a> {
 /// The `.exp` object for `dir`.
 pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let exports = &dir.exports;
-    // Exports by their names (what `EXPORTAS` exports as aside): the order
-    // of the strings and of the exports' symbols.
-    let mut by_own_name: Vec<usize> = (0..exports.len()).collect();
-    // (Decorated as their imports' symbols: x86's `@f@8` before `_a@4`.)
-    by_own_name.sort_by_cached_key(|&i| crate::exports::import_symbol(&exports[i]));
+    let by_own_name = by_own_name(exports);
     let internal = |e: &Export| -> String { crate::exports::target(e).to_owned() };
 
     // .edata: the directory, at 0, with no addresses yet.
@@ -147,7 +143,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let relocation_count = relocations.len() + usize::from(overflow);
 
     // .debug$S.
-    let debug = debug_s(dir, x, &by_own_name, &internal);
+    let debug = debug_information(dir, x).section();
     // .drectve.
     let drectve = x
         .directives
@@ -295,24 +291,76 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     out
 }
 
-/// The `.debug$S` section: the symbols subsection, and with a `.def` file
-/// its checksum and its name.
-fn debug_s(
-    dir: &Directory,
-    x: &Inputs<'_>,
-    by_own_name: &[usize],
-    internal: &dyn Fn(&Export) -> String,
-) -> Vec<u8> {
+/// The exports by their names (what `EXPORTAS` exports as aside): the order
+/// of the strings, of the exports' symbols, and of their `S_EXPORT`s.
+fn by_own_name(exports: &[Export]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..exports.len()).collect();
+    // (Decorated as their imports' symbols: x86's `@f@8` before `_a@4`.)
+    order.sort_by_cached_key(|&i| crate::exports::import_symbol(&exports[i]));
+    order
+}
+
+/// The export object's debug information, which is also what the PDB has
+/// of it (its module's).
+pub struct DebugInformation {
+    /// Its symbol records: each one's kind and what follows it.
+    pub symbols: Vec<(u16, Vec<u8>)>,
+    /// The `.def` file's path and its contents' SHA-256, if there is one.
+    pub def: Option<(String, [u8; 32])>,
+}
+
+impl DebugInformation {
+    /// The `.debug$S` section: the symbols subsection, and with a `.def`
+    /// file its checksum and its name.
+    fn section(&self) -> Vec<u8> {
+        let mut symbols = Vec::new();
+        for (kind, body) in &self.symbols {
+            symbols.extend_from_slice(
+                &u16::try_from(body.len() + 2)
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
+            symbols.extend_from_slice(&kind.to_le_bytes());
+            symbols.extend_from_slice(body);
+        }
+        let mut out = 4u32.to_le_bytes().to_vec();
+        // (Each subsection on 4 bytes; nothing after the last.)
+        let subsection = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&crate::n32(body.len()).to_le_bytes());
+            out.extend_from_slice(body);
+        };
+        subsection(&mut out, 0xF1, &symbols);
+        if let Some((path, hash)) = &self.def {
+            // (The name's offset in the strings.)
+            subsection(&mut out, 0xF4, &checksum(1, hash));
+            let mut b = vec![0u8];
+            b.extend_from_slice(path.as_bytes());
+            b.push(0);
+            subsection(&mut out, 0xF3, &b);
+        }
+        out
+    }
+}
+
+/// The checksums' entry of a file whose name is at `name` in the strings
+/// and whose contents' SHA-256 is `hash`.
+pub fn checksum(name: u32, hash: &[u8; 32]) -> Vec<u8> {
+    let mut b = name.to_le_bytes().to_vec();
+    b.push(32);
+    b.push(3); // SHA-256
+    b.extend_from_slice(hash);
+    b.resize(b.len().next_multiple_of(4), 0);
+    b
+}
+
+/// The debug information of the `.exp` object for `dir`.
+pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
     let mut symbols = Vec::new();
-    let mut record = |kind: u16, body: &[u8]| {
-        symbols.extend_from_slice(
-            &u16::try_from(body.len() + 2)
-                .unwrap_or(u16::MAX)
-                .to_le_bytes(),
-        );
-        symbols.extend_from_slice(&kind.to_le_bytes());
-        symbols.extend_from_slice(body);
-    };
+    let mut record = |kind: u16, body: &[u8]| symbols.push((kind, body.to_vec()));
     // S_OBJNAME: signature 0, the .exp's name.
     let mut b = 0u32.to_le_bytes().to_vec();
     b.extend_from_slice(x.path.display().to_string().as_bytes());
@@ -343,9 +391,12 @@ fn debug_s(
     b.push(0);
     record(0x113D, &b);
     // S_EXPORT per export, by name (not EXPORTAS's): ordinal, flags, the symbol.
-    for &i in by_own_name {
+    for i in by_own_name(&dir.exports) {
         let e = &dir.exports[i];
         let mut flags = 0u16;
+        if e.constant {
+            flags |= 1;
+        }
         if e.data {
             flags |= 2;
         }
@@ -366,7 +417,7 @@ fn debug_s(
         let name = if forwarded {
             e.name.clone()
         } else {
-            internal(e)
+            crate::exports::target(e).to_owned()
         };
         let mut b = e.ordinal.unwrap_or(0).to_le_bytes().to_vec();
         b.extend_from_slice(&flags.to_le_bytes());
@@ -374,32 +425,12 @@ fn debug_s(
         b.push(0);
         record(0x1138, &b);
     }
-    let mut out = 4u32.to_le_bytes().to_vec();
-    // (Each subsection on 4 bytes; nothing after the last.)
-    let subsection = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
-        while !out.len().is_multiple_of(4) {
-            out.push(0);
-        }
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&crate::n32(body.len()).to_le_bytes());
-        out.extend_from_slice(body);
-    };
-    subsection(&mut out, 0xF1, &symbols);
-    if let Some((path, contents)) = x.def {
+    let def = x.def.map(|(path, contents)| {
         use sha2::Digest;
-        let hash = sha2::Sha256::digest(contents);
-        let mut b = 1u32.to_le_bytes().to_vec(); // the name's offset in the strings
-        b.push(32);
-        b.push(3); // SHA-256
-        b.extend_from_slice(&hash);
-        while !b.len().is_multiple_of(4) {
-            b.push(0);
-        }
-        subsection(&mut out, 0xF4, &b);
-        let mut b = vec![0u8];
-        b.extend_from_slice(path.display().to_string().as_bytes());
-        b.push(0);
-        subsection(&mut out, 0xF3, &b);
-    }
-    out
+        (
+            path.display().to_string(),
+            sha2::Sha256::digest(contents).into(),
+        )
+    });
+    DebugInformation { symbols, def }
 }

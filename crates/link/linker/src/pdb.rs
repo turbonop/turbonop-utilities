@@ -1040,6 +1040,88 @@ fn objname(link: &mut ModuleStream, name: &[u8]) {
     link.add_record(0x1101, &b); // S_OBJNAME
 }
 
+/// The module of the export object (the `.exp`), which link.exe links into
+/// the image as an object: what the object's own debug information says.
+/// (With `/NOEXP` too, where link.exe's is named for a temporary file.)
+fn export_object_module(
+    r: &Resolved,
+    l: &Layout,
+    names: &mut StringTable,
+) -> (ModuleInfo, Option<ModuleStreamDone>) {
+    let path = crate::link::output_path(&r.config).unwrap_or_default();
+    let name = full_path(
+        &crate::link::export_object_path(&r.config, &path)
+            .display()
+            .to_string(),
+    )
+    .into_bytes();
+    let mut info = ModuleInfo {
+        name: name.clone(),
+        obj: name,
+        first: Contrib::NONE,
+        ..ModuleInfo::default()
+    };
+    let mut stream = ModuleStream::default();
+    if let Some(t) = &l.exports {
+        let debug = crate::link::with_export_object(&r.config, t, &path, |x| {
+            crate::exp::debug_information(&t.directory, x)
+        });
+        for (kind, body) in &debug.symbols {
+            stream.add_record(*kind, body);
+        }
+        if let Some((def, hash)) = &debug.def {
+            let at = names.insert(def.as_bytes());
+            info.files.push(def.as_bytes());
+            stream.add_subsection(sub::CHECKSUMS, &crate::exp::checksum(at, hash));
+        }
+    }
+    info.sym_bytes = stream.sym_bytes();
+    info.c13_bytes = stream.c13_bytes();
+    (info, Some(ModuleStreamDone::Bytes(stream.finish())))
+}
+
+/// An `S_ENVBLOCK`'s strings: each name and its value, then the options
+/// the linker was given (`cmd`), unless they make the record too long.
+fn environment_block(strings: &[(&str, &str)], options: &str) -> Vec<u8> {
+    /// The longest record's contents.
+    const MOST: usize = 0xFFFC;
+    let mut block = vec![0u8];
+    let add = |block: &mut Vec<u8>, name: &str, value: &str| {
+        for text in [name, value] {
+            block.extend_from_slice(text.as_bytes());
+            block.push(0);
+        }
+    };
+    for (name, value) in strings {
+        add(&mut block, name, value);
+    }
+    let without = block.len();
+    if !options.is_empty() {
+        add(&mut block, "cmd", options);
+        if block.len() + 1 > MOST {
+            block.truncate(without);
+        }
+    }
+    block.push(0);
+    block
+}
+
+/// The options among the command line's `words`, as link.exe has them in
+/// the PDB: each after a space, in quotes if it has a space; no inputs.
+/// (`/TURBONOP:` ones, which say how to link and not what, left out.)
+fn options_given(words: &[String]) -> String {
+    let mut out = String::new();
+    for word in words {
+        match crate::args::Arg::parse(word) {
+            crate::args::Arg::Option { name, .. } if name != "turbonop" => {}
+            _ => continue,
+        }
+        let quote = if word.contains(' ') { "\"" } else { "" };
+        out.extend([" ", quote, word.as_str(), quote]);
+    }
+    out
+}
+
 /// The CodeView CPU (CV_CFL_*) for a COFF machine.
 fn codeview_cpu(machine: u16) -> u16 {
     match machine {
@@ -2420,10 +2502,25 @@ pub fn build(
             })
             .collect()
     };
+    // (The export object's module too, where link.exe loads the object: if
+    // the image exports anything.)
+    let mut export_module = None;
     let module_of: Vec<Option<u16>> = {
         let mut next = 0u16;
         let mut ids: Vec<Option<u16>> = vec![None; n];
-        for f in 0..n {
+        let exports = l.exports.is_some()
+            && l.chunks
+                .iter()
+                .any(|c| c.kind == ChunkKind::Exports && c.size != 0);
+        let export_object_at = (r.export_object_at as usize).min(n);
+        for f in 0..=n {
+            if f == export_object_at && exports {
+                export_module = Some(next);
+                next = next.saturating_add(1);
+            }
+            if f == n {
+                break;
+            }
             if keys[f].is_none() {
                 continue;
             }
@@ -2750,6 +2847,10 @@ pub fn build(
             if lead[f] != f {
                 continue;
             }
+            if export_module.is_some_and(|e| usize::from(e) == modules.len()) {
+                modules.push(export_object_module(r, l, &mut names));
+                kept.push(None);
+            }
             // (Its names: made at the start, but for an import's; taken, as
             // they're wanted no more.)
             let (module_name, obj_name) = keys[f]
@@ -2854,6 +2955,10 @@ pub fn build(
     }
     if let Some(w) = module_writer {
         w.finish();
+    }
+    if export_module.is_some_and(|e| usize::from(e) == modules.len()) {
+        modules.push(export_object_module(r, l, &mut names));
+        kept.push(None);
     }
     patches_given_back();
     lap("modules");
@@ -3174,7 +3279,7 @@ pub fn build(
                 ChunkKind::Exports => pieces.push((
                     0,
                     chunk.size,
-                    crate::n16(linker_module),
+                    export_module.unwrap_or(crate::n16(linker_module)),
                     sec.characteristics,
                 )),
                 // (A common: a COMDAT of uninitialized data.)
@@ -3318,8 +3423,8 @@ pub fn build(
     }
 
     lap("  names: contributions");
-    // 7. `* Linker *`: the sections, and their groups (the input sections
-    // of one name, in a row: `.text$mn`).
+    // 7. `* Linker *`: the sections, and their COFF groups, as the image's
+    // own list has them.
     let mut linker = ModuleStream::default();
     {
         objname(&mut linker, b"* Linker *");
@@ -3330,48 +3435,36 @@ pub fn build(
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut e = vec![0u8];
-        for (k, v) in [
-            ("cwd", cwd.as_str()),
-            ("exe", exe.as_str()),
-            ("pdb", &pdb_path.to_string_lossy()),
-        ] {
-            e.extend_from_slice(k.as_bytes());
-            e.push(0);
-            e.extend_from_slice(v.as_bytes());
-            e.push(0);
-        }
-        e.push(0);
-        linker.add_record(0x113D, &e); // S_ENVBLOCK
+        linker.add_record(
+            0x113D, // S_ENVBLOCK
+            &environment_block(
+                &[
+                    ("cwd", &cwd),
+                    ("exe", &exe),
+                    ("pdb", &pdb_path.to_string_lossy()),
+                ],
+                &options_given(&r.config.words),
+            ),
+        );
+        let groups = image.coff_groups_and_empty();
         for (i, sec) in l.sections.iter().enumerate() {
             let seg = u16::try_from(i + 1).unwrap_or(u16::MAX);
             linker.add_record(0x1136, &section_record(seg, sec));
-            let mut groups: Vec<(&[u8], u32, u32, u32)> = Vec::new();
-            for &c in &sec.chunks {
-                let chunk = &l.chunks[c as usize];
-                let ChunkKind::Input(f, s) = chunk.kind else {
+            for &(start, size, name) in &groups {
+                if start < sec.rva || start >= sec.rva + sec.virtual_size {
                     continue;
-                };
-                let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
-                    continue;
-                };
-                let input = &object.sections[s as usize];
-                let end = chunk.rva + chunk.size;
-                match groups.last_mut() {
-                    Some(g) if g.0 == input.name(object) => g.2 = end,
-                    _ => groups.push((
-                        input.name(object),
-                        chunk.rva,
-                        end,
-                        input.characteristics & scn::OUTPUT_MASK,
-                    )),
                 }
-            }
-            for (name, start, end, chars) in groups {
+                let offset = start - sec.rva;
+                // (Its characteristics: its first contribution's.)
+                let first = contribs
+                    .get(contribs.partition_point(|c| (c.section, c.offset) < (seg, offset)))
+                    .filter(|c| c.section == seg && c.offset < offset + size);
+                let characteristics =
+                    first.map_or(sec.characteristics, |c| c.characteristics) & scn::OUTPUT_MASK;
                 let mut b = Vec::new();
-                b.extend_from_slice(&(end - start).to_le_bytes());
-                b.extend_from_slice(&chars.to_le_bytes());
-                b.extend_from_slice(&(start - sec.rva).to_le_bytes());
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&characteristics.to_le_bytes());
+                b.extend_from_slice(&offset.to_le_bytes());
                 b.extend_from_slice(&seg.to_le_bytes());
                 b.extend_from_slice(name);
                 b.push(0);
@@ -4223,8 +4316,6 @@ pub fn build_patch(
     let mut unknown = Vec::new();
     let mut fresh: turbonop_hash::Map<usize, (ModuleInfo, Vec<u8>, Vec<u8>)> =
         turbonop_hash::Map::default();
-    // (Each changed section's size now, by its address; and those whose size
-    // changed: where, the size before and now.)
     // (Each changed section's, by where it was: where it is, its size and
     // characteristics now.)
     // (And each one's contents' CRC: see `data_crcs`; an incremental link
@@ -4233,7 +4324,6 @@ pub fn build_patch(
     // (Added sections' contributions: RVA, size, characteristics, module,
     // CRC.)
     let mut added_contribs: Vec<(u32, u32, u32, u16, u32)> = Vec::new();
-    let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     let mut added_modules = 0usize;
     // (A changed object that shares its module with another, as a full
     // link merges them: the module isn't made of it alone; a full link.)
@@ -4281,9 +4371,6 @@ pub fn build_patch(
                 // (By where it was: a moved one's contribution moves.)
                 let was = patcher.last.places.get(&ids[s]).unwrap_or(p);
                 sizes.insert(was.rva, (p.rva, sec.size, sec.characteristics, crc));
-                if was.rva == p.rva && p.size != sec.size {
-                    resized.push((p.rva, p.size, sec.size));
-                }
             }
         }
         let d = if matches!(types[f], Types::Lost) {
@@ -4479,63 +4566,6 @@ pub fn build_patch(
     for (i, om) in dbi.modules().iter().enumerate() {
         if Some(i) == removed_module {
             continue;
-        }
-        // (`* Linker *`: its COFF groups' sizes, those that end where a
-        // resized contribution ended, now.)
-        if om.name == b"* Linker *"
-            && !resized.is_empty()
-            && let Some(old_stream) = om.stream().and_then(|s| msf.stream(s).ok())
-        {
-            let mut bytes = old_stream.to_vec();
-            let sym_end = (om.header.sym_byte_size.get() as usize).min(bytes.len());
-            let mut at = 4usize;
-            let mut changed_any = false;
-            while at + 4 <= sym_end {
-                let len = usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
-                let kind = u16::from_le_bytes([bytes[at + 2], bytes[at + 3]]);
-                // S_COFFGROUP: its size, characteristics, offset, section.
-                if kind == 0x1137 && at + 18 <= sym_end {
-                    let u32_at =
-                        |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().expect("4"));
-                    let cb = u32_at(at + 4);
-                    let offset = u32_at(at + 12);
-                    let segment = u16::from_le_bytes([bytes[at + 16], bytes[at + 17]]);
-                    let end = section_rva(segment) + offset + cb;
-                    let mut now = cb;
-                    for &(rva, before, after) in &resized {
-                        if rva + before == end {
-                            now = now.wrapping_add(after).wrapping_sub(before);
-                        }
-                    }
-                    if now != cb {
-                        bytes[at + 4..at + 8].copy_from_slice(&now.to_le_bytes());
-                        changed_any = true;
-                    }
-                }
-                at += 2 + len;
-            }
-            if changed_any {
-                let h = om.header;
-                let info = ModuleInfo {
-                    name: om.name.to_vec(),
-                    obj: om.object_name.to_vec(),
-                    stream: None,
-                    sym_bytes: h.sym_byte_size.get(),
-                    c13_bytes: h.c13_byte_size.get(),
-                    files: if kept_files.is_some() {
-                        ModuleFiles::default()
-                    } else {
-                        dbi.module_files(i)
-                            .map(|v| v.into_iter().collect())
-                            .unwrap_or_default()
-                    },
-                    first: Contrib::from(&h.section_contrib),
-                    pdb_path_ni: h.pdb_file_path_name_index.get(),
-                };
-                kept.push(None);
-                modules.push((info, Some(bytes)));
-                continue;
-            }
         }
         if let Some((mut info, stream, g)) = fresh.remove(&i) {
             // (An `Import:` module's is its first thunk's, which a patch, which
@@ -4896,6 +4926,30 @@ fn compressed_map(text: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_options_are_listed_without_the_inputs() {
+        let words = [
+            "/nologo",
+            "a.obj",
+            "/out:b c.dll",
+            "-export:f",
+            "/TURBONOP:threads:1",
+        ];
+        assert_eq!(
+            options_given(&words.map(str::to_owned)),
+            " /nologo \"/out:b c.dll\" -export:f"
+        );
+    }
+
+    #[test]
+    fn options_too_long_for_the_record_are_left_out() {
+        let block = |n: usize| environment_block(&[("pdb", "p")], &"x".repeat(n));
+        assert_eq!(block(2), b"\0pdb\0p\0cmd\0xx\0\0");
+        // (What's around the options: 13 bytes.)
+        assert_eq!(block(0xFFFC - 13).len(), 0xFFFC);
+        assert_eq!(block(0xFFFC - 12), b"\0pdb\0p\0\0");
+    }
 
     /// A library's member's type server is looked for beside the library
     /// (as link.exe finds the Visual C++ libraries'), whatever parentheses

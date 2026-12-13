@@ -66,6 +66,11 @@ pub struct LinkError {
 }
 
 impl LinkError {
+    /// Whether link.exe stops at it: an error from LNK1000 to LNK1999.
+    pub fn is_fatal(&self) -> bool {
+        !self.warning && (1000..2000).contains(&self.code)
+    }
+
     pub(crate) fn error(code: u32, message: String) -> LinkError {
         LinkError {
             code,
@@ -302,6 +307,9 @@ pub enum Synthetic {
     /// A value the link fills in (the `/GUARD` tables and counts, zero
     /// when they are absent).
     Zero,
+    /// `__guard_flags` without `/GUARD:CF`, where an object was compiled for
+    /// it: "instrumented" (0x100).
+    Instrumented,
     /// `__volatile_metadata`: the volatile metadata link.exe adds (x64).
     VolatileMetadata,
     /// One of `/GUARD:CF`'s tables, counts, or its flags.
@@ -492,6 +500,9 @@ pub struct Resolved {
     /// loaded after code generation (the files before it, the generated
     /// object aside, were loaded before).
     pub ltcg_join: u32,
+    /// Where link.exe loads the export object: before this one of `files`,
+    /// the first loaded after the exports were looked up.
+    pub export_object_at: u32,
     /// For each of the generated object's symbol records, the `/GL` object
     /// its definition came from: its name in the link and whether it was a
     /// library's member.
@@ -583,6 +594,27 @@ pub(crate) fn member_bytes(
         .ok_or_else(|| LinkError::error(1136, format!("no member at offset {at:#x}")).about(&path))
 }
 
+/// `LIB`'s directories.
+pub(crate) fn library_directories() -> Vec<PathBuf> {
+    std::env::var_os("LIB")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default()
+}
+
+/// The file the command line's input `path` is: as named, or else where
+/// libraries are looked for (`kernel32.lib`), in each `/LIBPATH` and then in
+/// `LIB`'s directories. As named if there is none.
+pub(crate) fn find_input(path: &str, lib_paths: &[PathBuf], lib_env: &[PathBuf]) -> PathBuf {
+    let named = PathBuf::from(path);
+    if named.is_file() || named.is_absolute() {
+        return named;
+    }
+    (lib_paths.iter().chain(lib_env))
+        .map(|directory| directory.join(path))
+        .find(|p| p.is_file())
+        .unwrap_or(named)
+}
+
 /// What a file holds, by its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -610,10 +642,8 @@ pub fn identify(data: &[u8]) -> InputKind {
         InputKind::Ltcg
     } else if data.len() >= 32 && data[..8] == [0, 0, 0, 0, 0x20, 0, 0, 0] {
         InputKind::Resources
-    } else if data.len() >= 20 {
-        InputKind::Object
     } else {
-        InputKind::Unknown
+        InputKind::Object
     }
 }
 
@@ -684,6 +714,8 @@ struct Linker {
     ltcg_objects: Vec<IlPlace>,
     /// Where the generated object joined the link (see [`Resolved`]).
     ltcg_join: u32,
+    /// Where the export object would be among the files (see [`Resolved`]).
+    export_object_at: u32,
     /// The generated object's symbols' objects (see [`Resolved`]).
     ltcg_origins: Vec<Option<(String, bool)>>,
     /// The generated object's address-taken sections (see [`Resolved`]).
@@ -1335,25 +1367,21 @@ impl Linker {
         else {
             return;
         };
-        let mut dropped = vec![section];
-        while let Some(d) = dropped.pop() {
-            if !std::mem::replace(&mut kept[d as usize], false) {
-                continue;
-            }
-            for (s, other) in object.sections.iter().enumerate() {
-                if matches!(other.comdat, Some(Selection::Associative(p)) if p == d) {
-                    dropped.push(crate::n32(s));
-                }
+        // (Each associated section comes after its parent: LNK1243.)
+        kept[section as usize] = false;
+        for (s, other) in object.sections.iter().enumerate().skip(section as usize) {
+            if let Some(Selection::Associative(parent)) = other.comdat
+                && parent >= section
+                && !kept[parent as usize]
+            {
+                kept[s] = false;
             }
         }
     }
 
     fn duplicate(&mut self, g: u32, file: &str) {
         // (link.exe has stopped at a fatal error.)
-        if let Some(e) = self.errors.last()
-            && !e.warning
-            && (1000..2000).contains(&e.code)
-        {
+        if self.errors.last().is_some_and(LinkError::is_fatal) {
             return;
         }
         let name = shown_symbol(&String::from_utf8_lossy(self.globals[g as usize].name));
@@ -1714,7 +1742,9 @@ impl Linker {
         };
         let stand_in = ltcg
             .open(&self.config, place, &file, offset, data)
-            .and_then(|b| Object::parse(b).map_err(|e| format!("{name}: its stand-in: {}", e.why)));
+            .and_then(|b| {
+                Object::parse(b).map_err(|e| format!("{name}: its stand-in: {}", e.message))
+            });
         match stand_in {
             Ok(object) => {
                 if self.stand_ins.is_empty() && !self.config.ltcg {
@@ -1756,7 +1786,7 @@ impl Linker {
             Object::parse(code.coff).map(|o| (o, code)).map_err(|e| {
                 vec![LinkError::error(
                     1257,
-                    format!("the generated code: {}", e.why),
+                    format!("the generated code: {}", e.message),
                 )]
             })
         }) {
@@ -2289,11 +2319,13 @@ impl Linker {
     }
 
     /// Makes the aliases that lead back to themselves undefined, as link.exe
-    /// reports them: every alias left ends at something else.
-    fn end_alias_cycles(&mut self) {
+    /// reports them: every alias left ends at something else. Returns what
+    /// those left are aliases of.
+    fn end_alias_cycles(&mut self) -> Set<u32> {
+        let aliases = globals_where(&self.globals, |_, g| matches!(g.def, Def::Alias(_)));
         // (The aliases known to end.)
         let mut ends: Set<u32> = Set::default();
-        for start in 0..crate::n32(self.globals.len()) {
+        for &start in &aliases {
             let mut path = Vec::new();
             let mut g = start;
             while let Def::Alias(target) = self.globals[g as usize].def {
@@ -2311,6 +2343,13 @@ impl Linker {
             }
             ends.extend(path);
         }
+        aliases
+            .iter()
+            .filter_map(|&g| match self.globals[g as usize].def {
+                Def::Alias(target) => Some(target),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Weak externals take their defaults; `/ALTERNATENAME`s their
@@ -2742,16 +2781,11 @@ fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, LinkError> {
         InputKind::Import => ImportObject::parse(data)
             .map(LoadedKind::Import)
             .map_err(|e| corrupt(format!("invalid import object: {e}"))),
-        InputKind::Object => Object::parse(data).map(LoadedKind::Object).map_err(|e| {
-            let message = match e.code {
-                1328 => e.why,
-                _ if e.why.is_empty() => "invalid or corrupt file".to_owned(),
-                _ => format!("invalid or corrupt file: {}", e.why),
-            };
-            LinkError::error(e.code, message).about(name)
-        }),
+        InputKind::Object => Object::parse(data)
+            .map(LoadedKind::Object)
+            .map_err(|e| LinkError::error(e.code, e.message).about(name)),
         InputKind::Ltcg => Ok(LoadedKind::Il { data, path: None }),
-        _ => Err(corrupt(format!("{name}: not an object"))),
+        _ => Err(corrupt("invalid or corrupt file".to_owned())),
     }
 }
 
@@ -2774,9 +2808,7 @@ fn with_lib(name: &str) -> String {
 /// Whether `errors` has a fatal one (link.exe's LNK1xxx), at which the link
 /// ends: nothing after the first of them is said.
 fn end_at_fatal(errors: &mut Vec<LinkError>) -> bool {
-    let first = errors
-        .iter()
-        .position(|e| !e.warning && (1000..2000).contains(&e.code));
+    let first = errors.iter().position(LinkError::is_fatal);
     if let Some(at) = first {
         errors.truncate(at + 1);
     }
@@ -2824,9 +2856,7 @@ pub fn resolve_with(
     ltcg: Option<Box<dyn Ltcg>>,
     errors: &mut Vec<LinkError>,
 ) -> Option<Resolved> {
-    let lib_env = std::env::var_os("LIB")
-        .map(|v| std::env::split_paths(&v).collect())
-        .unwrap_or_default();
+    let lib_env = library_directories();
     let mut l = Linker {
         config,
         directives: crate::directives::Directives::default(),
@@ -2859,6 +2889,7 @@ pub fn resolve_with(
         generated: false,
         ltcg_objects: Vec::new(),
         ltcg_join: 0,
+        export_object_at: 0,
         ltcg_origins: Vec::new(),
         ltcg_address_taken: Vec::new(),
         t_index: std::time::Duration::ZERO,
@@ -2884,22 +2915,10 @@ pub fn resolve_with(
     let mut lap = std::time::Instant::now();
     // The command line's inputs: objects are read in parallel, then added
     // in order; libraries are searched later, in their order.
-    // A file not found as named is looked for as libraries are (in each
-    // /LIBPATH, then in LIB's directories): `kernel32.lib`.
     let inputs = l.config.inputs.clone();
     let (lib_paths, lib_env) = (&l.config.lib_paths, &l.lib_env);
     let read = turbonop_par::map_balanced(&inputs, 1, |path| {
-        let mut p = PathBuf::from(path);
-        if !p.is_file()
-            && p.is_relative()
-            && let Some(found) = lib_paths
-                .iter()
-                .chain(lib_env)
-                .map(|d| d.join(path))
-                .find(|c| c.is_file())
-        {
-            p = found;
-        }
+        let p = find_input(path, lib_paths, lib_env);
         let data = map(&p)
             .map_err(|_| LinkError::error(1181, format!("cannot open input file '{path}'")))?;
         let opened = p.clone();
@@ -3180,7 +3199,7 @@ pub fn resolve_with(
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
         && crate::guard::instrumented(&l.config, &l.files)
     {
-        l.globals[g as usize].def = Def::Absolute(0x100);
+        l.globals[g as usize].def = Def::Synthetic(Synthetic::Instrumented);
     }
     times.push(("  library search", lap.elapsed()));
     times.push(("    of which: indexes", l.t_index));
@@ -3202,12 +3221,15 @@ pub fn resolve_with(
     // at `x` (a pointer it adds), with a warning (LNK4217 if a function
     // refers to it, LNK4286 if not). (An `x` that is a weak external no
     // one else refers to takes its default for this.)
+    let undefined = |l: &Linker| {
+        globals_where(&l.globals, |_, g| {
+            g.def == Def::Undefined && g.referenced_by != NONE
+        })
+    };
+    let mut still_undefined = undefined(&l);
     let mut wanted_weak = false;
-    for g in 0..l.globals.len() {
-        let global = &l.globals[g];
-        if global.def != Def::Undefined || global.referenced_by == NONE {
-            continue;
-        }
+    for &g in &still_undefined {
+        let global = &l.globals[g as usize];
         let by = global.referenced_by;
         if let Some(x) = global.name.strip_prefix(b"__imp_")
             && let Some(t) = l.names.get(x)
@@ -3221,12 +3243,10 @@ pub fn resolve_with(
     }
     if wanted_weak {
         l.resolve_aliases();
+        still_undefined = undefined(&l);
     }
-    for g in 0..l.globals.len() {
-        let global = &l.globals[g];
-        if global.def != Def::Undefined || global.referenced_by == NONE {
-            continue;
-        }
+    for g in still_undefined {
+        let global = &l.globals[g as usize];
         let Some(x) = global.name.strip_prefix(b"__imp_") else {
             continue;
         };
@@ -3245,7 +3265,7 @@ pub fn resolve_with(
             continue;
         }
         let by = global.referenced_by;
-        l.globals[g].def = Def::LocalImport(t);
+        l.globals[g as usize].def = Def::LocalImport(t);
         let definer = match l.globals[d as usize].def {
             Def::Section { file, .. } | Def::Common { file, .. } => {
                 l.files.get(file as usize).map(|f| shown_name(&f.name))
@@ -3260,7 +3280,7 @@ pub fn resolve_with(
         let user = shown_name(&user_name);
         let x = String::from_utf8_lossy(x).into_owned();
         let defined = definer.map_or_else(String::new, |d| format!(" defined in '{d}'"));
-        let warning = match referring_function(&l, by, crate::n32(g)) {
+        let warning = match referring_function(&l, by, g) {
             Some(f) => LinkError::warning(
                 4217,
                 format!("symbol '{x}'{defined} is imported by '{user}' in function '{f}'"),
@@ -3309,7 +3329,7 @@ pub fn resolve_with(
     // symbol is unresolved (below), LNK4216 for an export named for the
     // entry point.
     for e in std::mem::take(&mut l.config.export_messages) {
-        let fatal = !e.warning && (1000..2000).contains(&e.code);
+        let fatal = e.is_fatal();
         l.errors.push(e);
         if fatal {
             errors.append(&mut l.errors);
@@ -3350,19 +3370,10 @@ pub fn resolve_with(
         }
     }
 
-    l.end_alias_cycles();
-
     // What is still undefined (an /ALTERNATENAME's target only while
     // something is still its alias: its source may have been defined by a
     // library since).
-    let alias_targets: Set<u32> = l
-        .globals
-        .iter()
-        .filter_map(|g| match g.def {
-            Def::Alias(t) => Some(t),
-            _ => None,
-        })
-        .collect();
+    let alias_targets = l.end_alias_cycles();
     let mut forced = l.forced;
     let mut unresolved = Vec::new();
     // (Where each export came from, by its symbol: an option's or the
@@ -3443,46 +3454,38 @@ pub fn resolve_with(
         .as_ref()
         .and_then(|o| o.file_stem())
         .map(|s| format!("{}.exp", s.to_string_lossy()));
-    let reported = |i: usize, g: &Global| {
-        !(g.alias_only && !alias_targets.contains(&crate::n32(i)))
-            && g.def == Def::Undefined
+    let reported = globals_where(&l.globals, |i, g| {
+        g.def == Def::Undefined
             && g.referenced_by != NONE
             && !g.optional
-    };
+            && !(g.alias_only && !alias_targets.contains(&i))
+    });
     // (Each other object that refers to an unresolved symbol, in the
     // objects' order: LNK2001 about it, after the symbol's first line, as
     // link.exe's. Found in one pass, only when something is unresolved.)
     // (What the command line wants first, in its order: each object that
     // refers to it LNK2001, or the link if none does; then the rest.)
     let wanted: Set<u32> = l.command_line_wants.iter().copied().collect();
-    let order: Vec<usize> = l
-        .command_line_wants
-        .iter()
-        .map(|&g| g as usize)
-        .chain((0..l.globals.len()).filter(|&i| !wanted.contains(&crate::n32(i))))
+    let is_reported: Set<u32> = reported.iter().copied().collect();
+    let order: Vec<u32> = (l.command_line_wants.iter().copied())
+        .filter(|g| is_reported.contains(g))
+        .chain(reported.iter().copied().filter(|g| !wanted.contains(g)))
         .collect();
     // (Each symbol's hint, after its lines.)
     let hints = hints::Hints::of(
         &l,
-        l.globals
-            .iter()
-            .enumerate()
-            .filter(|&(i, g)| reported(i, g))
-            .map(|(_, g)| g.name)
+        (reported.iter().map(|&g| l.globals[g as usize].name))
             .chain(late.iter().map(|symbol| symbol.as_bytes())),
     );
     let mut hint_lines = 0;
     let mut also: Map<u32, Vec<u32>> = Map::default();
     // (Those lines: LNK1120 counts symbols.)
     let mut also_lines = 0;
-    if l.globals.iter().enumerate().any(|(i, g)| reported(i, g)) {
+    if !reported.is_empty() {
         for (k, f) in l.files.iter().enumerate() {
             if let FileKind::Object { globals, .. } = &f.kind {
                 for &i in globals {
-                    if i != NONE
-                        && l.globals
-                            .get(i as usize)
-                            .is_some_and(|g| reported(i as usize, g))
+                    if is_reported.contains(&i)
                         && (wanted.contains(&i)
                             || l.globals[i as usize].referenced_by != crate::n32(k))
                     {
@@ -3496,93 +3499,89 @@ pub fn resolve_with(
         }
     }
     for i in order {
-        let g = &l.globals[i];
-        if reported(i, g) {
-            let symbol = shown_symbol(&String::from_utf8_lossy(g.name));
-            // LNK2019 if a function refers to it (named as link.exe names
-            // it), LNK2001 if not; about the file that refers to it, or
-            // the link (an /INCLUDE, the entry point).
-            let (code, message) = match referring_function(&l, g.referenced_by, crate::n32(i)) {
-                Some(f) => (
-                    2019,
-                    format!("unresolved external symbol {symbol} referenced in function {f}"),
-                ),
-                None => (2001, format!("unresolved external symbol {symbol}")),
-            };
-            // (With /FORCE, reported and linked to the image base, as
-            // link.exe does: not fatal.)
-            let mut e = if l.config.force_unresolved {
-                forced = true;
-                LinkError::warning(code, message)
-            } else {
-                LinkError::error(code, message)
-            };
-            let mut hint = |unresolved: &mut Vec<LinkError>| {
-                let hint = hints.lines(g.name);
-                hint_lines += hint.len();
-                unresolved.extend(hint);
-            };
-            match export_from.get(g.name).copied() {
-                // (Said above.)
-                Some(ExportFrom::Options | ExportFrom::Def)
-                    if !l.config.force_unresolved
-                        || late.iter().any(|s| s.as_bytes() == g.name) =>
-                {
-                    continue;
-                }
-                Some(ExportFrom::Directive) => {
-                    e.source.clone_from(&exp_name);
-                    unresolved.push(e);
-                    hint(&mut unresolved);
-                    continue;
-                }
-                _ => {}
+        let g = &l.globals[i as usize];
+        let symbol = shown_symbol(&String::from_utf8_lossy(g.name));
+        // LNK2019 if a function refers to it (named as link.exe names
+        // it), LNK2001 if not; about the file that refers to it, or
+        // the link (an /INCLUDE, the entry point).
+        let (code, message) = match referring_function(&l, g.referenced_by, i) {
+            Some(f) => (
+                2019,
+                format!("unresolved external symbol {symbol} referenced in function {f}"),
+            ),
+            None => (2001, format!("unresolved external symbol {symbol}")),
+        };
+        // (With /FORCE, reported and linked to the image base, as
+        // link.exe does: not fatal.)
+        let mut e = if l.config.force_unresolved {
+            forced = true;
+            LinkError::warning(code, message)
+        } else {
+            LinkError::error(code, message)
+        };
+        let mut hint = |unresolved: &mut Vec<LinkError>| {
+            let hint = hints.lines(g.name);
+            hint_lines += hint.len();
+            unresolved.extend(hint);
+        };
+        match export_from.get(g.name).copied() {
+            // (Said above.)
+            Some(ExportFrom::Options | ExportFrom::Def)
+                if !l.config.force_unresolved || late.iter().any(|s| s.as_bytes() == g.name) =>
+            {
+                continue;
             }
-            let i = crate::n32(i);
-            let lnk2001 = || {
-                let message = format!("unresolved external symbol {symbol}");
-                if l.config.force_unresolved {
-                    LinkError::warning(2001, message)
-                } else {
-                    LinkError::error(2001, message)
-                }
-            };
-            let referrers = also.get(&i).map_or(&[][..], Vec::as_slice);
-            if wanted.contains(&i) {
-                // (What the command line wants: each object's line, or, if
-                // none refers to it, the object's whose directive wants it,
-                // or the link's.)
-                if g.name.starts_with(PRECOMPILED_HEADER) {
-                    unresolved.push(precompiled_not_linked(&l, g.name));
-                } else if referrers.is_empty() {
-                    unresolved.push(match l.files.get(g.referenced_by as usize) {
-                        Some(object) => lnk2001().about(&object.name),
-                        None => lnk2001(),
-                    });
-                } else {
-                    for &k in referrers {
-                        unresolved.push(lnk2001().about(&l.files[k as usize].name));
-                    }
-                    also_lines += referrers.len() - 1;
-                }
+            Some(ExportFrom::Directive) => {
+                e.source.clone_from(&exp_name);
+                unresolved.push(e);
                 hint(&mut unresolved);
                 continue;
             }
-            if let Some(f) = l.files.get(g.referenced_by as usize)
-                && match &f.kind {
-                    FileKind::Object { globals, .. } => globals.contains(&i),
-                    FileKind::Import { .. } => true,
-                }
-            {
-                e = e.about(&f.name);
+            _ => {}
+        }
+        let lnk2001 = || {
+            let message = format!("unresolved external symbol {symbol}");
+            if l.config.force_unresolved {
+                LinkError::warning(2001, message)
+            } else {
+                LinkError::error(2001, message)
             }
-            unresolved.push(e);
-            for &k in referrers {
-                unresolved.push(lnk2001().about(&l.files[k as usize].name));
-                also_lines += 1;
+        };
+        let referrers = also.get(&i).map_or(&[][..], Vec::as_slice);
+        if wanted.contains(&i) {
+            // (What the command line wants: each object's line, or, if
+            // none refers to it, the object's whose directive wants it,
+            // or the link's.)
+            if g.name.starts_with(PRECOMPILED_HEADER) {
+                unresolved.push(precompiled_not_linked(&l, g.name));
+            } else if referrers.is_empty() {
+                unresolved.push(match l.files.get(g.referenced_by as usize) {
+                    Some(object) => lnk2001().about(&object.name),
+                    None => lnk2001(),
+                });
+            } else {
+                for &k in referrers {
+                    unresolved.push(lnk2001().about(&l.files[k as usize].name));
+                }
+                also_lines += referrers.len() - 1;
             }
             hint(&mut unresolved);
+            continue;
         }
+        if let Some(f) = l.files.get(g.referenced_by as usize)
+            && match &f.kind {
+                FileKind::Object { globals, .. } => globals.contains(&i),
+                FileKind::Import { .. } => true,
+            }
+        {
+            e = e.about(&f.name);
+        }
+        unresolved.push(e);
+        for &k in referrers {
+            unresolved.push(lnk2001().about(&l.files[k as usize].name));
+            also_lines += 1;
+        }
+        hint(&mut unresolved);
     }
     // (The exports' first, alone: the link ends there.)
     if !early.is_empty() {
@@ -3791,6 +3790,7 @@ pub fn resolve_with(
         ltcg: l.generated,
         ltcg_objects: std::mem::take(&mut l.ltcg_objects),
         ltcg_join: l.ltcg_join,
+        export_object_at: l.export_object_at,
         ltcg_origins: std::mem::take(&mut l.ltcg_origins),
         ltcg_address_taken: std::mem::take(&mut l.ltcg_address_taken),
         library_order,
@@ -3985,6 +3985,23 @@ pub fn undecorated(name: &[u8], x86: bool) -> &[u8] {
         _ => name,
     };
     rest.split(|&b| b == b'@').next().unwrap_or(rest)
+}
+
+/// The globals `is` holds for, in order: found by every thread, for the
+/// passes over all of a large link's.
+fn globals_where(globals: &[Global], is: impl Fn(u32, &Global) -> bool + Sync) -> Vec<u32> {
+    const PIECE: usize = 1 << 14;
+    turbonop_par::map_range(globals.len().div_ceil(PIECE), 1, |piece| {
+        let start = piece * PIECE;
+        globals[start..]
+            .iter()
+            .take(PIECE)
+            .zip(crate::n32(start)..)
+            .filter(|&(g, i)| is(i, g))
+            .map(|(_, i)| i)
+            .collect::<Vec<u32>>()
+    })
+    .concat()
 }
 
 /// A symbol as link.exe's messages name it: a C++ (Microsoft-decorated)

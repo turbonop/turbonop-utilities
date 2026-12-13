@@ -75,8 +75,13 @@ pub enum ImageProblem {
     ContributionOutside,
     /// Two section contributions overlap.
     ContributionsOverlap,
-    /// A FIXUP record's type has no mapping.
-    FixupType(u16),
+    /// A FIXUP record's type has no mapping, or none an image holds.
+    FixupType {
+        /// The image's machine (to name the type).
+        machine: Machine,
+        /// The type.
+        kind: u16,
+    },
     /// A FIXUP record's site isn't in any piece, or its field runs past
     /// its piece.
     SiteOutside,
@@ -154,7 +159,7 @@ impl fmt::Display for RaiseError {
             RaiseError::Unsupported(u) => match u {
                 Unsupported::Machine(m) => write!(
                     f,
-                    "machine {:#06x}: only x64 images are raised (ARM64 comes in 8.6.4, x86 in 8.6.6)",
+                    "machine {:#06x}: only x64 and ARM64 images are raised (x86 comes in 8.6.6)",
                     m.0
                 ),
                 Unsupported::DebugMachine(m) => {
@@ -187,7 +192,7 @@ impl fmt::Display for RaiseError {
                         "a section contribution lies outside its section"
                     }
                     ImageProblem::ContributionsOverlap => "two section contributions overlap",
-                    ImageProblem::FixupType(_) => "a FIXUP record's type has no mapping",
+                    ImageProblem::FixupType { .. } => "a FIXUP record's type has no mapping",
                     ImageProblem::SiteOutside => "a FIXUP record's field isn't inside one piece",
                     ImageProblem::SiteUninitialized => {
                         "a FIXUP record's site has no bytes in the file"
@@ -219,8 +224,8 @@ impl fmt::Display for RaiseError {
                     ImageProblem::DirectoryOutside => "a data directory points where no piece is",
                     ImageProblem::SortedTable => "a sorted table's entries don't fill its piece",
                 })?;
-                if let ImageProblem::FixupType(kind) = problem {
-                    match turbonop_coff::relocation::name(Machine::AMD64, *kind) {
+                if let ImageProblem::FixupType { machine, kind } = problem {
+                    match turbonop_coff::relocation::name(*machine, *kind) {
                         Some(name) => write!(f, " ({name})")?,
                         None => write!(f, " (type {kind:#x})")?,
                     }

@@ -39,6 +39,13 @@ pub struct Moved {
 /// code piece (as pieces of their own).
 pub fn spread<'data>(module: &Module<'data>, padding: u32) -> Module<'data> {
     let mut out = module.clone();
+    // (Code's fill, and a padding that keeps ARM64's instructions on 4
+    // bytes.)
+    let (fill, padding) = if module.machine() == turbonop_coff::Machine::ARM64 {
+        (0, padding.next_multiple_of(4))
+    } else {
+        (0xCC, padding)
+    };
     out.sections.clear();
     let mut index = Vec::with_capacity(module.sections.len());
     for s in &module.sections {
@@ -51,7 +58,7 @@ pub fn spread<'data>(module: &Module<'data>, padding: u32) -> Module<'data> {
                 alignment: 1,
                 flags: 0,
                 contents: Contents::Data(turbonop_isa_code::Data {
-                    bytes: vec![0xCC; padding as usize],
+                    bytes: vec![fill; padding as usize],
                     references: Vec::new(),
                     labels: Vec::new(),
                 }),
@@ -125,8 +132,28 @@ pub fn check(data: &[u8], debug: &Debug<'_>, padding: u32) -> Result<Moved, Stri
         Some((u16::try_from(k).ok()?, rva - new_sections[k - 1]))
     };
 
+    // ARM64's range-extension thunks, which lowering makes again: the
+    // records at an old thunk's instructions dropped, and a branch to one
+    // taken as to where the thunk goes (as turbonop-link records it).
+    let inside = |old: u32| -> bool {
+        let k = moves.partition_point(|m| m.0 <= old);
+        k > 0 && old - moves[k - 1].0 < moves[k - 1].1
+    };
+    let mut original = debug.fixups.clone().ok_or("no FIXUP stream")?;
+    original.retain(|f| {
+        inside(f.site) || thunk_at(&old_file, thunk_start(&old_file, f.site)).is_none()
+    });
+    for f in &mut original {
+        if is_branch(f.kind)
+            && !inside(f.target)
+            && let Some(to) = thunk_at(&old_file, f.target)
+        {
+            f.target = to;
+        }
+    }
     // What the PDB would say of the moved image.
     let mut moved = debug.clone();
+    moved.fixups = Some(original.clone());
     let fixups = moved.fixups.as_mut().ok_or("no FIXUP stream")?;
     for f in fixups.iter_mut() {
         f.site = map(f.site).ok_or_else(|| format!("site {:#x} in no piece", f.site))?;
@@ -170,43 +197,32 @@ pub fn check(data: &[u8], debug: &Debug<'_>, padding: u32) -> Result<Moved, Stri
     let again = pe::raise(&new, &moved).map_err(|e| format!("the moved image raised: {e}"))?;
 
     // Every FIXUP record: the same addend.
-    let map_rel = turbonop_raise::relocation::coff(turbonop_coff::Machine::AMD64).unwrap();
+    let machine = turbonop_coff::Machine(old_file.file_header().machine.get());
+    let map_rel = turbonop_raise::relocation::coff(machine).unwrap();
     let old_base = old_file.optional_header().image_base().get();
     let new_base = new_file.optional_header().image_base().get();
     let mut fields: Vec<(u32, u32)> = Vec::new(); // (old site, width)
-    let original = debug.fixups.as_ref().unwrap();
-    for (f, g) in original.iter().zip(moved.fixups.as_ref().unwrap()) {
+    let original = &original;
+    let old_addends = addends(&old_file, original, map_rel, old_base)?;
+    let new_addends = addends(&new_file, moved.fixups.as_ref().unwrap(), map_rel, new_base)?;
+    for ((f, g), (a, b)) in original
+        .iter()
+        .zip(moved.fixups.as_ref().unwrap())
+        .zip(old_addends.iter().zip(&new_addends))
+    {
         let m = map_rel
             .mapping(f.kind)
             .ok_or("a FIXUP type with no mapping")?;
-        let width = m.addend.width();
-        fields.push((f.site, width));
-        let read = |file: &ImageFile<'_>, site: u32| -> Option<i64> {
-            m.addend.read(file.bytes_at_rva(Rva(site), width).ok()?)
-        };
-        let (Some(a), Some(b)) = (read(&old_file, f.site), read(&new_file, g.site)) else {
-            continue; // (Zero-fill.)
-        };
-        let addend = |value: i64, site: u32, target: u32, base: u64| -> i64 {
-            let target = i64::from(target);
-            let expected = match (m.relation, m.after) {
-                (turbonop_isa::Relation::Address, Some(after)) => {
-                    target - (i64::from(site) + i64::from(width) + i64::from(after))
-                }
-                (turbonop_isa::Relation::Address, None) => base as i64 + target,
-                _ => target,
-            };
-            let shift = 64 - 8 * width.min(8);
-            let d = value.wrapping_sub(expected);
-            if shift == 0 { d } else { (d << shift) >> shift }
-        };
+        fields.push((f.site, m.addend.width()));
         if matches!(
             m.relation,
             turbonop_isa::Relation::SectionRelative | turbonop_isa::Relation::SectionIndex
         ) {
             continue; // (Checked by raising again.)
         }
-        if addend(a, f.site, f.target, old_base) != addend(b, g.site, g.target, new_base) {
+        if let (Some(a), Some(b)) = (a, b)
+            && a != b
+        {
             return Err(format!(
                 "the field at {:#x} (now {:#x}) holds another addend",
                 f.site, g.site
@@ -310,9 +326,20 @@ pub fn check(data: &[u8], debug: &Debug<'_>, padding: u32) -> Result<Moved, Stri
         {
             continue;
         }
-        let moved_end = map(a_at + a.size.get() - 1).map(|e| e + 1);
+        // (Its end: its last byte in a piece, and the padding after that
+        // which its size counts, such as the export directory's to 4
+        // bytes.)
+        let last = a_at + a.size.get() - 1;
+        let moved_end = (0..16)
+            .take_while(|&k| k < a.size.get())
+            .find_map(|k| map(last - k).map(|e| e + k + 1));
         if map(a_at) != Some(b_at) || moved_end != Some(b_at + b.size.get()) {
-            return Err(format!("data directory {i} didn't move with what it holds"));
+            return Err(format!(
+                "data directory {i} didn't move with what it holds: {a_at:#x}+{:#x} moved to {:x?}..{moved_end:x?}, but is {b_at:#x}+{:#x}",
+                a.size.get(),
+                map(a_at),
+                b.size.get()
+            ));
         }
     }
     Ok(Moved {
@@ -320,4 +347,136 @@ pub fn check(data: &[u8], debug: &Debug<'_>, padding: u32) -> Result<Moved, Stri
         references: original.len(),
         image: new,
     })
+}
+
+/// Each FIXUP record's addend, as `file`'s bytes give it (`None` where
+/// the file holds none of the field: zero-fill). A field that holds part
+/// of what it points at (ARM64's `ADRP` and its 12-bit offset) gives it
+/// with its pair (the low part after it, of the same target, whose base
+/// register the `ADRP` sets); a low part alone, its offset in the page.
+fn addends(
+    file: &ImageFile<'_>,
+    fixups: &[turbonop_pdb::fixup::Fixup],
+    map: &turbonop_raise::relocation::RelocationMap,
+    base: u64,
+) -> Result<Vec<Option<i64>>, String> {
+    use turbonop_isa::{Part, Relation};
+    use turbonop_raise::relocation::Addend;
+    let mut order: Vec<usize> = (0..fixups.len()).collect();
+    order.sort_by_key(|&k| fixups[k].site);
+    let mut out = vec![None; fixups.len()];
+    let word = |site: u32| -> Option<u32> {
+        let b = file.bytes_at_rva(Rva(site), 4).ok()?;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    };
+    // The low parts first.
+    for &k in &order {
+        let f = &fixups[k];
+        let m = map.mapping(f.kind).ok_or("a FIXUP type with no mapping")?;
+        let width = m.addend.width();
+        let Some(value) = file
+            .bytes_at_rva(Rva(f.site), width)
+            .ok()
+            .and_then(|b| m.addend.read(b))
+        else {
+            continue;
+        };
+        let (target, site) = (i64::from(f.target), i64::from(f.site));
+        out[k] = match (m.relation, m.part, m.addend) {
+            (Relation::Address, Part::Whole, Addend::Little(w)) => {
+                let expected = match m.after {
+                    Some(after) => target - (site + i64::from(w) + i64::from(after)),
+                    None => base.cast_signed() + target,
+                };
+                let shift = 64 - 8 * u32::from(w).min(8);
+                let d = value.wrapping_sub(expected);
+                Some(if shift == 0 { d } else { (d << shift) >> shift })
+            }
+            // (A branch to a thunk: to where the thunk goes.)
+            (Relation::Address, Part::Whole, _) if is_branch(f.kind) => {
+                let to = site + value;
+                let to = u32::try_from(to)
+                    .ok()
+                    .and_then(|t| thunk_at(file, t))
+                    .map_or(to, i64::from);
+                Some(to - target)
+            }
+            (Relation::Address, Part::Whole, _) => Some(value - (target - site)),
+            (Relation::Address, Part::PageOffset, _) => Some((value - target).rem_euclid(0x1000)),
+            (Relation::Address, Part::Page, _) => None,
+            (_, _, Addend::Little(w)) => {
+                let shift = 64 - 8 * u32::from(w).min(8);
+                let d = value.wrapping_sub(target);
+                Some(if shift == 0 { d } else { (d << shift) >> shift })
+            }
+            _ => Some(value),
+        };
+    }
+    // Then each page, with its pair.
+    for (i, &k) in order.iter().enumerate() {
+        let f = &fixups[k];
+        let m = map.mapping(f.kind).ok_or("a FIXUP type with no mapping")?;
+        if m.part != Part::Page {
+            continue;
+        }
+        let (Some(w), Some(value)) = (
+            word(f.site),
+            file.bytes_at_rva(Rva(f.site), 4)
+                .ok()
+                .and_then(|b| m.addend.read(b)),
+        ) else {
+            continue;
+        };
+        let register = w & 0x1F;
+        let low = order[i + 1..]
+            .iter()
+            .take(64)
+            .find(|&&j| {
+                let g = &fixups[j];
+                g.target == f.target
+                    && map
+                        .mapping(g.kind)
+                        .is_some_and(|m| m.part == Part::PageOffset)
+                    && word(g.site).is_some_and(|w| (w >> 5) & 0x1F == register)
+            })
+            .and_then(|&j| out[j])
+            .unwrap_or(0);
+        let page = |x: i64| x.div_euclid(0x1000);
+        let (target, site) = (i64::from(f.target), i64::from(f.site));
+        let off = value - (page(target + low) - page(site));
+        out[k] = Some(low + off * 0x1000);
+    }
+    Ok(out)
+}
+
+/// Whether a FIXUP record's type is an ARM64 branch's (`BRANCH26`,
+/// `BRANCH19`, `BRANCH14`).
+fn is_branch(kind: u16) -> bool {
+    use turbonop_coff::relocation::arm64;
+    matches!(kind, arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14)
+}
+
+/// Where the ARM64 range-extension thunk at `at` (`adrp x16`; `add x16,
+/// x16, #lo12`; `br x16`) goes, if one is there.
+fn thunk_at(file: &ImageFile<'_>, at: u32) -> Option<u32> {
+    let b = file.bytes_at_rva(Rva(at), 12).ok()?;
+    let w = |k: usize| u32::from_le_bytes(b[k..k + 4].try_into().unwrap());
+    let (adrp, add, br) = (w(0), w(4), w(8));
+    if adrp & 0x9F00_001F != 0x9000_0010 || add & 0xFFC0_03FF != 0x9100_0210 || br != 0xD61F_0200 {
+        return None;
+    }
+    let immlo = (adrp >> 29) & 3;
+    let immhi = (adrp >> 5) & 0x7_FFFF;
+    let pages = (i64::from((immhi << 2) | immlo) << 43) >> 43;
+    let page = (i64::from(at) & !0xFFF) + pages * 0x1000;
+    u32::try_from(page + i64::from((add >> 10) & 0xFFF)).ok()
+}
+
+/// The start of the thunk whose instruction is at `site`: its `adrp`, the
+/// word before (`add`), or two before (`br`).
+fn thunk_start(file: &ImageFile<'_>, site: u32) -> u32 {
+    (0..3)
+        .map(|k| site.wrapping_sub(4 * k))
+        .find(|&at| thunk_at(file, at).is_some())
+        .unwrap_or(site)
 }

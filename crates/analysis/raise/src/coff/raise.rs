@@ -104,6 +104,7 @@ pub fn raise(data: &[u8]) -> Result<Module<'_>, RaiseError> {
                                 anchors,
                                 first_label: module.labels,
                                 map,
+                                data: &[],
                             },
                         )
                     }

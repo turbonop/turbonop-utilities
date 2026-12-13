@@ -19,7 +19,7 @@ use super::{
     Block, CodeLayout, DebugRecords, DisplacedReference, Function, FunctionError, FunctionModule,
     Piece, Pin, PinnedRegion, ReferenceLocation, Terminator,
 };
-use crate::module::{Contents, Definition, Module, SectionKind, SymbolFormat};
+use crate::module::{Binding, Contents, Definition, Module, SectionKind, SymbolFormat};
 
 /// What an item of a code section is, as assembled.
 #[derive(Clone, Copy, Debug)]
@@ -452,6 +452,7 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
     // Every reference to a symbol that lands in code.
     let mut found = references(&module, &analyses, &positions);
     found.sort_by_key(|f| f.target.0.0);
+    let referenced: BTreeSet<SymbolId> = found.iter().map(|f| f.symbol).collect();
     let distances = distances(&module, &positions, n);
 
     // Each section's functions' extents, and blocks.
@@ -539,11 +540,18 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
                 tables.insert(f.target.1);
             }
         }
-        for &(_, o) in symbols_at
-            .range((section.0, 0)..=(section.0, u32::MAX))
-            .map(|(k, _)| k)
-        {
-            referred.insert(o);
+        // (A local symbol nothing refers to, such as a compiler's `$LN`
+        // marks in a literal pool, needn't start a block: its label moves
+        // with the block it is in. An image's raise doesn't see it.)
+        for (&(_, o), ids) in symbols_at.range((section.0, 0)..=(section.0, u32::MAX)) {
+            if ids.iter().any(|&id| {
+                referenced.contains(&id)
+                    || module
+                        .symbol(id)
+                        .is_none_or(|s| s.binding != Binding::Local)
+            }) {
+                referred.insert(o);
+            }
         }
         // Each label bound just before an item.
         let mut label_before: Vec<Option<Label>> = vec![None; a.kinds.len() + 1];
@@ -1049,9 +1057,11 @@ fn blocks_of(
             .filter(|&j| matches!(a.kinds[starts[j].1], ItemKind::Instruction(_)))
     };
     let in_function = |t: u32| start <= t && t < end;
-    // The jump tables' targets: what data refers to in the function.
+    // The jump tables' targets: what data refers to in the function, but
+    // its entry (which calls and pointers to the function name, and which
+    // a raise from its object may not see).
     let table: Vec<Label> = tables
-        .range(start..end)
+        .range(start + 1..end)
         .filter_map(|&t| block_at(t).map(|j| labels[j]))
         .collect();
     let mut blocks: Vec<Block> = Vec::with_capacity(starts.len());

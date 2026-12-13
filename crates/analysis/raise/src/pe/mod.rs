@@ -1,6 +1,7 @@
 //! PE images: raised into a [`Module`](crate::Module) from the image, its
 //! PDB, and the PDB's FIXUP stream (tier A of docs/raising-images.md), and
-//! lowered back. x64 only, for now.
+//! lowered back. x64 and ARM64 (with its range-extension thunks, dropped
+//! at raise and made again at lowering).
 //!
 //! - [`Debug`]: what raising reads from the PDB: the FIXUP stream's
 //!   records, the section contributions and their modules, and the
@@ -38,6 +39,7 @@ mod functions;
 mod lower;
 mod pdb;
 mod raise;
+mod thunks;
 mod value;
 
 pub use debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
@@ -79,6 +81,16 @@ pub struct ImageFormat<'data> {
     /// Whether the image is relocatable (it has base relocations), so
     /// that each absolute reference is given one.
     pub relocatable: bool,
+    /// The TLS template's start and end (`ImageRelative` references), if
+    /// the image has a TLS directory: a section offset (`SECREL`) of a
+    /// thread-local is from the template's start, wherever its groups
+    /// were merged, as link.exe has it.
+    pub tls: Option<(Reference, Reference)>,
+    /// ARM64: whether the image had room for range-extension thunks after
+    /// its pieces of code that branch out of themselves (link.exe's, under
+    /// `/DEBUG`, once the code is 32 KB); `None` if it had no such piece,
+    /// or not the code for them, so that lowering follows link.exe's rule.
+    pub thunk_rooms: Option<bool>,
 }
 
 /// One output section of an image: its header is the

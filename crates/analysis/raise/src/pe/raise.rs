@@ -18,7 +18,8 @@ use turbonop_pe_image::relocation::base_relocation_type;
 use turbonop_pe_image::{ImageFile, directory, model};
 
 use super::debug::{Debug, DebugSymbolKind};
-use super::value::{Places, in_width, relocation_value};
+use super::thunks::{self, Rooms};
+use super::value::{PAGE, Places, field_value, in_width};
 use super::{
     DirectoryFormat, ImageFormat, OutputContents, OutputSection, PieceFormat, Sort, SortedTable,
     SymbolFormat, SymbolKind,
@@ -28,7 +29,7 @@ use crate::error::{ImageProblem, RaiseError, Unsupported};
 use crate::module::{
     Binding, Contents, Definition, FormatData, Module, Section, SectionKind, Symbol, Uninitialized,
 };
-use crate::relocation::{self, Mapping, RelocationMap};
+use crate::relocation::{self, Addend, Mapping, RelocationMap};
 
 /// The image `data`, with what its PDB says (`debug`), as a module: tier A
 /// of docs/raising-images.md.
@@ -36,7 +37,7 @@ use crate::relocation::{self, Mapping, RelocationMap};
 /// # Errors
 ///
 /// [`RaiseError`]: the image doesn't read; it is one this doesn't raise
-/// ([`Unsupported`]: not x64, no FIXUP stream, `/clr`, hybrid, dynamic
+/// ([`Unsupported`]: not x64 or ARM64, no FIXUP stream, `/clr`, hybrid, dynamic
 /// relocations, XFG); or a check fails, at an RVA ([`ImageProblem`]): a
 /// base relocation with no absolute reference, a site that doesn't hold
 /// its target plus an addend in the image, a PC-relative operand leaving
@@ -46,7 +47,7 @@ pub fn raise<'data>(data: &'data [u8], debug: &Debug<'data>) -> Result<Module<'d
     let file = ImageFile::parse(data)?;
     let image = model::Image::parse(data)?;
     let machine = Machine(image.headers.machine);
-    if machine != Machine::AMD64 {
+    if machine != Machine::AMD64 && machine != Machine::ARM64 {
         return Err(RaiseError::Unsupported(Unsupported::Machine(machine)));
     }
     if debug.machine != 0 && debug.machine != machine.0 {
@@ -64,7 +65,7 @@ pub fn raise<'data>(data: &'data [u8], debug: &Debug<'data>) -> Result<Module<'d
         AnyIsa::new(machine.arch(), &Config::default()).ok_or(RaiseError::Machine(machine))?;
 
     let layout = Layout::new(&image, &file, debug)?;
-    let mut references = layout.fixups(fixups, map)?;
+    let mut references = layout.fixups(fixups, map, machine)?;
     layout.check_base_relocations(&file, &references)?;
     layout.tables(&file, &mut references)?;
     references.sort_by_key(|r| r.site);
@@ -199,6 +200,12 @@ struct Layout<'data> {
     relocatable: bool,
     /// The POGO entry's groups: (RVA, size, name).
     groups: Vec<(u32, u32, &'data [u8])>,
+    /// The TLS template's start and end, if the image has a TLS
+    /// directory.
+    tls: Option<(u32, u32)>,
+    /// ARM64's rooms for range-extension thunks, and the branches through
+    /// thunks.
+    rooms: Rooms,
 }
 
 impl Places for Layout<'_> {
@@ -217,6 +224,10 @@ impl Places for Layout<'_> {
     fn file_offset(&self, _rva: u32) -> Option<u32> {
         None
     }
+
+    fn tls(&self) -> Option<(u32, u32)> {
+        self.tls
+    }
 }
 
 impl<'data> Layout<'data> {
@@ -231,6 +242,12 @@ impl<'data> Layout<'data> {
             .get(directory::BASERELOC)
             .copied()
             .unwrap_or_default();
+        // (x64's code is padded with `int3`; ARM64's with zeros.)
+        let code_fill = if Machine(image.headers.machine) == Machine::AMD64 {
+            0xCC
+        } else {
+            0
+        };
         let mut outputs: Vec<Output<'data>> = image
             .sections
             .iter()
@@ -245,7 +262,7 @@ impl<'data> Layout<'data> {
                     extent: s.extent(),
                     bytes: &bytes[..bytes.len().min(s.extent() as usize)],
                     characteristics: s.characteristics,
-                    fill: if code { 0xCC } else { 0 },
+                    fill: if code { code_fill } else { 0 },
                     contents: OutputContents::Pieces,
                 }
             })
@@ -293,13 +310,23 @@ impl<'data> Layout<'data> {
             contributions[k].clear();
         }
 
+        for list in &mut contributions {
+            list.sort_by_key(|c| c.0);
+        }
+        let rooms = Self::rooms(image, &outputs, &mut contributions, debug);
+        let groups: Vec<(u32, u32, &[u8])> = file
+            .debug_entries()
+            .find_map(|e| e.pogo())
+            .map(|p| p.groups().map(|g| (g.rva.get(), g.size, g.name)).collect())
+            .unwrap_or_default();
+        let group_alignments = Self::group_alignments(&outputs, &contributions, &groups);
+
         let mut pieces = Vec::new();
         for (k, (o, list)) in outputs.iter().zip(&mut contributions).enumerate() {
             if o.contents == OutputContents::BaseRelocations {
                 continue;
             }
             let output = u16::try_from(k).unwrap_or(u16::MAX);
-            list.sort_by_key(|c| c.0);
             let gap = |pieces: &mut Vec<Piece>, from: u32, to: u32| {
                 pieces.push(Piece {
                     output,
@@ -324,6 +351,13 @@ impl<'data> Layout<'data> {
                 if rva % alignment != 0 {
                     alignment = 1 << rva.trailing_zeros();
                 }
+                // (A group's first piece: aligned as its most aligned.)
+                if let Some(&group) = group_alignments.get(&rva)
+                    && group > alignment
+                    && rva % group == 0
+                {
+                    alignment = group;
+                }
                 if offset > cursor && !o.padding(cursor, offset, alignment) {
                     // (An empty section the PDB doesn't list, an
                     // object's `.text$mn` most often, aligned it further:
@@ -345,18 +379,14 @@ impl<'data> Layout<'data> {
                     characteristics,
                     module: Some(module),
                 });
-                cursor = offset + size;
+                // (ARM64's room for thunks after it is no piece's.)
+                cursor = offset + size + rooms.after(rva + size);
             }
             if cursor < o.extent {
                 gap(&mut pieces, cursor, o.extent);
             }
         }
 
-        let groups = file
-            .debug_entries()
-            .find_map(|e| e.pogo())
-            .map(|p| p.groups().map(|g| (g.rva.get(), g.size, g.name)).collect())
-            .unwrap_or_default();
         Ok(Layout {
             outputs,
             pieces,
@@ -365,7 +395,117 @@ impl<'data> Layout<'data> {
             file_size: file.data().len(),
             relocatable: relocations.address != 0,
             groups,
+            rooms,
+            tls: file.tls().and_then(|t| {
+                let rva = |va: turbonop_core::Va| {
+                    va.get()
+                        .checked_sub(image.headers.image_base)
+                        .and_then(|r| u32::try_from(r).ok())
+                };
+                let (start, end) = (rva(t.start_of_raw_data)?, rva(t.end_of_raw_data)?);
+                (t.start_of_raw_data.get() != 0 && start <= end).then_some((start, end))
+            }),
         })
+    }
+
+    /// Each grouped section's first contribution's RVA, and the largest
+    /// alignment of the group's contributions: link.exe and turbonop-link
+    /// start a group so, and a layout that moves the group keeps it.
+    fn group_alignments(
+        outputs: &[Output<'data>],
+        contributions: &[Vec<(u32, u32, u32, u16)>],
+        groups: &[(u32, u32, &[u8])],
+    ) -> BTreeMap<u32, u32> {
+        let mut out = BTreeMap::new();
+        for &(rva, size, _) in groups {
+            let end = rva.saturating_add(size);
+            let Some((o, list)) = outputs
+                .iter()
+                .zip(contributions)
+                .find(|(o, _)| o.rva <= rva && rva < o.rva.saturating_add(o.extent))
+            else {
+                continue;
+            };
+            let inside: Vec<&(u32, u32, u32, u16)> = list
+                .iter()
+                .filter(|c| (rva..end).contains(&(o.rva + c.0)))
+                .collect();
+            let (Some(first), Some(largest)) = (
+                inside.first(),
+                inside
+                    .iter()
+                    .map(|c| scn::alignment(c.2).unwrap_or(1))
+                    .max(),
+            ) else {
+                continue;
+            };
+            out.insert(o.rva + first.0, largest);
+        }
+        out
+    }
+
+    /// ARM64's rooms for range-extension thunks after its pieces of code
+    /// ([`Rooms::find`]), where the image's code is enough for its linker
+    /// to have left them (32 KB). A contribution inside a room (link.exe's
+    /// `* Linker *`) is taken out: the room is made again at lowering.
+    fn rooms(
+        image: &model::Image<'_>,
+        outputs: &[Output<'data>],
+        contributions: &mut [Vec<(u32, u32, u32, u16)>],
+        debug: &Debug<'_>,
+    ) -> Rooms {
+        let Some(fixups) = debug.fixups.as_deref() else {
+            return Rooms::default();
+        };
+        let executable = |o: &Output<'_>| o.characteristics & scn::CNT_CODE != 0;
+        let code: u32 = outputs
+            .iter()
+            .filter(|o| executable(o))
+            .map(|o| o.extent)
+            .sum();
+        if Machine(image.headers.machine) != Machine::ARM64 || code < thunks::ROOMS_FROM {
+            return Rooms::default();
+        }
+        let linker = |module: u16| {
+            debug
+                .modules
+                .get(usize::from(module))
+                .is_some_and(|n| &n[..] == b"* Linker *")
+        };
+        let mut pieces = Vec::new();
+        for (o, list) in outputs.iter().zip(contributions.iter()) {
+            if !executable(o) {
+                continue;
+            }
+            // Each piece's room ends at most where the next piece not the
+            // linker's starts (the linker's may be the room). (The
+            // linker's own code, such as delay-load thunks, may have a
+            // room too; its rooms hold no branches.)
+            let own: Vec<u32> = list.iter().filter(|c| !linker(c.3)).map(|c| c.0).collect();
+            for c in list.iter().filter(|c| c.1 != 0) {
+                let next = own.partition_point(|&start| start <= c.0);
+                let limit = own.get(next).copied().unwrap_or(o.extent);
+                pieces.push(thunks::CodePiece {
+                    rva: o.rva + c.0,
+                    size: c.1,
+                    limit: o.rva + limit,
+                });
+            }
+        }
+        let read = |rva: u32, len: u32| -> Option<&[u8]> {
+            let o = outputs
+                .iter()
+                .find(|o| o.rva <= rva && rva < o.rva + o.extent)?;
+            let at = (rva - o.rva) as usize;
+            o.bytes.get(at..at.checked_add(len as usize)?)
+        };
+        let rooms = Rooms::find(&pieces, fixups, &read);
+        if !rooms.spans.is_empty() {
+            for (o, list) in outputs.iter().zip(contributions.iter_mut()) {
+                list.retain(|c| !(linker(c.3) && c.1 != 0 && rooms.holds(o.rva + c.0)));
+            }
+        }
+        rooms
     }
 
     /// The piece holding `rva`, by index.
@@ -418,15 +558,32 @@ impl<'data> Layout<'data> {
         &self,
         fixups: &[Fixup],
         map: &'static RelocationMap,
+        machine: Machine,
     ) -> Result<Vec<Found>, RaiseError> {
-        let mut sorted: Vec<Fixup> = fixups.to_vec();
+        // (A thunk's records are dropped with its room; a branch through a
+        // thunk goes to the thunk's target.)
+        let mut sorted: Vec<Fixup> = fixups
+            .iter()
+            .filter(|f| !self.rooms.holds(f.site))
+            .map(|f| match self.rooms.through.get(&f.site) {
+                Some(&to) => Fixup { target: to, ..*f },
+                None => *f,
+            })
+            .collect();
         sorted.sort_unstable_by_key(|f| (f.site, f.kind, f.target, f.flags));
         sorted.dedup();
-        let mut out = Vec::with_capacity(sorted.len());
+        // Each record's field, read.
+        let mut fields = Vec::with_capacity(sorted.len());
         for f in sorted {
-            let mapping = map
-                .mapping(f.kind)
-                .ok_or_else(|| image_error(f.site, ImageProblem::FixupType(f.kind)))?;
+            let mapping = map.mapping(f.kind).ok_or_else(|| {
+                image_error(
+                    f.site,
+                    ImageProblem::FixupType {
+                        machine,
+                        kind: f.kind,
+                    },
+                )
+            })?;
             let width = mapping.addend.width();
             let k = self
                 .piece_holding(f.site)
@@ -442,9 +599,45 @@ impl<'data> Layout<'data> {
                 .addend
                 .read(bytes)
                 .ok_or_else(|| image_error(f.site, ImageProblem::SiteValue))?;
-            let expected = relocation_value(mapping, f.target, f.site, self)
-                .ok_or_else(|| image_error(f.site, ImageProblem::FixupType(f.kind)))?;
-            let addend = in_width(value.wrapping_sub(expected), width);
+            let word = bytes
+                .get(..4)
+                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            fields.push(ReadField {
+                fixup: f,
+                mapping,
+                piece: k,
+                value,
+                word,
+            });
+        }
+        let parts = self.part_addends(&fields, machine)?;
+        let mut out = Vec::with_capacity(fields.len());
+        for (field, part) in fields.iter().zip(parts) {
+            let (f, mapping) = (field.fixup, field.mapping);
+            let width = mapping.addend.width();
+            let addend = match part {
+                Some(addend) => addend,
+                // (Through a thunk: to the thunk's target, as the object's
+                // branch was.)
+                None if self.rooms.through.contains_key(&f.site) => 0,
+                None => {
+                    let expected =
+                        field_value(mapping, f.target, 0, f.site, self).ok_or_else(|| {
+                            image_error(
+                                f.site,
+                                ImageProblem::FixupType {
+                                    machine,
+                                    kind: f.kind,
+                                },
+                            )
+                        })?;
+                    let difference = field.value.wrapping_sub(expected);
+                    match mapping.addend {
+                        Addend::Little(_) => in_width(difference, width),
+                        _ => difference,
+                    }
+                }
+            };
             // The cross-check: what it points at is in the image.
             if mapping.relation != Relation::SectionIndex {
                 let points = i64::from(f.target) + addend;
@@ -466,6 +659,103 @@ impl<'data> Layout<'data> {
             });
         }
         Ok(out)
+    }
+
+    /// The addends of the fields that hold part of what they point at
+    /// (ARM64's `ADRP` and its 12-bit offset, and a section offset's high
+    /// and low 12 bits), by `fields`' order; `None` for a field that holds
+    /// it whole. A high part's addend is its pair's: the low part after it,
+    /// in its piece, of the same target, whose base register is the
+    /// register the high part sets; the two give the whole point. A low
+    /// part alone gives its offset in the page, so its addend is taken as
+    /// the least that does (0 to 4095). A high part with no pair takes the
+    /// least addend of the low parts of its target that agrees with it,
+    /// else the whole pages it is off its target.
+    fn part_addends(
+        &self,
+        fields: &[ReadField],
+        machine: Machine,
+    ) -> Result<Vec<Option<i64>>, RaiseError> {
+        let mut addends: Vec<Option<i64>> = vec![None; fields.len()];
+        let value_of = |field: &ReadField, addend: i64| -> Result<i64, RaiseError> {
+            let f = field.fixup;
+            field_value(field.mapping, f.target, addend, f.site, self).ok_or_else(|| {
+                image_error(
+                    f.site,
+                    ImageProblem::FixupType {
+                        machine,
+                        kind: f.kind,
+                    },
+                )
+            })
+        };
+        // The low parts: their offsets in the page (or the low bits).
+        let mut lows: BTreeMap<u32, Vec<i64>> = BTreeMap::new();
+        for (i, field) in fields.iter().enumerate() {
+            if part_of(field.mapping) == Some(PartKind::Low) {
+                let addend = (field.value - value_of(field, 0)?).rem_euclid(PAGE);
+                addends[i] = Some(addend);
+                lows.entry(field.fixup.target).or_default().push(addend);
+            }
+        }
+        for list in lows.values_mut() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        // The high parts.
+        for (i, field) in fields.iter().enumerate() {
+            if part_of(field.mapping) != Some(PartKind::High) {
+                continue;
+            }
+            let f = field.fixup;
+            let register = field.word & 0x1F;
+            // (Its whole addend, given its low part's.)
+            let whole = |low: i64| -> Result<i64, RaiseError> {
+                let off = field.value - value_of(field, low)?;
+                // (A section offset's high bits wrap at 12 bits.)
+                let off = match field.mapping.part {
+                    Part::Bits { width, .. } => {
+                        let span = 1i64 << width;
+                        let o = off.rem_euclid(span);
+                        if o >= span / 2 { o - span } else { o }
+                    }
+                    _ => off,
+                };
+                Ok(low + off * PAGE)
+            };
+            let pair = fields[i + 1..]
+                .iter()
+                .enumerate()
+                .take_while(|(_, g)| g.piece == field.piece)
+                .find(|(_, g)| {
+                    g.fixup.target == f.target
+                        && part_of(g.mapping) == Some(PartKind::Low)
+                        && (g.word >> 5) & 0x1F == register
+                })
+                .map(|(j, _)| i + 1 + j);
+            let addend = match pair {
+                Some(j) => {
+                    let addend = whole(addends[j].unwrap_or(0))?;
+                    addends[j] = Some(addend);
+                    addend
+                }
+                None => {
+                    let mut chosen = None;
+                    for &low in lows.get(&f.target).map_or(&[][..], Vec::as_slice) {
+                        if whole(low)? == low {
+                            chosen = Some(low);
+                            break;
+                        }
+                    }
+                    match chosen {
+                        Some(a) => a,
+                        None => whole(0)?,
+                    }
+                }
+            };
+            addends[i] = Some(addend);
+        }
+        Ok(addends)
     }
 
     /// The cross-check: every base relocation's site holds an absolute
@@ -871,6 +1161,19 @@ impl<'data> Layout<'data> {
             };
             directories.push(format);
         }
+        // The TLS template: its start, and its end (its last piece's start,
+        // plus).
+        let tls = match self.tls {
+            Some((start, end)) => {
+                let first = targets.symbol(start, 0)?;
+                let (k, offset) = self
+                    .end_place(end)
+                    .ok_or_else(|| image_error(end, ImageProblem::DirectoryOutside))?;
+                let piece = targets.symbol(self.pieces[k].rva, 0)?;
+                Some((position(first, 0), position(piece, i64::from(offset))))
+            }
+            None => None,
+        };
 
         // Labels: each piece's anchors, sorted; a code piece takes a range
         // of labels as long as it is (its own labels are at its offsets).
@@ -896,10 +1199,41 @@ impl<'data> Layout<'data> {
             next = next.saturating_add(span);
         }
 
+        // Where control may enter each piece: its anchors but those only
+        // data symbols are at (an assembler's table in code).
+        let mut entries: Vec<Vec<u32>> = anchors.clone();
+        let mut data_only: BTreeMap<(usize, u32), bool> = BTreeMap::new();
+        for (s, place) in symbols.iter().zip(&placed) {
+            if let Some(place) = *place {
+                let data = matches!(
+                    s.format,
+                    crate::module::SymbolFormat::Pe(SymbolFormat {
+                        kind: SymbolKind::Debug(DebugSymbolKind::Data { .. }),
+                        ..
+                    })
+                );
+                let e = data_only.entry(place).or_insert(true);
+                *e &= data;
+            }
+        }
+        for ((k, offset), data) in data_only {
+            if data {
+                entries[k].retain(|&o| o != offset);
+            }
+        }
+
         // Each piece raised, in parallel.
         let indexes: Vec<usize> = (0..n).collect();
         let raised = turbonop_par::map_balanced(&indexes, 16, |&k| {
-            self.raise_piece(k, &per_piece[k], &anchors[k], first_labels[k], map, &isa)
+            self.raise_piece(
+                k,
+                &per_piece[k],
+                &anchors[k],
+                &entries[k],
+                first_labels[k],
+                map,
+                &isa,
+            )
         });
         let mut sections = Vec::with_capacity(n);
         let mut anchor_labels = Vec::with_capacity(n);
@@ -963,6 +1297,8 @@ impl<'data> Layout<'data> {
                 directories,
                 modules: debug.modules.clone(),
                 relocatable: self.relocatable,
+                tls,
+                thunk_rooms: self.rooms.found,
             }),
         })
     }
@@ -998,10 +1334,17 @@ impl<'data> Layout<'data> {
             .get(directory::EXCEPTION)
             .copied()
             .unwrap_or_default();
+        // (x64's entries are 12 bytes; ARM64's 8: the function's start,
+        // then its unwind data's RVA or its packed unwind data.)
+        let stride = if Machine(image.headers.machine) == Machine::ARM64 {
+            8
+        } else {
+            12
+        };
         mark(
             exception.address,
             exception.size,
-            12,
+            stride,
             SortedTable::RuntimeFunctions,
             false,
         );
@@ -1037,11 +1380,13 @@ impl<'data> Layout<'data> {
 
     /// Piece `k` raised: its contents, its anchors' labels, and the types
     /// the map wouldn't choose.
+    #[allow(clippy::too_many_arguments)]
     fn raise_piece(
         &self,
         k: usize,
         references: &[(Found, SymbolId, Option<SymbolId>)],
         anchors: &[u32],
+        entries: &[u32],
         first_label: u32,
         map: &'static RelocationMap,
         isa: &AnyIsa,
@@ -1109,17 +1454,55 @@ impl<'data> Layout<'data> {
         }
         if self.is_code(p) && tables.is_empty() {
             let section = SectionId(u32::try_from(k).unwrap_or(u32::MAX));
-            if let Some(raised) = code::raise(
-                isa,
-                &CodeSection {
-                    section,
-                    bytes: &bytes,
-                    relocations: &located,
-                    anchors,
-                    first_label,
-                    map,
-                },
-            ) {
+            let raise = |data: &[(u32, u32)]| {
+                code::raise(
+                    isa,
+                    &CodeSection {
+                        section,
+                        bytes: &bytes,
+                        relocations: &located,
+                        anchors,
+                        first_label,
+                        map,
+                        data,
+                    },
+                )
+            };
+            if let Some(mut raised) = raise(&[]) {
+                // (On ARM64, words no flow of control reaches from the
+                // piece's start or its symbols (a jump table after a `br`)
+                // and words a literal load reads are data, even where they
+                // decode as an `ADR` or `ADRP`: raised again, with them as
+                // data.)
+                if !raised.outside.is_empty() && map.name == "ARM64" {
+                    let pools = literal_loads(&bytes);
+                    let reached = arm64_reached(&bytes, entries);
+                    let mut data: Vec<(u32, u32)> = raised
+                        .outside
+                        .iter()
+                        .flat_map(|&at| {
+                            let unreached = !reached.get(at as usize / 4).copied().unwrap_or(true);
+                            let pooled = pools
+                                .iter()
+                                .copied()
+                                .filter(move |&(from, to)| from <= at && at < to);
+                            unreached.then_some((at, at + 4)).into_iter().chain(pooled)
+                        })
+                        .collect();
+                    data.sort_unstable();
+                    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(data.len());
+                    for (from, to) in data {
+                        match merged.last_mut() {
+                            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                            _ => merged.push((from, to)),
+                        }
+                    }
+                    if !merged.is_empty()
+                        && let Some(again) = raise(&merged)
+                    {
+                        raised = again;
+                    }
+                }
                 if let Some(&at) = raised.outside.first() {
                     return Err(image_error(p.rva + at, ImageProblem::PcRelativeUnaccounted));
                 }
@@ -1278,6 +1661,91 @@ const GUARD_TABLES: [(Field, Field, SortedTable); 4] = [
     ),
 ];
 
+/// Which words of ARM64 `code` the flow of control reaches from its start
+/// and `entries` (its symbols but data's): through each word that falls through, and
+/// each direct branch's target in the code. A word reached only through
+/// an indirect branch (a jump table's case) isn't.
+fn arm64_reached(code: &[u8], entries: &[u32]) -> Vec<bool> {
+    let words: Vec<u32> = code
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let n = words.len();
+    let mut reached = vec![false; n];
+    let mut todo: Vec<usize> = core::iter::once(0)
+        .chain(entries.iter().map(|&a| a as usize / 4))
+        .filter(|&k| k < n)
+        .collect();
+    let target = |k: usize, field: u32, bits: u32| -> Option<usize> {
+        let half = 1i64 << (bits - 1);
+        let v = i64::from(field);
+        let words = if v >= half { v - 2 * half } else { v };
+        usize::try_from(i64::try_from(k).ok()? + words).ok()
+    };
+    while let Some(k) = todo.pop() {
+        if k >= n || reached[k] {
+            continue;
+        }
+        reached[k] = true;
+        let w = words[k];
+        let (falls, to) = if w & 0x7C00_0000 == 0x1400_0000 {
+            // B (a terminator) and BL.
+            (w & 0x8000_0000 != 0, target(k, w & 0x03FF_FFFF, 26))
+        } else if w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000 {
+            // B.cond, CBZ, CBNZ.
+            (true, target(k, (w >> 5) & 0x7_FFFF, 19))
+        } else if w & 0x7E00_0000 == 0x3600_0000 {
+            // TBZ, TBNZ.
+            (true, target(k, (w >> 5) & 0x3FFF, 14))
+        } else if w & 0xFE00_0000 == 0xD600_0000 {
+            // BR, RET, ERET... (terminators); BLR falls through.
+            ((w >> 21) & 0xF == 1, None)
+        } else {
+            (true, None)
+        };
+        if falls {
+            todo.push(k + 1);
+        }
+        if let Some(t) = to {
+            todo.push(t);
+        }
+    }
+    reached
+}
+
+/// The bytes ARM64 literal loads (`LDR` and `LDRSW` (literal), to a
+/// general or a SIMD register) in `code` read: each one's offset range,
+/// for every word that decodes as one.
+fn literal_loads(code: &[u8]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for (k, w) in code.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*w);
+        if word & 0x3B00_0000 != 0x1800_0000 {
+            continue;
+        }
+        let size = match (word >> 30, word & 0x0400_0000 != 0) {
+            (0 | 2, _) => 4,
+            (1, _) => 8,
+            (_, true) => 16,
+            // (PRFM: no data.)
+            _ => continue,
+        };
+        let imm = i64::from((word >> 5) & 0x7_FFFF);
+        let distance = 4 * if imm & 0x4_0000 != 0 {
+            imm - 0x8_0000
+        } else {
+            imm
+        };
+        let at = i64::try_from(k * 4).unwrap_or(i64::MAX) + distance;
+        if let (Ok(from), Ok(to)) = (u32::try_from(at), u32::try_from(at + size)) {
+            out.push((from, to));
+        }
+    }
+    out
+}
+
 /// A reference to `symbol`'s place, plus `addend`, as an RVA.
 fn position(symbol: SymbolId, addend: i64) -> Reference {
     Reference::new(Referent::Symbol(symbol), addend, Relation::ImageRelative)
@@ -1285,7 +1753,51 @@ fn position(symbol: SymbolId, addend: i64) -> Reference {
 
 /// Whether `r` is an absolute address (a base relocation's kind).
 fn absolute(r: &Found) -> bool {
-    r.relation == Relation::Address && r.mapping.is_some_and(|m| m.after.is_none())
+    r.relation == Relation::Address && r.mapping.is_some_and(is_absolute)
+}
+
+/// Whether `mapping` is an absolute address's: a little-endian field
+/// that isn't PC-relative (not ARM64's branches and page offsets).
+pub(super) fn is_absolute(mapping: &Mapping) -> bool {
+    mapping.relation == Relation::Address
+        && mapping.after.is_none()
+        && matches!(mapping.addend, Addend::Little(_))
+}
+
+/// A FIXUP record's field, read.
+struct ReadField {
+    fixup: Fixup,
+    mapping: &'static Mapping,
+    /// Its piece.
+    piece: usize,
+    /// What its field holds, as its type's addend reads it.
+    value: i64,
+    /// The instruction word at its site (0 where it holds less).
+    word: u32,
+}
+
+/// Which part of what it points at a field holds, when it holds a part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartKind {
+    /// `ADRP`'s page; a section offset's high 12 bits.
+    High,
+    /// The offset in the page; a section offset's low 12 bits.
+    Low,
+}
+
+/// Which part `mapping` holds, if it holds a part.
+fn part_of(mapping: &Mapping) -> Option<PartKind> {
+    match mapping.part {
+        Part::Page => Some(PartKind::High),
+        Part::PageOffset => Some(PartKind::Low),
+        Part::Bits { shift: 12, .. } if !matches!(mapping.addend, Addend::Little(_)) => {
+            Some(PartKind::High)
+        }
+        Part::Bits { shift: 0, .. } if !matches!(mapping.addend, Addend::Little(_)) => {
+            Some(PartKind::Low)
+        }
+        _ => None,
+    }
 }
 
 /// What a piece holds.

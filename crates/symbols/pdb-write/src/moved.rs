@@ -24,6 +24,10 @@
 //! - **FPO and frame data** (x86's): each record's start moved, sorted
 //!   again.
 //! - **The FIXUP stream**: the given one.
+//! - **ARM64's range-extension thunks**, if lowering made them anew
+//!   ([`Thunks`]): the linker module's `S_TRAMPOLINE` records of branch
+//!   islands, and its section contributions of the rooms for them, are
+//!   those of the new thunks and rooms.
 //! - **The info stream**: the new GUID and age (and `/src/headerblock`'s
 //!   age).
 //!
@@ -322,7 +326,29 @@ pub struct MovedImage<'a> {
     /// CRCs, of bytes the image no longer holds, are made 0 (as a linker
     /// leaves them when it doesn't know them).
     pub changed: &'a [u32],
+    /// ARM64: the new image's range-extension thunks, if lowering placed
+    /// them anew. The old PDB's records of branch islands (`S_TRAMPOLINE`,
+    /// in a module with no procedures: the linker's) and its section
+    /// contributions of the old rooms for them are replaced by the new
+    /// thunks' and rooms'. (A PDB without them, as a linker that lists
+    /// none writes, stays without.)
+    pub thunks: Option<Thunks<'a>>,
 }
+
+/// ARM64's range-extension thunks, placed anew: [`MovedImage::thunks`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Thunks<'a> {
+    /// The old image's rooms for thunks: each one's RVA and size, sorted.
+    pub old_rooms: &'a [(u32, u32)],
+    /// The new image's rooms (none empty): each one's RVA and size,
+    /// sorted.
+    pub rooms: &'a [(u32, u32)],
+    /// The new thunks: each one's RVA, size, and its target's RVA, sorted.
+    pub thunks: &'a [(u32, u16, u32)],
+}
+
+/// `S_TRAMPOLINE`'s type of a branch island.
+const TRAMPOLINE_BRANCH_ISLAND: u16 = 1;
 
 /// A PDB, rewritten.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -446,6 +472,16 @@ impl Sections {
     fn old_rva(&self, section: u16, offset: u32) -> Option<u32> {
         let k = usize::from(section).checked_sub(1)?;
         Some(self.old.get(k)?.wrapping_add(offset))
+    }
+
+    /// The section (from 1) and offset of new RVA `rva`: in the last
+    /// section starting at or before it.
+    fn place(&self, rva: u32) -> (u16, u32) {
+        let k = self.new.partition_point(|&s| s <= rva);
+        match k.checked_sub(1) {
+            Some(i) => (u16::try_from(i + 1).unwrap_or(0), rva - self.new[i]),
+            None => (0, rva),
+        }
     }
 
     /// The new start of section `section` (from 1).
@@ -636,6 +672,7 @@ fn module_stream(
     sections: &Sections,
     map: &AddressMap,
     functions: &[(u32, CodeMap)],
+    thunks: Option<&Thunks<'_>>,
 ) -> Result<ModuleOut, RewriteError> {
     let (symbols_len, c11_len, c13_len) = sizes;
     // Where a function's code went: its own map, if it was given one.
@@ -814,6 +851,13 @@ fn module_stream(
         rebuilt.bytes
     };
     out.addresses += move_records(&mut new_symbols, sections, map, &in_function);
+    // ARM64's branch islands, placed anew: in a module with no procedures
+    // (whose records nothing refers to by offset).
+    if let Some(thunks) = thunks
+        && procedures.is_empty()
+    {
+        new_symbols = trampolines(&new_symbols, thunks, sections);
+    }
 
     // The C13 subsections: lines rebuilt or moved, every other address
     // moved.
@@ -892,6 +936,54 @@ fn module_stream(
         out.bytes = Some(bytes);
     }
     Ok(out)
+}
+
+/// `records` with their `S_TRAMPOLINE` records of branch islands
+/// replaced, where the first one was, by records of `thunks`' thunks, by
+/// their targets (if it has any such records).
+fn trampolines(records: &[u8], thunks: &Thunks<'_>, sections: &Sections) -> Vec<u8> {
+    let is_island = |kind: u16, data: &[u8]| {
+        kind == kind::S_TRAMPOLINE && u16_at(data, 0) == Some(TRAMPOLINE_BRANCH_ISLAND)
+    };
+    if !SymbolIter::new(records, 0).any(|r| is_island(r.kind, r.data)) {
+        return records.to_vec();
+    }
+    // (In their targets' order, as link.exe writes them.)
+    let mut by_target = thunks.thunks.to_vec();
+    by_target.sort_by_key(|&(rva, _, target)| (target, rva));
+    let mut out = Vec::with_capacity(records.len() + 20 * thunks.thunks.len());
+    let mut written = false;
+    for r in SymbolIter::new(records, 0) {
+        let start = r.offset as usize;
+        let end = start + 4 + r.data.len();
+        if !is_island(r.kind, r.data) {
+            out.extend_from_slice(&records[start..end]);
+            continue;
+        }
+        if core::mem::replace(&mut written, true) {
+            continue;
+        }
+        for &(rva, size, target) in &by_target {
+            // type(2) cbThunk(2) offThunk(4) offTarget(4) sectThunk(2)
+            // sectTarget(2)
+            let (thunk_section, thunk_offset) = sections.place(rva);
+            let (target_section, target_offset) = sections.place(target);
+            out.extend_from_slice(&18u16.to_le_bytes());
+            out.extend_from_slice(&kind::S_TRAMPOLINE.to_le_bytes());
+            out.extend_from_slice(&TRAMPOLINE_BRANCH_ISLAND.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&thunk_offset.to_le_bytes());
+            out.extend_from_slice(&target_offset.to_le_bytes());
+            out.extend_from_slice(&thunk_section.to_le_bytes());
+            out.extend_from_slice(&target_section.to_le_bytes());
+        }
+    }
+    // (Anything after the last whole record.)
+    let whole = SymbolIter::new(records, 0)
+        .last()
+        .map_or(0, |r| r.offset as usize + 4 + r.data.len());
+    out.extend_from_slice(&records[whole..]);
+    out
 }
 
 /// A function that prints the time since its last call, and what it
@@ -1015,7 +1107,10 @@ fn dbi_stream(
         index += 1;
     }
 
-    // The section contributions, moved, and sorted again (stably).
+    // The section contributions, moved, and sorted again (stably). (ARM64's
+    // rooms for thunks, if placed anew, are replaced last: the stream's
+    // size changes.)
+    let mut new_contributions: Option<(usize, Vec<u8>)> = None;
     if contributions >= 4 {
         let stride = match u32_at(old, contributions_start) {
             Some(v) if v == 0xEFFE_0000 + 19_970_605 => 28,
@@ -1029,8 +1124,22 @@ fn dbi_stream(
         }
         let entries = &mut out[contributions_start + 4..section_map_start];
         let whole = entries.len() / stride * stride;
+        // (Which are the old rooms', by their old places.)
+        let rooms: Option<Vec<bool>> = image.thunks.as_ref().and_then(|thunks| {
+            let rooms: Vec<bool> = entries[..whole]
+                .chunks(stride)
+                .map(|c| is_room(c, sections, thunks))
+                .collect();
+            rooms.contains(&true).then_some(rooms)
+        });
         for c in entries[..whole].chunks_mut(stride) {
             move_contribution(c, sections, map, known, changed);
+        }
+        if let (Some(rooms), Some(thunks)) = (rooms, &image.thunks) {
+            new_contributions = Some((
+                whole,
+                rooms_replaced(&entries[..whole], stride, &rooms, sections, thunks),
+            ));
         }
         let mut order: Vec<(u16, u32, u32)> = entries[..whole]
             .chunks(stride)
@@ -1085,7 +1194,66 @@ fn dbi_stream(
         }
         put16(&mut out, slot, stream);
     }
+
+    // ARM64's rooms for thunks, placed anew.
+    if let Some((whole, entries)) = new_contributions {
+        let start = contributions_start + 4;
+        let size = u32::try_from(contributions - whole + entries.len())
+            .map_err(|_| RewriteError::TooLarge)?;
+        out.splice(start..start + whole, entries);
+        put32(&mut out, dbi_header::CONTRIBUTIONS_SIZE, size);
+    }
     Ok(out)
+}
+
+/// Whether the (old) section contribution `c` is an old room's for thunks.
+fn is_room(c: &[u8], sections: &Sections, thunks: &Thunks<'_>) -> bool {
+    let (Some(section), Some(offset), Some(size)) = (u16_at(c, 0), u32_at(c, 4), u32_at(c, 8))
+    else {
+        return false;
+    };
+    sections
+        .old_rva(section, offset)
+        .is_some_and(|rva| thunks.old_rooms.binary_search(&(rva, size)).is_ok())
+}
+
+/// The section contributions `entries` (moved, each `stride` bytes) with
+/// the old rooms' for thunks (`rooms`, by index) replaced by the new
+/// rooms', sorted (stably) by section and offset. (A new room's
+/// contribution is the first old room's but for its place and size, and
+/// CRCs of 0.)
+fn rooms_replaced(
+    entries: &[u8],
+    stride: usize,
+    rooms: &[bool],
+    sections: &Sections,
+    thunks: &Thunks<'_>,
+) -> Vec<u8> {
+    let template = entries
+        .chunks(stride)
+        .zip(rooms)
+        .find(|(_, room)| **room)
+        .map(|(c, _)| c.to_vec())
+        .unwrap_or_default();
+    let mut out: Vec<Vec<u8>> = entries
+        .chunks(stride)
+        .zip(rooms)
+        .filter(|(_, room)| !**room)
+        .map(|(c, _)| c.to_vec())
+        .collect();
+    for &(rva, size) in thunks.rooms {
+        let mut c = template.clone();
+        let (section, offset) = sections.place(rva);
+        put16(&mut c, 0, section);
+        put32(&mut c, 4, offset);
+        put32(&mut c, 8, size);
+        if let Some(crcs) = c.get_mut(20..28) {
+            crcs.fill(0);
+        }
+        out.push(c);
+    }
+    out.sort_by_key(|c| (u16_at(c, 0).unwrap_or(0), u32_at(c, 4).unwrap_or(0)));
+    out.concat()
 }
 
 /// The FPO (16 bytes each) or frame data (32) records `data`, each start
@@ -1253,7 +1421,15 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
                 });
             };
             let data = msf.stream(stream).map_err(read("module stream"))?;
-            module_stream(m.index, &data, sizes, &sections, map, image.functions)
+            module_stream(
+                m.index,
+                &data,
+                sizes,
+                &sections,
+                map,
+                image.functions,
+                image.thunks.as_ref(),
+            )
         })
     };
     let records_and_publics = || -> Result<RecordsAndPublics, RewriteError> {

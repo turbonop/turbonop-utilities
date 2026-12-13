@@ -1,4 +1,5 @@
-//! Images' functions of blocks (raising 8.6.4): the x64 images of
+//! Images' functions of blocks (raising 8.6.3, 8.6.4): the x64 and ARM64
+//! images of
 //! tests/it/pe.rs raised to functions from their PDBs' procedures and
 //! `.pdata`, then lowered.
 //!
@@ -21,17 +22,27 @@ fn read(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The x64 images, each with its PDB.
+/// The x64 and ARM64 images, each with its PDB.
 const IMAGES: &[(&str, &str)] = &[
     ("fixup/fixup-x64.exe", "fixup/fixup-x64.pdb"),
     ("fixup/fixup-x64-ltcg.exe", "fixup/fixup-x64-ltcg.pdb"),
     ("raise-image/image.dll", "raise-image/image.pdb"),
     ("raise-image/image-tnl.dll", "raise-image/image-tnl.pdb"),
     ("raise-image/fixup-tnl.exe", "raise-image/fixup-tnl.pdb"),
+    ("fixup/fixup-arm64.exe", "fixup/fixup-arm64.pdb"),
+    ("raise-image/image-arm64.dll", "raise-image/image-arm64.pdb"),
+    (
+        "raise-image/image-arm64-tnl.dll",
+        "raise-image/image-arm64-tnl.pdb",
+    ),
+    (
+        "raise-image/fixup-arm64-tnl.exe",
+        "raise-image/fixup-arm64-tnl.pdb",
+    ),
 ];
 
 #[test]
-fn x64_image_functions_lower_to_themselves() {
+fn image_functions_lower_to_themselves() {
     for &(image, pdb) in IMAGES {
         let data = read(image);
         let pdb_data = read(pdb);
@@ -76,7 +87,7 @@ fn x64_image_functions_lower_to_themselves() {
 }
 
 #[test]
-fn x64_image_functions_shuffle() {
+fn image_functions_shuffle() {
     for &(image, pdb) in IMAGES {
         let data = read(image);
         let pdb_data = read(pdb);

@@ -15,7 +15,7 @@
 //! - [`coff`]: COFF objects, raised ([`coff::raise`]) and lowered
 //!   ([`coff::lower`]): a module raised and not changed lowers to the
 //!   bytes it was raised from.
-//! - [`pe`]: x64 PE images, raised from the image, its PDB, and the
+//! - [`pe`]: x64 and ARM64 PE images, raised from the image, its PDB, and the
 //!   PDB's FIXUP stream ([`pe::raise`]) and lowered back ([`pe::lower`]):
 //!   each section contribution a piece, every relocation the linker
 //!   applied a reference; an image raised and not changed lowers to the

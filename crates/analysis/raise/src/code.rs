@@ -89,6 +89,9 @@ pub(crate) struct CodeSection<'a> {
     pub anchors: &'a [u32],
     pub first_label: u32,
     pub map: &'static RelocationMap,
+    /// Spans known to be data (sorted, apart): decoded as data from the
+    /// first pass.
+    pub data: &'a [(u32, u32)],
 }
 
 /// A raised code section.
@@ -123,7 +126,7 @@ impl VisitCode for Raise<'_, '_> {
     fn visit<I: AnyEncode>(self, isa: &I) -> Option<RaisedCode> {
         let s = self.0;
         let cx = isa.context(s.bytes, 0);
-        let mut forced: Vec<(u32, u32)> = Vec::new();
+        let mut forced: Vec<(u32, u32)> = s.data.to_vec();
         let mut pass = 0;
         let attempt = loop {
             let attempt = attempt(isa, &cx, s, &forced)?;

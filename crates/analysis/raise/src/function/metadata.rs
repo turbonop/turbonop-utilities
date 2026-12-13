@@ -138,6 +138,28 @@ pub(super) fn pdata(
     Ok(out)
 }
 
+/// Where unwind information at `u` in `bytes` ends, before any handler:
+/// x64's `UNWIND_INFO` after its codes (and a chained entry), ARM64's
+/// `.xdata` after its epilogue scopes and codes.
+fn record_end(bytes: &[u8], u: u32, x64: bool) -> Option<u32> {
+    if x64 {
+        let flags = bytes.get(u as usize)? >> 3;
+        let count = u32::from(*bytes.get(u as usize + 2)?);
+        let codes = u + 4 + 2 * ((count + 1) & !1);
+        Some(if flags & 4 != 0 { codes + 12 } else { codes })
+    } else {
+        let w = word(bytes, u)?;
+        let single = (w >> 21) & 1 == 1;
+        let (mut epilogues, mut words, mut header) = ((w >> 22) & 0x1F, (w >> 27) & 0x1F, 4);
+        if epilogues == 0 && words == 0 {
+            let w = word(bytes, u + 4)?;
+            (epilogues, words, header) = (w & 0xFFFF, (w >> 16) & 0xFF, 8);
+        }
+        let scopes = if single { 0 } else { epilogues * 4 };
+        Some(u + header + scopes + words * 4)
+    }
+}
+
 /// Where unwind information at `u` in `bytes` names its handler, if it
 /// does: x64's `UNWIND_INFO` (after its codes, if `UNW_FLAG_EHANDLER` or
 /// `UNW_FLAG_UHANDLER`), ARM64's `.xdata` (after its epilogue scopes and
@@ -170,7 +192,25 @@ pub(super) fn unwind(
     p: &PdataEntry,
     machine: Machine,
 ) -> Unwind {
-    let information = p.information.and_then(|(xs, u)| range_from(module, xs, u));
+    // (A label inside the record, an assembler's (`_xdata_prolog`, in an
+    // image's PDB), doesn't end it: it reaches at least to its handler's
+    // field's end.)
+    let information = p.information.and_then(|(xs, u)| {
+        let mut range = range_from(module, xs, u)?;
+        let d = data_of(module, xs)?;
+        let x64 = machine == Machine::AMD64;
+        let end = match handler_field(&d.bytes, u, x64) {
+            Some(field) => field.checked_add(4),
+            None => record_end(&d.bytes, u, x64),
+        };
+        if let Some(end) = end
+            && end > range.end
+            && end as usize <= d.bytes.len()
+        {
+            range.end = end;
+        }
+        Some(range)
+    });
     let handler = information.and_then(|info| {
         let d = data_of(module, info.section)?;
         let field = handler_field(&d.bytes, info.start, machine == Machine::AMD64)?;

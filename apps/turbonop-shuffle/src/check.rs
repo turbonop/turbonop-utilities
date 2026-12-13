@@ -274,7 +274,17 @@ fn check_function(
     let new = b.rva(&line.shuffled, &line.procedure, line.occurrence)?;
     let mut failures = Vec::new();
     let (mut unwinds, mut debug) = (0, 0);
+    let mut checked = 0u64;
     for &x in &line.instructions {
+        // (Padding after the procedure, in the function's last block: no
+        // line, and not code anything runs.)
+        if a.table
+            .function(u64::from(old + x))
+            .is_none_or(|(start, _)| start != u64::from(old))
+        {
+            continue;
+        }
+        checked += 1;
         let Some(y) = line.map.new_offset(x) else {
             failures.push(format!("{}+{x:#x}: not in the map", line.symbol));
             continue;
@@ -310,5 +320,5 @@ fn check_function(
             ));
         }
     }
-    Some((line.instructions.len() as u64, unwinds, debug, failures))
+    Some((checked, unwinds, debug, failures))
 }

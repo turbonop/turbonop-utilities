@@ -1505,7 +1505,7 @@ fn added_directives_known(
     };
     for d in &object.directives {
         match d {
-            crate::args::Arg::Option { name, value }
+            crate::args::Arg::Option { name, value, .. }
                 if name.eq_ignore_ascii_case("defaultlib")
                     && value.as_deref().is_some_and(searched) => {}
             crate::args::Arg::Option { name, .. }

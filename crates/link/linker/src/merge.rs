@@ -27,7 +27,7 @@
 //!   elsewhere. Uninitialized data (`.bss`) goes where `.data` goes,
 //!   unless `.data` has become code.
 
-use crate::config::Config;
+use crate::config::{Config, Merge};
 use crate::object::scn;
 use crate::resolve::{FileKind, LinkError, Resolved};
 use turbonop_hash::Map;
@@ -186,7 +186,8 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
 /// The merges' names checked as link.exe checks them first (LNK1184,
 /// LNK1272): the diagnostic that stops the link, if one does.
 fn checked_names(config: &Config) -> Option<LinkError> {
-    for (a, b) in &config.merges {
+    for merge in &config.merges {
+        let (a, b) = (&merge.from, &merge.into);
         if a.contains('$') || b.contains('$') {
             let bad = if a.contains('$') { a } else { b };
             return Some(fatal(
@@ -233,16 +234,11 @@ pub fn plan(r: &Resolved) -> Plan {
         plan.fatal = true;
         return plan;
     }
-    let user: Vec<(Vec<u8>, Vec<u8>)> = config
-        .merges
-        .iter()
-        .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
-        .collect();
     // (Without a merge of the command line's, link.exe's own: nothing to
     // carry out.)
     let mut names: Map<Vec<u8>, usize> = Map::default();
     let mut sections: Vec<Section> = Vec::new();
-    if !user.is_empty() {
+    if !config.merges.is_empty() {
         let inputs = existing(r);
         for &(n, c) in MADE.iter().chain(&inputs) {
             match names.get(n) {
@@ -259,11 +255,22 @@ pub fn plan(r: &Resolved) -> Plan {
             }
         }
     }
-    let real = user
-        .iter()
-        .map(|m| (m.clone(), true))
-        .chain([((b".xdata".to_vec(), b".rdata".to_vec()), false)]);
-    for ((a, b), given) in real {
+    let own = Merge {
+        from: ".xdata".to_owned(),
+        into: ".rdata".to_owned(),
+        by: None,
+    };
+    let given = config.merges.iter().map(|m| (m, true));
+    for (merge, given) in given.chain([(&own, false)]) {
+        let (a, b) = (
+            merge.from.as_bytes().to_vec(),
+            merge.into.as_bytes().to_vec(),
+        );
+        // (A directive's: about its object.)
+        let warning = |code, message| match &merge.by {
+            Some(object) => warning(code, message).about(object),
+            None => warning(code, message),
+        };
         let Some(&from) = names.get(&a) else {
             continue;
         };
@@ -353,7 +360,7 @@ pub fn plan(r: &Resolved) -> Plan {
     // `.tls` went (`/MERGE:.tls=.x` takes `.x` into `.rdata`). One that
     // closes a cycle is LNK1145, for its source (`.rdata=.tls`: `.tls`;
     // `.tls=.rdata`: `.rdata`).
-    if !user.is_empty() {
+    if !config.merges.is_empty() {
         let name_of = |names: &Map<Vec<u8>, usize>, i: usize| {
             names
                 .iter()
@@ -394,9 +401,13 @@ pub fn plan(r: &Resolved) -> Plan {
     }
     // A merge of the command line's whose source no input has still
     // names where such a section of the linker's goes.
-    for (a, b) in &user {
-        if !names.contains_key(a) && !plan.merges.iter().any(|(f, _)| f == a) {
-            plan.merges.push((a.clone(), b.clone()));
+    let user = config
+        .merges
+        .iter()
+        .map(|m| (m.from.as_bytes().to_vec(), m.into.as_bytes().to_vec()));
+    for (a, b) in user {
+        if !names.contains_key(&a) && !plan.merges.iter().any(|(f, _)| *f == a) {
+            plan.merges.push((a, b));
         }
     }
     // Uninitialized data (.bss) follows .data where it goes, unless

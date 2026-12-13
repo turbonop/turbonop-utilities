@@ -35,6 +35,7 @@ fn classifies_options_and_inputs() {
         Arg::parse("/OUT:a.exe"),
         Arg::Option {
             name: "out".into(),
+            capitals: Capitals::of("OUT"),
             value: Some("a.exe".into())
         }
     );
@@ -42,6 +43,7 @@ fn classifies_options_and_inputs() {
         Arg::parse("-opt:REF,ICF"),
         Arg::Option {
             name: "opt".into(),
+            capitals: Capitals::of("opt"),
             value: Some("REF,ICF".into())
         }
     );
@@ -50,6 +52,7 @@ fn classifies_options_and_inputs() {
         Arg::parse(r"/LIBPATH:C:\lib"),
         Arg::Option {
             name: "libpath".into(),
+            capitals: Capitals::of("LIBPATH"),
             value: Some(r"C:\lib".into())
         }
     );
@@ -57,6 +60,7 @@ fn classifies_options_and_inputs() {
         Arg::parse("/Debug"),
         Arg::Option {
             name: "debug".into(),
+            capitals: Capitals::of("Debug"),
             value: None
         }
     );
@@ -65,13 +69,14 @@ fn classifies_options_and_inputs() {
         Arg::parse("/out:"),
         Arg::Option {
             name: "out".into(),
+            capitals: Capitals::of("out"),
             value: Some(String::new())
         }
     );
     assert_eq!(Arg::parse("main.obj"), Arg::Input("main.obj".into()));
     assert_eq!(Arg::parse(r"C:\x\y.lib"), Arg::Input(r"C:\x\y.lib".into()));
     assert_eq!(Arg::parse("/OPT:REF").to_string(), "/OPT:REF");
-    assert_eq!(Arg::parse("/dll").to_string(), "/DLL");
+    assert_eq!(Arg::parse("-Dll").to_string(), "/Dll");
 }
 
 #[test]
@@ -138,7 +143,7 @@ fn environment_comes_before_and_after() {
     let text: Vec<String> = got.iter().map(ToString::to_string).collect();
     assert_eq!(
         text,
-        ["/NOLOGO", "/DEBUG", "/OUT:a.exe", "m.obj", "extra.lib"]
+        ["/nologo", "/debug", "/out:a.exe", "m.obj", "extra.lib"]
     );
 }
 

@@ -407,7 +407,7 @@ pub(crate) fn merges_of(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut merges: Vec<(Vec<u8>, Vec<u8>)> = config
         .merges
         .iter()
-        .map(|(a, b)| (a.as_bytes().to_vec(), b.as_bytes().to_vec()))
+        .map(|m| (m.from.as_bytes().to_vec(), m.into.as_bytes().to_vec()))
         .collect();
     // (The incremental layout keeps apart what link.exe keeps apart in an
     // incremental image: the imports, delay-load imports, load
@@ -877,7 +877,7 @@ pub fn layout(
     // moves only the first section of its name, as link.exe does it; the
     // name's groups of other characteristics stay a section of their own.
     let mut first_chars: Map<Vec<u8>, u32> = Map::default();
-    let user_merges: Vec<&[u8]> = config.merges.iter().map(|(a, _)| a.as_bytes()).collect();
+    let user_merges: Vec<&[u8]> = config.merges.iter().map(|m| m.from.as_bytes()).collect();
     let guard_cf = config.guard_cf;
     // (The input sections' names' hashes, found in parallel with their
     // fates: `hint` gives the next call's, and `hashed` finds its partial

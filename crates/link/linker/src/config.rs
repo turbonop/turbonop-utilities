@@ -581,6 +581,26 @@ pub enum PdbSourceKind {
     SourceLink,
 }
 
+/// Where the image starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// No option: the C run-time library's function for the subsystem.
+    Inferred,
+    /// `/NOENTRY`: nowhere.
+    None,
+    /// `/ENTRY`: this function, as named there.
+    Named(String),
+}
+
+/// A `/MERGE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge {
+    pub from: String,
+    pub into: String,
+    /// The object whose directive gave it (none: the command line).
+    pub by: Option<String>,
+}
+
 /// What a command line asks for.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -595,10 +615,8 @@ pub struct Config {
     pub machine: Option<Machine>,
     /// `/DLL`.
     pub dll: bool,
-    /// `/ENTRY`.
-    pub entry: Option<String>,
-    /// `/NOENTRY`.
-    pub no_entry: bool,
+    /// `/ENTRY` or `/NOENTRY`.
+    pub entry: Entry,
     /// `/SUBSYSTEM` and its version.
     pub subsystem: Option<Subsystem>,
     /// `/SUBSYSTEM:x,major.minor`.
@@ -690,7 +708,7 @@ pub struct Config {
     /// thousands) not added again.
     alternate_index: turbonop_hash::Map<u64, u32>,
     /// `/MERGE:from=to`.
-    pub merges: Vec<(String, String)>,
+    pub merges: Vec<Merge>,
     /// `/SECTION`s.
     pub sections: Vec<SectionAttributes>,
     /// `/EXPORT`s.
@@ -892,8 +910,7 @@ impl Default for Config {
             image: None,
             machine: None,
             dll: false,
-            entry: None,
-            no_entry: false,
+            entry: Entry::Inferred,
             subsystem: None,
             subsystem_version: None,
             subsystem_version_text: None,
@@ -1849,14 +1866,14 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             Arg::Input(path) => c.inputs.push(with_default_extension(path)),
             // (Only a directive may give these: on the command line
             // link.exe doesn't know them, LNK4044; an empty value, LNK1146.)
-            Arg::Option { name, value } if DIRECTIVE_ONLY.contains(&name.as_ref()) => {
+            Arg::Option { name, value, .. } if DIRECTIVE_ONLY.contains(&name.as_ref()) => {
                 diags.push(if value.as_deref() == Some("") {
                     Diagnostic::Missing(a.to_string())
                 } else {
                     Diagnostic::Unknown(a.to_string())
                 });
             }
-            Arg::Option { name, value } => apply(&mut c, name, value.as_deref(), a, diags),
+            Arg::Option { name, value, .. } => apply(&mut c, name, value.as_deref(), a, diags),
         }
     }
     // (Its options' words, as the command line has them: its inputs apart,
@@ -1955,7 +1972,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // options are read.
     let given = |option: &str| {
         args.iter().any(|a| {
-            matches!(a, Arg::Option { name, value }
+            matches!(a, Arg::Option { name, value, .. }
                 if name == option && value.as_deref().is_none_or(|v| !v.eq_ignore_ascii_case("no")))
         })
     };
@@ -1965,7 +1982,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     };
     // `/NOENTRY` is for DLLs (LNK1325); `/MANIFEST` not for drivers
     // (LNK1295).
-    if c.no_entry && !c.dll {
+    if c.entry == Entry::None && !c.dll {
         diags.push(Diagnostic::Fatal(
             1325,
             "switch '/NOENTRY' only compatible with DLL; link without '/NOENTRY'".to_owned(),
@@ -2015,69 +2032,13 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     c
 }
 
-/// Applies `.drectve` options (an object's) to `c`: only those a
-/// directive may give (others are reported as `link.exe` does, LNK4229).
-///
-/// An export whose name an earlier one exports (by `names`) is dropped as
-/// it is read, LNK4197 if it says otherwise
-/// ([`crate::exports::directive_differs`]), in `export_messages` in order
-/// with the exports' other messages, as link.exe's.
-pub fn apply_directives(
+pub(crate) fn apply(
     c: &mut Config,
-    args: &[Arg],
-    diags: &mut Vec<Diagnostic>,
-    names: &mut crate::exports::ExportNames,
+    name: &str,
+    value: Option<&str>,
+    arg: &Arg,
+    d: &mut Vec<Diagnostic>,
 ) {
-    const ALLOWED: &[&str] = &[
-        "alternatename",
-        "defaultlib",
-        "disallowlib",
-        "editandcontinue",
-        "entry",
-        "export",
-        "failifmismatch",
-        "guardsym",
-        "heap",
-        "include",
-        "inferasanlibs",
-        "manifestdependency",
-        "merge",
-        "nodefaultlib",
-        "section",
-        "stack",
-        "subsystem",
-        "throwingnew",
-        "release",
-        "ltcgout",
-        "dependentloadflag",
-        "incremental",
-    ];
-    for a in args {
-        match a {
-            Arg::Option { name, value } if ALLOWED.contains(&name.as_ref()) => {
-                let before = c.exports.len();
-                apply(c, name, value.as_deref(), a, diags);
-                if c.exports.len() > before
-                    && let Some(first) = names.first(&c.exports[..before], &c.exports[before].name)
-                {
-                    let later = c.exports.pop().unwrap_or_else(|| unreachable!());
-                    let given = first < c.def_exports + c.option_exports;
-                    if crate::exports::directive_differs(&c.exports[first], &later, given) {
-                        c.export_messages.push(crate::resolve::LinkError::warning(
-                            4197,
-                            crate::exports::repeated_message(&later.name),
-                        ));
-                    }
-                }
-            }
-            other => diags.push(Diagnostic::Bad(format!(
-                "invalid directive '{other}' encountered; ignored"
-            ))),
-        }
-    }
-}
-
-fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec<Diagnostic>) {
     // link.exe's checks of a value by the option's kind, before the
     // option's own: none where one is wanted, or an empty one (`/X:`),
     // LNK1146; one where none is taken, LNK4056, the option taken.
@@ -2186,8 +2147,13 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         // (`/DLL` takes no value: `/DLL:YES` is LNK1117.)
         "dll" if value.is_some() => bad(d),
         "dll" => c.dll = true,
-        "entry" => c.entry = need(d),
-        "noentry" => c.no_entry = true,
+        // (Either undoes the other: the last given counts.)
+        "entry" => {
+            if let Some(name) = need(d) {
+                c.entry = Entry::Named(name);
+            }
+        }
+        "noentry" => c.entry = Entry::None,
         "subsystem" => {
             let Some(v) = need(d) else { return };
             let (s, ver) = match v.split_once(',') {
@@ -2386,7 +2352,11 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
             None => bad(d),
         },
         "merge" => match value.and_then(pair) {
-            Some(p) => c.merges.push(p),
+            Some((from, into)) => c.merges.push(Merge {
+                from,
+                into,
+                by: None,
+            }),
             None => bad(d),
         },
         // (`/SECTION:name,attributes`: no attributes, or ones it can't
@@ -2444,7 +2414,13 @@ fn apply(c: &mut Config, name: &str, value: Option<&str>, arg: &Arg, d: &mut Vec
         }
         "debug" => match value.map(str::to_ascii_lowercase).as_deref() {
             None | Some("full") => c.debug = Debug::Full,
-            Some("fastlink") => c.debug = Debug::FastLink,
+            Some("fastlink") => {
+                c.debug = Debug::FastLink;
+                d.push(Diagnostic::Warning(
+                    4315,
+                    "/DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL instead. Use a VS 2022 toolchain to continue building with /DEBUG:FASTLINK".into(),
+                ));
+            }
             Some("none") => c.debug = Debug::None,
             Some("ctypes" | "pdbmap") => d.push(Diagnostic::Ignored(arg.to_string())),
             Some(_) => bad(d),

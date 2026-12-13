@@ -11073,3 +11073,122 @@ fn an_x86_entry_is_the_function_link_exe_finds() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What objects' directives give that the link needs after they are read:
+/// the image's name (and its import library's; the PDB's is the first
+/// object's), `/DLL`, a base of a file's key, and whole libraries, also
+/// those read before.
+#[test]
+fn directives_name_and_shape_the_image() {
+    let dir = scratch("directives");
+    let path = |n: &str| dir.join(n).display().to_string();
+    std::fs::write(dir.join("bases.txt"), "key 0x1A0000000 0x100000\n").unwrap();
+    let options = format!(
+        "/out:{} /dll /export:f /base:@{},key /wholearchive",
+        path("named.dll"),
+        path("bases.txt")
+    );
+    std::fs::write(dir.join("f.obj"), with_directives("f", &options)).unwrap();
+    let member = [("g.obj", defining("g"), &["g"][..])];
+    std::fs::write(dir.join("g.lib"), archive(&member)).unwrap();
+    for inputs in [["f.obj", "g.lib"], ["g.lib", "f.obj"]] {
+        let given = ["/NODEFAULTLIB", "/ENTRY:f", "/OPT:NOREF", "/DEBUG", "/MAP"];
+        let argv = given
+            .iter()
+            .map(|w| (*w).to_owned())
+            .chain(inputs.iter().map(|w| input(&dir, w)));
+        let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+        let mut config = config::parse(&words, &mut Vec::new());
+        // (Else in the current directory.)
+        config.pdb = Some(dir.join("f.pdb"));
+        let outcome = link::link(config);
+        assert!(outcome.written, "{:?}", outcome.diagnostics);
+        let image = std::fs::read(dir.join("named.dll")).unwrap();
+        let opt = optional_header(&image);
+        assert_eq!(u32_at(&image, opt + 24 + 4), 1, "the base: above 4 GB");
+        assert_eq!(u32_at(&image, opt + 24), 0xA000_0000);
+        let pe = u32_at(&image, 0x3C) as usize;
+        assert_eq!(u16_at(&image, pe + 22) & 0x2000, 0x2000, "a DLL");
+        assert!(dir.join("named.lib").exists());
+        let map = std::fs::read_to_string(dir.join("named.map")).unwrap();
+        assert!(map.lines().any(|l| l.contains(" g ")), "{inputs:?}: {map}");
+        std::fs::remove_file(dir.join("named.dll")).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the messages about directives name: an `/INCLUDE`'s unresolved
+/// symbol and a `/MERGE`'s warnings, the object that gave it.
+#[test]
+fn messages_name_the_object_whose_directive_it_is() {
+    let dir = scratch("directive-messages");
+    let object = with_directives("main", "/include:nosuch");
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let base = ["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE", "/ENTRY:main"];
+    let lines = output_lines(&dir, &[&base[..], &["a.obj"]].concat());
+    assert!(
+        lines[0].ends_with("a.obj : error LNK2001: unresolved external symbol nosuch"),
+        "{lines:?}"
+    );
+    let object = with_directives("main", "/merge:.text=.data /merge:.text=.rdata");
+    std::fs::write(dir.join("b.obj"), object).unwrap();
+    let lines = output_lines(&dir, &[&base[..], &["b.obj"]].concat());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("b.obj : warning LNK4253: section '.text' not merged")),
+        "{lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/ORDER` orders COMDATs alone: another function is LNK4065, ignored.
+#[test]
+fn only_comdats_are_ordered() {
+    let dir = scratch("order-comdats");
+    let object = |name: &'static str, comdat: bool| {
+        coff(
+            &[code(&[0xC3], &[], comdat)],
+            &[Symbol(name, 0, 1, 0x20, 2)],
+        )
+    };
+    std::fs::write(dir.join("a.obj"), object("main", true)).unwrap();
+    std::fs::write(dir.join("b.obj"), object("plain", false)).unwrap();
+    std::fs::write(dir.join("order.txt"), "plain\nmain\nmissing\n").unwrap();
+    let order = format!("/ORDER:@{}", dir.join("order.txt").display());
+    let (image, warnings) = run_with_warnings(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/SUBSYSTEM:CONSOLE",
+            "/ENTRY:main",
+            "/OPT:NOREF",
+            &order,
+            "a.obj",
+            "b.obj",
+        ],
+    );
+    assert!(image.is_ok());
+    assert_eq!(warnings, [4065, 4037]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/ENTRY` and `/NOENTRY`: the last given counts; before a `/NOENTRY`, an
+/// `/ENTRY` nothing defines is no error.
+#[test]
+fn the_last_of_entry_and_noentry_counts() {
+    let dir = scratch("entry-noentry");
+    std::fs::write(dir.join("f.obj"), defining("f")).unwrap();
+    let entry = |options: &[&str]| {
+        let words = [&["/NODEFAULTLIB", "/DLL"], options, &["f.obj"]].concat();
+        run(&dir, &words).map(|image| u32_at(&image, optional_header(&image) + 16))
+    };
+    assert_eq!(entry(&["/NOENTRY", "/ENTRY:f"]), Ok(0x1000));
+    assert_eq!(entry(&["/ENTRY:f", "/NOENTRY"]), Ok(0));
+    assert_eq!(entry(&["/ENTRY:missing", "/NOENTRY"]), Ok(0));
+    assert_eq!(
+        entry(&["/NOENTRY", "/ENTRY:missing"]),
+        Err(vec![2001, 1120])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

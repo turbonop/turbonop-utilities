@@ -87,8 +87,9 @@ pub fn output_path(c: &Config) -> Option<PathBuf> {
 }
 
 /// `/ORDER:@file`'s order: each named function's section (file, section)
-/// and its place in the file. A name nothing defines is LNK4037, as
-/// link.exe warns (and ignores it).
+/// and its place in the file. A name nothing defines is LNK4037, one
+/// whose section isn't a COMDAT LNK4065, as link.exe warns (and ignores
+/// them).
 fn function_order(
     r: &resolve::Resolved,
     file: &std::path::Path,
@@ -98,6 +99,17 @@ fn function_order(
         std::fs::read(file).map_err(|e| format!("cannot open file '{}': {e}", file.display()))?;
     let text = crate::args::decode_text(&text);
     let mut order = turbonop_hash::Map::default();
+    // (About the order file, as the command line names it.)
+    let mut warn = |code, message| {
+        let warning = LinkError::warning(code, message);
+        diagnostics.push(warning.about_as_given(&file.display().to_string()));
+    };
+    let is_comdat = |(file, section): (u32, u32)| match &r.files[file as usize].kind {
+        resolve::FileKind::Object { object, .. } => {
+            object.sections[section as usize].comdat.is_some()
+        }
+        resolve::FileKind::Import { .. } => false,
+    };
     for name in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let place = r.names.get(name.as_bytes()).and_then(|g| {
             let mut g = g;
@@ -111,17 +123,12 @@ fn function_order(
             None
         });
         match place {
-            Some(p) => {
+            Some(p) if is_comdat(p) => {
                 let n = crate::n32(order.len());
                 order.entry(p).or_insert(n);
             }
-            None => diagnostics.push(LinkError {
-                code: 4037,
-                message: format!("'{name}' does not exist; ignored"),
-                warning: true,
-                // (The order file, as the command line names it.)
-                source: Some(file.display().to_string()),
-            }),
+            Some(_) => warn(4065, format!("'{name}' cannot be ordered; ignored")),
+            None => warn(4037, format!("'{name}' does not exist; ignored")),
         }
     }
     Ok(order)
@@ -184,6 +191,32 @@ fn link_checked(config: Config, path: Option<&std::path::Path>) -> Outcome {
         out.exit_code = Some(i32::try_from(code).unwrap_or(1));
     }
     out
+}
+
+/// `/BASE:@file,key`: the base (and the largest size) the file gives the
+/// key; the default base if it has none (LNK4198). Whether the link goes
+/// on: not if the file can't be read (LNK1104).
+fn read_base_file(config: &mut Config, diagnostics: &mut Vec<LinkError>) -> bool {
+    let Some((file, key)) = config.base_file.clone() else {
+        return true;
+    };
+    let Ok(text) = std::fs::read(&file) else {
+        let message = format!("cannot open file '{}'", file.display());
+        diagnostics.push(LinkError::error(1104, message));
+        return false;
+    };
+    match base_from_file(&String::from_utf8_lossy(&text), &key) {
+        Some((base, max)) => {
+            config.base = Some(base);
+            config.base_max = max.or(config.base_max);
+        }
+        None => {
+            let message = format!("base key '{key}' not found - using default");
+            let warning = LinkError::warning(4198, message);
+            diagnostics.push(warning.about_as_given(&file.display().to_string()));
+        }
+    }
+    true
 }
 
 /// [`link`], every warning reported (`/IGNORE` not applied).
@@ -288,7 +321,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     };
     config.image = Some(path.clone());
     // (An EXE of no objects has no entry point: LNK1561, as link.exe.)
-    if no_objects && !config.dll && config.entry.is_none() {
+    if no_objects && !config.dll && config.entry == crate::config::Entry::Inferred {
         out.diagnostics.push(LinkError {
             code: 1561,
             message: "entry point must be defined".into(),
@@ -331,32 +364,9 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             )),
         }
     }
-    // `/BASE:@file,key`: the base (and the largest size) the file gives
-    // the key; the default base if it has none (LNK4198).
-    if let Some((file, key)) = config.base_file.clone() {
-        let Ok(text) = std::fs::read(&file) else {
-            out.diagnostics.push(LinkError {
-                code: 1104,
-                message: format!("cannot open file '{}'", file.display()),
-                warning: false,
-                source: None,
-            });
-            return out;
-        };
-        match base_from_file(&String::from_utf8_lossy(&text), &key) {
-            Some((base, max)) => {
-                config.base = Some(base);
-                if max.is_some() {
-                    config.base_max = max;
-                }
-            }
-            None => out.diagnostics.push(LinkError {
-                code: 4198,
-                message: format!("base key '{key}' not found - using default"),
-                warning: true,
-                source: Some(file.display().to_string()),
-            }),
-        }
+    let options_base_file = config.base_file.is_some();
+    if !read_base_file(&mut config, &mut out.diagnostics) {
+        return out;
     }
     // A driver can't be without base relocations: `/DYNAMICBASE:NO` is
     // LNK1295, about the image.
@@ -421,6 +431,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         return out;
     };
     lap("resolve", &mut out);
+    // (What the objects' directives gave: the image's name, its base.)
+    let path = output_path(&resolved.config).unwrap_or(path);
+    if !options_base_file && !read_base_file(&mut resolved.config, &mut out.diagnostics) {
+        return out;
+    }
     // `/SUBSYSTEM`'s version too low: LNK4010, the default assumed.
     if let Some(m) = resolved.config.settle_subsystem_version() {
         out.diagnostics.push(LinkError::warning(4010, m));

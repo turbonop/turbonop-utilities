@@ -322,7 +322,7 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
     // The options, in order: each file one names copied (in this order,
     // before the inputs, as link.exe copies them as it reads its options).
     for word in words {
-        let Arg::Option { name, value } = Arg::parse(word) else {
+        let Arg::Option { name, value, .. } = Arg::parse(word) else {
             continue;
         };
         let v = value.as_deref().unwrap_or_default();

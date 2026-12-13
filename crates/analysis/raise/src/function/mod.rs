@@ -49,7 +49,7 @@ use crate::module::Module;
 pub use lower::{Lowered, item_offsets};
 pub use raise::raise;
 pub use rebuild::{KeepReason, Kept};
-pub use shuffle::shuffle;
+pub use shuffle::{shuffle, shuffle_placed};
 
 /// A module raised to functions of blocks: its code sections' items, cut
 /// into functions and blocks, and what lowering needs to place them.
@@ -120,6 +120,20 @@ impl Function {
     pub fn block(&self, label: Label) -> Option<usize> {
         self.blocks.iter().position(|b| b.label == label)
     }
+}
+
+/// What an order of a function's blocks must keep for its metadata to be
+/// regenerated ([`FunctionModule::placements`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// For each block, whether the next block must follow it: they hold
+    /// one prolog or epilog between them (a prolog that calls
+    /// `__chkstk`, an epilog a branch enters partway).
+    pub glued: Vec<bool>,
+    /// A block that must end the function: x64 code that runs off the
+    /// function's end (a jump added after it would leave the function,
+    /// which the unwinder takes as an epilog's).
+    pub last: Option<usize>,
 }
 
 /// A basic block: instructions that run in order from its label, ended by

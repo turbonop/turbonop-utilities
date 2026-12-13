@@ -72,6 +72,7 @@ impl<'data> FunctionModule<'data> {
                 pieces: &[Piece::Function(function)],
                 orders: &|_| order,
                 align: !is_identity(order),
+                keep_lengths: false,
             },
         )
         .map(|(code, _)| code)
@@ -92,6 +93,16 @@ impl<'data> FunctionModule<'data> {
     /// instruction set has none; a section's code doesn't assemble; or a
     /// displaced reference in an instruction doesn't take its new addend.
     pub fn lower(&self, orders: &[Vec<usize>]) -> Result<Lowered<'data>, LowerError> {
+        self.lower_code(orders, false)
+    }
+
+    /// [`lower`](Self::lower); with `keep_lengths`, a moved section's
+    /// instructions don't shrink ([`Code::keep_lengths`]).
+    pub(super) fn lower_code(
+        &self,
+        orders: &[Vec<usize>],
+        keep_lengths: bool,
+    ) -> Result<Lowered<'data>, LowerError> {
         let identity: Vec<Vec<usize>> = Vec::new();
         let order_of = |f: usize| -> &[usize] {
             match orders.get(f) {
@@ -130,6 +141,7 @@ impl<'data> FunctionModule<'data> {
                     pieces: &layout.pieces,
                     orders: &|f| order_of(f),
                     align: moved,
+                    keep_lengths: moved && keep_lengths,
                 },
             )?;
             module.sections[s].contents = Contents::Code(code);
@@ -311,6 +323,8 @@ struct LowerSection<'a> {
     orders: &'a dyn Fn(usize) -> &'a [usize],
     /// Whether data keeps its alignment with an alignment item.
     align: bool,
+    /// Whether instructions keep their lengths ([`Code::keep_lengths`]).
+    keep_lengths: bool,
 }
 
 impl VisitCode for LowerSection<'_> {
@@ -323,7 +337,11 @@ impl VisitCode for LowerSection<'_> {
         })?;
         let mut out = Out {
             hinted: old.lengths.len() == old.items.len(),
-            code: Code::new(old.next_label()),
+            code: {
+                let mut code = Code::new(old.next_label());
+                code.keep_lengths = self.keep_lengths;
+                code
+            },
             from: Vec::with_capacity(old.items.len()),
         };
         let cx = I::Context::default();

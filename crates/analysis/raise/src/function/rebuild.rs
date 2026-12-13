@@ -41,7 +41,7 @@ use turbonop_pe_image::exception::{
 };
 
 use super::lower::{Lowered, Own};
-use super::{Function, FunctionModule, Unwind};
+use super::{Function, FunctionModule, Placement, Unwind};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, FormatData, Module, SectionFormat};
 
@@ -401,7 +401,8 @@ enum HandlerKind {
 }
 
 fn handler_kind(name: &[u8]) -> Option<HandlerKind> {
-    // (An x86-style leading underscore isn't used on x64 and ARM64.)
+    // (ARM64EC's names start with `#`.)
+    let name = name.strip_prefix(b"#").unwrap_or(name);
     Some(match name {
         b"__GSHandlerCheck" => HandlerKind::Plain,
         b"__C_specific_handler" | b"__C_specific_handler_noexcept" | b"__GSHandlerCheck_SEH" => {
@@ -446,7 +447,7 @@ impl<'data> FunctionModule<'data> {
         let mut kept = Vec::new();
         loop {
             let mut keep: Vec<(usize, KeepReason)> = Vec::new();
-            match self.lower(&orders) {
+            match self.lower_code(&orders, true) {
                 Ok(mut lowered) => match self.rebuild_metadata(&old, &orders, &mut lowered) {
                     Ok(()) => {
                         lowered.kept = kept;
@@ -481,6 +482,94 @@ impl<'data> FunctionModule<'data> {
                 return Err(LowerError::Metadata);
             }
         }
+    }
+
+    /// What each function's order must keep for its metadata to be
+    /// regenerated: blocks glued across its prolog (x64 and ARM64) and its
+    /// epilogs (x64: a block ending in an epilog's instruction, and its
+    /// version 2 epilogs; ARM64: its epilog scopes), and x64 code that
+    /// runs off its end last. [`shuffle_placed`](super::shuffle_placed)
+    /// keeps them.
+    ///
+    /// # Errors
+    ///
+    /// [`LowerError::Assemble`]: a code section doesn't assemble.
+    pub fn placements(&self) -> Result<Vec<Placement>, LowerError> {
+        let code: Vec<bool> = self
+            .module
+            .sections
+            .iter()
+            .map(|s| matches!(s.contents, Contents::Code(_)))
+            .collect();
+        let old = Layouts::of(&self.module, &code)?;
+        let x64 = self.machine() == Machine::AMD64;
+        let mut bytes: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+        for function in &self.functions {
+            if let Some(info) = function.unwind.as_ref().and_then(|u| u.information)
+                && !bytes.contains_key(&info.section.0)
+                && let Some(d) = data_of(&self.module, info.section)
+            {
+                bytes.insert(info.section.0, materialize(d));
+            }
+        }
+        Ok(self
+            .functions
+            .iter()
+            .map(|function| {
+                let mut placement = Placement {
+                    glued: vec![false; function.blocks.len()],
+                    last: None,
+                };
+                let Some(Some(o)) = old.code.get(function.section.0 as usize) else {
+                    return placement;
+                };
+                let start = o.items.get(function.items.start).copied().unwrap_or(0);
+                let starts: Vec<u32> = function
+                    .blocks
+                    .iter()
+                    .map(|b| o.items.get(b.items.start).copied().unwrap_or(0) - start)
+                    .collect();
+                // Spans that must stay together: the prolog, the epilogs.
+                let mut spans: Vec<(u32, u32)> = Vec::new();
+                if let Some(u) = &function.unwind {
+                    let length = function
+                        .items
+                        .end
+                        .checked_sub(1)
+                        .and_then(|k| o.items.get(k))
+                        .map_or(0, |&e| e - start);
+                    spans.extend(unwind_spans(u, &bytes, &self.module, x64, length));
+                }
+                for (b, block) in function.blocks.iter().enumerate() {
+                    let next = function.blocks.get(b + 1);
+                    if block.fall_through == Some(function.end) && x64 {
+                        placement.last = Some(b);
+                    }
+                    let Some(next) = next else { continue };
+                    let falls = block.fall_through == Some(next.label);
+                    // Its last instruction an epilog's.
+                    let last = (block.items.start..block.items.end)
+                        .rev()
+                        .find(|&k| o.len(k) > 0 && o.kinds.get(k) == Some(&ItemKind::Instruction));
+                    if x64
+                        && falls
+                        && let Some(k) = last
+                    {
+                        let at = o.items[k] as usize;
+                        if is_x64_epilog_instruction(
+                            o.bytes.get(at..at + o.len(k) as usize).unwrap_or(&[]),
+                        ) {
+                            placement.glued[b] = true;
+                        }
+                    }
+                    let boundary = starts[b + 1];
+                    if spans.iter().any(|&(s, e)| s < boundary && boundary < e) {
+                        placement.glued[b] = true;
+                    }
+                }
+                placement
+            })
+            .collect())
     }
 
     /// Regenerates the moved functions' metadata in `lowered`; or says
@@ -713,6 +802,53 @@ impl<'data> FunctionModule<'data> {
             FormatData::Coff(f) => f.object.machine,
         }
     }
+}
+
+/// A function's prolog and epilogs, as offsets in it (start, end).
+fn unwind_spans(
+    u: &Unwind,
+    bytes: &BTreeMap<u32, Vec<u8>>,
+    module: &Module<'_>,
+    x64: bool,
+    length: u32,
+) -> Vec<(u32, u32)> {
+    let mut spans = Vec::new();
+    let record = u.information.and_then(|i| {
+        bytes
+            .get(&i.section.0)
+            .and_then(|b| b.get(i.start as usize..i.end as usize))
+    });
+    if x64 {
+        let Some(r) = record else { return spans };
+        let Some(size) = X64Unwind::size(r) else {
+            return spans;
+        };
+        let Ok(x) = X64Unwind::decode(&r[..size]) else {
+            return spans;
+        };
+        spans.push((0, u32::from(x.prolog_size)));
+        if let Some(e) = &x.epilogs {
+            for s in e.starts(length) {
+                spans.push((s, s + u32::from(e.size) + 1));
+            }
+        }
+        return spans;
+    }
+    let x = match record {
+        Some(r) => Arm64Unwind::size(r).and_then(|n| Arm64Unwind::decode(&r[..n]).ok()),
+        None => data_of(module, u.entry.section)
+            .and_then(|d| word(&materialize(d), u.entry.start + 4))
+            .and_then(Arm64PackedUnwind::decode)
+            .and_then(|p| p.to_xdata().ok()),
+    };
+    let Some(x) = x else { return spans };
+    spans.push((0, 4 * x.prolog_instructions()));
+    for (s, index) in x.epilog_starts().unwrap_or_default() {
+        if let Some(n) = x.epilog_instructions(usize::from(index)) {
+            spans.push((s, s + 4 * n));
+        }
+    }
+    spans
 }
 
 /// Whether x64 `bytes` are an instruction the unwinder takes as part of an
@@ -982,7 +1118,10 @@ impl Rebuild<'_, '_> {
                 .map_err(KeepReason::Unwind)?;
             let mut out = Vec::new();
             x.encode(&mut out).map_err(KeepReason::Unwind)?;
-            let (xdata, symbol, at) = self.xdata_for(f, module).ok_or(KeepReason::NoSymbol)?;
+            let (xdata, symbol, at) = match self.xdata_for(f, module) {
+                Some(x) => x,
+                None => new_xdata(self.functions[f].section, module).ok_or(KeepReason::NoSymbol)?,
+            };
             let d = data_mut(module, xdata).ok_or(KeepReason::NoSymbol)?;
             let offset = append(d, &out, Vec::new());
             let reference = Reference::new(
@@ -1626,6 +1765,8 @@ impl Rebuild<'_, '_> {
         // procedure's symbol.
         let mut in_code: BTreeSet<u32> = BTreeSet::new();
         let mut moved = Vec::with_capacity(functions.len());
+        let mut maps = Vec::with_capacity(functions.len());
+        let mut functions_moved = Vec::with_capacity(functions.len());
         for &(f, procedure, lines) in functions {
             let range = self.functions[f]
                 .debug
@@ -1643,10 +1784,22 @@ impl Rebuild<'_, '_> {
                     in_code.insert(r.offset + range.start);
                 }
             }
+            let map = self.maps[f].as_ref().ok_or(unsupported(procedure))?;
+            // A procedure shorter than the function (padding after it, in
+            // the function's last block): its code alone.
+            let length = word(bytes, procedure + 16).ok_or(unsupported(procedure))?;
+            maps.push(if length < map.old_len() {
+                clipped(map, length).ok_or(unsupported(procedure))?
+            } else {
+                map.clone()
+            });
+            functions_moved.push((procedure, lines));
+        }
+        for (&(procedure, lines), map) in functions_moved.iter().zip(&maps) {
             moved.push(MovedFunction {
                 procedure,
                 lines,
-                map: self.maps[f].as_ref().ok_or(unsupported(procedure))?,
+                map,
             });
         }
         let rebuilt = rebuild_debug_s(
@@ -1726,6 +1879,85 @@ impl Rebuild<'_, '_> {
             .filter_map(|(p, w)| by_procedure.get(&p).map(|&f| (f, w)))
             .collect())
     }
+}
+
+/// A new `.xdata` section for the function in `section`: in its COMDAT,
+/// associated with it, if it is in one; its section symbol; and where the
+/// symbol is (0).
+fn new_xdata(section: SectionId, module: &mut Module<'_>) -> Option<(SectionId, SymbolId, u32)> {
+    use turbonop_coff::section_characteristics as scn;
+    use turbonop_coff_object::{
+        Aux, SectionDefinition, SectionId as CoffSectionId, SectionNumber, Symbol as Record,
+    };
+    let group = module
+        .groups
+        .iter()
+        .position(|g| g.sections.contains(&section));
+    let leader = group.and_then(|g| module.groups[g].sections.first().copied());
+    let id = SectionId(u32::try_from(module.sections.len()).ok()?);
+    let label = module.label();
+    let mut flags = scn::CNT_INITIALIZED_DATA | scn::MEM_READ | 0x0030_0000;
+    if group.is_some() {
+        flags |= scn::LNK_COMDAT;
+    }
+    module.sections.push(crate::module::Section {
+        name: alloc::borrow::Cow::Borrowed(b".xdata"),
+        kind: crate::module::SectionKind::Unwind,
+        alignment: 4,
+        flags: u64::from(flags),
+        contents: Contents::Data(Data {
+            bytes: Vec::new(),
+            references: Vec::new(),
+            labels: vec![(label, 0)],
+        }),
+        format: SectionFormat::New,
+    });
+    let mut record = Record::new(
+        &b".xdata"[..],
+        0,
+        SectionNumber::Section(CoffSectionId(id.0)),
+        0,
+        turbonop_coff::StorageClass::STATIC,
+    );
+    record.aux = Aux::Section(SectionDefinition {
+        length: 0,
+        relocations: 0,
+        line_numbers: 0,
+        checksum: 0,
+        number: leader.map(|l| CoffSectionId(l.0)),
+        selection: if leader.is_some() {
+            turbonop_coff::ComdatSelection::ASSOCIATIVE
+        } else {
+            turbonop_coff::ComdatSelection(0)
+        },
+        unused: [0; 3],
+    });
+    let symbol = SymbolId(u32::try_from(module.symbols.len()).ok()?);
+    module.symbols.push(crate::module::Symbol {
+        name: alloc::borrow::Cow::Borrowed(b".xdata"),
+        binding: crate::module::Binding::Local,
+        definition: Definition::Label { section: id, label },
+        format: crate::module::SymbolFormat::Coff(crate::coff::SymbolFormat { record }),
+    });
+    if let Some(g) = group {
+        module.groups[g].sections.push(id);
+    }
+    Some((id, symbol, 0))
+}
+
+/// `map` for the first `len` bytes of its old code only: the pieces cut
+/// there, what came after them inserted bytes.
+fn clipped(map: &CodeMap, len: u32) -> Option<CodeMap> {
+    let pieces: Vec<CodePiece> = map
+        .pieces()
+        .iter()
+        .filter(|p| p.old_start < len)
+        .map(|p| CodePiece {
+            len: p.len.min(len - p.old_start),
+            ..*p
+        })
+        .collect();
+    CodeMap::new(len, map.new_len(), pieces).ok()
 }
 
 /// Whether the prolog (`len` bytes from the start) is where it was.

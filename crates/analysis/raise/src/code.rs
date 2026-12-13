@@ -99,6 +99,10 @@ pub(crate) struct RaisedCode {
     /// The next label after those the code took.
     pub next_label: u32,
     pub choices: Vec<KindChoice>,
+    /// The offsets of the instructions that compute an address outside
+    /// the section from their own, with no relocation: in an image, each
+    /// is a PC-relative operand nothing accounts for.
+    pub outside: Vec<u32>,
 }
 
 /// How many times a section is decoded, each time with the data the last
@@ -148,6 +152,7 @@ impl VisitCode for Raise<'_, '_> {
             anchors: attempt.anchors,
             next_label: attempt.next_label,
             choices: attempt.choices,
+            outside: attempt.outside,
         })
     }
 }
@@ -173,6 +178,9 @@ struct Attempt<I: Encode> {
     /// Spans of relocations of data types found in data that wasn't
     /// forced to be: to force on the next pass.
     data: Vec<(u32, u32)>,
+    /// The instructions computing an address outside the section with no
+    /// relocation, by offset.
+    outside: Vec<u32>,
 }
 
 /// A piece of a section, as decoded.
@@ -193,8 +201,11 @@ struct Symbols<'a> {
     /// The labels, by offset.
     labels: RefCell<BTreeMap<u32, Label>>,
     next: Cell<u32>,
-    /// The end of the instruction being symbolized.
+    /// The start and end of the instruction being symbolized.
+    start: Cell<u32>,
     end: Cell<u32>,
+    /// The instructions that computed an address outside the section.
+    outside: RefCell<Vec<u32>>,
 }
 
 impl Symbols<'_> {
@@ -235,6 +246,7 @@ impl Symbolizer for Symbols<'_> {
     #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)] // An address's bits.
     fn address(&self, address: u64) -> Reference {
         if address > self.size {
+            self.outside.borrow_mut().push(self.start.get());
             return Reference::address(Referent::Section(self.section), address as i64);
         }
         let offset = address as u32;
@@ -351,7 +363,9 @@ fn attempt<I: AnyEncode>(
         instructions: &instructions,
         labels: RefCell::new(BTreeMap::new()),
         next: Cell::new(s.first_label),
+        start: Cell::new(0),
         end: Cell::new(0),
+        outside: RefCell::new(Vec::new()),
     };
     // The anchors' labels first.
     let anchors: Vec<Label> = s.anchors.iter().map(|&a| symbols.label_at(a)).collect();
@@ -359,10 +373,12 @@ fn attempt<I: AnyEncode>(
     let mut machines: Vec<Option<I::MachineInstruction>> = Vec::with_capacity(pieces.len());
     for p in &pieces {
         machines.push(p.instruction.as_ref().map(|i| {
+            symbols.start.set(p.at);
             symbols.end.set(p.at + p.len);
             isa.machine_instruction(cx, i, u64::from(p.at), &symbols)
         }));
     }
+    let outside = symbols.outside.into_inner();
     let labels = symbols.labels.into_inner();
     let next = symbols.next.get();
     // Each label's offset, for encoding.
@@ -458,6 +474,7 @@ fn attempt<I: AnyEncode>(
         next_label: b.next,
         choices: b.choices,
         data: b.data,
+        outside,
     })
 }
 

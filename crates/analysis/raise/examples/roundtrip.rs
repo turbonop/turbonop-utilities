@@ -260,9 +260,7 @@ fn check(data: &[u8], name: &str, t: &mut Tally, options: Options) {
             return;
         }
     };
-    let machine = match &module.format {
-        turbonop_raise::FormatData::Coff(f) => f.object.machine,
-    };
+    let machine = module.machine();
     t.add(format!("raised: machine {:#06x}", machine.0), name);
     code_stats(&module, t, name);
     match coff::lower(&module) {

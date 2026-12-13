@@ -82,16 +82,15 @@ record per relocation the linker applied:
 - of the debug directory, only the CodeView entry's data.
 
 So every base relocation and every `.pdata` field is a record's, and
-LTCG changes none of this. turbonop-link's stream (PR #352 made its
-types, sites, and order link.exe's on x64, ARM64, and x86) doesn't yet
-name the guard tables' entries; until it does, raising takes them from
-the load config, as below.
+LTCG changes none of this. turbonop-link's stream matches: PR #352 made
+its types, sites, and order link.exe's on x64, ARM64, and x86, and
+PR #355 made it name the guard tables' entries, as link.exe's does.
 
 **What it does not cover,** and where raising gets each instead:
 
 | Missing from FIXUP | Raised from |
 |---|---|
-| the guard tables' flags (and, in turbonop-link's stream today, their entries) | the load config's tables, parsed: each entry a reference with its flags |
+| the guard tables' flags | the load config's tables, parsed: each entry a reference with its flags |
 | the export directory | exports, parsed |
 | `.rsrc` | the resource tree, parsed: each data entry's RVA a reference |
 | the debug directory's other entries (POGO, VC feature, repro, ex-DLL-characteristics) | the debug directory, parsed |
@@ -374,6 +373,127 @@ real bottlenecks named.
 Shuffling across functions (8.5b) applies to images as soon as it works
 for objects: in an image it means moving blocks between pieces, which
 the layout already allows.
+
+## As built, 8.6.2
+
+`turbonop_raise::pe` raises an x64 image in tier A and lowers it back.
+`pe::Debug::read` takes what raising needs from the PDB (the FIXUP
+stream, the section contributions, the modules' names, the publics, and
+the modules' procedures and data), reading the module streams in
+parallel. `pe::raise` makes the module; `pe::lower` makes the image.
+The `image` example raises and lowers images given on its command line,
+reports what it found and how fast, and explains any difference; with
+`--spread N` it runs the move check.
+
+**Raising.**
+
+- **Pieces** are the section contributions, each a module `Section`
+  with `SectionFormat::Pe`: its output section, original RVA, module,
+  POGO group name, and, for a sorted table, its stride. Bytes no
+  contribution covers become pieces of their own, unless they are the
+  section's fill byte and exactly the padding the next piece's
+  alignment asks for. Such gaps are always data, even in code: in every
+  image tried they were `CC` that turbonop-link put before an import
+  thunk aligned beyond its contribution's alignment. A piece is
+  zero-fill where the file holds none of it, or where it is
+  uninitialized data with no references and all zeros.
+- **Symbols:** `__ImageBase`, then the PDB's publics, procedures, and
+  data, each at its place. Every FIXUP target with no symbol there gets
+  a nameless local symbol (`SymbolKind::Target`, with the record's
+  flags), not a `Referent::Label`: the code raiser and the resolver it
+  shares with objects name what they refer to by symbol. Code pieces
+  take a range of label numbers as long as they are, so pieces raise in
+  parallel and still number labels the same way every time.
+- **References** come from FIXUP. Each record's addend is read from the
+  image: the field's value, less what the relocation would make of the
+  target alone, at the field's width. The piece's bytes then hold the
+  addend, as an object's would, so code raises through the same
+  symbolizer as objects' code. The tables FIXUP doesn't cover are
+  parsed: each debug directory entry's `AddressOfRawData` and
+  `PointerToRawData` (the new `Relation::FileOffset`), the POGO
+  groups' starts and sizes (a size is a `Difference` from the group's
+  start), the export directory and its tables, the resource tree's data
+  entries, and the guard tables' entries. Where FIXUP covers one of
+  these fields too, the two must agree.
+- **The cross-check** fails the raise, naming the RVA, when a base
+  relocation has no `ADDR64` reference at its site, when an `ADDR64`
+  reference has no base relocation, when a field doesn't hold its
+  target plus addend, when two fields overlap, or when a code piece
+  has a RIP-relative operand with no reference.
+- **Carried and derived** as above: `.reloc` is an output section of
+  its own made from `Address` references; `.pdata` and the guard tables
+  are pieces sorted by their first word (a guard table's entries may be
+  5 bytes, with padding after them); the data directories are ranges
+  between symbols; the headers' sizes and the checksum (where the
+  original had one) are computed. The certificate is dropped when the
+  sections change.
+
+**Lowering** lays the pieces out with each output section's fill byte,
+assembles code at its original instruction lengths, patches every
+reference, sorts the sorted tables, derives the tables, and writes
+through `model::Image`. Pieces lower and patch in parallel, each thread
+taking pieces as it finishes (code is a few contiguous pieces of many,
+and an equal share up front left one thread with all of it).
+
+**Identity.** Byte-identical, raised and lowered:
+
+| Image | Linker | Pieces | Instructions | Data references |
+|---|---|---|---|---|
+| testdata/fixup/fixup-x64.exe | link.exe | 446 | 1,607 | 540 |
+| testdata/fixup/fixup-x64-ltcg.exe | link.exe, LTCG | 446 | 1,619 | 544 |
+| testdata/raise-image/image.dll (exports, a forwarder, an ordinal-only export, resources, TLS, EH, `/guard:cf`) | link.exe | 283 | 1,086 | 430 |
+| testdata/raise-image/image-tnl.dll, the same objects | turbonop-link | 325 | 1,086 | 430 |
+| testdata/raise-image/fixup-tnl.exe (`/guard:ehcont`, delay loads) | turbonop-link | 494 | 1,607 | 540 |
+| hexcavator.exe, release (19 MB, Rust), not committed | link.exe | 92,110 | 2,686,327 | 320,509 |
+| the same | turbonop-link | 102,638 | 2,686,327 | 320,509 |
+
+tools/raise-image/build.cmd builds testdata/raise-image (registered in
+tools/fixtures.py).
+
+**The move check** (tests/it/spread.rs, and the example's `--spread`):
+every code piece gets 1, 16, or 4096 bytes of `CC` before it; the
+module lowers; the moved image is raised again from a PDB moved to
+match (records, contributions, symbols), and every FIXUP field's addend,
+every contribution's POGO group, every contribution's bytes outside its
+fields, the entry point, and every data directory but `.reloc`'s and
+the certificate's must be what they were, moved. All the images above
+pass, hexcavator.exe's 478,908 records included. The moved images are
+never run, and their PDBs aren't rewritten (that is 8.6.3).
+
+**Throughput**, release, 8 threads, on hexcavator.exe (19 MB): the PDB
+read in 25 ms, raised in 0.79 s (24 MB/s), lowered in 85 ms
+(220 MB/s). Raising is the bottleneck, and within it the code
+symbolizer shared with objects: about 4 s of CPU for 2.7 million
+instructions, 1.5 µs each, spread across the cores; the rest of raising
+is about 150 ms, mostly on one thread (the references sorted and handed
+to their pieces, the symbols' places). Lowering is copying and
+patching, every core busy.
+
+**Refused,** each with its reason, never raised wrong:
+
+- any machine but x64 (ARM64 is 8.6.4, x86 8.6.6), and a PDB of
+  another machine;
+- no FIXUP stream (tier A only; tiers B and C are 8.6.5);
+- `/clr` and IL-only images; ARM64EC and ARM64X (hybrid metadata);
+  dynamic value relocation tables; XFG;
+- base relocations that aren't an output section of their own (link.exe
+  records no contribution there; turbonop-link records one, exactly the
+  table, which is accepted), or of a type other than `DIR64` and
+  `HIGHLOW`;
+- and, at an RVA, an image that doesn't add up: contributions outside
+  their section or overlapping, a record of an unknown type, a site or
+  target outside every piece, a site in bytes the file doesn't hold, a
+  target inside a sorted table, fields that overlap, a value outside the
+  image, the cross-check's failures above, a table field FIXUP gives
+  differently, or a data directory that ends outside every piece.
+
+**Not done here:** the PDB isn't rewritten for a moved image (8.6.3,
+with `compare-images`); branches aren't relaxed, as code keeps its
+instruction lengths; gaps in code sections are data, so a gap that held
+real code would have its RIP-relative operands unchecked (none of the
+images above has one); an `image-raise` fuzz target raises arbitrary
+images from a FIXUP stream made of their own base relocations, and is
+smoke-run by CI only.
 
 ## Decisions
 

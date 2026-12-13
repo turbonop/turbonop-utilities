@@ -2188,6 +2188,12 @@ pub const TARGETS: &[Target] = &[
         run: models::pe_model,
     },
     Target {
+        name: "image-raise",
+        about: "x64 images raised into turbonop-raise's module from a FIXUP stream of their base relocations, and lowered",
+        seeds: is_pe,
+        run: models::image_raise,
+    },
+    Target {
         name: "raise",
         about: "COFF objects raised into turbonop-raise's module, and lowered back the same",
         seeds: is_coff_or_archive,

@@ -271,6 +271,9 @@ pub enum Relation {
     /// Its index in its space (a WebAssembly index, a CIL token): the
     /// referent's own number.
     Index,
+    /// Where it is in the file: an image's file offset of the bytes it
+    /// names (a debug directory entry's `PointerToRawData`).
+    FileOffset,
 }
 
 /// Which bits of a reference's value a field holds.

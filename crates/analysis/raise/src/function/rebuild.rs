@@ -43,7 +43,7 @@ use turbonop_pe_image::exception::{
 use super::lower::{Lowered, Own};
 use super::{Function, FunctionModule, Placement, Unwind};
 use crate::error::LowerError;
-use crate::module::{Contents, Definition, FormatData, Module, SectionFormat};
+use crate::module::{Contents, Definition, Module, SectionFormat};
 
 /// A function kept in its original order, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -812,9 +812,7 @@ impl<'data> FunctionModule<'data> {
     }
 
     fn machine(&self) -> Machine {
-        match &self.module.format {
-            FormatData::Coff(f) => f.object.machine,
-        }
+        self.module.machine()
     }
 }
 

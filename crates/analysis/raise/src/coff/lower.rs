@@ -31,7 +31,9 @@ use crate::relocation::{self, RelocationMap};
 /// relocation can, or fills a field no type does, or its addend doesn't
 /// fit; a symbol's label isn't bound; or the object doesn't write.
 pub fn lower(module: &Module<'_>) -> Result<Vec<u8>, LowerError> {
-    let FormatData::Coff(format) = &module.format;
+    let FormatData::Coff(format) = &module.format else {
+        return Err(LowerError::Format);
+    };
     let machine = format.object.machine;
     let map = relocation::coff(machine);
     let no_choices: &[KindChoice] = &[];
@@ -44,6 +46,7 @@ pub fn lower(module: &Module<'_>) -> Result<Vec<u8>, LowerError> {
         let choices = match &section.format {
             crate::module::SectionFormat::Coff(f) => &f.kinds[..],
             crate::module::SectionFormat::New => no_choices,
+            crate::module::SectionFormat::Pe(_) => return Err(LowerError::Format),
         };
         let out = match &section.contents {
             Contents::Code(code) => {
@@ -139,7 +142,7 @@ pub fn lower(module: &Module<'_>) -> Result<Vec<u8>, LowerError> {
                 changed.push(!same);
                 originals.push(Some((&f.bytes[..], f.relocations)));
             }
-            crate::module::SectionFormat::New => {
+            crate::module::SectionFormat::New | crate::module::SectionFormat::Pe(_) => {
                 s.name = Name::new(section.name.clone());
                 changed.push(true);
                 originals.push(None);
@@ -152,7 +155,7 @@ pub fn lower(module: &Module<'_>) -> Result<Vec<u8>, LowerError> {
     for (k, symbol) in module.symbols.iter().enumerate() {
         let mut record = match &symbol.format {
             SymbolFormat::Coff(f) => f.record.clone(),
-            SymbolFormat::New => turbonop_coff_object::Symbol::new(
+            SymbolFormat::New | SymbolFormat::Pe(_) => turbonop_coff_object::Symbol::new(
                 Name::new(&b""[..]),
                 0,
                 SectionNumber::Undefined,

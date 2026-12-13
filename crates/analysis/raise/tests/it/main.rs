@@ -6,4 +6,6 @@ mod check;
 mod coff;
 mod function;
 mod metadata;
+mod pe;
 mod relocation;
+mod spread;

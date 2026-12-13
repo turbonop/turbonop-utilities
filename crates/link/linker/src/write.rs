@@ -1505,7 +1505,7 @@ impl<'a> Image<'a> {
         None
     }
 
-    /// [`crate::layout::Layout::islands`] with `/DEBUG`: for each input
+    /// [`crate::layout::Layout::islands`] with `/OPT:NOLBR`: for each input
     /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
     /// to places outside it, 12 bytes for each place (by its address), by
     /// chunk.
@@ -1566,7 +1566,7 @@ impl<'a> Image<'a> {
     }
 
     /// Global `g`, through aliases, to the global defined.
-    fn unaliased(&self, g: u32) -> u32 {
+    pub(crate) fn unaliased(&self, g: u32) -> u32 {
         let mut g = g;
         for _ in 0..64 {
             match self.r.globals[g as usize].def {

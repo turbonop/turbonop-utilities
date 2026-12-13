@@ -584,7 +584,7 @@ fn option_numbers_as_link_exe_checks_them() {
 }
 
 /// `/INCREMENTAL` given with an option that rules it out is link.exe's
-/// LNK4075, naming one (/LTCG, /PROFILE, /FORCE, /OPT:ICF, /OPT:REF,
+/// LNK4075 (/OPT:LBR's, which is LNK1295, aside), naming one (/LTCG, /PROFILE, /FORCE, /OPT:ICF, /OPT:REF,
 /// /ORDER, /RELEASE, in that order); /DEBUG's implied one says nothing.
 #[test]
 fn incremental_ruled_out() {
@@ -608,7 +608,48 @@ fn incremental_ruled_out() {
     assert_eq!(config("/INCREMENTAL /PROFILE /LTCG").1, warn("/LTCG"));
     assert!(config("/DEBUG /OPT:REF").1.is_empty());
     assert!(config("/INCREMENTAL /INCREMENTAL:NO /OPT:REF").1.is_empty());
-    assert!(config("/INCREMENTAL /OPT:LBR /FIXED").1.is_empty());
+    // (/OPT:LBR: after the first four, and not a warning.)
+    let fatal = [Diagnostic::Fatal(
+        1295,
+        "'/INCREMENTAL' not compatible with '/OPT:LBR' specification; link without '/INCREMENTAL'"
+            .to_owned(),
+    )];
+    for options in ["/FIXED", "/OPT:REF", "/RELEASE"] {
+        let line = format!("/INCREMENTAL /OPT:LBR {options}");
+        assert_eq!(config(&line).1, fatal, "{options}");
+    }
+    for name in ["/LTCG", "/PROFILE", "/FORCE", "/OPT:ICF"] {
+        let line = format!("/INCREMENTAL /OPT:LBR {name}");
+        assert_eq!(config(&line).1, warn(name));
+    }
+    assert!(config("/INCREMENTAL /OPT:LBR /OPT:NOLBR").1.is_empty());
+    assert!(config("/INCREMENTAL:NO /OPT:LBR").1.is_empty());
+    assert!(config("/DEBUG /OPT:LBR").1.is_empty());
+}
+
+/// What `/DEBUG` and `/PROFILE` make of `/OPT:REF`, `/OPT:ICF` and
+/// `/OPT:LBR` where they aren't given (as link.exe 14.52 does).
+#[test]
+fn optimizations_by_default() {
+    for (line, optimized) in [
+        ("", [true, true, true]),
+        ("/DEBUG", [false, false, false]),
+        ("/DEBUG /OPT:REF", [true, true, true]),
+        ("/DEBUG /OPT:ICF", [false, true, false]),
+        ("/OPT:NOREF", [false, false, false]),
+        ("/PROFILE", [true, false, true]),
+        ("/DEBUG /PROFILE", [true, false, true]),
+        ("/PROFILE /OPT:REF", [true, false, true]),
+        ("/PROFILE /OPT:ICF", [true, true, true]),
+        ("/PROFILE /OPT:NOREF", [false, false, false]),
+    ] {
+        let c = config(line).0;
+        assert_eq!(
+            [c.gc_sections(), c.icf(), c.long_branches_optimized()],
+            optimized,
+            "{line}"
+        );
+    }
 }
 
 /// Options checked against each other, and values link.exe reads its own

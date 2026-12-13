@@ -536,25 +536,25 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
             put(&mut out, &chars.to_le_bytes());
             match sec.comdat {
                 None => put(&mut out, b"-"),
-                Some((Selection::ExactMatch, sum)) => {
-                    put(&mut out, format!("exact {sum}").as_bytes());
+                Some(Selection::ExactMatch) => {
+                    put(&mut out, format!("exact {}", sec.checksum).as_bytes());
                 }
-                Some((Selection::SameSize | Selection::Largest, _)) => {
+                Some(Selection::SameSize | Selection::Largest) => {
                     put(
                         &mut out,
-                        format!("{:?} {}", sec.comdat, sec.size).as_bytes(),
+                        format!("{:?} {} {}", sec.comdat, sec.checksum, sec.size).as_bytes(),
                     );
                 }
                 // (Its parent by identity, not by number: a section added
                 // before it renumbers it.)
-                Some((Selection::Associative(parent), _)) => {
+                Some(Selection::Associative(parent)) => {
                     let id = ids.get(parent as usize).copied().unwrap_or(0);
                     put(
                         &mut out,
                         &[b"associative ".as_slice(), &id.to_le_bytes()].concat(),
                     );
                 }
-                Some((sel, _)) => put(&mut out, format!("{sel:?}").as_bytes()),
+                Some(sel) => put(&mut out, format!("{sel:?}").as_bytes()),
             }
             out
         })
@@ -706,11 +706,11 @@ fn shape_of(object: &crate::object::Object, references: bool) -> Id {
         match sec.comdat {
             None => put(b"-"),
             // (Which copy the link keeps depends on these too.)
-            Some((Selection::ExactMatch, sum)) => put(format!("exact {sum}").as_bytes()),
-            Some((Selection::SameSize | Selection::Largest, _)) => {
-                put(format!("{:?} {}", sec.comdat, sec.size).as_bytes());
+            Some(Selection::ExactMatch) => put(format!("exact {}", sec.checksum).as_bytes()),
+            Some(Selection::SameSize | Selection::Largest) => {
+                put(format!("{:?} {} {}", sec.comdat, sec.checksum, sec.size).as_bytes());
             }
-            Some((sel, _)) => put(format!("{sel:?}").as_bytes()),
+            Some(sel) => put(format!("{sel:?}").as_bytes()),
         }
     }
     // What a symbol is, as others see it: an external one by its name and
@@ -1183,7 +1183,7 @@ pub fn section_identities(name: &str, object: &crate::object::Object) -> Vec<Id>
                 };
             }
             match object.sections[at].comdat {
-                Some((crate::object::Selection::Associative(parent), _))
+                Some(crate::object::Selection::Associative(parent))
                     if (parent as usize) < object.sections.len() =>
                 {
                     at = parent as usize;

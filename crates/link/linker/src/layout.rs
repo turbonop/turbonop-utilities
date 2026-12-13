@@ -322,7 +322,7 @@ pub struct Layout {
     /// for a relink to grow it in place: see [`incremental_slack`].
     pub slack: Room,
     /// ARM64's room for range-extension thunks after a piece of code (12
-    /// bytes each), by chunk: with `/DEBUG` (32 KB of code or more), after
+    /// bytes each), by chunk: with `/OPT:NOLBR` (32 KB of code or more), after
     /// each piece of code for each place outside it that it branches to
     /// (zeros but for the thunks it needs); else where link.exe puts the
     /// thunks branches out of reach need (see [`range_thunks`]).
@@ -543,7 +543,7 @@ impl MarkGraph {
                     let i = base[f] + s;
                     eligible[s] = true;
                     match sec.comdat {
-                        Some((Selection::Associative(parent), _)) => {
+                        Some(Selection::Associative(parent)) => {
                             let p = parent as usize;
                             if p < m {
                                 next_sibling[s] = first_child[p];
@@ -695,24 +695,24 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
             (started.elapsed() - setup).as_secs_f64() * 1e3
         );
     }
-    // Commons go at the end of .bss, by the file whose definition each
-    // is (link.exe allocates them module by module): the command line's
+    // Commons go at the end of .bss, by the first file that defines each
+    // (link.exe allocates them module by module): the command line's
     // in order, then each library's, the last loaded first (LIBCMT's
     // ucrt_detection.obj's __scrt_ucrt_dll_is_in_use before
     // dyn_tls_dtor.obj's __dyn_tls_dtor_callback before dyn_tls_init.obj's
-    // __dyn_tls_init_callback); one file's by name. The code generated for
-    // /GL objects joins the link last, and so do its commons.
-    let owner = |g: u32| -> (u32, u32, &[u8]) {
-        let global = &r.globals[g as usize];
-        let Def::Common { file, .. } = global.def else {
-            return (0, 0, global.name);
+    // __dyn_tls_init_callback); one file's from its last symbol to its
+    // first. The code generated for /GL objects joins the link last, and so
+    // do its commons.
+    let owner = |g: u32| -> (u32, u32) {
+        let Def::Common { file, .. } = r.globals[g as usize].def else {
+            return (0, 0);
         };
         if r.files[file as usize].name == crate::resolve::LTCG_FILE {
-            return (u32::MAX, 0, global.name);
+            return (u32::MAX, 0);
         }
         match r.files[file as usize].library {
-            None => (0, file, global.name),
-            Some(lib) => (lib + 1, u32::MAX - file, global.name),
+            None => (0, file),
+            Some(lib) => (lib + 1, u32::MAX - file),
         }
     };
     // (Without /OPT:REF, every common, referenced or not, as link.exe
@@ -726,7 +726,33 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
                 .map(|(g, _)| crate::n32(g)),
         );
     }
-    commons.sort_unstable_by(|&a, &b| owner(a).cmp(&owner(b)));
+    // (Each one's place among its file's symbols.)
+    let mut symbol_of: Map<u32, usize> = Map::default();
+    let mut definers: Vec<u32> = commons
+        .iter()
+        .filter_map(|&g| match r.globals[g as usize].def {
+            Def::Common { file, .. } => Some(file),
+            _ => None,
+        })
+        .collect();
+    definers.sort_unstable();
+    definers.dedup();
+    for f in definers {
+        let FileKind::Object {
+            object, globals, ..
+        } = &r.files[f as usize].kind
+        else {
+            continue;
+        };
+        for (i, (s, &g)) in object.symbols.iter().zip(globals.iter()).enumerate() {
+            if matches!(s.kind, SymbolKind::Common(_))
+                && matches!(r.globals.get(g as usize), Some(g) if matches!(g.def, Def::Common { file, .. } if file == f))
+            {
+                symbol_of.insert(g, i);
+            }
+        }
+    }
+    commons.sort_unstable_by_key(|g| (owner(*g), std::cmp::Reverse(symbol_of.get(g)), *g));
     commons.dedup();
     let sections = turbonop_par::map_range(n, 256, |f| {
         (base[f]..base[f + 1])
@@ -970,7 +996,7 @@ pub fn layout(
                 }
                 continue;
             }
-            if let Some((Selection::Associative(parent), _)) = sec.comdat
+            if let Some(Selection::Associative(parent)) = sec.comdat
                 && folded.contains(key.0, parent)
                 && folded.leader_align(key.0, key.1).is_none()
             {
@@ -1071,7 +1097,7 @@ pub fn layout(
                     code_section(s as usize)
                         || matches!(
                             object.sections[s as usize].comdat,
-                            Some((Selection::Associative(parent), _)) if code_section(parent as usize)
+                            Some(Selection::Associative(parent)) if code_section(parent as usize)
                         )
                 };
                 for fate in &fates[f] {
@@ -2134,7 +2160,7 @@ pub fn layout(
                     if let FileKind::Object { object, .. } = &r.files[f as usize].kind {
                         for _ in 0..16 {
                             match object.sections[s as usize].comdat {
-                                Some((Selection::Associative(p), _)) => s = p,
+                                Some(Selection::Associative(p)) => s = p,
                                 _ => break,
                             }
                         }
@@ -2646,11 +2672,11 @@ pub fn layout(
     note("slack");
     l.size_headers(header_sections);
     l.assign_addresses();
-    // ARM64 with /DEBUG: once the code is 32 KB or more (the reach of a
+    // ARM64 with /OPT:NOLBR (/DEBUG's default): once the code is 32 KB or more (the reach of a
     // test-and-branch), link.exe leaves room after each piece of code for
     // a thunk (12 bytes) to each place outside it that it branches to,
     // and lays the image out again.
-    if config.target_machine().is_arm64() && config.debug != crate::config::Debug::None {
+    if config.target_machine().is_arm64() && !config.long_branches_optimized() {
         let code: u32 = l
             .sections
             .iter()
@@ -2696,7 +2722,7 @@ struct Branch {
 
 /// ARM64's range-extension thunks (`adrp x16`; `add x16`; `br x16`), as
 /// link.exe 14.52 places them (measured: docs/turbonop-link.md, "ARM64").
-/// With `/DEBUG`'s room after each piece of code, its own thunks go there.
+/// With `/OPT:NOLBR`'s room after each piece of code, its own thunks go there.
 /// Else, walking each code section's pieces in order, the branches out of
 /// reach wait for a room ("island"): it goes after the last piece it can
 /// follow with its end still in reach of the first branch's (forward: never
@@ -2769,7 +2795,7 @@ fn range_thunks(r: &Resolved, l: &mut Layout) {
             }
             (targets, deadline)
         };
-    // With /DEBUG's room: each piece's own thunks there.
+    // With /OPT:NOLBR's room: each piece's own thunks there.
     if !l.islands.is_empty() {
         let rvas: Vec<u32> = l.chunks.iter().map(|c| c.rva).collect();
         let rva_of = |c: u32| rvas[c as usize];
@@ -2862,7 +2888,7 @@ fn island(l: &mut Layout, after: u32, pending: &mut Vec<(u32, Vec<(u32, u32)>)>)
     l.thunks.insert(after, targets);
 }
 
-/// How much code (bytes) an ARM64 `/DEBUG` image has before link.exe
+/// How much code (bytes) an ARM64 `/OPT:NOLBR` image has before link.exe
 /// leaves room for thunks after its code ([`Layout::islands`]).
 const ISLANDS_FROM: u32 = 0x8000;
 

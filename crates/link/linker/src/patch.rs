@@ -46,6 +46,12 @@ pub struct Patcher<'a> {
 }
 
 impl<'a> Patcher<'a> {
+    /// Notes a name new to the image, of a symbol of type `ty`.
+    fn add_symbol(&mut self, name: &[u8], ty: u16) {
+        self.added_symbols
+            .insert(name.to_vec(), crate::pdb::public_flags(ty));
+    }
+
     pub fn new(last: &'a State, syms: &'a SymbolTable) -> Patcher<'a> {
         let relocator = Relocator {
             base: syms.base,
@@ -528,7 +534,7 @@ pub struct Patched {
     /// How many objects it patched in.
     pub changed: usize,
     /// The PDB's warnings.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<crate::resolve::LinkError>,
 }
 
 /// An object on the command line, or a library's member, read for a
@@ -1431,7 +1437,7 @@ fn losing_comdats(
     use crate::object::Selection;
     let mut losing = vec![false; object.sections.len()];
     for (k, sec) in object.sections.iter().enumerate() {
-        let Some((selection, _)) = sec.comdat else {
+        let Some(selection) = sec.comdat else {
             continue;
         };
         if !matches!(
@@ -1467,7 +1473,7 @@ fn losing_comdats(
     // (Associative ones: as their parents; a parent may be associative too.)
     for _ in 0..4 {
         for (k, sec) in object.sections.iter().enumerate() {
-            if let Some((Selection::Associative(parent), _)) = sec.comdat
+            if let Some(Selection::Associative(parent)) = sec.comdat
                 && losing.get(parent as usize).copied().unwrap_or(false)
             {
                 losing[k] = true;
@@ -2373,12 +2379,11 @@ pub fn relink(
                 && let Some(sec) = object.sections.get(section as usize)
             {
                 match sec.comdat {
-                    Some((
+                    Some(
                         crate::object::Selection::Any
                         | crate::object::Selection::SameSize
                         | crate::object::Selection::ExactMatch,
-                        _,
-                    )) => keep[section as usize] = true,
+                    ) => keep[section as usize] = true,
                     _ => {
                         return Err(format!(
                             "{path}: its copy would take over, but it isn't an ANY, SAME_SIZE or EXACT_MATCH COMDAT"
@@ -2390,7 +2395,7 @@ pub fn relink(
         loop {
             let mut more = false;
             for (k, sec) in object.sections.iter().enumerate() {
-                if let Some((crate::object::Selection::Associative(parent), _)) = sec.comdat
+                if let Some(crate::object::Selection::Associative(parent)) = sec.comdat
                     && !keep[k]
                     && keep.get(parent as usize).copied().unwrap_or(false)
                 {
@@ -2785,16 +2790,7 @@ pub fn relink(
                     // (A name new to the image: added, as a shifted
                     // section's is.)
                     if syms.place(sym.name(&r.object)).is_none() {
-                        let flags = if sym.ty & 0xF0 == 0x20 {
-                            2
-                        } else if sec.characteristics & scn::MEM_EXECUTE != 0 {
-                            1
-                        } else {
-                            0
-                        };
-                        patcher
-                            .added_symbols
-                            .insert(sym.name(&r.object).to_vec(), flags);
+                        patcher.add_symbol(sym.name(&r.object), sym.ty);
                     }
                 }
             }
@@ -2938,21 +2934,10 @@ pub fn relink(
                     patcher
                         .moved_symbols
                         .insert(sym.name(&r.object).to_vec(), at + value);
-                    // (As the full link's publics: a function's, code's,
-                    // or data's.)
-                    let flags = if sym.ty & 0xF0 == 0x20 {
-                        2
-                    } else if sec.characteristics & scn::MEM_EXECUTE != 0 {
-                        1
-                    } else {
-                        0
-                    };
                     // (A name the image has: a copy taking over a removed
                     // object's, moved, not new.)
                     if syms.place(sym.name(&r.object)).is_none() {
-                        patcher
-                            .added_symbols
-                            .insert(sym.name(&r.object).to_vec(), flags);
+                        patcher.add_symbol(sym.name(&r.object), sym.ty);
                     }
                 }
             }
@@ -2979,19 +2964,10 @@ pub fn relink(
                 }
                 let now = p.rva + value;
                 let Some(was) = syms.place(sym.name(&r.object)) else {
-                    let flags = if sym.ty & 0xF0 == 0x20 {
-                        2
-                    } else if r.object.sections[s].characteristics & scn::MEM_EXECUTE != 0 {
-                        1
-                    } else {
-                        0
-                    };
                     patcher
                         .moved_symbols
                         .insert(sym.name(&r.object).to_vec(), now);
-                    patcher
-                        .added_symbols
-                        .insert(sym.name(&r.object).to_vec(), flags);
+                    patcher.add_symbol(sym.name(&r.object), sym.ty);
                     continue;
                 };
                 if was.target == Target::Rva(now) {
@@ -3019,17 +2995,11 @@ pub fn relink(
             let Target::Rva(at) = patcher.target(&r.object, &places, crate::n32(k), false) else {
                 continue;
             };
-            let flags = r
-                .object
-                .symbols
-                .get(default as usize)
-                .map_or(0, |d| if d.ty & 0xF0 == 0x20 { 2 } else { 0 });
+            let default = r.object.symbols.get(default as usize);
             patcher
                 .moved_symbols
                 .insert(sym.name(&r.object).to_vec(), at);
-            patcher
-                .added_symbols
-                .insert(sym.name(&r.object).to_vec(), flags);
+            patcher.add_symbol(sym.name(&r.object), default.map_or(0, |d| d.ty));
         }
     }
     // (The added imports' thunks: in the tail of `.text`, packed, as a

@@ -4758,6 +4758,208 @@ fn a_type_server_is_mapped_to_its_copy() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A `/Zi` object's type server is the one it was compiled with: a PDB of
+/// another GUID (made again since), an older age than the object's, or that
+/// isn't a PDB has link.exe's warning, and the object's module is empty (not
+/// its symbols with another PDB's types). It is looked for where it was,
+/// beside the object, and beside the PDB the link writes.
+#[cfg(windows)]
+#[test]
+fn a_type_server_is_the_one_the_object_was_compiled_with() {
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/coff");
+    let dir = scratch("type-server");
+    let object = std::fs::read(testdata.join("objects-zi.obj")).unwrap();
+    // (Its LF_TYPESERVER2: the kind, the GUID, the age, the path.)
+    let name = br"\testdata\coff\objects-zi.pdb";
+    let at = object.windows(name.len()).position(|w| w == name).unwrap();
+    let record = object[..at]
+        .windows(2)
+        .rposition(|w| w == [0x15, 0x15])
+        .unwrap();
+    let (guid, age) = (record + 2, record + 18);
+    let mut other = object.clone();
+    other[guid] ^= 1;
+    let mut later = object.clone();
+    later[age..age + 4].copy_from_slice(&1000u32.to_le_bytes());
+    let server = std::fs::read(testdata.join("objects-zi.pdb")).unwrap();
+    // The warnings about the object, and whether its module has symbols.
+    let links = std::cell::Cell::new(0);
+    let link = |object: &[u8], beside: Option<&[u8]>, at_pdb: Option<&[u8]>| {
+        // (A directory for each link: one keeps its inputs mapped.)
+        links.set(links.get() + 1);
+        let dir = dir.join(links.get().to_string());
+        for (sub, server) in [("o", beside), ("p", at_pdb)] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            if let Some(b) = server {
+                std::fs::write(dir.join(sub).join("objects-zi.pdb"), b).unwrap();
+            }
+        }
+        std::fs::write(dir.join("o").join("x.obj"), object).unwrap();
+        let pdb = dir.join("p").join("x.pdb");
+        let mut words: Vec<String> = [
+            "/DLL",
+            "/NOENTRY",
+            "/NODEFAULTLIB",
+            "/FORCE:UNRESOLVED",
+            "/DEBUG",
+        ]
+        .map(str::to_owned)
+        .into();
+        words.push(format!("/PDB:{}", pdb.display()));
+        words.push(format!("/OUT:{}", dir.join("x.dll").display()));
+        words.push(r"o\x.obj".to_owned());
+        let outcome = link_outcome(&dir, &words);
+        assert!(outcome.written, "{:?}", outcome.diagnostics);
+        let said: Vec<u32> = outcome
+            .diagnostics
+            .iter()
+            .filter(|d| d.source.as_deref() == Some("x.obj") && d.message.contains("no debug info"))
+            .map(|d| d.code)
+            .collect();
+        let data = std::fs::read(&pdb).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let dbi = pdb.dbi().unwrap();
+        let module = dbi
+            .modules()
+            .iter()
+            .find(|m| m.name.ends_with(b"x.obj"))
+            .expect("the object's module");
+        (said, module.header.sym_byte_size.get() > 4)
+    };
+    // (Two servers of one GUID, each its object's by its name: the Visual
+    // C++ libraries' have all the same.)
+    let two = dir.join("two");
+    std::fs::create_dir_all(&two).unwrap();
+    let renamed = |byte: u8| {
+        let mut o = object.clone();
+        o[at + name.len() - 5] = byte;
+        o
+    };
+    let mut older = server.clone();
+    older.truncate(64);
+    write_all(
+        &two,
+        &[
+            ("a.obj", renamed(b'a')),
+            ("b.obj", renamed(b'b')),
+            ("objects-za.pdb", server.clone()),
+            ("objects-zb.pdb", older),
+        ],
+    );
+    let mut words: Vec<String> = [
+        "/DLL",
+        "/NOENTRY",
+        "/NODEFAULTLIB",
+        "/FORCE",
+        "/DEBUG",
+        "a.obj",
+        "b.obj",
+    ]
+    .map(str::to_owned)
+    .into();
+    words.push(format!("/OUT:{}", two.join("x.dll").display()));
+    let about: Vec<(u32, Option<String>)> = link_outcome(&two, &words)
+        .diagnostics
+        .into_iter()
+        .filter(|d| d.message.contains("no debug info"))
+        .map(|d| (d.code, d.source))
+        .collect();
+    assert_eq!(about, [(4203, Some("b.obj".to_owned()))]);
+    // (Where the test data's object was compiled, there is none.)
+    if Path::new(r"R:\testdata\coff\objects-zi.pdb").exists() {
+        return;
+    }
+    let garbage = &b"not a PDB"[..];
+    assert_eq!(link(&object, Some(&server), None), (vec![], true));
+    assert_eq!(link(&object, None, Some(&server)), (vec![], true));
+    assert_eq!(link(&object, Some(garbage), Some(&server)), (vec![], true));
+    assert_eq!(link(&object, None, None), (vec![4099], false));
+    assert_eq!(link(&object, None, Some(garbage)), (vec![4203], false));
+    assert_eq!(link(&other, None, Some(&server)), (vec![4204], false));
+    assert_eq!(link(&later, None, Some(&server)), (vec![4205], false));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An object that uses a precompiled header whose object isn't in the link:
+/// LNK2011 about the first that does (they want a symbol of its by an
+/// `/INCLUDE` directive); and, if the symbol is there but the header isn't
+/// the one it was compiled with, LNK4206, its module without symbols.
+#[test]
+fn a_precompiled_headers_object_is_needed() {
+    let dir = scratch("precompiled-missing");
+    write_all(
+        &dir,
+        &[
+            ("main.obj", defining("start")),
+            ("u.obj", with_directives("u", " /INCLUDE:__@@_PchSym_x")),
+            ("v.obj", with_directives("v", " /INCLUDE:__@@_PchSym_x")),
+        ],
+    );
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:start",
+        "/SUBSYSTEM:CONSOLE",
+        "main.obj",
+        "u.obj",
+        "v.obj",
+    ];
+    let outcome = link_outcome(&dir, &words.map(str::to_owned));
+    let errors: Vec<String> = outcome
+        .diagnostics
+        .iter()
+        .map(turbonop_linker::resolve::LinkError::line)
+        .collect();
+    assert_eq!(
+        errors[0],
+        "u.obj : error LNK2011: precompiled object not linked in; image may not run"
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[1].ends_with("fatal error LNK1120: 1 unresolved externals"));
+
+    // (.debug$T: LF_PRECOMP, 1 record from 0x1000, signature 7, h.obj.)
+    let mut types = vec![4, 0, 0, 0];
+    types.extend_from_slice(&22u16.to_le_bytes());
+    types.extend_from_slice(&0x1509u16.to_le_bytes());
+    for v in [0x1000u32, 1, 7] {
+        types.extend_from_slice(&v.to_le_bytes());
+    }
+    types.extend_from_slice(b"h.obj\0\xF2\xF1");
+    let debug = Section {
+        name: ".debug$T",
+        characteristics: 0x4210_0040,
+        data: types,
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let user = coff(
+        &[code(&[0xC3], &[], false), debug],
+        &[Symbol("start", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("w.obj"), user).unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:start",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "w.obj",
+        &format!("/OUT:{}", dir.join("w.exe").display()),
+    ];
+    let outcome = link_outcome(&dir, &words.map(str::to_owned));
+    assert!(outcome.written);
+    let said: Vec<String> = outcome
+        .diagnostics
+        .iter()
+        .map(turbonop_linker::resolve::LinkError::line)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "w.obj : warning LNK4206: precompiled type information not found; 'h.obj' not linked or overwritten; linking object as if no debug info"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A repro case of an incremental relink has its objects' type servers,
 /// though the relink could copy their modules from the last PDB.
 #[cfg(windows)]
@@ -5909,14 +6111,15 @@ fn arm64_thunks_padding_and_function_table_are_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ARM64 `/DEBUG` images whose code is 32 KB or more: after each piece of
-/// code, 12 bytes of zeros for each place outside it that it branches to
-/// (link.exe's room for range-extension thunks). Less code, or no
-/// `/DEBUG`, has none.
+/// ARM64 images with `/OPT:NOLBR` whose code is 32 KB or more: after each
+/// piece of code, 12 bytes of zeros for each place outside it that it
+/// branches to (link.exe's room for range-extension thunks). Less code, or
+/// `/OPT:LBR`, has none. (The default is `/OPT:REF`'s, so `/DEBUG` has it
+/// and `/DEBUG /OPT:REF` doesn't.)
 #[test]
-fn arm64_debug_images_leave_room_for_thunks() {
+fn arm64_images_without_lbr_leave_room_for_thunks() {
     let dir = scratch("arm64-islands");
-    let first_after_main = |filler: usize, debug: bool| -> u32 {
+    let first_after_main = |filler: usize, options: &[&str]| -> u32 {
         // main calls f0..f3 (each its own section); filler makes the code
         // as large as wanted.
         let mut pieces = vec![arm64_code(
@@ -5941,7 +6144,10 @@ fn arm64_debug_images_leave_room_for_thunks() {
             symbols.push(Symbol(name, 0, i16::try_from(k).unwrap() + 2, 0x20, 2));
         }
         let object = coff_for(0xAA64, &pieces, &symbols);
-        let name = format!("main{filler:x}{debug}.obj");
+        let name = format!(
+            "main{filler:x}{}.obj",
+            options.concat().replace(['/', ':'], "")
+        );
         std::fs::write(dir.join(&name), object).unwrap();
         let mut words = vec![
             "/NODEFAULTLIB",
@@ -5951,17 +6157,35 @@ fn arm64_debug_images_leave_room_for_thunks() {
             "/INCREMENTAL:NO",
             name.as_str(),
         ];
-        if debug {
-            words.push("/DEBUG");
-        }
+        words.extend(options);
         let image = run(&dir, &words).expect("links");
         let text = &sections(&image)[0];
         branch_target(&image, text.2) - text.2
     };
     // main (0x14 bytes), then 4 thunks' room (0x30), then f0 on 16 bytes.
-    assert_eq!(first_after_main(0x7F30, true), 0x50, "0x8000 bytes of code");
-    assert_eq!(first_after_main(0x7F20, true), 0x20, "0x7FF0 bytes");
-    assert_eq!(first_after_main(0x7F30, false), 0x20, "no /DEBUG");
+    for (options, room) in [
+        (&["/DEBUG"][..], true),
+        (&[], false),
+        (&["/OPT:NOREF"], true),
+        (&["/DEBUG", "/OPT:REF"], false),
+        (&["/DEBUG", "/OPT:LBR"], false),
+        (&["/OPT:LBR", "/OPT:NOREF"], false),
+        (&["/OPT:NOLBR"], true),
+        (&["/OPT:NOLBR", "/OPT:REF"], true),
+        (&["/DEBUG", "/PROFILE"], false),
+    ] {
+        let large = if room { 0x50 } else { 0x20 };
+        assert_eq!(
+            first_after_main(0x7F30, options),
+            large,
+            "{options:?}, 0x8000 bytes of code"
+        );
+        assert_eq!(
+            first_after_main(0x7F20, options),
+            0x20,
+            "{options:?}, 0x7FF0 bytes"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6133,10 +6357,20 @@ fn contribution_crcs(pdb: &Path) -> Vec<(u32, u32)> {
     out
 }
 
+/// `object` ([`coff`]'s) with its first sections' definitions' checksums.
+fn with_checksums(mut object: Vec<u8>, checksums: &[u32]) -> Vec<u8> {
+    let symbols = u32_at(&object, 8) as usize;
+    for (i, checksum) in checksums.iter().enumerate() {
+        // (Each section's symbol, then its definition: two records.)
+        let at = symbols + 18 * (2 * i + 1) + 8;
+        object[at..at + 4].copy_from_slice(&checksum.to_le_bytes());
+    }
+    object
+}
+
 /// Section contributions' data CRCs, as link.exe 14.52 writes them.
-/// Without /OPT:ICF: the PDB's CRC-32 (from 0, no inversion) of each input
-/// section's bytes as its object has them, but 0 for an assembler's object
-/// (`@comp.id` MASM's). With /OPT:ICF, what ICF hashed: the object's own
+/// Without /OPT:ICF: the checksum each input section's definition gives,
+/// whatever its bytes are (an assembler's gives 0). With /OPT:ICF, what ICF hashed: the object's own
 /// `.chks64` entry's low half if it has one, else for code and unwind data
 /// that may fold the first four bytes of their SHA-256, and 0 for the rest
 /// (a function's exception table among them).
@@ -6162,9 +6396,10 @@ fn contribution_crcs_are_link_exes() {
     table.comdat = Some((5, 1));
     let constant = section(".rdata", rdata, 20, 3);
     let main = [text, unwind, table, constant];
+    let main_sums = [0x1111_0000, 0x1222_0000, 0x1333_0000, 0x1444_0000];
     std::fs::write(
         dir.join("main.obj"),
-        coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]),
+        with_checksums(coff(&main, &[Symbol("main", 0, 1, 0x20, 2)]), &main_sums),
     )
     .unwrap();
     // A compiler's object with its checksums (.chks64: each section's 8
@@ -6180,7 +6415,10 @@ fn contribution_crcs_are_link_exes() {
         .collect();
     std::fs::write(
         dir.join("checked.obj"),
-        coff(&checked, &[Symbol("helper", 0, 1, 0x20, 2)]),
+        with_checksums(
+            coff(&checked, &[Symbol("helper", 0, 1, 0x20, 2)]),
+            &[0x2111_0000, 0x2222_0000],
+        ),
     )
     .unwrap();
     // An assembler's (MASM 14's @comp.id).
@@ -6196,7 +6434,6 @@ fn contribution_crcs_are_link_exes() {
         ),
     )
     .unwrap();
-    let crc = |s: &Section| turbonop_core::crc32::update(0, &s.data);
     let sha = |s: &Section| {
         use sha2::Digest;
         let h = sha2::Sha256::digest(&s.data);
@@ -6221,12 +6458,12 @@ fn contribution_crcs_are_link_exes() {
         contribution_crcs(&dir.join("out.pdb"))
     };
     let mut want = vec![
-        (16, crc(&main[0])),
-        (12, crc(&main[1])),
-        (28, crc(&main[2])),
-        (20, crc(&main[3])),
-        (24, crc(&checked[0])),
-        (36, crc(&checked[1])),
+        (16, main_sums[0]),
+        (12, main_sums[1]),
+        (28, main_sums[2]),
+        (20, main_sums[3]),
+        (24, 0x2111_0000),
+        (36, 0x2222_0000),
         (40, 0),
     ];
     want.sort_unstable();
@@ -6506,8 +6743,8 @@ fn an_incremental_links_import_directory_ends_with_its_null_entry() {
 }
 
 /// An incremental link's contributions carry their sections' CRCs as a
-/// full link's do (an incremental link folds nothing: the CRC-32 of each
-/// one's bytes), and a patch relink works out a changed section's afresh.
+/// full link's do (an incremental link folds nothing: the checksum each
+/// one's definition gives), and a patch relink has a changed section's.
 #[test]
 fn a_patch_relinks_contribution_crcs() {
     let dir = scratch("crcs-patch");
@@ -6537,7 +6774,10 @@ fn a_patch_relinks_contribution_crcs() {
         let d = [data(seed)];
         std::fs::write(
             dir.join("data.obj"),
-            coff(&d, &[Symbol("table", 0, 1, 0, 2)]),
+            with_checksums(
+                coff(&d, &[Symbol("table", 0, 1, 0, 2)]),
+                &[0x5000_0000 | u32::from(seed)],
+            ),
         )
         .unwrap();
         // (Each link in a process of its own: a link's inputs stay mapped
@@ -6560,7 +6800,7 @@ fn a_patch_relinks_contribution_crcs() {
             "a patch relink: {said}"
         );
         let crcs = contribution_crcs(&dir.join("out.pdb"));
-        let want = (44, turbonop_core::crc32::update(0, &d[0].data));
+        let want = (44, 0x5000_0000 | u32::from(seed));
         assert!(crcs.contains(&want), "{want:x?} in {crcs:x?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -10094,4 +10334,321 @@ fn the_entry_point_is_link_exes() {
     assert_eq!(ends(&["/SUBSYSTEM:NATIVE", "/DLL"]).0, []);
     assert_eq!(ends(&["/SUBSYSTEM:BOOT_APPLICATION", "/DLL"]).0, []);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Commons as link.exe 14.52 places them: by the first object that
+/// declares each, though a later one's is larger, and each object's from
+/// its last symbol to its first.
+#[test]
+fn commons_are_in_link_exes_order() {
+    let dir = scratch("commons-order");
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 32],
+        relocations: (0..4).map(|k| (8 * k, 5 + k, 1)).collect(),
+        comdat: None,
+    };
+    let common = |name, size| Symbol(name, size, 0, 0, 2);
+    write_all(
+        &dir,
+        &[
+            (
+                "first.obj",
+                coff(
+                    &[code(&[0xC3], &[], false), data],
+                    &[
+                        Symbol("main", 0, 1, 0x20, 2),
+                        common("b", 8),
+                        common("d", 8),
+                        common("a", 8),
+                        common("c", 0),
+                    ],
+                ),
+            ),
+            (
+                "second.obj",
+                coff(
+                    &[code(&[0xC3], &[], false)],
+                    &[common("c", 8), common("b", 16), common("a", 4)],
+                ),
+            ),
+        ],
+    );
+    let image = run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "first.obj",
+            "second.obj",
+        ],
+    )
+    .expect("links");
+    let data = sections(&image)
+        .into_iter()
+        .find(|s| s.0 == ".data")
+        .expect(".data");
+    let mut places: Vec<(u64, &str)> = ["b", "d", "a", "c"]
+        .into_iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let at = at_rva(&image, data.2 + 8 * n32(k), 8);
+            (u64::from_le_bytes(at.try_into().unwrap()), name)
+        })
+        .collect();
+    places.sort_unstable();
+    let order: Vec<&str> = places.iter().map(|p| p.1).collect();
+    // (c is the second object's: the first only refers to it.)
+    assert_eq!(order, ["a", "d", "b", "c"]);
+    assert_eq!(places[3].0 - places[2].0, 16, "b's larger size");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `__guard_flags` without `/GUARD:CF` says "instrumented" (0x100) of an
+/// image with exports, though no object was compiled for it: link.exe's
+/// own object of them, the `.exp`, says it was.
+#[test]
+fn an_image_with_exports_is_instrumented() {
+    let dir = scratch("exports-instrumented");
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 8],
+        relocations: vec![(0, 5, 1)],
+        comdat: None,
+    };
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(
+            &[code(&[0xC3], &[], false), data],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("__guard_flags", 0, 0, 0, 2),
+            ],
+        ),
+    )
+    .unwrap();
+    for (option, flags) in [("/EXPORT:main", 0x100), ("/OPT:REF", 0)] {
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "main.obj",
+                option,
+            ],
+        )
+        .expect("links");
+        let data = sections(&image).into_iter().find(|s| s.0 == ".data");
+        let at = data.expect(".data").2;
+        assert_eq!(u32_at(at_rva(&image, at, 4), 0), flags, "{option}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDB's publics: each one's name, section, offset and flags, by name.
+fn publics_of(path: &Path) -> Vec<(String, u16, u32, u32)> {
+    let data = std::fs::read(path).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let records = pdb.symbol_records();
+    let mut out = Vec::new();
+    for record in turbonop_codeview::symbols::SymbolIter::new(records, 0) {
+        if let Ok(turbonop_codeview::symbols::Symbol::Public {
+            flags,
+            offset,
+            segment,
+            name,
+        }) = record.parse()
+        {
+            let name = String::from_utf8_lossy(name).into_owned();
+            out.push((name, segment, offset, flags));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The PDB's publics as link.exe 14.52 lists them: a function's flag by its
+/// symbol's type alone (a label in code has none, nor an alias of one), a
+/// common's and an absolute symbol's too; no function override's name or
+/// its default's; what the linker defines, where it is.
+#[test]
+fn publics_are_link_exes() {
+    let dir = scratch("publics");
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 32],
+        relocations: vec![(0, 6, 1), (8, 7, 1), (16, 8, 1), (24, 9, 1)],
+        comdat: None,
+    };
+    let directives = Section {
+        name: ".drectve",
+        characteristics: 0x0010_0A00,
+        data: b" /ALTERNATENAME:to_code=main /ALTERNATENAME:to_label=label".to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    std::fs::write(
+        dir.join("main.obj"),
+        coff(
+            &[code(&[0xC3; 32], &[], false), data, directives],
+            &[
+                Symbol("to_code", 0, 0, 0, 2),
+                Symbol("to_label", 0, 0, 0x20, 2),
+                Symbol("__guard_flags", 0, 0, 0, 2),
+                Symbol("__guard_fids_table", 0, 0, 0, 2),
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("label", 8, 1, 0, 2),
+                Symbol("f_$fo_default$", 12, 1, 0x20, 2),
+                Symbol("g$fo_default$", 13, 1, 0x20, 2),
+                Symbol("absolute", 0x1234, -1, 0, 2),
+                Symbol("absolute_function", 0x77, -1, 0x20, 2),
+                Symbol("common_function", 16, 0, 0x20, 2),
+            ],
+        ),
+    )
+    .unwrap();
+    run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/DEBUG",
+            "main.obj",
+        ],
+    )
+    .expect("links");
+    let publics = publics_of(&dir.join("out.pdb"));
+    let absolute = publics
+        .iter()
+        .find(|p| p.0 == "absolute")
+        .expect("absolute")
+        .1;
+    let of = |name: &str, segment, offset, flags| (name.to_owned(), segment, offset, flags);
+    assert_eq!(
+        publics,
+        [
+            of("__guard_fids_table", absolute, 0, 0),
+            of("__guard_flags", absolute, 0, 0),
+            of("absolute", absolute, 0x1234, 0),
+            of("absolute_function", absolute, 0x77, 2),
+            of("common_function", 3, 0x20, 2),
+            of("g$fo_default$", 1, 13, 2),
+            of("label", 1, 8, 0),
+            of("main", 1, 0, 2),
+            of("to_code", 1, 0, 2),
+            of("to_label", 1, 8, 0),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The import tables in the PDB are where they are in the image: an x86
+/// address table's entries and its end (`\x7f<dll>_NULL_THUNK_DATA`) are 4
+/// bytes each, and each `__IMPORT_DESCRIPTOR_<dll>` is that DLL's entry in
+/// the directory. Nor are the base relocations a contribution.
+#[test]
+fn import_tables_in_the_pdb_are_the_images() {
+    for (machine, pointer) in [(0x14Cu16, 4u32), (0x8664, 8)] {
+        let dir = scratch(&format!("import-publics-{machine:x}"));
+        let x86 = machine == 0x14C;
+        let kind = if x86 { 6 } else { 1 };
+        let names: [&'static str; 3] = if x86 {
+            ["__imp__one", "__imp__two", "__imp__three"]
+        } else {
+            ["__imp_one", "__imp_two", "__imp_three"]
+        };
+        let data = Section {
+            name: ".data",
+            characteristics: 0xC030_0040,
+            data: vec![0; 24],
+            relocations: (0..3).map(|k| (8 * k, 5 + k, kind)).collect(),
+            comdat: None,
+        };
+        let main = coff_for(
+            machine,
+            &[code(&[0xC3], &[], false), data],
+            &[
+                Symbol(if x86 { "_main" } else { "main" }, 0, 1, 0x20, 2),
+                Symbol(names[0], 0, 0, 0, 2),
+                Symbol(names[1], 0, 0, 0, 2),
+                Symbol(names[2], 0, 0, 0, 2),
+            ],
+        );
+        let symbol = |name: &str| {
+            if x86 {
+                format!("_{name}")
+            } else {
+                name.to_owned()
+            }
+        };
+        write_all(
+            &dir,
+            &[
+                ("main.obj", main),
+                // (zz.dll's first, so first in the directory.)
+                ("one.obj", import_for(machine, "zz.dll", &symbol("one"), 0)),
+                ("two.obj", import_for(machine, "aa.dll", &symbol("two"), 0)),
+                (
+                    "three.obj",
+                    import_for(machine, "aa.dll", &symbol("three"), 0),
+                ),
+            ],
+        );
+        let image = run(
+            &dir,
+            &[
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/DEBUG",
+                "main.obj",
+                "one.obj",
+                "two.obj",
+                "three.obj",
+            ],
+        )
+        .expect("links");
+        let sections = sections(&image);
+        let publics = publics_of(&dir.join("out.pdb"));
+        let rva = |name: &str| {
+            let p = publics.iter().find(|p| p.0 == name).expect(name);
+            sections[usize::from(p.1) - 1].2 + p.2
+        };
+        for (dll, imports) in [("zz", 1), ("aa", 2)] {
+            let entry = rva(&format!("__IMPORT_DESCRIPTOR_{dll}"));
+            let entry = at_rva(&image, entry, 20);
+            let name = at_rva(&image, u32_at(entry, 12), 7);
+            assert_eq!(name, format!("{dll}.dll\0").as_bytes());
+            let end = rva(&format!("\x7f{dll}_NULL_THUNK_DATA"));
+            assert_eq!(end, u32_at(entry, 16) + pointer * imports, "{dll}");
+        }
+        assert_eq!(at_rva(&image, rva("__NULL_IMPORT_DESCRIPTOR"), 20), [0; 20]);
+        // The contributions: three entries in each table, and their ends.
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let contributions = pdb.dbi().unwrap().section_contribs().unwrap();
+        let align = if pointer == 8 {
+            0x0040_0000
+        } else {
+            0x0030_0000
+        };
+        let entries = contributions
+            .iter()
+            .filter(|c| c.characteristics.get() == 0xC000_1040 | align)
+            .filter(|c| c.size.get() == pointer.cast_signed());
+        assert_eq!(entries.count(), 6);
+        let relocated = sections.iter().position(|s| s.0 == ".reloc").unwrap() + 1;
+        assert!(
+            contributions
+                .iter()
+                .all(|c| usize::from(c.section.get()) != relocated)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

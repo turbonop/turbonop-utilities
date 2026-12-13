@@ -253,7 +253,8 @@ pub enum Def {
         /// The offset in the section.
         value: u32,
     },
-    /// Common data of this size, defined by `file`.
+    /// Common data of this size (the largest given), first defined by
+    /// `file`.
     Common {
         /// The file.
         file: u32,
@@ -1163,8 +1164,9 @@ impl Linker {
                 Def::Undefined | Def::Dropped | Def::Synthetic(_) => {
                     global.def = Def::Common { file: place, size }
                 }
-                Def::Common { size: old, .. } if size > old => {
-                    global.def = Def::Common { file: place, size };
+                // (The first file's still, its place in .bss that file's.)
+                Def::Common { file, size: old } if size > old => {
+                    global.def = Def::Common { file, size };
                 }
                 _ => {}
             },
@@ -1210,13 +1212,15 @@ impl Linker {
                     } => {
                         let defined_follows = global.follows_leader;
                         let defined = self.section_of(file, other);
-                        let defined = defined.and_then(|s| s.comdat.map(|c| (c, s.size)));
+                        let defined =
+                            defined.and_then(|s| s.comdat.map(|c| (c, s.checksum, s.size)));
                         match (comdat, defined) {
                             (
-                                Some((selection, checksum)),
-                                Some(((defined_selection, defined_checksum), other_size)),
+                                Some(selection),
+                                Some((defined_selection, defined_checksum, other_size)),
                             ) => {
-                                let size = object.sections[section as usize].size;
+                                let crate::object::Section { checksum, size, .. } =
+                                    object.sections[section as usize];
                                 // The code generated for /GL objects replaces
                                 // a native object's copy of its COMDATs,
                                 // unless that copy is a "largest" one at
@@ -1322,7 +1326,7 @@ impl Linker {
                 continue;
             }
             for (s, other) in object.sections.iter().enumerate() {
-                if matches!(other.comdat, Some((Selection::Associative(p), _)) if p == d) {
+                if matches!(other.comdat, Some(Selection::Associative(p)) if p == d) {
                     dropped.push(crate::n32(s));
                 }
             }
@@ -2848,7 +2852,7 @@ fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool {
             return false;
         }
         match object.sections[s].comdat {
-            Some((Selection::Associative(parent), _)) => s = parent as usize,
+            Some(Selection::Associative(parent)) => s = parent as usize,
             _ => return true,
         }
     }
@@ -3305,14 +3309,11 @@ pub fn resolve_with(
         }
     }
     // __guard_flags without /GUARD:CF: "instrumented" (0x100) if an
-    // object was compiled for it (@feat.00's 0x800), as link.exe sets it.
+    // object was compiled for it, as link.exe sets it.
     if !l.config.guard_cf
         && let Some(g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
-        && l.files.iter().any(|f| match &f.kind {
-            FileKind::Object { object, .. } => object.feat_00.is_some_and(|v| v & 0x800 != 0),
-            FileKind::Import { .. } => false,
-        })
+        && crate::guard::instrumented(&l.config, &l.files)
     {
         l.globals[g as usize].def = Def::Absolute(0x100);
     }
@@ -3671,7 +3672,9 @@ pub fn resolve_with(
             if wanted.contains(&i) {
                 // (What the command line wants: each object's line, or the
                 // link's if none refers to it.)
-                if referrers.is_empty() {
+                if g.name.starts_with(PRECOMPILED_HEADER) {
+                    unresolved.push(precompiled_not_linked(&l, g.name));
+                } else if referrers.is_empty() {
                     unresolved.push(lnk2001());
                 } else {
                     for &k in referrers {
@@ -4105,6 +4108,32 @@ pub fn shown_symbol(name: &str) -> String {
         }
     }
     name.to_owned()
+}
+
+/// How the names begin that a precompiled header's object (`/Yc`) defines
+/// and those that use it (`/Yu`) want by an `/INCLUDE` directive.
+const PRECOMPILED_HEADER: &[u8] = b"__@@_PchSym_";
+
+/// link.exe's error for precompiled header symbol `name`, which nothing
+/// defines: about the first object that wants it. (With /FORCE, the link
+/// goes on.)
+fn precompiled_not_linked(l: &Linker, name: &[u8]) -> LinkError {
+    let mut e = LinkError::error(
+        2011,
+        "precompiled object not linked in; image may not run".to_owned(),
+    );
+    e.warning = l.config.force_unresolved;
+    let wants = |f: &&File| match &f.kind {
+        FileKind::Object { object, .. } => object.directives.iter().any(|d| {
+            matches!(d, crate::args::Arg::Option { name: option, value: Some(v) }
+                if option == "include" && v.as_bytes() == name)
+        }),
+        FileKind::Import { .. } => false,
+    };
+    match l.files.iter().find(wants) {
+        Some(f) => e.about(&f.name),
+        None => e,
+    }
 }
 
 /// What link.exe leaves of the image when its exports pass ends the link:

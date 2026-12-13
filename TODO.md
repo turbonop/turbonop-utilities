@@ -2344,7 +2344,6 @@ same but for the PDB's GUID, age, and name.
     with `/OPT:NOREF`), turbonop-link prunes to 22,356 (IPI: 19,135
     against 16,649): link.exe's pruning doesn't follow what /OPT:REF
     drops. rustc passes `/OPT:REF` even at opt-level 0, with `/DEBUG`.
-  - Section contributions: turbonop-link's data CRCs are 0.
 - **`/OPT:REF,NOICF` followed by `/OPT:NOREF`**: procupine's opt-level 0
   link with `/OPT:NOREF` appended is 2,839,040 bytes from link.exe and
   2,207,744 from turbonop-link (found 2026-12-09, not looked into; rustc
@@ -2577,11 +2576,9 @@ same but for the PDB's GUID, age, and name.
     link.exe roots that turbonop-link doesn't).
     On a `/MT` program (`hexcavator diff` of the PDBs, after the CRT's
     type servers are found beside their libraries): 74 fewer ids (the
-    `LF_UDT_MOD_SRC_LINE`s), section contributions without their CRCs
-    (and 1,500 more of them), three more `KERNEL32.dll` modules, globals
-    (`S_CONSTANT`s link.exe leaves out, `S_LPROCREF`s it has), and publics
-    (`*_$fo_default$`, which link.exe doesn't write; `__volatile_metadata`,
-    which it does).
+    `LF_UDT_MOD_SRC_LINE`s), three more `KERNEL32.dll` modules, no module
+    of the `.exp` (link.exe has one, named for it), and globals
+    (`S_CONSTANT`s link.exe leaves out, `S_LPROCREF`s it has).
   - **Not written:** `/LinkInfo`, `/TMCache`, `/UDTSRCLINEUNDONE`; x86
     FPO (only `FRAMEDATA`); incremental PDBs; page sizes over 4 KB (a PDB
     whose directory needs more than one block's list).

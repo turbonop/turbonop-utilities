@@ -88,6 +88,8 @@ pub struct ServerLookup<'a> {
     pub maps: &'a [(String, PathBuf)],
     /// Where to note each type server read, if anywhere.
     pub reads: Option<&'a Reads>,
+    /// The PDB the link writes: a type server may be beside it.
+    pub pdb: Option<&'a Path>,
 }
 
 impl ServerLookup<'_> {
@@ -675,6 +677,7 @@ mod tests {
         let l = ServerLookup {
             maps: &maps,
             reads: None,
+            pdb: None,
         };
         assert_eq!(
             l.mapped(r"C:\X\vc140.pdb".into()),

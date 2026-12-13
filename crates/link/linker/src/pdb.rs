@@ -8,7 +8,9 @@
 use crate::ilk::{Ilk, kind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use turbonop_codeview::types::leaf;
 use turbonop_pdb_write::dbi::ModuleFiles;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo, debug_stream};
 /// A public, its name borrowed from the (lasting) inputs where it can be.
@@ -19,7 +21,7 @@ use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 
 use crate::layout::{ChunkKind, Layout};
 use crate::object::{Object, Selection, SymbolKind, scn};
-use crate::resolve::{Def, FileKind, IdataPiece, Resolved};
+use crate::resolve::{Def, FileKind, IdataPiece, LinkError, Resolved};
 use crate::write::{Image, Patch, PatchList};
 use std::borrow::Cow;
 
@@ -57,7 +59,7 @@ pub fn image_pdb_name(r: &Resolved, pdb: &Path) -> Vec<u8> {
 /// `.debug$S` not a COMDAT's, or one whose COMDAT is in the image.
 fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool {
     match object.sections[s].comdat {
-        Some((Selection::Associative(parent), _)) => placed(parent as usize),
+        Some(Selection::Associative(parent)) => placed(parent as usize),
         Some(_) => false,
         None => true,
     }
@@ -270,6 +272,11 @@ enum Types {
     Source(usize),
     /// A type server's, source `n`.
     Server(usize),
+    /// It has some, but they can't be had (a type server or a precompiled
+    /// header's object not found, or not the one it was compiled with): its
+    /// module is empty, as link.exe's, its symbols naming types the PDB
+    /// doesn't have.
+    Lost,
 }
 
 /// A file's path as link.exe names a module's object or library: absolute,
@@ -317,12 +324,17 @@ fn library_path(file_name: &str) -> Option<&str> {
 /// member's library's, where link.exe finds the Visual C++ libraries' type
 /// servers (`LIBCMT.lib`'s members name
 /// `F:\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb`, which is beside
-/// it).
-fn server_candidates(name: &str, object_path: &str, member: bool) -> Vec<PathBuf> {
+/// it); then the directory of the PDB the link writes (`pdb`).
+fn server_candidates(
+    name: &str,
+    object_path: &str,
+    member: bool,
+    pdb: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut candidates = vec![PathBuf::from(name)];
     // (Its file name by either separator: the path is the compiler's
     // machine's, whatever this one's.)
-    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let file = file_name(name);
     if file.is_empty() {
         return candidates;
     }
@@ -331,10 +343,17 @@ fn server_candidates(name: &str, object_path: &str, member: bool) -> Vec<PathBuf
     } else {
         Some(object_path)
     };
-    if let Some(dir) = object.and_then(|o| Path::new(o).parent()) {
-        candidates.push(dir.join(file));
+    for beside in [object.map(Path::new), pdb].into_iter().flatten() {
+        if let Some(dir) = beside.parent() {
+            candidates.push(dir.join(file));
+        }
     }
     candidates
+}
+
+/// The file name of a Windows path, whatever this machine's are.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// Records read where they lie, as slices: those the file holds whole are
@@ -360,47 +379,81 @@ fn in_place(records: Vec<std::borrow::Cow<'static, [u8]>>) -> Vec<&'static [u8]>
         .collect()
 }
 
-/// Where the type server named `name` is, for an object named
-/// `object_path`: the first of its [`server_candidates`] that is a file,
-/// each read from where a `/PDBMAP` sends it, if one does.
-fn find_server(
-    name: &str,
-    object_path: &str,
-    member: bool,
-    lookup: &crate::repro::ServerLookup<'_>,
-) -> Result<PathBuf, String> {
-    server_candidates(name, object_path, member)
-        .into_iter()
-        .map(|p| lookup.mapped(p))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("type server '{name}' not found"))
+/// A type server, read: where it was found, its age (an object it knows
+/// less of than the object does names a later one), and its records.
+struct Server {
+    path: PathBuf,
+    age: u32,
+    source: Source<'static>,
 }
 
-/// Reads a type server (a `/Zi` object's `LF_TYPESERVER2` names it) as a
-/// source: its TPI and IPI records, where its mapped streams hold them;
-/// and where it was found.
+/// Reads the type server an object names (a `/Zi` object's
+/// `LF_TYPESERVER2`): the first of its [`server_candidates`] with the GUID
+/// the object gives (a PDB made again since has another, and its types
+/// aren't the object's), each read from where a `/PDBMAP` sends it, if one
+/// does. If there is none, link.exe's warning about the object, by the
+/// last of them.
 fn read_server(
-    name: &[u8],
+    server: &turbonop_codeview::types::TypeServer<'_>,
     object_path: &str,
     member: bool,
     lookup: &crate::repro::ServerLookup<'_>,
-) -> Result<(PathBuf, SourceOrPrehashed<'static>), String> {
-    let (path, src) = read_server_source(name, object_path, member, lookup)?;
-    Ok((path, SourceOrPrehashed::Source(src)))
+) -> Result<Server, LinkError> {
+    let name = String::from_utf8_lossy(server.name).into_owned();
+    let mut last = PathBuf::new();
+    let mut problem = None;
+    for candidate in server_candidates(&name, object_path, member, lookup.pdb) {
+        last = lookup.mapped(candidate);
+        if !last.is_file() {
+            problem = None;
+            continue;
+        }
+        let read = crate::inputs::read(&last)
+            .map_err(|e| e.to_string())
+            .and_then(server_source);
+        match read {
+            Ok((guid, age, source)) if guid == server.guid => {
+                return Ok(Server {
+                    path: last,
+                    age,
+                    source,
+                });
+            }
+            Ok(_) => problem = Some((4204, "is missing debugging information for")),
+            Err(_) => problem = Some((4203, "")),
+        }
+    }
+    let shown = full_path(&last.to_string_lossy());
+    Err(match problem {
+        None => {
+            let object = crate::resolve::shown_name(object_path);
+            no_debug_info(
+                4099,
+                &format!(
+                    "PDB '{}' was not found with '{object}' or at '{shown}'",
+                    file_name(&name)
+                ),
+                object_path,
+            )
+        }
+        Some((4203, _)) => no_debug_info(
+            4203,
+            &format!("error reading program database '{shown}'"),
+            object_path,
+        ),
+        Some((code, what)) => no_debug_info(
+            code,
+            &format!("'{shown}' {what} referencing module"),
+            object_path,
+        ),
+    })
 }
 
-/// [`read_server`]'s source, and where it was found.
-fn read_server_source(
-    name: &[u8],
-    object_path: &str,
-    member: bool,
-    lookup: &crate::repro::ServerLookup<'_>,
-) -> Result<(PathBuf, Source<'static>), String> {
-    let name = String::from_utf8_lossy(name).into_owned();
-    let path = find_server(&name, object_path, member, lookup)?;
-    let data = crate::inputs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let src = server_source(&path, data)?;
-    Ok((path, src))
+/// link.exe's warning about an object whose types can't be had (`why`): it
+/// is linked as if it had no debug information ([`Types::Lost`]).
+fn no_debug_info(code: u32, why: &str, object_path: &str) -> LinkError {
+    LinkError::warning(code, format!("{why}; linking object as if no debug info"))
+        .about(object_path)
 }
 
 /// A type server's (`src`'s) kept hashes (`kept`), if it still begins with
@@ -451,11 +504,12 @@ fn server_hashes_now<'k>(
     (valid, now)
 }
 
-/// The type server at `path` (its bytes `data`) as a merge's source: its
-/// TPI and IPI records, and its names.
-fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, String> {
-    let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
+/// A type server (its bytes `data`): its GUID, its age, and as a merge's
+/// source its TPI and IPI records, and its names.
+fn server_source(data: &'static [u8]) -> Result<([u8; 16], u32, Source<'static>), String> {
+    let pdb = turbonop_pdb::Pdb::parse(data).map_err(|e| e.to_string())?;
     let pdb: &'static turbonop_pdb::Pdb<'static> = Box::leak(Box::new(pdb));
+    let (guid, age) = (pdb.info().guid(), pdb.info().age());
     // (Packed, 4 bytes a record; a PDB too large to pack, as slices.)
     let (types, ids) = match (pdb.packed_type_records(), pdb.packed_id_records()) {
         (Ok(types), Ok(ids)) => (
@@ -475,11 +529,12 @@ fn server_source(path: &Path, data: &'static [u8]) -> Result<Source<'static>, St
             merge::Records::Slices(in_place(pdb.whole_id_records().map_err(|e| e.to_string())?)),
         ),
     };
-    Ok(Source::Pdb {
+    let source = Source::Pdb {
         types,
         ids,
         names: pdb.names().ok(),
-    })
+    };
+    Ok((guid, age, source))
 }
 
 /// A module, built: its stream, and what its finishing steps need.
@@ -821,6 +876,7 @@ fn module_built_in(
 
 /// What one object gives the PDB, read in parallel: its subsections, and
 /// the patches that relocate them.
+#[derive(Default)]
 struct ObjectDebug {
     /// The sections: each its bytes, its patches' run of `patches`, and
     /// (if its patches are made later) its object and its index there.
@@ -1007,7 +1063,7 @@ fn section_record(n: u16, sec: &crate::layout::OutputSection) -> Vec<u8> {
 pub struct TypeWork {
     types: Vec<Types>,
     prepared: merge::Prepared<'static, 'static>,
-    warnings: Vec<String>,
+    warnings: Vec<LinkError>,
     /// The last link's PDB (the incremental layout's), if this link updates
     /// it in place (its types a known source).
     last: Option<turbonop_mmap::Mmap>,
@@ -1044,6 +1100,7 @@ pub fn types(
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let all: Vec<&crate::resolve::File> = r.files.iter().collect();
+    let pdb = pdb_path(r, &crate::link::output_path(&r.config).unwrap_or_default());
     let mut work = types_of(
         &all,
         r.config.time_detail,
@@ -1056,6 +1113,7 @@ pub fn types(
         &crate::repro::ServerLookup {
             maps: &r.config.pdb_maps,
             reads: r.config.reads.as_ref(),
+            pdb: Some(&pdb),
         },
     );
     // (What the merge's pruning needs of the records alone, found while
@@ -1142,7 +1200,6 @@ pub fn types_of(
         lap("the last link's types");
     }
     let mut types: Vec<Types> = Vec::with_capacity(n);
-    let mut servers: turbonop_hash::Map<Vec<u8>, usize> = turbonop_hash::Map::default();
     // Precompiled headers by signature: their .debug$P records.
     let mut pch: turbonop_hash::Map<u32, std::sync::Arc<[&'static [u8]]>> =
         turbonop_hash::Map::default();
@@ -1252,7 +1309,10 @@ pub fn types_of(
             .filter_map(|(&k, m)| m.as_ref().map(|m| (k, m.0.as_slice())))
             .collect();
         if let Err(e) = crate::incremental::save_pch_hashes(side, &entries) {
-            warnings.push(format!("the precompiled headers' hashes: {e}"));
+            warnings.push(LinkError::warning(
+                4099,
+                format!("the precompiled headers' hashes: {e}"),
+            ));
         }
     }
     let pch_hashes: turbonop_hash::Map<u32, Vec<(u128, u8)>> = made
@@ -1282,29 +1342,31 @@ pub fn types_of(
     // their first user's: its users' first records theirs, not binned
     // again. By signature: the source, how many records.)
     let mut shared_of: turbonop_hash::Map<u32, (usize, usize)> = turbonop_hash::Map::default();
-    // The type servers' names, as LF_TYPESERVER2 records give them.
-    let server_name = |t: &merge::ObjectRecords<'static>| -> Option<&'static [u8]> {
-        let rec = t.get(0).filter(|x| kind_of(x) == 0x1515)?;
-        Some(
+    // The type server an LF_TYPESERVER2 record names.
+    let server_of =
+        |t: &merge::ObjectRecords<'static>| -> Option<turbonop_codeview::types::TypeServer<'static>> {
+            let rec = t.get(0)?;
             turbonop_codeview::TypeRecord {
-                kind: 0x1515,
+                kind: kind_of(rec),
                 data: rec.get(4..).unwrap_or_default(),
             }
             .type_server()
-            .map_or(&[][..], |server| server.name),
-        )
-    };
+        };
     // Each type server, read once (the first object naming it says where
-    // to look), all of them at once.
-    let mut first_named: Vec<(Vec<u8>, &'static [u8], usize)> = Vec::new();
+    // to look), all of them at once. (Known by its GUID and its name: the
+    // Visual C++ libraries' have all the same GUID, all ones.)
+    type ServerKey = ([u8; 16], Vec<u8>);
+    let key_of = |server: &turbonop_codeview::types::TypeServer<'_>| -> ServerKey {
+        (server.guid, server.name.to_ascii_lowercase())
+    };
+    let mut first_named: Vec<(turbonop_codeview::types::TypeServer<'static>, usize)> = Vec::new();
     {
-        let mut named: turbonop_hash::Set<Vec<u8>> = turbonop_hash::Set::default();
+        let mut named: turbonop_hash::Set<ServerKey> = turbonop_hash::Set::default();
         for (f, (t, _)) in records.iter().enumerate() {
-            if let Some(name) = server_name(t) {
-                let key = name.to_ascii_lowercase();
-                if named.insert(key.clone()) {
-                    first_named.push((key, name, f));
-                }
+            if let Some(server) = server_of(t)
+                && named.insert(key_of(&server))
+            {
+                first_named.push((server, f));
             }
         }
     }
@@ -1327,15 +1389,14 @@ pub fn types_of(
     lap("type sources: servers' hashes read");
     #[allow(clippy::type_complexity)]
     let read_all: Vec<(
-        Result<(PathBuf, SourceOrPrehashed<'static>), String>,
+        Result<(PathBuf, u32, SourceOrPrehashed<'static>), LinkError>,
         Option<(String, crate::incremental::ServerHashes)>,
-    )> = turbonop_par::map_balanced(&first_named, 1, |(_, name, f)| {
+    )> = turbonop_par::map_balanced(&first_named, 1, |(server, f)| {
         let file = &all[*f];
+        let read_now = || read_server(server, &file.name, file.library.is_some(), lookup);
         if kept_path.is_none() {
-            return (
-                read_server(name, &file.name, file.library.is_some(), lookup),
-                None,
-            );
+            let read = read_now().map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)));
+            return (read, None);
         }
         let t0 = std::time::Instant::now();
         let say = |what: &str, t: std::time::Instant| {
@@ -1346,9 +1407,13 @@ pub fn types_of(
                 );
             }
         };
-        match read_server_source(name, &file.name, file.library.is_some(), lookup) {
+        match read_now() {
             Err(e) => (Err(e), None),
-            Ok((path, src)) => {
+            Ok(Server {
+                path,
+                age,
+                source: src,
+            }) => {
                 say("read", t0);
                 let t0 = std::time::Instant::now();
                 let key = path.to_string_lossy().into_owned();
@@ -1362,32 +1427,46 @@ pub fn types_of(
                 match merge::Prehashed::pdb_with_prefix(src, &prefix[0], &prefix[1], fixed, hashing)
                 {
                     Some((p, Ok(all_hashes))) => (
-                        Ok((path, SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)))),
+                        Ok((
+                            path,
+                            age,
+                            SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)),
+                        )),
                         Some((key, now.with_hashes(all_hashes))),
                     ),
                     Some((p, Err(_))) => (
-                        Ok((path, SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)))),
+                        Ok((
+                            path,
+                            age,
+                            SourceOrPrehashed::Prehashed(std::sync::Arc::new(p)),
+                        )),
                         None,
                     ),
-                    None => (Err(format!("{key}: not a PDB")), None),
+                    None => {
+                        let why = format!("error reading program database '{key}'");
+                        (Err(no_debug_info(4203, &why, &file.name)), None)
+                    }
                 }
             }
         }
     });
     lap("type sources: servers read");
-    let mut pending: turbonop_hash::Map<Vec<u8>, (String, crate::incremental::ServerHashes)> =
+    let mut pending: turbonop_hash::Map<ServerKey, (String, crate::incremental::ServerHashes)> =
         turbonop_hash::Map::default();
     #[allow(clippy::type_complexity)]
     let mut read: turbonop_hash::Map<
-        Vec<u8>,
-        Result<(PathBuf, SourceOrPrehashed<'static>), String>,
+        ServerKey,
+        Result<(PathBuf, u32, SourceOrPrehashed<'static>), LinkError>,
     > = turbonop_hash::Map::default();
-    for ((src, kept), (key, _, _)) in read_all.into_iter().zip(&first_named) {
+    for ((src, kept), (server, _)) in read_all.into_iter().zip(&first_named) {
         if let Some(k) = kept {
-            pending.insert(key.clone(), k);
+            pending.insert(key_of(server), k);
         }
-        read.insert(key.clone(), src);
+        read.insert(key_of(server), src);
     }
+    // Each type server read: its place among the sources, its path, its age.
+    let mut servers: turbonop_hash::Map<ServerKey, (usize, PathBuf, u32)> =
+        turbonop_hash::Map::default();
     // (Each server kept, with its place among the sources, for its map.)
     let mut servers_now: Vec<(usize, String, crate::incremental::ServerHashes)> = Vec::new();
     for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
@@ -1400,44 +1479,58 @@ pub fn types_of(
             continue;
         }
         match t.get(0).map(kind_of) {
-            // LF_TYPESERVER2: GUID, age, name.
-            Some(0x1515) => {
-                let name = server_name(&t).unwrap_or_default();
-                let key = name.to_ascii_lowercase();
-                let s = match servers.get(&key) {
-                    Some(&s) => Some(s),
+            Some(leaf::LF_TYPESERVER2) => {
+                let server = server_of(&t).unwrap_or(turbonop_codeview::types::TypeServer {
+                    guid: [0; 16],
+                    age: 0,
+                    name: b"",
+                });
+                let key = key_of(&server);
+                let known = servers.entry(key.clone());
+                if let std::collections::hash_map::Entry::Vacant(entry) = known {
                     // (Read again, from this object's directory, when the
                     // first object naming it couldn't find it.)
-                    None => match read.remove(&key).unwrap_or_else(|| {
-                        read_server(name, &file.name, file.library.is_some(), lookup)
-                    }) {
-                        Ok((path, src)) => {
+                    let found = read.remove(&key).unwrap_or_else(|| {
+                        read_server(&server, &file.name, file.library.is_some(), lookup)
+                            .map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)))
+                    });
+                    match found {
+                        Ok((path, age, src)) => {
                             // (Noted for a repro case: in the order of the
                             // objects that name them.)
                             if let Some(reads) = lookup.reads {
-                                reads.note(crate::repro::Read::TypeServer { path });
+                                reads.note(crate::repro::Read::TypeServer { path: path.clone() });
                             }
                             sources.push(src);
+                            let place = sources.len() - 1;
                             if let Some((path, sh)) = pending.remove(&key) {
-                                servers_now.push((sources.len() - 1, path, sh));
+                                servers_now.push((place, path, sh));
                             }
-                            servers.insert(key, sources.len() - 1);
-                            Some(sources.len() - 1)
+                            entry.insert((place, path, age));
                         }
                         Err(e) => {
-                            warnings.push(format!(
-                                "{}: {e}; its types are not in the PDB (LNK4099)",
-                                file.name
-                            ));
-                            None
+                            warnings.push(e);
+                            types.push(Types::Lost);
+                            continue;
                         }
-                    },
-                };
-                types.push(s.map_or(Types::None, Types::Server));
+                    }
+                }
+                let (place, path, age) = &servers[&key];
+                // (The object's types added to it after it was saved.)
+                if server.age > *age {
+                    let why = format!(
+                        "'{}' is missing current debugging information for referencing module",
+                        full_path(&path.to_string_lossy())
+                    );
+                    warnings.push(no_debug_info(4205, &why, &file.name));
+                    types.push(Types::Lost);
+                } else {
+                    types.push(Types::Server(*place));
+                }
             }
             // LF_PRECOMP: start, count, signature, name: the header's
             // records first.
-            Some(0x1509) => {
+            Some(leaf::LF_PRECOMP) => {
                 let rec = t.get(0).expect("an LF_PRECOMP");
                 let count = rec
                     .get(8..12)
@@ -1476,11 +1569,14 @@ pub fn types_of(
                         types.push(Types::Source(sources.len() - 1));
                     }
                     None => {
-                        warnings.push(format!(
-                            "{}: its precompiled header's object (signature {sig:#x}) isn't in the link; its types are not in the PDB (LNK2011)",
-                            file.name
-                        ));
-                        types.push(Types::None);
+                        let name = rec.get(16..).unwrap_or_default();
+                        let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
+                        let why = format!(
+                            "precompiled type information not found; '{}' not linked or overwritten",
+                            String::from_utf8_lossy(name)
+                        );
+                        warnings.push(no_debug_info(4206, &why, &file.name));
+                        types.push(Types::Lost);
                     }
                 }
             }
@@ -1629,20 +1725,17 @@ pub fn types_of(
     }
 }
 
-/// Each input section's contents' CRC, as link.exe gives its section
+/// Each input section's data CRC, as link.exe gives its section
 /// contribution (`inputs`: (file, section), the file `u32::MAX` for what the
 /// linker makes, whose CRC is 0), on every core.
 ///
-/// Without `/OPT:ICF`, the PDB's CRC-32 of the section's bytes as the object
-/// has them (before relocation; [`turbonop_core::crc32::update`] from 0, no
-/// inversion; uninitialized data's 0), but 0 for an assembler's object
-/// (MASM's: libcmt's chkstk.obj). With it, what ICF hashed instead:
-/// the object's own checksum of the section (the low half of its `.chks64`
-/// entry: the first 8 bytes of the contents' SHA-256, which MSVC writes),
-/// else, for a section ICF may fold (but a function's associated data
-/// other than its unwind data: LLVM's exception tables), the first 4 bytes
-/// of the contents' SHA-256, and 0 for the rest (link.exe hashes nothing
-/// else).
+/// Without `/OPT:ICF`, the checksum its object gives it ([`data_crc`]).
+/// With it, what ICF hashed instead: the object's own checksum of the
+/// section (the low half of its `.chks64` entry: the first 8 bytes of the
+/// contents' SHA-256, which MSVC writes), else, for a section ICF may fold
+/// (but a function's associated data other than its unwind data: LLVM's
+/// exception tables), the first 4 bytes of the contents' SHA-256, and 0 for
+/// the rest (link.exe hashes nothing else).
 fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
     let icf = r.config.icf();
     // (Each object's `.chks64` section, if it has one: found once.)
@@ -1666,12 +1759,7 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
             return 0;
         };
         if !icf {
-            // (An assembler's object: none.)
-            return if crate::icf::is_compiled(object) {
-                turbonop_core::crc32::update(0, sec.data(object))
-            } else {
-                0
-            };
+            return data_crc(sec);
         }
         if let Some(Some(c)) = checksums.get(f as usize) {
             let at = 8 * s as usize;
@@ -1681,7 +1769,7 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         }
         // (Not a function's other associated data, its exception tables in
         // .rdata: only its code and unwind data.)
-        let associated_data = matches!(sec.comdat, Some((Selection::Associative(_), _)))
+        let associated_data = matches!(sec.comdat, Some(Selection::Associative(_)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
             && !sec.name(object).starts_with(b".xdata");
         if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
@@ -1691,6 +1779,19 @@ fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         }
         0
     })
+}
+
+/// A section's data CRC in a PDB without `/OPT:ICF`, as link.exe has it: the
+/// checksum in the section's definition, whatever its contents are. (The
+/// PDB's own CRC-32 of them where a compiler made it, but for the padding
+/// after a structure: MSVC's RTTI. MASM gives none, 0.) None for
+/// uninitialized data.
+fn data_crc(sec: &crate::object::Section) -> u32 {
+    if sec.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+        sec.checksum
+    } else {
+        0
+    }
 }
 
 /// A `/NATVIS` file, read: its name as given, its full path, its bytes.
@@ -1870,7 +1971,7 @@ pub struct BuiltPdb {
     /// into it ([`turbonop_pdb_write::Written::write_rest`]), then it
     /// finished.
     pub file: Option<Arc<crate::output::GrowingWriter>>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<LinkError>,
     /// The type and id records' hashes (the incremental layout's).
     pub hashes: [Vec<u128>; 2],
     /// Each module's globals, by its key (name, NUL, object name): the
@@ -1934,16 +2035,37 @@ fn previous_identity(path: &Path) -> Option<([u8; 16], u32)> {
     Some((info.guid(), info.age()))
 }
 
+/// Whether `name` is a function override's (`memcpy_$fo$`) or its
+/// default's (`memcpy_$fo_default$`): link.exe lists neither in the PDB.
+fn is_override(name: &[u8]) -> bool {
+    name.ends_with(b"_$fo$") || name.ends_with(b"_$fo_default$")
+}
+
+/// The flags (`CV_PUBSYMFLAGS`) of a public whose symbol has type `ty`:
+/// whether it's a function's. (There's a flag for code too, which link.exe
+/// never sets.)
+pub fn public_flags(ty: u16) -> u32 {
+    function_flag(is_function_type(ty))
+}
+
+/// Whether a symbol's type is a function's.
+fn is_function_type(ty: u16) -> bool {
+    ty & 0xF0 == 0x20
+}
+
+fn function_flag(function: bool) -> u32 {
+    if function { 2 } else { 0 }
+}
+
 /// The publics: every external definition in the image (`files`: every
 /// file's number), the thunks, and the import address table's entries.
 fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -> Vec<Public> {
     // 7. Publics: every external definition in the image, the thunks,
     // and the import address table's entries.
-    let code_section = |seg: u16| {
-        l.sections
-            .get(usize::from(seg).wrapping_sub(1))
-            .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
-    };
+    // (Which globals an object's symbol says are functions, by its type: a
+    // label in an assembler's code isn't one, and link.exe gives it no
+    // flag, not that for code.)
+    let functions: Vec<AtomicBool> = r.globals.iter().map(|_| AtomicBool::new(false)).collect();
     // (Each file's, on every core, in the files' order.)
     let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(files, 16, |&f| {
         let file = &r.files[f];
@@ -1955,29 +2077,34 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                 ..
             } => {
                 for (i, s) in object.symbols.iter().enumerate() {
-                    let SymbolKind::Defined { section, value } = s.kind else {
-                        continue;
-                    };
                     let g = gl[i];
                     if g == crate::resolve::NONE {
                         continue;
                     }
+                    let function = is_function_type(s.ty);
+                    let SymbolKind::Defined { section, value } = s.kind else {
+                        if function
+                            && matches!(s.kind, SymbolKind::Common(_) | SymbolKind::Absolute(_))
+                        {
+                            functions[g as usize].store(true, Ordering::Relaxed);
+                        }
+                        continue;
+                    };
                     let mine = matches!(r.globals[g as usize].def, Def::Section { file, section: sec, value: v } if file as usize == f && sec == section && v == value);
                     if !mine {
                         continue;
                     }
+                    if function {
+                        functions[g as usize].store(true, Ordering::Relaxed);
+                    }
+                    if is_override(s.name(object)) {
+                        continue;
+                    }
                     let Some(rva) = image.rva_of(g) else { continue };
                     let (segment, offset) = image.section_offset(rva);
-                    let flags = if s.ty & 0xF0 == 0x20 {
-                        2
-                    } else if code_section(segment) {
-                        1
-                    } else {
-                        0
-                    };
                     publics.push(Public {
                         name: s.name(object).into(),
-                        flags,
+                        flags: function_flag(function),
                         segment,
                         offset,
                     });
@@ -2007,7 +2134,8 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
     }
     // Commons; names that are aliases (`/ALTERNATENAME`, weak externals),
     // at their targets'; absolute symbols, in the section after the last
-    // (as link.exe lists them: `__guard_flags`).
+    // (as link.exe lists them), an object's or the linker's own (the
+    // `/GUARD` tables' counts, and the addresses of those there aren't).
     let absolute = u16::try_from(l.sections.len() + 1).unwrap_or(u16::MAX);
     // link.exe's own absolute zero.
     let absolute_zero = r.config.symbol(b"__AbsoluteZero");
@@ -2023,6 +2151,12 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             offset: 0,
         });
     }
+    // (An alias is a function if what it names is.)
+    let is_function = |g: u32| {
+        let g = image.unaliased(g);
+        functions[g as usize].load(Ordering::Relaxed)
+            || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
+    };
     // (Each stretch of the globals' on every core, in order.)
     const STRETCH: usize = 1 << 16;
     let stretches: Vec<Vec<Public>> =
@@ -2030,51 +2164,34 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             let mut publics = Vec::new();
             let end = ((k + 1) * STRETCH).min(r.globals.len());
             for (g, global) in r.globals.iter().enumerate().take(end).skip(k * STRETCH) {
-                let g32 = crate::n32(g);
-                match global.def {
-                    Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) => {
-                        if let Some(rva) = image.rva_of(g32) {
-                            let (segment, offset) = image.section_offset(rva);
-                            let flags = if code_section(segment) { 2 } else { 0 };
-                            publics.push(Public {
-                                name: global.name.into(),
-                                flags,
-                                segment,
-                                offset,
-                            });
-                        }
+                let listed = match global.def {
+                    Def::Common { .. } | Def::Alias(_) | Def::LocalImport(_) | Def::Absolute(_) => {
+                        !is_override(global.name)
                     }
-                    Def::Absolute(v) => publics.push(Public {
-                        name: global.name.into(),
-                        flags: 0,
-                        segment: absolute,
-                        offset: u32::try_from(v).unwrap_or(u32::MAX),
-                    }),
-                    // (ARM64 has no volatile metadata: what refers to it, the load
-                    // configuration, finds an absolute 0, as link.exe lists it.)
-                    Def::Synthetic(crate::resolve::Synthetic::VolatileMetadata)
-                        if global.referenced_by != crate::resolve::NONE
-                            && r.config.target_machine().is_arm64() =>
-                    {
-                        publics.push(Public {
-                            name: global.name.into(),
-                            flags: 0,
-                            segment: absolute,
-                            offset: 0,
-                        });
+                    Def::Synthetic(s) => {
+                        s != crate::resolve::Synthetic::ImageBase
+                            && global.referenced_by != crate::resolve::NONE
                     }
-                    Def::Synthetic(crate::resolve::Synthetic::Zero)
-                        if global.referenced_by != crate::resolve::NONE =>
-                    {
-                        publics.push(Public {
-                            name: global.name.into(),
-                            flags: 0,
-                            segment: absolute,
-                            offset: 0,
-                        });
-                    }
-                    _ => {}
+                    _ => false,
+                };
+                if !listed {
+                    continue;
                 }
+                let g = crate::n32(g);
+                let (segment, offset) = match (image.global_place(g).0, &global.def) {
+                    (crate::write::Target::Rva(rva), _) => image.section_offset(rva),
+                    // (Not an alias of one.)
+                    (crate::write::Target::Absolute(v), Def::Absolute(_) | Def::Synthetic(_)) => {
+                        (absolute, u32::try_from(v).unwrap_or(u32::MAX))
+                    }
+                    _ => continue,
+                };
+                publics.push(Public {
+                    name: global.name.into(),
+                    flags: function_flag(is_function(g)),
+                    segment,
+                    offset,
+                });
             }
             publics
         });
@@ -2098,30 +2215,34 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                 offset,
             });
         };
-        for (d, dll) in l.dlls.iter().enumerate() {
+        for (slot, &d) in l.directory_order.iter().enumerate() {
+            let dll = &l.dlls[d as usize];
             let stem = match dll.name.iter().rposition(|&b| b == b'.') {
                 Some(p) => &dll.name[..p],
                 None => dll.name,
             };
             push(
                 [b"__IMPORT_DESCRIPTOR_".as_slice(), stem].concat(),
-                dir.rva + 20 * crate::n32(d),
+                dir.rva + 20 * crate::n32(slot),
             );
             if let Some(iat) = l
                 .chunks
                 .iter()
-                .find(|c| c.kind == ChunkKind::ImportAddresses(crate::n32(d)))
+                .find(|c| c.kind == ChunkKind::ImportAddresses(d))
             {
                 push(
                     [b"\x7f".as_slice(), stem, b"_NULL_THUNK_DATA"].concat(),
-                    iat.rva + 8 * crate::n32(dll.imports.len()),
+                    iat.rva + l.pointer * crate::n32(dll.imports.len()),
                 );
             }
         }
-        push(
-            b"__NULL_IMPORT_DESCRIPTOR".to_vec(),
-            dir.rva + 20 * crate::n32(l.dlls.len()),
-        );
+        if let Some(null) = l
+            .chunks
+            .iter()
+            .find(|c| c.kind == ChunkKind::NullImportDescriptor)
+        {
+            push(b"__NULL_IMPORT_DESCRIPTOR".to_vec(), null.rva);
+        }
     }
     publics
 }
@@ -2266,6 +2387,9 @@ pub fn build(
         if copy_from[f].is_some() {
             return None;
         }
+        if matches!(types[f], Types::Lost) {
+            return Some(ObjectDebug::default());
+        }
         Some(object_debug(
             object,
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
@@ -2295,7 +2419,7 @@ pub fn build(
     // alone, and the same types: else each is a module of its own.)
     let lead: Vec<usize> = {
         let same_types = |a: usize, b: usize| match (&types[a], &types[b]) {
-            (Types::None, Types::None) => true,
+            (Types::None | Types::Lost, Types::None | Types::Lost) => true,
             (Types::Source(x), Types::Source(y)) | (Types::Server(x), Types::Server(y)) => x == y,
             _ => false,
         };
@@ -2388,7 +2512,7 @@ pub fn build(
                 let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
                 let map = match types[f] {
                     Types::Source(s) | Types::Server(s) => &maps[s],
-                    Types::None => &none,
+                    Types::None | Types::Lost => &none,
                 };
                 // (A record's index fields: room kept on each thread, file to
                 // file.)
@@ -2403,7 +2527,7 @@ pub fn build(
                         if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
                             continue;
                         }
-                        let Some((Selection::Associative(parent), _)) = sec.comdat else {
+                        let Some(Selection::Associative(parent)) = sec.comdat else {
                             continue;
                         };
                         if !kept.get(parent as usize).copied().unwrap_or(false) {
@@ -2450,8 +2574,9 @@ pub fn build(
     };
     for (i, m) in merged.maps.iter().enumerate() {
         if let Some(e) = &m.error {
-            warnings.push(format!(
-                "type source {i}: {e}; its types are not in the PDB"
+            warnings.push(LinkError::warning(
+                4099,
+                format!("type source {i}: {e}; its types are not in the PDB"),
             ));
         }
     }
@@ -2540,7 +2665,7 @@ pub fn build(
     let map_of = |f: usize| -> &IndexMap {
         match types[f] {
             Types::Source(s) | Types::Server(s) => &merged.maps[s],
-            Types::None => &none,
+            Types::None | Types::Lost => &none,
         }
     };
 
@@ -2805,7 +2930,7 @@ pub fn build(
             .collect()
     };
     for k in unknown {
-        warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
+        warnings.push(LinkError::warning(4099, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
     }
 
     lap("  names: modules' files");
@@ -3000,7 +3125,35 @@ pub fn build(
         })
         .unwrap_or(or)
     };
+    // (A table of pointers': initialized data, read and written, aligned to
+    // one.)
+    let pointers = if l.pointer == 8 {
+        0xC040_0040
+    } else {
+        0xC030_0040
+    };
     let module_or = |f: Option<usize>, or: u16| f.and_then(|f| module_of[f]).unwrap_or(or);
+    // (Characteristics with the alignment a piece was placed at: a guarded
+    // function's is raised to 16.)
+    let aligned = |characteristics: u32, align: u32| {
+        characteristics & !scn::ALIGN_MASK | (align.max(1).trailing_zeros() + 1) << 20
+    };
+    // (Not the base relocations, nor the function table's, which the linker
+    // sorts: link.exe lists neither.)
+    let is_contribution = |chunk: &crate::layout::Chunk| match chunk.kind {
+        ChunkKind::BaseRelocations => false,
+        ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+            FileKind::Object { object, .. } => {
+                l.pointer == 4
+                    || incremental
+                    || !object.sections[s as usize]
+                        .name(object)
+                        .starts_with(b".pdata")
+            }
+            FileKind::Import { .. } => false,
+        },
+        _ => true,
+    };
     // (Each chunk's pieces: offset in the chunk, size, module,
     // characteristics. Made on every core, by stretches of the chunks in
     // order, each chunk's section with it.)
@@ -3025,7 +3178,7 @@ pub fn build(
         for &(section, c) in &order[k * STRETCH..((k + 1) * STRETCH).min(order.len())] {
             let sec = &l.sections[usize::from(section) - 1];
             let chunk = &l.chunks[c as usize];
-            if chunk.size == 0 {
+            if chunk.size == 0 || !is_contribution(chunk) {
                 continue;
             }
             pieces.clear();
@@ -3038,9 +3191,29 @@ pub fn build(
                         0,
                         chunk.size,
                         module_of[f as usize].unwrap_or(0xFFFF),
-                        object.sections[s as usize].characteristics,
+                        aligned(object.sections[s as usize].characteristics, chunk.align),
                     ));
                 }
+                // (The export directory, as link.exe has it: no alignment.)
+                ChunkKind::Exports => pieces.push((
+                    0,
+                    chunk.size,
+                    crate::n16(linker_module),
+                    sec.characteristics,
+                )),
+                // (A common: a COMDAT of uninitialized data.)
+                ChunkKind::Common(_) => pieces.push((
+                    0,
+                    chunk.size,
+                    crate::n16(linker_module),
+                    aligned(
+                        scn::CNT_UNINITIALIZED_DATA
+                            | scn::LNK_COMDAT
+                            | scn::MEM_READ
+                            | scn::MEM_WRITE,
+                        chunk.align,
+                    ),
+                )),
                 ChunkKind::Thunk(f) => {
                     let d = l.import_slots.get(&f).map_or(0, |s| s.0 as usize);
                     pieces.push((0, chunk.size, import_module(d), 0x6010_1020));
@@ -3052,7 +3225,12 @@ pub fn build(
                     let d = d as usize;
                     let count = l.dlls.get(d).map_or(0, |dll| dll.imports.len());
                     for k in 0..count {
-                        pieces.push((crate::n32(8 * k), 8, import_module(d), 0xC040_1040));
+                        pieces.push((
+                            l.pointer * crate::n32(k),
+                            l.pointer,
+                            import_module(d),
+                            pointers | 0x1000,
+                        ));
                     }
                     let thunk = piece(d, 1);
                     let name: &[u8] = if matches!(chunk.kind, ChunkKind::ImportLookup(_)) {
@@ -3061,10 +3239,10 @@ pub fn build(
                         b".idata$5"
                     };
                     pieces.push((
-                        crate::n32(8 * count),
-                        8,
+                        l.pointer * crate::n32(count),
+                        l.pointer,
                         module_or(thunk, dll_module.get(d).copied().unwrap_or(0xFFFF)),
-                        object_chars(thunk, name, 0xC040_0040),
+                        object_chars(thunk, name, pointers),
                     ));
                 }
                 ChunkKind::ImportDirectory => {
@@ -3112,7 +3290,7 @@ pub fn build(
                     0,
                     chunk.size,
                     crate::n16(linker_module),
-                    sec.characteristics,
+                    aligned(sec.characteristics, chunk.align),
                 )),
             };
             made_pieces();
@@ -3434,9 +3612,12 @@ fn publics_delta(
 ) -> Result<PublicsChange, String> {
     let mut m = Vec::new();
     let mut a = Vec::new();
+    // (Names added that are no public's: known by their addresses alone.)
+    let mut unlisted = 0usize;
     for (name, &rva) in moved {
         let (segment, offset) = place_in(headers, rva)?;
         match added.get(name) {
+            Some(_) if is_override(name) => unlisted += 1,
             Some(&flags) => a.push(Public {
                 name: name.clone().into(),
                 flags,
@@ -3446,7 +3627,7 @@ fn publics_delta(
             None => m.push((name.clone(), segment, offset)),
         }
     }
-    if a.len() != added.len() {
+    if a.len() + unlisted != added.len() {
         return Err("an added public without an address".to_owned());
     }
     Ok(PublicsChange::Delta { moved: m, added: a })
@@ -3501,7 +3682,7 @@ fn publics_moved(
         Ok((crate::n16(i + 1), rva - sections[i].0))
     };
     let mut out = Vec::with_capacity(publics.address_map().len() + added.len());
-    for (name, &flags) in added {
+    for (name, &flags) in added.iter().filter(|(name, _)| !is_override(name)) {
         let rva = *moved
             .get(name)
             .ok_or("an added public without an address")?;
@@ -3926,6 +4107,7 @@ pub fn build_patch(
         &crate::repro::ServerLookup {
             maps: pdb_maps,
             reads: None,
+            pdb: Some(pdb_path),
         },
     );
     let old = last_pdb.ok_or("the last PDB's types aren't known")?;
@@ -3995,7 +4177,10 @@ pub fn build_patch(
             last_key.guid,
             &entries,
         ) {
-            warnings.push(format!("the precompiled headers' indices: {e}"));
+            warnings.push(LinkError::warning(
+                4099,
+                format!("the precompiled headers' indices: {e}"),
+            ));
         }
     }
     let dbi = last.dbi().map_err(|e| e.to_string())?;
@@ -4070,24 +4255,6 @@ pub fn build_patch(
     // (Added sections' contributions: RVA, size, characteristics, module,
     // CRC.)
     let mut added_contribs: Vec<(u32, u32, u32, u16, u32)> = Vec::new();
-    // (The changed objects' sections' CRCs, on every core.)
-    let crcs: Vec<Vec<u32>> = turbonop_par::map_balanced(&files[..changed], 1, |file| {
-        let FileKind::Object { object, .. } = &file.kind else {
-            return Vec::new();
-        };
-        let compiled = crate::icf::is_compiled(object);
-        object
-            .sections
-            .iter()
-            .map(|sec| {
-                if compiled {
-                    turbonop_core::crc32::update(0, sec.data(object))
-                } else {
-                    0
-                }
-            })
-            .collect()
-    });
     let mut resized: Vec<(u32, u32, u32)> = Vec::new();
     let mut added_modules = 0usize;
     // (A changed object that shares its module with another, as a full
@@ -4128,7 +4295,7 @@ pub fn build_patch(
         for (s, sec) in object.sections.iter().enumerate() {
             if let Some(p) = places[s] {
                 // (Added: a contribution of its own, after.)
-                let crc = crcs[f].get(s).copied().unwrap_or(0);
+                let crc = data_crc(&object.sections[s]);
                 if patcher.last.places.get(&ids[s]).is_none() {
                     added_contribs.push((p.rva, sec.size, sec.characteristics, m, crc));
                     continue;
@@ -4141,15 +4308,19 @@ pub fn build_patch(
                 }
             }
         }
-        let d = object_debug(
-            object,
-            &|s| places.get(s).is_some_and(Option::is_some),
-            &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
-            None,
-        );
+        let d = if matches!(types[f], Types::Lost) {
+            ObjectDebug::default()
+        } else {
+            object_debug(
+                object,
+                &|s| places.get(s).is_some_and(Option::is_some),
+                &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
+                None,
+            )
+        };
         let map = match types[f] {
             Types::Source(s) | Types::Server(s) => &merged.maps[s],
-            Types::None => &none,
+            Types::None | Types::Lost => &none,
         };
         let (mut list, mut runs) = (Vec::new(), Vec::new());
         let d = d.patched(&|_, _, _| {}, &mut list, &mut runs);
@@ -4211,7 +4382,7 @@ pub fn build_patch(
         fresh.insert(i, (info, s.finish(), Vec::new()));
     }
     for k in unknown {
-        warnings.push(format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)"));
+        warnings.push(LinkError::warning(4099, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
     }
     // (The last PDB's file info kept whole, if the changed modules name
     // the files they did: the others' lists aren't read.)
@@ -4797,14 +4968,18 @@ mod tests {
         assert_eq!(library_path("a.obj"), None);
         let server = r"F:\1\s\binaries\amd64ret\lib\amd64\libcmt.amd64.pdb";
         assert_eq!(
-            server_candidates(server, &member, true),
+            server_candidates(server, &member, true, None),
             [PathBuf::from(server), dir.join("libcmt.amd64.pdb")]
         );
         // An object of the command line: its own directory.
         let object = dir.join("a.obj").display().to_string();
         assert_eq!(
-            server_candidates(server, &object, false),
-            [PathBuf::from(server), dir.join("libcmt.amd64.pdb")]
+            server_candidates(server, &object, false, Some(Path::new("out/x.pdb"))),
+            [
+                PathBuf::from(server),
+                dir.join("libcmt.amd64.pdb"),
+                Path::new("out").join("libcmt.amd64.pdb")
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

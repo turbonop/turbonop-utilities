@@ -5724,10 +5724,9 @@ fn a_crt_section_of_its_own_is_warned_of() {
     ];
     assert_eq!(
         output_lines(&dir, &base),
-        [format!(
-            "{} : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators",
-            input(&dir, "a.obj")
-        )]
+        [
+            "a.obj : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators"
+        ]
     );
     let merged: Vec<&str> = base.iter().copied().chain(["/MERGE:.CRT=.rdata"]).collect();
     assert_eq!(output_lines(&dir, &merged), Vec::<String>::new());
@@ -5754,7 +5753,7 @@ fn a_crt_section_of_its_own_is_warned_of() {
         .copied()
         .chain(["z.obj", "b.obj", "/INCLUDE:m", "m.lib"])
         .collect();
-    let warned = |name: String| {
+    let warned = |name: &str| {
         format!(
             "{name} : warning LNK4210: .CRT section exists; there may be unhandled static initializers or terminators"
         )
@@ -5762,10 +5761,10 @@ fn a_crt_section_of_its_own_is_warned_of() {
     assert_eq!(
         output_lines(&dir, &several),
         [
-            warned(input(&dir, "b.obj")),
-            warned(format!("{}(m.obj)", input(&dir, "m.lib"))),
-            warned(input(&dir, "a.obj")),
-            warned(input(&dir, "z.obj")),
+            warned("b.obj"),
+            warned("m.lib(m.obj)"),
+            warned("a.obj"),
+            warned("z.obj"),
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -11259,6 +11258,67 @@ fn includes_are_searched_for_first_and_exports_last() {
     assert_eq!(
         order(&["/NOENTRY", "other.obj", "main.obj"]),
         "other main says near inc far x2"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The exports the command line names are looked up once the libraries gave
+/// what the objects want: among the objects' definitions and the libraries'
+/// names, as given, then as the undecorated name of one symbol. A
+/// forwarder's function is only looked up, its member not loaded; an
+/// alternate name isn't a definition; and what a member loaded for an
+/// export exports itself is too late.
+#[test]
+fn exports_are_looked_up_in_objects_and_libraries() {
+    let dir = scratch("export-lookup");
+    std::fs::write(dir.join("main.obj"), defining("main")).unwrap();
+    std::fs::write(dir.join("int.obj"), defining("?f@@YAHH@Z")).unwrap();
+    let members = [
+        ("void.obj", defining("?f@@YAHXZ"), &["?f@@YAHXZ"][..]),
+        ("g1.obj", defining("?g@@YAHXZ"), &["?g@@YAHXZ"]),
+        ("g2.obj", defining("g"), &["g"]),
+        ("more.obj", with_directives("more", "/export:g"), &["more"]),
+    ];
+    std::fs::write(dir.join("l.lib"), archive(&members)).unwrap();
+    let link = |words: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/OPT:NOREF", "/MAP"];
+        let (image, _) = run_with_warnings(&dir, &[&base[..], words, &["l.lib"]].concat());
+        assert!(image.is_ok(), "{words:?}: {image:?}");
+        std::fs::read_to_string(dir.join("out.map")).unwrap()
+    };
+    let has = |map: &str, name: &str| {
+        map.lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name))
+    };
+    let map = link(&["main.obj", "/EXPORT:f"]);
+    assert!(has(&map, "?f@@YAHXZ"), "{map}");
+    let map = link(&["main.obj", "/EXPORT:g"]);
+    assert!(has(&map, "g") && !has(&map, "?g@@YAHXZ"), "{map}");
+    let map = link(&["main.obj", "/EXPORT:h=other.f"]);
+    assert!(has(&map, "h") && !has(&map, "?f@@YAHXZ"), "{map}");
+    let map = link(&["main.obj", "/EXPORT:more"]);
+    assert!(has(&map, "more") && !has(&map, "g"), "{map}");
+
+    let failed = |words: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY"];
+        let lines = output_lines(&dir, &[&base[..], words, &["l.lib"]].concat());
+        lines[..lines.len() - 1].to_vec()
+    };
+    let lines = failed(&["main.obj", "int.obj", "/EXPORT:f"]);
+    let expected = [
+        "LINK : warning LNK4022: cannot find unique match for symbol 'f'",
+        "LINK : warning LNK4002: \"int __cdecl f(int)\" (?f@@YAHH@Z) defined in ",
+        "LINK : warning LNK4002: \"int __cdecl f(void)\" (?f@@YAHXZ) defined in ",
+        "LINK : error LNK2001: unresolved external symbol f",
+    ];
+    assert_eq!(lines.len(), expected.len(), "{lines:?}");
+    for (line, start) in lines.iter().zip(expected) {
+        assert!(line.starts_with(start), "{lines:?}");
+    }
+    assert!(lines[1].ends_with("int.obj") && lines[2].ends_with("l.lib"));
+    assert_eq!(
+        failed(&["main.obj", "/ALTERNATENAME:a=main", "/EXPORT:a"]),
+        ["LINK : error LNK2001: unresolved external symbol a"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

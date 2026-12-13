@@ -530,7 +530,7 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         .config
         .exports
         .iter()
-        .map(|e| e.internal.as_deref().unwrap_or(&e.name))
+        .map(crate::exports::target)
         .chain(link.config.includes.iter().map(String::as_str))
         .collect();
     for g in link

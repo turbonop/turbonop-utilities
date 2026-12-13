@@ -1,0 +1,307 @@
+//! What the command line, the `.def` file and the directives want by name:
+//! the entry point, the `/INCLUDE`s, and the exports.
+//!
+//! link.exe searches the libraries for the first two with what the objects
+//! refer to. The exports wait until that search is done: link.exe makes the
+//! export object (`.exp`) then, and links it as one more object, whose
+//! references the next search finds. As it makes it, it looks up each
+//! export the command line or the `.def` file names, among the objects'
+//! definitions and the libraries' indexes: that is where an undecorated name
+//! finds its symbol, where a forwarder's name is checked (and nothing is
+//! loaded for it), and where an export is unresolved. What a member loaded
+//! after that exports by a directive is too late: it isn't exported.
+
+use super::{
+    COMMAND_LINE, Def, LinkError, Linker, NONE, entry_symbol, member_name, shown_symbol,
+    undecorated,
+};
+use crate::config::{Entry, Export};
+use turbonop_hash::Map;
+
+/// The exports, as the search for what they name goes.
+#[derive(Default)]
+pub(super) struct ExportSearch {
+    /// How many there were when they were looked up (those after them are
+    /// too late to be exported).
+    count: Option<usize>,
+    /// Whether the libraries were searched (or are being searched) for them.
+    wanted: bool,
+    /// Those the command line or the `.def` file names that nothing defines,
+    /// by index.
+    missing: Vec<usize>,
+}
+
+impl ExportSearch {
+    /// Whether export `k` was looked up, and nothing found.
+    pub(super) fn is_missing(&self, k: usize) -> bool {
+        self.missing.contains(&k)
+    }
+}
+
+/// A symbol whose undecorated name is one looked for, and where it is
+/// defined (a file, as link.exe names it).
+#[derive(Clone)]
+pub(super) struct Candidate {
+    pub(super) symbol: &'static [u8],
+    defined_in: String,
+}
+
+impl Linker {
+    /// The command line's `/INCLUDE`s, then its `/ENTRY`, join the names
+    /// before any object's, so that the libraries are searched for them
+    /// first, as link.exe searches (an entry point it infers, or that a
+    /// directive names, joins after the objects').
+    pub(super) fn name_command_line_wants(&mut self) {
+        let mut names = self.config.includes.clone();
+        if let Entry::Named(name) = &self.config.entry {
+            names.push(entry_symbol(name, self.config.target_machine().is_x86()));
+        }
+        for name in names {
+            self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
+        }
+    }
+
+    /// The entry point and the `/INCLUDE`s are wanted (by the command
+    /// line, for messages); the exports are again, once the libraries were
+    /// searched for the rest.
+    pub(super) fn want_named(&mut self, entry: Option<u32>) {
+        if let Some(g) = entry {
+            self.want_for_command_line(g);
+        }
+        self.command_line_wants.clear();
+        for name in self.config.includes.clone() {
+            let g = self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
+            self.want_for_command_line(g);
+            if !self.command_line_wants.contains(&g) {
+                self.command_line_wants.push(g);
+            }
+        }
+        if let Some(g) = entry
+            && !self.command_line_wants.contains(&g)
+        {
+            self.command_line_wants.push(g);
+        }
+        self.exports.wanted = false;
+    }
+
+    /// `g` is wanted by the command line, if by nothing else.
+    fn want_for_command_line(&mut self, g: u32) {
+        let global = &mut self.globals[g as usize];
+        if global.referenced_by == NONE {
+            global.referenced_by = COMMAND_LINE;
+        }
+    }
+
+    /// What is exported is wanted, if it isn't yet (looked up first, if it
+    /// wasn't), in the order of the exported names. Returns whether the
+    /// libraries are to be searched for any of it.
+    pub(super) fn want_exports(&mut self) -> bool {
+        if std::mem::replace(&mut self.exports.wanted, true) {
+            return false;
+        }
+        let count = match self.exports.count {
+            Some(count) => count,
+            None => {
+                self.look_up_exports();
+                self.config.exports.len()
+            }
+        };
+        self.exports.count = Some(count);
+        // (A forwarder names no symbol of this image.)
+        let mut targets: Vec<(String, String)> = self.config.exports[..count]
+            .iter()
+            .enumerate()
+            .filter(|&(k, e)| {
+                !self.exports.is_missing(k) && crate::exports::forwarded_symbol(e).is_none()
+            })
+            .map(|(_, e)| (e.name.clone(), crate::exports::target(e).to_owned()))
+            .collect();
+        targets.sort();
+        let names_before = crate::n32(self.globals.len());
+        // (Names there already, which nothing wanted: they may have been
+        // dropped from those pending.)
+        let mut again = Vec::new();
+        for (_, target) in targets {
+            let g = self.intern(Box::leak(target.into_bytes().into_boxed_slice()));
+            let wanted = Self::wanted(&self.globals[g as usize]);
+            self.want_for_command_line(g);
+            if g < names_before && !wanted && Self::wanted(&self.globals[g as usize]) {
+                again.push(g);
+            }
+        }
+        if !again.is_empty() {
+            self.pending.extend(&again);
+            self.forget_lookups();
+        }
+        !again.is_empty() || names_before != crate::n32(self.globals.len())
+    }
+
+    /// The exports a member loaded after they were looked up gave: none, as
+    /// link.exe has none.
+    pub(super) fn drop_late_exports(&mut self) {
+        if let Some(count) = self.exports.count {
+            self.config.exports.truncate(count);
+        }
+    }
+
+    /// Finds the symbol each export of the command line's or the `.def`
+    /// file's names, as its [`Export::symbol`], or else that nothing
+    /// defines it. A name is looked up as it is (x86's `f` as `_f`), and
+    /// then as the undecorated name of one symbol (`/EXPORT:f` takes
+    /// `_f@4`, `@f@8`, `f@@4`, `?f@@YAXXZ`; on x64 too), each among the
+    /// objects' definitions and the libraries' indexes. More than one is
+    /// LNK4022, with an LNK4002 for each, and the export unresolved.
+    ///
+    /// What isn't an object's definition yet doesn't count: an alternate
+    /// name, a weak external's default, what the linker defines itself. A
+    /// decorated name (one with an `@`) isn't looked up: the export object
+    /// refers to it, as it does to what a directive exports.
+    fn look_up_exports(&mut self) {
+        let x86 = self.config.target_machine().is_x86();
+        let chosen = self.config.def_exports + self.config.option_exports;
+        // (Those not found by their names: each one's index and the name.)
+        let mut unfound: Vec<(usize, String)> = Vec::new();
+        for k in 0..chosen.min(self.config.exports.len()) {
+            let e = &self.config.exports[k];
+            let forwarded = crate::exports::forwarded_symbol(e);
+            let name = forwarded.unwrap_or(crate::exports::given(e)).to_owned();
+            let is_forwarder = forwarded.is_some();
+            if crate::exports::decorated(&name) {
+                continue;
+            }
+            let symbol = self.config.symbol(name.as_bytes());
+            if !self.defined_or_in_library(&symbol) {
+                unfound.push((k, name));
+            } else if x86 && !is_forwarder {
+                self.config.exports[k].symbol = Some(String::from_utf8_lossy(&symbol).into_owned());
+            }
+        }
+        if unfound.is_empty() {
+            return;
+        }
+        let mut by_name: Map<&[u8], Vec<Candidate>> = unfound
+            .iter()
+            .map(|(_, name)| (name.as_bytes(), Vec::new()))
+            .collect();
+        self.find_undecorated(&mut by_name, x86);
+        let mut warnings = Vec::new();
+        for (k, name) in &unfound {
+            match &by_name[name.as_bytes()][..] {
+                [one] => {
+                    let e: &mut Export = &mut self.config.exports[*k];
+                    if crate::exports::forwarded_symbol(e).is_none() {
+                        e.symbol = Some(String::from_utf8_lossy(one.symbol).into_owned());
+                    }
+                }
+                found => {
+                    self.exports.missing.push(*k);
+                    if !found.is_empty() {
+                        warnings.extend(ambiguous(name, found));
+                    }
+                }
+            }
+        }
+        self.errors.extend(warnings);
+    }
+
+    /// Whether an object defines `symbol`, or a library that was opened has
+    /// it.
+    fn defined_or_in_library(&mut self, symbol: &[u8]) -> bool {
+        if let Some(g) = self.names.get(symbol)
+            && is_definition(&self.globals[g as usize].def)
+        {
+            return true;
+        }
+        self.libraries
+            .iter_mut()
+            .filter(|l| l.unread.is_none())
+            .any(|l| l.index.get().contains_key(symbol))
+    }
+
+    /// Each symbol whose undecorated name is one of `wanted`'s, under it:
+    /// the objects' definitions by name, then each library's, by name, in
+    /// the order they are searched (but not the first one again).
+    fn find_undecorated(&mut self, wanted: &mut Map<&[u8], Vec<Candidate>>, x86: bool) {
+        for found in self.definitions(|symbol| wanted.contains_key(undecorated(symbol, x86))) {
+            if let Some(candidates) = wanted.get_mut(undecorated(found.symbol, x86)) {
+                candidates.push(found);
+            }
+        }
+        for searched in self.search_order() {
+            let super::Searched::Library(lib) = searched else {
+                continue;
+            };
+            let library = &mut self.libraries[lib];
+            if library.unread.is_some() {
+                continue;
+            }
+            let path = shown_path(&library.path.display().to_string());
+            let mut names: Vec<&'static [u8]> = library
+                .index
+                .get()
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| wanted.contains_key(undecorated(name, x86)))
+                .collect();
+            names.sort_unstable();
+            for symbol in names {
+                if let Some(candidates) = wanted.get_mut(undecorated(symbol, x86))
+                    && candidates.first().is_none_or(|c| c.symbol != symbol)
+                {
+                    candidates.push(Candidate {
+                        symbol,
+                        defined_in: path.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The objects' definitions whose symbols `is` holds for, by name.
+    pub(super) fn definitions(&self, is: impl Fn(&[u8]) -> bool) -> Vec<Candidate> {
+        let mut found: Vec<Candidate> = self
+            .globals
+            .iter()
+            .filter_map(|global| match global.def {
+                Def::Section { file, .. } if is(global.name) => {
+                    let name = &self.files[file as usize].name;
+                    Some(Candidate {
+                        symbol: global.name,
+                        // (A member by its own name, as its library has it.)
+                        defined_in: shown_path(member_name(name).unwrap_or(name)),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        found.sort_by_key(|c| c.symbol);
+        found
+    }
+}
+
+/// Whether `def` is an object's (or an import's) definition.
+fn is_definition(def: &Def) -> bool {
+    !matches!(
+        def,
+        Def::Undefined | Def::Alias(_) | Def::Synthetic(_) | Def::LocalImport(_)
+    )
+}
+
+/// A path as link.exe shows it: as given, with backslashes.
+fn shown_path(path: &str) -> String {
+    path.replace('/', "\\")
+}
+
+/// link.exe's warnings about a name given without its decoration that more
+/// than one symbol has.
+pub(super) fn ambiguous(name: &str, found: &[Candidate]) -> Vec<LinkError> {
+    let mut warnings = vec![LinkError::warning(
+        4022,
+        format!("cannot find unique match for symbol '{name}'"),
+    )];
+    warnings.extend(found.iter().map(|c| {
+        let symbol = shown_symbol(&String::from_utf8_lossy(c.symbol));
+        LinkError::warning(4002, format!("{symbol} defined in {}", c.defined_in))
+    }));
+    warnings
+}

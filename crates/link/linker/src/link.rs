@@ -967,7 +967,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     message: ".CRT section exists; there may be unhandled static initializers or terminators"
                         .to_owned(),
                     warning: true,
-                    source: Some(resolved.files[f as usize].name.clone()),
+                    source: Some(resolve::shown_name(&resolved.files[f as usize].name)),
                 });
             }
         }
@@ -1701,15 +1701,10 @@ pub(crate) fn export_table(
         return Ok(None);
     }
     let list = exports::finish(&config.exports, &config.def_dropped_ordinals)?;
-    let defined = |n: &str| {
-        names
-            .get(n.as_bytes())
-            .is_some_and(|g| globals[g as usize].def != resolve::Def::Undefined)
-    };
     let mut forwarders = Vec::with_capacity(list.len());
     let mut targets = Vec::with_capacity(list.len());
     for e in &list {
-        let f = exports::forwarder(e, defined).map(str::to_owned);
+        let f = exports::forwarder(e).map(str::to_owned);
         let target = exports::target(e);
         targets.push(if f.is_some() {
             u32::MAX

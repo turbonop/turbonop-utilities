@@ -831,6 +831,18 @@ lists every COFF group with its address and size) and by experiment:
     is 3); LNK4051 "extra delimiter" for one or two trailing empty fields
     with none before them, or a trailing `=` (inferred from probes). An
     object's first bad export ends the link.
+  - The `.def` file's exports and the command line's are looked up once,
+    when the libraries have nothing more of what the objects want (the
+    `.exp` is made then, and what it refers to is searched for next):
+    among the objects' definitions, then the opened libraries' names, as
+    given (x86's `f` as `_f`); then as the undecorated name of one symbol
+    there (`f` takes `_f@4`, `@f@8`, `f@@4`, `?f@@YAHXZ`). Two are LNK4022
+    and an LNK4002 for each (the objects' by name, then each library's),
+    and the export is unresolved. Alternate names, weak externals'
+    defaults and what the linker defines aren't definitions here. A
+    directive's exports are only looked for as they are. What a member
+    loaded later exports by a directive is not exported.
+  - A forwarder loads nothing: its function is only looked up so.
   - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
     export's own name), as any export needs its symbol: LNK2001 for each
     `.def` or command-line export whose symbol nothing defines, by export

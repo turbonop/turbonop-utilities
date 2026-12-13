@@ -249,6 +249,20 @@ impl<'a> ObjectRecords<'a> {
         }
     }
 
+    /// Record `i`'s length: [`ObjectRecords::get`]'s, but a packed one's
+    /// from where the next starts (they're one after another), its bytes
+    /// not read; the last's read.
+    #[inline]
+    pub fn len_of(&self, i: usize) -> Option<usize> {
+        match self {
+            ObjectRecords::Packed { starts, .. } => match (starts.get(i), starts.get(i + 1)) {
+                (Some(&at), Some(&next)) => Some((next - at) as usize),
+                _ => self.get(i).map(<[u8]>::len),
+            },
+            ObjectRecords::Slices(v) => v.get(i).map(|r| r.len()),
+        }
+    }
+
     /// The records, in order.
     pub fn iter(&self) -> ObjectRecordsIter<'_, 'a> {
         match self {
@@ -719,6 +733,22 @@ fn object_record<'a>(source: &Source<'a>, i: usize) -> Option<&'a [u8]> {
     }
 }
 
+/// [`object_record`]'s length, read from where the next record starts
+/// where it can be ([`ObjectRecords::len_of`]).
+fn object_record_len(source: &Source<'_>, i: usize) -> Option<usize> {
+    match source {
+        Source::Object(r) => r.len_of(i),
+        Source::Prefixed { head, n, own } => {
+            if i < *n {
+                head.get(i).map(|r| r.len())
+            } else {
+                own.len_of(i - n)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Each map whose source's first records are another's (a precompiled
 /// header's users': see [`Prehashed::with_shared_prefix`]) given that
 /// source's indices of them: one list for each header, made from its map
@@ -986,14 +1016,19 @@ thread_local! {
 }
 
 /// A run of sources' records by shard (one source's, or a batch's), by
-/// shard and then by source, one after another: each one's hash, and its
+/// shard and then by source, one after another: each one's hash (its low
+/// half, and its high half unless every one's is [`widened`]'s of its low
+/// (clang's, as [`TypeHash::Global`] merges have them): 8 bytes a record,
+/// not 16), and its
 /// table (the top bit: 0 types or object, 1 PDB ids) and index, apart (so
 /// that a shard reads its hashes in order); and where each (shard, source)
 /// starts (one more: the end). A shard's records, source after source, are
 /// one run: read in order.
 #[derive(Clone, Default)]
 struct Bins {
-    hashes: Vec<u128>,
+    low: Vec<u64>,
+    /// Empty if each hash is [`widened`]'s of its low half.
+    high: Vec<u64>,
     entries: Vec<u32>,
     starts: Vec<u32>,
     /// How many sources.
@@ -1002,15 +1037,27 @@ struct Bins {
 
 impl Bins {
     /// Shard `k`'s bin of the run's source `j`: its hashes and entries.
-    fn get(&self, k: usize, j: usize) -> (&[u128], &[u32]) {
+    fn get(&self, k: usize, j: usize) -> (BinHashes<'_>, &[u32]) {
         let at = k * self.sources + j;
         match (self.starts.get(at), self.starts.get(at + 1)) {
-            (Some(&a), Some(&b)) => (
-                &self.hashes[a as usize..b as usize],
-                &self.entries[a as usize..b as usize],
-            ),
-            _ => (&[], &[]),
+            (Some(&a), Some(&b)) => {
+                let (a, b) = (a as usize, b as usize);
+                (
+                    BinHashes {
+                        low: &self.low[a..b],
+                        high: self.high.get(a..b).unwrap_or_default(),
+                    },
+                    &self.entries[a..b],
+                )
+            }
+            _ => (BinHashes::default(), &[]),
         }
+    }
+
+    /// Its hashes freed (the entries kept: see [`number`]).
+    fn free_hashes(&mut self) {
+        self.low = Vec::new();
+        self.high = Vec::new();
     }
 
     /// Shard `k`'s bin of the run's source `j`: its entries alone (its
@@ -1020,6 +1067,25 @@ impl Bins {
         match (self.starts.get(at), self.starts.get(at + 1)) {
             (Some(&a), Some(&b)) => &self.entries[a as usize..b as usize],
             _ => &[],
+        }
+    }
+}
+
+/// A bin's hashes ([`Bins::get`]): low halves, and high halves unless
+/// each is [`widened`]'s of its low.
+#[derive(Clone, Copy, Default)]
+struct BinHashes<'b> {
+    low: &'b [u64],
+    high: &'b [u64],
+}
+
+impl BinHashes<'_> {
+    /// Hash `i`.
+    #[inline]
+    fn at(&self, i: usize) -> u128 {
+        match self.high.get(i) {
+            Some(&h) => u128::from(h) << 64 | u128::from(self.low[i]),
+            None => widened(self.low[i]),
         }
     }
 }
@@ -1105,10 +1171,16 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
         })
     }
     let mut starts = vec![0u32; SHARDS * m + 1];
+    // (Whether every hash is clang's, widened: then only their low halves
+    // kept. A run's sources hashed by one kind of merge are all of them,
+    // or none.)
+    let mut all_widened = true;
     for j in 0..m {
         for (_, list, fixed, skip, global) in lists(run, j) {
+            let known_widened = global.is_some();
             for (_, hash) in binned(list, fixed, skip, global) {
                 starts[shard(hash) * m + j + 1] += 1;
+                all_widened &= known_widened || widened(crate::lo(hash)) == hash;
             }
         }
     }
@@ -1116,7 +1188,12 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
         starts[x + 1] += starts[x];
     }
     let n = starts[SHARDS * m] as usize;
-    let mut hashes = vec![0u128; n];
+    let mut low = vec![0u64; n];
+    let mut high = if all_widened {
+        Vec::new()
+    } else {
+        vec![0u64; n]
+    };
     let mut entries = vec![0u32; n];
     let mut at = starts.clone();
     for j in 0..m {
@@ -1126,7 +1203,10 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
                 let x = shard(hash) * m + j;
                 let o = at[x] as usize;
                 at[x] += 1;
-                hashes[o] = hash;
+                low[o] = crate::lo(hash);
+                if !all_widened {
+                    high[o] = crate::hi(hash);
+                }
                 entries[o] = t << 31 | crate::n32(i);
             }
         }
@@ -1137,7 +1217,8 @@ fn bin_run(run: &mut [Option<RunSource<'_>>]) -> Bins {
         h.1.hashes = Vec::new();
     }
     Bins {
-        hashes,
+        low,
+        high,
         entries,
         starts,
         sources: m,
@@ -1499,13 +1580,16 @@ fn key_hash(class: u16, key: &[u8]) -> u64 {
         .fold(u64::from(class) ^ 0x9E37_79B9_7F4A_7C15, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
         });
-    // (Mixed: the table reads its top bits, the parts its low.)
+    // (Mixed: a table reads its low bits (its buckets) and its top seven
+    // (their tags), the parts bits from the middle.)
     (h ^ (h >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (h >> 32)
 }
 
 /// The part of the [`Definitions`] a tag key (by its [`key_hash`]) is in.
 fn definition_shard(hash: u64) -> usize {
-    usize::try_from(hash % DEFINITION_SHARDS as u64).unwrap_or(0)
+    // (Not by its low bits: those are the part's table's buckets, which
+    // would then be one in DEFINITION_SHARDS.)
+    usize::try_from((hash >> 32) % DEFINITION_SHARDS as u64).unwrap_or(0)
 }
 
 /// Merges `sources`' records. `roots` gives what the image refers to (the
@@ -1796,7 +1880,8 @@ fn number(
         // so that a shard with a few more than its share doesn't double.)
         let unique = n * 5 / 16;
         let mut winners: Vec<Place> = Vec::with_capacity(unique);
-        let mut hashes: Vec<u128> = Vec::with_capacity(unique);
+        // (Each winner's hash, only if they're kept: see the end.)
+        let mut hashes: Vec<u128> = Vec::with_capacity(if hashes_kept { unique } else { 0 });
         let mut slots: Vec<u32> = Vec::with_capacity(n);
         let mut starts: Vec<usize> = Vec::with_capacity(groups.len());
         for &(first, end) in &groups {
@@ -1804,7 +1889,8 @@ fn number(
             let (bins, j) = bins_of[first];
             for (n, s) in (first..end).enumerate() {
                 let (bin_hashes, bin_entries) = bins.get(k, j + n);
-                for (&hash, &e) in bin_hashes.iter().zip(bin_entries) {
+                for (b, &e) in bin_entries.iter().enumerate() {
+                    let hash = bin_hashes.at(b);
                     let (t, i) = bin_entry(e);
                     // (A known record: its index, never a winner.)
                     if let Some(known) = known_table.and_then(|k| k.index_of(hash)) {
@@ -1813,7 +1899,9 @@ fn number(
                     }
                     let slot = map.slot(hash, || {
                         winners.push((u32::try_from(s).expect("few sources"), t, i));
-                        hashes.push(hash);
+                        if hashes_kept {
+                            hashes.push(hash);
+                        }
                         u32::try_from(winners.len() - 1).expect("small")
                     });
                     slots.push(slot);
@@ -1838,7 +1926,7 @@ fn number(
     // (The bins' hashes done with: freed, the entries kept for the maps.
     // Not those a prehashed source holds: kept for its next merge.)
     for bins in batch_bins.iter_mut().chain(owned.iter_mut().flatten()) {
-        bins.hashes = Vec::new();
+        bins.free_hashes();
     }
     let bins_of: Vec<(&Bins, usize)> = (0..sources.len())
         .map(|s| match (pre[s], &owned[s]) {
@@ -2108,7 +2196,10 @@ fn number(
 /// ids' apart) claimed once, by whichever finding comes first
 /// ([`Prepared::finish_claiming`]).
 pub struct Claim {
-    /// Each type winner's, each id winner's: whether it is claimed.
+    /// Each type winner's, each id winner's: whether it is claimed. (A
+    /// byte each: a bit each, 64 to a word and 512 to a line, had the
+    /// threads' claims take lines from each other: 2 s more CPU on
+    /// chrome.dll.)
     seen: [Vec<std::sync::atomic::AtomicBool>; 2],
     /// How many types and ids a known table has (written already: never
     /// claimed).
@@ -2132,6 +2223,26 @@ impl Claim {
         self.seen[usize::from(id)]
             .get(g as usize)
             .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
+    }
+
+    /// Whether winner `g` (of the ids if `id`) is claimed.
+    fn is_claimed(&self, id: bool, g: usize) -> bool {
+        self.seen[usize::from(id)]
+            .get(g)
+            .is_some_and(|b| b.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Nothing claimed yet, of `types` type and `ids` id winners.
+    fn new(types: usize, ids: usize, base: [u32; 2]) -> Claim {
+        let none = |n: usize| {
+            (0..n)
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
+                .collect()
+        };
+        Claim {
+            seen: [none(types), none(ids)],
+            base,
+        }
     }
 }
 
@@ -2261,7 +2372,7 @@ impl Prepared<'_, '_> {
             let b = base[usize::from(class)];
             (g >= 0x1000 + b).then(|| (class, g - 0x1000 - b))
         };
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         // (Each record kept if `reached`, but source lines: written apart.)
         // (A type's record is read only if it is a PDB's: an object's
         // records are types or ids by their kinds, and source lines are ids;
@@ -2286,13 +2397,7 @@ impl Prepared<'_, '_> {
             // [`Prepared::find_definitions`].)
             // Everything the roots reach, by whichever thread is free (the result
             // is the same in any order): each record claimed once.
-            let claims = Claim {
-                seen: [
-                    (0..ty.len()).map(|_| AtomicBool::new(false)).collect(),
-                    (0..id.len()).map(|_| AtomicBool::new(false)).collect(),
-                ],
-                base,
-            };
+            let claims = Claim::new(ty.len(), id.len(), base);
             let claim = |(is_id, g): (bool, u32)| claims.claim_winner(is_id, g);
             let (defs, found) = match definitions {
                 Some(defs) => (defs, roots(&maps, &claims)),
@@ -2307,44 +2412,60 @@ impl Prepared<'_, '_> {
             let roots: Vec<(bool, u32)> = found.concat();
             drop(found);
             let parallel = ty.len() + id.len() >= 4096;
-            turbonop_par::traverse(roots, parallel, Vec::new, |(is_id, g), more, refs| {
-                let list = if is_id { &id } else { &ty };
-                let p = &list[g as usize].0;
-                let r = record(p);
-                let kind = u16::from_le_bytes([r[2], r[3]]);
-                // (Source lines are written apart, below.)
-                if matches!(kind, 0x1606 | 0x1607) {
-                    return;
-                }
-                refs.clear();
-                let _ = type_refs::refs(kind, &r[4..], refs);
-                for f in refs.iter() {
-                    let o = 4 + f.offset as usize;
-                    let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-                    if let Some(x) = target(p.0 as usize, ti, f.id)
-                        && claim(x)
-                    {
-                        more.push(x);
+            // (Walked in batches, each step for a whole batch at once: a
+            // record is found through misses one after another (its
+            // winner, its start, its bytes), and a batch's are independent
+            // of each other, so they overlap; one by one, each waited.)
+            const BATCH: usize = 256;
+            let batches: Vec<Vec<(bool, u32)>> = roots.chunks(BATCH).map(<[_]>::to_vec).collect();
+            drop(roots);
+            type Scratch<'r> = (Vec<type_refs::Ref>, Vec<(u32, &'r [u8])>, Vec<(bool, u32)>);
+            let new_scratch = || -> Scratch<'_> { (Vec::new(), Vec::new(), Vec::new()) };
+            turbonop_par::traverse(batches, parallel, new_scratch, |batch, more, scratch| {
+                let (refs, recs, next) = scratch;
+                recs.clear();
+                recs.extend(batch.iter().map(|&(is_id, g)| {
+                    let list = if is_id { &id } else { &ty };
+                    let p = &list[g as usize].0;
+                    (p.0, record(p))
+                }));
+                next.clear();
+                for (&(is_id, _), &(s, r)) in batch.iter().zip(recs.iter()) {
+                    let kind = u16::from_le_bytes([r[2], r[3]]);
+                    // (Source lines are written apart, below.)
+                    if matches!(kind, 0x1606 | 0x1607) {
+                        continue;
                     }
-                }
-                if !is_id
-                    && let Some((class, key)) = tag_key(r, true)
-                    && let Some(d) = definitions_of(&defs, &sources, &ty, class, key)
-                    && !d.walked.load(Ordering::Relaxed)
-                    && !d.walked.swap(true, Ordering::Relaxed)
-                {
-                    for d in d.list() {
-                        if claim((false, d)) {
-                            more.push((false, d));
+                    refs.clear();
+                    let _ = type_refs::refs(kind, &r[4..], refs);
+                    for f in refs.iter() {
+                        let o = 4 + f.offset as usize;
+                        let ti = u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+                        if let Some(x) = target(s as usize, ti, f.id)
+                            && claim(x)
+                        {
+                            next.push(x);
+                        }
+                    }
+                    if !is_id
+                        && let Some((class, key)) = tag_key(r, true)
+                        && let Some(d) = definitions_of(&defs, &sources, &ty, class, key)
+                        && !d.walked.load(Ordering::Relaxed)
+                        && !d.walked.swap(true, Ordering::Relaxed)
+                    {
+                        for d in d.list() {
+                            if claim((false, d)) {
+                                next.push((false, d));
+                            }
                         }
                     }
                 }
+                more.extend(next.chunks(BATCH).map(<[_]>::to_vec));
             });
             drop(defs);
             // Kept: what was reached, but source lines (written apart).
-            let [seen_t, seen_i] = &claims.seen;
-            let keep_t = kept(&ty, false, &|g| seen_t[g].load(Ordering::Relaxed));
-            let keep_i = kept(&id, true, &|g| seen_i[g].load(Ordering::Relaxed));
+            let keep_t = kept(&ty, false, &|g| claims.is_claimed(false, g));
+            let keep_i = kept(&id, true, &|g| claims.is_claimed(true, g));
             drop(claims);
             lap("reach: walk");
             (keep_t, keep_i)
@@ -2541,8 +2662,17 @@ impl Prepared<'_, '_> {
                 out.extend(part.iter().map(|x| x.0).filter(|p| !known(p.0)));
                 out
             });
+            // (An object's records' lengths from where each starts, their
+            // bytes not read: they're read once, as they're made.)
             let sizes: Vec<u32> = turbonop_par::map(&places, 1 << 14, |p| {
-                u32::try_from(record(p).len().next_multiple_of(4)).expect("small")
+                let len = match &sources[p.0 as usize] {
+                    Source::Object(_) | Source::Prefixed { .. } => {
+                        object_record_len(sources[p.0 as usize], p.2 as usize)
+                            .expect("a winner's record")
+                    }
+                    _ => record(p).len(),
+                };
+                u32::try_from(len.next_multiple_of(4)).expect("small")
             });
             let mut offsets = Vec::with_capacity(sizes.len());
             let mut total = 0u32;

@@ -1888,7 +1888,15 @@ impl Linker {
             let mut helpers = Vec::new();
             self.search_with(prefetch, &mut || {
                 if helpers.is_empty() {
-                    let n = turbonop_par::threads().saturating_sub(1);
+                    // (Three at most: parsing a member is mostly its pages'
+                    // first touches, and a process's faults are taken one
+                    // at a time; more helpers spin in the kernel waiting
+                    // for each other. chrome.dll on 32 threads: 31 helpers
+                    // took 178.3 s of CPU in 14.48 s; 5, 174.6 in 14.26;
+                    // 3, 171.8 in 14.18; 2, 172.3 in 14.27; 1, 171.0 in
+                    // 15.03.)
+                    const MOST_HELPERS: usize = 3;
+                    let n = turbonop_par::threads().saturating_sub(1).min(MOST_HELPERS);
                     helpers.extend((0..n).map(|_| scope.spawn(move || prefetch.work())));
                 }
             });

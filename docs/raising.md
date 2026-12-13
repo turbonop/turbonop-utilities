@@ -466,7 +466,10 @@ functions. `turbonop-fold` already rewrites DWARF line programs and
 `.eh_frame`; the parts this needs move into a reusable crate when this
 step comes.
 
-## PE images (later)
+## PE images
+
+Their design is its own doc: [raising-images.md](raising-images.md).
+In short:
 
 [rtti-strip.md](rtti-strip.md#phase-3-the-rewriter-and-compact-mode)
 describes the image rewriter. It belongs to this model, with these
@@ -487,9 +490,6 @@ differences from objects:
 - **The PDB** is rewritten through the same CodeView regeneration as
   objects, or through OMAP first, as rtti-strip.md says.
 
-This gets its own section of this doc, or its own doc, when objects are
-done.
-
 ## Plan
 
 In order. Each step is a PR, merged after green CI.
@@ -503,7 +503,7 @@ In order. Each step is a PR, merged after green CI.
 | 8.4 | EH tables (FH3, FH4, SEH scope tables) and CodeView (lines, inline sites, def-ranges, lexical blocks): raise and lower over moved blocks | 2–3 days | FH4's compressed maps; inline-site annotations |
 | 8.5 | `turbonop-shuffle` within functions: the checks above, on x64 then ARM64 | 1 day | whatever 8.0–8.4 missed |
 | 8.5b | Across functions: chained x64 unwind information, ARM64 fragments, `S_SEPCODE`, one block per COMDAT with `/ORDER` | 1–2 days | 8.5 |
-| 8.6 | PE images: its own design, on the FIXUP stream first | — | 8.5 |
+| 8.6 | PE images: [raising-images.md](raising-images.md#plan) (8.6.0–8.6.7), on the FIXUP stream first | about 16 days, summed over its steps | 8.5 |
 | 8.7 | ELF objects: raise and lower; relocation maps from LLVM's `.def` files; `.eh_frame` and DWARF per piece | 2 days | RELA and section-symbol subtleties |
 
 ### As built: 8.0, 8.1 and 8.2

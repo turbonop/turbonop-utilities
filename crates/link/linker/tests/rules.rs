@@ -8958,3 +8958,133 @@ fn pdb_page_size_is_the_pdbs_block_size() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A relocation link.exe refuses fails the link (LNK2016, LNK2017, then
+/// LNK1165), each one said, the last object's first; with `/FORCE` they
+/// are said and the image made. At a fixed base the distance to an
+/// absolute symbol is known, its value taken as an RVA. (link.exe 14.52;
+/// which relocations: `write.rs`'s table.)
+#[test]
+fn refused_relocations_are_link_exes() {
+    let dir = scratch("refused");
+    let (addr32, rel32, rel32_4) = (2, 4, 8);
+    let typed = |name, section, value, ty| Typed {
+        name,
+        section,
+        value,
+        ty,
+        class: 2,
+    };
+    let text = [0xC3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let first = object_typed(
+        &text,
+        &[(2, 1, addr32)],
+        &[typed("main", 1, 0, 0x20), typed("other", 0, 0, 0)],
+    );
+    let second = object_typed(
+        &text,
+        &[(1, 1, rel32), (6, 1, rel32_4)],
+        &[typed("other", 1, 0, 0x20), typed("fixed", -1, 0x2000, 0)],
+    );
+    std::fs::write(dir.join("first.obj"), first).unwrap();
+    std::fs::write(dir.join("second.obj"), second).unwrap();
+    let words = |more: &[&'static str]| -> Vec<&'static str> {
+        [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "first.obj",
+            "second.obj",
+        ]
+        .iter()
+        .chain(more)
+        .copied()
+        .collect()
+    };
+    let absolute = format!(
+        "{} : error LNK2016: absolute symbol 'fixed' used as target of REL32 relocation in \
+         section 0x1",
+        input(&dir, "second.obj")
+    );
+    let large = format!(
+        "{} : error LNK2017: 'ADDR32' relocation to 'other' invalid without \
+         /LARGEADDRESSAWARE:NO",
+        input(&dir, "first.obj")
+    );
+    let failed = "LINK : fatal error LNK1165: link failed because of fixup errors";
+    assert_eq!(
+        output_lines(&dir, &words(&[])),
+        [&absolute, &absolute, &large, failed]
+    );
+    assert!(!dir.join("out.img").exists(), "no image");
+    assert_eq!(
+        run(&dir, &words(&["/LARGEADDRESSAWARE:NO"])).unwrap_err(),
+        [2016, 2016, 1165]
+    );
+    assert!(run(&dir, &words(&["/FORCE"])).is_ok(), "forced");
+    // (A low fixed base takes all: here 0x2000, from each field's end and
+    // the bytes after it.)
+    let image = run(&dir, &words(&["/FIXED", "/BASE:0x10000"])).expect("links");
+    let second = sections(&image)[0].2 + 0x10;
+    let field = |at: u32| u32_at(at_rva(&image, second + at, 4), 0);
+    assert_eq!(field(1), 0x2000 - (second + 1 + 4));
+    assert_eq!(field(6), 0x2000 - (second + 6 + 4 + 4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A group nothing is in but sections `/OPT:REF` dropped isn't among the
+/// COFF groups, and the padding after its place is the last one's, as in
+/// link.exe 14.52's image of the same object: here the unwind data's, of
+/// a function only the export's object has (so a DLL that exports a leaf
+/// function, without `/DEBUG`).
+#[test]
+fn a_group_of_dropped_sections_is_not_listed() {
+    let dir = scratch("dropped-group");
+    let data = |name, data: &[u8], relocations: &[(u32, u32, u16)]| Section {
+        name,
+        characteristics: 0x4030_0040,
+        data: data.to_vec(),
+        relocations: relocations.to_vec(),
+        comdat: Some((5, 2)),
+    };
+    let object = coff(
+        &[
+            code(&[0xB8, 1, 0, 0, 0, 0xC3], &[], true),
+            code(
+                &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xC4, 0x28, 0xC3],
+                &[],
+                true,
+            ),
+            data(".xdata", &[1, 4, 1, 0, 4, 0x42, 0, 0], &[]),
+            data(
+                ".pdata",
+                &[0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0],
+                &[(0, 9, 3), (4, 9, 3), (8, 4, 3)],
+            ),
+        ],
+        &[
+            Symbol("leaf", 0, 1, 0x20, 2),
+            Symbol("other", 0, 2, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let words = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/EXPORT:leaf", "a.obj"];
+    let image = run(&dir, &words).expect("links");
+    let groups = coff_groups(&image);
+    let names: Vec<&str> = groups.iter().map(|g| g.2.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            ".text$mn",
+            ".rdata",
+            ".rdata$voltmd",
+            ".rdata$zzzdbg",
+            ".edata"
+        ]
+    );
+    // Each runs to the next.
+    for w in groups[1..].windows(2) {
+        assert_eq!(w[0].0 + w[0].1, w[1].0, "{} to {}", w[0].2, w[1].2);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

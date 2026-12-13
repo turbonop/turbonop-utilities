@@ -2455,10 +2455,7 @@ pub fn layout(
         chunks[c as usize].size = 4 + sections
             .iter()
             .flat_map(|s| &s.groups)
-            .filter(|(_, c)| {
-                c.iter()
-                    .any(|&c| chunks[c as usize].kind != ChunkKind::Empty)
-            })
+            .filter(|(_, group)| group_is_there(&chunks, group))
             .map(|(name, _)| 8 + ((crate::n32(name.len()) + 1 + 3) & !3))
             .sum::<u32>();
     }
@@ -3282,6 +3279,15 @@ fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
         at = align_up(at + 1, align.max(1));
     }
     at
+}
+
+/// Whether a section's `group` (its chunks) is there, for the COFF groups'
+/// list: something is in it besides what was dropped. Both its room and
+/// what is written there go by this.
+pub(crate) fn group_is_there(chunks: &[Chunk], group: &[u32]) -> bool {
+    group
+        .iter()
+        .any(|&c| chunks[c as usize].kind != ChunkKind::Empty)
 }
 
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {

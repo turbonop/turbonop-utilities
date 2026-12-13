@@ -57,6 +57,9 @@ impl<'a> Patcher<'a> {
             tls: syms.tls,
             // (Patches are x64's.)
             types: turbonop_coff::relocation::Types::Amd64,
+            // (The strictest: what may be refused is a full link's to say.)
+            fixed: false,
+            large_addresses: true,
         };
         // (Each section's last contribution's start: the places' chunks'
         // on every core, then the greatest.)
@@ -201,6 +204,9 @@ impl<'a> Patcher<'a> {
             let target = self.target(object, places, rel.symbol_table_index.get(), stub);
             if discardable && target == Target::None {
                 continue;
+            }
+            if self.relocator.refused(kind, target).is_some() {
+                return Err("a relocation link.exe may refuse".to_owned());
             }
             self.relocator.relocate(
                 out,

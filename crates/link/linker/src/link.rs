@@ -1496,13 +1496,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         }
         lap("map", &mut out);
     }
-    for p in problems {
-        out.diagnostics.push(LinkError {
-            code: 0,
-            message: p,
-            warning: false,
-            source: None,
-        });
+    let refused = problems.iter().any(|p| p.code != 0 && !p.warning);
+    out.diagnostics.extend(problems);
+    if refused {
+        out.diagnostics.push(LinkError::error(
+            1165,
+            "link failed because of fixup errors".to_owned(),
+        ));
     }
     if let Some(f) = unordered {
         out.diagnostics.push(LinkError {

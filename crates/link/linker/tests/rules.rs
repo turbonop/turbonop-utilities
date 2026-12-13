@@ -3878,6 +3878,110 @@ fn a_default_library_is_an_input_of_its_file_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Default libraries as link.exe 14.52 searches them: the command line's
+/// before the objects', each opened only when the search comes to it with a
+/// name still undefined (a missing one, or a file that isn't a library, is
+/// nothing until then, and the link ends at the first), and none a
+/// `/NODEFAULTLIB` rules out, though a later object says so.
+#[test]
+fn default_libraries_are_searched_as_link_exe_does() {
+    let dir = scratch("default-libraries");
+    let directives: [(&str, &str); 8] = [
+        ("a", " /DEFAULTLIB:liba"),
+        ("b", " /DEFAULTLIB:libb"),
+        ("b_none", " /DEFAULTLIB:libb /DEFAULTLIB:none"),
+        ("none_b", " /DEFAULTLIB:none /DEFAULTLIB:libb"),
+        ("not", " /DEFAULTLIB:notone"),
+        ("no_a", " /NODEFAULTLIB:liba"),
+        ("no", " /NODEFAULTLIB"),
+        ("dis", " /DISALLOWLIB:none"),
+    ];
+    for (name, said) in directives {
+        std::fs::write(dir.join(format!("{name}.obj")), with_directives(name, said)).unwrap();
+    }
+    // (`x`, told apart by what it returns.)
+    let x = |byte: u8| object(&[0xB0, byte, 0xC3], &[], &[Sym("x", 1)]);
+    write_all(
+        &dir,
+        &[
+            ("start.obj", taking(&["x"])),
+            ("nothing.obj", defining("start")),
+            ("liba.lib", archive(&[("xa.obj", x(b'a'), &["x"])])),
+            ("libb.lib", archive(&[("xb.obj", x(b'b'), &["x"])])),
+            ("notone.lib", b"not a library".to_vec()),
+        ],
+    );
+    let at = format!("/LIBPATH:{}", dir.display());
+    // Which library's `x` the image has, or the errors.
+    let link = |words: &[&str]| -> Result<char, Vec<u32>> {
+        let mut all = vec!["/ENTRY:start", "/SUBSYSTEM:CONSOLE", at.as_str()];
+        all.extend_from_slice(words);
+        let image = run(&dir, &all)?;
+        let has = |byte| image.windows(3).any(|w| w == [0xB0, byte, 0xC3]);
+        Ok(match (has(b'a'), has(b'b')) {
+            (true, false) => 'a',
+            (false, true) => 'b',
+            (false, false) => '-',
+            (true, true) => '2',
+        })
+    };
+    for (words, want) in [
+        // The command line's first, though an object names another.
+        (&["start.obj", "b.obj", "/DEFAULTLIB:liba"][..], Ok('a')),
+        (
+            &["start.obj", "a.obj", "b.obj", "/DEFAULTLIB:LIBB.lib"],
+            Ok('b'),
+        ),
+        (&["start.obj", "a.obj", "b.obj"], Ok('a')),
+        // A missing one: only if it is come to.
+        (&["nothing.obj", "none_b.obj"], Ok('-')),
+        (&["nothing.obj", "/DEFAULTLIB:none"], Ok('-')),
+        (&["nothing.obj", "not.obj"], Ok('-')),
+        (&["start.obj", "b_none.obj"], Ok('b')),
+        (&["start.obj", "none_b.obj"], Err(vec![1104])),
+        (&["start.obj", "b.obj", "/DEFAULTLIB:none"], Err(vec![1104])),
+        (&["start.obj", "not.obj"], Err(vec![1136])),
+        (&["start.obj", "b_none.obj", "/INCLUDE:y"], Err(vec![1104])),
+        // (But one disallowed before it is named is opened there.)
+        (&["start.obj", "dis.obj", "b_none.obj"], Err(vec![1104])),
+        (&["start.obj", "b_none.obj", "dis.obj"], Ok('b')),
+        // Ruled out, before or after it is named.
+        (&["start.obj", "a.obj", "no_a.obj", "b.obj"], Ok('b')),
+        (&["start.obj", "no_a.obj", "a.obj", "b.obj"], Ok('b')),
+        (
+            &["start.obj", "no_a.obj", "b.obj", "/DEFAULTLIB:liba"],
+            Ok('b'),
+        ),
+        (&["start.obj", "a.obj", "no.obj"], Err(vec![2019, 1120])),
+        (
+            &["start.obj", "none_b.obj", "no.obj"],
+            Err(vec![2019, 1120]),
+        ),
+        // An input that can't be opened ends the link: the first alone.
+        (
+            &["m1.obj", "start.obj", "m2.obj", "none_b.obj"],
+            Err(vec![1181]),
+        ),
+    ] {
+        assert_eq!(link(words), want, "{words:?}");
+    }
+    let missing = link_outcome(
+        &dir,
+        &[
+            "/ENTRY:start",
+            "/SUBSYSTEM:CONSOLE",
+            "start.obj",
+            "none_b.obj",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        missing.diagnostics[0].line(),
+        "LINK : fatal error LNK1104: cannot open file 'none.lib'"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `SECREL7`: the byte (signed) plus the target's offset in its section,
 /// which must fit in 7 bits (LNK2014, the link failing); `SREL32`: left as
 /// it is. (As link.exe 14.52 applies them.)

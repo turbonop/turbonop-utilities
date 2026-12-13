@@ -11,6 +11,9 @@ use turbonop_isa_any::AnyIsa;
 use turbonop_isa_code::any::{AnyEncode, VisitCode};
 use turbonop_isa_code::{AnyCode, Code, Item};
 
+use turbonop_codeview::rebuild::{CodeMap, Widening};
+
+use super::rebuild::{Kept, ProcedureMap};
 use super::{Function, FunctionModule, Piece, ReferenceLocation};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, Module};
@@ -24,6 +27,18 @@ pub struct Lowered<'data> {
     /// before lowering; `None` for what lowering added (a jump, an
     /// alignment).
     pub origins: Vec<Vec<Option<usize>>>,
+    /// From [`FunctionModule::lower_with_metadata`]: each function's code
+    /// map, if its blocks moved (else empty, or `None`).
+    pub maps: Vec<Option<CodeMap>>,
+    /// From [`FunctionModule::lower_with_metadata`]: the functions kept in
+    /// their original order, and why.
+    pub kept: Vec<Kept>,
+    /// From [`FunctionModule::lower_with_metadata`]: the lexical blocks
+    /// widened (`S_BLOCK32` holds one range), by function.
+    pub widenings: Vec<(usize, Widening)>,
+    /// From [`FunctionModule::lower_with_metadata`]: the procedures over
+    /// several functions with a moved one, and their joined maps.
+    pub procedures: Vec<ProcedureMap>,
 }
 
 impl<'data> FunctionModule<'data> {
@@ -60,6 +75,7 @@ impl<'data> FunctionModule<'data> {
                 pieces: &[Piece::Function(function)],
                 orders: &|_| order,
                 align: !is_identity(order),
+                keep_lengths: false,
             },
         )
         .map(|(code, _)| code)
@@ -80,6 +96,16 @@ impl<'data> FunctionModule<'data> {
     /// instruction set has none; a section's code doesn't assemble; or a
     /// displaced reference in an instruction doesn't take its new addend.
     pub fn lower(&self, orders: &[Vec<usize>]) -> Result<Lowered<'data>, LowerError> {
+        self.lower_code(orders, false)
+    }
+
+    /// [`lower`](Self::lower); with `keep_lengths`, a moved section's
+    /// instructions don't shrink ([`Code::keep_lengths`]).
+    pub(super) fn lower_code(
+        &self,
+        orders: &[Vec<usize>],
+        keep_lengths: bool,
+    ) -> Result<Lowered<'data>, LowerError> {
         let identity: Vec<Vec<usize>> = Vec::new();
         let order_of = |f: usize| -> &[usize] {
             match orders.get(f) {
@@ -118,6 +144,7 @@ impl<'data> FunctionModule<'data> {
                     pieces: &layout.pieces,
                     orders: &|f| order_of(f),
                     align: moved,
+                    keep_lengths: moved && keep_lengths,
                 },
             )?;
             module.sections[s].contents = Contents::Code(code);
@@ -127,7 +154,14 @@ impl<'data> FunctionModule<'data> {
         if changed.iter().any(|&c| c) {
             self.displace(&mut module, &changed, &origins)?;
         }
-        Ok(Lowered { module, origins })
+        Ok(Lowered {
+            module,
+            origins,
+            maps: Vec::new(),
+            kept: Vec::new(),
+            widenings: Vec::new(),
+            procedures: Vec::new(),
+        })
     }
 
     /// The displaced references to changed sections, given the addends the
@@ -293,6 +327,8 @@ struct LowerSection<'a> {
     orders: &'a dyn Fn(usize) -> &'a [usize],
     /// Whether data keeps its alignment with an alignment item.
     align: bool,
+    /// Whether instructions keep their lengths ([`Code::keep_lengths`]).
+    keep_lengths: bool,
 }
 
 impl VisitCode for LowerSection<'_> {
@@ -305,7 +341,11 @@ impl VisitCode for LowerSection<'_> {
         })?;
         let mut out = Out {
             hinted: old.lengths.len() == old.items.len(),
-            code: Code::new(old.next_label()),
+            code: {
+                let mut code = Code::new(old.next_label());
+                code.keep_lengths = self.keep_lengths;
+                code
+            },
             from: Vec::with_capacity(old.items.len()),
         };
         let cx = I::Context::default();
@@ -406,7 +446,7 @@ impl<I: AnyEncode> Out<I> {
 }
 
 /// Resolves the section's own address; nothing else.
-struct Own(SectionId);
+pub(super) struct Own(pub(super) SectionId);
 
 impl turbonop_isa::Resolver for Own {
     fn value(&self, r: &Reference) -> Option<i64> {

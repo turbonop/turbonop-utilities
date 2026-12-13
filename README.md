@@ -103,6 +103,7 @@ Each tool is released on its own, with tags named for it
 | `apps/dump-analyzer` | `dump-analyzer`: post-mortem debugging of crash dumps (minidumps; Linux and Mach-O core files) from the command line, the server the "Dump Analyzer" VS Code extension runs, and an MCP server for agents |
 | `crates/system/process` (`turbonop-process`) | This machine's processes: snapshots of each (counters and details) on Windows (`NtQuerySystemInformation`), Linux (`/proc`), and macOS (`libproc`); rates between them; kill, suspend, and resume by a key that a reused ID can't reach |
 | `apps/procupine` | `procupine`: the command line, and the server its VS Code extension runs |
+| `apps/turbonop-shuffle` | `turbonop-shuffle`: shuffles the basic blocks of every function in a program's objects and libraries, regenerating their unwind, exception-handling and debug information, and relinks it; checks the result's unwinding and lines against the original's (a test of `turbonop-raise`) |
 | `apps/fuzz` | The fuzzer: every parser and command, on mutated inputs, for crashes, hangs, and blowups |
 | `apps/xtask` | Development tasks: `cargo xtask test` builds every test and runs them all at once |
 | `editors/vscode/hexcavator` | The VS Code extension: a sidebar of binaries and builds compared, with their headers, symbols, types, sources, data, and disassembly, size treemaps, and why each thing is there |

@@ -1,0 +1,438 @@
+//! turbonop-shuffle: shuffles the basic blocks of every function in a
+//! program's objects and relinks it, as a test of raising and lowering
+//! (docs/raising.md, *The test program*).
+//!
+//! Each object (and, with `--libraries`, each library member) is raised to
+//! functions of blocks; each function's blocks are put in a random order,
+//! the same for the same seed (the entry first, prologs and epilogs
+//! whole); and the object is lowered with jumps added where a block no
+//! longer falls through, and with its `.pdata`, `.xdata`, exception
+//! tables, and `.debug$S` regenerated. Seed 0 (`--identity`) changes no
+//! order, and gives the same bytes. Objects are shuffled across every
+//! core.
+//!
+//! `link` runs a link (link.exe, turbonop-link, ...) with its own command
+//! line, the objects in it (and libraries named by path) replaced by
+//! shuffled copies. `check` compares a shuffled image with the original:
+//! unwinding from every moved instruction, and its lines and inline
+//! frames.
+
+use turbonop_global_alloc as _;
+
+mod check;
+mod shuffle;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use shuffle::Shuffled;
+
+const USAGE: &str = "\
+usage: turbonop-shuffle [options] --out <dir> <object or library>...
+       turbonop-shuffle link [options] --out <dir> -- <linker> <its arguments>...
+       turbonop-shuffle check <original image> <shuffled image> <moves file>
+
+Shuffles the basic blocks of each function of the objects, regenerating
+their unwind, exception-handling and debug information, and writes the
+shuffled copies to <dir> (as NNNN-<name>; libraries rebuilt).
+
+link: shuffles the objects the linker's command line names (and its
+libraries named by path, with --libraries), and runs it with them
+instead (a response file in <dir>). Its exit code is the linker's.
+
+check: unwinds from every instruction of every moved function of the
+shuffled image and of the original (with turbonop-unwind) and compares
+the callers' registers; and compares each instruction's line and inline
+frames, from the images' PDBs. Exit code 1 if anything differs.
+
+options:
+  --seed N       the seed (default 1); 0 shuffles nothing
+  --identity     the same as --seed 0: the output must be the input's bytes
+  --libraries    shuffle libraries' members too
+  --moves FILE   write where each moved function's code went (for check)
+  -j N           use N threads (default: one per core)
+  -v             list the functions kept in their order, and why
+";
+
+struct Options {
+    seed: u64,
+    out: Option<PathBuf>,
+    libraries: bool,
+    moves: Option<PathBuf>,
+    verbose: bool,
+    rest: Vec<String>,
+}
+
+fn parse(args: &[String]) -> Result<Options, String> {
+    let mut o = Options {
+        seed: 1,
+        out: None,
+        libraries: false,
+        moves: None,
+        verbose: false,
+        rest: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let mut value = || {
+            i += 1;
+            args.get(i).cloned().ok_or(format!("{a} needs a value"))
+        };
+        match a.as_str() {
+            "--seed" => o.seed = value()?.parse().map_err(|_| "--seed needs a number")?,
+            "--identity" => o.seed = 0,
+            "--libraries" => o.libraries = true,
+            "--out" => o.out = Some(PathBuf::from(value()?)),
+            "--moves" => o.moves = Some(PathBuf::from(value()?)),
+            "-j" => {
+                let n: usize = value()?.parse().map_err(|_| "-j needs a number")?;
+                turbonop_par::set_threads(n);
+            }
+            "-v" => o.verbose = true,
+            "--" => {
+                o.rest.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            _ if a.starts_with("--") => return Err(format!("unknown option {a}")),
+            _ => o.rest.push(a.clone()),
+        }
+        i += 1;
+    }
+    Ok(o)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        None | Some("-h" | "--help" | "help") => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some("check") => check::run(&args[1..]),
+        Some("link") => parse(&args[1..]).and_then(|o| link(&o)),
+        Some(_) => parse(&args).and_then(|o| {
+            let inputs: Vec<PathBuf> = o.rest.iter().map(PathBuf::from).collect();
+            shuffle_files(&o, &inputs, true).map(|_| 0)
+        }),
+    };
+    match result {
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(u8::try_from(code.clamp(1, 255)).unwrap_or(1)),
+        Err(e) => {
+            eprintln!("turbonop-shuffle: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The base name of a path (either separator).
+fn base_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// What a file is: an archive, or an object.
+fn is_library(data: &[u8]) -> bool {
+    turbonop_archive::Archive::is_archive(data)
+}
+
+/// Shuffles `inputs` into `--out`: each file's new path, in order.
+fn shuffle_files(
+    o: &Options,
+    inputs: &[PathBuf],
+    all_libraries: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let out = o.out.as_ref().ok_or("--out is needed")?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut files = Vec::with_capacity(inputs.len());
+    for p in inputs {
+        files.push(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    // Every object, and every member to shuffle: (file, member, name).
+    let archives: Vec<Option<turbonop_archive::Archive<'_>>> = files
+        .iter()
+        .map(|d| {
+            if is_library(d) && (o.libraries || all_libraries) {
+                turbonop_archive::Archive::parse(d).ok()
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut jobs: Vec<(usize, Option<usize>, &[u8])> = Vec::new();
+    for (k, data) in files.iter().enumerate() {
+        match &archives[k] {
+            Some(a) => {
+                for (m, member) in a.files().enumerate() {
+                    jobs.push((k, Some(m), member.data));
+                }
+            }
+            None if !is_library(data) => jobs.push((k, None, data)),
+            None => {}
+        }
+    }
+    let seed = o.seed;
+    let results: Vec<Shuffled> =
+        turbonop_par::map_balanced(&jobs, 1, |&(_, _, data)| shuffle::object(data, seed));
+
+    // Write: objects, and libraries rebuilt.
+    let mut paths = Vec::with_capacity(inputs.len());
+    let mut by_file: BTreeMap<usize, Vec<(usize, &Shuffled)>> = BTreeMap::new();
+    for ((k, m, _), r) in jobs.iter().zip(&results) {
+        if let Some(m) = m {
+            by_file.entry(*k).or_default().push((*m, r));
+        }
+    }
+    let mut moves = String::new();
+    for (k, input) in inputs.iter().enumerate() {
+        let original = input.to_string_lossy().into_owned();
+        let name = format!("{k:04}-{}", base_name(&original));
+        let path = out.join(&name);
+        let bytes: Vec<u8> = match &archives[k] {
+            Some(a) => {
+                let mut contents = turbonop_archive::coff::Contents::read(a)
+                    .map_err(|e| format!("{original}: can't rebuild: {e}"))?;
+                let shuffled = by_file.remove(&k).unwrap_or_default();
+                let names: Vec<String> = a
+                    .files()
+                    .map(|m| String::from_utf8_lossy(&m.name).into_owned())
+                    .collect();
+                // (Members in archive order, as `files` gives them.)
+                let mut member = 0;
+                for new in &mut contents.members {
+                    if new.name.first() == Some(&b'/') && new.name.len() <= 2 {
+                        continue;
+                    }
+                    if let Some((_, r)) = shuffled.iter().find(|(m, _)| *m == member)
+                        && let Some(b) = &r.bytes
+                    {
+                        new.data = b;
+                        let n = names.get(member).map_or("", |s| base_name(s));
+                        for mv in &r.moves {
+                            moves.push_str(&mv.line(n, n));
+                            moves.push('\n');
+                        }
+                    }
+                    member += 1;
+                }
+                contents
+                    .write(turbonop_archive::coff::SizeLimit::default())
+                    .map_err(|e| format!("{original}: can't rebuild: {e:?}"))?
+            }
+            None => {
+                let r = jobs
+                    .iter()
+                    .zip(&results)
+                    .find(|((j, m, _), _)| *j == k && m.is_none())
+                    .map(|(_, r)| r);
+                match r.and_then(|r| r.bytes.as_ref().map(|b| (r, b))) {
+                    Some((r, b)) => {
+                        for mv in &r.moves {
+                            moves.push_str(&mv.line(base_name(&original), &name));
+                            moves.push('\n');
+                        }
+                        b.clone()
+                    }
+                    None => files[k].clone(),
+                }
+            }
+        };
+        std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        paths.push(path);
+    }
+    if let Some(m) = &o.moves {
+        std::fs::write(m, moves).map_err(|e| format!("{}: {e}", m.display()))?;
+    }
+    report(o, &jobs, &results, inputs);
+    Ok(paths)
+}
+
+/// Says what became of the objects.
+fn report(
+    o: &Options,
+    jobs: &[(usize, Option<usize>, &[u8])],
+    results: &[Shuffled],
+    inputs: &[PathBuf],
+) {
+    let (mut shuffled, mut functions, mut moved, mut widenings) = (0u64, 0u64, 0u64, 0u64);
+    let mut kept: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut skipped: BTreeMap<String, u64> = BTreeMap::new();
+    for ((k, m, _), r) in jobs.iter().zip(results) {
+        functions += r.functions;
+        moved += r.moved;
+        widenings += r.widenings;
+        if r.bytes.is_some() {
+            shuffled += 1;
+        }
+        if let Some(s) = &r.skipped {
+            // (Import objects and the like are many: by kind only.)
+            let kind = s.split(':').next().unwrap_or(s).to_string();
+            *skipped.entry(kind).or_default() += 1;
+            if o.verbose {
+                eprintln!("  {} {m:?}: not shuffled: {s}", inputs[*k].display());
+            }
+        }
+        for (name, reason) in &r.kept {
+            *kept.entry(reason).or_default() += 1;
+            if o.verbose {
+                eprintln!("  {} {m:?}: {name}: kept: {reason}", inputs[*k].display());
+            }
+        }
+    }
+    eprintln!(
+        "turbonop-shuffle: seed {}: {} objects, {shuffled} shuffled; {functions} functions, {moved} moved; {widenings} lexical blocks widened",
+        o.seed,
+        jobs.len()
+    );
+    for (reason, n) in &kept {
+        eprintln!("  kept in order: {n}: {reason}");
+    }
+    for (reason, n) in &skipped {
+        eprintln!("  not shuffled: {n}: {reason}");
+    }
+}
+
+/// The arguments of `args`, response files (`@file`) read in.
+fn expand(args: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for a in args {
+        if let Some(file) = a.strip_prefix('@') {
+            let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            // (UTF-16 with a BOM, as cargo and MSBuild may write them.)
+            let text = if bytes.starts_with(&[0xFF, 0xFE]) {
+                let units: Vec<u16> = bytes[2..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| u16::from_le_bytes(c))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            } else {
+                String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes))
+                    .into_owned()
+            };
+            out.extend(split_command_line(&text));
+        } else {
+            out.push(a.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Splits a response file's text as the CRT splits a command line:
+/// whitespace between arguments, quotes around them, `\"` a quote.
+fn split_command_line(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    n += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    current.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        chars.next();
+                        current.push('"');
+                    }
+                } else {
+                    current.extend(std::iter::repeat_n('\\', n));
+                }
+                any = true;
+            }
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut current));
+                    any = false;
+                }
+            }
+            c => {
+                current.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(current);
+    }
+    out
+}
+
+/// An argument quoted for a response file.
+fn quote(a: &str) -> String {
+    let mut s = String::from("\"");
+    let mut backslashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                s.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                s.push('"');
+                backslashes = 0;
+                continue;
+            }
+            _ => {}
+        }
+        if c != '\\' {
+            s.extend(std::iter::repeat_n('\\', backslashes));
+            backslashes = 0;
+            s.push(c);
+        }
+    }
+    s.extend(std::iter::repeat_n('\\', backslashes * 2));
+    s.push('"');
+    s
+}
+
+/// Whether a linker argument names an input file to shuffle: an object,
+/// or (with `--libraries`) a library, by a path that exists.
+fn is_input(a: &str, libraries: bool) -> bool {
+    if a.starts_with('/') || a.starts_with('-') {
+        return false;
+    }
+    let lower = a.to_ascii_lowercase();
+    let object = lower.ends_with(".obj") || lower.ends_with(".o");
+    let library = lower.ends_with(".lib") || lower.ends_with(".rlib") || lower.ends_with(".a");
+    (object || (library && libraries)) && Path::new(a).is_file()
+}
+
+/// Runs the linker with its inputs shuffled.
+fn link(o: &Options) -> Result<i32, String> {
+    let (linker, args) = o
+        .rest
+        .split_first()
+        .ok_or("link needs a linker and its arguments")?;
+    let args = expand(args)?;
+    let inputs: Vec<(usize, PathBuf)> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| is_input(a, o.libraries))
+        .map(|(k, a)| (k, PathBuf::from(a)))
+        .collect();
+    let files: Vec<PathBuf> = inputs.iter().map(|(_, p)| p.clone()).collect();
+    let paths = shuffle_files(o, &files, false)?;
+    let mut args = args;
+    for ((k, _), p) in inputs.iter().zip(paths) {
+        args[*k] = p.to_string_lossy().into_owned();
+    }
+    let out = o.out.as_ref().ok_or("--out is needed")?;
+    let rsp = out.join("link.rsp");
+    let text: Vec<String> = args.iter().map(|a| quote(a)).collect();
+    std::fs::write(&rsp, text.join("\n")).map_err(|e| format!("{}: {e}", rsp.display()))?;
+    let status = std::process::Command::new(linker)
+        .arg(format!("@{}", rsp.display()))
+        .status()
+        .map_err(|e| format!("{linker}: {e}"))?;
+    Ok(status.code().unwrap_or(1))
+}

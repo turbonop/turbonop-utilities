@@ -91,6 +91,12 @@ pub struct Code<I: Encode> {
     /// item; one that no longer fits its item costs only that the layout
     /// found may not be the shortest.
     pub lengths: Vec<u32>,
+    /// Whether [`assemble`] keeps each instruction at least its length in
+    /// [`lengths`](Self::lengths), padding a shorter encoding, rather than
+    /// letting it shrink: so that code whose blocks moved keeps each
+    /// instruction's bytes where they were in its block (and a map from the
+    /// old code to the new holds byte for byte).
+    pub keep_lengths: bool,
     next_label: u32,
 }
 
@@ -99,6 +105,7 @@ impl<I: Encode> Clone for Code<I> {
         Code {
             items: self.items.clone(),
             lengths: self.lengths.clone(),
+            keep_lengths: self.keep_lengths,
             next_label: self.next_label,
         }
     }
@@ -131,6 +138,7 @@ impl<I: Encode> Code<I> {
         Code {
             items: Vec::new(),
             lengths: Vec::new(),
+            keep_lengths: false,
             next_label: first_label,
         }
     }
@@ -511,7 +519,7 @@ pub fn assemble<I: Encode, R: Resolver + ?Sized>(
             let Item::Instruction(m) = item else { continue };
             let at = place.wrapping_add(offsets.items[k]);
             let len = encode_into(isa, cx, m, at, &resolve, &mut scratch, k, |_| {})? as u64;
-            let keep = if pass < SETTLE {
+            let keep = if pass < SETTLE && !(hinted && code.keep_lengths) {
                 len
             } else {
                 len.max(lengths[k])

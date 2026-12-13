@@ -5,4 +5,5 @@ use turbonop_global_alloc as _;
 mod check;
 mod coff;
 mod function;
+mod metadata;
 mod relocation;

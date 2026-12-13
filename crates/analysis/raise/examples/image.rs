@@ -1,4 +1,4 @@
-//! Raises each x64 image given (with its PDB beside it, or after `=`:
+//! Raises each x64 or ARM64 image given (with its PDB beside it, or after `=`:
 //! `app.exe=app.pdb`) and lowers it back: says whether the bytes are the
 //! same, where they first differ if not, what the module holds, and how
 //! fast raising and lowering went. With `--spread N`, also the move check
@@ -14,7 +14,9 @@
 //! each moved image and its PDB into DIR, under the image's name, so they
 //! can be run and symbolized. `--time` prints the rewrite's phases' times.
 //!
-//!     cargo run --release -p turbonop-raise --example image -- [--repeat N] [--spread N] [--pdb] [--time] [--out DIR] <image>...
+//! `--fixups` prints the PDB's FIXUP records first.
+//!
+//!     cargo run --release -p turbonop-raise --example image -- [--repeat N] [--spread N] [--pdb] [--time] [--out DIR] [--fixups] <image>...
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -51,6 +53,13 @@ fn main() -> ExitCode {
         args.remove(k);
         turbonop_pdb_write::set_timing(true);
     }
+    let fixups = match args.iter().position(|a| a == "--fixups") {
+        Some(k) => {
+            args.remove(k);
+            true
+        }
+        None => false,
+    };
     let mut out = None;
     if let Some(k) = args.iter().position(|a| a == "--out") {
         out = args.get(k + 1).map(PathBuf::from);
@@ -66,6 +75,10 @@ fn main() -> ExitCode {
             Some((i, p)) => (PathBuf::from(i), PathBuf::from(p)),
             None => (PathBuf::from(arg), Path::new(arg).with_extension("pdb")),
         };
+        if fixups && let Err(e) = print_fixups(&image, &pdb) {
+            println!("{}: {e}", image.display());
+            failed = true;
+        }
         if let Err(e) = run(&image, &pdb, repeat) {
             println!("{}: {e}", image.display());
             failed = true;
@@ -94,6 +107,25 @@ fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Prints the PDB's FIXUP records, in the stream's order: each one's
+/// site, type, target, and flags.
+fn print_fixups(image: &Path, pdb: &Path) -> Result<(), String> {
+    let data = std::fs::read(image).map_err(|e| e.to_string())?;
+    let file = turbonop_pe_image::ImageFile::parse(&data).map_err(|e| e.to_string())?;
+    let machine = turbonop_coff::Machine(file.file_header().machine.get());
+    let pdb_data = std::fs::read(pdb).map_err(|e| format!("{}: {e}", pdb.display()))?;
+    let pdb = turbonop_pdb::Pdb::parse(&pdb_data).map_err(|e| e.to_string())?;
+    let debug = pe::Debug::read(&pdb).map_err(|e| e.to_string())?;
+    for f in debug.fixups.as_deref().unwrap_or(&[]) {
+        let name = turbonop_coff::relocation::name(machine, f.kind).unwrap_or("?");
+        println!(
+            "  {:08x} {name:16} -> {:08x} flags {:04x}",
+            f.site, f.target, f.flags
+        );
+    }
+    Ok(())
 }
 
 fn run(image: &Path, pdb: &Path, repeat: usize) -> Result<(), String> {
@@ -194,7 +226,7 @@ fn pdb_checks(
         let map = pe::address_map(&original, &lowered).map_err(|e| e.to_string())?;
         map_time += t.elapsed().as_secs_f64();
         let t = Instant::now();
-        pe::fixups(fixups, &map, &lowered).map_err(|e| e.to_string())?;
+        pe::fixups(fixups, &map, &original, &lowered).map_err(|e| e.to_string())?;
         fixup_time += t.elapsed().as_secs_f64();
         let t = Instant::now();
         with =
@@ -254,13 +286,19 @@ fn module_summary(module: &turbonop_raise::Module<'_>) -> String {
         match &s.contents {
             Contents::Code(c) => {
                 code += 1;
-                if let turbonop_isa_code::AnyCode::X86(c) = c {
-                    instructions += c
+                instructions += match c {
+                    turbonop_isa_code::AnyCode::X86(c) => c
                         .items
                         .iter()
                         .filter(|i| matches!(i, turbonop_isa_code::Item::Instruction(_)))
-                        .count();
-                }
+                        .count(),
+                    turbonop_isa_code::AnyCode::Arm64(c) => c
+                        .items
+                        .iter()
+                        .filter(|i| matches!(i, turbonop_isa_code::Item::Instruction(_)))
+                        .count(),
+                    _ => 0,
+                };
             }
             Contents::Data(_) => {
                 data += 1;

@@ -2235,6 +2235,15 @@ same but for the PDB's GUID, age, and name.
     PDB (as for the `/DEBUG` room); an island between code sections of
     different output sections or groups of other alignments isn't
     measured.
+  - Range-extension thunks in the FIXUP stream and the PDB (found by
+    raising 8.6.4, testdata/raise-image/thunk-arm64-tnl.exe against
+    thunk-arm64.exe): link.exe lists each thunk's `ADRP` and `ADD`
+    (PAGEBASE_REL21, PAGEOFFSET_12A, to its target) and a branch through
+    a thunk to the thunk; turbonop-link lists no thunk records and the
+    branch to the final target. link.exe's `* Linker *` has an
+    `S_TRAMPOLINE` (branch island) for each thunk, by target;
+    turbonop-link's none. (turbonop-raise reads both and keeps each
+    style when it rewrites a PDB.)
   - The PDB: `* Linker *` contributions for the `/DEBUG` room for thunks;
     the publics of assembler labels in code (flags 0 in link.exe's) and
     the `_$fo_default$` absolutes link.exe doesn't list.

@@ -4,6 +4,8 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use turbonop_coff::Machine;
+use turbonop_coff::relocation::arm64;
 use turbonop_coff::section_characteristics as scn;
 use turbonop_isa::{Label, Referent, Relation, SectionId};
 use turbonop_isa_code::any::{AnyEncode, VisitCode};
@@ -12,12 +14,13 @@ use turbonop_pe_image::relocation::{base_relocation_table, base_relocation_type}
 use turbonop_pe_image::{directory, model};
 
 use super::raise::align_up;
-use super::value::{Places, fits, relocation_value};
+use super::thunks;
+use super::value::{Places, field_value, fits};
 use super::{DirectoryFormat, OutputContents, PieceFormat, SymbolKind};
 use crate::code::{self, KindChoice};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, FormatData, Module, SectionFormat, SymbolFormat};
-use crate::relocation::{self, Addend, RelocationMap};
+use crate::relocation::{self, RelocationMap};
 
 /// An image, lowered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +34,9 @@ pub struct Lowered {
     pub rvas: Vec<u32>,
     /// Each piece's size in it, by the module's section order.
     pub sizes: Vec<u32>,
+    /// ARM64's room for range-extension thunks after each piece, by the
+    /// module's section order: 0 for none.
+    pub rooms: Vec<u32>,
     /// Where every label is, sorted by label.
     pub labels: Vec<LabelPlace>,
     /// Every reference a linker applies a relocation for, sorted by site:
@@ -68,6 +74,10 @@ pub struct Relocation {
     /// piece's), rather than data's (where the format's own tables' fields,
     /// which a FIXUP stream doesn't list, are references too).
     pub in_code: bool,
+    /// Whether it is an ARM64 range-extension thunk's (its `ADRP` or
+    /// `ADD`, to the target), or a branch's to a thunk: lowering places
+    /// thunks, so it needn't be where an old record's moved.
+    pub thunk: bool,
 }
 
 /// A sorted table whose entries lowering moved: its piece, its entries'
@@ -109,6 +119,7 @@ struct Placed {
 struct NewPlaces<'a> {
     base: u64,
     sections: &'a [Placed],
+    tls: Option<(u32, u32)>,
 }
 
 impl Places for NewPlaces<'_> {
@@ -130,6 +141,10 @@ impl Places for NewPlaces<'_> {
             .iter()
             .find(|s| s.rva <= rva && rva <= s.rva + s.held && s.held != 0)?;
         Some(s.file_offset + (rva - s.rva))
+    }
+
+    fn tls(&self) -> Option<(u32, u32)> {
+        self.tls
     }
 }
 
@@ -186,8 +201,6 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
         file_alignment,
     )
     .max(headers.size_of_headers);
-    let mut placed = vec![Placed::default(); format.outputs.len()];
-    let mut piece_rvas = vec![0u32; outs.len()];
     let mut by_output: Vec<Vec<usize>> = vec![Vec::new(); format.outputs.len()];
     for (k, p) in pieces.iter().enumerate() {
         by_output
@@ -195,53 +208,45 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
             .ok_or(LowerError::Layout)?
             .push(k);
     }
-    let mut address = align_up(size_of_headers, section_alignment);
-    let mut offset = size_of_headers;
-    let mut relocation_sites: Option<Vec<(u32, u8)>> = None;
-    let mut relocations_bytes = Vec::new();
-    for (i, output) in format.outputs.iter().enumerate() {
-        let (extent, held) = match output.contents {
-            OutputContents::Pieces => {
-                let mut cursor = address;
-                let mut held = 0;
-                for &k in &by_output[i] {
-                    let rva = align_up(cursor, module.sections[k].alignment);
-                    piece_rvas[k] = rva;
-                    cursor = rva.checked_add(outs[k].size).ok_or(LowerError::Layout)?;
-                    if !outs[k].uninitialized {
-                        held = cursor - address;
-                    }
-                }
-                (cursor - address, held)
-            }
-            OutputContents::BaseRelocations => {
-                let sites = absolute_sites(module, &outs, &piece_rvas, map);
-                relocations_bytes = base_relocation_table(&sites);
-                relocation_sites = Some(sites);
-                let size =
-                    u32::try_from(relocations_bytes.len()).map_err(|_| LowerError::Layout)?;
-                (size, size)
-            }
-        };
-        let raw = align_up(held, file_alignment);
-        placed[i] = Placed {
-            rva: address,
-            extent,
-            held,
-            file_offset: if raw == 0 { 0 } else { offset },
-        };
-        offset = offset.checked_add(raw).ok_or(LowerError::Layout)?;
-        address = align_up(
-            address.checked_add(extent).ok_or(LowerError::Layout)?,
+    // ARM64's room for range-extension thunks after each piece of code
+    // that branches out of itself: as the image had them, or, if it had
+    // no code that branches out, by link.exe's rule (once the code is
+    // 32 KB, under `/DEBUG`, which an image with a PDB was linked with).
+    let rooms = if module.machine() == Machine::ARM64 {
+        thunk_rooms(module, format, &pieces, &outs)
+    } else {
+        vec![0; outs.len()]
+    };
+    let none = vec![0; outs.len()];
+    let lay_out = |rooms: &[u32]| {
+        lay_out(
+            module,
+            format,
+            &by_output,
+            &outs,
+            rooms,
+            map,
+            size_of_headers,
+            file_alignment,
             section_alignment,
-        );
-    }
-    // (The base relocations must come after every absolute reference.)
-    if let Some(sites) = &relocation_sites
-        && absolute_sites(module, &outs, &piece_rvas, map).len() != sites.len()
-    {
-        return Err(LowerError::Layout);
-    }
+        )
+    };
+    let with_rooms = rooms.iter().any(|&r| r != 0)
+        && match format.thunk_rooms {
+            Some(found) => found,
+            None => {
+                let (placed, _, _) = lay_out(&none)?;
+                let code: u32 = placed
+                    .iter()
+                    .zip(&image.sections)
+                    .filter(|(_, s)| s.characteristics & scn::CNT_CODE != 0)
+                    .map(|(p, _)| p.extent)
+                    .sum();
+                code >= thunks::ROOMS_FROM
+            }
+        };
+    let rooms = if with_rooms { rooms } else { none };
+    let (placed, piece_rvas, mut relocations_bytes) = lay_out(&rooms)?;
 
     // Where every label and symbol is.
     let mut labels: Vec<(Label, u32)> = Vec::new();
@@ -279,13 +284,62 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
             _ => None,
         }
     };
+    let at = |r: &turbonop_isa::Reference| {
+        resolve(r.referent).and_then(|rva| u32::try_from(i64::from(rva) + r.addend).ok())
+    };
+    let tls = match &format.tls {
+        Some((start, end)) => Some((
+            at(start).ok_or(LowerError::Layout)?,
+            at(end).ok_or(LowerError::Layout)?,
+        )),
+        None => None,
+    };
     let places = NewPlaces {
         base: headers.image_base,
         sections: &placed,
+        tls,
     };
 
-    // Each piece patched (and sorted), in parallel.
+    // ARM64's thunks: in each piece's room, one to each place its
+    // branches can't reach, in the order they first name them; each such
+    // branch goes to its thunk.
     let flags_of = |id: turbonop_isa::SymbolId| -> u16 { fixup_flags(module, id) };
+    let mut redirects: Vec<Vec<(u32, u32)>> = vec![Vec::new(); outs.len()];
+    let mut thunk_list: Vec<(usize, u32, u32, u16)> = Vec::new(); // (output, at, to, flags)
+    for (k, &room) in rooms.iter().enumerate() {
+        if room == 0 {
+            continue;
+        }
+        let (start, end) = (piece_rvas[k], piece_rvas[k] + outs[k].size);
+        let mut slots: Vec<(u32, turbonop_isa::SymbolId)> = Vec::new();
+        for (offset, kind, symbol) in branches_of(module, k, &outs[k], map) {
+            let Some(to) = symbol_rvas.get(symbol.0 as usize).copied().flatten() else {
+                continue;
+            };
+            if (start..end).contains(&to) || thunks::reaches(kind, start + offset, to) {
+                continue;
+            }
+            let i = match slots.iter().position(|s| s.0 == to) {
+                Some(i) => i,
+                None => {
+                    slots.push((to, symbol));
+                    slots.len() - 1
+                }
+            };
+            let at = end + thunks::THUNK * u32::try_from(i).map_err(|_| LowerError::Layout)?;
+            redirects[k].push((offset, at));
+        }
+        if thunks::THUNK * u32::try_from(slots.len()).map_err(|_| LowerError::Layout)? > room {
+            return Err(LowerError::Layout);
+        }
+        for (i, (to, symbol)) in slots.into_iter().enumerate() {
+            let at = end + thunks::THUNK * u32::try_from(i).map_err(|_| LowerError::Layout)?;
+            thunk_list.push((usize::from(pieces[k].output), at, to, flags_of(symbol)));
+        }
+        redirects[k].sort_unstable();
+    }
+
+    // Each piece patched (and sorted), in parallel.
     let patched = turbonop_par::map_balanced(&indexes, 16, |&k| {
         patch(
             module,
@@ -297,10 +351,23 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
             &places,
             &resolve,
             &flags_of,
+            &redirects[k],
         )
     });
     let patched: Vec<Patched> = patched.into_iter().collect::<Result<_, _>>()?;
     let mut relocations: Vec<Relocation> = Vec::new();
+    for &(_, at, to, flags) in &thunk_list {
+        for (site, kind) in [(at, arm64::PAGEBASE_REL21), (at + 4, arm64::PAGEOFFSET_12A)] {
+            relocations.push(Relocation {
+                site,
+                kind,
+                target: to,
+                flags,
+                in_code: true,
+                thunk: true,
+            });
+        }
+    }
     let mut sorted = Vec::new();
     let mut label_places: Vec<LabelPlace> = Vec::with_capacity(labels.len());
     for (k, (p, out)) in patched.iter().zip(&outs).enumerate() {
@@ -335,6 +402,16 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
                     let bytes = &patched[k].bytes;
                     if let Some(slot) = data.get_mut(at..at + bytes.len()) {
                         slot.copy_from_slice(bytes);
+                    }
+                }
+                for &(_, at, to, _) in thunk_list.iter().filter(|t| t.0 == i) {
+                    let words = thunks::thunk_words(at, to);
+                    let at = (at - place.rva) as usize;
+                    let slot = data
+                        .get_mut(at..at + thunks::THUNK as usize)
+                        .ok_or(LowerError::Layout)?;
+                    for (w, word) in slot.chunks_mut(4).zip(words) {
+                        w.copy_from_slice(&word.to_le_bytes());
                     }
                 }
                 data
@@ -453,6 +530,7 @@ pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerE
         certificate_dropped,
         rvas: piece_rvas,
         sizes: outs.iter().map(|o| o.size).collect(),
+        rooms,
         labels: label_places,
         relocations,
         sorted,
@@ -580,8 +658,7 @@ fn absolute_sites(
     for (k, out) in outs.iter().enumerate() {
         for r in &out.relocations {
             if let Some(m) = map.mapping(r.kind)
-                && m.relation == Relation::Address
-                && m.after.is_none()
+                && super::raise::is_absolute(m)
                 && let Some(t) = kind(m.addend.width())
             {
                 sites.push((rvas[k] + r.offset, t));
@@ -615,6 +692,7 @@ fn patch(
     places: &NewPlaces<'_>,
     resolve: &(impl Fn(Referent) -> Option<u32> + Sync),
     flags_of: &(impl Fn(turbonop_isa::SymbolId) -> u16 + Sync),
+    redirects: &[(u32, u32)],
 ) -> Result<Patched, LowerError> {
     let section = SectionId(u32::try_from(k).unwrap_or(u32::MAX));
     let mut bytes = out.bytes.clone();
@@ -628,23 +706,32 @@ fn patch(
         let mapping = map.mapping(r.kind).ok_or_else(failed)?;
         let field = bytes.get_mut(r.offset as usize..).ok_or_else(failed)?;
         let addend = mapping.addend.read(field).ok_or_else(failed)?;
-        let target = symbol_rva(r.symbol).ok_or_else(failed)?;
-        let value = relocation_value(mapping, target, rva + r.offset, places)
-            .ok_or_else(failed)?
-            .wrapping_add(addend);
-        let Addend::Little(width) = mapping.addend else {
-            return Err(failed());
+        // (A branch out of reach goes to its thunk.)
+        let thunk = redirects
+            .binary_search_by_key(&r.offset, |x| x.0)
+            .ok()
+            .map(|i| redirects[i].1);
+        let target = match thunk {
+            Some(at) => at,
+            None => symbol_rva(r.symbol).ok_or_else(failed)?,
         };
-        if !fits(value, u32::from(width)) {
+        let value =
+            field_value(mapping, target, addend, rva + r.offset, places).ok_or_else(failed)?;
+        // (Out of its field's reach, or not a multiple of what it counts in.)
+        if !mapping.addend.write(field, value) {
             return Err(failed());
         }
-        field[..usize::from(width)].copy_from_slice(&value.to_le_bytes()[..usize::from(width)]);
         relocations.push(Relocation {
             site: rva + r.offset,
             kind: r.kind,
             target,
-            flags: flags_of(r.symbol),
+            flags: if thunk.is_some() {
+                turbonop_pdb::fixup::flags::FUNCTION
+            } else {
+                flags_of(r.symbol)
+            },
             in_code: true,
+            thunk: thunk.is_some(),
         });
     }
     if let Contents::Data(data) = &module.sections[k].contents {
@@ -656,7 +743,55 @@ fn patch(
             let (width, relative) = match r.field {
                 DataField::Width(w) => (u32::from(w), false),
                 DataField::Relative(w) => (u32::from(w), true),
-                DataField::Instruction(_) => return Err(failed()),
+                DataField::Instruction(_) => {
+                    // (An instruction kept as data: its field as its
+                    // relocation's type writes it.)
+                    let kind = piece
+                        .kinds
+                        .iter()
+                        .find(|c| c.label.is_none() && c.offset == r.offset)
+                        .map(|c| c.kind)
+                        .or_else(|| {
+                            map.kind(r.field, r.reference.relation, r.reference.part)
+                                .map(|m| m.kind)
+                        })
+                        .ok_or_else(failed)?;
+                    let mapping = map.mapping(kind).ok_or_else(failed)?;
+                    let Referent::Symbol(id) = r.reference.referent else {
+                        return Err(failed());
+                    };
+                    let thunk = redirects
+                        .binary_search_by_key(&r.offset, |x| x.0)
+                        .ok()
+                        .map(|i| redirects[i].1);
+                    let (target, addend) = match thunk {
+                        Some(at) => (at, 0),
+                        None => (
+                            resolve(r.reference.referent).ok_or_else(failed)?,
+                            r.reference.addend,
+                        ),
+                    };
+                    let site = rva + r.offset;
+                    let value =
+                        field_value(mapping, target, addend, site, places).ok_or_else(failed)?;
+                    let field = bytes.get_mut(r.offset as usize..).ok_or_else(failed)?;
+                    if !mapping.addend.write(field, value) {
+                        return Err(failed());
+                    }
+                    relocations.push(Relocation {
+                        site,
+                        kind,
+                        target,
+                        flags: if thunk.is_some() {
+                            turbonop_pdb::fixup::flags::FUNCTION
+                        } else {
+                            flags_of(id)
+                        },
+                        in_code: matches!(module.sections[k].kind, crate::SectionKind::Code),
+                        thunk: thunk.is_some(),
+                    });
+                    continue;
+                }
             };
             let target = i64::from(resolve(r.reference.referent).ok_or_else(failed)?);
             let site = i64::from(rva + r.offset);
@@ -714,6 +849,7 @@ fn patch(
                     target: u32::try_from(target).map_err(|_| failed())?,
                     flags: flags_of(id),
                     in_code: matches!(module.sections[k].kind, crate::SectionKind::Code),
+                    thunk: false,
                 });
             }
         }
@@ -753,4 +889,163 @@ fn patch(
         relocations,
         order,
     })
+}
+
+/// What [`lay_out`] gives: each output section's place, each piece's RVA,
+/// and the base relocations' table.
+type LaidOut = (Vec<Placed>, Vec<u32>, Vec<u8>);
+
+/// The layout: each output section after the last, as the format model's
+/// `lay_out` places them; each piece at its alignment, its room for thunks
+/// (`rooms`) after it. Each output section's place, each piece's RVA, and
+/// the base relocations' table.
+#[allow(clippy::too_many_arguments)]
+fn lay_out(
+    module: &Module<'_>,
+    format: &super::ImageFormat<'_>,
+    by_output: &[Vec<usize>],
+    outs: &[Out],
+    rooms: &[u32],
+    map: &RelocationMap,
+    size_of_headers: u32,
+    file_alignment: u32,
+    section_alignment: u32,
+) -> Result<LaidOut, LowerError> {
+    let mut placed = vec![Placed::default(); format.outputs.len()];
+    let mut piece_rvas = vec![0u32; outs.len()];
+    let mut address = align_up(size_of_headers, section_alignment);
+    let mut offset = size_of_headers;
+    let mut relocation_sites: Option<Vec<(u32, u8)>> = None;
+    let mut relocations_bytes = Vec::new();
+    for (i, output) in format.outputs.iter().enumerate() {
+        let (extent, held) = match output.contents {
+            OutputContents::Pieces => {
+                let mut cursor = address;
+                let mut held = 0;
+                for &k in &by_output[i] {
+                    let rva = align_up(cursor, module.sections[k].alignment);
+                    piece_rvas[k] = rva;
+                    cursor = rva
+                        .checked_add(outs[k].size)
+                        .and_then(|c| c.checked_add(rooms[k]))
+                        .ok_or(LowerError::Layout)?;
+                    if !outs[k].uninitialized {
+                        held = cursor - address;
+                    }
+                }
+                (cursor - address, held)
+            }
+            OutputContents::BaseRelocations => {
+                let sites = absolute_sites(module, outs, &piece_rvas, map);
+                relocations_bytes = base_relocation_table(&sites);
+                relocation_sites = Some(sites);
+                let size =
+                    u32::try_from(relocations_bytes.len()).map_err(|_| LowerError::Layout)?;
+                (size, size)
+            }
+        };
+        let raw = align_up(held, file_alignment);
+        placed[i] = Placed {
+            rva: address,
+            extent,
+            held,
+            file_offset: if raw == 0 { 0 } else { offset },
+        };
+        offset = offset.checked_add(raw).ok_or(LowerError::Layout)?;
+        address = align_up(
+            address.checked_add(extent).ok_or(LowerError::Layout)?,
+            section_alignment,
+        );
+    }
+    // (The base relocations must come after every absolute reference.)
+    if let Some(sites) = &relocation_sites
+        && absolute_sites(module, outs, &piece_rvas, map).len() != sites.len()
+    {
+        return Err(LowerError::Layout);
+    }
+    Ok((placed, piece_rvas, relocations_bytes))
+}
+
+/// Piece `k`'s branches (ARM64's `BRANCH26`, `BRANCH19`, `BRANCH14`): each
+/// one's offset, type, and symbol, by offset. Code's are its relocations;
+/// data's (code kept as data), its references in instruction fields.
+fn branches_of(
+    module: &Module<'_>,
+    k: usize,
+    out: &Out,
+    map: &RelocationMap,
+) -> Vec<(u32, u16, turbonop_isa::SymbolId)> {
+    let mut out_list: Vec<(u32, u16, turbonop_isa::SymbolId)> = out
+        .relocations
+        .iter()
+        .filter(|r| thunks::is_branch(r.kind))
+        .map(|r| (r.offset, r.kind, r.symbol))
+        .collect();
+    if let Contents::Data(data) = &module.sections[k].contents {
+        for r in &data.references {
+            if let (DataField::Instruction(_), Referent::Symbol(id)) =
+                (r.field, r.reference.referent)
+                && let Some(m) = map.kind(r.field, r.reference.relation, r.reference.part)
+                && thunks::is_branch(m.kind)
+            {
+                out_list.push((r.offset, m.kind, id));
+            }
+        }
+    }
+    out_list.sort_unstable_by_key(|b| b.0);
+    out_list
+}
+
+/// Each piece's room for thunks, by link.exe's rule: after a piece of code
+/// that branches out of itself, 12 bytes for each place it branches to.
+fn thunk_rooms(
+    module: &Module<'_>,
+    format: &super::ImageFormat<'_>,
+    pieces: &[&PieceFormat<'_>],
+    outs: &[Out],
+) -> Vec<u32> {
+    let Some(map) = relocation::coff(module.machine()) else {
+        return vec![0; outs.len()];
+    };
+    // Each label's piece and offset.
+    let mut places: Vec<(Label, usize, u64)> = outs
+        .iter()
+        .enumerate()
+        .flat_map(|(k, o)| o.labels.iter().map(move |&(l, offset)| (l, k, offset)))
+        .collect();
+    places.sort_unstable_by_key(|p| p.0);
+    // Where a symbol is: its piece and offset, or its RVA where it isn't
+    // at a label.
+    let place_of = |id: turbonop_isa::SymbolId| -> Option<(usize, u64)> {
+        let s = module.symbol(id)?;
+        match (&s.definition, &s.format) {
+            (Definition::Label { label, .. }, _) => {
+                let i = places.binary_search_by_key(label, |p| p.0).ok()?;
+                Some((places[i].1, places[i].2))
+            }
+            (_, SymbolFormat::Pe(f)) => Some((usize::MAX, u64::from(f.rva))),
+            _ => None,
+        }
+    };
+    let mut rooms = vec![0; outs.len()];
+    for (k, out) in outs.iter().enumerate() {
+        let code = pieces[k].module.is_some()
+            && format
+                .image
+                .sections
+                .get(usize::from(pieces[k].output))
+                .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0);
+        if !code {
+            continue;
+        }
+        let mut targets: Vec<(usize, u64)> = branches_of(module, k, out, map)
+            .into_iter()
+            .filter_map(|(_, _, symbol)| place_of(symbol))
+            .filter(|&(piece, offset)| piece != k || offset >= u64::from(out.size))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        rooms[k] = thunks::THUNK * u32::try_from(targets.len()).unwrap_or(0);
+    }
+    rooms
 }

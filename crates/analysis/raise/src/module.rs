@@ -206,6 +206,8 @@ pub enum Selection {
 }
 
 /// What a module doesn't interpret: the format's headers and layout.
+// (One per module: the variants' sizes don't matter.)
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FormatData<'data> {
     /// A COFF object's.

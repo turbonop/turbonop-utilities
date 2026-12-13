@@ -40,6 +40,10 @@ STEPS = {
     "xref": (["cmd", "/c", r"R:\tools\xref\build.cmd"], ["msvc"]),
     "fixup": (["cmd", "/c", r"R:\tools\fixup\build.cmd"], ["msvc"]),
     "raise-image": (["cmd", "/c", r"R:\tools\raise-image\build.cmd"], ["msvc"]),
+    "raise-image-arm64": (
+        ["cmd", "/c", r"R:\tools\raise-image\build-arm64.cmd"],
+        ["msvc", "LLVM_BIN"],
+    ),
     "types": (["cmd", "/c", r"R:\tools\types\build.cmd"], ["msvc"]),
     "linkerlog": (["cmd", "/c", r"R:\tools\linkerlog\build.cmd"], ["msvc"]),
     "linkopts-msvc": (["cmd", "/c", r"R:\tools\linkopts\build-msvc.cmd"], ["msvc"]),

@@ -709,6 +709,7 @@ impl<'data> FunctionModule<'data> {
             failures: Vec::new(),
             fh3: BTreeMap::new(),
             fh4_users: BTreeMap::new(),
+            new_records: Vec::new(),
         };
         let module = &mut lowered.module;
         // Who uses each FH4 FuncInfo, to find shared ones.
@@ -727,6 +728,7 @@ impl<'data> FunctionModule<'data> {
                 r.failures.push((f, reason));
             }
         }
+        r.new_records(module);
         r.fh3_tables(module);
         let mut rebuilt = DebugRebuilt::default();
         r.debug(module, &mut rebuilt);
@@ -929,6 +931,11 @@ struct Rebuild<'a, 'data> {
     fh3: BTreeMap<(u32, u32), Vec<usize>>,
     /// FH4 `FuncInfo4`s, by place, and the functions naming each.
     fh4_users: BTreeMap<(u32, u32), Vec<usize>>,
+    /// In an image, the new `.xdata` records of packed unwind data
+    /// re-expressed, written after every moved record: a link places an
+    /// object's new `.xdata` section after its others. Each: the function,
+    /// the record, and its `.pdata` entry's place.
+    new_records: Vec<(usize, Vec<u8>, SectionId, u32)>,
 }
 
 impl Rebuild<'_, '_> {
@@ -1159,25 +1166,23 @@ impl Rebuild<'_, '_> {
                 .map_err(KeepReason::Unwind)?;
             let mut out = Vec::new();
             x.encode(&mut out).map_err(KeepReason::Unwind)?;
-            let (xdata, symbol, at) = match self.xdata_for(f, module) {
+            let section = self.functions[f].section;
+            if let SectionFormat::Pe(p) = &module.sections[section.0 as usize].format {
+                // (Into the module's non-COMDAT `.xdata` now, as its
+                // object's link does; else later, as a new section's.)
+                return match self.image_xdata_for(section, p.module, module, false) {
+                    Some(place) => point_at_record(module, place, &out, pdata.section, pdata.start),
+                    None => {
+                        self.new_records.push((f, out, pdata.section, pdata.start));
+                        Ok(())
+                    }
+                };
+            }
+            let place = match self.xdata_for(f, module) {
                 Some(x) => x,
-                None => new_xdata(self.functions[f].section, module).ok_or(KeepReason::NoSymbol)?,
+                None => new_xdata(section, module).ok_or(KeepReason::NoSymbol)?,
             };
-            let d = data_mut(module, xdata).ok_or(KeepReason::NoSymbol)?;
-            let offset = append(d, &out, Vec::new());
-            let reference = Reference::new(
-                Referent::Symbol(symbol),
-                i64::from(offset) - i64::from(at),
-                Relation::ImageRelative,
-            );
-            let d = data_mut(module, pdata.section).ok_or(KeepReason::Pdata)?;
-            splice(
-                d,
-                pdata.start + 4,
-                &[0; 4],
-                vec![image_relative(reference, 0)],
-            );
-            return Ok(());
+            return point_at_record(module, place, &out, pdata.section, pdata.start);
         };
         let bytes = self
             .bytes
@@ -1246,6 +1251,87 @@ impl Rebuild<'_, '_> {
             }
         }
         None
+    }
+
+    /// The new records held back ([`Rebuild::new_records`]) written, in
+    /// their functions' order, each at the end of its `.xdata` piece.
+    fn new_records(&mut self, module: &mut Module<'_>) {
+        for (f, out, pdata, at) in core::mem::take(&mut self.new_records) {
+            let section = self.functions[f].section;
+            let owner = match &module.sections[section.0 as usize].format {
+                SectionFormat::Pe(p) => p.module,
+                _ => None,
+            };
+            let written = self
+                .image_xdata_for(section, owner, module, true)
+                .ok_or(KeepReason::NoSymbol)
+                .and_then(|place| point_at_record(module, place, &out, pdata, at));
+            if let Err(reason) = written {
+                self.failures.push((f, reason));
+            }
+        }
+    }
+
+    /// In an image, the `.xdata` piece a function's new record goes at the
+    /// end of, where a link of its object would put it. Code not in a
+    /// COMDAT: in its module's non-COMDAT `.xdata`, if there is one. Else
+    /// (`new_section`: the object's own new `.xdata` section, after its
+    /// others): after the module's last `.xdata`, or else after the last
+    /// of the modules before it.
+    fn image_xdata_for(
+        &self,
+        section: SectionId,
+        owner: Option<u16>,
+        module: &Module<'_>,
+        new_section: bool,
+    ) -> Option<(SectionId, SymbolId, u32)> {
+        use turbonop_coff::section_characteristics::LNK_COMDAT;
+        let owner = owner?;
+        let comdat = |s: &crate::module::Section<'_>| s.flags & u64::from(LNK_COMDAT) != 0;
+        let code_comdat = comdat(&module.sections[section.0 as usize]);
+        // (Each `.xdata` piece: its module, whether a COMDAT's, its RVA.)
+        let mut pieces: Vec<(u16, bool, u32, SectionId)> = module
+            .sections
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match (&s.format, &s.contents) {
+                (SectionFormat::Pe(p), Contents::Data(_)) if &s.name[..] == b".xdata" => Some((
+                    p.module?,
+                    comdat(s),
+                    p.rva,
+                    SectionId(u32::try_from(i).ok()?),
+                )),
+                _ => None,
+            })
+            .collect();
+        pieces.sort_unstable_by_key(|p| (p.0, p.2));
+        let own: Vec<SectionId> = if new_section {
+            pieces
+                .iter()
+                .rev()
+                .filter(|p| p.0 == owner)
+                .chain(pieces.iter().rev().filter(|p| p.0 < owner))
+                .map(|p| p.3)
+                .collect()
+        } else {
+            pieces
+                .iter()
+                .filter(|p| p.0 == owner && !code_comdat && !p.1)
+                .map(|p| p.3)
+                .collect()
+        };
+        own.into_iter().find_map(|x| {
+            module.symbols.iter().enumerate().find_map(|(k, symbol)| {
+                let id = SymbolId(u32::try_from(k).ok()?);
+                match symbol.definition {
+                    Definition::Label { section, .. } if section == x => {
+                        let (_, at) = self.old.symbol(self.old_module, id)?;
+                        Some((x, id, at))
+                    }
+                    _ => None,
+                }
+            })
+        })
     }
 
     /// Writes function `f`'s unwind record: its unwind codes (`prefix`, if
@@ -2120,6 +2206,29 @@ impl Rebuild<'_, '_> {
 /// A new `.xdata` section for the function in `section`: in its COMDAT,
 /// associated with it, if it is in one; its section symbol; and where the
 /// symbol is (0).
+/// `record` appended to `.xdata` section `place` (with a symbol in it and
+/// the symbol's offset), and the `.pdata` entry at `entry` in section
+/// `pdata` pointed at it.
+fn point_at_record(
+    module: &mut Module<'_>,
+    place: (SectionId, SymbolId, u32),
+    record: &[u8],
+    pdata: SectionId,
+    entry: u32,
+) -> Result<(), KeepReason> {
+    let (xdata, symbol, at) = place;
+    let d = data_mut(module, xdata).ok_or(KeepReason::NoSymbol)?;
+    let offset = append(d, record, Vec::new());
+    let reference = Reference::new(
+        Referent::Symbol(symbol),
+        i64::from(offset) - i64::from(at),
+        Relation::ImageRelative,
+    );
+    let d = data_mut(module, pdata).ok_or(KeepReason::Pdata)?;
+    splice(d, entry + 4, &[0; 4], vec![image_relative(reference, 0)]);
+    Ok(())
+}
+
 fn new_xdata(section: SectionId, module: &mut Module<'_>) -> Option<(SectionId, SymbolId, u32)> {
     use turbonop_coff::section_characteristics as scn;
     use turbonop_coff_object::{

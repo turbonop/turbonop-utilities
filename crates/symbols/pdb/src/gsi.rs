@@ -52,7 +52,17 @@ pub struct SymbolHash<'s> {
 }
 
 impl<'s> SymbolHash<'s> {
+    /// The hash in `data`. An empty stream, or a header with no records
+    /// and no buckets (link.exe's globals, when no module has any), is an
+    /// empty hash.
     pub fn parse(data: &'s [u8]) -> Result<Self> {
+        let empty = || Self {
+            records: &[],
+            starts: vec![0; BUCKETS + 1],
+        };
+        if data.is_empty() {
+            return Ok(empty());
+        }
         let header: &GsiHeader = read_at(data, 0)?;
         if header.signature.get() != GSI_SIGNATURE || header.version.get() != GSI_V70 {
             return Err(Error::new(ErrorKind::Unsupported, 0, "GSI hash version"));
@@ -61,6 +71,9 @@ impl<'s> SymbolHash<'s> {
         r.skip(size_of::<GsiHeader>())?;
         let records: &[HashRecord] = r.read_slice(header.records_size.get() as usize / 8)?;
         let buckets = r.bytes(header.buckets_size.get() as usize)?;
+        if records.is_empty() && buckets.is_empty() {
+            return Ok(empty());
+        }
         // A bitmap of non-empty buckets (4097 bits, padded to u32s), then
         // one offset per non-empty bucket. Offsets count 12-byte in-memory
         // records, so divide by 12 to get an index.
@@ -172,4 +185,29 @@ pub fn public_at<'r>(
 /// The symbol record at `offset` in a record stream.
 pub fn symbol_at(records: &[u8], offset: u32) -> Option<SymbolRecord<'_>> {
     turbonop_codeview::symbols::SymbolIter::new(records.get(offset as usize..)?, offset).next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_stream_is_an_empty_hash() {
+        let hash = SymbolHash::parse(&[]).unwrap();
+        assert!(hash.records().is_empty());
+        assert_eq!(hash.starts().len(), BUCKETS + 1);
+        assert_eq!(hash.bucket(b"main").count(), 0);
+    }
+
+    #[test]
+    fn a_header_alone_is_an_empty_hash() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&GSI_SIGNATURE.to_le_bytes());
+        data.extend_from_slice(&GSI_V70.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        let hash = SymbolHash::parse(&data).unwrap();
+        assert!(hash.records().is_empty());
+        assert_eq!(hash.bucket(b"main").count(), 0);
+    }
 }

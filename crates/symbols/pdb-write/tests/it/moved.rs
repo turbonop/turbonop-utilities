@@ -204,6 +204,7 @@ fn functions_moved_in_pieces_keep_their_lines() {
                 functions: &[],
                 contributions: &[],
                 changed: &[],
+                thunks: None,
             },
         )
         .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -299,6 +300,7 @@ fn a_function_rebuild_refuses_is_refused() {
             functions: &[],
             contributions: &[],
             changed: &[],
+            thunks: None,
         },
     )
     .unwrap_err();

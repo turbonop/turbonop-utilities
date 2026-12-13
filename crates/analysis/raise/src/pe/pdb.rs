@@ -79,6 +79,24 @@ pub fn address_map(original: &Lowered, lowered: &Lowered) -> Result<AddressMap, 
             });
         }
     }
+    // ARM64's rooms for thunks: each one after its piece, where the piece
+    // went. (The two images' pieces are the same pieces.)
+    if original.rvas.len() == lowered.rvas.len() {
+        for k in 0..original.rvas.len() {
+            let (old, new) = (
+                original.rooms.get(k).copied().unwrap_or(0),
+                lowered.rooms.get(k).copied().unwrap_or(0),
+            );
+            if old != 0 && new != 0 {
+                stretches.push(Stretch {
+                    old: original.rvas[k] + original.sizes[k],
+                    new: lowered.rvas[k] + lowered.sizes[k],
+                    old_len: old,
+                    new_len: new,
+                });
+            }
+        }
+    }
     // The base relocations.
     let relocations = |image: &[u8]| -> Option<(u32, u32)> {
         let file = ImageFile::parse(image).ok()?;
@@ -107,6 +125,14 @@ pub struct FixupCounts {
     pub added: usize,
     /// The old records whose site is gone (code a transform removed).
     pub dropped: usize,
+    /// ARM64: the records of thunks lowering made (each thunk's `ADRP`
+    /// and `ADD`) that no old record moved to: lowering places the thunks,
+    /// and a linker may list none of its own.
+    pub thunks_added: usize,
+    /// ARM64: the old thunks' records (their sites in a room for thunks)
+    /// whose moved site holds no reference: the thunk went elsewhere, or
+    /// isn't needed any more.
+    pub thunks_dropped: usize,
 }
 
 /// Why a new FIXUP stream couldn't be made: a record whose moved site
@@ -144,7 +170,9 @@ impl core::fmt::Display for FixupError {
 /// old stream's order and with its flags; then a record for each
 /// relocation in code that no old record moved to, by site, with its
 /// target's flags. (A reference in data that no record moved to is one of
-/// the format's tables', which FIXUP doesn't list.)
+/// the format's tables', which FIXUP doesn't list.) The old thunks' records
+/// that find nothing, and the new thunks' that nothing found, are counted
+/// apart: lowering places thunks anew.
 ///
 /// # Errors
 ///
@@ -153,9 +181,19 @@ impl core::fmt::Display for FixupError {
 pub fn fixups(
     old: &[Fixup],
     map: &AddressMap,
+    original: &Lowered,
     lowered: &Lowered,
 ) -> Result<(Vec<Fixup>, FixupCounts), FixupError> {
     let relocations = &lowered.relocations;
+    // The old image's rooms for thunks.
+    let rooms = rooms(original);
+    let in_room = |site: u32| {
+        let k = rooms.partition_point(|&(start, _)| start <= site);
+        k > 0 && site < rooms[k - 1].0 + rooms[k - 1].1
+    };
+    // Whether the new thunks are listed: if the old ones were (link.exe
+    // lists them; turbonop-link doesn't), or there were none.
+    let list_thunks = thunks(original).next().is_none() || old.iter().any(|f| in_room(f.site));
     let mut used = alloc::vec![false; relocations.len()];
     let mut out = Vec::with_capacity(old.len());
     let mut counts = FixupCounts::default();
@@ -174,11 +212,23 @@ pub fn fixups(
             .take_while(|&i| relocations[i].site == site)
             .find(|&i| !used[i])
         else {
-            counts.dropped += 1;
+            if in_room(f.site) {
+                counts.thunks_dropped += 1;
+            } else {
+                counts.dropped += 1;
+            }
             continue;
         };
         let r = relocations[i];
-        if r.kind != f.kind || r.target != target {
+        // (An old thunk's record whose room now holds another thunk, or
+        // another of its instructions: lowering placed the thunks anew.)
+        if in_room(f.site) && (r.kind != f.kind || r.target != target) {
+            counts.thunks_dropped += 1;
+            continue;
+        }
+        // (A branch's to a thunk, or an old branch's that went to one:
+        // lowering placed the thunks.)
+        if r.kind != f.kind || (r.target != target && !r.thunk && !in_room(f.target)) {
             return Err(FixupError {
                 old: *f,
                 found: r,
@@ -190,7 +240,14 @@ pub fn fixups(
             kind: r.kind,
             flags: f.flags,
             site: r.site,
-            target: r.target,
+            // (A branch through a thunk: to the thunk, if the old record
+            // was to one; else, as a linker that lists no thunks says it,
+            // to the thunk's target.)
+            target: if r.target != target && !in_room(f.target) {
+                target
+            } else {
+                r.target
+            },
         });
         counts.kept += 1;
     }
@@ -199,15 +256,53 @@ pub fn fixups(
         .zip(&used)
         .filter(|(r, u)| r.in_code && !**u)
     {
+        // (A thunk's own instruction, not a branch to one.)
+        if r.thunk
+            && matches!(
+                r.kind,
+                turbonop_coff::relocation::arm64::PAGEBASE_REL21
+                    | turbonop_coff::relocation::arm64::PAGEOFFSET_12A
+            )
+        {
+            if !list_thunks {
+                continue;
+            }
+            counts.thunks_added += 1;
+        } else {
+            counts.added += 1;
+        }
         out.push(Fixup {
             kind: r.kind,
             flags: r.flags,
             site: r.site,
             target: r.target,
         });
-        counts.added += 1;
     }
     Ok((out, counts))
+}
+
+/// A lowered image's rooms for thunks (ARM64's): each one's RVA and size,
+/// sorted.
+fn rooms(lowered: &Lowered) -> Vec<(u32, u32)> {
+    let mut rooms: Vec<(u32, u32)> = lowered
+        .rooms
+        .iter()
+        .enumerate()
+        .filter(|&(_, &room)| room != 0)
+        .filter_map(|(k, &room)| Some((lowered.rvas.get(k)? + lowered.sizes.get(k)?, room)))
+        .collect();
+    rooms.sort_unstable();
+    rooms
+}
+
+/// A lowered image's thunks (ARM64's range-extension thunks): each one's
+/// RVA, size, and target's RVA, by RVA.
+fn thunks(lowered: &Lowered) -> impl Iterator<Item = (u32, u16, u32)> + '_ {
+    lowered
+        .relocations
+        .iter()
+        .filter(|r| r.thunk && r.kind == turbonop_coff::relocation::arm64::PAGEBASE_REL21)
+        .map(|r| (r.site, 12, r.target))
 }
 
 /// Where an image's CodeView entry (`RSDS`) holds its PDB's GUID and age:
@@ -441,7 +536,8 @@ pub fn with_pdb_functions(
         .collect();
     contributions.sort_unstable();
     let changed = changed_pieces(original, lowered, &pieces);
-    let (records, counts) = self::fixups(fixups, &map, lowered).map_err(PdbError::Fixup)?;
+    let (records, counts) =
+        self::fixups(fixups, &map, original, lowered).map_err(PdbError::Fixup)?;
     let mut image = lowered.image.clone();
     // (An image lowered unchanged keeps its identity, its age too.)
     let (guid, age) = if lowered.image == original.image {
@@ -462,6 +558,14 @@ pub fn with_pdb_functions(
     let section_headers = image
         .get(headers.section_table_offset()..headers.headers_end())
         .ok_or(PdbError::Image)?;
+    // ARM64's thunks, placed anew (if either image has a room for them).
+    let (old_rooms, new_rooms) = (rooms(original), rooms(lowered));
+    let new_thunks: Vec<(u32, u16, u32)> = thunks(lowered).collect();
+    let thunks = (!old_rooms.is_empty() || !new_rooms.is_empty()).then_some(moved::Thunks {
+        old_rooms: &old_rooms,
+        rooms: &new_rooms,
+        thunks: &new_thunks,
+    });
     let mut rewritten = moved::rewrite(
         pdb,
         &MovedImage {
@@ -473,6 +577,7 @@ pub fn with_pdb_functions(
             functions,
             contributions: &contributions,
             changed: &changed,
+            thunks,
         },
     )
     .map_err(PdbError::Rewrite)?;

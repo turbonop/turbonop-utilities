@@ -365,7 +365,7 @@ real bottlenecks named.
 | 8.6.1 | Layer 1: the editable PE image in `turbonop-pe-image`; the byte-exact round trip over every PE we have; a fuzz target | 1 day | odd images: overlays, unaligned sections, data in the headers — **done** |
 | 8.6.2 | Layer 2, tier A, x64: pieces from contributions, symbols from the PDB, references from FIXUP and the tables, the cross-check; lowering with layout, assembly, and derived tables; the identity check | 2–3 days | reproducing link.exe's padding, fill, and table order exactly — **done**, see *As built, 8.6.2* below |
 | 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
-| 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — x64 **done**, see *As built, 8.6.4* below; ARM64 open |
+| 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — **done**, see *As built, 8.6.4* below (x64, then ARM64) |
 | 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over System32 | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines |
 | 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables |
 | 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
@@ -648,7 +648,7 @@ PDB, by default beside it) as it takes objects:
 and writes the shuffled image and its PDB to `<dir>` under their names.
 `--seed 0` (`--identity`) gives the image's bytes. `check` takes the
 original image, the shuffled one, and the moves file, as for a link.
-x64 only: an ARM64 image is refused (below).
+x64 first; ARM64 followed (*ARM64*, below).
 
 **What an image's functions are made of:**
 
@@ -793,17 +793,154 @@ old layout, for the new) and materializing every data section's bytes
 lowering of a module whose code carries every block's label (15 s,
 against 0.1 s for the image as raised).
 
-**Refused,** each with its reason: an image without a FIXUP stream; an
-ARM64 image (the raise is x64's; and where a function's regenerated
-`.xdata` doesn't fit, 8.5's lowering adds a section, which an image's
-lowering refuses: it must grow the piece); anything 8.5
+**Refused,** each with its reason: an image without a FIXUP stream;
+ARM64EC and ARM64X (8.6.7); anything 8.5
 refuses for an object (a function is kept in order, with its reason:
 chained unwind information, a prolog that would move, CodeView records
 the rebuild doesn't support, ...).
 
-**Not done here:** ARM64 (raising `ADRP` pairs and `BRANCH26` from the
-FIXUP stream, range thunks dropped at raise and made again at lower);
-clang builds; the funclet and MASM line differences above.
+**Not done here:** clang builds; the funclet and MASM line differences
+above; running shuffled ARM64 programs (checked statically only);
+turbonop-link's FIXUP and PDB records of thunks (TODO.md).
+
+### ARM64
+
+ARM64 images raise and shuffle as x64's do, from the same FIXUP stream
+(`/DEBUGTYPE:CV,FIXUP`, link.exe's or turbonop-link's):
+
+- *References.* `BRANCH26`, `BRANCH19`, and `BRANCH14` are branches to
+  their targets. An `ADRP` (`PAGEBASE_REL21`) and the `ADD` or load
+  that completes it (`PAGEOFFSET_12A`, `PAGEOFFSET_12L`) are two
+  references to one target, each with its part of the addend.
+  `SECREL` to a thread-local is from the TLS template's start, as for
+  x64.
+- *Fill and tables.* Code's fill is 0. `.pdata` entries are 8 bytes:
+  packed unwind data, or an RVA of `.xdata`. Where 8.5 turns a packed
+  entry into an `.xdata` record, the record goes where the link would
+  put it. Non-COMDAT code's record goes at the end of its object's
+  non-COMDAT `.xdata` piece at once. The others' go after the object's
+  other `.xdata` pieces, in order.
+- *Range-extension thunks.* Under `/DEBUG`, once the code is 32 KB,
+  link.exe and turbonop-link leave room after each piece of code that
+  branches out of itself: 12 bytes for each place it branches to. A
+  thunk is `adrp x16; add x16, x16, #lo12; br x16`. The raise finds the
+  rooms from the FIXUP stream's branches and the bytes after each
+  piece (zeros, or thunks to those places). It drops them, with
+  link.exe's `* Linker *` contributions there. A branch to a thunk
+  becomes a branch to the thunk's target.
+
+  Lowering makes the rooms again, by the same rule, after every piece
+  of code. That includes the linker's own code, such as delay-load
+  thunks. It puts a thunk in the room for each branch that no longer
+  reaches. An image that had no room (code under 32 KB) gets rooms
+  once a change makes its code 32 KB.
+- *Groups.* A COFF group's first piece is aligned to its most aligned
+  piece's alignment, as both linkers place it (the CRT's `memcpy` in
+  `.text$mn$21`, aligned to 64). The groups come from the image's POGO
+  debug entry.
+- *Functions' blocks.* Two things that split blocks differently in an
+  image than in the object are fixed:
+  - A local symbol that nothing refers to no longer starts a block. An
+    example is a compiler's `$LN` mark in a literal pool.
+  - A branch to a function's entry is no longer read as one of the
+    function's tables, so callers' tail calls into it don't count.
+
+  With both, the same function shuffles the same way from its object
+  and from the image.
+
+**The PDB, with thunks.** The rewrite keeps each linker's style:
+
+- link.exe lists each thunk's `ADRP` and `ADD` in FIXUP, and a branch
+  through a thunk as a branch to the thunk. It also lists an
+  `S_TRAMPOLINE` (branch island) for each thunk in `* Linker *`, by
+  target, and a `* Linker *` contribution for each room.
+- turbonop-link lists none of these, and a branch to its final target
+  (TODO.md).
+
+The rewrite writes the new thunks' records only where the old PDB had
+them:
+
+- the old thunks' FIXUP records are replaced by the new thunks';
+- the `S_TRAMPOLINE` records are written again for the new thunks;
+- the rooms' contributions are written for the new rooms.
+
+The old thunks' records that find nothing, and the new thunks' that
+nothing found, are counted apart from the records a transform added
+or dropped (`FixupCounts::thunks_added`, `thunks_dropped`). link.exe's
+PDB whose globals stream is empty, or a header alone (no module has
+globals), now reads as an empty hash (`turbonop-pdb`).
+
+**Fixtures** (testdata/raise-image, `tools/fixtures.py raise-image-arm64`,
+which needs the MSVC ARM64 cross tools and llvm-mc):
+
+- `image-arm64.dll`, `image.cpp` built for ARM64 and linked by link.exe;
+  `image-arm64-tnl.dll`, the same objects linked by turbonop-link.
+- `fixup-arm64-tnl.exe`: testdata/fixup's program, linked by
+  turbonop-link.
+- `thunk-arm64.exe` and `thunk-arm64-tnl.exe`, by each linker. They are
+  assembled by llvm-mc from `thunk-near.s`, `thunk-filler.s`, and
+  `thunk-far.s`: 36 KB of `nop`s between `tbz`, `tbnz`, `cbz`, and `b`
+  and their targets, in both directions. So `BRANCH14` needs thunks
+  each way, and `BRANCH19` and `BRANCH26` don't.
+
+Each fixture, and fixup-arm64.exe, does all of the following:
+
+- it lowers to its own bytes;
+- moved by 1, 16, and 4096 bytes before every code piece, it raises
+  again the same, reference by reference;
+- its PDB rewritten is equivalent by `compare-images`, raises again from
+  its new FIXUP stream, and lowers to the same bytes;
+- seed 0 gives the same image.
+
+image-arm64, image-arm64-tnl, fixup-arm64, and fixup-arm64-tnl were
+raised to functions and shuffled with seeds 1 and 2. Each shuffled
+image, with its rewritten PDB, raises again and lowers to the same
+bytes. image-arm64
+moved 34 and 32 functions, and `check` unwound 910 and 895 of their
+instructions the same. fixup-arm64-tnl moved 41 and 42, and `check`
+unwound 1,535 and 1,554 instructions the same. The thunk images shuffle
+(2 of 4 functions moved), but `check` can't follow them: llvm-mc writes
+no CodeView procedures, so it has no functions to compare.
+
+**Two roads, one image, ARM64.** tools/shuffle/roads.py builds the same
+six programs for ARM64 (`vcvarsall amd64_arm64`): the CRT's libraries
+by path, `libcpmt.lib` among them, linked by link.exe and by
+turbonop-link. The table gives the functions moved for seeds 1, 2, and
+3:
+
+| Program | Functions moved (seeds 1, 2, 3) | Images |
+|---|---|---|
+| eh, `/O2`, FH4 | 432, 433, 428 | byte-identical |
+| eh, `/O2`, FH3 | 432, 433, 428 | byte-identical |
+| eh, `/Od`, FH4 | 450, 455, 445 | byte-identical |
+| eh, `/Od`, FH3 | 450, 455, 445 | byte-identical |
+| seh, `/O2` | 408, 412, 404 | byte-identical |
+| seh, `/Od` | 412, 413, 407 | byte-identical |
+
+All 24 images (seeds 0–3) are byte-identical, and seed 0 gives each
+original's bytes. This machine doesn't run ARM64 code, so the shuffled
+programs are checked statically. Every road 2 image, from link.exe's
+link and from turbonop-link's (36), passes `check`. Each check covered
+388 to 436 moved functions and 20,476 to 22,028 instructions. Every
+instruction unwound the same, with the same lines and inline frames: 0
+differences. The x64 builds, run again with this change, still give 24
+of 24 one image. Their 36 checks show 0 differences, and their 36 runs
+print what the originals print.
+
+**Throughput**, release, on the 0.2 MB programs: road 2's shuffle takes
+0.14 to 0.19 s (about 1.0–1.1 MB/s of image), and seed 0 takes 0.05 to
+0.07 s (not profiled at this size). The thunk fixtures' PDB rewrite
+takes 0.1 to 0.2 ms.
+
+**The driver warns** when it lowers an Authenticode-signed image
+changed (a security directory that isn't empty):
+
+    turbonop-shuffle: warning: <image> was Authenticode-signed; its signature would be invalid for the shuffled image, so its certificate was dropped (sign the new image again)
+
+It doesn't warn on a raise alone, or on seed 0, which lowers the same
+bytes and keeps the certificate. A test signs `image-arm64.dll` with a
+fake `WIN_CERTIFICATE`: seed 1 drops the certificate and warns, and
+seed 0 keeps it.
 
 ## Decisions
 

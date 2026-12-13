@@ -142,6 +142,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// The warning for an Authenticode-signed image lowered changed: its
+/// signature no longer holds, so its certificate was dropped. (Not for one
+/// only raised, or lowered unchanged: seed 0's.)
+fn signed_warning(input: &Path) -> String {
+    format!(
+        "turbonop-shuffle: warning: {} was Authenticode-signed; its signature would be invalid for the shuffled image, so its certificate was dropped (sign the new image again)",
+        input.display()
+    )
+}
+
 /// Whether the file at `path` is an image (it starts as one does: `MZ`).
 fn is_image(path: &Path) -> bool {
     use std::io::Read;
@@ -178,10 +188,7 @@ fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
         std::fs::write(m, text).map_err(|e| format!("{}: {e}", m.display()))?;
     }
     if r.certificate_dropped {
-        eprintln!(
-            "turbonop-shuffle: warning: {} was signed; its certificate was dropped",
-            input.display()
-        );
+        eprintln!("{}", signed_warning(input));
     }
     let mb = data.len() as f64 / 1e6;
     eprintln!(
@@ -520,4 +527,67 @@ fn link(o: &Options) -> Result<i32, String> {
         .status()
         .map_err(|e| format!("{linker}: {e}"))?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    fn read(name: &str) -> Vec<u8> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata")
+            .join(name);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// `data` with a (fake) Authenticode certificate after its end: a
+    /// `WIN_CERTIFICATE`, and the security directory pointing at it.
+    fn signed(mut data: Vec<u8>) -> Vec<u8> {
+        while !data.len().is_multiple_of(8) {
+            data.push(0);
+        }
+        let at = u32::try_from(data.len()).unwrap();
+        // dwLength, wRevision (2.0), wCertificateType (PKCS #7), and bytes.
+        data.extend_from_slice(&16u32.to_le_bytes());
+        data.extend_from_slice(&0x0200u16.to_le_bytes());
+        data.extend_from_slice(&0x0002u16.to_le_bytes());
+        data.extend_from_slice(&[0x30, 0x82, 0, 0, 0, 0, 0, 0]);
+        // (PE32+: the data directories at the optional header's 112; the
+        // security directory is the fifth.)
+        let directory = security_directory(&data);
+        data[directory..directory + 4].copy_from_slice(&at.to_le_bytes());
+        data[directory + 4..directory + 8].copy_from_slice(&16u32.to_le_bytes());
+        data
+    }
+
+    /// Where a PE32+ image's security directory is.
+    fn security_directory(data: &[u8]) -> usize {
+        let pe = u32::from_le_bytes(data[0x3c..0x40].try_into().unwrap()) as usize;
+        pe + 24 + 112 + 4 * 8
+    }
+
+    /// A PE32+ image's security directory.
+    fn security(data: &[u8]) -> [u8; 8] {
+        let at = security_directory(data);
+        data[at..at + 8].try_into().unwrap()
+    }
+
+    /// A signed image shuffled drops its certificate (and the driver
+    /// warns); seed 0, which changes nothing, keeps it.
+    #[test]
+    fn a_signed_image_shuffled_drops_its_certificate() {
+        let data = signed(read("raise-image/image-arm64.dll"));
+        let pdb = read("raise-image/image-arm64.pdb");
+        let same = crate::image::image(&data, &pdb, 0).unwrap();
+        assert!(!same.certificate_dropped);
+        assert!(same.image == data);
+        let shuffled = crate::image::image(&data, &pdb, 1).unwrap();
+        assert!(shuffled.moved > 0);
+        assert!(shuffled.certificate_dropped);
+        assert_eq!(security(&shuffled.image), [0; 8]);
+        assert_ne!(security(&data), [0; 8]);
+        let warning = super::signed_warning(std::path::Path::new("signed.dll"));
+        assert!(warning.contains("signed.dll was Authenticode-signed"));
+        assert!(warning.contains("signature would be invalid"));
+    }
 }

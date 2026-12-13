@@ -2182,6 +2182,12 @@ pub const TARGETS: &[Target] = &[
         run: coff_model,
     },
     Target {
+        name: "pe-model",
+        about: "the editable PE image: written back the same, laid out afresh, read back, laid out again the same",
+        seeds: is_pe,
+        run: models::pe_model,
+    },
+    Target {
         name: "raise",
         about: "COFF objects raised into turbonop-raise's module, and lowered back the same",
         seeds: is_coff_or_archive,

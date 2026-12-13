@@ -1226,3 +1226,30 @@ fn export_file(def: &turbonop_moduledef::ModuleDefinition<'_>, machine: turbonop
     let bytes = file.write();
     let _ = turbonop_coff_object::Object::parse(&bytes).expect("an export file reads");
 }
+
+/// The editable PE image: written back unchanged, the same bytes; laid
+/// out afresh, read back, written the same again, and laid out again
+/// unchanged.
+pub(crate) fn pe_model(data: &[u8], _: &crate::Scratch) {
+    use turbonop_pe_image::model::Image;
+    let Ok(image) = Image::parse(data) else {
+        return;
+    };
+    same_bytes("written back", &image.write().unwrap(), data);
+    // (Not where laying out would write gigabytes of headers.)
+    if image.headers.size_of_headers > 1 << 20 {
+        return;
+    }
+    let mut laid_out = image;
+    if laid_out.lay_out().is_err() {
+        return;
+    }
+    let Ok(written) = laid_out.write() else {
+        return;
+    };
+    let again = Image::parse(&written).expect("a laid-out image reads back");
+    same_bytes("laid out, written back", &again.write().unwrap(), &written);
+    let mut twice = again;
+    twice.lay_out().unwrap();
+    same_bytes("laid out twice", &twice.write().unwrap(), &written);
+}

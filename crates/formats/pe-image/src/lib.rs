@@ -15,6 +15,10 @@
 //! overlay ([`extras`]), resources and their contents ([`resources`],
 //! [`resource_data`], [`version`]), and API set schemas ([`apiset`]).
 //!
+//! [`model::Image`] holds an image as values to edit, and writes it back:
+//! byte for byte when nothing changed, or with its sections laid out
+//! afresh.
+//!
 //! What images share with COFF objects (the definitions, the section
 //! table, the symbol and string tables) is `turbonop-coff`'s
 //! ([`ImageFile::coff`]); objects are `turbonop-coff-object`'s. The named
@@ -28,8 +32,8 @@
 //! tables above; x64 and ARM64 unwind information as values, decoded,
 //! edited, and encoded back ([`exception`]); and C++ EH (FH3, FH4) and SEH
 //! tables as values, decoded, rebuilt for moved code, and encoded back
-//! ([`eh_tables`]). Leaves out: x86's EH tables as values, writing images
-//! (it reads them; an editable model is to come), objects (`turbonop-coff-object`'s), PDBs
+//! ([`eh_tables`]). Leaves out: x86's EH tables as values, what an image's
+//! bytes mean when it is edited (the model keeps them as they are), objects (`turbonop-coff-object`'s), PDBs
 //! (turbonop-pdb's), .NET metadata past the CLR header (turbonop-clr's),
 //! verifying signatures (turbonop-signature's), and typed kinds where the
 //! set is open (base relocation and debug directory types are numbers).
@@ -79,11 +83,24 @@
 //!   `tests/it/eh_rebuild.rs` (CI) checks that rebuilt IP-to-state maps
 //!   and scope tables give shuffled functions' instructions the states and
 //!   scopes they had (and the example, System32's, cut and shuffled).
+//! - The editable image ([`model`]): `tests/it/model.rs` (CI) writes
+//!   testdata's 85 images back byte for byte, lays out the link.exe and
+//!   lld-link ones afresh to the same bytes, lays out every one to an
+//!   image that reads back and lays out the same again, grows a section
+//!   and reads the sections after it where they moved to, and checks the
+//!   header checksums. The example `image_model_round_trip` does the same
+//!   over any directories, run by hand over System32, the Windows SDK's
+//!   tools, and Visual Studio (26,851 images, 16.1 GB, in 51 s cold): all
+//!   written back byte for byte, 26,827 laid out to the same bytes, and
+//!   the checksum the header's in 26,817 of 26,821; in the other four the
+//!   header is stale (imagehlp's `MapFileAndCheckSum` computes what we
+//!   do).
 //! - Damage: `damaged_headers_do_not_panic`, `malformed_images` (CI), and
 //!   the `pe` (every dump, `size`, `info`, `checksec`, `signature`, `deps`),
 //!   `images` (every table, read directly), `manifest`, `unwind-encode`
 //!   (unwind information decoded and encoded back), and `eh-encode`
-//!   (EH tables decoded and encoded back, and rebuilt) fuzz targets,
+//!   (EH tables decoded and encoded back, and rebuilt), and `pe-model`
+//!   (the editable image written back and laid out) fuzz targets,
 //!   their fixed findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
@@ -105,6 +122,7 @@ pub mod extras;
 mod file;
 pub mod imports;
 pub mod load_config;
+pub mod model;
 pub mod raw;
 pub mod relocation;
 pub mod resource_data;

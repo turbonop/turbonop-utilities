@@ -8,5 +8,6 @@ mod eh_rebuild;
 mod eh_round_trip;
 mod extras;
 mod image_file;
+mod model;
 mod unwind_encode;
 mod unwind_round_trip;

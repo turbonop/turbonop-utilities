@@ -151,6 +151,9 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     // stretch.)
     let per_chunk = turbonop_par::map_chunks(&r.files, 256, |files| {
         let mut names: Vec<(&'static [u8], u32)> = Vec::new();
+        // (Those seen, found by hash: 14 million sections each compared
+        // with every name before it took chrome.dll 0.4 s.)
+        let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
         for file in files {
             let FileKind::Object { object, .. } = &file.kind else {
                 continue;
@@ -161,7 +164,7 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
                     .iter()
                     .position(|&b| b == b'$')
                     .map_or(name, |i| &name[..i]);
-                if !names.iter().any(|(n, _)| *n == base) {
+                if seen.insert(base) {
                     names.push((base, output_characteristics(name, s.characteristics, x86)));
                 }
             }

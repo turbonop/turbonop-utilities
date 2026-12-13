@@ -44,7 +44,7 @@ says how it was found, as its `Certainty`: `Certain` or `Inferred`.
 | **B** | the image and its PDB, no FIXUP stream | `Certain` where the format or the decoder says so; `Inferred` where we chose a target or found an RVA in data | code, when every reference into it is accounted for; data stays where it was |
 | **C** | the image alone | as B, with function bounds from `.pdata`, exports, and the guard tables, and no pieces for data | code inside functions; data stays where it was |
 
-**v1 is tier A** (proposed; see [Decisions](#decisions-for-the-user)).
+**v1 is tier A** (decided; see [Decisions](#decisions)).
 Tiers B and C come after, scored against tier A's truth.
 
 ### Tier A: the FIXUP stream
@@ -244,8 +244,9 @@ relocations are the original's, every absolute address was found.
 4. **Derive** the tables above.
 5. **Build** the format model, and write it.
 6. **The PDB:** see [below](#the-pdb).
-7. **The certificate** no longer matches. It is dropped, and lowering
-   says so (proposed).
+7. **The certificate** no longer matches. It is dropped, and the driver
+   warns that a signed image was lowered changed. Raising alone never
+   warns.
 
 The image layout is our own, in `turbonop-raise`. It uses nothing from
 turbonop-link. The leaf pieces it needs (base relocation blocks, the
@@ -366,24 +367,30 @@ Shuffling across functions (8.5b) applies to images as soon as it works
 for objects: in an image it means moving blocks between pieces, which
 the layout already allows.
 
-## Decisions for the user
+## Decisions
+
+Decided (2026-12-12):
 
 1. **v1 is tier A:** images raise from the FIXUP stream and the PDB,
    every reference certain. Tiers B and C come after, scored against
-   tier A, with data pinned. *Proposed: yes.*
+   tier A, with data pinned.
 2. **turbonop-link's FIXUP stream** is fixed to be machine-correct (it
    writes amd64 relocation types for ARM64 and x86 thunks and delay
    loads today) and matched to link.exe's. It is written only under
    `/DEBUGTYPE:FIXUP`, so links without it don't change by a
-   nanosecond; that is measured. *Proposed: yes.*
+   nanosecond. The fix is its own PR, changing as little of
+   turbonop-link as it can (other work on the linker is under way).
+5. **The lowered PDB gets a new GUID** derived from the new image, age 1.
+6. **The certificate is dropped** when an image is lowered changed.
+   Raising a signed image is fine and says nothing (raising for
+   analysis is expected); the driver warns when it is asked to lower,
+   changed, an image that was signed.
+7. **Order after x64:** ARM64, then x86, then ARM64EC and ARM64X.
+
+Still open:
+
 3. **The PDB is rewritten,** not given OMAP; OMAP may come later as an
    option. *Proposed: rewrite.*
 4. **The editable PE image lives in `turbonop-pe-image`,** and lowering's
    layout in `turbonop-raise`, sharing no code with turbonop-link.
-   *Proposed: yes.*
-5. **The lowered PDB gets a new GUID** derived from the new image, age 1.
-   *Proposed: yes.*
-6. **The certificate is dropped** when an image is lowered changed, and
-   lowering says so. *Proposed: yes.*
-7. **Order after x64:** ARM64, then x86, then ARM64EC and ARM64X.
    *Proposed: yes.*

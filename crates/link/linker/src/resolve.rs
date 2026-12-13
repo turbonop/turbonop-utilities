@@ -11,8 +11,14 @@
 //! over from the first. So a symbol that becomes undefined while the third
 //! library is searched comes from the third library if it defines it,
 //! even if the first does too (lld-link takes it from the first, always).
-//! turbonop-link does as `link.exe` does. The members one step of a search
-//! loads are parsed in parallel, and added in the order of their offsets.
+//! turbonop-link does as `link.exe` does. Members are parsed ahead on other
+//! threads, and each is added as the walk reaches the name it defines.
+//!
+//! The names are in the order the link met them: the command line's
+//! `/INCLUDE`s and `/ENTRY`, then the objects' (a directive's `/INCLUDE`s
+//! after its object's symbols), then an inferred entry point. The exports
+//! join them only once nothing more is found, then weak externals' defaults
+//! and alternate names, then the load configuration.
 //!
 //! # `/GL` objects
 //!
@@ -615,6 +621,9 @@ struct Linker {
     /// What the command line wants: the `/INCLUDE`s, in order, then the
     /// entry point (link.exe reports these first when unresolved).
     command_line_wants: Vec<u32>,
+    /// How many of the configuration's exports are wanted so far (see
+    /// [`Linker::want_exports`]).
+    exports_wanted: usize,
     /// Each section name's (before any `$`) attribute sets so far, for
     /// LNK4078.
     section_attributes: Map<Vec<u8>, Vec<u32>>,
@@ -1672,8 +1681,23 @@ impl Linker {
         }
     }
 
-    /// The entry point, the `/INCLUDE`s and the exports are wanted (by
-    /// the command line: file 0, for messages).
+    /// The command line's `/INCLUDE`s, then its `/ENTRY`, join the names
+    /// before any object's, so that the libraries are searched for them
+    /// first, as link.exe searches (an entry point it infers, or that a
+    /// directive names, joins after the objects').
+    fn name_command_line_wants(&mut self) {
+        let mut names = self.config.includes.clone();
+        if let Entry::Named(name) = &self.config.entry {
+            names.push(entry_symbol(name, self.config.target_machine().is_x86()));
+        }
+        for name in names {
+            self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
+        }
+    }
+
+    /// The entry point and the `/INCLUDE`s are wanted (by the command
+    /// line, for messages); the exports are again, once the libraries were
+    /// searched for the rest.
     fn want_named(&mut self, entry: Option<u32>) {
         if let Some(g) = entry
             && self.globals[g as usize].referenced_by == NONE
@@ -1695,10 +1719,27 @@ impl Linker {
         {
             self.command_line_wants.push(g);
         }
-        // What is exported is wanted (a forwarder, `f=other.g`, names no
-        // symbol: it is optional; but link.exe wants `g` defined), by the
-        // name it is looked up by (x86's `_f` for an undecorated `f`).
-        for e in self.config.exports.clone() {
+        self.exports_wanted = 0;
+    }
+
+    /// What is exported is wanted, if it isn't yet: in the order of the
+    /// exported names, once the libraries have nothing more of what the
+    /// objects want (so do link.exe's searches go). A member loaded later
+    /// may export more. Returns whether the libraries are to be searched
+    /// for any of them.
+    ///
+    /// (A forwarder, `f=other.g`, names no symbol: it is optional; but
+    /// link.exe wants `g` defined.) Each is wanted by the name it is looked
+    /// up by (x86's `_f` for an undecorated `f`).
+    fn want_exports(&mut self) -> bool {
+        let mut exports = self.config.exports[self.exports_wanted..].to_vec();
+        self.exports_wanted = self.config.exports.len();
+        exports.sort_by(|a, b| a.name.cmp(&b.name));
+        let names_before = crate::n32(self.globals.len());
+        // (Names there already, which nothing wanted: they may have been
+        // dropped from those pending.)
+        let mut again = Vec::new();
+        for e in exports {
             let target = crate::exports::given(&e).to_owned();
             let forwarded = crate::exports::forwarded_symbol(&e).map(str::to_owned);
             let g = if self.export_decorated(&e) {
@@ -1706,17 +1747,27 @@ impl Linker {
             } else {
                 self.intern(Box::leak(target.into_bytes().into_boxed_slice()))
             };
-            if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = COMMAND_LINE;
-            }
-            if let Some(w) = forwarded {
-                self.globals[g as usize].optional = true;
-                let w = self.intern(Box::leak(w.into_bytes().into_boxed_slice()));
-                if self.globals[w as usize].referenced_by == NONE {
-                    self.globals[w as usize].referenced_by = COMMAND_LINE;
+            let forwarded =
+                forwarded.map(|w| self.intern(Box::leak(w.into_bytes().into_boxed_slice())));
+            for g in [Some(g), forwarded].into_iter().flatten() {
+                let global = &mut self.globals[g as usize];
+                let wanted = Self::wanted(global);
+                if global.referenced_by == NONE {
+                    global.referenced_by = COMMAND_LINE;
+                }
+                if g < names_before && !wanted && Self::wanted(global) {
+                    again.push(g);
                 }
             }
+            if forwarded.is_some() {
+                self.globals[g as usize].optional = true;
+            }
         }
+        if !again.is_empty() {
+            self.pending.extend(&again);
+            self.forget_lookups();
+        }
+        !again.is_empty() || names_before != crate::n32(self.globals.len())
     }
 
     /// The exports nothing defines by the names they are looked up by,
@@ -2308,7 +2359,7 @@ impl Linker {
                 library.found = found;
                 library.looked_upto = crate::n32(self.globals.len());
             }
-            if !loaded_any && !self.resolve_aliases() {
+            if !loaded_any && !self.want_exports() && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
                 // configuration (a last round, if a library has it); with
                 // /GL objects, once their code is generated. Only for an
@@ -2965,6 +3016,7 @@ pub fn resolve_with(
         config,
         directives: crate::directives::Directives::default(),
         command_line_wants: Vec::new(),
+        exports_wanted: 0,
         section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
@@ -3117,6 +3169,7 @@ pub fn resolve_with(
     for lib in l.config.default_libs.clone() {
         l.add_default_lib(&lib);
     }
+    l.name_command_line_wants();
     let options_whole_archive = l.config.whole_archive.len();
     // An object named twice is taken once (link.exe's LNK4042).
     let mut objects_seen: Set<String> = Set::default();
@@ -3205,8 +3258,8 @@ pub fn resolve_with(
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
-    // The entry point, the /INCLUDEs, and what the image needs if a
-    // library has it, are wanted before the libraries are searched.
+    // The entry point and the /INCLUDEs are wanted before the libraries
+    // are searched.
     let entry_name = match entry_point(&mut l) {
         Ok(name) => name,
         Err(e) => {

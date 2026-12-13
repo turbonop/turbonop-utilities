@@ -11192,3 +11192,73 @@ fn the_last_of_entry_and_noentry_counts() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The order the libraries are searched in: for the command line's
+/// `/INCLUDE`s and its `/ENTRY`, then what the objects want (a directive's
+/// `/INCLUDE` after its object's symbols), and, once nothing more of those
+/// is found, for the exports, by the names they are exported by; those of
+/// a member's directive too.
+#[test]
+fn includes_are_searched_for_first_and_exports_last() {
+    let dir = scratch("search-order");
+    // (Each calls the next.)
+    let calls = |name: &'static str, callee: &'static str| {
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1, 4)],
+            &[Sym(name, 1), Sym(callee, 0)],
+        )
+    };
+    std::fs::write(dir.join("main.obj"), calls("main", "near")).unwrap();
+    std::fs::write(dir.join("other.obj"), calls("other", "says")).unwrap();
+    let members = [
+        ("x2.obj", defining("x2"), &["x2"][..]),
+        ("near.obj", calls("near", "far"), &["near"]),
+        ("far.obj", defining("far"), &["far"]),
+        ("x1.obj", calls("x1", "deep"), &["x1"]),
+        ("deep.obj", defining("deep"), &["deep"]),
+        ("inc.obj", defining("inc"), &["inc"]),
+        ("ent.obj", defining("ent"), &["ent"]),
+        (
+            "says.obj",
+            with_directives("says", "/export:x2 /include:inc"),
+            &["says"],
+        ),
+    ];
+    std::fs::write(dir.join("l.lib"), archive(&members)).unwrap();
+    let order = |words: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/DLL", "/OPT:NOREF", "/OPT:NOICF", "/MAP"];
+        let (image, _) = run_with_warnings(&dir, &[&base[..], words, &["l.lib"]].concat());
+        assert!(image.is_ok(), "{words:?}: {image:?}");
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        let mut functions: Vec<(&str, &str)> = map
+            .lines()
+            .filter(|l| l.starts_with(" 0001:"))
+            .filter_map(|l| {
+                let mut words = l.split_whitespace();
+                let (_, name, rva) = (words.next()?, words.next()?, words.next()?);
+                (rva.len() == 16).then_some((rva, name))
+            })
+            .collect();
+        functions.sort_unstable();
+        let names: Vec<&str> = functions.into_iter().map(|(_, name)| name).collect();
+        names.join(" ")
+    };
+    assert_eq!(
+        order(&["/NOENTRY", "main.obj", "/EXPORT:x2", "/EXPORT:x1"]),
+        "main near far x1 x2 deep"
+    );
+    assert_eq!(
+        order(&["/NOENTRY", "main.obj", "/EXPORT:b=x1", "/EXPORT:a=x2"]),
+        "main near far x2 x1 deep"
+    );
+    assert_eq!(
+        order(&["main.obj", "/ENTRY:ent", "/INCLUDE:inc"]),
+        "main inc ent near far"
+    );
+    assert_eq!(
+        order(&["/NOENTRY", "other.obj", "main.obj"]),
+        "other main says near inc far x2"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

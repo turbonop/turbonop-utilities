@@ -280,7 +280,12 @@ lists every COFF group with its address and size) and by experiment:
   `_load_config_used` is asked for only once the rest is resolved, in a
   last round. A member's directive `/INCLUDE`s join the list after its
   own symbols (libucrt's `_file.obj`'s `__acrt_stdio_initializer` is
-  searched for after its `__pioinfo`).
+  searched for after its `__pioinfo`). The command line's `/INCLUDE`s,
+  then its `/ENTRY`, are before every object's names; an inferred entry
+  point, or a directive's, after them. The exports join the list, by the
+  names they are exported by, only when the walks find nothing more (those
+  a member's directive gives too), and then the weak externals' defaults
+  and the alternate names.
 - **Function overrides:** a name ending in `_$fo$` (`memcpy_$fo$`,
   `_guard_check_icall_$fo$`) is never searched for; if nothing defines
   it, it is the image base (RVA 0: a `REL32` to it reaches the image's

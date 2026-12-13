@@ -142,14 +142,16 @@ chrome.dll, 12 pairs gave standard errors of about:
 
 - **Pass:** none of these worse by more than one standard error.
 - **Otherwise** the measures in doubt are run again, with twice as many
-  pairs and a limit of two standard errors, and those still in doubt once
-  more, with four times as many and the same limit. Each run is judged on
-  its own, and the gate fails only for a measure worse in all three.
+  pairs, and those still in doubt once more, with four times as many. Both
+  times the pairs of all runs so far are judged together, with a limit of
+  two and a half standard errors.
   (With seven workloads of four measures, one or two runs fail too many
   harmless changes: the linker against itself failed once that way. With
-  three, chance fails one measure in about 5,700. A regression of three
-  errors in the first run is caught 96% of the time, one of two errors
-  65%; smaller ones are for the pinned baseline, below.)
+  three, chance fails one measure in about 800. A regression of three
+  errors in the first run is caught 97% of the time, one of two errors
+  75%, one of one error 17%; smaller ones are for the pinned baseline,
+  below. Judging each run on its own let a steady 0.6% of wall time pass:
+  2.1, 2.0 and 1.2 errors, which are 2.8 together.)
 - The two linkers change directories halfway through each run, so that
   neither keeps the better place on the disk.
 - **The slow leak:** thirty pull requests that each cost 0.3% all pass, and

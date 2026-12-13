@@ -10,11 +10,12 @@ say the same, on each workload, and at 1, 3, and all threads.
 
 `performance`: paired links, interleaved, each linker in either directory for
 half of them. A measure worse by more than one standard error is measured again
-with twice as many pairs; worse by more than two there, again with four times as
-many; worse by more than two in that run too, and the gate fails. Each run is
-judged on its own, and only on the measures in doubt. (Two linkers that are the
-same fail about one measure in 5,700. Judging every measure in the second of
-two runs failed far more.)
+with twice as many pairs; worse by more than two and a half over both runs'
+pairs, again with four times as many; worse by more than that over all three
+runs' pairs, and the gate fails. Only the measures in doubt are judged again.
+(By simulation, two linkers that are the same fail about one measure in 800.
+Each run judged on its own let a small, steady slowdown pass: 2.1, 2.0 and 1.2
+errors worse are 2.8 together.)
 
 Exits 0 if the gate passes, 1 if it fails, 2 if it couldn't be run.
 
@@ -53,9 +54,9 @@ LINKER = "turbonop-link.exe"
 # size, not the linker's.
 RESOLUTION = 0.001
 # Each run of the performance gate: how many times the workload's pairs, and
-# how many standard errors worse a measure may be before the next run decides
-# (the last one: before the gate fails).
-RUNS = ((1, 1), (2, 2), (4, 2))
+# how many standard errors worse a measure may be, over the pairs of all runs so
+# far, before the next run decides (the last one: before the gate fails).
+RUNS = ((1, 1), (2, 2.5), (4, 2.5))
 
 
 class CannotRun(Exception):
@@ -229,14 +230,22 @@ def performance(given, before, after, work, environment, count):
     """Whether after is no slower than before, and the runs that say so."""
     show = (lambda s: print(s, end="", flush=True)) if sys.stdout.isatty() else (lambda s: None)
     doubtful, runs = list(MEASURES), []
+    total = [{m: [] for m in MEASURES} for _ in range(2)]
     for times, limit in RUNS:
         if runs:
             print(f"  {', '.join(doubtful)}: perhaps worse; measured again:")
-        judged = judge(pairs(given, before, after, work, environment, times * count, show))
+        values = pairs(given, before, after, work, environment, times * count, show)
+        for so_far, new in zip(total, values):
+            for m in MEASURES:
+                so_far[m] += new[m]
         print(f"  {times * count} pairs:")
-        show_judged(judged)
+        show_judged(judge(values))
+        judged = judge(total)
+        if runs:
+            print(f"  all {len(total[0]['wall'])} pairs:")
+            show_judged(judged)
         sys.stdout.flush()
-        runs.append(judged)
+        runs.append({"run": judge(values), "so far": judged})
         doubtful = [m for m in doubtful if judged[m]["worse"] > limit]
         if not doubtful:
             return True, runs

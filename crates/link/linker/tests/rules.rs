@@ -9088,3 +9088,171 @@ fn a_group_of_dropped_sections_is_not_listed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two DLLs of one name but for the extension: link.exe 14.52 imports what
+/// both have from the first loaded.
+#[test]
+fn dlls_of_one_stem_are_the_first() {
+    let dir = scratch("one-stem");
+    let main = object(
+        &[0xE8, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4), (6, 2, 4)],
+        &[Sym("main", 1), Sym("fa", 0), Sym("fb", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    for (lib, dll, f, names) in [
+        ("a.lib", "foo.dll", "fa", ["fa", "__imp_fa"]),
+        ("b.lib", "foo.drv", "fb", ["fb", "__imp_fb"]),
+    ] {
+        std::fs::write(
+            dir.join(lib),
+            archive(&[(dll, import(dll, f, 0), names.as_slice())]),
+        )
+        .unwrap();
+    }
+    for (libs, first) in [
+        (["a.lib", "b.lib"], "foo.dll"),
+        (["b.lib", "a.lib"], "foo.drv"),
+    ] {
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "main.obj",
+            libs[0],
+            libs[1],
+        ];
+        let image = run(&dir, &words).expect("links");
+        let imports = import_names(&image);
+        assert_eq!(imports.len(), 1, "{imports:?}");
+        assert_eq!(imports[0].0, first);
+        assert_eq!(imports[0].1.len(), 2);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A section aligned to more than the image's sections are is LNK1164,
+/// without `/ALIGN` too (its 4096).
+#[test]
+fn a_section_aligned_past_the_images_is_an_error() {
+    let dir = scratch("big-alignment");
+    let aligned = |characteristics: u32| {
+        let big = Section {
+            name: "big",
+            characteristics: 0xC000_0040 | characteristics,
+            data: vec![1; 4],
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        coff(
+            &[code(&[0xC3], &[], false), big],
+            &[Symbol("main", 0, 1, 0x20, 2)],
+        )
+    };
+    std::fs::write(dir.join("4096.obj"), aligned(0x00D0_0000)).unwrap();
+    std::fs::write(dir.join("8192.obj"), aligned(0x00E0_0000)).unwrap();
+    let link = |more: &[&str]| {
+        let mut words = vec!["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        words.extend(more);
+        run(&dir, &words)
+    };
+    assert!(link(&["4096.obj"]).is_ok());
+    assert_eq!(link(&["8192.obj"]).unwrap_err(), [1164]);
+    let image = link(&["8192.obj", "/ALIGN:8192"]).expect("links");
+    let big = sections(&image).into_iter().find(|s| s.0 == "big").unwrap();
+    assert_eq!(big.2 % 8192, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/GUARD:CF`'s functions take in the exports that are functions by their
+/// symbols' types, found by a decorated name too and whatever `DATA` says;
+/// not a label without a type, nor data. (As link.exe 14.52's tables.)
+#[test]
+fn guard_cf_takes_the_exports_that_are_functions() {
+    let dir = scratch("guard-exports");
+    let t = |name, section, value, ty| Typed {
+        name,
+        section,
+        value,
+        ty,
+        class: 2,
+    };
+    // At 0x40, the table's address and count.
+    let mut text = vec![0xC3; 0x50];
+    text[0x40..].fill(0);
+    let o = object_typed(
+        &text,
+        &[(0x40, 4, 1), (0x48, 5, 1)],
+        &[
+            t("?f@@YAXXZ", 1, 0x10, 0x20),
+            t("label", 1, 0x20, 0),
+            t("g", 1, 0x30, 0x20),
+            t("h", 1, 0x38, 0x20),
+            t("__guard_fids_table", 0, 0, 0),
+            t("__guard_fids_count", 0, 0, 0),
+            Typed {
+                class: 3,
+                ..t("@feat.00", -1, 0x800, 0)
+            },
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/DLL",
+        "/NOENTRY",
+        "/GUARD:CF",
+        "/EXPORT:f",
+        "/EXPORT:label",
+        "/EXPORT:g,DATA",
+        "a.obj",
+    ];
+    let image = run(&dir, &words).expect("links");
+    let rva = sections(&image)[0].2;
+    let field = |at: u32| {
+        let b = at_rva(&image, rva + at, 8);
+        u64::from_le_bytes(b.try_into().unwrap())
+    };
+    let table = u32::try_from(field(0x40) - 0x1_8000_0000).unwrap();
+    // (Each with a byte of flags: 2, its export suppressed.)
+    let entries: Vec<(u32, u8)> = (0..u32::try_from(field(0x48)).unwrap())
+        .map(|i| at_rva(&image, table + 5 * i, 5))
+        .map(|e| (u32_at(e, 0), e[4]))
+        .collect();
+    assert_eq!(entries, [(rva + 0x10, 2), (rva + 0x30, 2)], "f and g");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export object of more relocations than a section's header counts
+/// (two for each export by name, four for the directory): the header says
+/// so, and a first relocation counts them, itself too.
+#[test]
+fn an_export_object_of_many_relocations_counts_them() {
+    let dir = scratch("many-exports");
+    std::fs::write(dir.join("f.obj"), defining("f")).unwrap();
+    for (exports, overflow) in [(32_765usize, false), (32_766, true), (40_000, true)] {
+        let def: String = (0..exports).map(|i| format!(" e{i:05}=f\n")).collect();
+        let name = format!("x{exports}.def");
+        std::fs::write(dir.join(&name), format!("EXPORTS\n{def}")).unwrap();
+        let option = format!("/DEF:{}", input(&dir, &name));
+        let words = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", &option, "f.obj"];
+        run(&dir, &words).expect("links");
+        let exp = std::fs::read(dir.join("out.exp")).unwrap();
+        // .edata's header, the first.
+        let (relocations, characteristics) =
+            (u32_at(&exp, 20 + 24) as usize, u32_at(&exp, 20 + 36));
+        let count = usize::from(u16_at(&exp, 20 + 32));
+        assert_eq!(characteristics & 0x0100_0000 != 0, overflow, "{exports}");
+        let real = 2 * exports + 4;
+        if overflow {
+            assert_eq!(count, 0xFFFF);
+            assert_eq!(u32_at(&exp, relocations) as usize, real + 1);
+        } else {
+            assert_eq!(count, real);
+        }
+        // What follows them starts where they end: .debug$S.
+        let after = relocations + 10 * (real + usize::from(overflow));
+        assert_eq!(u32_at(&exp, 20 + 40 + 20) as usize, after, "{exports}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

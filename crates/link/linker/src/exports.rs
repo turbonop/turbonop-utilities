@@ -3,6 +3,7 @@
 //! directory (`.edata`) that lists them.
 
 use crate::config::{Config, Export};
+use crate::resolve::LinkError;
 
 /// A `.def` file, read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,8 +43,8 @@ pub struct DefFile {
 /// then, if the file can't be read, the error that ends it (LNK1118
 /// "syntax error in 'x' statement", LNK1119 for an ordinal, LNK1229 for a
 /// commit larger than the reserve), about `shown(line)`.
-pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<crate::resolve::LinkError>) {
-    use crate::resolve::LinkError;
+pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
+    use LinkError;
     #[derive(PartialEq)]
     enum In {
         Top,
@@ -234,15 +235,14 @@ fn keep_export(
     first: &mut turbonop_hash::Map<String, usize>,
     e: Export,
     shown: &str,
-    messages: &mut Vec<crate::resolve::LinkError>,
+    messages: &mut Vec<LinkError>,
 ) {
     match first.get(&e.name) {
         Some(&i) => {
             def.dropped_ordinals.extend(e.ordinal);
             if def.exports[i] != e {
                 messages.push(
-                    crate::resolve::LinkError::warning(4197, repeated_message(&e.name))
-                        .about_as_given(shown),
+                    LinkError::warning(4197, repeated_message(&e.name)).about_as_given(shown),
                 );
             }
         }
@@ -263,9 +263,9 @@ fn keep_export(
 fn def_export(
     words: &[&str],
     at: &str,
-    messages: &mut Vec<crate::resolve::LinkError>,
-) -> Result<Export, crate::resolve::LinkError> {
-    use crate::resolve::LinkError;
+    messages: &mut Vec<LinkError>,
+) -> Result<Export, LinkError> {
+    use LinkError;
     let syntax = |w: &str| {
         LinkError::error(1118, format!("syntax error in '{w}' statement")).about_as_given(at)
     };
@@ -378,11 +378,7 @@ fn ordinal_prefix(text: &str) -> u32 {
 /// (`READ`, `WRITE`, `EXECUTE`, `SHARED`, `DISCARDABLE`, in any case: as
 /// `/SECTION`'s R, W, E, S, D), none a line that does nothing; another
 /// word is LNK1118 for `SECTIONS`.
-fn def_section(
-    def: &mut DefFile,
-    words: &[&str],
-    at: &str,
-) -> Result<(), crate::resolve::LinkError> {
+fn def_section(def: &mut DefFile, words: &[&str], at: &str) -> Result<(), LinkError> {
     let mut letters = String::new();
     for w in &words[1..] {
         letters.push(match w.to_ascii_uppercase().as_str() {
@@ -392,7 +388,7 @@ fn def_section(
             "SHARED" => 'S',
             "DISCARDABLE" => 'D',
             _ => {
-                return Err(crate::resolve::LinkError::error(
+                return Err(LinkError::error(
                     1118,
                     "syntax error in 'SECTIONS' statement".to_owned(),
                 )
@@ -487,10 +483,14 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
     }
     let default =
         |s: (u64, Option<u64>), d: (Option<u64>, Option<u64>)| (d.0.unwrap_or(s.0), d.1.or(s.1));
-    if let Some(h) = def.heap {
+    if let Some(h) = def.heap
+        && !c.heap_given
+    {
         c.heap = default(c.heap, h);
     }
-    if let Some(s) = def.stack {
+    if let Some(s) = def.stack
+        && !c.stack_given
+    {
         c.stack = default(c.stack, s);
     }
     if let Some(v) = def.version
@@ -524,9 +524,12 @@ pub fn repeated_ordinal(exports: &[Export]) -> Option<(u16, usize)> {
 /// imports' symbols' order ([`import_symbol`]), the free ones from the
 /// smallest given (with `reserved`, the `.def`'s dropped repeats'
 /// ordinals; 1 if none) up, as link.exe numbers them.
-pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, String> {
+pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, LinkError> {
     if let Some((o, _)) = repeated_ordinal(exports) {
-        return Err(format!("duplicate ordinal number '{o}'"));
+        return Err(LinkError::error(
+            1121,
+            format!("duplicate ordinal number '{o}'"),
+        ));
     }
     let mut seen = turbonop_hash::Set::default();
     let mut out: Vec<Export> = Vec::new();
@@ -558,12 +561,18 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, Strin
     unnumbered.sort_by(|&a, &b| symbols[a].cmp(&symbols[b]));
     for i in unnumbered {
         while used.contains(&next) {
-            next = next.checked_add(1).ok_or("more than 65535 exports")?;
+            next = next.checked_add(1).ok_or_else(too_many)?;
         }
         out[i].ordinal = Some(next);
         used.insert(next);
     }
     Ok(out)
+}
+
+/// More exports than there are ordinals, or than an import library has room
+/// for (LNK1189).
+pub(crate) fn too_many() -> LinkError {
+    LinkError::error(1189, "library limit of 65535 objects exceeded".to_owned())
 }
 
 /// LNK4197's message (link.exe keeps the first of an export's names).
@@ -615,7 +624,7 @@ pub fn drop_repeated(
     from: usize,
     source: Option<&str>,
     dropped_ordinals: &mut Vec<u16>,
-) -> Vec<crate::resolve::LinkError> {
+) -> Vec<LinkError> {
     let mut seen: turbonop_hash::Map<String, usize> = exports[..from]
         .iter()
         .enumerate()
@@ -627,7 +636,7 @@ pub fn drop_repeated(
             Some(&first) => {
                 dropped_ordinals.extend(e.ordinal);
                 if exports[first] != e {
-                    let w = crate::resolve::LinkError::warning(4197, repeated_message(&e.name));
+                    let w = LinkError::warning(4197, repeated_message(&e.name));
                     warnings.push(match source {
                         Some(s) => w.about_as_given(s),
                         None => w,
@@ -647,13 +656,7 @@ pub fn drop_repeated(
 /// file's (`def_exports`, about `def`), then the command line's
 /// (`option_exports`), each name once ([`drop_repeated`]): the `.def`
 /// file's warnings and the command line's.
-pub fn settle(
-    c: &mut Config,
-    def: Option<&str>,
-) -> (
-    Vec<crate::resolve::LinkError>,
-    Vec<crate::resolve::LinkError>,
-) {
+pub fn settle(c: &mut Config, def: Option<&str>) -> (Vec<LinkError>, Vec<LinkError>) {
     let options = c.exports.split_off(c.def_exports);
     let mut dropped = Vec::new();
     let def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);

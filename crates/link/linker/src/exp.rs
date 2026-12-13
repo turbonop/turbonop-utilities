@@ -40,7 +40,7 @@ pub struct Inputs<'a> {
     pub cwd: &'a str,
     pub exe: &'a str,
     /// The exports given an ordinal (`@n`), by exported name.
-    pub ordinals_given: &'a [String],
+    pub ordinals_given: &'a turbonop_hash::Set<&'a str>,
 }
 
 /// The `.exp` object for `dir`.
@@ -59,7 +59,6 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     // The addresses the relocations fill are 0 in the object.
     let functions_at = 40u32;
     let names_at = functions_at + dir.functions * 4;
-    let ordinals_at = names_at + crate::n32(dir.names.len()) * 4;
     for at in [12usize, 28, 32, 36] {
         edata[at..at + 4].fill(0);
     }
@@ -97,21 +96,16 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let tables = 1 + local_names.len();
     let local_index =
         |n: &str| 4 + crate::n32(local_names.iter().position(|&x| x == n).unwrap_or(0));
+    // (The names' places, by their symbols' names, `$N` and the ordinal.)
+    let mut name_at: turbonop_hash::Map<&str, u32> = turbonop_hash::Map::default();
+    for (k, (s, _)) in statics.iter().skip(tables).enumerate() {
+        name_at.entry(s).or_insert(crate::n32(k));
+    }
     let name_symbol = |ordinal: u16| {
         let n = format!("$N{ordinal:05}");
-        4 + crate::n32(local_names.len())
-            + crate::n32(
-                statics
-                    .iter()
-                    .skip(tables)
-                    .position(|(s, _)| *s == n)
-                    .unwrap_or(0),
-            )
+        4 + crate::n32(local_names.len()) + name_at.get(n.as_str()).copied().unwrap_or(0)
     };
     let first_external = 4 + crate::n32(local_names.len() + statics.len() - tables);
-    let external_index = |i: usize| {
-        first_external + crate::n32(by_own_name.iter().position(|&j| j == i).unwrap_or(0))
-    };
 
     // .edata's relocations: the directory's four addresses, then each export
     // (by name): its address, then its name's.
@@ -131,10 +125,10 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     // to its symbol, and if it has a name, the next name pointer (by the
     // table's order, sorted by exported name) to its string's symbol.)
     let mut k = 0usize;
-    for &i in &by_own_name {
+    for (place, &i) in by_own_name.iter().enumerate() {
         let e = &exports[i];
         let slot = u32::from(e.ordinal.unwrap_or(dir.base) - dir.base);
-        relocations.push((crate::n32(eat(slot)), external_index(i)));
+        relocations.push((crate::n32(eat(slot)), first_external + crate::n32(place)));
         if !e.noname
             && let Some(&(_, j)) = dir.names.get(k)
         {
@@ -145,7 +139,12 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
             k += 1;
         }
     }
-    let _ = ordinals_at;
+    // (More than a section's header can count: a first one counts them all,
+    // itself too.)
+    const MOST: usize = 0xFFFF;
+    const NRELOC_OVFL: u32 = 0x0100_0000;
+    let overflow = relocations.len() >= MOST;
+    let relocation_count = relocations.len() + usize::from(overflow);
 
     // .debug$S.
     let debug = debug_s(dir, x, &by_own_name, &internal);
@@ -159,7 +158,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     // .debug$S, .drectve, the symbols (on 4 bytes), the strings.
     let edata_at = 20 + 40 * usize::from(sections);
     let relocations_at = edata_at + edata.len();
-    let debug_at = relocations_at + 10 * relocations.len();
+    let debug_at = relocations_at + 10 * relocation_count;
     let drectve_at = debug_at + debug.len();
     // (A NUL after .drectve that its size doesn't count, as link.exe's.)
     let symbols_at = drectve
@@ -242,8 +241,8 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         edata.len(),
         edata_at,
         relocations_at,
-        relocations.len(),
-        0x4000_0040,
+        relocation_count,
+        0x4000_0040 | if overflow { NRELOC_OVFL } else { 0 },
     );
     header(
         &mut out,
@@ -276,6 +275,10 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
             _ => amd64::ADDR32NB,
         }
     };
+    if overflow {
+        out.extend_from_slice(&crate::n32(relocation_count).to_le_bytes());
+        out.extend_from_slice(&[0; 6]);
+    }
     for (at, sym) in relocations {
         out.extend_from_slice(&at.to_le_bytes());
         out.extend_from_slice(&sym.to_le_bytes());
@@ -352,10 +355,7 @@ fn debug_s(
         if e.noname {
             flags |= 8;
         }
-        if x.ordinals_given
-            .iter()
-            .any(|n| n == crate::exports::exported_name(e))
-        {
+        if x.ordinals_given.contains(crate::exports::exported_name(e)) {
             flags |= 0x10;
         }
         // A forwarder: flagged, by its own name.

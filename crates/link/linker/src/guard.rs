@@ -230,13 +230,10 @@ pub fn tables(
     }
     // An exported function is too, its export suppressed (flag 2) unless
     // something else made it a target.
-    for e in &r.config.exports {
-        if e.data {
-            continue;
-        }
-        let name = e.internal.as_deref().unwrap_or(&e.name);
-        if let Some(g) = r.names.get(name.as_bytes())
-            && let Some(p) = global(g)
+    // (A function by its symbol's type, as link.exe 14.52 goes: not a
+    // label without one, nor data; whatever `DATA` says of it.)
+    for g in exported_functions(r) {
+        if let Some(p) = global(g)
             && seen[0].insert(p)
         {
             t.functions.push(p);
@@ -255,6 +252,60 @@ pub fn tables(
         }
     }
     t
+}
+
+/// The exports that are functions, as globals, in the exports' order.
+fn exported_functions(r: &Resolved) -> Vec<u32> {
+    let exported: Vec<u32> = r
+        .config
+        .exports
+        .iter()
+        .filter_map(|e| r.names.get(crate::exports::target(e).as_bytes()))
+        .collect();
+    // What each is an alias of, and the file that defines that: each such
+    // file's symbols read once, however many it exports.
+    let mut wanted: turbonop_hash::Map<u32, turbonop_hash::Set<u32>> =
+        turbonop_hash::Map::default();
+    let definition = |mut g: u32| {
+        for _ in 0..64 {
+            match r.globals[g as usize].def {
+                Def::Alias(to) => g = to,
+                _ => break,
+            }
+        }
+        g
+    };
+    for &g in &exported {
+        let g = definition(g);
+        if let Def::Section { file, .. } = r.globals[g as usize].def {
+            wanted.entry(file).or_default().insert(g);
+        }
+    }
+    let mut functions = turbonop_hash::Set::default();
+    for (file, wanted) in &wanted {
+        let FileKind::Object {
+            object, globals, ..
+        } = &r.files[*file as usize].kind
+        else {
+            continue;
+        };
+        for (s, g) in object.symbols.iter().zip(globals.iter()) {
+            if wanted.contains(g)
+                && let SymbolKind::Defined { section, .. } = s.kind
+                && is_function(object, s.ty, section)
+            {
+                functions.insert(*g);
+            }
+        }
+    }
+    // (An import's thunk is a function.)
+    exported
+        .into_iter()
+        .filter(|&g| {
+            let g = definition(g);
+            functions.contains(&g) || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
+        })
+        .collect()
 }
 
 /// Whether an object was compiled with `/guard:cf` (`@feat.00`'s 0x800).

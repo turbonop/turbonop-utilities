@@ -454,7 +454,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     // `/ALIGN` below a section's alignment: link.exe's LNK1164 about the
     // first such section in the image, by the inputs' order (its number in
     // its object).
-    if let Some(align) = resolved.config.align {
+    {
+        let align = resolved.config.align.unwrap_or(0x1000);
         for file in &resolved.files {
             let resolve::FileKind::Object { object, .. } = &file.kind else {
                 continue;
@@ -519,13 +520,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         resolved.config.force_unresolved,
     ) {
         Ok(t) => t,
-        Err(m) => {
-            out.diagnostics.push(LinkError {
-                code: 1120,
-                message: m,
-                warning: false,
-                source: None,
-            });
+        Err(e) => {
+            out.diagnostics.push(e);
             return out;
         }
     };
@@ -595,8 +591,10 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             })),
             Err(m) => {
                 out.diagnostics.push(LinkError {
-                    code: 1136,
-                    message: format!("{name}: invalid or corrupt file: {m}"),
+                    code: 1123,
+                    message: format!(
+                        "failure during conversion to COFF: file invalid or corrupt: {name}: {m}"
+                    ),
                     warning: false,
                     source: None,
                 });
@@ -1519,12 +1517,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if let Some(t) = &layout.exports {
         let objects = 3 + t.directory.exports.iter().filter(|e| !e.private).count();
         if objects > 0xFFFF {
-            out.diagnostics.push(LinkError {
-                code: 1189,
-                message: "library limit of 65535 objects exceeded".to_string(),
-                warning: false,
-                source: None,
-            });
+            out.diagnostics.push(exports::too_many());
         }
     }
     if out.diagnostics.iter().any(|d| !d.warning) {
@@ -1662,7 +1655,7 @@ pub(crate) fn export_table(
     globals: &[resolve::Global],
     path: &std::path::Path,
     unresolved_too: bool,
-) -> Result<Option<exports::ExportTable>, String> {
+) -> Result<Option<exports::ExportTable>, LinkError> {
     // (A .def file makes one, its exports or none, as link.exe's.)
     if config.exports.is_empty() && config.def.is_none() {
         return Ok(None);
@@ -1684,7 +1677,12 @@ pub(crate) fn export_table(
             match names.get(target.as_bytes()) {
                 Some(g) if globals[g as usize].def != resolve::Def::Undefined => g,
                 _ if unresolved_too => u32::MAX,
-                _ => return Err(format!("unresolved external symbol {target} (an export)")),
+                _ => {
+                    return Err(LinkError::error(
+                        1120,
+                        format!("unresolved external symbol {target} (an export)"),
+                    ));
+                }
             }
         });
         forwarders.push(f);
@@ -1776,11 +1774,11 @@ pub(crate) fn write_export_files(
     }
     // The exports given an ordinal (`@n`): imported by it, and so
     // marked in the .exp.
-    let ordinals_given: Vec<String> = c
+    let ordinals_given: turbonop_hash::Set<&str> = c
         .exports
         .iter()
         .filter(|e| e.ordinal.is_some())
-        .map(|e| crate::exports::exported_name(e).to_owned())
+        .map(crate::exports::exported_name)
         .collect();
     // (Not with /NOIMPLIB; the export object still, as link.exe.)
     let lib = (!c.no_implib).then(|| {

@@ -1390,11 +1390,12 @@ pub fn layout(
         .iter()
         .map(|dll| crate::resolve::dll_stem(dll.name))
         .collect();
-    let mut stems: Map<&[u8], u32> = stem_names
-        .iter()
-        .enumerate()
-        .map(|(d, &s)| (s, crate::n32(d)))
-        .collect();
+    // (Two of one stem, foo.dll and foo.drv: the first has the imports of
+    // both, as link.exe has it.)
+    let mut stems: Map<&[u8], u32> = Map::default();
+    for (d, &s) in stem_names.iter().enumerate() {
+        stems.entry(s).or_insert(crate::n32(d));
+    }
     fn stem_index<'a>(
         stems: &mut Map<&'a [u8], u32>,
         names: &mut Vec<&'a [u8]>,

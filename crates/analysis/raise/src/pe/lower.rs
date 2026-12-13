@@ -109,7 +109,8 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
 
     // Each piece, lowered on its own, in parallel.
     let indexes: Vec<usize> = (0..module.sections.len()).collect();
-    let outs = turbonop_par::map(&indexes, 16, |&k| lower_piece(module, k, pieces[k], map));
+    let outs =
+        turbonop_par::map_balanced(&indexes, 16, |&k| lower_piece(module, k, pieces[k], map));
     let outs: Vec<Out> = outs.into_iter().collect::<Result<_, _>>()?;
 
     // The layout: each output section after the last, as the format
@@ -222,7 +223,7 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
     };
 
     // Each piece patched (and sorted), in parallel.
-    let patched = turbonop_par::map(&indexes, 16, |&k| {
+    let patched = turbonop_par::map_balanced(&indexes, 16, |&k| {
         patch(
             module,
             k,

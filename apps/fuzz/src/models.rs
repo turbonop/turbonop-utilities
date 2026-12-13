@@ -1227,6 +1227,57 @@ fn export_file(def: &turbonop_moduledef::ModuleDefinition<'_>, machine: turbonop
     let _ = turbonop_coff_object::Object::parse(&bytes).expect("an export file reads");
 }
 
+/// x64 images raised into a module, from a PDB made of the image itself:
+/// each section one contribution, each base relocation an `ADDR64`
+/// FIXUP record to what it holds. Never a panic; and one that raises
+/// lowers, or says why.
+pub(crate) fn image_raise(data: &[u8], _: &crate::Scratch) {
+    use turbonop_pdb::fixup::Fixup;
+    use turbonop_raise::pe::{Contribution, Debug};
+    let Ok(file) = turbonop_pe_image::ImageFile::parse(data) else {
+        return;
+    };
+    let base = file.optional_header().image_base().0;
+    let contributions = file
+        .sections()
+        .iter()
+        .enumerate()
+        .map(|(k, s)| Contribution {
+            section: u16::try_from(k + 1).unwrap_or(u16::MAX),
+            offset: 0,
+            size: s.virtual_size.get(),
+            characteristics: s.characteristics.get(),
+            module: 0,
+        })
+        .collect();
+    let fixups = file
+        .base_relocations()
+        .filter(|r| r.kind == 10)
+        .filter_map(|r| {
+            let at = file.bytes_at_rva(r.rva, 8).ok()?;
+            let value = u64::from_le_bytes(at.try_into().ok()?);
+            Some(Fixup {
+                kind: 1,
+                flags: 0,
+                site: r.rva.0,
+                target: u32::try_from(value.checked_sub(base)?).ok()?,
+            })
+        })
+        .take(1 << 16)
+        .collect();
+    let debug = Debug {
+        fixups: Some(fixups),
+        contributions,
+        modules: vec![std::borrow::Cow::Borrowed(&b"fuzz.obj"[..])],
+        symbols: Vec::new(),
+        machine: 0,
+    };
+    let Ok(module) = turbonop_raise::pe::raise(data, &debug) else {
+        return;
+    };
+    let _ = turbonop_raise::pe::lower(&module);
+}
+
 /// The editable PE image: written back unchanged, the same bytes; laid
 /// out afresh, read back, written the same again, and laid out again
 /// unchanged.

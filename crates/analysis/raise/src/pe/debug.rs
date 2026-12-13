@@ -138,7 +138,7 @@ impl<'a> Debug<'a> {
             }
         }
         // Each module's procedures and data, in parallel.
-        let per_module = turbonop_par::map(dbi.modules(), 4, |m| {
+        let per_module = turbonop_par::map_balanced(dbi.modules(), 2, |m| {
             let Ok(Some(stream)) = pdb.module_stream(m) else {
                 return Vec::new();
             };

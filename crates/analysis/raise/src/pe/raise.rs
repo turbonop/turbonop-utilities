@@ -854,7 +854,7 @@ impl<'data> Layout<'data> {
 
         // Each piece raised, in parallel.
         let indexes: Vec<usize> = (0..n).collect();
-        let raised = turbonop_par::map(&indexes, 16, |&k| {
+        let raised = turbonop_par::map_balanced(&indexes, 16, |&k| {
             self.raise_piece(k, &per_piece[k], &anchors[k], first_labels[k], map, &isa)
         });
         let mut sections = Vec::with_capacity(n);

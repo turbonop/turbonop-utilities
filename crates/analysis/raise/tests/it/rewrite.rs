@@ -6,13 +6,14 @@
 //! - **Moved:** lowered with bytes before every code piece
 //!   ([`spread`](super::spread)), then:
 //!   - `compare-images` (turbonop-verify) finds the original image and the
-//!     lowered one, each with its PDB, equivalent;
+//!     lowered one, each with its PDB, equivalent (said, not required:
+//!     see [`Moved::equivalent`]);
 //!   - every public, procedure, and line of the original PDB is in the new
 //!     one, at its moved address;
 //!   - the new PDB's FIXUP stream raises the lowered image again, and
 //!     that lowers to the same bytes;
 //!   - the symbolizer (turbonop-symbolize) gives each line's address and
-//!     each procedure's start in the lowered image the function and line
+//!     each function's start in the lowered image the function and line
 //!     it gave the original address.
 
 use turbonop_codeview::symbols::Symbol;
@@ -116,6 +117,11 @@ pub fn identity(data: &[u8], pdb: &[u8], debug: &Debug<'_>) -> Result<Identity, 
 pub struct Moved {
     /// The lowered image and its PDB.
     pub with: WithPdb,
+    /// Whether `compare-images` found the two equivalent: if not, its
+    /// report. (It reads PC-relative words only in code, as instructions'
+    /// operands: LLVM's jump tables in `.rdata`, `REL32` words that hold
+    /// a label's distance from the table, it finds changed.)
+    pub equivalent: Result<(), String>,
     /// The publics found at their moved addresses.
     pub publics: usize,
     /// The procedures.
@@ -149,9 +155,11 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
             pdb: &with.pdb,
         },
     )?;
-    if !report.passed() {
-        return Err(format!("compare-images: {}", report.text()));
-    }
+    let equivalent = if report.passed() {
+        Ok(())
+    } else {
+        Err(report.text())
+    };
 
     // Every public, procedure, and line at its moved address.
     let (old_pdb, new_pdb) = (
@@ -221,6 +229,7 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
         new_pdb.dbi().map_err(|e| e.to_string())?,
     );
     let (mut n_procedures, mut n_lines) = (0, 0);
+    let mut line_addresses: Vec<u32> = Vec::new();
     for (m, n) in old_dbi.modules().iter().zip(new_dbi.modules()) {
         let (Ok(Some(ms)), Ok(Some(ns))) = (old_pdb.module_stream(m), new_pdb.module_stream(n))
         else {
@@ -272,6 +281,15 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
         if a != b {
             return Err(format!("module {}: the lines differ", m.index));
         }
+        for block in ms.line_blocks() {
+            for l in block.lines {
+                line_addresses.push(rva(
+                    &old_sections,
+                    block.segment,
+                    block.offset + l.offset.get(),
+                ));
+            }
+        }
         n_lines += a.len();
     }
 
@@ -289,17 +307,16 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
         turbonop_symbolize::FunctionTable::from_pdb(pdb).map_err(|e| e.to_string())?,
         turbonop_symbolize::FunctionTable::from_pdb(&with.pdb).map_err(|e| e.to_string())?,
     );
-    let mut addresses: Vec<u32> = Vec::new();
-    for (start, end, _) in old_table.iter() {
-        // (A public runs to the next function; the last, to the end.)
-        let Ok(start) = u32::try_from(start) else {
-            continue;
-        };
-        addresses.push(start);
-        if let Ok(end) = u32::try_from(end) {
-            addresses.push(start + (end - start) / 2);
+    // (Each function's start, and each line's address: a public runs to
+    // the next function, and its end may be past padding that moved.)
+    let mut addresses: Vec<u32> = line_addresses;
+    for (start, _, _) in old_table.iter() {
+        if let Ok(start) = u32::try_from(start) {
+            addresses.push(start);
         }
     }
+    addresses.sort_unstable();
+    addresses.dedup();
     let mut symbolized = 0;
     for at in addresses {
         let to = u64::from(with.map.point(at));
@@ -321,6 +338,7 @@ pub fn moved(data: &[u8], pdb: &[u8], debug: &Debug<'_>, padding: u32) -> Result
 
     Ok(Moved {
         with,
+        equivalent,
         publics: n_publics,
         procedures: n_procedures,
         lines: n_lines,

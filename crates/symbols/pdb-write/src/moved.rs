@@ -850,6 +850,22 @@ fn module_stream(
     Ok(out)
 }
 
+/// A function that prints the time since its last call, and what it
+/// was, if [`set_timing`](crate::set_timing) asked for the times.
+fn lapper() -> impl FnMut(&str) {
+    let timing = crate::timing();
+    let mut last = std::time::Instant::now();
+    move |what: &str| {
+        if timing {
+            eprintln!(
+                "    PDB rewrite: {what}: {:.1} ms",
+                last.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        last = std::time::Instant::now();
+    }
+}
+
 fn truncated() -> turbonop_core::Error {
     turbonop_core::Error::new(turbonop_core::ErrorKind::Truncated, 0, "a stream")
 }
@@ -953,17 +969,24 @@ fn dbi_stream(
         }
         let entries = &mut out[contributions_start + 4..section_map_start];
         let whole = entries.len() / stride * stride;
-        let mut moved: Vec<Vec<u8>> = entries[..whole]
+        for c in entries[..whole].chunks_mut(stride) {
+            move_contribution(c, sections, map);
+        }
+        let mut order: Vec<(u16, u32, u32)> = entries[..whole]
             .chunks(stride)
-            .map(|c| {
-                let mut c = c.to_vec();
-                move_contribution(&mut c, sections, map);
-                c
+            .enumerate()
+            .map(|(i, c)| {
+                let i = u32::try_from(i).unwrap_or(u32::MAX);
+                (u16_at(c, 0).unwrap_or(0), u32_at(c, 4).unwrap_or(0), i)
             })
             .collect();
-        moved.sort_by_key(|c| (u16_at(c, 0), u32_at(c, 4)));
-        for (slot, c) in entries[..whole].chunks_mut(stride).zip(&moved) {
-            slot.copy_from_slice(c);
+        if !order.is_sorted() {
+            order.sort_unstable();
+            let moved = entries[..whole].to_vec();
+            for (slot, &(_, _, i)) in entries[..whole].chunks_mut(stride).zip(&order) {
+                let i = i as usize * stride;
+                slot.copy_from_slice(&moved[i..i + stride]);
+            }
         }
     }
 
@@ -1059,43 +1082,33 @@ fn publics_stream(old: &[u8], records: &[u8]) -> Result<Vec<u8>, RewriteError> {
     Ok(out)
 }
 
-/// The symbol records (`records`), every address moved, and references to
-/// module records that moved in their streams following them
-/// (`record_moves`, by module index).
-fn symbol_records(
-    records: &[u8],
-    sections: &Sections,
-    map: &AddressMap,
-    record_moves: &[Vec<(u32, u32)>],
-) -> (Vec<u8>, usize) {
-    let mut out = records.to_vec();
-    let moved = move_records(&mut out, sections, map, &HashMap::new());
-    if record_moves.iter().any(|m| !m.is_empty()) {
-        let mut at = 0usize;
-        while at + 4 <= out.len() {
-            let len = usize::from(u16_at(&out, at).unwrap_or(0));
-            let kind = u16_at(&out, at + 2).unwrap_or(0);
-            if len < 2 {
-                break;
-            }
-            if matches!(
-                kind,
-                kind::S_PROCREF | kind::S_LPROCREF | kind::S_DATAREF | kind::S_ANNOTATIONREF
-            ) {
-                // sumName(4) ibSym(4) imod(2)
-                let module = u16_at(&out, at + 12).and_then(|m| usize::from(m).checked_sub(1));
-                if let (Some(moves), Some(offset)) = (
-                    module.and_then(|m| record_moves.get(m)),
-                    u32_at(&out, at + 8),
-                ) && let Ok(k) = moves.binary_search_by_key(&offset, |m| m.0)
-                {
-                    put32(&mut out, at + 8, moves[k].1);
-                }
-            }
-            at += 2 + len;
+/// References to module records that moved in their streams
+/// (`record_moves`, by module index) in the symbol records `records`,
+/// made to follow them.
+fn follow_record_moves(records: &mut [u8], record_moves: &[Vec<(u32, u32)>]) {
+    let mut at = 0usize;
+    while at + 4 <= records.len() {
+        let len = usize::from(u16_at(records, at).unwrap_or(0));
+        let kind = u16_at(records, at + 2).unwrap_or(0);
+        if len < 2 {
+            break;
         }
+        if matches!(
+            kind,
+            kind::S_PROCREF | kind::S_LPROCREF | kind::S_DATAREF | kind::S_ANNOTATIONREF
+        ) {
+            // sumName(4) ibSym(4) imod(2)
+            let module = u16_at(records, at + 12).and_then(|m| usize::from(m).checked_sub(1));
+            if let (Some(moves), Some(offset)) = (
+                module.and_then(|m| record_moves.get(m)),
+                u32_at(records, at + 8),
+            ) && let Ok(k) = moves.binary_search_by_key(&offset, |m| m.0)
+            {
+                put32(records, at + 8, moves[k].1);
+            }
+        }
+        at += 2 + len;
     }
-    (out, moved)
 }
 
 /// `old` (a PDB file's bytes), rewritten for its image moved as `image`
@@ -1109,6 +1122,7 @@ fn symbol_records(
 /// not first, or in stretches that change length).
 #[allow(clippy::too_many_lines)]
 pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteError> {
+    let mut lap = lapper();
     let read = |what: &'static str| move |e| RewriteError::Read(what, e);
     let pdb = turbonop_pdb::Pdb::parse(old).map_err(read("MSF"))?;
     let msf = pdb.msf();
@@ -1145,8 +1159,11 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
 
     // The modules' streams, in parallel; then the symbol records, the
     // publics, and the DBI.
+    // The modules' streams, in parallel, beside the symbol records and the
+    // publics; then the DBI.
     let modules = dbi.modules();
-    let rewritten =
+    let publics_index = dbi.publics_stream();
+    let module_streams = || {
         turbonop_par::map_balanced(modules, 4, |m| -> Result<ModuleOut, RewriteError> {
             let h = m.header;
             let sizes = (
@@ -1167,8 +1184,23 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
             };
             let data = msf.stream(stream).map_err(read("module stream"))?;
             module_stream(m.index, &data, sizes, &sections, map)
-        });
+        })
+    };
+    let records_and_publics = || -> Result<(Vec<u8>, usize, Option<Vec<u8>>), RewriteError> {
+        let mut records = pdb.symbol_records().to_vec();
+        let moved = move_records(&mut records, &sections, map, &HashMap::new());
+        let publics = if publics_index == u32::from(SN_NIL) {
+            None
+        } else {
+            let old_publics = msf.stream(publics_index).map_err(read("publics stream"))?;
+            Some(publics_stream(&old_publics, &records)?)
+        };
+        Ok((records, moved, publics))
+    };
+    let (rewritten, records_and_publics) = turbonop_par::join(module_streams, records_and_publics);
     let modules_out: Vec<ModuleOut> = rewritten.into_iter().collect::<Result<_, _>>()?;
+    let (mut records, record_addresses, publics) = records_and_publics?;
+    lap("module streams, symbol records, and publics");
     let record_moves: Vec<Vec<(u32, u32)>> = modules_out
         .iter()
         .map(|m| {
@@ -1177,15 +1209,9 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
             v
         })
         .collect();
-    let (records, record_addresses) =
-        symbol_records(pdb.symbol_records(), &sections, map, &record_moves);
-    let publics_index = dbi.publics_stream();
-    let publics = if publics_index == u32::from(SN_NIL) {
-        None
-    } else {
-        let old_publics = msf.stream(publics_index).map_err(read("publics stream"))?;
-        Some(publics_stream(&old_publics, &records)?)
-    };
+    if record_moves.iter().any(|m| !m.is_empty()) {
+        follow_record_moves(&mut records, &record_moves);
+    }
     let fixup_old = dbi.debug_stream(dbg_stream::FIXUP);
     let stream_count = u32::try_from(msf.stream_count()).map_err(|_| RewriteError::TooLarge)?;
     let fixup_new = match (image.fixups, fixup_old) {
@@ -1196,6 +1222,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         .stream(turbonop_pdb::stream::DBI)
         .map_err(read("DBI stream"))?;
     let new_dbi = dbi_stream(&old_dbi, &modules_out, &sections, map, image.age, fixup_new)?;
+    lap("DBI");
 
     // The other streams with addresses.
     let mut info = msf
@@ -1236,6 +1263,9 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         .zip(&modules_out)
         .filter_map(|(m, o)| Some((m.stream()?, o.bytes.as_ref()?)))
         .collect();
+    // (A module stream is given only if it changed.)
+    let module_stream_numbers: std::collections::HashSet<u32> =
+        module_streams.iter().map(|m| m.0).collect();
     for (s, b) in &module_streams {
         changed.insert(*s, b);
     }
@@ -1260,7 +1290,9 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     let mut streams: Vec<NewStream<'_>> = Vec::with_capacity(stream_count as usize + 1);
     let (mut written, mut kept) = (0, 0);
     for i in 0..stream_count {
-        let same = |b: &[u8]| msf.stream(i).is_ok_and(|old| *old == *b);
+        let same = |b: &[u8]| {
+            !module_stream_numbers.contains(&i) && msf.stream(i).is_ok_and(|old| *old == *b)
+        };
         match changed.get(&i) {
             Some(b) if !same(b) => {
                 streams.push(NewStream::Replace {
@@ -1279,18 +1311,41 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
         streams.push(NewStream::Fresh(vec![b]));
         written += 1;
     }
+    lap("the other streams, and which changed");
     let update = Update::new(old, &streams).map_err(RewriteError::Update)?;
     let len = usize::try_from(update.len()).map_err(|_| RewriteError::TooLarge)?;
     let writes = update.writes();
-    let mut pdb_out = Vec::with_capacity(len);
-    pdb_out.extend_from_slice(&old[..old.len().min(len)]);
-    pdb_out.resize(len, 0);
-    for w in writes {
-        let at = usize::try_from(w.offset).map_err(|_| RewriteError::TooLarge)?;
-        if let Some(slot) = pdb_out.get_mut(at..at + w.bytes.len()) {
-            slot.copy_from_slice(&w.bytes);
-        }
+    lap("the update's writes");
+    // The old file, the writes made over it (in order), on every core.
+    let mut pdb_out = vec![0u8; len];
+    let writes: Vec<(usize, &[u8])> = writes
+        .iter()
+        .filter_map(|w| Some((usize::try_from(w.offset).ok()?, w.bytes.as_slice())))
+        .collect();
+    {
+        const PART: usize = 1 << 22;
+        let mut parts: Vec<(usize, &mut [u8])> = pdb_out
+            .chunks_mut(PART)
+            .enumerate()
+            .map(|(i, c)| (i * PART, c))
+            .collect();
+        turbonop_par::for_each_chunk_mut(&mut parts, 1, |parts| {
+            for (at, dst) in parts.iter_mut() {
+                let (at, end) = (*at, *at + dst.len());
+                if at < old.len() {
+                    let n = (old.len() - at).min(dst.len());
+                    dst[..n].copy_from_slice(&old[at..at + n]);
+                }
+                for &(w, bytes) in &writes {
+                    let (from, to) = (w.max(at), (w + bytes.len()).min(end));
+                    if from < to {
+                        dst[from - at..to - at].copy_from_slice(&bytes[from - w..to - w]);
+                    }
+                }
+            }
+        });
     }
+    lap("the file");
     Ok(Rewritten {
         pdb: pdb_out,
         streams_written: written,

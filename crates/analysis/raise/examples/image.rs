@@ -5,7 +5,16 @@
 //! (`tests/it/spread.rs`): lowered with N bytes before every code piece,
 //! and the moved image checked reference by reference.
 //!
-//!     cargo run --release -p turbonop-raise --example image -- [--repeat N] [--spread N] <image>...
+//! With `--pdb`, the PDB is rewritten too (`tests/it/rewrite.rs`): with
+//! nothing moved, it must read as the original but for its identity; with
+//! `--spread N`, for the moved image, which `compare-images` must find
+//! equivalent to the original, whose PDB must have every public,
+//! procedure, and line at its moved address, and whose new FIXUP stream
+//! must raise it again; and how fast the rewrite went. `--out DIR` writes
+//! each moved image and its PDB into DIR, under the image's name, so they
+//! can be run and symbolized. `--time` prints the rewrite's phases' times.
+//!
+//!     cargo run --release -p turbonop-raise --example image -- [--repeat N] [--spread N] [--pdb] [--time] [--out DIR] <image>...
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +23,8 @@ use std::time::Instant;
 use turbonop_global_alloc as _;
 use turbonop_raise::{Contents, pe};
 
+#[path = "../tests/it/rewrite.rs"]
+mod rewrite;
 #[path = "../tests/it/spread.rs"]
 mod spread;
 
@@ -29,8 +40,24 @@ fn main() -> ExitCode {
         padding = args.get(k + 1).and_then(|n| n.parse::<u32>().ok());
         args.drain(k..(k + 2).min(args.len()));
     }
+    let with_pdb = match args.iter().position(|a| a == "--pdb") {
+        Some(k) => {
+            args.remove(k);
+            true
+        }
+        None => false,
+    };
+    if let Some(k) = args.iter().position(|a| a == "--time") {
+        args.remove(k);
+        turbonop_pdb_write::set_timing(true);
+    }
+    let mut out = None;
+    if let Some(k) = args.iter().position(|a| a == "--out") {
+        out = args.get(k + 1).map(PathBuf::from);
+        args.drain(k..(k + 2).min(args.len()));
+    }
     if args.is_empty() {
-        eprintln!("usage: image [--repeat N] [--spread N] <image>[=<pdb>]...");
+        eprintln!("usage: image [--repeat N] [--spread N] [--pdb] [--out DIR] <image>[=<pdb>]...");
         return ExitCode::from(2);
     }
     let mut failed = false;
@@ -41,6 +68,10 @@ fn main() -> ExitCode {
         };
         if let Err(e) = run(&image, &pdb, repeat) {
             println!("{}: {e}", image.display());
+            failed = true;
+        }
+        if with_pdb && let Err(e) = pdb_checks(&image, &pdb, padding, repeat, out.as_deref()) {
+            println!("  PDB: {e}");
             failed = true;
         }
         if let Some(padding) = padding {
@@ -120,6 +151,98 @@ fn spread_check(image: &Path, pdb: &Path, padding: u32) -> Result<spread::Moved,
     let pdb = turbonop_pdb::Pdb::parse(&pdb_data).map_err(|e| e.to_string())?;
     let debug = pe::Debug::read(&pdb).map_err(|e| e.to_string())?;
     spread::check(&data, &debug, padding)
+}
+
+/// The PDB rewritten: with nothing moved, and moved by `padding` bytes
+/// before every code piece; the moved image and PDB written into `out`.
+fn pdb_checks(
+    image: &Path,
+    pdb: &Path,
+    padding: Option<u32>,
+    repeat: usize,
+    out: Option<&Path>,
+) -> Result<(), String> {
+    let data = std::fs::read(image).map_err(|e| e.to_string())?;
+    let pdb_data = std::fs::read(pdb).map_err(|e| e.to_string())?;
+    let parsed = turbonop_pdb::Pdb::parse(&pdb_data).map_err(|e| e.to_string())?;
+    let debug = pe::Debug::read(&parsed).map_err(|e| e.to_string())?;
+    let identity = rewrite::identity(&data, &pdb_data, &debug)?;
+    println!(
+        "  PDB, nothing moved: {} of {} streams differ ({:?}: the PDB's identity), the file {}",
+        identity.differing.len(),
+        identity.streams,
+        identity.differing,
+        if identity.file_identical {
+            "identical"
+        } else {
+            "not identical"
+        }
+    );
+    let Some(padding) = padding else {
+        return Ok(());
+    };
+    // The rewrite alone, timed.
+    let (module, original) = rewrite::lowered(&data, &debug)?;
+    let moved_module = spread::spread(&module, padding);
+    let lowered = pe::lower(&moved_module).map_err(|e| e.to_string())?;
+    let fixups = debug.fixups.as_deref().ok_or("no FIXUP stream")?;
+    let (mut map_time, mut fixup_time, mut total) = (0.0, 0.0, 0.0);
+    let mut with = None;
+    for _ in 0..repeat {
+        let t = Instant::now();
+        let map = pe::address_map(&original, &lowered).map_err(|e| e.to_string())?;
+        map_time += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        pe::fixups(fixups, &map, &lowered).map_err(|e| e.to_string())?;
+        fixup_time += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        with =
+            Some(pe::with_pdb(&original, &lowered, &pdb_data, fixups).map_err(|e| e.to_string())?);
+        total += t.elapsed().as_secs_f64();
+    }
+    let with = with.ok_or("nothing ran")?;
+    let n = repeat as f64;
+    let mb = pdb_data.len() as f64 / 1e6;
+    println!(
+        "  PDB rewritten ({:.0} MB): {:.1} ms ({:.0} MB/s): the address map ({} stretches) {:.1} ms, FIXUP ({} records) {:.1} ms; {} streams written, {} kept; {} addresses moved; {} bytes, from {}",
+        mb,
+        1e3 * total / n,
+        mb * n / total,
+        with.map.stretches().len(),
+        1e3 * map_time / n,
+        with.fixups.kept,
+        1e3 * fixup_time / n,
+        with.rewritten.streams_written,
+        with.rewritten.streams_kept,
+        with.rewritten.addresses,
+        with.pdb.len(),
+        pdb_data.len(),
+    );
+    // The checks.
+    let t = Instant::now();
+    let moved = rewrite::moved(&data, &pdb_data, &debug, padding)?;
+    match &moved.equivalent {
+        Ok(()) => println!("  PDB, moved: equivalent by compare-images"),
+        Err(report) => println!("  PDB, moved: NOT equivalent by compare-images:\n{report}"),
+    }
+    println!(
+        "  PDB, moved: {} publics, {} procedures, {} lines at their moved addresses; {} addresses symbolized alike; raised again from {} FIXUP records, lowered identical ({:.1} s)",
+        moved.publics,
+        moved.procedures,
+        moved.lines,
+        moved.symbolized,
+        moved.fixups,
+        t.elapsed().as_secs_f64()
+    );
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let name = image.file_name().ok_or("no file name")?;
+        let to = dir.join(name);
+        std::fs::write(&to, &moved.with.image).map_err(|e| e.to_string())?;
+        std::fs::write(to.with_extension("pdb"), &moved.with.pdb).map_err(|e| e.to_string())?;
+        println!("  wrote {}", to.display());
+    }
+    Ok(())
 }
 
 fn module_summary(module: &turbonop_raise::Module<'_>) -> String {

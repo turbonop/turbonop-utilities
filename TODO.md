@@ -2412,6 +2412,15 @@ same but for the PDB's GUID, age, and name.
   `.rdata`'s start. Its `.data` is 8 bytes larger, and it defines
   `__guard_memcpy_fptr` as an absolute 0. turbonop-link merges `.00cfg`
   into `.rdata`. CRT links are byte-identical.
+- **A function whose address is taken through `__imp_`** (a local import,
+  LNK4217): link.exe makes it a CF guard target, and aligns it to 16.
+  turbonop-link does neither. (Found while measuring link.exe,
+  2026-12-12.)
+- **SafeSEH and `.sxdata`:** turbonop-link's SafeSEH table also takes
+  `.sxdata` sections with ordinary data characteristics. link.exe ignores
+  those, and takes only the `.sxdata` with the linker-info
+  characteristics (`IMAGE_SCN_LNK_INFO`). (Found while measuring
+  link.exe, 2026-12-12.)
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links

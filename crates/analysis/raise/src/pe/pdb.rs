@@ -159,9 +159,17 @@ pub fn fixups(
     let mut used = alloc::vec![false; relocations.len()];
     let mut out = Vec::with_capacity(old.len());
     let mut counts = FixupCounts::default();
-    for f in old {
+    // Each record's moved site and target, and the first relocation
+    // there, on every core.
+    let found: Vec<(u32, u32, usize)> = turbonop_par::map(old, 4096, |f| {
         let site = map.point(f.site);
-        let k = relocations.partition_point(|r| r.site < site);
+        (
+            site,
+            map.point(f.target),
+            relocations.partition_point(|r| r.site < site),
+        )
+    });
+    for (f, &(site, target, k)) in old.iter().zip(&found) {
         let Some(i) = (k..relocations.len())
             .take_while(|&i| relocations[i].site == site)
             .find(|&i| !used[i])
@@ -170,7 +178,6 @@ pub fn fixups(
             continue;
         };
         let r = relocations[i];
-        let target = map.point(f.target);
         if r.kind != f.kind || r.target != target {
             return Err(FixupError {
                 old: *f,

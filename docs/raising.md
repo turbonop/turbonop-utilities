@@ -501,7 +501,7 @@ In order. Each step is a PR, merged after green CI.
 | 8.2 | Functions and blocks: raise from the module's code; lower in any order, with fall-through jumps | 1 day | indirect jumps with unknown targets — **done**, see *As built* below |
 | 8.3 | Unwind information: x64 and ARM64 `.xdata` decode to operations and encode back, with epilogues where blocks put them; the regenerated-metadata check | 1 day | ARM64 packed forms and epilogue scopes |
 | 8.4 | EH tables (FH3, FH4, SEH scope tables) and CodeView (lines, inline sites, def-ranges, lexical blocks): raise and lower over moved blocks | 2–3 days | FH4's compressed maps; inline-site annotations |
-| 8.5 | `turbonop-shuffle` within functions: the checks above, on x64 then ARM64 | 1 day | whatever 8.0–8.4 missed |
+| 8.5 | `turbonop-shuffle` within functions: the checks above, on x64 then ARM64 | 1 day | whatever 8.0–8.4 missed — **done**, see *As built, 8.5* below |
 | 8.5b | Across functions: chained x64 unwind information, ARM64 fragments, `S_SEPCODE`, one block per COMDAT with `/ORDER` | 1–2 days | 8.5 |
 | 8.6 | PE images: [raising-images.md](raising-images.md#plan) (8.6.0–8.6.7), on the FIXUP stream first | about 16 days, summed over its steps | 8.5 |
 | 8.7 | ELF objects: raise and lower; relocation maps from LLVM's `.def` files; `.eh_frame` and DWARF per piece | 2 days | RELA and section-symbol subtleties |
@@ -708,12 +708,9 @@ raising the tables to label ranges, come with the rest of 8.4):
 - **Left:**
   - x86's tables (FH3's 32-bit layout, `_except_handler3`/`4` scope
     tables): code, not `.pdata`, reaches them;
-  - not yet checked, but likely: a local unwind (`goto` out of a nested
-    `__try`) to a target in another piece of an enclosing `__finally`'s
-    scope would run that `__finally` early, if `__C_specific_handler`
-    takes a target outside the entry's range as leaving the scope. If so,
-    lowering must keep such a target's piece with the jump's, or not
-    split the scope; 8.5's SEH programs will tell;
+  - (settled in 8.5: a local unwind to a target in another piece of an
+    enclosing `__finally`'s scope does not run that `__finally` early;
+    see *As built, 8.5*);
   - in images, handlers are found by which reading fits their functions'
     data; with a PDB they would be named.
 
@@ -864,6 +861,128 @@ re-encodes to MSVC's bytes. In testdata, all 34 LLVM and 57 MSVC sites
 in objects re-encode exactly, as do 6,513 LLVM and 1,704 MSVC sites in
 PDBs. No def-range needed splitting in any of these; unit tests cover
 the splits.
+
+### As built, 8.5
+
+`FunctionModule::lower_with_metadata(orders)` lowers as `lower` does and
+then regenerates the metadata of every moved function. A function whose
+metadata can't be regenerated goes back to its old order, with a
+`KeepReason` in `Lowered::kept`; lowering repeats until nothing more
+fails. `Lowered` also gives each function's `CodeMap` and the lexical
+blocks CodeView widened.
+
+**Lowering for metadata.** Code is assembled with `Code::keep_lengths`:
+an instruction is never shorter than it was (a long branch that could
+relax is padded instead), so every old instruction is one piece of the
+map. `FunctionModule::placements()` says which blocks must stay together
+and which must stay last, and `shuffle_placed` honours it:
+
+- the prolog stays whole and first; each epilog stays whole, and on x64
+  so does a block that falls into an epilog instruction (an x64 epilog is
+  recognized by its code, and a jump added after `add rsp`/`pop` would
+  split it);
+- on x64, a block that runs off the end of the function stays last, and
+  a jump added out of the function would read as an epilog: that is a
+  `LeavesFunction` keep.
+
+**Metadata, per moved function.**
+
+- `.pdata`: its begin and end must still bound the function.
+- x64 `.xdata`: the prolog must not have moved. Version 2's epilog starts
+  are rewritten from the map; a version 2 record keeps its size (spare
+  epilog slots are zero-distance entries). Chained information is kept in
+  order (8.5b).
+- ARM64 `.xdata`: epilog scopes are rewritten, and the epilogs' starts
+  must still fit. Packed `.pdata` stays packed while the epilog is still
+  at the end; otherwise it becomes an `.xdata` record, appended to the
+  function's `.xdata` section (a new associative one if it has none).
+- A record that changes length is appended to its section and its
+  `.pdata` reference repointed; one shared by several functions is never
+  rewritten in place.
+- SEH scope tables (`__C_specific_handler` and its GS and noexcept
+  forms): each scope becomes one entry per piece of it, in the order a
+  nested scope's entries come before its parent's.
+- FH3 (`__CxxFrameHandler3`, `__GSHandlerCheck_EH`): the IP-to-state map,
+  which a parent shares with its funclets, is rebuilt for all of them,
+  appended, and its count updated.
+- FH4: the compressed IP-to-state map is rebuilt and appended; catch
+  continuations given as offsets are mapped (as addresses, the function
+  is kept).
+- `.debug$S`: `rebuild_debug_s` with the moved functions' maps. A
+  procedure shorter than its function (padding after it) gets the map of
+  its own bytes. A procedure may cover several functions: LLVM writes a
+  parent and its funclets (catch and cleanup pads, every Rust function
+  with a landing pad) as one procedure, and MSVC's ARM64 shrink-wrapped
+  fragments (and its `/Od` jump tables in `.text`) put code that is in no
+  function inside one. Such a procedure is rebuilt when any of its
+  functions moved, with their maps joined. The padding between them is
+  mapped to the new padding, if it has room. Bytes after the last one
+  must be the same bytes right after its new end. `Lowered::procedures`
+  gives the joined maps. The section's relocations move with
+  `field_moves`, and their addends are read back from the rebuilt bytes.
+
+**turbonop-shuffle** (`apps/turbonop-shuffle`) raises each object (and,
+with `--libraries`, each library member; libraries are written back as
+libraries), shuffles each function's blocks by a per-function seed, and
+lowers it with its metadata, across every core. Seed 0 (`--identity`)
+gives the same bytes. `link` runs link.exe or turbonop-link with its own
+command line, its inputs replaced by shuffled copies. `--moves` writes
+where each moved function's code went. `check` takes the original image,
+the shuffled one and the moves. From every moved instruction it unwinds
+both images (turbonop-unwind) and compares the callers' registers, and
+it compares each instruction's line and inline frames from the PDBs.
+
+**Checks.** `tools/shuffle/run.py` builds `eh.cpp` and `seh.c` with cl
+(`/O2 /Zi` and `/Od /Z7`, `eh.cpp` with FH4 and with `/d2FH4-`) for x64
+and ARM64, and with clang-cl for x64. With `--rust` it also builds
+`panic.rs` with rustc at `-Copt-level=2` and 0, with every std rlib
+shuffled. Each build is linked by link.exe and by turbonop-link. Then
+seed 0 and seeds 1, 2 and 3 are linked through `turbonop-shuffle link`.
+x64 programs are run and their output compared; ARM64 is checked
+statically.
+
+| Programs | Links | Seed 0 identical | Same output | Functions checked | Instructions: same unwind, same lines | Differences |
+|---|---|---|---|---|---|---|
+| x64, C and C++ (10 builds) | 60 | 20 of 20 | 60 of 60 | 1,670 | 53,834 | 0 |
+| ARM64, C and C++ (6 builds) | 36 | 12 of 12 | not run | 980 | 34,070 | 0 |
+| x64, Rust with std (2 builds) | 12 | 4 of 4 | 12 of 12 | 3,752 | 293,372 | 0 |
+
+The checks count only moved functions that are still in the image
+(`/OPT:REF` drops many), and only those with a procedure: about 180
+moved functions per Rust link, in compiler_builtins and rustc_demangle
+(built without CodeView), are run but not checked. Rust is linked with `/OPT:NOICF`. With ICF, a
+shuffle changes which functions are identical, so the image keeps
+different copies: same code, but other lines.
+
+The `turbonop-raise` test `metadata` lowers testdata's objects with
+seeds 1–3 and raises the result again. It moves 4,404 functions; seed 0
+gives the same bytes.
+
+**The SEH `goto`.** `seh.c`'s `goto_out` leaves a nested `__try` for a
+label in its enclosing `__try`/`__finally`. cl compiles that to
+`_local_unwind(frame, label)`. In the seed 1 x64 `/O2` image, the outer
+scope is split into 9 entries. The call returns into the piece
+`0x12A1–0x12BA`, and the label is at `0x123C`, in the piece
+`0x1212–0x1251`. The outer `__finally` still runs once, after the label
+(the log reads `([]o)`, as the original's does), so a target in another
+entry of the same scope (same handler and target) counts as inside it.
+Splitting scopes needs nothing more.
+
+**Kept in order**, with the reason (`-v`):
+
+- chained x64 unwind information (8.5b): MSVC's `/O2` functions in
+  parts, 1 to 11 per x64 cl `/O2` build, and 4 in testdata;
+- in ARM64EC FH3 objects, a table that names code outside its function
+  (4 in testdata).
+
+Nothing else is kept in these runs. Before procedures were joined, the
+most common reason was a procedure longer than its function, 314 per
+Rust link. Funclets also moved while their parent was kept, so their
+lines went stale unchecked.
+
+**Left.** 8.5b (functions in parts, chained unwind information,
+`S_SEPCODE`, ARM64 fragments); x86; FH4 continuations given as
+addresses; running ARM64 programs.
 
 ## Decided (2026-12-10)
 

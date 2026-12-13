@@ -1050,6 +1050,7 @@ pub fn types(
         last_pdb,
         copied,
         false,
+        r.config.turbonop.incremental,
         ilk,
         &r.header_hashes,
         &crate::repro::ServerLookup {
@@ -1078,7 +1079,8 @@ type HeaderHashes = (Vec<(u128, u8)>, bool);
 
 /// [`types`], of the files `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`; type
-/// servers looked for as `lookup` says.
+/// servers looked for as `lookup` says; `hashes_kept`: whether the merge's
+/// records' hashes are wanted (an incremental link's, for the next).
 #[allow(clippy::too_many_arguments)]
 pub fn types_of(
     all: &[&crate::resolve::File],
@@ -1086,6 +1088,7 @@ pub fn types_of(
     last_pdb: Option<&Path>,
     copied: &[bool],
     servers_kept: bool,
+    hashes_kept: bool,
     ilk: Option<&Arc<Ilk>>,
     ahead: &crate::warm::HeaderHashes,
     lookup: &crate::repro::ServerLookup<'_>,
@@ -1607,7 +1610,7 @@ pub fn types_of(
         }
     }
     lap("type sources");
-    let prepared = merge::prepare_inputs(sources, hashing);
+    let prepared = merge::prepare_inputs_keeping(sources, hashing, hashes_kept);
     lap("types numbered");
     TypeWork {
         types,
@@ -3909,6 +3912,7 @@ pub fn build_patch(
         timing,
         Some(pdb_path),
         &copied,
+        true,
         true,
         Some(ilk),
         &crate::warm::HeaderHashes::default(),

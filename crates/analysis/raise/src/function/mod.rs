@@ -48,7 +48,7 @@ use crate::module::Module;
 
 pub use lower::{Lowered, item_offsets};
 pub use raise::raise;
-pub use rebuild::{KeepReason, Kept};
+pub use rebuild::{KeepReason, Kept, ProcedureMap};
 pub use shuffle::{shuffle, shuffle_placed};
 
 /// A module raised to functions of blocks: its code sections' items, cut

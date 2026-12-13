@@ -78,6 +78,10 @@ pub enum KeepReason {
     LeavesFunction,
     /// Chained unwind information: a function in parts (step 8.5b).
     Chained,
+    /// A procedure over several functions: the padding between them has
+    /// less room than it had, a function that didn't move changed length,
+    /// or the code after the last isn't where it was.
+    Padding,
     /// ARM64 packed unwind data for a fragment (flag 2).
     Fragment,
     /// The unwind information doesn't decode, or doesn't encode moved.
@@ -113,6 +117,10 @@ impl fmt::Display for KeepReason {
                 f.write_str("a jump added at its end would leave the function")
             }
             KeepReason::Chained => f.write_str("chained unwind information"),
+            KeepReason::Padding => f.write_str(
+                "its procedure covers several functions, and the bytes between or after them \
+                 don't fit",
+            ),
             KeepReason::Fragment => f.write_str("packed unwind data of a fragment"),
             KeepReason::Unwind(e) => write!(f, "its unwind information: {e}"),
             KeepReason::Handler => f.write_str("an exception handler whose data isn't known"),
@@ -385,6 +393,7 @@ struct Span {
     old_start: u32,
     old_len: u32,
     new_start: u32,
+    new_len: u32,
 }
 
 /// The handlers whose data is known.
@@ -623,19 +632,22 @@ impl<'data> FunctionModule<'data> {
             let Some(&end) = o.items.get(last) else {
                 continue;
             };
-            let new_start = match new.code.get(s as usize) {
-                Some(Some(n)) => index
-                    .get(function.items.start)
-                    .and_then(|&j| n.items.get(j))
-                    .copied(),
+            let new_span = match new.code.get(s as usize) {
+                Some(Some(n)) => {
+                    let at = |k: usize| index.get(k).and_then(|&j| n.items.get(j)).copied();
+                    at(function.items.start)
+                        .zip(at(last))
+                        .and_then(|(start, end)| Some((start, end.checked_sub(start)?)))
+                }
                 // (Its section is unchanged.)
-                _ => Some(first),
+                _ => Some((first, end - first)),
             };
-            if let Some(new_start) = new_start {
+            if let Some((new_start, new_len)) = new_span {
                 spans[f] = Some(Span {
                     old_start: first,
                     old_len: end - first,
                     new_start,
+                    new_len,
                 });
             }
         }
@@ -688,11 +700,13 @@ impl<'data> FunctionModule<'data> {
         }
         r.fh3_tables(module);
         let mut widenings = Vec::new();
-        r.debug(module, &mut widenings);
+        let mut procedures = Vec::new();
+        r.debug(module, &mut widenings, &mut procedures);
         if !r.failures.is_empty() {
             return Err(r.failures);
         }
         lowered.widenings = widenings;
+        lowered.procedures = procedures;
         Ok(())
     }
 
@@ -1663,27 +1677,51 @@ impl Rebuild<'_, '_> {
         Ok(())
     }
 
-    /// Every `.debug$S` section with a moved function's records, rebuilt.
-    fn debug(&mut self, module: &mut Module<'_>, widenings: &mut Vec<(usize, Widening)>) {
-        // Each section's moved functions: procedure and lines offsets.
-        let mut by_section: BTreeMap<u32, Vec<(usize, u32, Option<u32>)>> = BTreeMap::new();
-        for &f in self.moved {
-            if self.failures.iter().any(|x| x.0 == f) {
-                continue;
+    /// Every `.debug$S` section with a moved function's records, rebuilt;
+    /// the joined maps of procedures over several functions in
+    /// `procedures`.
+    fn debug(
+        &mut self,
+        module: &mut Module<'_>,
+        widenings: &mut Vec<(usize, Widening)>,
+        procedures: &mut Vec<ProcedureMap>,
+    ) {
+        // Each code section's functions, by old start.
+        let mut by_code: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
+        for (g, function) in self.functions.iter().enumerate() {
+            if let Some(span) = self.spans[g] {
+                by_code
+                    .entry(function.section.0)
+                    .or_default()
+                    .push((span.old_start, g));
             }
-            let debug = &self.functions[f].debug;
+        }
+        for v in by_code.values_mut() {
+            v.sort_unstable();
+        }
+        // Each section's procedures with a moved function's code.
+        let mut by_section: BTreeMap<u32, Vec<DebugProcedure>> = BTreeMap::new();
+        for (f, function) in self.functions.iter().enumerate() {
+            let debug = &function.debug;
             let mut lines: Vec<_> = debug.lines.clone();
             for p in &debug.procedures {
                 let l = lines
                     .iter()
                     .position(|l| l.section == p.section)
                     .map(|k| lines.remove(k).start);
-                by_section
-                    .entry(p.section.0)
-                    .or_default()
-                    .push((f, p.start, l));
+                let functions = self.covered(f, p.section.0, p.start, &by_code);
+                if functions.iter().any(|&g| self.is_moved(g)) {
+                    by_section
+                        .entry(p.section.0)
+                        .or_default()
+                        .push(DebugProcedure {
+                            procedure: p.start,
+                            lines: l,
+                            functions,
+                        });
+                }
             }
-            if !lines.is_empty() {
+            if self.is_moved(f) && !lines.is_empty() {
                 self.failures.push((
                     f,
                     KeepReason::Debug(turbonop_codeview::rebuild::Error::NotFound {
@@ -1693,37 +1731,174 @@ impl Rebuild<'_, '_> {
             }
         }
         let inlinee_files = self.inlinee_files();
-        for (section, functions) in by_section {
-            let functions: Vec<_> = functions
+        for (section, all) in by_section {
+            // (One that failed is in its old order next time.)
+            let jobs: Vec<_> = all
                 .into_iter()
-                .filter(|x| !self.failures.iter().any(|y| y.0 == x.0))
+                .filter(|x| {
+                    !x.functions
+                        .iter()
+                        .any(|&g| self.failures.iter().any(|y| y.0 == g))
+                })
                 .collect();
-            if functions.is_empty() {
+            if jobs.is_empty() {
                 continue;
             }
-            match self.debug_section(section, &functions, &inlinee_files, module) {
-                Ok(w) => widenings.extend(w),
+            match self.debug_section(section, &jobs, &inlinee_files, module) {
+                Ok((w, p)) => {
+                    widenings.extend(w);
+                    procedures.extend(p);
+                }
                 Err(reason) => {
                     // Which fail alone.
                     let mut alone = false;
-                    for x in &functions {
+                    for x in &jobs {
                         if let Err(r) = self.debug_section(
                             section,
                             core::slice::from_ref(x),
                             &inlinee_files,
                             &mut module.clone(),
                         ) {
-                            self.failures.push((x.0, r));
+                            self.fail_procedure(x, &r);
                             alone = true;
                         }
                     }
                     if !alone {
-                        for x in &functions {
-                            self.failures.push((x.0, reason.clone()));
+                        for x in &jobs {
+                            self.fail_procedure(x, &reason);
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// The moved functions of a procedure whose records can't be rebuilt.
+    fn fail_procedure(&mut self, procedure: &DebugProcedure, reason: &KeepReason) {
+        for &g in &procedure.functions {
+            if self.is_moved(g) {
+                self.failures.push((g, reason.clone()));
+            }
+        }
+    }
+
+    /// The functions whose code the procedure at `procedure` in `.debug$S`
+    /// section `section`, function `f`'s, covers: `f`, and after it, in
+    /// order, the others in its length (a parent's funclets, as LLVM
+    /// writes them).
+    fn covered(
+        &self,
+        f: usize,
+        section: u32,
+        procedure: u32,
+        by_code: &BTreeMap<u32, Vec<(u32, usize)>>,
+    ) -> Vec<usize> {
+        let mut out = vec![f];
+        let (Some(span), Some(length)) = (
+            self.spans[f],
+            self.bytes
+                .get(&section)
+                .and_then(|b| word(b, procedure + 16)),
+        ) else {
+            return out;
+        };
+        let end = span.old_start.saturating_add(length);
+        if let Some(functions) = by_code.get(&self.functions[f].section.0) {
+            let from = functions.partition_point(|&(start, _)| start <= span.old_start);
+            out.extend(
+                functions[from..]
+                    .iter()
+                    .take_while(|&&(start, _)| start < end)
+                    .map(|&(_, g)| g),
+            );
+        }
+        out
+    }
+
+    /// The code map of a procedure over several functions (`functions`,
+    /// by old start, the first its own), `length` old bytes: theirs, and
+    /// the padding between them where the new padding has room for it.
+    fn joined(&self, functions: &[usize], length: u32) -> Result<CodeMap, KeepReason> {
+        let padding = KeepReason::Padding;
+        let base = functions
+            .first()
+            .and_then(|&f| self.spans[f])
+            .ok_or(padding.clone())?;
+        let mut pieces: Vec<CodePiece> = Vec::new();
+        let (mut old_at, mut new_at) = (0u32, 0u32);
+        for &g in functions {
+            let span = self.spans[g].ok_or(padding.clone())?;
+            let old_offset = span.old_start - base.old_start;
+            let new_offset = span
+                .new_start
+                .checked_sub(base.new_start)
+                .ok_or(padding.clone())?;
+            let (Some(old_gap), Some(new_gap)) = (
+                old_offset.checked_sub(old_at),
+                new_offset.checked_sub(new_at),
+            ) else {
+                return Err(padding);
+            };
+            if old_gap > 0 {
+                if new_gap < old_gap {
+                    return Err(padding);
+                }
+                pieces.push(CodePiece {
+                    old_start: old_at,
+                    new_start: new_at,
+                    len: old_gap,
+                });
+            }
+            let map = match &self.maps[g] {
+                Some(m) => m.clone(),
+                None if span.new_len == span.old_len => CodeMap::identity(span.old_len),
+                None => return Err(padding),
+            };
+            pieces.extend(map.pieces().iter().map(|p| CodePiece {
+                old_start: p.old_start + old_offset,
+                new_start: p.new_start + new_offset,
+                len: p.len,
+            }));
+            old_at = old_offset + map.old_len();
+            new_at = new_offset + map.new_len();
+        }
+        // Code after the last function that is in none (MSVC's ARM64
+        // fragments can end before their `ret`): where it was, after the
+        // last function, if the same bytes are there.
+        if length > old_at {
+            let tail = length - old_at;
+            let section = self.functions[functions[0]].section.0 as usize;
+            let (Some(Some(o)), Some(Some(n))) =
+                (self.old.code.get(section), self.new.code.get(section))
+            else {
+                return Err(padding);
+            };
+            let (old_from, new_from) = (
+                (base.old_start + old_at) as usize,
+                (base.new_start + new_at) as usize,
+            );
+            let (Some(old_tail), Some(new_tail)) = (
+                o.bytes.get(old_from..old_from + tail as usize),
+                n.bytes.get(new_from..new_from + tail as usize),
+            ) else {
+                return Err(padding);
+            };
+            if old_tail != new_tail {
+                return Err(padding);
+            }
+            pieces.push(CodePiece {
+                old_start: old_at,
+                new_start: new_at,
+                len: tail,
+            });
+            old_at = length;
+            new_at += tail;
+        }
+        let map = CodeMap::new(old_at, new_at, pieces).map_err(KeepReason::CodeMap)?;
+        if length < old_at {
+            clipped(&map, length).ok_or(padding)
+        } else {
+            Ok(map)
         }
     }
 
@@ -1754,15 +1929,16 @@ impl Rebuild<'_, '_> {
         out
     }
 
-    /// `.debug$S` section `section` rebuilt for `functions` (each: the
-    /// function, its procedure's offset, its lines' offset).
+    /// `.debug$S` section `section` rebuilt for `procedures`; the lexical
+    /// blocks widened, and the joined maps of procedures over several
+    /// functions.
     fn debug_section(
         &self,
         section: u32,
-        functions: &[(usize, u32, Option<u32>)],
+        procedures: &[DebugProcedure],
         inlinee_files: &BTreeMap<u32, u32>,
         module: &mut Module<'_>,
-    ) -> Result<Vec<(usize, Widening)>, KeepReason> {
+    ) -> Result<DebugRebuilt, KeepReason> {
         let unsupported =
             |at| KeepReason::Debug(turbonop_codeview::rebuild::Error::NotFound { at });
         let old = data_of(self.old_module, SectionId(section)).ok_or(unsupported(0))?;
@@ -1773,10 +1949,13 @@ impl Rebuild<'_, '_> {
         // The fields in each function's code: relocated against its
         // procedure's symbol.
         let mut in_code: BTreeSet<u32> = BTreeSet::new();
-        let mut moved = Vec::with_capacity(functions.len());
-        let mut maps = Vec::with_capacity(functions.len());
-        let mut functions_moved = Vec::with_capacity(functions.len());
-        for &(f, procedure, lines) in functions {
+        let mut moved = Vec::with_capacity(procedures.len());
+        let mut maps = Vec::with_capacity(procedures.len());
+        let mut functions_moved = Vec::with_capacity(procedures.len());
+        let mut joined = Vec::new();
+        for x in procedures {
+            let (procedure, lines) = (x.procedure, x.lines);
+            let f = x.functions[0];
             let range = self.functions[f]
                 .debug
                 .procedures
@@ -1793,15 +1972,25 @@ impl Rebuild<'_, '_> {
                     in_code.insert(r.offset + range.start);
                 }
             }
-            let map = self.maps[f].as_ref().ok_or(unsupported(procedure))?;
-            // A procedure shorter than the function (padding after it, in
-            // the function's last block): its code alone.
             let length = word(bytes, procedure + 16).ok_or(unsupported(procedure))?;
-            maps.push(if length < map.old_len() {
-                clipped(map, length).ok_or(unsupported(procedure))?
+            let own = self.maps[f].as_ref().map_or(0, CodeMap::old_len);
+            if x.functions.len() > 1 || length > own {
+                let map = self.joined(&x.functions, length)?;
+                joined.push(ProcedureMap {
+                    functions: x.functions.clone(),
+                    map: map.clone(),
+                });
+                maps.push(map);
             } else {
-                map.clone()
-            });
+                let map = self.maps[f].as_ref().ok_or(unsupported(procedure))?;
+                // A procedure shorter than the function (padding after
+                // it, in the function's last block): its code alone.
+                maps.push(if length < map.old_len() {
+                    clipped(map, length).ok_or(unsupported(procedure))?
+                } else {
+                    map.clone()
+                });
+            }
             functions_moved.push((procedure, lines));
         }
         for (&(procedure, lines), map) in functions_moved.iter().zip(&maps) {
@@ -1880,13 +2069,18 @@ impl Rebuild<'_, '_> {
         };
         d.bytes = new_bytes;
         d.references = references;
-        let by_procedure: BTreeMap<u32, usize> =
-            functions.iter().map(|&(f, p, _)| (p, f)).collect();
-        Ok(rebuilt
-            .widenings
-            .into_iter()
-            .filter_map(|(p, w)| by_procedure.get(&p).map(|&f| (f, w)))
-            .collect())
+        let by_procedure: BTreeMap<u32, usize> = procedures
+            .iter()
+            .map(|x| (x.procedure, x.functions[0]))
+            .collect();
+        Ok((
+            rebuilt
+                .widenings
+                .into_iter()
+                .filter_map(|(p, w)| by_procedure.get(&p).map(|&f| (f, w)))
+                .collect(),
+            joined,
+        ))
     }
 }
 
@@ -1952,6 +2146,33 @@ fn new_xdata(section: SectionId, module: &mut Module<'_>) -> Option<(SectionId, 
         module.groups[g].sections.push(id);
     }
     Some((id, symbol, 0))
+}
+
+/// What rebuilding a `.debug$S` section gives: the lexical blocks widened
+/// (by function), and the joined maps of procedures over several
+/// functions.
+type DebugRebuilt = (Vec<(usize, Widening)>, Vec<ProcedureMap>);
+
+/// A procedure in a `.debug$S` section with a moved function's code.
+struct DebugProcedure {
+    /// Its record's offset.
+    procedure: u32,
+    /// Its lines' subsection's offset.
+    lines: Option<u32>,
+    /// The functions whose code it covers, by old start; the first's
+    /// debug information names it.
+    functions: Vec<usize>,
+}
+
+/// A procedure whose code is several functions' (a parent and its
+/// funclets, as LLVM writes them), and its code map, joined from theirs.
+#[derive(Clone, Debug)]
+pub struct ProcedureMap {
+    /// The functions, by old start; the first's debug information names
+    /// the procedure.
+    pub functions: Vec<usize>,
+    /// From the first function's old start to the new one's.
+    pub map: CodeMap,
 }
 
 /// One function's run of entries in an FH3 IP-to-state map.

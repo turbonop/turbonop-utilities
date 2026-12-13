@@ -13,7 +13,7 @@ use turbonop_isa_code::{AnyCode, Code, Item};
 
 use turbonop_codeview::rebuild::{CodeMap, Widening};
 
-use super::rebuild::Kept;
+use super::rebuild::{Kept, ProcedureMap};
 use super::{Function, FunctionModule, Piece, ReferenceLocation};
 use crate::error::LowerError;
 use crate::module::{Contents, Definition, Module};
@@ -36,6 +36,9 @@ pub struct Lowered<'data> {
     /// From [`FunctionModule::lower_with_metadata`]: the lexical blocks
     /// widened (`S_BLOCK32` holds one range), by function.
     pub widenings: Vec<(usize, Widening)>,
+    /// From [`FunctionModule::lower_with_metadata`]: the procedures over
+    /// several functions with a moved one, and their joined maps.
+    pub procedures: Vec<ProcedureMap>,
 }
 
 impl<'data> FunctionModule<'data> {
@@ -157,6 +160,7 @@ impl<'data> FunctionModule<'data> {
             maps: Vec::new(),
             kept: Vec::new(),
             widenings: Vec::new(),
+            procedures: Vec::new(),
         })
     }
 

@@ -110,18 +110,28 @@ pub fn object(data: &[u8], seed: u64) -> Shuffled {
     if seed == 0 && bytes != data {
         return skipped("in its order, isn't the same bytes".to_string());
     }
+    // (Its procedure's name, if it has one: its first symbol may be its
+    // section's.)
     let name = |f: usize| {
-        fm.functions[f].symbols.first().map_or_else(
-            || format!("function {f}"),
-            |s| String::from_utf8_lossy(&fm.module.symbols[s.0 as usize].name).into_owned(),
-        )
+        let function = &fm.functions[f];
+        function
+            .debug
+            .procedures
+            .first()
+            .and_then(|p| procedure_name(&fm.module, p.section, p.start))
+            .or_else(|| {
+                function.symbols.first().map(|s| {
+                    String::from_utf8_lossy(&fm.module.symbols[s.0 as usize].name).into_owned()
+                })
+            })
+            .unwrap_or_else(|| format!("function {f}"))
     };
     let kept = lowered
         .kept
         .iter()
         .map(|k| (name(k.function), k.reason.to_string()))
         .collect();
-    let moves = moves(&fm, &lowered.maps, &name);
+    let moves = moves(&fm, &lowered.maps, &lowered.procedures, &name);
     Shuffled {
         bytes: Some(bytes),
         skipped: None,
@@ -137,6 +147,7 @@ pub fn object(data: &[u8], seed: u64) -> Shuffled {
 fn moves(
     fm: &FunctionModule<'_>,
     maps: &[Option<turbonop_codeview::rebuild::CodeMap>],
+    procedures: &[function::ProcedureMap],
     name: &dyn Fn(usize) -> String,
 ) -> Vec<Move> {
     let Some(isa) = fm.module.isa.as_ref() else {
@@ -174,8 +185,16 @@ fn moves(
             *n += 1;
             *n - 1
         };
-        let Some(Some(map)) = maps.get(f) else {
-            continue;
+        // A procedure over several functions (a parent and its funclets)
+        // is one move, under its first function.
+        let joined = procedures.iter().find(|p| p.functions.contains(&f));
+        let (map, functions) = match joined {
+            Some(p) if p.functions[0] == f => (&p.map, &p.functions[..]),
+            Some(_) => continue,
+            None => match maps.get(f) {
+                Some(Some(map)) => (map, core::slice::from_ref(&f)),
+                _ => continue,
+            },
         };
         let Some(Some((offsets, instructions))) = layouts.get(function.section.0 as usize) else {
             continue;
@@ -194,9 +213,9 @@ fn moves(
                 .iter()
                 .map(|p| (p.old_start, p.new_start, p.len))
                 .collect(),
-            instructions: function
-                .items
-                .clone()
+            instructions: functions
+                .iter()
+                .flat_map(|&g| fm.functions[g].items.clone())
                 .filter(|&k| instructions.get(k).copied().unwrap_or(false))
                 .filter_map(|k| {
                     offsets

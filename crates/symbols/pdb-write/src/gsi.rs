@@ -836,9 +836,10 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
     // in one part).
     use std::hash::BuildHasher;
     let state = turbonop_hash::State::default();
-    let shard_of: Vec<Option<usize>> = turbonop_par::map(&globals, 4096, |g| {
-        deduplicated(g)
-            .then(|| usize::try_from(state.hash_one(*g) % DEDUP_SHARDS as u64).unwrap_or(0))
+    // (Each one's hash kept: its part's table finds its copies by it, not
+    // hashing the record again.)
+    let hashes: Vec<Option<u64>> = turbonop_par::map(&globals, 4096, |g| {
+        deduplicated(g).then(|| state.hash_one(*g))
     });
     // (Each part's records, in order: gathered by stretches at once, each
     // stretch's by part, then each part's stretches in order.)
@@ -847,24 +848,29 @@ pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
         turbonop_par::map_range(globals.len().div_ceil(STRETCH), 1, |c| {
             let mut parts = vec![Vec::new(); DEDUP_SHARDS];
             let end = ((c + 1) * STRETCH).min(globals.len());
-            for (i, k) in shard_of.iter().enumerate().take(end).skip(c * STRETCH) {
-                if let Some(k) = k {
-                    parts[*k].push(crate::n32(i));
+            for (i, h) in hashes.iter().enumerate().take(end).skip(c * STRETCH) {
+                if let Some(h) = h {
+                    // (By its high bits: a table's buckets are by its low.)
+                    let k = usize::try_from((h >> 32) % DEDUP_SHARDS as u64).unwrap_or(0);
+                    parts[k].push(crate::n32(i));
                 }
             }
             parts
         });
     // (Each copy, and the first of its record.)
     let copies: Vec<Vec<(usize, usize)>> = turbonop_par::map_range(DEDUP_SHARDS, 1, |k| {
-        let mut seen: turbonop_hash::Map<&[u8], usize> = turbonop_hash::Map::default();
+        // (Its records by the hashes found above; room for them all.)
+        let hash = |i: u32| hashes[i as usize].unwrap_or(0);
+        let n: usize = stretches.iter().map(|parts| parts[k].len()).sum();
+        let mut seen: hashbrown::HashTable<u32> = hashbrown::HashTable::with_capacity(n);
         let mut copies = Vec::new();
-        for i in stretches.iter().flat_map(|parts| &parts[k]) {
-            let i = *i as usize;
-            match seen.entry(globals[i]) {
-                std::collections::hash_map::Entry::Occupied(first) => {
-                    copies.push((i, *first.get()));
+        for &i in stretches.iter().flat_map(|parts| &parts[k]) {
+            let record = globals[i as usize];
+            match seen.entry(hash(i), |&j| globals[j as usize] == record, |&j| hash(j)) {
+                hashbrown::hash_table::Entry::Occupied(first) => {
+                    copies.push((i as usize, *first.get() as usize));
                 }
-                std::collections::hash_map::Entry::Vacant(v) => {
+                hashbrown::hash_table::Entry::Vacant(v) => {
                     v.insert(i);
                 }
             }

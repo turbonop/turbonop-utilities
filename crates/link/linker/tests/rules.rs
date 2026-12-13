@@ -9256,3 +9256,430 @@ fn an_export_object_of_many_relocations_counts_them() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Links `words` in `dir`: the codes of what it says, errors and warnings,
+/// in order, and the image if one was made.
+fn said(dir: &Path, words: &[&str]) -> (Vec<u32>, Option<Vec<u8>>) {
+    let (image, mut warnings) = run_with_warnings(dir, words);
+    // (Not "Creating library ...".)
+    warnings.retain(|&code| code != turbonop_linker::resolve::LinkError::NOTE);
+    match image {
+        Ok(image) => (warnings, Some(image)),
+        Err(errors) => (warnings.into_iter().chain(errors).collect(), None),
+    }
+}
+
+/// Writes `objects` in `dir`.
+fn write_all(dir: &Path, objects: &[(&str, Vec<u8>)]) {
+    for (name, bytes) in objects {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+}
+
+/// Where each of the code's first `n` references (`lea rax, [x]`) goes.
+fn references(image: &[u8], n: usize) -> Vec<u32> {
+    let rva = text_rva(image);
+    let code = at_rva(image, rva, 7 * n);
+    (0..n).map(|i| rel32(code, rva, 7 * i + 3)).collect()
+}
+
+/// Where the code starts.
+fn text_rva(image: &[u8]) -> u32 {
+    sections(image)
+        .into_iter()
+        .find(|s| s.0 == ".text")
+        .expect("code")
+        .2
+}
+
+/// Code that takes the address of each of `names`, named `start`.
+fn taking(names: &[&'static str]) -> Vec<u8> {
+    let mut text = Vec::new();
+    let mut relocations = Vec::new();
+    for i in 0..names.len() {
+        relocations.push((n32(text.len()) + 3, n32(i), 4));
+        text.extend_from_slice(&[0x48, 0x8D, 0x05, 0, 0, 0, 0]);
+    }
+    text.push(0xC3);
+    let syms: Vec<Sym> = names
+        .iter()
+        .map(|&n| Sym(n, 0))
+        .chain([Sym("start", 1)])
+        .collect();
+    object(&text, &relocations, &syms)
+}
+
+/// A COMDAT of `fill`, led by `a`, with `others` in it (4 bytes on).
+fn comdat_of(selection: u8, size: usize, fill: u8, others: &[&'static str]) -> Vec<u8> {
+    let section = Section {
+        name: ".rdata$a",
+        characteristics: 0x4030_0040,
+        data: vec![fill; size],
+        relocations: Vec::new(),
+        comdat: Some((selection, 0)),
+    };
+    let symbols: Vec<Symbol> = [Symbol("a", 0, 1, 0, 2)]
+        .into_iter()
+        .chain(others.iter().map(|&n| Symbol(n, 4, 1, 0, 2)))
+        .collect();
+    coff(&[section], &symbols)
+}
+
+const START: [&str; 3] = ["/NODEFAULTLIB", "/ENTRY:start", "/SUBSYSTEM:CONSOLE"];
+
+/// Links `inputs` with [`START`].
+fn started(dir: &Path, inputs: &[&str]) -> (Vec<u32>, Option<Vec<u8>>) {
+    said(dir, &[&START[..], inputs].concat())
+}
+
+/// Copies of a COMDAT as link.exe 14.52 takes them: the earlier one's
+/// selection decides, and its other symbols are definitions in each copy.
+#[test]
+fn copies_of_a_comdat_are_link_exes() {
+    let dir = scratch("comdat-copies");
+    write_all(
+        &dir,
+        &[
+            ("a.obj", taking(&["a"])),
+            ("ab.obj", taking(&["a", "b"])),
+            ("any.obj", comdat_of(2, 8, 1, &[])),
+            ("anyb.obj", comdat_of(2, 8, 2, &["b"])),
+            ("anyb2.obj", comdat_of(2, 8, 3, &["b"])),
+            ("largest.obj", comdat_of(6, 4, 4, &[])),
+            ("nodup.obj", comdat_of(1, 8, 5, &[])),
+            ("newest.obj", comdat_of(7, 8, 6, &[])),
+            ("newest2.obj", comdat_of(7, 8, 7, &[])),
+        ],
+    );
+    // LARGEST after ANY replaces it, though smaller.
+    let (codes, image) = started(&dir, &["a.obj", "any.obj", "largest.obj"]);
+    assert_eq!(codes, []);
+    let image = image.expect("links");
+    assert_eq!(at_rva(&image, references(&image, 1)[0], 4), [4; 4]);
+    // Another selection is a duplicate; two NEWESTs are invalid.
+    assert_eq!(
+        started(&dir, &["a.obj", "any.obj", "nodup.obj"]).0,
+        [2005, 1169]
+    );
+    assert_eq!(
+        started(&dir, &["a.obj", "newest.obj", "newest2.obj"]).0,
+        [1163]
+    );
+    assert_eq!(started(&dir, &["a.obj", "newest.obj"]).0, []);
+    // Another symbol of two copies is a duplicate; of only the one dropped,
+    // defined, at the image's base.
+    assert_eq!(
+        started(&dir, &["ab.obj", "anyb.obj", "anyb2.obj"]).0,
+        [2005, 1169]
+    );
+    let (codes, image) = started(&dir, &["ab.obj", "any.obj", "anyb.obj"]);
+    assert_eq!(codes, []);
+    let image = image.expect("links");
+    let [a, b] = references(&image, 2)[..] else {
+        unreachable!()
+    };
+    assert_eq!(at_rva(&image, a, 8), [1; 8]);
+    assert_eq!(b, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A symbol of a section associated with a COMDAT dropped: a definition, at
+/// the image's base, and the section isn't in the image.
+#[test]
+fn symbols_associated_with_a_dropped_comdat_are_the_image_base() {
+    let dir = scratch("dropped-associate");
+    let pair = |fill: u8, b: bool| {
+        let data = |name, selection| Section {
+            name,
+            characteristics: 0x4030_0040,
+            data: vec![fill; 8],
+            relocations: Vec::new(),
+            comdat: Some(selection),
+        };
+        let mut symbols = vec![Symbol("a", 0, 1, 0, 2)];
+        if b {
+            symbols.push(Symbol("b", 0, 2, 0, 2));
+        }
+        coff(
+            &[data(".rdata$a", (2, 0)), data(".rdata$b", (5, 1))],
+            &symbols,
+        )
+    };
+    write_all(
+        &dir,
+        &[
+            ("ab.obj", taking(&["a", "b"])),
+            ("one.obj", pair(1, false)),
+            ("two.obj", pair(2, true)),
+            ("three.obj", pair(3, true)),
+        ],
+    );
+    let (codes, image) = started(&dir, &["ab.obj", "one.obj", "two.obj"]);
+    assert_eq!(codes, []);
+    let image = image.expect("links");
+    assert_eq!(references(&image, 2)[1], 0);
+    assert!(!image.windows(8).any(|w| w == [2; 8]));
+    assert_eq!(
+        started(&dir, &["ab.obj", "two.obj", "three.obj"]).0,
+        [2005, 1169]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What link.exe 14.52 won't read as an object: a COMDAT section nothing
+/// names (LNK1143), a machine it doesn't know (LNK1136; 32-bit Arm's too),
+/// and ARM64EC's without `/MACHINE` (LNK1392).
+#[test]
+fn objects_link_exe_refuses_are_refused() {
+    let dir = scratch("refused-objects");
+    let unnamed = coff(
+        &[Section {
+            name: ".rdata$a",
+            characteristics: 0x4030_0040,
+            data: vec![1; 8],
+            relocations: Vec::new(),
+            comdat: Some((2, 0)),
+        }],
+        &[],
+    );
+    let mut undefined = object(&[0xC3], &[], &[Sym("f", 1)]);
+    // (Its one section made a COMDAT, with no definition.)
+    let characteristics = 20 + 36;
+    undefined[characteristics + 1] |= 0x10;
+    write_all(
+        &dir,
+        &[
+            ("s.obj", taking(&[])),
+            ("unnamed.obj", unnamed),
+            ("undefined.obj", undefined),
+        ],
+    );
+    assert_eq!(started(&dir, &["s.obj", "unnamed.obj"]).0, [1143]);
+    assert_eq!(started(&dir, &["s.obj", "undefined.obj"]).0, [1143]);
+    for (machine, code) in [
+        (0x0166u16, 1136),
+        (0x01C4, 1136),
+        (0x0200, 1136),
+        (0x9041, 1136),
+        (0xA641, 1392),
+        (0x0EBC, 0),
+    ] {
+        let mut o = taking(&[]);
+        o[..2].copy_from_slice(&machine.to_le_bytes());
+        let name = format!("m{machine:x}.obj");
+        std::fs::write(dir.join(&name), o).unwrap();
+        assert_eq!(started(&dir, &[&name]).0, [code], "{machine:#x}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/ENTRY:f` and `/EXPORT:f` found as `?f@@YAXXZ`, and an object that refers
+/// to a plain `f` nothing defines: with `/ENTRY` the image's base, with
+/// `/EXPORT` unresolved, as link.exe 14.52 has them.
+#[test]
+fn a_name_found_decorated_is_still_the_objects_own() {
+    let dir = scratch("found-decorated");
+    let o = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("?f@@YAXXZ", 1), Sym("f", 0)],
+    );
+    write_all(&dir, &[("f.obj", o), ("s.obj", taking(&[]))]);
+    let image = run(
+        &dir,
+        &["/NODEFAULTLIB", "/ENTRY:f", "/SUBSYSTEM:CONSOLE", "f.obj"],
+    )
+    .expect("links");
+    let text = text_rva(&image);
+    assert_eq!(rel32(at_rva(&image, text, 6), text, 1), 0);
+    for order in [["f.obj", "s.obj"], ["s.obj", "f.obj"]] {
+        let words = [&["/DLL", "/EXPORT:f"][..], &order].concat();
+        assert_eq!(started(&dir, &words).0, [2019, 1120]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An import beside another definition: a duplicate where an object or an
+/// absolute symbol has the name, over a common and an `/ALTERNATENAME`'s
+/// alias, as in link.exe 14.52. And a `/WHOLEARCHIVE` library's imports are
+/// loaded only if something refers to them.
+#[test]
+fn an_import_beside_a_definition_is_link_exes() {
+    let dir = scratch("import-beside");
+    let typed = |section, value| {
+        object_typed(
+            &[0xC3],
+            &[],
+            &[Typed {
+                name: "f",
+                section,
+                value,
+                ty: 0,
+                class: 2,
+            }],
+        )
+    };
+    write_all(
+        &dir,
+        &[
+            ("imp.obj", taking(&["__imp_f"])),
+            ("both.obj", taking(&["f", "__imp_f"])),
+            ("f.obj", taking(&["f"])),
+            ("defines.obj", typed(1, 0)),
+            ("common.obj", typed(0, 32)),
+            ("absolute.obj", typed(-1, 0x1234)),
+            (
+                "d.lib",
+                archive(&[("d.dll", import("d.dll", "f", 0), &["f", "__imp_f"])]),
+            ),
+        ],
+    );
+    assert_eq!(
+        started(&dir, &["imp.obj", "defines.obj", "d.lib"]).0,
+        [2005, 1169]
+    );
+    assert_eq!(
+        started(&dir, &["imp.obj", "absolute.obj", "d.lib"]).0,
+        [2005, 1169]
+    );
+    let (codes, image) = started(&dir, &["both.obj", "common.obj", "d.lib"]);
+    assert_eq!(codes, []);
+    let image = image.expect("links");
+    // (The import's thunk: `jmp [...]`.)
+    assert_eq!(at_rva(&image, references(&image, 2)[0], 2), [0xFF, 0x25]);
+    assert_eq!(
+        started(
+            &dir,
+            &["f.obj", "defines.obj", "/WHOLEARCHIVE:d.lib", "d.lib"]
+        )
+        .0,
+        []
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Weak externals and `/ALTERNATENAME`s that lead back to themselves are
+/// unresolved, and `/FORCE` links them to the image's base.
+#[test]
+fn aliases_in_a_circle_are_unresolved() {
+    let dir = scratch("alias-circle");
+    let directives = Section {
+        name: ".drectve",
+        characteristics: 0x0010_0A00,
+        data: b"/ALTERNATENAME:a=b /ALTERNATENAME:b=a ".to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let o = coff(
+        &[
+            code(&[0x48, 0x8D, 0x05, 0, 0, 0, 0, 0xC3], &[(3, 4, 4)], false),
+            directives,
+        ],
+        &[Symbol("a", 0, 0, 0, 2), Symbol("start", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), o).unwrap();
+    assert_eq!(started(&dir, &["a.obj"]).0, [2019, 1120]);
+    let (_, image) = started(&dir, &["a.obj", "/FORCE"]);
+    assert_eq!(references(&image.expect("links"), 1), [0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One object named twice, once as it is and once as `/LIBPATH` finds it.
+#[test]
+fn an_object_found_twice_is_taken_once() {
+    let dir = scratch("found-twice");
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    write_all(
+        &dir,
+        &[("s.obj", taking(&[])), ("sub/unlike.obj", defining("x"))],
+    );
+    let libpath = format!("/LIBPATH:{}", dir.join("sub").display());
+    let argv = [
+        "/NODEFAULTLIB".to_owned(),
+        "/ENTRY:start".to_owned(),
+        "/SUBSYSTEM:CONSOLE".to_owned(),
+        libpath,
+        input(&dir, "s.obj"),
+        input(&dir, "sub/unlike.obj"),
+        "unlike.obj".to_owned(),
+    ];
+    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+    let mut config = config::parse(&words, &mut Vec::new());
+    config.out = Some(dir.join("out.img"));
+    let codes: Vec<u32> = link::link(config)
+        .diagnostics
+        .iter()
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(codes, [4042]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The entry point link.exe 14.52 asks for, by the subsystem and what the
+/// objects define.
+#[test]
+fn the_entry_point_is_link_exes() {
+    let dir = scratch("entry-points");
+    write_all(
+        &dir,
+        &[
+            ("main.obj", defining("main")),
+            ("wmain.obj", defining("wmain")),
+            ("WinMain.obj", defining("WinMain")),
+            ("wWinMain.obj", defining("wWinMain")),
+        ],
+    );
+    // (The entry point each defines: unresolved unless it's the one.)
+    for entry in [
+        "mainCRTStartup",
+        "wmainCRTStartup",
+        "WinMainCRTStartup",
+        "wWinMainCRTStartup",
+        "NtProcessStartup",
+        "__PosixProcessStartup",
+    ] {
+        std::fs::write(dir.join(format!("{entry}.obj")), defining(entry)).unwrap();
+    }
+    for (inputs, subsystem, entry, warnings) in [
+        (&["main.obj"][..], "CONSOLE", "mainCRTStartup", &[][..]),
+        (&["wmain.obj"], "CONSOLE", "wmainCRTStartup", &[]),
+        (&["WinMain.obj"], "CONSOLE", "mainCRTStartup", &[]),
+        (&["wWinMain.obj"], "CONSOLE", "mainCRTStartup", &[]),
+        (
+            &["main.obj", "wmain.obj"],
+            "CONSOLE",
+            "mainCRTStartup",
+            &[4067],
+        ),
+        (&["wmain.obj"], "WINDOWS", "WinMainCRTStartup", &[]),
+        (&["wWinMain.obj"], "WINDOWS", "wWinMainCRTStartup", &[]),
+        (
+            &["WinMain.obj", "wWinMain.obj"],
+            "WINDOWS",
+            "WinMainCRTStartup",
+            &[4067],
+        ),
+        (&["main.obj"], "NATIVE", "NtProcessStartup", &[]),
+        (&["main.obj"], "POSIX", "__PosixProcessStartup", &[]),
+        (&["wWinMain.obj"], "", "wWinMainCRTStartup", &[]),
+        (&["main.obj", "wWinMain.obj"], "", "mainCRTStartup", &[4031]),
+    ] {
+        let option = format!("/SUBSYSTEM:{subsystem}");
+        let startup = format!("{entry}.obj");
+        let mut words = vec!["/NODEFAULTLIB", &startup];
+        words.extend(inputs);
+        if !subsystem.is_empty() {
+            words.push(&option);
+        }
+        let (codes, image) = said(&dir, &words);
+        assert_eq!(codes, warnings, "{inputs:?} {subsystem}");
+        assert!(image.is_some(), "{inputs:?} {subsystem}");
+    }
+    let ends = |words: &[&str]| said(&dir, &[&["/NODEFAULTLIB", "main.obj"], words].concat());
+    assert_eq!(ends(&["/SUBSYSTEM:EFI_APPLICATION"]).0, [1561]);
+    assert_eq!(ends(&["/SUBSYSTEM:BOOT_APPLICATION"]).0, [1561]);
+    // A DLL of these needs none.
+    assert_eq!(ends(&["/SUBSYSTEM:NATIVE", "/DLL"]).0, []);
+    assert_eq!(ends(&["/SUBSYSTEM:BOOT_APPLICATION", "/DLL"]).0, []);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -682,9 +682,12 @@ impl<'a> Image<'a> {
                     file,
                     section,
                     value,
-                } => self
-                    .section_rva(file, section)
-                    .map_or(Target::None, |s| Target::Rva(s + value)),
+                } => match self.section_rva(file, section) {
+                    Some(s) => Target::Rva(s + value),
+                    // (In a copy of a COMDAT that isn't the one kept.)
+                    None if !self.r.keeps(file, section) => Target::Rva(0),
+                    None => Target::None,
+                },
                 Def::Common { .. } => self.l.common_chunks.get(&g).map_or(Target::None, |&c| {
                     Target::Rva(self.l.chunks[c as usize].rva)
                 }),

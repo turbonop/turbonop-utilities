@@ -38,7 +38,7 @@ use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_hash::{Map, Set};
 
 use crate::config::{Config, NoDefaultLib};
-use crate::object::{Object, Selection, SymbolKind};
+use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
 
 /// Something wrong with the link, to report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -235,6 +235,10 @@ pub enum FileKind {
 /// No global.
 pub const NONE: u32 = u32::MAX;
 
+/// What refers to a global ([`Global::referenced_by`]) when no file does: the
+/// command line (an `/INCLUDE`, an export, the entry point).
+pub const COMMAND_LINE: u32 = u32::MAX - 1;
+
 /// What defines a global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Def {
@@ -309,7 +313,8 @@ pub struct Global {
     /// A weak external's default: the file and its symbol index, and the
     /// search characteristics (the first weak external of the name).
     pub weak: Option<(u32, u32, u32)>,
-    /// The first file that refers to it (for messages).
+    /// The first file that refers to it (for messages), [`COMMAND_LINE`] if
+    /// only that does, or [`NONE`].
     pub referenced_by: u32,
     /// Whether nothing is wrong if it stays undefined (`_load_config_used`:
     /// taken from a library if one has it).
@@ -321,6 +326,9 @@ pub struct Global {
     /// Only an `/ALTERNATENAME` asks for it (as its target): not needed
     /// once nothing is an alias of it.
     pub alias_only: bool,
+    /// A section defines it that is a COMDAT by another symbol (its leader),
+    /// or by its parent: no other copy may define it.
+    pub follows_leader: bool,
 }
 
 /// A library being searched.
@@ -468,6 +476,19 @@ pub struct Resolved {
     /// Precompiled headers' records' hashes, made while symbols were
     /// resolved (see [`crate::warm`]): some, or all, or none.
     pub header_hashes: crate::warm::HeaderHashes,
+}
+
+impl Resolved {
+    /// Whether section `section` of file `file` is kept: not a COMDAT
+    /// another copy of which is, nor one associated with such.
+    pub fn keeps(&self, file: u32, section: u32) -> bool {
+        match self.files.get(file as usize).map(|f| &f.kind) {
+            Some(FileKind::Object { kept, .. }) => {
+                kept.get(section as usize).copied().unwrap_or(true)
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Where a `/GL` object was in the link before its code was generated
@@ -700,6 +721,7 @@ impl Linker {
             optional: false,
             alternate: false,
             alias_only: false,
+            follows_leader: false,
         });
         self.pending.push(g);
         g
@@ -718,7 +740,28 @@ impl Linker {
         .filter(|&m| m != turbonop_coff::Machine::UNKNOWN);
         if let Some(m) = machine {
             match self.config.machine {
-                None => self.config.machine = crate::config::Machine::of_coff(m),
+                None if m == turbonop_coff::Machine::ARM64EC => self.errors.push(
+                    LinkError::error(
+                        1392,
+                        "Incompatible object type found. Did you mean /machine:arm64x or \
+                         /machine:arm64ec?"
+                            .to_owned(),
+                    )
+                    .about(&name),
+                ),
+                None => match crate::config::Machine::of_coff(m) {
+                    Some(machine) => self.config.machine = Some(machine),
+                    None => self.errors.push(
+                        LinkError::error(
+                            0,
+                            format!(
+                                "objects of machine type '{}' are not supported yet",
+                                crate::config::machine_name(m)
+                            ),
+                        )
+                        .about(&name),
+                    ),
+                },
                 Some(t) if !t.takes(m) => {
                     if let Some(lib) = self.loading_from {
                         if !self.wrong_machine.iter().any(|&(l, _)| l == lib) {
@@ -1043,23 +1086,17 @@ impl Linker {
         }
     }
 
+    /// Defines global `g` as an import: over a common and an alias, as
+    /// link.exe does; a duplicate where something else defines it.
     fn define_import(&mut self, g: u32, def: Def, file: &str) {
         let global = &mut self.globals[g as usize];
         match global.def {
-            Def::Undefined | Def::Dropped | Def::Synthetic(_) => global.def = def,
-            // An import beside a definition: the definition wins, with
-            // link.exe's warning (LNK4049 or LNK4217 are for the other
-            // way around); the import is unused.
-            _ => self.errors.push(
-                LinkError::warning(
-                    4006,
-                    format!(
-                        "{} already defined; second definition ignored",
-                        String::from_utf8_lossy(global.name)
-                    ),
-                )
-                .about(file),
-            ),
+            Def::Undefined
+            | Def::Dropped
+            | Def::Synthetic(_)
+            | Def::Common { .. }
+            | Def::Alias(_) => global.def = def,
+            _ => self.duplicate(g, file),
         }
     }
 
@@ -1077,7 +1114,8 @@ impl Linker {
     ) {
         let s = &object.symbols[i];
         let global = &mut self.globals[g as usize];
-        if global.referenced_by == NONE {
+        // (No file, or only the command line.)
+        if global.referenced_by >= COMMAND_LINE {
             global.referenced_by = place;
         }
         global.alias_only = false;
@@ -1118,10 +1156,12 @@ impl Linker {
             SymbolKind::Defined { section, value } => {
                 let comdat = object.sections[section as usize].comdat;
                 let leader = object.comdat_leaders[section as usize] == crate::n32(i);
-                if comdat.is_some() && !kept[section as usize] {
-                    // A copy of a COMDAT that lost: its symbols aren't
-                    // definitions.
-                    return;
+                let follows_leader = comdat.is_some() && !leader;
+                // (A section associated with one dropped is dropped too. Its
+                // symbols, and the others of a COMDAT dropped, are still
+                // definitions, as link.exe takes them: the image's base.)
+                if follows_leader && !parents_kept(object, kept, section) {
+                    kept[section as usize] = false;
                 }
                 let new = Def::Section {
                     file: place,
@@ -1135,17 +1175,22 @@ impl Linker {
                     | Def::Common { .. }
                     | Def::Alias(_) => {
                         global.def = new;
+                        global.follows_leader = follows_leader;
                     }
                     Def::Section {
                         file,
                         section: other,
                         ..
                     } => {
-                        let other_comdat = self.section_of(file, other).and_then(|s| s.comdat);
-                        match (comdat, other_comdat) {
-                            (Some((sel, sum)), Some((_, other_sum))) if leader => {
+                        let defined_follows = global.follows_leader;
+                        let defined = self.section_of(file, other);
+                        let defined = defined.and_then(|s| s.comdat.map(|c| (c, s.size)));
+                        match (comdat, defined) {
+                            (
+                                Some((selection, checksum)),
+                                Some(((defined_selection, defined_checksum), other_size)),
+                            ) => {
                                 let size = object.sections[section as usize].size;
-                                let other_size = self.section_of(file, other).map_or(0, |s| s.size);
                                 // The code generated for /GL objects replaces
                                 // a native object's copy of its COMDATs,
                                 // unless that copy is a "largest" one at
@@ -1161,35 +1206,63 @@ impl Linker {
                                         .files
                                         .get(file as usize)
                                         .is_some_and(|f| f.name != LTCG_FILE);
-                                if generated && !(sel == Selection::Largest && other_size >= size) {
-                                    self.discard(file, other);
-                                    self.globals[g as usize].def = new;
+                                if generated && follows_leader {
+                                    // (With its section, as that was chosen.)
+                                    if kept[section as usize] {
+                                        self.globals[g as usize].def = new;
+                                        self.globals[g as usize].follows_leader = true;
+                                    }
                                     return;
                                 }
-                                match sel {
-                                    Selection::NoDuplicates => {
-                                        self.duplicate(g, file_name);
-                                        kept[section as usize] = false;
-                                    }
-                                    Selection::SameSize if size != other_size => {
-                                        self.duplicate(g, file_name);
-                                        kept[section as usize] = false;
-                                    }
-                                    Selection::ExactMatch if sum != other_sum => {
-                                        self.duplicate(g, file_name);
-                                        kept[section as usize] = false;
-                                    }
-                                    Selection::Largest if size > other_size => {
-                                        // This copy replaces the earlier one.
+                                if generated
+                                    && !(selection == Selection::Largest && other_size >= size)
+                                {
+                                    self.discard(file, other);
+                                    self.globals[g as usize].def = new;
+                                    self.globals[g as usize].follows_leader = false;
+                                    return;
+                                }
+                                if defined_follows {
+                                    self.duplicate(g, file_name);
+                                    return;
+                                }
+                                // (Another symbol of a COMDAT, where the name
+                                // leads one: the first stays, as link.exe has
+                                // it.)
+                                if !leader {
+                                    return;
+                                }
+                                let first = ComdatCopy {
+                                    selection: defined_selection,
+                                    checksum: defined_checksum,
+                                    size: other_size,
+                                };
+                                match first.choose(ComdatCopy {
+                                    selection,
+                                    checksum,
+                                    size,
+                                }) {
+                                    Choice::First => kept[section as usize] = false,
+                                    Choice::Later => {
                                         self.discard(file, other);
                                         self.globals[g as usize].def = new;
                                     }
-                                    _ => kept[section as usize] = false,
+                                    Choice::Duplicate => {
+                                        self.duplicate(g, file_name);
+                                        kept[section as usize] = false;
+                                    }
+                                    Choice::Invalid => self.errors.push(
+                                        LinkError::error(
+                                            1163,
+                                            format!(
+                                                "invalid selection for COMDAT section {:#x}",
+                                                section + 1
+                                            ),
+                                        )
+                                        .about(file_name),
+                                    ),
                                 }
                             }
-                            // Another symbol of a kept COMDAT: the first
-                            // copy's stays.
-                            (Some(_), Some(_)) => {}
                             _ => self.duplicate(g, file_name),
                         }
                     }
@@ -1207,28 +1280,48 @@ impl Linker {
         }
     }
 
+    /// Drops section `section` of file `file`, and the sections associated
+    /// with it: another copy of it is kept.
     fn discard(&mut self, file: u32, section: u32) {
-        if let Some(File {
-            kind: FileKind::Object { kept, .. },
+        let Some(File {
+            kind: FileKind::Object { object, kept, .. },
             ..
         }) = self.files.get_mut(file as usize)
-            && let Some(k) = kept.get_mut(section as usize)
-        {
-            *k = false;
+        else {
+            return;
+        };
+        let mut dropped = vec![section];
+        while let Some(d) = dropped.pop() {
+            if !std::mem::replace(&mut kept[d as usize], false) {
+                continue;
+            }
+            for (s, other) in object.sections.iter().enumerate() {
+                if matches!(other.comdat, Some((Selection::Associative(p), _)) if p == d) {
+                    dropped.push(crate::n32(s));
+                }
+            }
         }
     }
 
     fn duplicate(&mut self, g: u32, file: &str) {
+        // (link.exe has stopped at a fatal error.)
+        if let Some(e) = self.errors.last()
+            && !e.warning
+            && (1000..2000).contains(&e.code)
+        {
+            return;
+        }
         let name = shown_symbol(&String::from_utf8_lossy(self.globals[g as usize].name));
         let first = match self.globals[g as usize].def {
-            Def::Section { file, .. } | Def::Common { file, .. } => {
-                self.files.get(file as usize).map(|f| shown_name(&f.name))
-            }
+            Def::Section { file, .. }
+            | Def::Common { file, .. }
+            | Def::ImportAddress(file)
+            | Def::ImportThunk(file) => self.files.get(file as usize).map(|f| shown_name(&f.name)),
             _ => None,
         };
         let message = match first {
             Some(f) => format!("{name} already defined in {f}"),
-            None => format!("{name} already defined"),
+            None => format!("{name} already defined in a previous module"),
         };
         // (With /FORCE:MULTIPLE, link.exe's warning; the image is made,
         // LNK4088 says.)
@@ -1485,6 +1578,11 @@ impl Linker {
         });
         self.t_members += start.elapsed();
         for ((offset, name, _), r) in members.into_iter().zip(parsed) {
+            // (An import is left to the search: link.exe loads only those
+            // something refers to.)
+            if matches!(r, Ok(LoadedKind::Import(_))) {
+                continue;
+            }
             self.libraries[lib].loaded.insert(offset);
             match r {
                 Ok(kind) => {
@@ -1504,13 +1602,13 @@ impl Linker {
         if let Some(g) = entry
             && self.globals[g as usize].referenced_by == NONE
         {
-            self.globals[g as usize].referenced_by = 0;
+            self.globals[g as usize].referenced_by = COMMAND_LINE;
         }
         self.command_line_wants.clear();
         for name in self.config.includes.clone() {
             let g = self.intern(Box::leak(name.into_bytes().into_boxed_slice()));
             if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = 0;
+                self.globals[g as usize].referenced_by = COMMAND_LINE;
             }
             if !self.command_line_wants.contains(&g) {
                 self.command_line_wants.push(g);
@@ -1533,13 +1631,13 @@ impl Linker {
                 self.intern(Box::leak(target.into_bytes().into_boxed_slice()))
             };
             if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = 0;
+                self.globals[g as usize].referenced_by = COMMAND_LINE;
             }
             if let Some(w) = forwarded {
                 self.globals[g as usize].optional = true;
                 let w = self.intern(Box::leak(w.into_bytes().into_boxed_slice()));
                 if self.globals[w as usize].referenced_by == NONE {
-                    self.globals[w as usize].referenced_by = 0;
+                    self.globals[w as usize].referenced_by = COMMAND_LINE;
                 }
             }
         }
@@ -1597,12 +1695,12 @@ impl Linker {
             found.sort_by_key(|&c| self.globals[c as usize].name);
             // (The name looked up by no longer wanted: what was found, or
             // the name given, is.)
-            if self.globals[g as usize].referenced_by == 0 {
+            if self.globals[g as usize].referenced_by == COMMAND_LINE {
                 self.globals[g as usize].referenced_by = NONE;
             }
             if let [one] = found[..] {
                 if self.globals[one as usize].referenced_by == NONE {
-                    self.globals[one as usize].referenced_by = 0;
+                    self.globals[one as usize].referenced_by = COMMAND_LINE;
                 }
                 self.config.exports[k].symbol =
                     Some(String::from_utf8_lossy(self.globals[one as usize].name).into_owned());
@@ -1627,7 +1725,7 @@ impl Linker {
             }
             let g = self.intern(Box::leak(given.into_bytes().into_boxed_slice()));
             if self.globals[g as usize].referenced_by == NONE {
-                self.globals[g as usize].referenced_by = 0;
+                self.globals[g as usize].referenced_by = COMMAND_LINE;
             }
         }
     }
@@ -1674,7 +1772,7 @@ impl Linker {
         };
         let stand_in = ltcg
             .open(&self.config, place, &file, offset, data)
-            .and_then(|b| Object::parse(b).map_err(|e| format!("{name}: its stand-in: {}", e.0)));
+            .and_then(|b| Object::parse(b).map_err(|e| format!("{name}: its stand-in: {}", e.why)));
         match stand_in {
             Ok(object) => {
                 if self.stand_ins.is_empty() && !self.config.ltcg {
@@ -1716,7 +1814,7 @@ impl Linker {
             Object::parse(code.coff).map(|o| (o, code)).map_err(|e| {
                 vec![LinkError::error(
                     1257,
-                    format!("the generated code: {}", e.0),
+                    format!("the generated code: {}", e.why),
                 )]
             })
         }) {
@@ -1799,7 +1897,7 @@ impl Linker {
         for (place, file) in self.files.iter().enumerate() {
             if let FileKind::Object { globals, .. } = &file.kind {
                 for &g in globals {
-                    if g != NONE && self.globals[g as usize].referenced_by == NONE {
+                    if g != NONE && self.globals[g as usize].referenced_by >= COMMAND_LINE {
                         self.globals[g as usize].referenced_by = crate::n32(place);
                     }
                 }
@@ -1823,7 +1921,7 @@ impl Linker {
                 | Def::ImportThunk(file) => *file = at(*file),
                 _ => {}
             }
-            if g.referenced_by != NONE {
+            if g.referenced_by < COMMAND_LINE {
                 g.referenced_by = at(g.referenced_by);
             }
             if let Some((f, _, _)) = &mut g.weak {
@@ -2226,6 +2324,31 @@ impl Linker {
         hits
     }
 
+    /// Makes the aliases that lead back to themselves undefined, as link.exe
+    /// reports them: every alias left ends at something else.
+    fn end_alias_cycles(&mut self) {
+        // (The aliases known to end.)
+        let mut ends: Set<u32> = Set::default();
+        for start in 0..crate::n32(self.globals.len()) {
+            let mut path = Vec::new();
+            let mut g = start;
+            while let Def::Alias(target) = self.globals[g as usize].def {
+                if ends.contains(&g) {
+                    break;
+                }
+                if path.contains(&g) {
+                    for g in path.drain(..) {
+                        self.globals[g as usize].def = Def::Undefined;
+                    }
+                    break;
+                }
+                path.push(g);
+                g = target;
+            }
+            ends.extend(path);
+        }
+    }
+
     /// Weak externals take their defaults; `/ALTERNATENAME`s their
     /// targets (for names still undefined, after the libraries were
     /// searched for them). A target becomes wanted itself (the libraries
@@ -2625,6 +2748,23 @@ impl Prefetch {
     }
 }
 
+/// Whether section `section` of `object` is kept, and the sections it is
+/// associated with, as `kept` has them so far.
+fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool {
+    let mut s = section as usize;
+    // (As many steps as there are sections: associations may go in circles.)
+    for _ in 0..object.sections.len() {
+        if !kept[s] {
+            return false;
+        }
+        match object.sections[s].comdat {
+            Some((Selection::Associative(parent), _)) => s = parent as usize,
+            _ => return true,
+        }
+    }
+    true
+}
+
 /// How many of an object's names [`GlobalNames::warm`] touches at a time
 /// (in the cache, still, when they're looked up).
 ///
@@ -2639,11 +2779,12 @@ fn load(data: &'static [u8], name: &str) -> Result<LoadedKind, LinkError> {
             .map(LoadedKind::Import)
             .map_err(|e| corrupt(format!("invalid import object: {e}"))),
         InputKind::Object => Object::parse(data).map(LoadedKind::Object).map_err(|e| {
-            if e.0 == crate::object::MISSING_STRING_TABLE {
-                LinkError::error(1328, e.0).about(name)
-            } else {
-                corrupt(format!("invalid or corrupt file: {}", e.0))
-            }
+            let message = match e.code {
+                1328 => e.why,
+                _ if e.why.is_empty() => "invalid or corrupt file".to_owned(),
+                _ => format!("invalid or corrupt file: {}", e.why),
+            };
+            LinkError::error(e.code, message).about(name)
         }),
         InputKind::Ltcg => Ok(LoadedKind::Il { data, path: None }),
         _ => Err(corrupt(format!("{name}: not an object"))),
@@ -2775,7 +2916,7 @@ pub fn resolve_with(
             _ => {
                 // (Its full path here, on every core: a call to the
                 // file system each.)
-                let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+                let full = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
                 let shown = full.display().to_string();
                 let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
                 Input::Loaded(
@@ -2817,7 +2958,10 @@ pub fn resolve_with(
                 Ok((_, Input::Loaded(LoadedKind::Import(i), _))) => Some(i.machine),
                 _ => None,
             })
-            .filter(|&m| m != turbonop_coff::Machine::UNKNOWN)
+            // (ARM64EC's alone is an error, said when it's added.)
+            .filter(|&m| {
+                m != turbonop_coff::Machine::UNKNOWN && m != turbonop_coff::Machine::ARM64EC
+            })
             .and_then(crate::config::Machine::of_coff);
     }
     let image_base = l.intern_symbol(b"__ImageBase");
@@ -2847,33 +2991,34 @@ pub fn resolve_with(
     for (path, r) in inputs.iter().zip(read) {
         // (Noted for a repro case, in the command line's order, as found.)
         let r = r.map(|(opened, input)| {
+            let found = opened.display().to_string();
             if let Some(reads) = &l.config.reads {
                 reads.note(crate::repro::Read::Input { path: opened });
             }
-            input
+            (found, input)
         });
         match r {
-            Ok(Input::Loaded(kind, shown)) => {
+            Ok((found, Input::Loaded(kind, shown))) => {
                 if !objects_seen.insert(shown.to_ascii_lowercase()) {
                     l.errors.push(
                         LinkError::warning(
                             4042,
                             "object specified more than once; extras ignored".to_owned(),
                         )
-                        .about(&shown),
+                        .about_as_given(&found),
                     );
                     continue;
                 }
                 l.add(path.clone(), kind);
             }
-            Ok(Input::Library(p)) => {
+            Ok((_, Input::Library(p))) => {
                 if let Some(lib) = l.add_library(p, false)
                     && l.whole(path, lib)
                 {
                     l.load_whole(lib);
                 }
             }
-            Ok(Input::Resources(data)) => l.resources.push((path.clone(), data)),
+            Ok((_, Input::Resources(data))) => l.resources.push((path.clone(), data)),
             Err(e) => l.errors.push(e),
         }
     }
@@ -2944,7 +3089,14 @@ pub fn resolve_with(
         };
         l.config.includes.push(name);
     }
-    let entry_name = entry_point(&l);
+    let entry_name = match entry_point(&mut l) {
+        Ok(name) => name,
+        Err(e) => {
+            l.errors.push(e);
+            errors.append(&mut l.errors);
+            return None;
+        }
+    };
     let mut entry = entry_name
         .clone()
         .map(|n| l.intern(Box::leak(n.into_bytes().into_boxed_slice())));
@@ -2993,9 +3145,15 @@ pub fn resolve_with(
         match found[..] {
             [] => {}
             [one] => {
-                l.globals[g as usize].referenced_by = NONE;
+                // (A file that refers to the name as given gets the image's
+                // base, as link.exe gives it; an export's is unresolved.)
+                if l.globals[g as usize].referenced_by == COMMAND_LINE {
+                    l.globals[g as usize].referenced_by = NONE;
+                } else {
+                    l.globals[g as usize].def = Def::Synthetic(Synthetic::ImageBase);
+                }
                 if l.globals[one as usize].referenced_by == NONE {
-                    l.globals[one as usize].referenced_by = 0;
+                    l.globals[one as usize].referenced_by = COMMAND_LINE;
                 }
                 entry = Some(one);
             }
@@ -3216,6 +3374,8 @@ pub fn resolve_with(
         }
     }
 
+    l.end_alias_cycles();
+
     // What is still undefined (an /ALTERNATENAME's target only while
     // something is still its alias: its source may have been defined by a
     // library since).
@@ -3262,7 +3422,11 @@ pub fn resolve_with(
         } else {
             ExportFrom::Directive
         };
-        export_from.entry(target.as_bytes()).or_insert(from);
+        // (Not the name of one found as another: if an object refers to that
+        // too, it's the object's.)
+        if e.symbol.as_deref().is_none_or(|s| s == target) {
+            export_from.entry(target.as_bytes()).or_insert(from);
+        }
         if from == ExportFrom::Directive {
             continue;
         }
@@ -3407,8 +3571,6 @@ pub fn resolve_with(
                 }
                 continue;
             }
-            // (File 0 stands for the command line too: only a file that
-            // refers to it names it.)
             if let Some(f) = l.files.get(g.referenced_by as usize)
                 && match &f.kind {
                     FileKind::Object { globals, .. } => globals.contains(&i),
@@ -3688,44 +3850,84 @@ fn referring_function(l: &Linker, file: u32, g: u32) -> Option<String> {
 
 /// The entry point's name: `/ENTRY`, or what `link.exe` picks for the
 /// subsystem (and, without `/SUBSYSTEM`, the subsystem from which of
-/// `main`, `wmain`, `WinMain`, `wWinMain` the objects define).
-fn entry_point(l: &Linker) -> Option<String> {
+/// `main`, `wmain`, `WinMain`, `wWinMain` the objects define), if the image
+/// has one. Its warnings join the link's; an image that needs `/ENTRY` is
+/// LNK1561.
+fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
     use crate::config::Subsystem;
     if l.config.no_entry {
-        return None;
+        return Ok(None);
     }
     let x86 = l.config.target_machine().is_x86();
     // (x86's names decorated: link.exe adds the `_` to /ENTRY's too.)
     if let Some(e) = &l.config.entry {
-        return Some(if x86 { format!("_{e}") } else { e.clone() });
+        return Ok(Some(if x86 { format!("_{e}") } else { e.clone() }));
+    }
+    let subsystem = l.config.subsystem;
+    let dll = l.config.dll;
+    match subsystem {
+        // (A DLL of these has none unless it's given.)
+        Some(Subsystem::Native | Subsystem::Posix | Subsystem::BootApplication) if dll => {
+            return Ok(None);
+        }
+        Some(
+            Subsystem::BootApplication
+            | Subsystem::EfiApplication
+            | Subsystem::EfiBootServiceDriver
+            | Subsystem::EfiRom
+            | Subsystem::EfiRuntimeDriver,
+        ) => {
+            return Err(LinkError::error(
+                1561,
+                "entry point must be defined".to_owned(),
+            ));
+        }
+        _ => {}
     }
     // (A weak external counts, as link.exe infers it.)
     let defined = |n: &str| main_defined(l, n, |g| g.def != Def::Undefined || g.weak.is_some());
-    if l.config.dll {
+    let console = (defined("main"), defined("wmain"));
+    let windows = (defined("WinMain"), defined("wWinMain"));
+    let is_windows = match subsystem {
+        Some(subsystem) => subsystem == Subsystem::Windows,
+        None => !console.0 && !console.1 && (windows.0 || windows.1),
+    };
+    if subsystem.is_none() && (console.0 || console.1) && (windows.0 || windows.1) {
+        l.errors.push(LinkError::warning(
+            4031,
+            "no subsystem specified; CONSOLE assumed".to_owned(),
+        ));
+    }
+    if dll {
         // (x86's a `__stdcall` function of three arguments.)
-        return Some(
+        return Ok(Some(
             if x86 {
                 "__DllMainCRTStartup@12"
             } else {
                 "_DllMainCRTStartup"
             }
-            .into(),
-        );
+            .to_owned(),
+        ));
     }
-    let windows = match l.config.subsystem {
-        Some(Subsystem::Windows) => true,
-        Some(_) => false,
-        None => {
-            !defined("main") && !defined("wmain") && (defined("WinMain") || defined("wWinMain"))
+    let (name, ambiguous) = match subsystem {
+        Some(Subsystem::Native) => ("NtProcessStartup", false),
+        Some(Subsystem::Posix) => ("__PosixProcessStartup", false),
+        _ => {
+            let ((narrow, wide), names) = if is_windows {
+                (windows, ["WinMainCRTStartup", "wWinMainCRTStartup"])
+            } else {
+                (console, ["mainCRTStartup", "wmainCRTStartup"])
+            };
+            (names[usize::from(wide && !narrow)], narrow && wide)
         }
     };
-    let name = match (windows, defined("wmain") || defined("wWinMain")) {
-        (false, false) => "mainCRTStartup",
-        (false, true) => "wmainCRTStartup",
-        (true, false) => "WinMainCRTStartup",
-        (true, true) => "wWinMainCRTStartup",
-    };
-    Some(if x86 { format!("_{name}") } else { name.into() })
+    if ambiguous {
+        l.errors.push(LinkError::warning(
+            4067,
+            format!("ambiguous entry point; selected '{name}'"),
+        ));
+    }
+    Ok(Some(if x86 { format!("_{name}") } else { name.into() }))
 }
 
 /// Whether `main`, `wmain`, `WinMain` or `wWinMain` (`n`), as the target

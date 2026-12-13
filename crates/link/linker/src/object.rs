@@ -7,7 +7,7 @@
 //! object is read, so their accessors can't fail.
 
 use turbonop_coff::raw::Relocation;
-use turbonop_coff::{ComdatSelection, StorageClass};
+use turbonop_coff::{ComdatSelection, Machine, StorageClass};
 use turbonop_coff_object::ObjectFile;
 use turbonop_core::read_slice_at;
 
@@ -46,6 +46,60 @@ pub enum Selection {
     Associative(u32),
     /// The largest (`LARGEST`).
     Largest,
+    /// Another value (0, `NEWEST`): as link.exe takes it, good for a section
+    /// with no second copy.
+    Other(u8),
+}
+
+/// Which copy of a COMDAT is kept, of one defined and a later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// The first: the later one is dropped.
+    First,
+    /// The later one, in the first's place.
+    Later,
+    /// The first, and the later one is an error (LNK2005).
+    Duplicate,
+    /// Neither: their selections allow no second copy (LNK1163).
+    Invalid,
+}
+
+/// What choosing between two copies of a COMDAT depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct ComdatCopy {
+    /// Its selection.
+    pub selection: Selection,
+    /// The checksum in its section's definition.
+    pub checksum: u32,
+    /// Its section's size.
+    pub size: u32,
+}
+
+impl ComdatCopy {
+    /// Which of this copy, the one defined, and `later` link.exe 14.52 keeps.
+    /// The first one's selection decides, and a later one of another is a
+    /// duplicate, but that `LARGEST` goes with any. (`SAME_SIZE` compares
+    /// the checksums, as `EXACT_MATCH` does, and not the sizes.)
+    pub fn choose(self, later: ComdatCopy) -> Choice {
+        match self.selection {
+            Selection::Largest if later.size > self.size => Choice::Later,
+            Selection::Largest => Choice::First,
+            first if first != later.selection && later.selection != Selection::Largest => {
+                Choice::Duplicate
+            }
+            Selection::Any if later.selection == Selection::Largest => Choice::Later,
+            Selection::Any => Choice::First,
+            Selection::SameSize | Selection::ExactMatch if self.checksum == later.checksum => {
+                Choice::First
+            }
+            Selection::SameSize
+            | Selection::ExactMatch
+            | Selection::NoDuplicates
+            // (An associative section's symbols lead nothing: not here.)
+            | Selection::Associative(_) => Choice::Duplicate,
+            Selection::Other(_) => Choice::Invalid,
+        }
+    }
 }
 
 /// A range of an object's bytes: where it starts, and how long it is.
@@ -273,28 +327,53 @@ pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800
 
 /// An object that can't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BadObject(pub String);
+pub struct BadObject {
+    /// link.exe's error for it.
+    pub code: u32,
+    /// What is wrong with it.
+    pub why: String,
+}
 
-/// The reason for an object with a long section name (`/4`) and no string
-/// table: link.exe's LNK1328.
-pub const MISSING_STRING_TABLE: &str = "missing string table";
+impl BadObject {
+    /// One link.exe has no better number for than LNK1136.
+    fn corrupt(why: String) -> BadObject {
+        BadObject { code: 1136, why }
+    }
+}
 
 impl Object {
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
-        let bad = |what: &str| BadObject(what.to_owned());
+        let bad = |what: &str| BadObject::corrupt(what.to_owned());
         if u32::try_from(data.len()).is_err() {
             return Err(bad("larger than 4 GiB"));
         }
         let span = |part: &[u8]| Span::of(data, part).ok_or_else(|| bad("a name outside the file"));
-        let file = ObjectFile::parse(data).map_err(|e| BadObject(e.to_string()))?;
+        let file = ObjectFile::parse(data).map_err(|e| BadObject::corrupt(e.to_string()))?;
+        // (Others are corrupt to link.exe 14.52, 32-bit Arm's too.)
+        if !matches!(
+            file.machine(),
+            Machine::UNKNOWN
+                | Machine::I386
+                | Machine::AMD64
+                | Machine::ARM64
+                | Machine::ARM64EC
+                | Machine::ARM64X
+                | Machine::CHPE_X86
+                | Machine::EBC
+        ) {
+            return Err(bad(""));
+        }
         let headers = file.sections();
         let mut sections = Vec::with_capacity(headers.len());
         let mut directives = Vec::new();
         for h in headers {
             let characteristics = h.characteristics.get();
             if h.raw_name().first() == Some(&b'/') && file.coff().strings().is_empty() {
-                return Err(bad(MISSING_STRING_TABLE));
+                return Err(BadObject {
+                    code: 1328,
+                    why: "missing string table".to_owned(),
+                });
             }
             let name = file.section_name(h);
             let size = h.size_of_raw_data.get();
@@ -322,7 +401,7 @@ impl Object {
                 at += 10;
             }
             let _: &[Relocation] = read_slice_at(data, at, count).map_err(|_| {
-                BadObject(format!(
+                BadObject::corrupt(format!(
                     "section {}: {count} relocations at {at:#x}, past the end",
                     String::from_utf8_lossy(name)
                 ))
@@ -452,8 +531,8 @@ impl Object {
                             }
                         }
                         ComdatSelection::LARGEST => Selection::Largest,
-                        // ANY, and the unknown (as link.exe, any).
-                        _ => Selection::Any,
+                        ComdatSelection::ANY => Selection::Any,
+                        other => Selection::Other(other.0),
                     };
                     sections[i].comdat = Some((selection, def.checksum));
                     awaiting_leader[i] = !matches!(selection, Selection::Associative(_));
@@ -475,6 +554,18 @@ impl Object {
             });
         }
         symbols.resize(table.len(), AUX);
+        // (A COMDAT section without a definition has no selection; without a
+        // symbol after its definition, no name.)
+        if let Some(i) = (0..sections.len()).find(|&i| {
+            awaiting_leader[i]
+                || (sections[i].comdat.is_none()
+                    && sections[i].characteristics & scn::LNK_COMDAT != 0)
+        }) {
+            return Err(BadObject {
+                code: 1143,
+                why: format!("no symbol for COMDAT section {:#x}", i + 1),
+            });
+        }
         let hashes = symbols
             .iter()
             .filter(|s| s.is_external())
@@ -508,5 +599,62 @@ impl Object {
             comp_id,
             section_kinds,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pair of selections, as link.exe 14.52 chooses: a later copy of
+    /// the same size and checksum, one of another checksum, a larger one,
+    /// and a smaller one (both of another checksum).
+    #[test]
+    fn copies_are_chosen_as_link_exe_chooses_them() {
+        const SELECTIONS: [Selection; 6] = [
+            Selection::NoDuplicates,
+            Selection::Any,
+            Selection::SameSize,
+            Selection::ExactMatch,
+            Selection::Largest,
+            Selection::Other(7),
+        ];
+        // A row for each first copy's selection, a column for each later
+        // one's: `1` the first kept, `2` the later, `D` a duplicate, `X`
+        // invalid.
+        const CHOICES: [[&str; 6]; 6] = [
+            ["DDDD", "DDDD", "DDDD", "DDDD", "DDDD", "DDDD"],
+            ["DDDD", "1111", "DDDD", "DDDD", "2222", "DDDD"],
+            ["DDDD", "DDDD", "1DDD", "DDDD", "1DDD", "DDDD"],
+            ["DDDD", "DDDD", "DDDD", "1DDD", "1DDD", "DDDD"],
+            ["1121", "1121", "1121", "1121", "1121", "1121"],
+            ["DDDD", "DDDD", "DDDD", "DDDD", "XXXX", "XXXX"],
+        ];
+        let copy = |selection, checksum, size| ComdatCopy {
+            selection,
+            checksum,
+            size,
+        };
+        for (first, row) in SELECTIONS.into_iter().zip(CHOICES) {
+            for (later, expected) in SELECTIONS.into_iter().zip(row) {
+                let chosen: String = [(1, 8), (2, 8), (3, 16), (4, 4)]
+                    .map(|(checksum, size)| {
+                        match copy(first, 1, 8).choose(copy(later, checksum, size)) {
+                            Choice::First => '1',
+                            Choice::Later => '2',
+                            Choice::Duplicate => 'D',
+                            Choice::Invalid => 'X',
+                        }
+                    })
+                    .iter()
+                    .collect();
+                assert_eq!(chosen, expected, "{first:?}, then {later:?}");
+            }
+        }
+        // The checksums count, not the sizes, for SAME_SIZE too.
+        assert_eq!(
+            copy(Selection::SameSize, 1, 8).choose(copy(Selection::SameSize, 1, 16)),
+            Choice::First
+        );
     }
 }

@@ -563,6 +563,9 @@ pub struct Config {
     pub inputs: Vec<String>,
     /// `/OUT`.
     pub out: Option<PathBuf>,
+    /// The image's path, once the link knows it: `/OUT`'s, the `.def`
+    /// file's, or the first object's ([`crate::link::output_path`]).
+    pub image: Option<PathBuf>,
     /// `/MACHINE`.
     pub machine: Option<Machine>,
     /// `/DLL`.
@@ -863,6 +866,7 @@ impl Default for Config {
         Config {
             inputs: Vec::new(),
             out: None,
+            image: None,
             machine: None,
             dll: false,
             entry: None,

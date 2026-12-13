@@ -3878,6 +3878,126 @@ fn a_default_library_is_an_input_of_its_file_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What the output and the files beside it are named without `/OUT`, as
+/// link.exe 14.52 names them: for the first input that isn't a library
+/// (with libraries alone, LNK1159); a `.def` file's `LIBRARY` names the
+/// image and the map, not the others.
+#[test]
+fn outputs_are_named_for_the_first_object() {
+    let dir = scratch("output-names");
+    write_all(
+        &dir,
+        &[
+            ("a.obj", defining("f")),
+            ("k.lib", archive(&[("g.obj", defining("g"), &["g"])])),
+            ("named.def", b"LIBRARY other\r\nEXPORTS f\r\n".to_vec()),
+        ],
+    );
+    let path = |n: &str| dir.join(n).display().to_string();
+    // The errors, and the files made. (In a process of its own, whose
+    // directory is `dir`: the names are in the current one.)
+    let link = |words: &[&str]| -> (Vec<u32>, Vec<String>) {
+        let before = files_of(&dir);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_link_in_its_directory",
+                "--ignored",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env("TURBONOP_RULES_WORDS", words.join("\n"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout).into_owned();
+        let codes = said
+            .lines()
+            .find_map(|l| l.split_once("codes=").map(|c| c.1))
+            .unwrap_or_else(|| panic!("{said}"))
+            .split_whitespace()
+            .map(|c| c.parse().unwrap())
+            .collect();
+        let mut made = files_of(&dir);
+        made.retain(|f| !before.contains(f));
+        for f in &made {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        (codes, made)
+    };
+    let library = std::fs::read(path("k.lib")).unwrap();
+    for (words, codes, made) in [
+        (
+            &["k.lib", "a.obj", "/EXPORT:f", "/DEBUG", "/MAP"][..],
+            &[][..],
+            &["a.dll", "a.exp", "a.lib", "a.map", "a.pdb"][..],
+        ),
+        (
+            &["a.obj", "/DEF:named.def", "/DEBUG", "/MAP"],
+            &[],
+            &["a.exp", "a.lib", "a.pdb", "other.dll", "other.map"],
+        ),
+        (
+            &["a.obj", "/DEF:named.def", "/OUT:x.dll"],
+            &[],
+            &["x.dll", "x.exp", "x.lib"],
+        ),
+        (&["k.lib", "/DEF:named.def"], &[1159], &[]),
+        // (An image that failed there is left, empty, if `/OUT` names it.)
+        (&["a.obj", "/EXPORT:h"], &[2001, 1120], &[]),
+        (
+            &["a.obj", "/EXPORT:h", "/OUT:x.dll"],
+            &[2001, 1120],
+            &["x.dll"],
+        ),
+    ] {
+        let (c, m) = link(words);
+        assert_eq!(
+            (&c[..], &m[..]),
+            (
+                codes,
+                &made.iter().map(|&m| m.to_owned()).collect::<Vec<_>>()[..]
+            ),
+            "{words:?}"
+        );
+    }
+    assert_eq!(std::fs::read(path("k.lib")).unwrap(), library);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The names of the files in `dir`, sorted.
+fn files_of(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    files
+}
+
+/// A DLL linked from the current directory, its command line
+/// `TURBONOP_RULES_WORDS` (one word a line), for
+/// [`outputs_are_named_for_the_first_object`]: the errors' codes, printed.
+#[test]
+#[ignore = "a test's link in a process of its own"]
+fn a_link_in_its_directory() {
+    let Ok(words) = std::env::var("TURBONOP_RULES_WORDS") else {
+        return;
+    };
+    let argv = ["/DLL", "/NOENTRY", "/NODEFAULTLIB"]
+        .into_iter()
+        .chain(words.lines())
+        .map(str::to_owned);
+    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+    let outcome = link::link(config::parse(&words, &mut Vec::new()));
+    let codes: Vec<String> = outcome
+        .diagnostics
+        .iter()
+        .filter(|d| !d.warning && d.code != u32::MAX)
+        .map(|d| d.code.to_string())
+        .collect();
+    println!("codes={}", codes.join(" "));
+}
+
 /// Default libraries as link.exe 14.52 searches them: the command line's
 /// before the objects', each opened only when the search comes to it with a
 /// name still undefined (a missing one, or a file that isn't a library, is

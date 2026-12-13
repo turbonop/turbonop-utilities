@@ -3720,9 +3720,8 @@ pub fn resolve_with(
     }
     // An ordinal given twice ends the link as the export table is built,
     // after link.exe's line about the import library (which it doesn't
-    // leave): LNK1121 about the .def file if the repeat is its, else the
-    // link's.
-    if let Some((ordinal, k)) = crate::exports::repeated_ordinal(&l.config.exports) {
+    // leave): LNK1121 about the .def file if there is one, else the link's.
+    if let Some(ordinal) = crate::exports::repeated_ordinal(&l.config.exports) {
         errors.append(&mut l.errors);
         if let Some(note) = output
             .as_ref()
@@ -3731,9 +3730,7 @@ pub fn resolve_with(
             errors.push(LinkError::note(note));
         }
         let mut e = LinkError::error(1121, format!("duplicate ordinal number '{ordinal}'"));
-        if k < l.config.def_exports {
-            e.source.clone_from(&def_name);
-        }
+        e.source.clone_from(&def_name);
         errors.push(e);
         leave_empty_image(&l.config);
         return None;
@@ -4111,9 +4108,9 @@ pub fn shown_symbol(name: &str) -> String {
 }
 
 /// What link.exe leaves of the image when its exports pass ends the link:
-/// the file it opened there, empty.
+/// the file it opened there, empty, if `/OUT` named it.
 fn leave_empty_image(config: &crate::config::Config) {
-    if let Some(path) = crate::link::output_path(config) {
+    if let Some(path) = &config.out {
         let _ = std::fs::write(path, []);
     }
 }

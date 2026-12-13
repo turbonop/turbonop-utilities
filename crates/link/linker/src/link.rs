@@ -46,13 +46,35 @@ pub fn warning_as_error(out: Option<&std::path::Path>) -> LinkError {
     }
 }
 
-/// The output's path: `/OUT`, or the first object's name with `.exe`
-/// (`.dll` for `/DLL`).
+/// What the command line's input `path` is, by its first bytes.
+fn input_kind(path: &str) -> resolve::InputKind {
+    let mut head = [0u8; 32];
+    let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head));
+    match read {
+        Ok(n) => resolve::identify(&head[..n]),
+        // (Not found as named: a library on `LIB`'s path, by its
+        // extension.)
+        Err(_)
+            if std::path::Path::new(path)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lib")) =>
+        {
+            resolve::InputKind::Library
+        }
+        Err(_) => resolve::InputKind::Unknown,
+    }
+}
+
+/// The output's path: `/OUT`, or the name of the first input that isn't a
+/// library, with `.exe` (`.dll` for `/DLL`). None if every input is one.
 pub fn output_path(c: &Config) -> Option<PathBuf> {
-    if let Some(o) = &c.out {
+    if let Some(o) = c.image.as_ref().or(c.out.as_ref()) {
         return Some(o.clone());
     }
-    let first = c.inputs.first()?;
+    let first = c
+        .inputs
+        .iter()
+        .find(|p| input_kind(p) != resolve::InputKind::Library)?;
     let mut p = PathBuf::from(first);
     p.set_extension(if c.driver.is_some() {
         "sys"
@@ -183,6 +205,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     // reads it there: LNK1104 if it can't be read; its own (see
     // [`exports::parse_def`]), a fatal one ending the link there, after
     // the objects' own messages.
+    let beside = output_path(&config);
     let mut def_messages = Vec::new();
     let def_name = config.def.as_ref().map(|d| d.display().to_string());
     if let (Some(def), Some(shown)) = (config.def.clone(), &def_name) {
@@ -214,40 +237,56 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         phase = now;
     };
     // No object to link (none given, or only libraries): link.exe's LNK4001,
-    // and without /MACHINE, LNK4068 (x64, as no object says otherwise);
-    // the link goes on.
-    let is_archive = |p: &String| {
-        let mut head = [0u8; 8];
-        std::fs::File::open(p)
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
-            .map_or_else(
-                // (Not found as named: a library on `LIB`'s path, by its
-                // extension.)
-                |_| {
-                    std::path::Path::new(p)
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("lib"))
-                },
-                |()| &head == b"!<arch>\n" || &head == b"!<thin>\n",
-            )
-    };
-    let no_objects = config.inputs.iter().all(is_archive);
+    // and without /MACHINE, LNK4068 (x64, as no object says otherwise; with
+    // resources alone too); the link goes on.
+    let no_objects = config
+        .inputs
+        .iter()
+        .all(|p| input_kind(p) == resolve::InputKind::Library);
     if no_objects {
-        out.diagnostics.push(LinkError {
-            code: 4001,
-            message: "no object files specified; libraries used".to_owned(),
-            warning: true,
-            source: None,
-        });
-        if config.machine.is_none() {
-            out.diagnostics.push(LinkError {
-                code: 4068,
-                message: "/MACHINE not specified; defaulting to X64".to_owned(),
-                warning: true,
-                source: None,
-            });
-        }
+        out.diagnostics.push(LinkError::warning(
+            4001,
+            "no object files specified; libraries used".to_owned(),
+        ));
     }
+    if config.machine.is_none()
+        && config.inputs.iter().all(|p| {
+            matches!(
+                input_kind(p),
+                resolve::InputKind::Library | resolve::InputKind::Resources
+            )
+        })
+    {
+        out.diagnostics.push(LinkError::warning(
+            4068,
+            "/MACHINE not specified; defaulting to X64".to_owned(),
+        ));
+    }
+    // The output's name: `/OUT`'s, the `.def` file's, or the first object's;
+    // the files beside it are named for the object, whatever the `.def` file
+    // says.
+    let path = match (beside, output_path(&config)) {
+        (Some(beside), Some(path)) => {
+            if path.file_stem() != beside.file_stem() {
+                for (file, extension) in [
+                    (&mut config.implib, "lib"),
+                    (&mut config.pdb, "pdb"),
+                    (&mut config.ilk, "ilk"),
+                ] {
+                    file.get_or_insert_with(|| beside.with_extension(extension));
+                }
+            }
+            path
+        }
+        _ => {
+            out.diagnostics.push(LinkError::error(
+                1159,
+                "no output file specified".to_owned(),
+            ));
+            return out;
+        }
+    };
+    config.image = Some(path.clone());
     // (An EXE of no objects has no entry point: LNK1561, as link.exe.)
     if no_objects && !config.dll && config.entry.is_none() {
         out.diagnostics.push(LinkError {
@@ -258,15 +297,6 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         });
         return out;
     }
-    let Some(path) = output_path(&config) else {
-        out.diagnostics.push(LinkError {
-            code: 1561,
-            message: "entry point must be defined".into(),
-            warning: false,
-            source: None,
-        });
-        return out;
-    };
     if config.turbonop.incremental {
         config.count_files();
     }

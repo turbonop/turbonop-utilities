@@ -475,7 +475,7 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
         let dll = if def.library { " /DLL" } else { "" };
         c.def_directives = Some(format!("{dll} /OUT:{}", p.display()));
         if c.out.is_none() {
-            c.out = Some(p);
+            c.image = Some(p);
         }
     }
     if c.base.is_none() {
@@ -502,17 +502,16 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
 }
 
 /// The first ordinal given twice (link.exe's LNK1121), of the exports
-/// merged as [`finish`] merges them, and where its second is in
-/// `exports`.
-pub fn repeated_ordinal(exports: &[Export]) -> Option<(u16, usize)> {
+/// merged as [`finish`] merges them.
+pub fn repeated_ordinal(exports: &[Export]) -> Option<u16> {
     let mut seen = turbonop_hash::Set::default();
     let mut used = turbonop_hash::Set::default();
-    for (k, e) in exports.iter().enumerate() {
+    for e in exports {
         if seen.insert(e.name.as_str())
             && let Some(o) = e.ordinal
             && !used.insert(o)
         {
-            return Some((o, k));
+            return Some(o);
         }
     }
     None
@@ -525,7 +524,7 @@ pub fn repeated_ordinal(exports: &[Export]) -> Option<(u16, usize)> {
 /// smallest given (with `reserved`, the `.def`'s dropped repeats'
 /// ordinals; 1 if none) up, as link.exe numbers them.
 pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, LinkError> {
-    if let Some((o, _)) = repeated_ordinal(exports) {
+    if let Some(o) = repeated_ordinal(exports) {
         return Err(LinkError::error(
             1121,
             format!("duplicate ordinal number '{o}'"),

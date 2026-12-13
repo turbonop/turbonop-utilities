@@ -543,11 +543,27 @@ impl<'data> Layout<'data> {
             let b = file.bytes_at_rva(Rva(rva), 4).ok()?;
             Some(u32::from_le_bytes(b.try_into().ok()?))
         };
+        // A table of `count` entries of `stride` bytes at `rva`, which the
+        // file must hold: what bounds each loop below by the input, never
+        // by a count or size a header declares.
+        let held = |rva: u32, count: u64, stride: u32| -> Result<&[u8], RaiseError> {
+            let outside = || image_error(rva, ImageProblem::DirectoryOutside);
+            let size = count
+                .checked_mul(u64::from(stride))
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(outside)?;
+            if size == 0 {
+                return Ok(&[]);
+            }
+            file.bytes_at_rva(Rva(rva), size).map_err(|_| outside())
+        };
 
         // The debug directory: each entry's data, by RVA and file offset.
         if let Some(d) = file.data_directory(directory::DEBUG) {
             let start = d.virtual_address.get();
-            for i in 0..d.size.get() / 28 {
+            let count = if start == 0 { 0 } else { d.size.get() / 28 };
+            held(start, u64::from(count), 28)?;
+            for i in 0..count {
                 let entry = start + 28 * i;
                 let (Some(address), Some(pointer)) = (read32(entry + 20), read32(entry + 24))
                 else {
@@ -563,19 +579,20 @@ impl<'data> Layout<'data> {
                 // The POGO entry's COFF groups: each one's start and size.
                 if read32(entry + 12) == Some(turbonop_pe_image::debug_type::POGO) {
                     let size = read32(entry + 16).unwrap_or(0);
-                    let mut at = 4;
-                    while at + 8 < size {
-                        let (Some(rva), Some(length)) =
-                            (read32(address + at), read32(address + at + 4))
-                        else {
-                            break;
-                        };
+                    let data = held(address, u64::from(size), 1)?;
+                    let word = |at: u32| -> u32 {
+                        let at = at as usize;
+                        u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+                    };
+                    let mut at = 4u32;
+                    while at.saturating_add(8) < size {
+                        let (rva, length) = (word(at), word(at + 4));
                         add(address + at, rva, Relation::ImageRelative)?;
                         if length != 0 {
                             sizes.push(Found {
                                 site: address + at + 4,
                                 width: 4,
-                                target: rva + length,
+                                target: rva.wrapping_add(length),
                                 addend: 0,
                                 relation: Relation::Difference(Referent::Image),
                                 mapping: None,
@@ -586,10 +603,9 @@ impl<'data> Layout<'data> {
                             });
                         }
                         // (The name, NUL-terminated, padded to 4 bytes.)
-                        let name = file
-                            .bytes_at_rva(Rva(address + at + 8), size - at - 8)
-                            .ok()
-                            .and_then(|b| b.iter().position(|&c| c == 0))
+                        let name = data[at as usize + 8..]
+                            .iter()
+                            .position(|&c| c == 0)
                             .ok_or_else(|| {
                                 image_error(address + at, ImageProblem::DirectoryOutside)
                             })?;
@@ -604,6 +620,7 @@ impl<'data> Layout<'data> {
             && d.virtual_address.get() != 0
         {
             let at = d.virtual_address.get();
+            held(at, 1, 40)?;
             let (Some(functions), Some(names), Some(count), Some(named)) = (
                 read32(at + 28),
                 read32(at + 32),
@@ -617,6 +634,8 @@ impl<'data> Layout<'data> {
                     add(at + field, v, Relation::ImageRelative)?;
                 }
             }
+            held(functions, u64::from(count), 4)?;
+            held(names, u64::from(named), 4)?;
             for i in 0..count {
                 if let Some(v) = read32(functions + 4 * i) {
                     add(functions + 4 * i, v, Relation::ImageRelative)?;
@@ -634,23 +653,33 @@ impl<'data> Layout<'data> {
             && d.virtual_address.get() != 0
         {
             let root = d.virtual_address.get();
+            let outside = || image_error(root, ImageProblem::DirectoryOutside);
+            // Each directory once, and no more entries in all than the
+            // directory's bytes hold: a tree, as linkers write it, never
+            // more (a cycle, or directories sharing entries, would be).
+            let mut budget = d.size.get().min(len32(file.data().len())) / 8;
+            let mut seen = alloc::collections::BTreeSet::new();
             let mut directories = vec![(root, 0u32)];
             while let Some((dir, depth)) = directories.pop() {
-                if depth > 8 {
-                    break;
-                }
-                let Some(counts) = read32(dir + 12) else {
+                if depth > 8 || !seen.insert(dir) {
                     continue;
-                };
+                }
+                let counts =
+                    read32(dir.checked_add(12).ok_or_else(outside)?).ok_or_else(outside)?;
                 let entries = (counts & 0xFFFF) + (counts >> 16);
-                for e in 0..entries {
-                    let Some(offset) = read32(dir + 16 + 8 * e + 4) else {
-                        continue;
-                    };
+                budget = budget.checked_sub(entries).ok_or_else(outside)?;
+                let table = held(
+                    dir.checked_add(16).ok_or_else(outside)?,
+                    u64::from(entries),
+                    8,
+                )?;
+                for entry in table.as_chunks::<8>().0 {
+                    let offset = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+                    let at = root.checked_add(offset & 0x7FFF_FFFF).ok_or_else(outside)?;
                     if offset & 0x8000_0000 != 0 {
-                        directories.push((root + (offset & 0x7FFF_FFFF), depth + 1));
-                    } else if let Some(v) = read32(root + offset) {
-                        add(root + offset, v, Relation::ImageRelative)?;
+                        directories.push((at, depth + 1));
+                    } else if let Some(v) = read32(at) {
+                        add(at, v, Relation::ImageRelative)?;
                     }
                 }
             }
@@ -672,6 +701,7 @@ impl<'data> Layout<'data> {
                 else {
                     continue;
                 };
+                held(start, n, stride)?;
                 for i in 0..u32::try_from(n).unwrap_or(0) {
                     let site = start + i * stride;
                     if let Some(v) = read32(site) {

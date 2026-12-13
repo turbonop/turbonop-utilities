@@ -11868,3 +11868,338 @@ fn damaged_objects_are_link_exes_errors() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A section `name` of eight bytes holding the address of symbol `symbol`.
+fn pointer_section(name: &'static str, characteristics: u32, symbol: u32) -> Section {
+    Section {
+        name,
+        characteristics,
+        data: vec![0; 8],
+        relocations: vec![(0, symbol, 1)], // ADDR64
+        comdat: None,
+    }
+}
+
+/// The RVAs of the image's base relocations that aren't padding.
+fn relocated(image: &[u8]) -> Vec<u32> {
+    let (at, size) = directory(image, 5);
+    if size == 0 {
+        return Vec::new();
+    }
+    let mut rest = at_rva(image, at, size as usize);
+    let mut sites = Vec::new();
+    while !rest.is_empty() {
+        let (page, n) = (u32_at(rest, 0), u32_at(rest, 4) as usize);
+        for k in (8..n).step_by(2) {
+            let entry = u16_at(rest, k);
+            if entry >> 12 != 0 {
+                sites.push(page + u32::from(entry & 0xFFF));
+            }
+        }
+        rest = &rest[n..];
+    }
+    sites
+}
+
+/// The diagnostics' lines, without what `/MERGE` says of attributes.
+fn lines_but_merges(dir: &Path, words: &[&str]) -> Vec<String> {
+    let mut lines = output_lines(dir, words);
+    lines.retain(|l| !l.contains("LNK4254"));
+    lines
+}
+
+/// Addresses in discardable sections have base relocations as any (a
+/// driver's initialization data runs where it was loaded), and
+/// `/DEBUGTYPE:FIXUP` lists them. A section named as DWARF's are is such a
+/// section; `.debug` itself isn't in the image. A shared, writable one
+/// with addresses is LNK4092.
+#[test]
+fn discardable_sections_have_base_relocations() {
+    let dir = scratch("discardable-relocations");
+    let function = 2 * 5; // (f: the first symbol after five sections'.)
+    let obj = coff(
+        &[
+            code(&[0xC3; 16], &[], false),
+            pointer_section("INITDATA", 0xC240_0040, function),
+            pointer_section(".debug_info", 0x4240_0040, function),
+            pointer_section(".debug", 0x4240_0040, function),
+            pointer_section(".ptr", 0xC040_0040, function),
+        ],
+        &[Symbol("f", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), obj).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:f",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/DEBUGTYPE:CV,FIXUP",
+        "a.obj",
+    ];
+    let image = run(&dir, &base).expect("links");
+    assert_eq!(
+        section_characteristics(&image),
+        [
+            (".text".to_owned(), 0x6000_0020),
+            (".rdata".to_owned(), 0x4000_0040),
+            (".ptr".to_owned(), 0xC000_0040),
+            ("INITDATA".to_owned(), 0xC200_0040),
+            (".debug_i".to_owned(), 0x4200_0040),
+            (".reloc".to_owned(), 0x4200_0040),
+        ]
+    );
+    let pointers: Vec<u32> = sections(&image)[2..5].iter().map(|s| s.2).collect();
+    assert_eq!(relocated(&image), pointers);
+    let fixups = debug_stream(&dir.join("out.pdb"), 2).expect("the fixups");
+    let listed: Vec<u32> = fixups
+        .chunks(12)
+        .filter(|e| u16_at(e, 0) == 1)
+        .map(|e| u32_at(e, 4))
+        .collect();
+    let mut sorted = listed.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, pointers, "{listed:X?}");
+
+    let words = [&base[..], &["/SECTION:INITDATA,RWS", "/SECTION:.ptr,RS"]].concat();
+    assert_eq!(
+        lines_but_merges(&dir, &words),
+        [
+            "LINK : warning LNK4223: section '.ptr' is to be shared (S) but not writable (W), so sharing it changes nothing",
+            "LINK : warning LNK4092: section 'INITDATA' is shared and writable, but has addresses to relocate: processes loading the image at different bases would break each other's",
+        ]
+    );
+    let fixed = [&words[..5], &["/FIXED", "/SECTION:INITDATA,RWS", "a.obj"]].concat();
+    assert!(lines_but_merges(&dir, &fixed).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In a code section, the padding after code is `int3`, after data merged
+/// there zeros. BaseOfCode is the first section's address, whatever that
+/// one holds.
+#[test]
+fn padding_in_code_is_by_what_it_follows() {
+    let dir = scratch("code-padding");
+    let section = |name, characteristics, byte| Section {
+        name,
+        characteristics,
+        data: vec![byte],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let obj = coff(
+        &[
+            section(".d", 0x4050_0040, 1),
+            section(".text$a", 0x6050_0020, 0xC3),
+            section(".text$b", 0x6050_0020, 0xC3),
+            section(".data", 0xC050_0040, 1),
+        ],
+        &[Symbol("f", 0, 2, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), obj).unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/ENTRY:f",
+        "/SUBSYSTEM:CONSOLE",
+        "a.obj",
+        "/MERGE:.d=.text",
+    ];
+    let image = run(&dir, &base).expect("links");
+    let mut expected = vec![0u8; 33];
+    expected[0] = 1;
+    expected[16..32].fill(0xCC);
+    expected[16] = 0xC3;
+    expected[32] = 0xC3;
+    assert_eq!(at_rva(&image, 0x1000, 33), expected);
+
+    let image = run(&dir, &[&base[..], &["/SECTION:.data,!P"]].concat()).expect("links");
+    assert_eq!(sections(&image)[0].0, ".data");
+    assert_eq!(u32_at(&image, optional_header(&image) + 20), 0x1000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function `f` calling the import `g` (`x.lib`, of `dll`), and a
+/// section `.fr` of read-only data: `a.obj`.
+fn importing_inputs(dir: &Path, dll: &'static str) {
+    let obj = coff(
+        &[
+            code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 7, 4)], false),
+            Section {
+                name: ".fr",
+                characteristics: 0x4040_0040,
+                data: vec![1; 8],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+            Section {
+                name: ".data",
+                characteristics: 0xC040_0040,
+                data: vec![1; 8],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[Symbol("f", 0, 1, 0x20, 2), Symbol("__imp_g", 0, 0, 0, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), obj).unwrap();
+    // (A whole import library, its import descriptor's object too.)
+    std::fs::write(dir.join("g.obj"), defining("g")).unwrap();
+    std::fs::write(dir.join("g.def"), format!("LIBRARY {dll}\nEXPORTS\ng\n")).unwrap();
+    let def = format!("/DEF:{}", dir.join("g.def").display());
+    run(dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY", &def, "g.obj"]).expect("links");
+    std::fs::rename(dir.join("out.lib"), dir.join("x.lib")).unwrap();
+}
+
+/// Where the imports and exports go, as link.exe places them: in `.rdata`,
+/// but the imports apart when `.rdata` went into a writable or executable
+/// section (that one alone counts, not where it went in turn), the exports
+/// when `/SECTION` gave `.rdata` other attributes. A driver's exports are
+/// always apart, and its import directory, lookup table and names in
+/// `INIT`, the address table staying in `.rdata`.
+#[test]
+fn imports_and_exports_are_placed_as_link_exe_does() {
+    let dir = scratch("placements");
+    importing_inputs(&dir, "x.dll");
+    let link = |options: &[&str]| {
+        let base = [
+            "/NODEFAULTLIB",
+            "/ENTRY:f",
+            "/SUBSYSTEM:CONSOLE",
+            "/DLL",
+            "/EXPORT:f",
+            "a.obj",
+            "x.lib",
+        ];
+        let image = run(&dir, &[&base[..], options].concat()).expect("links");
+        let holding = |rva: u32| {
+            let s = sections(&image);
+            let s = s.into_iter().rfind(|s| s.2 <= rva).expect("a section");
+            s.0
+        };
+        // (The exports, the import directory, the import address table.)
+        let placed = [0, 1, 12].map(|d| holding(directory(&image, d).0));
+        (placed.join(" "), image)
+    };
+    for (options, placed) in [
+        (&[][..], ".rdata .rdata .rdata"),
+        (&["/MERGE:.rdata=.data"], ".data .idata .idata"),
+        (&["/MERGE:.rdata=.text"], ".text .idata .idata"),
+        (&["/MERGE:.rdata=.fr"], ".fr .fr .fr"),
+        (
+            &["/MERGE:.rdata=.fr", "/MERGE:.fr=.text"],
+            ".text .text .text",
+        ),
+        (&["/SECTION:.rdata,RW"], ".edata .rdata .rdata"),
+        (&["/DRIVER"], ".edata INIT .rdata"),
+        (&["/DRIVER", "/MERGE:.rdata=.text"], ".edata .idata .idata"),
+    ] {
+        assert_eq!(link(options).0, placed, "{options:?}");
+    }
+    let (_, image) = link(&["/DRIVER"]);
+    let characteristics = section_characteristics(&image);
+    for expected in [("INIT", 0xCA00_0040), (".edata", 0x4000_0040)] {
+        assert!(
+            characteristics.contains(&(expected.0.to_owned(), expected.1)),
+            "{characteristics:X?}"
+        );
+    }
+    // The export directory reaches to the group after it.
+    let (_, image) = link(&["/MERGE:.edata=.data", "/MERGE:.fr=.data"]);
+    let (at, size) = directory(&image, 0);
+    let groups = coff_groups(&image);
+    let next = groups.iter().find(|g| g.2 == ".fr").expect("the group").0;
+    assert_eq!((size, at + size), (0x40, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What link.exe says of a native image's options and imports, and of the
+/// imports' section shared.
+#[test]
+fn native_and_shared_imports_are_said() {
+    let dir = scratch("native-imports");
+    importing_inputs(&dir, "kernel32.dll");
+    let said = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:f", "a.obj", "x.lib"];
+        lines_but_merges(&dir, &[&base[..], options].concat())
+    };
+    let native = "x.lib(kernel32.dll) : warning LNK4237: a native image can't import from KERNEL32.DLL, which needs a Windows subsystem: give /SUBSYSTEM:CONSOLE or /SUBSYSTEM:WINDOWS";
+    let shared = "LINK : warning LNK4238: /SECTION makes the imports' section shared and writable: processes would overwrite each other's import addresses";
+    for (options, reason) in [
+        (&["/SUBSYSTEM:NATIVE"][..], "/SUBSYSTEM:NATIVE"),
+        (&["/SUBSYSTEM:NATIVE", "/DRIVER"], "/DRIVER"),
+    ] {
+        let words = [options, &["/DELAYLOAD:kernel32.dll"]].concat();
+        let words = words.iter().map(|&w| w.to_owned());
+        let words = args::command_line(words, None, None, &|p| std::fs::read(p)).unwrap();
+        let mut diags = Vec::new();
+        assert!(config::parse(&words, &mut diags).delay_load.is_empty());
+        assert_eq!(
+            diags,
+            [config::Diagnostic::Warning(
+                4075,
+                format!("'/DELAYLOAD' has no effect together with '{reason}'")
+            )]
+        );
+    }
+    assert_eq!(said(&["/SUBSYSTEM:NATIVE"]), [native]);
+    assert!(said(&["/SUBSYSTEM:NATIVE", "/DRIVER"]).is_empty());
+    assert_eq!(
+        said(&[
+            "/SUBSYSTEM:CONSOLE",
+            "/SECTION:.idata,S",
+            "/SECTION:.didat,R"
+        ]),
+        [shared]
+    );
+    assert_eq!(
+        said(&["/SUBSYSTEM:CONSOLE", "/SECTION:.idata,RS"]),
+        [
+            "LINK : warning LNK4223: section '.idata' is to be shared (S) but not writable (W), so sharing it changes nothing"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An address in a discardable section is right after a patch relink moves
+/// the function it is of.
+#[test]
+fn a_patch_keeps_discardable_sections_addresses() {
+    let dir = scratch("patch-discardable");
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/DEBUG",
+        "/TURBONOP:incremental",
+        "main.obj",
+        "f.obj",
+    ];
+    // (After two sections' symbols, main and then f.)
+    let main = coff(
+        &[
+            code(&[0xC3; 16], &[], false),
+            pointer_section("INITDATA", 0xC240_0040, 5),
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol("f", 0, 0, 0x20, 2)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    for (size, patched) in [(0x10, false), (0x1000, true)] {
+        let mut body = vec![0x90; size];
+        body[..3].copy_from_slice(&[0xB0, b'f', 0xB4]);
+        let f = coff(&[code(&body, &[], false)], &[Symbol("f", 0, 1, 0x20, 2)]);
+        std::fs::write(dir.join("f.obj"), f).unwrap();
+        assert_eq!(patched_apart(&dir, &words), patched, "{size:#x}: patched");
+        let image = std::fs::read(dir.join("out.img")).unwrap();
+        let s = sections(&image);
+        let data = s.iter().find(|s| s.0 == "INITDATA").expect("INITDATA");
+        assert!(relocated(&image).contains(&data.2));
+        let pointer = at_rva(&image, data.2, 8);
+        let mut to = u32_at(pointer, 0) - 0x4000_0000;
+        // (Through its stub, or not.)
+        if at_rva(&image, to, 1) == [0xE9] {
+            to = to + 5 + u32_at(at_rva(&image, to, 5), 1);
+        }
+        assert_eq!(at_rva(&image, to, 3), &body[..3], "{size:#x}");
+        assert_eq!(at_rva(&image, to, size), body, "{size:#x}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

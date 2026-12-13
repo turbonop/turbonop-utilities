@@ -197,13 +197,9 @@ impl<'a> Patcher<'a> {
         out.get_mut(..sec.data(object).len())
             .ok_or("larger than its place")?
             .copy_from_slice(sec.data(object));
-        // (As the image writer does: code and data refer to each function
-        // through its stub; unwind and exception data, to the function.)
         let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
-        let through_stubs = self.syms.stubs.is_some()
-            && !discardable
-            && !sec.name(object).starts_with(b".pdata")
-            && !sec.name(object).starts_with(b".xdata");
+        let through_stubs =
+            self.syms.stubs.is_some() && crate::incremental::refers_through_stubs(sec.name(object));
         for rel in sec.relocations(object) {
             let kind = rel.kind.get();
             let stub = through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION);

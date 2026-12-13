@@ -7,6 +7,7 @@ use crate::ilk::{Ilk, kind};
 use std::time::Instant;
 
 use crate::config::Config;
+use crate::object::scn;
 use crate::resolve::{self, LinkError};
 use crate::write::Image;
 use crate::{exports, implib, layout};
@@ -971,12 +972,19 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     // `/SECTION` naming a section the image hasn't: LNK4039. One the
     // image has, given a letter link.exe doesn't take: LNK1137, the link
     // ends; SHARED without WRITE: LNK4223.
+    let mut shared_imports = false;
     for attributes in &resolved.config.sections {
-        let section = layout
-            .sections
-            .iter()
-            .find(|s| s.name.as_slice() == attributes.name.as_bytes());
-        if let Some(s) = section {
+        let name = attributes.name.as_bytes();
+        // (Merged into another, as if it weren't.)
+        let section = crate::merge::section_spoken_of(&merges, name)
+            .map(|c| crate::merge::attributes_given(&resolved.config, name, c))
+            .or_else(|| {
+                let in_image = layout.sections.iter().find(|s| s.name == name);
+                in_image
+                    .filter(|_| name != b".reloc")
+                    .map(|s| s.characteristics)
+            });
+        if let Some(characteristics) = section {
             if attributes.invalid {
                 out.diagnostics.push(LinkError {
                     code: 1137,
@@ -986,9 +994,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 });
                 return out;
             }
-            const SHARED: u32 = 0x1000_0000;
-            const WRITE: u32 = 0x8000_0000;
-            if attributes.set & SHARED != 0 && s.characteristics & WRITE == 0 {
+            if attributes.set & scn::MEM_SHARED == 0 {
+                // (Nothing to say of it.)
+            } else if characteristics & scn::MEM_WRITE != 0 {
+                shared_imports |= name == b".idata";
+            } else {
                 out.diagnostics.push(LinkError {
                     code: 4223,
                     message: format!(
@@ -1010,6 +1020,31 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 warning: true,
                 source: None,
             });
+        }
+    }
+    // The imports' section shared and writable (said though the image has
+    // none of its own, or no imports): LNK4238.
+    if shared_imports {
+        out.diagnostics.push(LinkError::warning(
+            4238,
+            "/SECTION makes the imports' section shared and writable: processes would overwrite each other's import addresses"
+                .to_owned(),
+        ));
+    }
+    // A shared, writable section with base relocations (each process would
+    // relocate the one copy): LNK4092.
+    for section in &layout.sections {
+        if section.characteristics & (scn::MEM_SHARED | scn::MEM_WRITE)
+            == scn::MEM_SHARED | scn::MEM_WRITE
+            && layout.has_base_relocations(section)
+        {
+            out.diagnostics.push(LinkError::warning(
+                4092,
+                format!(
+                    "section '{}' is shared and writable, but has addresses to relocate: processes loading the image at different bases would break each other's",
+                    String::from_utf8_lossy(&section.name)
+                ),
+            ));
         }
     }
     // `/DEPENDENTLOADFLAG` with no load configuration to hold it:

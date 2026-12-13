@@ -600,6 +600,16 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
     (stable_id(&[&rest]), sections)
 }
 
+/// Whether a section named `name` refers to each function through its stub
+/// in the incremental layout, as code and data do (a driver's discardable
+/// data too): a patch that moves a function rewrites its stub alone. Unwind
+/// data and DWARF are about the function itself, in its own object.
+pub fn refers_through_stubs(name: &[u8]) -> bool {
+    ![&b".pdata"[..], b".xdata", b".debug"]
+        .iter()
+        .any(|own| name.starts_with(own))
+}
+
 /// Whether a section named `name` (characteristics `characteristics`) is
 /// plain code or data, or debug information: not a piece of a table the
 /// image reads whole (initializers, TLS, the imports...), which a patch

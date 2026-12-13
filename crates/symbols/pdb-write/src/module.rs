@@ -22,6 +22,9 @@ pub struct ModuleStream {
     pub globals: Vec<u8>,
     /// Open scopes: each one's record offset (in the stream).
     scopes: Vec<u32>,
+    /// Whether a record closed a scope none had opened, or is too long to
+    /// be written ([`ModuleStream::is_malformed`]).
+    malformed: bool,
     /// Each S_FILESTATIC's record offset (in the stream), in order.
     file_statics: Vec<u32>,
     /// Kinds seen that are neither known to have no index fields nor
@@ -31,6 +34,14 @@ pub struct ModuleStream {
     /// record (and module to module, in a reused stream).
     refs: Vec<Ref>,
 }
+
+/// The longest record's length field: its size, padded to 4 bytes, must
+/// still be one.
+const LONGEST: usize = 0xFFFE;
+
+/// An open scope's place ([`ModuleStream::scopes`]) when its record has no
+/// field for the scope's end.
+const NO_PLACE: u32 = u32::MAX;
 
 /// Whether a scope of `kind` has a `pNext` field (after `pEnd`).
 fn has_next(kind: u16) -> bool {
@@ -79,9 +90,6 @@ impl ModuleStream {
         &mut self.symbols
     }
 
-    /// Adds the symbol records `data` (a `DEBUG_S_SYMBOLS` subsection's),
-    /// with `map` renumbering a type (`false`) or id (`true`) index, for
-    /// module `module` (0-based).
     /// Rewrites each S_FILESTATIC's module file name (an offset into the
     /// object's string table) by `f` (to the PDB's `/names`).
     pub fn remap_file_statics(&mut self, f: &mut dyn FnMut(u32) -> u32) {
@@ -94,14 +102,19 @@ impl ModuleStream {
         }
     }
 
+    /// Adds the symbol records `data` (a `DEBUG_S_SYMBOLS` subsection's),
+    /// with `map` renumbering a type (`false`) or id (`true`) index, for
+    /// module `module` (0-based). Whether they were all added: one that
+    /// runs past the end of `data`, or is too short to be one, isn't, nor
+    /// is anything after it.
     pub fn add_symbols(
         &mut self,
         data: &[u8],
         map: &dyn Fn(u32, bool) -> u32,
         func_type: &dyn Fn(u32) -> u32,
         module: u16,
-    ) {
-        self.add_symbols_patched(data, &|_, _| {}, map, func_type, module, &|_| true);
+    ) -> bool {
+        self.add_symbols_patched(data, &|_, _| {}, map, func_type, module, &|_| true)
     }
 
     /// [`Self::add_symbols`], each record's copy first patched by `patch`
@@ -116,7 +129,7 @@ impl ModuleStream {
         func_type: &dyn Fn(u32) -> u32,
         module: u16,
         typedef_kept: &dyn Fn(&[u8]) -> bool,
-    ) {
+    ) -> bool {
         let mut at = 0usize;
         let mut refs = std::mem::take(&mut self.refs);
         // (The records grow only by their padding, a few by more.)
@@ -125,8 +138,13 @@ impl ModuleStream {
         // that go to the globals alone taken back off.)
         while at + 4 <= data.len() {
             let len = usize::from(u16_at(data, at));
-            let end = (at + 2 + len).min(data.len());
-            if len < 2 {
+            let end = at + 2 + len;
+            if len < 2 || end > data.len() {
+                break;
+            }
+            if len > LONGEST {
+                self.malformed = true;
+                at = data.len();
                 break;
             }
             let kind = u16_at(data, at + 2);
@@ -213,11 +231,16 @@ impl ModuleStream {
                 }
                 _ => {}
             }
-            if opens_scope(kind) && n >= 12 {
+            if opens_scope(kind) && n < 12 {
+                // (Too short to say where its scope ends.)
+                self.scopes.push(NO_PLACE);
+            } else if opens_scope(kind) {
                 put32(
                     &mut self.symbols,
                     start + 4,
-                    self.scopes.last().copied().unwrap_or(0),
+                    (self.scopes.last().copied())
+                        .filter(|&open| open != NO_PLACE)
+                        .unwrap_or(0),
                 );
                 put32(&mut self.symbols, start + 8, 0);
                 if has_next(kind) && n >= 16 {
@@ -237,16 +260,26 @@ impl ModuleStream {
                     procref(&self.symbols[rec], kind, offset, module, &mut self.globals);
                 }
                 self.scopes.push(offset);
-            } else if closes_scope(kind)
-                && let Some(open) = self.scopes.pop()
-            {
-                put32(&mut self.symbols, open as usize + 8, offset);
+            } else if closes_scope(kind) {
+                match self.scopes.pop() {
+                    Some(NO_PLACE) => {}
+                    Some(open) => put32(&mut self.symbols, open as usize + 8, offset),
+                    None => self.malformed = true,
+                }
             }
             if kind == S_FILESTATIC && n >= 12 {
                 self.file_statics.push(offset);
             }
         }
         self.refs = refs;
+        at == data.len()
+    }
+
+    /// Whether the symbols added can't be a module's: a scope is still open,
+    /// one was closed that wasn't open, or a record is too long. (Not if
+    /// any is of a kind not known, which may open a scope.)
+    pub fn is_malformed(&self) -> bool {
+        self.unknown_kinds.is_empty() && (self.malformed || !self.scopes.is_empty())
     }
 
     /// Adds a C13 subsection (`kind`, `data`), padded to 4.
@@ -422,4 +455,72 @@ fn procref(rec: &[u8], kind: u16, offset: u32, module: u16, out: &mut Vec<u8>) {
     out.extend_from_slice(&(module + 1).to_le_bytes());
     out.extend_from_slice(name);
     out.resize(start + n, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(kind: u16, body: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(2 + body.len()).unwrap();
+        [&length.to_le_bytes()[..], &kind.to_le_bytes()[..], body].concat()
+    }
+
+    /// A function's record, `S_GPROC32`.
+    fn function() -> Vec<u8> {
+        record(S_GPROC32, &[&[0; 35][..], b"f\0"].concat())
+    }
+
+    /// `records` added: the module, and whether all of them are in it.
+    fn added(records: &[&[u8]]) -> (ModuleStream, bool) {
+        let mut module = ModuleStream::default();
+        let whole = module.add_symbols(&records.concat(), &|t, _| t, &|t| t, 0);
+        (module, whole)
+    }
+
+    /// Each scope's parent and end are where those records are now.
+    #[test]
+    fn scopes_say_where_they_end() {
+        let block = record(S_BLOCK32, &[0; 19]);
+        let end = record(S_END, &[]);
+        let (module, whole) = added(&[&function(), &block, &end, &end]);
+        assert!(whole && !module.is_malformed());
+        let u32_at = |at: usize| turbonop_core::u32_le_at(&module.symbols, at).unwrap();
+        let (f, b) = (4, 4 + 44);
+        let (block_end, function_end) = (b + 24, b + 28);
+        assert_eq!((u32_at(f + 4), u32_at(f + 8)), (0, function_end));
+        let b = b as usize;
+        assert_eq!((u32_at(b + 4), u32_at(b + 8)), (4, block_end));
+    }
+
+    /// What comes before a damaged record is kept, and nothing after it.
+    #[test]
+    fn a_damaged_record_ends_the_symbols() {
+        let name = record(S_OBJNAME, b"\0\0\0\0a\0");
+        let runs_past = [200, 0, 0x08, 0x11, 0, 0, 0, 0];
+        for damage in [&runs_past[..], &[1, 0, 0x08, 0x11], &[9, 0]] {
+            let (module, whole) = added(&[&name, damage]);
+            assert!(!whole && !module.is_malformed());
+            assert_eq!(module.sym_bytes(), 4 + 12, "its signature and the name");
+            assert!(module.globals.is_empty());
+        }
+    }
+
+    /// Scopes that don't begin and end in turn, and a record whose length
+    /// can't be written once padded, aren't a module's.
+    #[test]
+    fn unbalanced_scopes_are_malformed() {
+        let end = record(S_END, &[]);
+        let too_long = [&[0xFF, 0xFF, 0x07, 0x11][..], &vec![0; 0xFFFD]].concat();
+        for records in [
+            &[&function()[..]][..],
+            &[&end],
+            &[&end, &function(), &end],
+            &[&too_long],
+        ] {
+            assert!(added(records).0.is_malformed());
+        }
+        // (A record of a kind not known may be one that opens a scope.)
+        assert!(!added(&[&record(0x7777, &[]), &end]).0.is_malformed());
+    }
 }

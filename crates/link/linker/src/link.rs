@@ -279,7 +279,10 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     };
     // No object to link (none given, or only libraries): link.exe's LNK4001,
     // and without /MACHINE, LNK4068 (x64, as no object says otherwise; with
-    // resources alone too); the link goes on.
+    // resources alone too); the link goes on. (Not where /WHOLEARCHIVE takes
+    // a library's objects.)
+    let takes_whole =
+        (config.whole_archive.iter()).any(|library| library.is_some() || !config.inputs.is_empty());
     let no_objects = config
         .inputs
         .iter()
@@ -296,12 +299,15 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             ));
             return out;
         }
-        out.diagnostics.push(LinkError::warning(
-            4001,
-            "only libraries given, no objects".to_owned(),
-        ));
+        if !takes_whole {
+            out.diagnostics.push(LinkError::warning(
+                4001,
+                "only libraries given, no objects".to_owned(),
+            ));
+        }
     }
     if config.machine.is_none()
+        && !takes_whole
         && config.inputs.iter().all(|p| {
             matches!(
                 input_kind(p),
@@ -1525,12 +1531,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 }
                 lap("PDB written: hashes and globals kept", &mut out);
             }
-            Err(m) => out.diagnostics.push(LinkError {
-                code: 1201,
-                message: format!("program database '{}': {m}", pdb_path.display()),
-                warning: false,
-                source: None,
-            }),
+            Err(wrong) => out.diagnostics.extend(wrong),
         }
     }
     if let Some(map) = &resolved.config.map {

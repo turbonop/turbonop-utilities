@@ -93,6 +93,29 @@ fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool
     }
 }
 
+/// Whether an object has type records in a form none of Visual C++'s
+/// signatures names.
+fn unknown_types(kind: &FileKind) -> bool {
+    let FileKind::Object { object, .. } = kind else {
+        return false;
+    };
+    let section = |s: &&crate::object::Section| s.name(object) == b".debug$T";
+    object.sections.iter().find(section).is_some_and(|s| {
+        let data = s.data(object);
+        !data.is_empty()
+            && !matches!(
+                data.first_chunk().map(|b| u32::from_le_bytes(*b)),
+                Some(1 | 2 | 4)
+            )
+    })
+}
+
+/// LNK4209, about object `name`.
+fn damaged_debug_info(name: &str) -> LinkError {
+    let message = "debug information is damaged, and left out from there on";
+    LinkError::warning(4209, message.to_owned()).about(name)
+}
+
 /// Section `s` of an object: its bytes, its patches added to a list.
 type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 
@@ -114,6 +137,7 @@ fn object_debug(
     let mut sections = Vec::new();
     let mut patches = Vec::new();
     let mut fpo = Vec::new();
+    let mut cut_off = Vec::new();
     for (s, sec) in object.sections.iter().enumerate() {
         if sec.name(object) == b".debug$F" && kept_debug(object, placed, s) {
             // (Its whole records, relocated where they're put: not copied
@@ -134,7 +158,11 @@ fn object_debug(
                 None => relocated(s, &mut patches),
             };
             let at = sections.len();
-            subs.extend(subsections(&data).map(|(kind, range)| (kind, at, range)));
+            let mut whole = Subsections::of(&data);
+            subs.extend(whole.by_ref().map(|(kind, range)| (kind, at, range)));
+            if whole.cut_off {
+                cut_off.push(at);
+            }
             let origin = later.map(|f| (f, crate::n32(s)));
             sections.push((data, first..crate::n32(patches.len()), origin));
         }
@@ -144,6 +172,7 @@ fn object_debug(
         patches,
         subsections: subs,
         fpo,
+        cut_off,
     }
 }
 
@@ -160,42 +189,82 @@ pub mod sub {
     pub const IGNORE: u32 = 0x8000_0000;
 }
 
-/// An object's debug subsections, relocated: in order, (kind, data), as
-/// slices of the relocated section.
+/// The subsections of an object's debug section, in order: each one's kind,
+/// and where it is in the section.
 /// (A C7 or C11 section, signature 1 or 2, is its symbol records alone,
 /// as an import library's descriptor objects have them: taken as one
 /// symbols subsection.)
-fn subsections(data: &[u8]) -> impl Iterator<Item = (u32, std::ops::Range<usize>)> + '_ {
-    let signature =
-        (data.len() >= 4).then(|| u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
-    // (Signature 1 or 2: the whole as one symbols subsection.)
-    let mut whole = matches!(signature, Some(1 | 2)).then(|| (sub::SYMBOLS, 4..data.len()));
-    let mut at = if signature == Some(4) {
-        4usize
-    } else {
-        usize::MAX
-    };
-    std::iter::from_fn(move || {
-        if let Some(w) = whole.take() {
-            return Some(w);
+struct Subsections<'a> {
+    data: &'a [u8],
+    /// Where the next one is.
+    at: usize,
+    /// Whether what is at `at` is all one symbols subsection.
+    symbols_alone: bool,
+    /// Once they have all been given: whether the section goes on after
+    /// them, with one that runs past its end or something that isn't one
+    /// (or the section is of no known signature, and has none).
+    cut_off: bool,
+}
+
+impl Subsections<'_> {
+    fn of(data: &[u8]) -> Subsections<'_> {
+        let signature = data.first_chunk().map(|b| u32::from_le_bytes(*b));
+        let known = matches!(signature, Some(1 | 2 | 4));
+        Subsections {
+            data,
+            at: if known { 4 } else { data.len() },
+            symbols_alone: matches!(signature, Some(1 | 2)),
+            cut_off: !known && !data.is_empty(),
         }
-        while at.checked_add(8).is_some_and(|e| e <= data.len()) {
-            let kind = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-            let len = u32::from_le_bytes(data[at + 4..at + 8].try_into().expect("4")) as usize;
-            let start = at + 8;
-            let end = (start + len).min(data.len());
-            at = (start + len).next_multiple_of(4);
+    }
+}
+
+impl Iterator for Subsections<'_> {
+    type Item = (u32, std::ops::Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.symbols_alone {
+            self.symbols_alone = false;
+            let from = std::mem::replace(&mut self.at, self.data.len());
+            return Some((sub::SYMBOLS, from..self.data.len()));
+        }
+        while self.at < self.data.len() {
+            let u32_at = |at: usize| turbonop_core::u32_le_at(self.data, at);
+            let whole = u32_at(self.at)
+                .zip(u32_at(self.at + 4))
+                .map(|(kind, len)| (kind, self.at + 8..self.at + 8 + len as usize))
+                .filter(|(_, range)| range.end <= self.data.len());
+            let Some((kind, range)) = whole else {
+                self.cut_off = true;
+                self.at = self.data.len();
+                return None;
+            };
+            self.at = range.end.next_multiple_of(4);
             if kind & sub::IGNORE == 0 {
-                return Some((kind, start..end));
+                return Some((kind, range));
             }
         }
         None
-    })
+    }
 }
 
 /// A module's stream as the PDB's modules are gathered: its bytes, or its
 /// records still to be put together (on every core, once all are
 /// gathered).
+/// The most modules a PDB can have: each is known by a 16-bit number, and
+/// its stream by another, beside the PDB's other streams (under 32).
+const MOST_MODULES: usize = 0xFFFF - 32;
+
+/// LNK1318, if `count` modules are more than a PDB can have.
+fn too_many_modules(count: usize) -> Option<LinkError> {
+    (count > MOST_MODULES).then(|| {
+        LinkError::error(
+            1318,
+            format!("too many objects for a PDB: {count} modules, of {MOST_MODULES} at most"),
+        )
+    })
+}
+
 /// How many objects' modules are built at once (see `build`'s step 4).
 const MODULE_BATCH: usize = 4096;
 
@@ -564,6 +633,9 @@ fn server_source(data: &'static [u8]) -> Result<([u8; 16], u32, Source<'static>)
 
 /// A module, built: its stream, and what its finishing steps need.
 struct Built {
+    /// How many of its sections are cut off: nothing of them after that is
+    /// in it.
+    cut_off: usize,
     stream: ModuleStream,
     strings: Vec<u8>,
     checksums: Vec<u8>,
@@ -836,7 +908,12 @@ fn module_built_in(
     }
     stream.reserve(symbols + symbols / 64 + c13 + checksums_len + 32, c13);
     stream.globals.reserve(symbols / 4);
+    // (The sections whose symbols are cut off: nothing after those is taken.)
+    let mut stopped: Vec<usize> = Vec::new();
     for (kind, s, range) in &d.debug.subsections {
+        if stopped.contains(s) {
+            continue;
+        }
         let (kind, (section, patches)) = (*kind, d.section(*s));
         let data = &section[range.clone()];
         // (The subsection relocated: patched, as a copy, where any patch
@@ -851,18 +928,25 @@ fn module_built_in(
             }
         };
         match kind {
-            sub::SYMBOLS => stream.add_symbols_patched(
-                data,
-                // (The records in order: their patches found in turn.)
-                &{
-                    let next = std::cell::Cell::new(patches.first_after(range.start));
-                    move |at, rec: &mut [u8]| patches.apply_in_order(&next, range.start + at, rec)
-                },
-                &remap,
-                &func_type,
-                m,
-                typedef_kept,
-            ),
+            sub::SYMBOLS => {
+                let whole = stream.add_symbols_patched(
+                    data,
+                    // (The records in order: their patches found in turn.)
+                    &{
+                        let next = std::cell::Cell::new(patches.first_after(range.start));
+                        move |at, rec: &mut [u8]| {
+                            patches.apply_in_order(&next, range.start + at, rec);
+                        }
+                    },
+                    &remap,
+                    &func_type,
+                    m,
+                    typedef_kept,
+                );
+                if !whole {
+                    stopped.push(*s);
+                }
+            }
             sub::STRINGS if strings.is_empty() => strings = patched().into_owned(),
             sub::CHECKSUMS if checksums.is_empty() => checksums = patched().into_owned(),
             sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
@@ -906,12 +990,21 @@ fn module_built_in(
             _ => {}
         }
     }
+    stopped.extend(
+        d.debug
+            .cut_off
+            .iter()
+            .filter(|s| !stopped.contains(s))
+            .copied()
+            .collect::<Vec<_>>(),
+    );
     // (With room for the file checksums' subsection still to come.)
     Built {
         stream: stream.sized(checksums.len() + 16),
         strings,
         checksums,
         frames,
+        cut_off: stopped.len(),
         copied: false,
         old: None,
         kept_globals: None,
@@ -933,6 +1026,9 @@ struct ObjectDebug {
     subsections: Vec<(u32, usize, std::ops::Range<usize>)>,
     /// FPO records (`FPO_DATA`, 16 bytes each) from `.debug$F`, relocated.
     fpo: Vec<u8>,
+    /// The sections whose subsections end before they do
+    /// ([`Subsections::cut_off`]).
+    cut_off: Vec<usize>,
 }
 
 /// An object's debug information with its sections' patches
@@ -1735,6 +1831,10 @@ pub fn types_of(
                 sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                 types.push(Types::Source(sources.len() - 1));
             }
+            _ if unknown_types(&file.kind) => {
+                warnings.push(damaged_debug_info(&file.name));
+                types.push(Types::Lost);
+            }
             _ => types.push(Types::None),
         }
     }
@@ -2110,9 +2210,22 @@ fn function_flag(function: bool) -> u32 {
     if function { 2 } else { 0 }
 }
 
+/// A public's name longer than this is warned about, as link.exe does.
+const LONG_NAME: usize = 0xF000;
+
+/// How much of such a name is shown.
+const LONG_NAME_SHOWN: usize = 64;
+
 /// The publics: every external definition in the image (`files`: every
 /// file's number), the thunks, and the import address table's entries.
-fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -> Vec<Public> {
+/// `None` if a name is too long for a PDB (which `warnings` then say).
+fn image_publics(
+    r: &Resolved,
+    l: &Layout,
+    image: &Image<'_>,
+    files: &[usize],
+    warnings: &mut Vec<LinkError>,
+) -> Option<Vec<Public>> {
     // 7. Publics: every external definition in the image, the thunks,
     // and the import address table's entries.
     // (Which globals an object's symbol says are functions, by its type: a
@@ -2120,9 +2233,19 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
     // flag, not that for code.)
     let functions: Vec<AtomicBool> = r.globals.iter().map(|_| AtomicBool::new(false)).collect();
     // (Each file's, on every core, in the files' order.)
+    // (And those with a very long name, seldom any: said after.)
+    let long_names: std::sync::Mutex<Vec<(usize, &[u8])>> = std::sync::Mutex::default();
     let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(files, 16, |&f| {
         let file = &r.files[f];
         let mut publics = Vec::new();
+        let note_length = |name: &'static [u8]| {
+            if name.len() > LONG_NAME {
+                long_names
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((f, name));
+            }
+        };
         match &file.kind {
             FileKind::Object {
                 object,
@@ -2155,6 +2278,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                     }
                     let Some(rva) = image.rva_of(g) else { continue };
                     let (segment, offset) = image.section_offset(rva);
+                    note_length(s.name(object));
                     publics.push(Public {
                         name: s.name(object).into(),
                         flags: function_flag(function),
@@ -2168,6 +2292,7 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
                     let Some(g) = g else { continue };
                     if let Some(rva) = image.rva_of(g) {
                         let (segment, offset) = image.section_offset(rva);
+                        note_length(r.globals[g as usize].name);
                         publics.push(Public {
                             name: r.globals[g as usize].name.into(),
                             flags,
@@ -2180,6 +2305,31 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
         }
         publics
     });
+    let mut long_names = long_names
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    long_names.sort_by_key(|&(f, _)| f);
+    for (f, name) in long_names {
+        let shown = format!("{}...", String::from_utf8_lossy(&name[..LONG_NAME_SHOWN]));
+        let length = name.len();
+        warnings.push(
+            LinkError::warning(
+                4318,
+                format!("'{shown}' is a name of {length} bytes: some debuggers can't read it"),
+            )
+            .about(&r.files[f].name),
+        );
+        if length > turbonop_pdb_write::gsi::LONGEST_NAME {
+            warnings.push(
+                LinkError::error(
+                    4319,
+                    format!("'{shown}' is a name of {length} bytes: too long for a PDB"),
+                )
+                .about(&r.files[f].name),
+            );
+            return None;
+        }
+    }
     // (Moved, not cloned as `concat` would.)
     let mut publics: Vec<Public> = Vec::with_capacity(per_file.iter().map(Vec::len).sum());
     for list in per_file {
@@ -2297,11 +2447,12 @@ fn image_publics(r: &Resolved, l: &Layout, image: &Image<'_>, files: &[usize]) -
             push(b"__NULL_IMPORT_DESCRIPTOR".to_vec(), null.rva);
         }
     }
-    publics
+    Some(publics)
 }
 
 /// Builds the PDB for the image `image` (laid out as `l`), its types begun
-/// (`work`, [`types`]). Returns the file, its GUID and age, and warnings.
+/// (`work`, [`types`]). Returns the file, its GUID and age, and warnings;
+/// or what is wrong, the warnings before it and the error that ends the link.
 pub fn build(
     r: &Resolved,
     l: &Layout,
@@ -2310,7 +2461,11 @@ pub fn build(
     work: TypeWork,
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
     ilk: Option<&Arc<Ilk>>,
-) -> Result<BuiltPdb, String> {
+) -> Result<BuiltPdb, Vec<LinkError>> {
+    let not_made = |e: String| {
+        let message = format!("program database '{}': {e}", pdb_path.display());
+        vec![LinkError::error(1201, message)]
+    };
     let TypeWork {
         types,
         prepared,
@@ -2359,7 +2514,9 @@ pub fn build(
     // The publics, and (but for an update of the last PDB's GSI) their
     // part of the GSI, made on a thread of their own while the rest is.
     let incremental = r.config.turbonop.incremental;
-    let publics = image_publics(r, l, image, &files);
+    let Some(publics) = image_publics(r, l, image, &files, &mut warnings) else {
+        return Err(warnings);
+    };
     let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
     let (publics, publics_made) = if ilk.is_none() || last_pdb.is_none() {
         let made = std::thread::spawn(move || turbonop_pdb_write::gsi::publics_made(publics));
@@ -2503,6 +2660,13 @@ pub fn build(
     // the image exports anything.)
     let mut export_module = None;
     let module_of: Vec<Option<u16>> = {
+        // (The objects', the export object's, and the DLLs' and the
+        // linker's: two for each DLL at most, and one.)
+        let objects = (0..n).filter(|&f| keys[f].is_some() && lead[f] == f);
+        if let Some(e) = too_many_modules(objects.count() + 1 + 2 * l.dlls.len() + 1) {
+            warnings.push(e);
+            return Err(warnings);
+        }
         let mut next = 0u16;
         let mut ids: Vec<Option<u16>> = vec![None; n];
         let exports = l.exports.is_some()
@@ -2549,6 +2713,7 @@ pub fn build(
                     .into_iter()
                     .map(|(k, s, r)| (k, s + base, r)),
             );
+            d.cut_off.extend(more.cut_off.iter().map(|s| s + base));
             // (Their patches' runs, after the lead's.)
             let at = crate::n32(d.patches.len());
             d.sections.extend(
@@ -2603,7 +2768,7 @@ pub fn build(
                         }
                         // (Not relocated: only their index fields are read.)
                         let data = sec.data(object);
-                        for (kind, range) in subsections(data) {
+                        for (kind, range) in Subsections::of(data) {
                             index_refs(kind, &data[range], map, &mut refs, &mut found);
                         }
                     }
@@ -2805,6 +2970,7 @@ pub fn build(
                 strings: Vec::new(),
                 checksums,
                 frames: Vec::new(),
+                cut_off: 0,
                 copied: true,
                 old: old.filter(|_| kept_globals.is_some()),
                 kept_globals,
@@ -2883,6 +3049,14 @@ pub fn build(
                 if !c.is_empty() {
                     b.stream.add_subsection(sub::CHECKSUMS, c);
                 }
+            }
+            for _ in 0..b.cut_off {
+                warnings.push(damaged_debug_info(&r.files[f].name));
+            }
+            if !b.copied && b.stream.is_malformed() {
+                let message = "debug information makes no sense: a function's or block's symbols don't begin and end in turn, or one is too long";
+                warnings.push(LinkError::error(1103, message.to_owned()).about(&r.files[f].name));
+                return Err(warnings);
             }
             finish_module(
                 &mut b,
@@ -3523,7 +3697,8 @@ pub fn build(
                 &gsi_modules,
                 old,
                 false,
-            )?;
+            )
+            .map_err(not_made)?;
             lap("the GSI updated");
             (Some(u), Some(st), Vec::new(), Vec::new())
         }
@@ -3598,10 +3773,12 @@ pub fn build(
     };
     lap("publics, headers");
     let written = match &last_pdb {
-        Some(old) => PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept)?),
+        Some(old) => {
+            PdbOut::Updated(turbonop_pdb_write::update(old, input, &kept).map_err(not_made)?)
+        }
         None => {
-            let mut whole =
-                turbonop_pdb_write::write(input, r.config.pdb_page_size).map_err(|e| e.0)?;
+            let mut whole = turbonop_pdb_write::write(input, r.config.pdb_page_size)
+                .map_err(|e| not_made(e.0))?;
             if !r.config.repro
                 && let Some((guid, _)) = previous
             {
@@ -3693,6 +3870,9 @@ fn publics_delta(
         let (segment, offset) = place_in(headers, rva)?;
         match added.get(name) {
             Some(_) if is_override(name) => unlisted += 1,
+            Some(_) if name.len() > LONG_NAME => {
+                return Err("an added public with a very long name".to_owned());
+            }
             Some(&flags) => a.push(Public {
                 name: name.clone().into(),
                 flags,
@@ -3762,6 +3942,9 @@ fn publics_moved(
             .get(name)
             .ok_or("an added public without an address")?;
         let (segment, offset) = place_of(rva)?;
+        if name.len() > LONG_NAME {
+            return Err("an added public with a very long name".to_owned());
+        }
         out.push(Public {
             name: name.clone().into(),
             flags,
@@ -4350,6 +4533,9 @@ pub fn build_patch(
             Some(&i) => i,
             None => {
                 let i = dbi.modules().len() + added_modules;
+                if i >= MOST_MODULES {
+                    return Err("more modules than a PDB can have".to_owned());
+                }
                 added_modules += 1;
                 i
             }
@@ -4387,6 +4573,9 @@ pub fn build_patch(
         let (mut list, mut runs) = (Vec::new(), Vec::new());
         let d = d.patched(&|_, _, _| {}, &mut list, &mut runs);
         let mut b = module_built(&d, map, &func_type, m, &|g| lookups.wanted(g));
+        if b.cut_off != 0 || b.stream.is_malformed() {
+            return Err("a changed object's debug information is damaged".to_owned());
+        }
         let mut info = ModuleInfo {
             name,
             obj,
@@ -4978,5 +5167,46 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A debug section's subsections, and whether they are all of it.
+    #[test]
+    fn subsections_end_where_one_is_damaged() {
+        let sub = |kind: u32, len: u32, data: &[u8]| {
+            [&kind.to_le_bytes()[..], &len.to_le_bytes()[..], data].concat()
+        };
+        let of = |signature: u32, rest: &[&[u8]]| {
+            let section = [&signature.to_le_bytes()[..], &rest.concat()].concat();
+            let mut subsections = Subsections::of(&section);
+            let found: Vec<_> = subsections.by_ref().collect();
+            (found, subsections.cut_off)
+        };
+        let (a, b) = (sub(0xF1, 4, &[1; 4]), sub(0xF2, 3, &[2; 3]));
+        // (The last one's padding may be missing.)
+        assert_eq!(
+            of(4, &[&a, &b]),
+            (vec![(0xF1, 12..16), (0xF2, 24..27)], false)
+        );
+        let past_the_end = sub(0xF2, 4, &[2; 3]);
+        assert_eq!(of(4, &[&a, &past_the_end]), (vec![(0xF1, 12..16)], true));
+        assert_eq!(of(4, &[&a, &[0xF2, 0, 0]]), (vec![(0xF1, 12..16)], true));
+        let ignored = sub(0x8000_00F1, 4, &[1; 4]);
+        assert_eq!(of(4, &[&ignored, &a]), (vec![(0xF1, 24..28)], false));
+        // (An old one, its symbols alone; none; of no known kind; too short.)
+        assert_eq!(of(2, &[&[7; 6]]), (vec![(sub::SYMBOLS, 4..10)], false));
+        assert_eq!(of(4, &[]), (vec![], false));
+        assert_eq!(of(5, &[&a]), (vec![], true));
+        for (section, cut_off) in [(&[][..], false), (&[4, 0][..], true)] {
+            let mut subsections = Subsections::of(section);
+            assert_eq!(subsections.next(), None);
+            assert_eq!(subsections.cut_off, cut_off);
+        }
+    }
+
+    #[test]
+    fn modules_number_at_most_what_a_pdb_holds() {
+        assert!(too_many_modules(MOST_MODULES).is_none());
+        let e = too_many_modules(MOST_MODULES + 1).unwrap();
+        assert!(e.code == 1318 && e.is_fatal());
     }
 }

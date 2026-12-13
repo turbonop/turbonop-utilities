@@ -66,9 +66,10 @@ pub struct LinkError {
 }
 
 impl LinkError {
-    /// Whether link.exe stops at it: an error from LNK1000 to LNK1999.
+    /// Whether link.exe stops at it: an error from LNK1000 to LNK1999, or
+    /// LNK4319, which is one for all its number.
     pub fn is_fatal(&self) -> bool {
-        !self.warning && (1000..2000).contains(&self.code)
+        !self.warning && matches!(self.code, 1000..=1999 | 4319)
     }
 
     pub(crate) fn error(code: u32, message: String) -> LinkError {
@@ -127,7 +128,7 @@ impl LinkError {
         let source = self.source.as_deref().unwrap_or("LINK");
         let kind = match self.code {
             1218 => "error",
-            1000..=1999 => "fatal error",
+            1000..=1999 | 4319 => "fatal error",
             4000..=4999 => "warning",
             0 if self.warning => "warning",
             _ => "error",

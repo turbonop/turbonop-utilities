@@ -183,7 +183,7 @@ fn run(argv: Vec<String>) -> i32 {
         .diagnostics
         .iter()
         .rev()
-        .find(|d| (1000..2000).contains(&d.code) && !d.warning)
+        .find(|d| d.is_fatal())
         .map_or(1, |d| i32::try_from(d.code).unwrap_or(1))
 }
 

@@ -23,6 +23,13 @@ pub struct Public<'a> {
     pub offset: u32,
 }
 
+/// The longest name a public symbol's record has room for.
+pub const LONGEST_NAME: usize = 0xFFFE + 2 - PUBLIC_FIXED - 1;
+
+/// `S_PUB32`'s bytes before its name: its length, kind, flags, offset and
+/// section.
+const PUBLIC_FIXED: usize = 2 + 2 + 4 + 4 + 2;
+
 /// `S_PUB32`'s record for `p`, 4-byte aligned.
 fn public_record(p: &Public) -> Vec<u8> {
     let mut r = Vec::with_capacity(public_len(p));
@@ -32,7 +39,7 @@ fn public_record(p: &Public) -> Vec<u8> {
 
 /// The length of `p`'s `S_PUB32` record.
 fn public_len(p: &Public) -> usize {
-    (2 + 2 + 4 + 4 + 2 + p.name.len() + 1).next_multiple_of(4)
+    (PUBLIC_FIXED + p.name.len() + 1).next_multiple_of(4)
 }
 
 /// `p`'s `S_PUB32` record, added to `r`.
@@ -47,7 +54,7 @@ fn put_public(p: &Public, r: &mut Vec<u8>) {
 fn put_public_into<'d>(p: &Public, dst: &'d mut [u8]) -> &'d mut [u8] {
     let len = public_len(p);
     let (r, rest) = dst.split_at_mut(len);
-    let length = u16::try_from(len - 2).expect("a name under 64 KB");
+    let length = u16::try_from(len - 2).expect("a name of at most LONGEST_NAME bytes");
     r[0..2].copy_from_slice(&length.to_le_bytes());
     r[2..4].copy_from_slice(&0x110Eu16.to_le_bytes());
     r[4..8].copy_from_slice(&p.flags.to_le_bytes());

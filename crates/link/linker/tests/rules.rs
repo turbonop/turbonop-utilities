@@ -4416,6 +4416,17 @@ odd 0x180001000
     let (image, warnings) = run_with_warnings(&dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY"]);
     assert!(image.is_ok());
     assert_eq!(warnings, [4001, 4068]);
+    // (Not where /WHOLEARCHIVE takes a library's objects.)
+    let library = archive(&[("f.obj", defining("f"), &["f"])]);
+    std::fs::write(dir.join("whole.lib"), library).unwrap();
+    for option in ["/WHOLEARCHIVE", "/WHOLEARCHIVE:whole.lib"] {
+        let words = [option, "/NODEFAULTLIB", "/DLL", "/NOENTRY", "whole.lib"];
+        let (image, warnings) = run_with_warnings(&dir, &words);
+        assert!(
+            image.is_ok() && warnings.is_empty(),
+            "{option}: {warnings:?}"
+        );
+    }
 }
 
 /// The CET options, as link.exe 14.52 writes them: a debug directory entry
@@ -12201,5 +12212,89 @@ fn a_patch_keeps_discardable_sections_addresses() {
         assert_eq!(at_rva(&image, to, 3), &body[..3], "{size:#x}");
         assert_eq!(at_rva(&image, to, size), body, "{size:#x}");
     }
+}
+
+/// An object's damaged debug information, as link.exe takes it: what comes
+/// before the damage is in the PDB, with LNK4209; scopes that don't end end
+/// the link (LNK1103).
+#[test]
+fn damaged_debug_information_is_said() {
+    let dir = scratch("damaged-debug");
+    let typedef = |name: &[u8; 4]| {
+        let mut record = vec![10, 0, 0x08, 0x11, 0x74, 0, 0, 0];
+        record.extend_from_slice(name);
+        record
+    };
+    let link = |name: &str, sections: Vec<Section>| -> (Vec<String>, Vec<String>) {
+        let mut all = vec![code(&[0xC3], &[], true)];
+        all.extend(sections);
+        let file = format!("{name}.obj");
+        let object = coff(&all, &[Symbol("main", 0, 1, 0x20, 2)]);
+        std::fs::write(dir.join(&file), object).unwrap();
+        let _ = std::fs::remove_file(dir.join("out.pdb"));
+        let lines = output_lines(&dir, &debug_link(&[&file]));
+        let typedefs = std::fs::read(dir.join("out.pdb")).map_or(Vec::new(), |pdb| {
+            let pdb = turbonop_pdb::Pdb::parse(&pdb).unwrap();
+            turbonop_pdb_write::gsi::records(pdb.symbol_records())
+                .filter(|r| u16_at(r, 2) == 0x1108)
+                .map(|r| String::from_utf8_lossy(turbonop_pdb_write::gsi::name_of(r)).into_owned())
+                .collect()
+        });
+        (lines, typedefs)
+    };
+    let symbols = |records: &[&[u8]]| debug_s(&[(0xF1, records.concat())], 1, &[]);
+    let (one, two) = (typedef(b"one\0"), typedef(b"two\0"));
+    let cut = [200, 0, 0x08, 0x11, 0x74, 0, 0, 0, b'n', b'o', 0, 0];
+    let (said, typedefs) = link("record", vec![symbols(&[&one, &cut]), symbols(&[&two])]);
+    assert!(
+        said.len() == 1 && said[0].starts_with("record.obj : warning LNK4209: "),
+        "{said:?}"
+    );
+    assert_eq!(typedefs, ["one", "two"]);
+    let mut short = symbols(&[&one]);
+    short.data.extend_from_slice(&[0xF1, 0, 0, 0, 50, 0, 0, 0]);
+    let (said, typedefs) = link("subsection", vec![short]);
+    assert!(said.len() == 1 && said[0].contains("LNK4209"), "{said:?}");
+    assert_eq!(typedefs, ["one"]);
+    let mut types = symbols(&[]);
+    types.name = ".debug$T";
+    types.data = vec![9, 0, 0, 0];
+    let (said, typedefs) = link("types", vec![types, symbols(&[&one])]);
+    assert!(said.len() == 1 && said[0].contains("LNK4209"), "{said:?}");
+    assert!(typedefs.is_empty(), "{typedefs:?}");
+    let end = [2, 0, 6, 0];
+    let (said, _) = link("scopes", vec![symbols(&[&end])]);
+    assert!(
+        said.len() == 1 && said[0].starts_with("scopes.obj : fatal error LNK1103: "),
+        "{said:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name too long for a public symbol's record ends a link with a PDB, as
+/// link.exe's does; a shorter one is warned about.
+#[test]
+fn very_long_names_are_said() {
+    let dir = scratch("long-names");
+    let link = |length: usize, words: &[&str]| -> Vec<String> {
+        let file = format!("{length}.obj");
+        let name: &'static str = Box::leak("x".repeat(length).into_boxed_str());
+        let object = coff(
+            &[code(&[0xC3, 0xC3], &[], false)],
+            &[Symbol("main", 0, 1, 0x20, 2), Symbol(name, 1, 1, 0x20, 2)],
+        );
+        std::fs::write(dir.join(&file), object).unwrap();
+        let lines = output_lines(&dir, &[words, &[&file]].concat());
+        let code = |line: &String| line.split(": ").nth(1).unwrap_or_default().to_owned();
+        lines.iter().map(code).collect()
+    };
+    let words = debug_link(&[]);
+    assert!(link(0xF000, &words).is_empty());
+    assert_eq!(link(0xF001, &words), ["warning LNK4318"]);
+    assert_eq!(link(65_521, &words), ["warning LNK4318"]);
+    let too_long = ["warning LNK4318", "fatal error LNK4319"];
+    assert_eq!(link(65_522, &words), too_long);
+    let without = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+    assert!(link(70_000, &without).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

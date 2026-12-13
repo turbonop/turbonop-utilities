@@ -439,10 +439,7 @@ pub fn environment() -> Vec<u8> {
 
 /// The line link.exe begins a repro case with.
 fn creating(dir: &Path) -> String {
-    format!(
-        "LINK : creating LINK_REPRO test case in dir '{}'",
-        dir.display()
-    )
+    format!("LINK : writing a LINK_REPRO case to '{}'", dir.display())
 }
 
 /// LNK1144: the case's `link.rsp` can't be written.
@@ -450,7 +447,7 @@ fn cannot_open(dir: &Path) -> LinkError {
     LinkError {
         code: 1144,
         message: format!(
-            "error with LINK_REPRO var; cannot open '{}'",
+            "LINK_REPRO names what can't be opened: '{}'",
             full_path(&dir.join("link.rsp"))
         ),
         warning: false,

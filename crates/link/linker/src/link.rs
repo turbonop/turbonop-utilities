@@ -40,7 +40,7 @@ pub fn warning_as_error(out: Option<&std::path::Path>) -> LinkError {
     }
     LinkError {
         code: 1218,
-        message: "warning treated as error; no output file generated".to_owned(),
+        message: "stopped at a warning, since /WX makes warnings errors".to_owned(),
         warning: false,
         source: None,
     }
@@ -127,8 +127,14 @@ fn function_order(
                 let n = crate::n32(order.len());
                 order.entry(p).or_insert(n);
             }
-            Some(_) => warn(4065, format!("'{name}' cannot be ordered; ignored")),
-            None => warn(4037, format!("'{name}' does not exist; ignored")),
+            Some(_) => warn(
+                4065,
+                format!("'{name}' is listed in the order file, but can't be moved"),
+            ),
+            None => warn(
+                4037,
+                format!("'{name}' is listed in the order file, but isn't in the link"),
+            ),
         }
     }
     Ok(order)
@@ -211,7 +217,8 @@ fn read_base_file(config: &mut Config, diagnostics: &mut Vec<LinkError>) -> bool
             config.base_max = max.or(config.base_max);
         }
         None => {
-            let message = format!("base key '{key}' not found - using default");
+            let message =
+                format!("no line for '{key}' in the base address file; using the default base");
             let warning = LinkError::warning(4198, message);
             diagnostics.push(warning.about_as_given(&file.display().to_string()));
         }
@@ -290,7 +297,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         }
         out.diagnostics.push(LinkError::warning(
             4001,
-            "no object files specified; libraries used".to_owned(),
+            "only libraries given, no objects".to_owned(),
         ));
     }
     if config.machine.is_none()
@@ -303,7 +310,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     {
         out.diagnostics.push(LinkError::warning(
             4068,
-            "/MACHINE not specified; defaulting to X64".to_owned(),
+            "no /MACHINE given, and nothing to tell it from: X64 assumed".to_owned(),
         ));
     }
     // The output's name: `/OUT`'s, the `.def` file's, or the first object's;
@@ -325,7 +332,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         _ => {
             out.diagnostics.push(LinkError::error(
                 1159,
-                "no output file specified".to_owned(),
+                "the output file has no name: give /OUT".to_owned(),
             ));
             return out;
         }
@@ -335,7 +342,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if no_objects && !config.dll && config.entry == crate::config::Entry::Inferred {
         out.diagnostics.push(LinkError {
             code: 1561,
-            message: "entry point must be defined".into(),
+            message: "no entry point: give /ENTRY".into(),
             warning: false,
             source: None,
         });
@@ -386,7 +393,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             source: output_path(&config).map(|p| p.display().to_string()),
             ..LinkError::error(
                 1295,
-                "'/DYNAMICBASE:NO' not compatible with '/DRIVER' specification; link without '/DYNAMICBASE:NO'"
+                "'/DYNAMICBASE:NO' can't be combined with '/DRIVER'; remove '/DYNAMICBASE:NO'"
                     .to_owned(),
             )
         });
@@ -410,7 +417,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     source: Some(shown.clone()),
                     ..LinkError::error(
                         1132,
-                        format!("invalid format for MS-DOS stub file '{shown}'"),
+                        format!("not an MS-DOS program that can be the stub: '{shown}'"),
                     )
                 });
                 return out;
@@ -421,8 +428,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                         source: Some(shown.clone()),
                         ..LinkError::warning(
                             4060,
-                            "stub file missing full MS-DOS header; rebuild stub with /KNOWEAS 16-bit LINK option"
-                                .to_owned(),
+                            "the stub program's MS-DOS header is shorter than 64 bytes".to_owned(),
                         )
                     });
                 }
@@ -498,7 +504,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                     LinkError::error(
                         1164,
                         format!(
-                            "section 0x{:X} alignment ({}) greater than /ALIGN value",
+                            "section 0x{:X} is aligned to {}, more than /ALIGN allows",
                             k + 1,
                             s.alignment()
                         ),
@@ -566,12 +572,17 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 resolve::FileKind::Import { .. } => false,
             })
             .map(|f| {
-                LinkError::error(2026, "module unsafe for SAFESEH image.".to_owned()).about(&f.name)
+                LinkError::error(
+                    2026,
+                    "has no list of safe exception handlers, which /SAFESEH needs".to_owned(),
+                )
+                .about(&f.name)
             })
             .collect();
         if !unsafe_objects.is_empty() {
             out.diagnostics.extend(unsafe_objects);
-            let mut e = LinkError::error(1281, "Unable to generate SAFESEH image.".to_owned());
+            let mut e =
+                LinkError::error(1281, "no image made: /SAFESEH can't be honored".to_owned());
             e.source = output_path(&resolved.config).map(|p| p.display().to_string());
             out.diagnostics.push(e);
             return out;
@@ -588,7 +599,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             let mut w = LinkError::warning(
                 4086,
                 format!(
-                    "entrypoint '{}' is not __stdcall with 12 bytes of arguments; image may not run",
+                    "the DLL's entry point '{}' should be __stdcall and take three arguments; loading the DLL may fail",
                     String::from_utf8_lossy(name)
                 ),
             );
@@ -607,7 +618,8 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         if !defined {
             out.diagnostics.push(LinkError::warning(
                 4266,
-                "missing load config symbol for image built with /GUARD".to_owned(),
+                "no _load_config_used is defined, so Windows won't see the effect of /GUARD"
+                    .to_owned(),
             ));
         }
     }
@@ -622,7 +634,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 out.diagnostics.push(LinkError {
                     code: 1123,
                     message: format!(
-                        "failure during conversion to COFF: file invalid or corrupt: {name}: {m}"
+                        "can't turn this into an object, as it is damaged: {name}: {m}"
                     ),
                     warning: false,
                     source: None,
@@ -948,7 +960,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 said.push(f);
                 out.diagnostics.push(LinkError {
                     code: 4210,
-                    message: ".CRT section exists; there may be unhandled static initializers or terminators"
+                    message: "has a .CRT section that stays in the image: its static constructors or destructors may never run"
                         .to_owned(),
                     warning: true,
                     source: Some(resolve::shown_name(&resolved.files[f as usize].name)),
@@ -968,10 +980,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             if attributes.invalid {
                 out.diagnostics.push(LinkError {
                     code: 1137,
-                    message: format!(
-                        "invalid argument '{}' specified with /SECTION",
-                        attributes.given
-                    ),
+                    message: format!("/SECTION doesn't take '{}'", attributes.given),
                     warning: false,
                     source: None,
                 });
@@ -983,7 +992,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
                 out.diagnostics.push(LinkError {
                     code: 4223,
                     message: format!(
-                        "the SHARED (S) attribute specified for section '{}' is ineffective without the WRITE (W) attribute",
+                        "section '{}' is to be shared (S) but not writable (W), so sharing it changes nothing",
                         attributes.name
                     ),
                     warning: true,
@@ -995,7 +1004,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
             out.diagnostics.push(LinkError {
                 code: 4039,
                 message: format!(
-                    "section '{}' specified with /SECTION option does not exist",
+                    "/SECTION names '{}', which the image doesn't have",
                     attributes.name
                 ),
                 warning: true,
@@ -1013,7 +1022,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     {
         out.diagnostics.push(LinkError {
             code: 4266,
-            message: "missing load config symbol for image built with /DEPENDENTLOADFLAG".into(),
+            message: "no _load_config_used is defined, so Windows won't see the effect of /DEPENDENTLOADFLAG".into(),
             warning: true,
             source: None,
         });
@@ -1025,7 +1034,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
         out.diagnostics.push(LinkError {
             code: 4013,
             message: format!(
-                "image size 0x{:X} exceeds specified maximum 0x{max:X}",
+                "the image takes 0x{:X} bytes, more than /BASE allows: 0x{max:X}",
                 layout.image_size
             ),
             warning: true,
@@ -1520,14 +1529,13 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     if refused && out.diagnostics.last().is_none_or(|last| !last.is_fatal()) {
         out.diagnostics.push(LinkError::error(
             1165,
-            "link failed because of fixup errors".to_owned(),
+            "no image made, because of the relocation errors above".to_owned(),
         ));
     }
     if let Some(f) = unordered {
         out.diagnostics.push(LinkError {
             code: 1223,
-            message: "invalid or corrupt file: file contains invalid .pdata contributions"
-                .to_owned(),
+            message: "the object's function table (.pdata) is damaged or out of order".to_owned(),
             warning: false,
             source: Some(resolved.files[f as usize].name.clone()),
         });
@@ -1696,7 +1704,7 @@ pub(crate) fn export_table(
                 _ => {
                     return Err(LinkError::error(
                         1120,
-                        format!("unresolved external symbol {target} (an export)"),
+                        format!("undefined symbol {target} (an export)"),
                     ));
                 }
             }
@@ -1759,7 +1767,7 @@ pub(crate) fn export_object_out_differs(
         LinkError::warning(
             4070,
             format!(
-                "/OUT:{name} directive in .EXP differs from output filename '{}'; ignoring directive",
+                "the export file was made for {name}, but the output is '{}'; its /OUT is not followed",
                 path.display()
             ),
         )

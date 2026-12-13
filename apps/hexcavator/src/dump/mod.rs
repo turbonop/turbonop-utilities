@@ -187,7 +187,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
                 "summary" => {}
                 other if options.readobj.set(other) => {}
-                _ => ereport!("hexcavator: warning: unrecognized option '{arg}'; ignored"),
+                _ => ereport!("hexcavator: warning: unknown option '{arg}', skipped"),
             },
             None => paths.push(arg.as_str()),
         }

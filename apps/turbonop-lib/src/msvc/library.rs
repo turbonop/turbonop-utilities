@@ -8,7 +8,7 @@
 //!   mode; under `/Brepro` its date is `-1`. An object read from a file is
 //!   dated with the file's time, mode `100666` (`100444` if read-only).
 //!   `llvm-lib` writes `0 0 0 644` for every member.
-//! - LNK4006 ("already defined in ...; second definition ignored") is
+//! - LNK4006 ("is also defined in ...; the first definition is used") is
 //!   reported for a name defined again, outside a COMDAT or in a
 //!   `NODUPLICATES` COMDAT, by a later member in archive order; not for
 //!   other COMDATs or for commons. Each member's names come in sorted
@@ -186,7 +186,9 @@ pub fn member_symbols<'d>(
     match listed {
         Ok(s) => Ok(s),
         Err(SymbolsError::Ltcg) => ltcg_symbols(data).ok_or_else(|| match flavor {
-            Flavor::Lib => Diag::fatal(1107, "invalid or corrupt file").on(name),
+            Flavor::Lib => {
+                Diag::fatal(1107, "not a file of a known kind, or a damaged one").on(name)
+            }
             Flavor::LlvmLib => Diag::llvm(Kind::Fatal, "unreadable /GL object").on(name),
         }),
         // Resource files and anything else stored whole define nothing.
@@ -348,7 +350,7 @@ pub fn duplicate_warnings(strong: &[Vec<&[u8]>], places: &[String]) -> Vec<Diag>
                     Diag::warning(
                         4006,
                         format!(
-                            "{} already defined in {}; second definition ignored",
+                            "{} is also defined in {}, whose definition is used",
                             shown(n),
                             places[f]
                         ),

@@ -9,22 +9,22 @@
 //!   empty internal name (`A=`) is kept, with a warning (LNK4051).
 //! - The fields are separated by commas, in that order, keywords in any
 //!   case (`CONSTANT` is not one): anything else, or out of order, is
-//!   fatal (LNK1161, "invalid export specification").
+//!   fatal (LNK1161, "malformed export").
 //! - `@ordinal`: a decimal number as `strtoul` reads it (spaces before it,
 //!   what follows its digits ignored: `@5NONAME` is 5), from 1 to 65535
 //!   (else LNK1119, naming what follows the `@`).
 //! - An empty field ends the specification, and what follows is ignored
 //!   (`A,,DATA` is code); a specification that ends with a comma is
-//!   warned of (LNK4051, "extra delimiter in /EXPORT specification").
+//!   warned of (LNK4051, "/EXPORT has a comma too many").
 
 use crate::{Export, ExportKind};
 
 /// Why an `/EXPORT` specification can't be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptionError<'a> {
-    /// LNK1161: "invalid export specification".
+    /// LNK1161: "malformed export".
     Invalid,
-    /// LNK1119: "invalid ordinal number '...'", with what follows the `@`.
+    /// LNK1119: "not an export ordinal: '...'", with what follows the `@`.
     InvalidOrdinal(&'a [u8]),
 }
 

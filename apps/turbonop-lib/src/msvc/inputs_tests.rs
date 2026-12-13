@@ -63,19 +63,19 @@ fn resources_bitcode_and_junk() {
         classify(Flavor::Lib, "bc.obj", bitcode)
             .unwrap_err()
             .to_string(),
-        "bc.obj : fatal error LNK1107: invalid or corrupt file: cannot read at 0x8"
+        "bc.obj : fatal error LNK1107: the file is damaged: it ends before 0x8"
     );
     assert_eq!(
         classify(Flavor::Lib, "junk100.bin", &[b'J'; 100])
             .unwrap_err()
             .to_string(),
-        "junk100.bin : fatal error LNK1107: invalid or corrupt file: cannot read at 0x64"
+        "junk100.bin : fatal error LNK1107: the file is damaged: it ends before 0x64"
     );
     assert_eq!(
         classify(Flavor::Lib, "zero.bin", &[])
             .unwrap_err()
             .to_string(),
-        "zero.bin : fatal error LNK1136: invalid or corrupt file"
+        "zero.bin : fatal error LNK1136: not a file of a known kind, or a damaged one"
     );
     assert_eq!(
         classify(Flavor::LlvmLib, "j", b"junk")
@@ -95,8 +95,7 @@ fn lib_machine_rules() {
         c.lib_object("c86.obj", InputKind::Object(Machine::I386))
             .unwrap_err()
             .to_string(),
-        "c86.obj : fatal error LNK1112: module machine type 'x86' conflicts with target \
-         machine type 'x64'"
+        "c86.obj : fatal error LNK1112: an object for x86, in a link for x64"
     );
     // /GL objects are checked too.
     let mut c = MachineCheck::new(None, Flavor::Lib);

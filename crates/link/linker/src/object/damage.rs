@@ -71,7 +71,9 @@ impl Symbols {
         if end > data.len() as u64 {
             return Err(BadObject {
                 code: 1106,
-                message: format!("invalid file or disk full: cannot seek to 0x{end:X}"),
+                message: format!(
+                    "the file is damaged: its symbol table would start past the end, at 0x{end:X}"
+                ),
             });
         }
         Ok(())
@@ -98,15 +100,18 @@ mod tests {
     fn damaged_objects_are_refused_as_link_exe_refuses_them() {
         let said = |data: &[u8]| check(data).err().map(|e| (e.code, e.message));
         let some = |code, message: &str| Some((code, message.to_owned()));
-        assert_eq!(said(&[]), some(1136, "invalid or corrupt file"));
+        assert_eq!(
+            said(&[]),
+            some(1136, "not a file of a known kind, or a damaged one")
+        );
         let whole = file(60, 1, &[&[0; 18][..], &[4, 0, 0, 0]].concat());
         assert_eq!(said(&whole), None);
         assert_eq!(said(&file(0, 0, &[])), None);
         for size in [7, 30, 59] {
-            let message = format!("invalid or corrupt file: cannot read at 0x{size:X}");
+            let message = format!("the file is damaged: it ends before 0x{size:X}");
             assert_eq!(said(&whole[..size]), some(1107, &message));
         }
-        let symbols = some(1235, "corrupt or invalid COFF symbol table");
+        let symbols = some(1235, "the object's symbol table is damaged");
         assert_eq!(said(&whole[..70]), symbols);
         assert_eq!(said(&file(0, 1, &[])), symbols);
         assert_eq!(said(&file(0x1000_0000, 1, &[])), symbols);
@@ -114,7 +119,7 @@ mod tests {
         let seek = |to: &str| {
             some(
                 1106,
-                &format!("invalid file or disk full: cannot seek to {to}"),
+                &format!("the file is damaged: its symbol table would start past the end, at {to}"),
             )
         };
         assert_eq!(said(&whole[..78]), seek("0x52"));

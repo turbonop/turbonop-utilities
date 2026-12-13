@@ -4,8 +4,8 @@
 //! `lib.exe`'s messages read `<where> : <kind> LNK<number>: <text>`, where
 //! `<where>` is `LINK` or the file concerned. Its exit code is the number
 //! of the error that stopped it, or 0. Under `/WX`, the first warning
-//! makes it stop with `LNK1218: warning treated as error; no output file
-//! generated`, and its exit code is that warning's number (measured:
+//! makes it stop with `LNK1218: stopped at a warning, since /WX makes
+//! warnings errors`, and its exit code is that warning's number (measured:
 //! `/WX` with LNK4042 exits with 4042). `/IGNORE:<n>` silences warning n.
 //!
 //! `llvm-lib`'s messages are plain lines, and it exits with 1 on any error.
@@ -150,7 +150,7 @@ impl Reporter {
                                     kind: Kind::Error,
                                     code: 1218,
                                     file: None,
-                                    text: "warning treated as error; no output file generated"
+                                    text: "stopped at a warning, since /WX makes warnings errors"
                                         .into(),
                                 }
                                 .render(Flavor::Lib),

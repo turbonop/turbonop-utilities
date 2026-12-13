@@ -2505,8 +2505,7 @@ same but for the PDB's GUID, age, and name.
     `EFI_BOOT_SERVICE_DRIVER`) are DLLs to link.exe: `IMAGE_FILE_DLL`,
     base 0x180000000, a checksum, DllCharacteristics 0 (`/GUARD:CF`'s
     0x4000 alone, no LNK4266), `/LARGEADDRESSAWARE:NO` LNK4075 "due to
-    '/DLL'"; `/DYNAMICBASE`, `/NXCOMPAT` and `/HIGHENTROPYVA` LNK1295
-    "not compatible with '/SUBSYSTEM:EFI_APPLICATION' specification".
+    '/DLL'"; `/DYNAMICBASE`, `/NXCOMPAT` and `/HIGHENTROPYVA` LNK1295.
     `BOOT_APPLICATION`: a checksum, DllCharacteristics 0, the same
     LNK1295s, not a DLL. `POSIX`: no `TSAWARE`. turbonop-link writes them
     as console images but for the versions.

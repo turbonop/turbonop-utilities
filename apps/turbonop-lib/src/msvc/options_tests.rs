@@ -40,9 +40,9 @@ fn lib_unknown_and_flag_values_are_warnings() {
     assert_eq!(
         d,
         [
-            "LINK : warning LNK4044: unrecognized option '/BOGUS'; ignored",
-            "LINK : warning LNK4044: unrecognized option '/OUT=eq.lib'; ignored",
-            "LINK : warning LNK4056: extra arguments ignored for option '/NOLOGO:x'",
+            "LINK : warning LNK4044: unknown option '/BOGUS', skipped",
+            "LINK : warning LNK4044: unknown option '/OUT=eq.lib', skipped",
+            "LINK : warning LNK4056: more values than needed, the rest unused, for option '/NOLOGO:x'",
         ]
     );
 }
@@ -52,7 +52,7 @@ fn lib_missing_values_are_fatal() {
     for opt in ["/MACHINE", "/OUT", "/OUT:", "/NAME", "/EXTRACT", "/IGNORE"] {
         assert_eq!(
             lib_fatal(&[opt]),
-            format!("LINK : fatal error LNK1146: no argument specified with option '{opt}'")
+            format!("LINK : fatal error LNK1146: a value is missing for option '{opt}'")
         );
     }
     // Measured: /LIBPATH alone is fine.
@@ -75,11 +75,11 @@ fn lib_bad_values() {
     );
     assert_eq!(
         lib_fatal(&["/WX:abc"]),
-        "LINK : fatal error LNK1147: invalid number specified with option '/WX:abc'"
+        "LINK : fatal error LNK1147: not a number this option can take: '/WX:abc'"
     );
     assert_eq!(
         lib_fatal(&["/IGNORE:abc"]),
-        "LINK : fatal error LNK1147: invalid number specified with option '/IGNORE:abc'"
+        "LINK : fatal error LNK1147: not a number this option can take: '/IGNORE:abc'"
     );
     assert!(lib_fatal(&["/MACHINE:arm"]).contains("LNK1423"));
     let (o, d) = lib(&["/MACHINE:BOGUS"]);
@@ -87,8 +87,7 @@ fn lib_bad_values() {
     assert_eq!(
         d,
         [
-            "LINK : warning LNK4012: invalid value 'BOGUS', must be 'ARM64, ARM64X, EBC, X64, \
-          or X86'; option ignored"
+            "LINK : warning LNK4012: invalid value 'BOGUS', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
         ]
     );
 }

@@ -296,7 +296,10 @@ const LINK_EXE_DIFFERS: &[(&str, &str)] = &[
         "export-limit.s",
         "LNK1189 from 65,533 exports (the import library's objects)",
     ),
-    ("invalid-obj.test", "LNK1328: missing string table"),
+    (
+        "invalid-obj.test",
+        "LNK1328: the object has long names but no string table",
+    ),
     (
         "wholearchive-implib.s",
         "one import directory entry (the library's descriptor objects)",
@@ -497,10 +500,10 @@ mod tests {
                 &t,
                 &failed(
                     "not lld-link /out:x.exe x.obj 2>&1 | FileCheck %s",
-                    "turbonop-link : error LNK2001: x.obj: unresolved external symbol foo\n"
+                    "turbonop-link : error LNK2001: x.obj: undefined symbol foo\n"
                 )
             ),
-            Class::LldWording("error: error LNK2001: unresolved external symbol …".into())
+            Class::LldWording("error: error LNK2001: undefined symbol …".into())
         );
         // An option turbonop-link doesn't take yet.
         assert_eq!(

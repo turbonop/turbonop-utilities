@@ -42,12 +42,12 @@
 //! **Limits.** Member offsets are 32-bit and member numbers 16-bit:
 //!
 //! - `lib.exe` refuses a library larger than 0xFFFFFFFF bytes (LNK1248:
-//!   "image size (1130003AC) exceeds maximum allowable size (FFFFFFFF)")
-//!   and one of more than 65,535 members (LNK1189: "library limit of 65535
-//!   objects exceeded").
+//!   "too large (1130003AC): the limit is FFFFFFFF")
+//!   and one of more than 65,535 members (LNK1189: "an import library can't
+//!   hold more than 65535 objects").
 //! - `llvm-lib` writes the Microsoft dialect over 4 GiB as long as every
 //!   member's header offset fits in 32 bits. `link.exe` rejects such a
-//!   library (LNK1127, "library is corrupt", for 4.3 GiB of four
+//!   library (LNK1127, "a damaged library", for 4.3 GiB of four
 //!   members); `lld-link` links against it. When an offset doesn't fit, it
 //!   writes a GNU `/SYM64/` table (big-endian 64-bit count and offsets,
 //!   then names, in member order) in place of both linker members, which

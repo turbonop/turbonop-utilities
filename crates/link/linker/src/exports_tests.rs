@@ -56,12 +56,12 @@ fn def_statements_not_supported() {
             (
                 Some("x.def(1)".into()),
                 4017,
-                "DESCRIPTION statement not supported for the target platform; ignored".into()
+                "DESCRIPTION means nothing for this machine; skipped".into()
             ),
             (
                 Some("x.def(2)".into()),
                 4017,
-                "exports statement not supported for the target platform; ignored".into()
+                "exports means nothing for this machine; skipped".into()
             ),
         ]
     );

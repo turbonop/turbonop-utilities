@@ -257,8 +257,8 @@ impl Export {
         Export::parse_spec(v).map_err(|(_, m)| format!("/EXPORT:{v}: {m}"))
     }
 
-    /// Whether link.exe warns LNK4051 "extra delimiter in /EXPORT
-    /// specification" for `/EXPORT`'s value `v` (before any error in it).
+    /// Whether link.exe warns LNK4051 "/EXPORT has a
+    /// comma too many" for `/EXPORT`'s value `v` (before any error in it).
     /// Inferred from probes of link.exe 14.52: one or two trailing empty
     /// fields and no empty field before them (`f,`, `f,DATA,,`; not
     /// `f,,,`, `f,,DATA,`), or a value ending in `=`.
@@ -275,12 +275,12 @@ impl Export {
     /// `name[=internal][,@ordinal[,NONAME]][,DATA][,PRIVATE | ,EXPORTAS,name]`,
     /// the words in that order (any case), each at most once, nothing after
     /// `PRIVATE` or `EXPORTAS`'s name; empty fields are skipped. Or
-    /// link.exe's fatal error: LNK1161 "invalid export specification", or
+    /// link.exe's fatal error: LNK1161 "malformed export", or
     /// LNK1119 for an ordinal outside
     /// 1..=65535 (read as decimal digits, as many as there are, in 32 bits
     /// that wrap: `@3x` is 3, `@4294967299` is 3).
     pub fn parse_spec(v: &str) -> Result<Export, (u32, String)> {
-        let invalid = || (1161, "invalid export specification".to_owned());
+        let invalid = || (1161, "malformed export".to_owned());
         let mut fields = v.split(',');
         let head = fields.next().unwrap_or_default();
         let (name, internal) = match head.split_once('=') {
@@ -320,7 +320,7 @@ impl Export {
                     u16::try_from(n)
                         .ok()
                         .filter(|&n| n != 0)
-                        .ok_or_else(|| (1119, format!("invalid ordinal number '{o}'")))?,
+                        .ok_or_else(|| (1119, format!("not an export ordinal: '{o}'")))?,
                 );
                 at = 1;
                 continue;
@@ -1142,7 +1142,7 @@ impl Config {
             self.subsystem_version_text.clone().unwrap_or_default()
         };
         Some(format!(
-            "invalid subsystem version number {shown}; default subsystem version assumed"
+            "{shown} isn't a possible subsystem version, so the default one is used"
         ))
     }
 
@@ -1536,7 +1536,7 @@ const NUMBER_VALUED: &[&str] = &[
 ];
 
 /// Options link.exe 14.52 takes only from an object's directives: given on
-/// the command line, LNK4044 ("unrecognized option"), ignored.
+/// the command line, LNK4044, ignored.
 const DIRECTIVE_ONLY: &[&str] = &[
     "altsourcefiles",
     "arm64xsameaddress",
@@ -1914,7 +1914,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         if let Some(name) = reason.filter(|_| !incremental_lbr) {
             diags.push(Diagnostic::Warning(
                 4075,
-                format!("ignoring '/INCREMENTAL' due to '{name}' specification"),
+                format!("'/INCREMENTAL' has no effect together with '{name}'"),
             ));
         }
     }
@@ -1924,19 +1924,17 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.fixed == Some(true) && c.dynamic_base == Some(true) {
         diags.push(Diagnostic::Fatal(
             1295,
-            "'/FIXED' not compatible with '/DYNAMICBASE' specification; link without '/FIXED'"
-                .to_owned(),
+            "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'".to_owned(),
         ));
     } else if incremental_lbr {
         diags.push(Diagnostic::Fatal(
             1295,
-            "'/INCREMENTAL' not compatible with '/OPT:LBR' specification; link without '/INCREMENTAL'"
-                .to_owned(),
+            "'/INCREMENTAL' can't be combined with '/OPT:LBR'; remove '/INCREMENTAL'".to_owned(),
         ));
     } else if c.fixed == Some(true) && c.profile {
         diags.push(Diagnostic::Warning(
             4075,
-            "ignoring '/FIXED' due to '/PROFILE' specification".to_owned(),
+            "'/FIXED' has no effect together with '/PROFILE'".to_owned(),
         ));
     }
     // (`/GUARD:MEMCPY` without `/GUARD:CF`: link.exe's image of instrumented
@@ -1957,14 +1955,14 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         for _ in c.sections.iter().filter(|s| s.align_given) {
             diags.push(Diagnostic::Warning(
                 4108,
-                "/SECTION:,,ALIGN= specified without /DRIVER; image may not run".into(),
+                "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into(),
             ));
         }
     }
     if c.align.is_some() && c.driver.is_none() {
         diags.push(Diagnostic::Warning(
             4108,
-            "/ALIGN specified without /DRIVER; image may not run".to_owned(),
+            "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".to_owned(),
         ));
     }
     // Options a DLL ignores (LNK4075) or rules out (LNK1295, the link
@@ -1985,14 +1983,13 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.entry == Entry::None && !c.dll {
         diags.push(Diagnostic::Fatal(
             1325,
-            "switch '/NOENTRY' only compatible with DLL; link without '/NOENTRY'".to_owned(),
+            "/NOENTRY is for DLLs; remove it, or add /DLL".to_owned(),
         ));
     }
     if c.driver.is_some() && c.manifest != Manifest::No {
         diags.push(Diagnostic::Fatal(
             1295,
-            "'/MANIFEST' not compatible with '/DRIVER' specification; link without '/MANIFEST'"
-                .to_owned(),
+            "'/MANIFEST' can't be combined with '/DRIVER'; remove '/MANIFEST'".to_owned(),
         ));
     }
     // (An image with a checksum, written whole: the patch doesn't keep
@@ -2005,20 +2002,20 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             c.ts_aware = None;
             diags.push(Diagnostic::Warning(
                 4075,
-                "ignoring '/TSAWARE' due to '/DLL' specification".to_owned(),
+                "'/TSAWARE' has no effect together with '/DLL'".to_owned(),
             ));
         }
         if c.large_address_aware == Some(false) {
             c.large_address_aware = None;
             diags.push(Diagnostic::Warning(
                 4075,
-                "ignoring '/LARGEADDRESSAWARE:NO' due to '/DLL' specification".to_owned(),
+                "'/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'".to_owned(),
             ));
         }
         if given_at_all("allowisolation") {
             diags.push(Diagnostic::Fatal(
                 1295,
-                "'/ALLOWISOLATION' not compatible with '/DLL' specification; link without '/ALLOWISOLATION'"
+                "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'"
                     .to_owned(),
             ));
         }
@@ -2026,7 +2023,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
         diags.push(Diagnostic::Fatal(
             1220,
-            "'/DELAYSIGN' requires '/KEYFILE' or '/KEYCONTAINER' specification".to_owned(),
+            "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER".to_owned(),
         ));
     }
     c
@@ -2051,7 +2048,7 @@ pub(crate) fn apply(
         Some(_) if TAKES_NO_VALUE.contains(&name) => {
             d.push(Diagnostic::Warning(
                 4056,
-                format!("extra arguments ignored for option '{arg}'"),
+                format!("more values than needed, the rest unused, for option '{arg}'"),
             ));
             None
         }
@@ -2085,13 +2082,16 @@ pub(crate) fn apply(
     let bad_number = |d: &mut Vec<Diagnostic>| {
         d.push(Diagnostic::Fatal(
             1147,
-            format!("invalid number specified with option '{}'", given()),
+            format!("not a number this option can take: '{}'", given()),
         ));
     };
     let extra = |d: &mut Vec<Diagnostic>| {
         d.push(Diagnostic::Warning(
             4056,
-            format!("extra arguments ignored for option '{}'", given()),
+            format!(
+                "more values than needed, the rest unused, for option '{}'",
+                given()
+            ),
         ));
     };
     // (A value an option takes none of: LNK4056, the value ignored.)
@@ -2099,7 +2099,10 @@ pub(crate) fn apply(
         if value.is_some() {
             d.push(Diagnostic::Warning(
                 4056,
-                format!("extra arguments ignored for option '{}'", given()),
+                format!(
+                    "more values than needed, the rest unused, for option '{}'",
+                    given()
+                ),
             ));
         }
     };
@@ -2136,7 +2139,7 @@ pub(crate) fn apply(
                 None => d.push(Diagnostic::Warning(
                     4012,
                     format!(
-                        "invalid value '{v}', must be 'ARM64, ARM64X, EBC, X64, or X86'; option ignored"
+                        "invalid value '{v}', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
                     ),
                 )),
             }
@@ -2210,10 +2213,7 @@ pub(crate) fn apply(
                 .next()
                 .map(|s| parse_number(s).filter(|_| !s.trim_start().starts_with('-')));
             if parts.next().is_some() {
-                return d.push(Diagnostic::Fatal(
-                    1111,
-                    format!("invalid /BASE argument '{v}'"),
-                ));
+                return d.push(Diagnostic::Fatal(1111, format!("/BASE can't be '{v}'")));
             }
             match (base, size) {
                 (Some(b), None) => c.base = Some(b),
@@ -2288,7 +2288,7 @@ pub(crate) fn apply(
                 return d.push(Diagnostic::Fatal(
                     1229,
                     format!(
-                        "Commit size greater than reserve size in '/{}'",
+                        "more memory committed than reserved by '/{}'",
                         name.to_ascii_uppercase()
                     ),
                 ));
@@ -2314,7 +2314,7 @@ pub(crate) fn apply(
                 Some(n) => d.push(Diagnostic::Warning(
                     4043,
                     format!(
-                        "invalid '/{}' value {n} (must be power of 2); assumed default",
+                        "{n} isn't a power of 2, so '/{}' keeps its default",
                         name.to_ascii_uppercase()
                     ),
                 )),
@@ -2375,7 +2375,7 @@ pub(crate) fn apply(
                 if Export::extra_delimiter(&v) {
                     c.export_messages.push(crate::resolve::LinkError::warning(
                         4051,
-                        "extra delimiter in /EXPORT specification".to_owned(),
+                        "/EXPORT has a comma too many".to_owned(),
                     ));
                 }
                 match Export::parse_spec(&v) {
@@ -2418,7 +2418,7 @@ pub(crate) fn apply(
                 c.debug = Debug::FastLink;
                 d.push(Diagnostic::Warning(
                     4315,
-                    "/DEBUG:FASTLINK is no longer supported. Using /DEBUG:FULL instead. Use a VS 2022 toolchain to continue building with /DEBUG:FASTLINK".into(),
+                    "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL".into(),
                 ));
             }
             Some("none") => c.debug = Debug::None,
@@ -2705,7 +2705,7 @@ pub(crate) fn apply(
         }
         "linkrepro" if value == Some("") => d.push(Diagnostic::Warning(
             4046,
-            "LINK_REPRO is set to current directory ''; ignored".into(),
+            "LINK_REPRO is empty, so no repro case is made".into(),
         )),
         "linkreprotarget" if value == Some("") => {}
         "linkreprofullpathrsp" if value == Some("") => {
@@ -2727,7 +2727,7 @@ pub(crate) fn apply(
             _ => d.push(Diagnostic::Fatal(
                 1146,
                 format!(
-                    "no argument specified with option '/{}'",
+                    "a value is missing for option '/{}'",
                     name.to_ascii_uppercase()
                 ),
             )),
@@ -2783,19 +2783,17 @@ pub(crate) fn apply(
             match name {
                 "tlbid" if !(1..=65535).contains(&n32) => d.push(Diagnostic::Warning(
                     4220,
-                    format!("invalid '/TLBID' value {n32}; assumed default"),
+                    format!("/TLBID can't be {n32}; using the default"),
                 )),
                 "cgthreads" if !(1..=64).contains(&n32) => d.push(Diagnostic::Warning(
                     4271,
-                    format!(
-                        "invalid '/CGTHREADS' value {n32}; supported thread count is [1-64]; assumed default to use 4 threads"
-                    ),
+                    format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
                 )),
                 "pdbpagesize" if ![4096, 8192, 16384, 32768].contains(&n32) => {
                     return d.push(Diagnostic::Fatal(
                         1399,
                         format!(
-                            "/PDBPAGESIZE value 0x{n32:08X} must be 4096, 8192, 16384 or 32768"
+                            "/PDBPAGESIZE can't be 0x{n32:08X}: choose 4096, 8192, 16384 or 32768"
                         ),
                     ));
                 }

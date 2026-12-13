@@ -210,12 +210,10 @@ Facts this rests on [obs]:
 
 `/GL` objects without `/LTCG` are linked with LTCG anyway, as `link.exe`
 does: it restarts the link and says so on its output, with no number
-(`x.obj : MSIL .netmodule or module compiled with /GL found; restarting
-link with /LTCG; add /LTCG to the link command line to improve linker
-performance`). Every LTCG link prints `Generating code` and `Finished
-generating code`, and `/LTCG` with no `/GL` object prints `/LTCG
-specified but no code generation required; remove /LTCG from the link
-command line to improve linker performance`, as link.exe does.
+(`x.obj : compiled with /GL, so the link starts
+over with /LTCG; give /LTCG to save that time`). Every LTCG link prints `Generating code` and `Finished
+generating code`, and `/LTCG` with no `/GL` object prints
+`/LTCG isn't needed: no object was compiled with /GL`, where link.exe has lines of its own.
 
 **Byte identity.** With `/Brepro`, turbonop-link's image is link.exe's byte
 for byte for one `/GL` object, two, `/GL` with a native object after

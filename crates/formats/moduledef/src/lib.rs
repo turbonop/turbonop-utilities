@@ -48,8 +48,8 @@
 //!   the next space or tab, and may itself hold `=` (`A==B`'s is `=B`) or
 //!   be empty (`A=`). One with a `.` is a forwarder (`other.Func`,
 //!   `other.#5`, `other.dll.Func`).
-//! - `@ordinal`: a decimal number from 1 to 65535 (else LNK1119, "invalid
-//!   ordinal number"), after `@` or after `@` and a space. What follows
+//! - `@ordinal`: a decimal number from 1 to 65535 (else LNK1119, "not
+//!   an export ordinal:"), after `@` or after `@` and a space. What follows
 //!   its digits in the word is ignored: `@5NONAME` is ordinal 5, and not
 //!   `NONAME` (it is imported by ordinal, and counts among the named
 //!   exports for the other imports' hints). `NONAME` only follows an
@@ -443,10 +443,10 @@ impl fmt::Display for ParseError<'_> {
                 write!(f, "line {line}: syntax error in '{}'", s(word))
             }
             ParseError::InvalidOrdinal { line, text } => {
-                write!(f, "line {line}: invalid ordinal number '{}'", s(text))
+                write!(f, "line {line}: not an export ordinal: '{}'", s(text))
             }
             ParseError::DuplicateOrdinal { ordinal } => {
-                write!(f, "duplicate ordinal number '{ordinal}'")
+                write!(f, "two exports have ordinal {ordinal}")
             }
             ParseError::CommitAboveReserve { line } => {
                 write!(f, "line {line}: commit size greater than reserve size")

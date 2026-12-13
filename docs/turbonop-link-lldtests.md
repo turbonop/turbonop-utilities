@@ -151,11 +151,11 @@ turbonop-link at main after #83 (the runner's first full run):
 
 - output or warning text (18): align.s, debug-fastlink.test, deploadflag-cfg-short.s, empty-subsection.s, export-deleting-dtor.s, icf-assoc-order.s, and 12 more
 - lld-link's output, checked from a file (12): entry-inference.test, entry-inference2.test, entry-inference3.test, entry-inference4.test, icf-associative.test, icf-circular.test, and 6 more
-- error: error LNK2001: unresolved external symbol … (6): associative-comdat-empty.test, filename-casing.s, imports-static-lib.test, line-error.yaml, undefined-symbol.s, weak-preference.test
+- error: error LNK2001: undefined symbol … (6): associative-comdat-empty.test, filename-casing.s, imports-static-lib.test, line-error.yaml, undefined-symbol.s, weak-preference.test
 - error: error LNK1104: cannot open file '…': The system cannot find the file specified. (os error 2) (2): could-not-open.test, error-limit.test
 - error: error LNK1221: a subsystem can'…' (2): duplicate-absolute.s, pdbpagesize.test
 - error: error LNK1123: duplicate resource: type Number(6), name Number(3), language 0x409 (1): force-multipleres.test
-- error: error LNK1327: failure during running mt.exe: program not found (1): manifestinput-error.test
+- error: error LNK1327: mt.exe couldn't be run, or failed: program not found (1): manifestinput-error.test
 - error: error LNK2005: thunk-replace.s/thunk-replace.s.tmp.other.lib(thunk-replace.s.tmp.other.obj): MessageBoxA already defined (1): thunk-replace.s
 - error: error LNK2005: main already defined (1): duplicate-cv.s
 - error: error LNK2005: symbol … (1): comdat-selection.s
@@ -200,7 +200,7 @@ turbonop-link at main after #83 (the runner's first full run):
 ### turbonop-link rejects
 
 - fatal error: invalid option '…' (19): cgprofile-obj.s, cgprofile-txt.s, comdat-drectve.s, debug-dwarf.test, gfids-corrupt.s, gfids-fallback.s, and 13 more
-- error LNK2001: unresolved external symbol … (13): alternatename-lib.s, cfguard-weak-undef.s, directives.s, fixed.test, ignore-many.test, ignore4217.yaml, and 7 more
+- error LNK2001: undefined symbol … (13): alternatename-lib.s, cfguard-weak-undef.s, directives.s, fixed.test, ignore-many.test, ignore4217.yaml, and 7 more
 - crash (7): crt-chars.test, crt-dyn-initializer-order.test, default-alignment.test, export-limit.s, invalid-obj.test, no-ipi-stream.test, and 1 more
 - error LNK1221: a subsystem can'…' (5): pdb-global-hashes.test, pdb-globals.test, pdb-linker-module.test, pdbaltpath.test, subsystem-inference-weak-external.s
 - unrecognized option /LIB (4): def-export-cpp.s, imported-dllmain.test, out.test, thin-archive.s
@@ -211,8 +211,8 @@ turbonop-link at main after #83 (the runner's first full run):
 - unrecognized option /HELP (2): help.test, linkenv.test
 - unrecognized option /TIMESTAMP:0 (2): checksum.test, linkreprofullpathrsp.test
 - error LNK1104: cannot open file '…' (1): visitedlibs.test
-- error LNK1104: invalid or corrupt file: a symbol … (1): debug.test
-- error LNK1104: invalid or corrupt file: turbonop_pe::raw::SectionHeader: truncated at offset 0x595e (1): lto-directives.test
+- error LNK1104: not a file of a known kind, or a damaged one: a symbol … (1): debug.test
+- error LNK1104: not a file of a known kind, or a damaged one: turbonop_pe::raw::SectionHeader: truncated at offset 0x595e (1): lto-directives.test
 - error: '/DEBUGTYPE:pdata' is not supported yet (1): pdb-none.test
 - error: '/DRIVER' is not supported yet (1): driver-opt.s
 - error: relocation (type 0x1) at 0x3008 to a symbol … (1): reloc-discarded-dwarf.s
@@ -238,7 +238,7 @@ link.exe does.
 - **export-limit.s:** link.exe fails from 65,533 exports (LNK1189: the import
   library's three objects and one per export pass 65,535), with /NOIMPLIB
   too; lld links 65,535.
-- **invalid-obj.test:** link.exe stops with LNK1328 (missing string table);
+- **invalid-obj.test:** link.exe stops with LNK1328 (the object has long names but no string table);
   lld's message differs.
 - **wholearchive-implib.s:** link.exe writes one import directory entry for
   `lib.dll` (it uses the import library's descriptor objects); lld two.

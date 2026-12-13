@@ -351,9 +351,9 @@ impl BadObject {
         BadObject {
             code: 1136,
             message: if why.is_empty() {
-                "invalid or corrupt file".to_owned()
+                "not a file of a known kind, or a damaged one".to_owned()
             } else {
-                format!("invalid or corrupt file: {why}")
+                format!("not a file of a known kind, or a damaged one: {why}")
             },
         }
     }
@@ -362,7 +362,7 @@ impl BadObject {
     fn cannot_read(end: u64) -> BadObject {
         BadObject {
             code: 1107,
-            message: format!("invalid or corrupt file: cannot read at 0x{end:X}"),
+            message: format!("the file is damaged: it ends before 0x{end:X}"),
         }
     }
 
@@ -370,7 +370,7 @@ impl BadObject {
     fn symbol_table() -> BadObject {
         BadObject {
             code: 1235,
-            message: "corrupt or invalid COFF symbol table".to_owned(),
+            message: "the object's symbol table is damaged".to_owned(),
         }
     }
 }
@@ -384,7 +384,7 @@ impl Object {
         let following = |section: usize, what: &str, number: u32| BadObject {
             code: 1243,
             message: format!(
-                "invalid or corrupt file: COMDAT section 0x{:X} associated with following {what} 0x{number:X}",
+                "the object is damaged: COMDAT section 0x{:X} goes with a later one, {what} 0x{number:X}",
                 section + 1
             ),
         };
@@ -416,7 +416,7 @@ impl Object {
             if h.raw_name().first() == Some(&b'/') && file.coff().strings().is_empty() {
                 return Err(BadObject {
                     code: 1328,
-                    message: "missing string table".to_owned(),
+                    message: "the object has long names but no string table".to_owned(),
                 });
             }
             let name = file.section_name(h);
@@ -626,7 +626,7 @@ impl Object {
             return Err(BadObject {
                 code: 1143,
                 message: format!(
-                    "invalid or corrupt file: no symbol for COMDAT section {:#x}",
+                    "the object is damaged: nothing names COMDAT section {:#x}",
                     i + 1
                 ),
             });

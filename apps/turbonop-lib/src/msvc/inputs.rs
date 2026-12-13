@@ -4,8 +4,8 @@
 //!
 //! - It takes COFF objects (big-obj too), import objects, `/GL` objects,
 //!   resource files (`.res`, stored whole), and libraries. Anything else,
-//!   LLVM bitcode included, is fatal: LNK1107 "invalid or corrupt file:
-//!   cannot read at 0x*size*", or LNK1136 for an empty file.
+//!   LLVM bitcode included, is fatal: LNK1107 "the file is damaged:
+//!   it ends before 0x*size*", or LNK1136 for an empty file.
 //! - The library's machine is `/MACHINE`'s, or else the first input
 //!   object's (in command-line order), or else the first library member's.
 //!   With none of these (only `.res` files), it warns (LNK4068) and uses
@@ -91,10 +91,12 @@ pub fn classify(flavor: Flavor, name: &str, data: &[u8]) -> Result<InputKind, Di
         return Ok(InputKind::Bitcode);
     }
     Err(match flavor {
-        Flavor::Lib if data.is_empty() => Diag::fatal(1136, "invalid or corrupt file").on(name),
+        Flavor::Lib if data.is_empty() => {
+            Diag::fatal(1136, "not a file of a known kind, or a damaged one").on(name)
+        }
         Flavor::Lib => Diag::fatal(
             1107,
-            format!("invalid or corrupt file: cannot read at 0x{:X}", data.len()),
+            format!("the file is damaged: it ends before 0x{:X}", data.len()),
         )
         .on(name),
         Flavor::LlvmLib => Diag::llvm(
@@ -183,8 +185,7 @@ impl MachineCheck {
         {
             return Err(Diag::fatal(
                 1392,
-                "Incompatible object type found. Did you mean /machine:arm64x or \
-                 /machine:arm64ec?",
+                "this object needs /MACHINE:ARM64EC or /MACHINE:ARM64X",
             )
             .on(name));
         }
@@ -193,7 +194,7 @@ impl MachineCheck {
             return Err(Diag::fatal(
                 1112,
                 format!(
-                    "module machine type '{}' conflicts with target machine type '{}'",
+                    "an object for {}, in a link for {}",
                     lib_name(m),
                     lib_name(target)
                 ),

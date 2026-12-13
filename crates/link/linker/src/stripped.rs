@@ -31,7 +31,7 @@ pub fn write(config: &Config, pdb: &Path) -> Result<(), LinkError> {
     if is_same_file(pdb, &stripped) {
         return Err(LinkError::error(
             1212,
-            "error opening program database; file is in use".to_owned(),
+            "can't open the PDB: another program has it open".to_owned(),
         )
         .about_as_given(&crate::pdb::full_path(&pdb.to_string_lossy())));
     }

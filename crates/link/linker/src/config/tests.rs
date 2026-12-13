@@ -166,7 +166,7 @@ fn export_grammar_is_link_exes() {
     }
     assert_eq!(
         Export::parse_spec("f,@0x10").unwrap_err().1,
-        "invalid ordinal number '0x10'"
+        "not an export ordinal: '0x10'"
     );
     let e = Export::parse_spec("f,DATA,EXPORTAS,g").unwrap();
     assert_eq!(e.export_as.as_deref(), Some("g"));
@@ -192,7 +192,7 @@ fn export_grammar_is_link_exes() {
     // On the command line: LNK4051 for each, LNK1161 and LNK1119 fatal,
     // kept for the exports pass; LNK1146 for none, at once.
     use crate::resolve::LinkError;
-    let lnk4051 = LinkError::warning(4051, "extra delimiter in /EXPORT specification".into());
+    let lnk4051 = LinkError::warning(4051, "/EXPORT has a comma too many".into());
     let (c, d) = config("/EXPORT:f, /EXPORT:g,,");
     assert!(d.is_empty());
     assert_eq!(c.export_messages, [lnk4051.clone(), lnk4051]);
@@ -200,10 +200,7 @@ fn export_grammar_is_link_exes() {
     assert!(d.is_empty());
     assert_eq!(
         c.export_messages,
-        [LinkError::error(
-            1161,
-            "invalid export specification".into()
-        )]
+        [LinkError::error(1161, "malformed export".into())]
     );
     assert!(matches!(config("/EXPORT:").1[..], [Diagnostic::Missing(_)]));
 }
@@ -262,7 +259,7 @@ fn diagnostics() {
             Diagnostic::Missing("/OUT".into()),
             Diagnostic::Warning(
                 4012,
-                "invalid value 'Z80', must be 'ARM64, ARM64X, EBC, X64, or X86'; option ignored"
+                "invalid value 'Z80', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
                     .into()
             ),
         ]
@@ -394,7 +391,7 @@ fn base_forms() {
         d,
         [Diagnostic::Fatal(
             1147,
-            "invalid number specified with option '/BASE:0x180000000,zz'".into()
+            "not a number this option can take: '/BASE:0x180000000,zz'".into()
         )]
     );
 }
@@ -467,28 +464,28 @@ fn option_values_as_link_exe_reports_them() {
         one("/HEAP:x"),
         [Diagnostic::Fatal(
             1147,
-            "invalid number specified with option '/HEAP:x'".into()
+            "not a number this option can take: '/HEAP:x'".into()
         )]
     );
     assert_eq!(
         one("/IGNORE:abc"),
         [Diagnostic::Fatal(
             1147,
-            "invalid number specified with option '/IGNORE:abc'".into()
+            "not a number this option can take: '/IGNORE:abc'".into()
         )]
     );
     assert_eq!(
         one("/ALIGN:3"),
         [Diagnostic::Warning(
             4043,
-            "invalid '/ALIGN' value 3 (must be power of 2); assumed default".into()
+            "3 isn't a power of 2, so '/ALIGN' keeps its default".into()
         )]
     );
     assert_eq!(
         one("/RELEASE:NO"),
         [Diagnostic::Warning(
             4056,
-            "extra arguments ignored for option '/RELEASE:NO'".into()
+            "more values than needed, the rest unused, for option '/RELEASE:NO'".into()
         )]
     );
     let c = clean(r"x x. sub\y a.lib b.obj");
@@ -503,13 +500,13 @@ fn option_numbers_as_link_exe_checks_them() {
     let number = |o: &str| {
         vec![Diagnostic::Fatal(
             1147,
-            format!("invalid number specified with option '{o}'"),
+            format!("not a number this option can take: '{o}'"),
         )]
     };
     let extra = |o: &str| {
         vec![Diagnostic::Warning(
             4056,
-            format!("extra arguments ignored for option '{o}'"),
+            format!("more values than needed, the rest unused, for option '{o}'"),
         )]
     };
     // /IGNORE and /WX: each from 4000 to 4999, in any base.
@@ -546,7 +543,7 @@ fn option_numbers_as_link_exe_checks_them() {
     assert_eq!(
         one("/TLBID:0x10000"),
         [
-            Diagnostic::Warning(4220, "invalid '/TLBID' value 65536; assumed default".into()),
+            Diagnostic::Warning(4220, "/TLBID can't be 65536; using the default".into()),
             Diagnostic::Ignored("/TLBID:0x10000".into()),
         ]
     );
@@ -554,14 +551,14 @@ fn option_numbers_as_link_exe_checks_them() {
         one("/CGTHREADS:65")[0],
         Diagnostic::Warning(
             4271,
-            "invalid '/CGTHREADS' value 65; supported thread count is [1-64]; assumed default to use 4 threads".into()
+            "/CGTHREADS takes 1 to 64 threads, not 65; using 4".into()
         )
     );
     assert_eq!(
         one("/PDBPAGESIZE:2048"),
         [Diagnostic::Fatal(
             1399,
-            "/PDBPAGESIZE value 0x00000800 must be 4096, 8192, 16384 or 32768".into()
+            "/PDBPAGESIZE can't be 0x00000800: choose 4096, 8192, 16384 or 32768".into()
         )]
     );
     assert_eq!(
@@ -576,14 +573,14 @@ fn option_numbers_as_link_exe_checks_them() {
         one("/ALIGN:16"),
         [Diagnostic::Warning(
             4108,
-            "/ALIGN specified without /DRIVER; image may not run".into()
+            "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".into()
         )]
     );
     assert_eq!(
         one("/SECTION:.text,R,ALIGN=16"),
         [Diagnostic::Warning(
             4108,
-            "/SECTION:,,ALIGN= specified without /DRIVER; image may not run".into()
+            "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into()
         )]
     );
 }
@@ -596,7 +593,7 @@ fn incremental_ruled_out() {
     let warn = |o: &str| {
         vec![Diagnostic::Warning(
             4075,
-            format!("ignoring '/INCREMENTAL' due to '{o}' specification"),
+            format!("'/INCREMENTAL' has no effect together with '{o}'"),
         )]
     };
     assert_eq!(config("/INCREMENTAL /OPT:REF").1, warn("/OPT:REF"));
@@ -616,8 +613,7 @@ fn incremental_ruled_out() {
     // (/OPT:LBR: after the first four, and not a warning.)
     let fatal = [Diagnostic::Fatal(
         1295,
-        "'/INCREMENTAL' not compatible with '/OPT:LBR' specification; link without '/INCREMENTAL'"
-            .to_owned(),
+        "'/INCREMENTAL' can't be combined with '/OPT:LBR'; remove '/INCREMENTAL'".to_owned(),
     )];
     for options in ["/FIXED", "/OPT:REF", "/RELEASE"] {
         let line = format!("/INCREMENTAL /OPT:LBR {options}");
@@ -669,19 +665,19 @@ fn options_checked_as_link_exe_checks_them() {
     };
     let fatal = |code: u32, m: &str| vec![Diagnostic::Fatal(code, m.into())];
     let syntax = |o: &str| fatal(1117, &format!("syntax error in option '{o}'"));
-    let number = |o: &str| fatal(1147, &format!("invalid number specified with option '{o}'"));
+    let number = |o: &str| fatal(1147, &format!("not a number this option can take: '{o}'"));
     assert_eq!(
         one("/DLL /ALLOWISOLATION:NO"),
         fatal(
             1295,
-            "'/ALLOWISOLATION' not compatible with '/DLL' specification; link without '/ALLOWISOLATION'"
+            "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'"
         )
     );
     assert_eq!(
         one("/DELAYSIGN"),
         fatal(
             1220,
-            "'/DELAYSIGN' requires '/KEYFILE' or '/KEYCONTAINER' specification"
+            "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER"
         )
     );
     assert!(one("/DELAYSIGN:NO").is_empty());
@@ -724,7 +720,7 @@ fn options_checked_as_link_exe_checks_them() {
         one("/LINKREPRO:"),
         [Diagnostic::Warning(
             4046,
-            "LINK_REPRO is set to current directory ''; ignored".into()
+            "LINK_REPRO is empty, so no repro case is made".into()
         )]
     );
     assert!(one("/LINKREPROTARGET:").is_empty());

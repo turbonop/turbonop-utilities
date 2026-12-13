@@ -41,7 +41,7 @@ impl<'a> Hints<'a> {
         if defined.is_empty() {
             return Vec::new();
         }
-        let title = "  Hint on symbols that are defined and could potentially match:";
+        let title = "  Defined symbols with similar names:";
         std::iter::once(title.to_owned())
             .chain(defined.iter().map(|symbol| format!("    {symbol}")))
             .map(LinkError::note)

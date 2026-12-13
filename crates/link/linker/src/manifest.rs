@@ -77,7 +77,7 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
     if !c.manifest_inputs.is_empty() && !matches!(choice, Manifest::Embed { .. }) {
         return Err(error(
             1220,
-            "'MANIFESTINPUT' requires '/MANIFEST:EMBED' specification".into(),
+            "/MANIFESTINPUT only works with /MANIFEST:EMBED".into(),
         ));
     }
     match choice {
@@ -137,10 +137,10 @@ fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
     let result = match run {
         Ok(o) if o.status.success() => std::fs::read(&merged).map_err(|e| e.to_string()),
         Ok(o) => Err(format!(
-            "failure during running mt.exe: {}",
+            "mt.exe couldn't be run, or failed: {}",
             String::from_utf8_lossy(&o.stdout).trim()
         )),
-        Err(e) => Err(format!("failure during running mt.exe: {e}")),
+        Err(e) => Err(format!("mt.exe couldn't be run, or failed: {e}")),
     };
     let _ = std::fs::remove_file(&merged);
     result

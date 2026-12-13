@@ -49,6 +49,16 @@ as the rest of this repository is.
   than lld on ELF; the same is the aim on PE, with the PDB (where
   `link.exe` spends most of a large link's time) the largest part.
 
+## Messages
+
+A diagnostic has link.exe's number (`LNK2019`), is said when link.exe says it,
+and names what it is about in the same form (`a.obj : error LNK2019: ...`), so
+that build tools and `/IGNORE` work as they do with link.exe. **Its text is
+our own.** Microsoft's wording isn't ours to copy: not into the code, the
+tests, the documents, or recorded test data. Only what nobody could word
+otherwise (a syntax error in an option, a file that can't be opened) may read
+alike. turbonop-lib follows the same rule.
+
 ## Its own options
 
 turbonop-link takes link.exe's command line, and reads the environment
@@ -72,14 +82,14 @@ Its own options are `/TURBONOP:<setting>` (in any case):
 what turbonop-link does:
 
 - **`/LINKREPRO:dir`** (or the `LINK_REPRO` variable; the option wins,
-  `/NOLINKREPRO` turns either off). `dir` must exist: else LNK1144 (`error
-  with LINK_REPRO var; cannot open '<dir's full path>\link.rsp'`) and no
+  `/NOLINKREPRO` turns either off). `dir` must exist: else LNK1144 (`LINK_REPRO
+  names what can't be opened: '<dir's full path>\link.rsp'`) and no
   link. It is not emptied first. The case is made whatever the link's
   outcome (an unresolved symbol too): the link notes each file it reads
   (`repro::Reads`), and the case is made after it, the copies on every
   core (`std::fs::copy`: a hard link would change when the build rewrites
   an input in place).
-- **Lines:** `LINK : creating LINK_REPRO test case in dir '<dir as given>'`,
+- **Lines:** `LINK : writing a LINK_REPRO case to '<dir as given>'`,
   then `Copying: <file>` for each copy: as the link opened it (as given,
   or a library's path where it was found, `LIB`'s `...\10\lib\...` as
   is), a type server's full path in lower case. link.exe copies as it
@@ -126,8 +136,7 @@ what turbonop-link does:
 - **`/ONFAILREPRO:dir`:** a failed link's case, in
   `dir\<output's stem>\{GUID}` (made if need be). link.exe links again
   for it, with `/noonfailrepro /nologo` after its words (which its
-  `link.rsp` holds, `/ONFAILREPRO` kept), printing `LINK : The linker is
-  going to restart linking to generate a repro case` and the errors again;
+  `link.rsp` holds, `/ONFAILREPRO` kept), saying so and printing the errors again;
   turbonop-link makes the same case from the failed link, without linking
   again. `/ONFAILREPRO` alone: LNK1146.
 - **`/pdbmap:from=to`** (undocumented): a type server that would be read
@@ -276,7 +285,7 @@ lists every COFF group with its address and size) and by experiment:
   `.text$mn`), in the file's order, the rest after them as they were;
   each function's associative sections (its unwind data) move with it.
   A name no external symbol defines (a static function's too) is
-  LNK4037, `file : warning LNK4037: 'name' does not exist; ignored`.
+  LNK4037, `file : warning LNK4037: 'name' is listed in the order file, but isn't in the link`.
 - **`/FUNCTIONPADMIN[:n]`:** `n` bytes of `int3` (6 on x64, 5 on x86
   without a number) before each section that starts with a function (a
   symbol at offset 0 whose type is a function's: a COMDAT or not, an
@@ -352,8 +361,8 @@ lists every COFF group with its address and size) and by experiment:
   wherever `.pdata` went (the exception directory follows it). LNK4210
   warns of a `.CRT` section in the image, about each object with a `.CRT`
   contribution (a library member as `lib(member)`), in the contributions'
-  order. LNK4078 ("multiple '.foo' sections found with different
-  attributes (C0300040)") is said as each object loads, after its
+  order. LNK4078 ("another section '.foo', with attributes of
+  its own (C0300040)") is said as each object loads, after its
   directives' messages and before its symbols' (LNK2005, LNK4006): for
   each set of attributes a section name (before any `$`) hasn't had yet,
   after its first, about that object, with that section's raw
@@ -609,9 +618,9 @@ lists every COFF group with its address and size) and by experiment:
 - **`/FAILIFMISMATCH` and `/DISALLOWLIB`** (objects' directives). The
   first value a `/FAILIFMISMATCH` key is given, in the order the files
   load, is what the rest must match: each file whose value differs is
-  LNK2038 (`b.obj: mismatch detected for 'K': value 'Two' doesn't match
-  value 'One' in a.obj`, a library member as `lib(member)`), and the link
-  ends with LNK1319 (`n mismatches detected`, `/FORCE` or not) unless
+  LNK2038 (`b.obj: 'K' is 'Two' here, but
+  'One' in a.obj`, a library member as `lib(member)`), and the link
+  ends with LNK1319 (`n disagreements between objects (/FAILIFMISMATCH)`, `/FORCE` or not) unless
   unresolved symbols end it first (LNK1120; with `/FORCE:UNRESOLVED`, the
   LNK1319). On the command line the option is unknown (LNK4044). A
   default library a `/DISALLOWLIB` names (as written, either case, `.lib`
@@ -687,8 +696,8 @@ lists every COFF group with its address and size) and by experiment:
   0). A native image's `.rsrc` is discardable.
 - **`/SUBSYSTEM`'s version** (x64): a console, GUI or native image's at
   least 5.02, the others' a major version of at least 1; one below is
-  LNK4010 "invalid subsystem version number X; default subsystem version
-  assumed" (X as given, but a native image's of major 1 or more, and any
+  LNK4010 "X isn't a possible subsystem version, so the default one
+  is used" (X as given, but a native image's of major 1 or more, and any
   5.x, as `%d.%02d`), the default used. A console, GUI or native image's
   OS version is the subsystem's unless `/OSVERSION` (default 6.0); EFI's,
   a boot application's and POSIX's 0.0, their subsystem's default 1.0
@@ -876,7 +885,7 @@ lists every COFF group with its address and size) and by experiment:
     the words in that order, any case, each once, empty fields skipped;
     otherwise LNK1161, and LNK1119 for an ordinal outside 1..=65535
     (decimal digits, as many as there are, in 32 bits that wrap: `@3x`
-    is 3); LNK4051 "extra delimiter" for one or two trailing empty fields
+    is 3); LNK4051 for one or two trailing empty fields
     with none before them, or a trailing `=` (inferred from probes). An
     object's first bad export ends the link.
   - The `.def` file's exports and the command line's are looked up once,
@@ -913,12 +922,12 @@ lists every COFF group with its address and size) and by experiment:
     are written, and said ("   Creating library x.lib and object x.exp",
     or of the one with `/NOIMPLIB` or `/NOEXP`), then LNK4070 if the
     `.def`'s `LIBRARY` or `NAME` (its extension added) isn't the image's
-    file name in any case (`x.exp : warning LNK4070: /OUT:other.exe
-    directive in .EXP differs from output filename 'x.dll'; ignoring
-    directive`, the `.exp` by its file name, the image as given), before
+    file name in any case (`x.exp : warning LNK4070: the export
+    file was made for other.exe, but the output is 'x.dll'; its /OUT is
+    not followed`, the `.exp` by its file name, the image as given), before
     the unresolved symbols' lines and the layout's warnings (LNK4039). An
     ordinal given twice ends the link after that line: LNK1121
-    "duplicate ordinal number '3'", about the `.def` if the repeat is its,
+    "two exports have ordinal 3", about the `.def` if the repeat is its,
     else the link, and no import library is left. A link that ends at its
     unresolved symbols (LNK1120) or its symbols defined twice (LNK1169)
     has written them. A fatal error in the pass (before the objects'
@@ -930,8 +939,8 @@ lists every COFF group with its address and size) and by experiment:
     a statement if it is `NAME`, `LIBRARY`, `EXPORTS`, `SECTIONS`,
     `STACKSIZE`, `HEAPSIZE` or `VERSION`, in upper case only. Inside
     `EXPORTS` or `SECTIONS` any other is an export's or a section's
-    name; elsewhere LNK4017 "<word> statement not supported for the
-    target platform; ignored" (`DESCRIPTION`, `exports`). Its messages
+    name; elsewhere LNK4017 "<word> means nothing for
+    this machine; skipped" (`DESCRIPTION`, `exports`). Its messages
     name it as given, with its line (`sub\x.def(4)`), or without one
     for its LNK4197s and LNK1121, in line order; the first fatal one ends
     the link.
@@ -965,7 +974,7 @@ lists every COFF group with its address and size) and by experiment:
     name. With no export by name, no name pointers or ordinals and both
     addresses 0.
 - **Hints.** After the last line about an unresolved symbol (with `/FORCE`
-  too), "  Hint on symbols that are defined and could potentially match:"
+  too), "  Defined symbols with similar names:"
   and a line for each external symbol the loaded files' objects define with
   the same undecorated name (`f`, `f@4`, `?f@@YAHH@Z`, `?f@N@@YAHXZ`), by
   decorated name. None for a constructor, operator or template (`??`), for
@@ -1131,7 +1140,7 @@ lists every COFF group with its address and size) and by experiment:
   source is the file it is about by its file name (`a.obj`, a library's
   member as `x.lib(member.obj)`, directories dropped from both), the
   output for the link's summaries (`a.exe : fatal error LNK1120: 2
-  unresolved externals`, LNK1169 after LNK2005, LNK1319, LNK4088), else
+  undefined symbols`, LNK1169 after LNK2005, LNK1319, LNK4088), else
   `LINK`. The kind goes by the number: 1xxx a fatal error, 4xxx a
   warning, the others errors (`/FORCE`'s unresolved symbols are still
   errors, though the image is written). An unresolved symbol a function
@@ -1266,8 +1275,8 @@ on these machines). What differs from x64, and how turbonop-link does it:
 - **The function table** (`.pdata`) has 8-byte entries (the function's
   RVA, then its unwind data's RVA or the packed form), sorted by function
   as x64's. An object whose `.pdata` section's entries aren't in strictly
-  increasing order of function (one given twice too) is LNK1223, `invalid
-  or corrupt file: file contains invalid .pdata contributions`, on x64 as
+  increasing order of function (one given twice too) is LNK1223, `the
+  object's function table (.pdata) is damaged or out of order`, on x64 as
   on ARM64; each `.pdata` section is checked alone. The error is fatal
   once the map is written, as link.exe's: no image, and under `/Brepro`
   the map's time stamp is `ffffffff`.

@@ -109,13 +109,13 @@ fn repeated_inputs() {
     assert_eq!(order(&inputs, &[]), ["b.obj", "a.obj"]);
     assert_eq!(
         warnings(&inputs, &[]),
-        ["a.obj : warning LNK4042: object specified more than once; extras ignored"]
+        ["a.obj : warning LNK4042: given more than once; taken once"]
     );
     let inputs = [obj("a.obj"), obj("A.OBJ")];
     assert_eq!(order(&inputs, &[]), ["a.obj"]);
     assert_eq!(
         warnings(&inputs, &[]),
-        ["A.OBJ : warning LNK4042: object specified more than once; extras ignored"]
+        ["A.OBJ : warning LNK4042: given more than once; taken once"]
     );
     // A library twice counts once, without a warning.
     assert_eq!(order(&[l1(), l1()], &[]), ["a.obj", "b.obj"]);
@@ -148,7 +148,7 @@ fn remove() {
     assert_eq!(order(&inputs, &["c.obj"]), ["a.obj", "b.obj", "c.obj"]);
     assert_eq!(
         warnings(&inputs, &["c.obj"]),
-        ["LINK : warning LNK4014: cannot find member object c.obj"]
+        ["LINK : warning LNK4014: the library has no member c.obj"]
     );
     // After replacement: names.lib /REMOVE:a.obj a.obj keeps the object.
     let inputs = [names(), obj("a.obj")];
@@ -158,13 +158,13 @@ fn remove() {
     );
     assert_eq!(
         warnings(&inputs, &["a.obj"]),
-        ["LINK : warning LNK4014: cannot find member object a.obj"]
+        ["LINK : warning LNK4014: the library has no member a.obj"]
     );
     // Removing everything is fatal.
     let e = lib_order(&[l3()], &["a.obj".to_string()], false).unwrap_err();
     assert_eq!(
         e.to_string(),
-        "LINK : fatal error LNK1160: library with zero objects not allowed"
+        "LINK : fatal error LNK1160: the library would be empty"
     );
 }
 

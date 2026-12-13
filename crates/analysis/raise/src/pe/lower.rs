@@ -143,14 +143,25 @@ impl Places for NewPlaces<'_> {
 /// [`LowerError`]: the module isn't an image's; code doesn't assemble; a
 /// reference's referent has no address, or its value doesn't fit its
 /// field; or the pieces don't lay out as an image can be.
-#[allow(clippy::too_many_lines)]
 pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
+    lower_pieces(module, module.sections.len())
+}
+
+/// [`lower`], of the module's first `count` sections only: its pieces,
+/// when sections that aren't the image's follow them (an
+/// [`ImageFunctions`](super::ImageFunctions)' `.debug$S`).
+///
+/// # Errors
+///
+/// As [`lower`].
+#[allow(clippy::too_many_lines)]
+pub fn lower_pieces(module: &Module<'_>, count: usize) -> Result<Lowered, LowerError> {
     let FormatData::Pe(format) = &module.format else {
         return Err(LowerError::Format);
     };
     let map = relocation::coff(module.machine()).ok_or(LowerError::NoMap)?;
-    let pieces: Vec<&PieceFormat<'_>> = module
-        .sections
+    let count = count.min(module.sections.len());
+    let pieces: Vec<&PieceFormat<'_>> = module.sections[..count]
         .iter()
         .map(|s| match &s.format {
             SectionFormat::Pe(p) => Ok(p),
@@ -159,7 +170,7 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
         .collect::<Result<_, _>>()?;
 
     // Each piece, lowered on its own, in parallel.
-    let indexes: Vec<usize> = (0..module.sections.len()).collect();
+    let indexes: Vec<usize> = (0..count).collect();
     let outs =
         turbonop_par::map_balanced(&indexes, 16, |&k| lower_piece(module, k, pieces[k], map));
     let outs: Vec<Out> = outs.into_iter().collect::<Result<_, _>>()?;

@@ -259,6 +259,21 @@ impl Layouts {
 }
 
 /// A section's data, if it is data.
+/// Whether `function`'s x64 unwind information chains to another's.
+fn chained_x64(module: &Module<'_>, function: &Function) -> bool {
+    let Some(info) = function.unwind.as_ref().and_then(|u| u.information) else {
+        return false;
+    };
+    let Some(data) = data_of(module, info.section) else {
+        return false;
+    };
+    // (The flags are the first byte's high five bits, `UNW_FLAG_CHAININFO`
+    // 4; no reference reaches that byte.)
+    data.bytes
+        .get(info.start as usize)
+        .is_some_and(|&b| (b >> 3) & 4 != 0)
+}
+
 fn data_of<'a>(module: &'a Module<'_>, section: SectionId) -> Option<&'a Data<AnyField>> {
     match &module.sections.get(section.0 as usize)?.contents {
         Contents::Data(d) => Some(d),
@@ -454,6 +469,20 @@ impl<'data> FunctionModule<'data> {
             .collect();
         let old = Layouts::of(&self.module, &code)?;
         let mut kept = Vec::new();
+        // Functions with chained x64 unwind information are kept before
+        // lowering, not after a pass that finds them: each pass lowers
+        // the whole module.
+        if self.machine() == Machine::AMD64 {
+            for (f, function) in self.functions.iter().enumerate() {
+                if !is_identity(&orders[f]) && chained_x64(&self.module, function) {
+                    orders[f] = function.identity();
+                    kept.push(Kept {
+                        function: f,
+                        reason: KeepReason::Chained,
+                    });
+                }
+            }
+        }
         loop {
             let mut keep: Vec<(usize, KeepReason)> = Vec::new();
             match self.lower_code(&orders, true) {
@@ -699,14 +728,14 @@ impl<'data> FunctionModule<'data> {
             }
         }
         r.fh3_tables(module);
-        let mut widenings = Vec::new();
-        let mut procedures = Vec::new();
-        r.debug(module, &mut widenings, &mut procedures);
+        let mut rebuilt = DebugRebuilt::default();
+        r.debug(module, &mut rebuilt);
         if !r.failures.is_empty() {
             return Err(r.failures);
         }
-        lowered.widenings = widenings;
-        lowered.procedures = procedures;
+        lowered.widenings = rebuilt.widenings;
+        lowered.procedures = rebuilt.joined;
+        lowered.rebuilt = rebuilt.procedures;
         Ok(())
     }
 
@@ -1678,12 +1707,7 @@ impl Rebuild<'_, '_> {
     /// Every `.debug$S` section with a moved function's records, rebuilt;
     /// the joined maps of procedures over several functions in
     /// `procedures`.
-    fn debug(
-        &mut self,
-        module: &mut Module<'_>,
-        widenings: &mut Vec<(usize, Widening)>,
-        procedures: &mut Vec<ProcedureMap>,
-    ) {
+    fn debug(&mut self, module: &mut Module<'_>, out: &mut DebugRebuilt) {
         // Each code section's functions, by old start.
         let mut by_code: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
         for (g, function) in self.functions.iter().enumerate() {
@@ -1743,9 +1767,10 @@ impl Rebuild<'_, '_> {
                 continue;
             }
             match self.debug_section(section, &jobs, &inlinee_files, module) {
-                Ok((w, p)) => {
-                    widenings.extend(w);
-                    procedures.extend(p);
+                Ok(rebuilt) => {
+                    out.widenings.extend(rebuilt.widenings);
+                    out.joined.extend(rebuilt.joined);
+                    out.procedures.extend(rebuilt.procedures);
                 }
                 Err(reason) => {
                     // Which fail alone.
@@ -1998,6 +2023,15 @@ impl Rebuild<'_, '_> {
                 map,
             });
         }
+        let rebuilt_procedures: Vec<RebuiltProcedure> = functions_moved
+            .iter()
+            .zip(&maps)
+            .map(|(&(procedure, _), map)| RebuiltProcedure {
+                section: SectionId(section),
+                procedure,
+                map: map.clone(),
+            })
+            .collect();
         let rebuilt = rebuild_debug_s(
             bytes,
             &moved,
@@ -2071,14 +2105,15 @@ impl Rebuild<'_, '_> {
             .iter()
             .map(|x| (x.procedure, x.functions[0]))
             .collect();
-        Ok((
-            rebuilt
+        Ok(DebugRebuilt {
+            widenings: rebuilt
                 .widenings
                 .into_iter()
                 .filter_map(|(p, w)| by_procedure.get(&p).map(|&f| (f, w)))
                 .collect(),
             joined,
-        ))
+            procedures: rebuilt_procedures,
+        })
     }
 }
 
@@ -2146,10 +2181,29 @@ fn new_xdata(section: SectionId, module: &mut Module<'_>) -> Option<(SectionId, 
     Some((id, symbol, 0))
 }
 
-/// What rebuilding a `.debug$S` section gives: the lexical blocks widened
-/// (by function), and the joined maps of procedures over several
-/// functions.
-type DebugRebuilt = (Vec<(usize, Widening)>, Vec<ProcedureMap>);
+/// What rebuilding `.debug$S` sections gives.
+#[derive(Default)]
+struct DebugRebuilt {
+    /// The lexical blocks widened, by function.
+    widenings: Vec<(usize, Widening)>,
+    /// The joined maps of procedures over several functions.
+    joined: Vec<ProcedureMap>,
+    /// Every procedure rebuilt, and its map.
+    procedures: Vec<RebuiltProcedure>,
+}
+
+/// A procedure whose records were rebuilt, and the map they were rebuilt
+/// over: its function's, clipped to the procedure's length, or joined
+/// from several functions'.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebuiltProcedure {
+    /// Its `.debug$S` section.
+    pub section: SectionId,
+    /// Its procedure record's offset there.
+    pub procedure: u32,
+    /// From the procedure's old start to its new one.
+    pub map: CodeMap,
+}
 
 /// A procedure in a `.debug$S` section with a moved function's code.
 struct DebugProcedure {

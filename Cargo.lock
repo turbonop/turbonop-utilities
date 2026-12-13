@@ -1738,6 +1738,7 @@ dependencies = [
 name = "turbonop-raise"
 version = "0.0.7"
 dependencies = [
+ "sha2",
  "turbonop-archive",
  "turbonop-arm64",
  "turbonop-codeview",

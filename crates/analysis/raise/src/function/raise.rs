@@ -392,10 +392,15 @@ pub fn raise(mut module: Module<'_>) -> Result<FunctionModule<'_>, FunctionError
         .map(|s| s.0)
         .collect();
     for (k, symbol) in module.symbols.iter().enumerate() {
-        let SymbolFormat::Coff(f) = &symbol.format else {
-            continue;
+        let function = match &symbol.format {
+            SymbolFormat::Coff(f) => {
+                f.record.kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION
+            }
+            // (An image's: the PDB's procedures, and its publics marked as
+            // functions, as an object's function symbols are.)
+            SymbolFormat::Pe(f) => is_image_function(f.kind),
+            SymbolFormat::New => false,
         };
-        let function = f.record.kind & symbol_type::COMPLEX_MASK == symbol_type::FUNCTION;
         let leader = leaders.contains(&u32::try_from(k).unwrap_or(u32::MAX));
         if !(function || leader) {
             continue;
@@ -1272,6 +1277,17 @@ impl VisitCode for Rereferences<'_> {
             return false;
         };
         rereference(isa, m, self.field, None).is_some_and(|again| again == *m)
+    }
+}
+
+/// Whether an image's symbol of `kind` starts a function: a procedure, or
+/// a public the PDB marks as a function (`cvpsfFunction`).
+fn is_image_function(kind: crate::pe::SymbolKind) -> bool {
+    use crate::pe::{DebugSymbolKind, SymbolKind};
+    match kind {
+        SymbolKind::Debug(DebugSymbolKind::Procedure { .. }) => true,
+        SymbolKind::Debug(DebugSymbolKind::Public { flags }) => flags & 2 != 0,
+        _ => false,
     }
 }
 

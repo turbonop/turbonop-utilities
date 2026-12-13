@@ -361,11 +361,11 @@ real bottlenecks named.
 
 | # | Piece | Agent time | What gates it |
 |---|---|---|---|
-| 8.6.0 | The FIXUP stream: a reader in `turbonop-pdb`; fixtures built with `/DEBUGTYPE:CV,FIXUP` by link.exe and turbonop-link (x64, ARM64; `/guard:cf`, EH, delay loads, TLS, LTCG, Rust); link.exe's coverage measured (rtti-strip's phase 0); turbonop-link's stream made machine-correct and equal to link.exe's where it differs | 1 day | what link.exe's stream holds under LTCG and on ARM64 |
-| 8.6.1 | Layer 1: the editable PE image in `turbonop-pe-image`; the byte-exact round trip over every PE we have; a fuzz target | 1 day | odd images: overlays, unaligned sections, data in the headers |
-| 8.6.2 | Layer 2, tier A, x64: pieces from contributions, symbols from the PDB, references from FIXUP and the tables, the cross-check; lowering with layout, assembly, and derived tables; the identity check | 2–3 days | reproducing link.exe's padding, fill, and table order exactly |
-| 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF |
-| 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement |
+| 8.6.0 | The FIXUP stream: a reader in `turbonop-pdb`; fixtures built with `/DEBUGTYPE:CV,FIXUP` by link.exe and turbonop-link (x64, ARM64; `/guard:cf`, EH, delay loads, TLS, LTCG, Rust); link.exe's coverage measured (rtti-strip's phase 0); turbonop-link's stream made machine-correct and equal to link.exe's where it differs | 1 day | what link.exe's stream holds under LTCG and on ARM64 — **done** |
+| 8.6.1 | Layer 1: the editable PE image in `turbonop-pe-image`; the byte-exact round trip over every PE we have; a fuzz target | 1 day | odd images: overlays, unaligned sections, data in the headers — **done** |
+| 8.6.2 | Layer 2, tier A, x64: pieces from contributions, symbols from the PDB, references from FIXUP and the tables, the cross-check; lowering with layout, assembly, and derived tables; the identity check | 2–3 days | reproducing link.exe's padding, fill, and table order exactly — **done**, see *As built, 8.6.2* below |
+| 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
+| 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — x64 **done**, see *As built, 8.6.4* below; ARM64 open |
 | 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over System32 | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines |
 | 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables |
 | 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
@@ -635,6 +635,175 @@ function moved in pieces, a record `rebuild_symbols` doesn't support
 move in pieces, so the rebuild path is exercised only by the synthetic
 test; dbghelp wasn't tried on the moved images (our symbolizer was);
 `compare-images` and data `REL32`, above.
+
+## As built, 8.6.4
+
+`turbonop_raise::pe::ImageFunctions` raises an image's module (8.6.2)
+to functions of blocks, as `function::raise` raises an object's, and
+lowers them in any order. `turbonop-shuffle` takes an image (with its
+PDB, by default beside it) as it takes objects:
+
+    turbonop-shuffle --seed N --out <dir> [--moves FILE] [-v] <image> [--pdb <its PDB>]
+
+and writes the shuffled image and its PDB to `<dir>` under their names.
+`--seed 0` (`--identity`) gives the image's bytes. `check` takes the
+original image, the shuffled one, and the moves file, as for a link.
+x64 only: an ARM64 image is refused (below).
+
+**What an image's functions are made of:**
+
+- *Functions*: the image's symbols that start one (the PDB's procedures,
+  and its publics marked as functions) and `.pdata`, as an object's
+  function symbols and `.pdata` are; each piece is a COMDAT's section.
+- *Unwind and EH data* are the image's own `.pdata`, `.xdata`, and EH
+  tables, raised as data with their references (tier A); a function's
+  are found as an object's are, through `.pdata`. Regenerating them is
+  8.5's: what grows is appended to the piece, as an object's is.
+- *Debug information* is the PDB's module streams. Each module's is laid
+  into the module as a `.debug$S` section of its own (its symbols as one
+  `0xF1` subsection, then its C13 subsections), and each address in it
+  that is in a function's code becomes the reference an object's
+  relocation would be: a procedure's own addresses, its end included,
+  relative to the symbol at its start; an assembler's labels outside
+  procedures relative to the symbol before them; a lines subsection's
+  start, to the symbol there. So the blocks split where an object's
+  would (at every label MASM's `S_LABEL32` names, too), and 8.5's
+  rebuild of `.debug$S` gives each moved procedure's code map. Those
+  maps go to the PDB rewrite (8.6.3), which rebuilds each moved
+  procedure's records and lines over its map rather than over the
+  address map's stretches (which can't say where code was inserted
+  after a function's last old byte). The `.debug$S` sections are
+  dropped before the image is lowered.
+- *The seed* is per function, from its contents (its blocks' count,
+  each block's length, items, and terminator), not its place, for
+  objects too: the same function shuffles the same way raised from its
+  object or from the image. (Objects' shuffles changed with this:
+  object seeds were by index.)
+
+**What the image raise learned:**
+
+- An empty section the PDB doesn't list (an object's empty `.text$mn`,
+  aligned to 16) still aligns what follows it. A contribution whose
+  padding reaches past its own alignment now takes the least alignment
+  (up to 16) that the padding reaches, rather than leaving the padding
+  as a piece of its own; otherwise a function after one that grew is
+  placed 4 bytes off the link's placement.
+- The PDB's section contributions are moved as their pieces moved:
+  each piece's new place and size from the lowering (a shuffled
+  function's contribution grows by the jumps it gained). A piece whose
+  bytes changed, beyond the fields a linker relocates and their
+  addends, has its contribution's CRCs made 0, as a linker leaves them
+  when it doesn't know them: they are the CRCs of the object's bytes
+  before relocation, which the image doesn't hold.
+- The image's identity: an image lowered unchanged keeps its GUID and
+  age (seed 0 gives the same bytes). A changed one built with `/Brepro`
+  gets link.exe's own: the SHA-256 of the image with its time stamps
+  (the file header's, each debug entry's, the export directory's) and
+  the RSDS GUID and age set to `0xFF`, the repro entry's 36 bytes and
+  the checksum zeroed; the hash is the repro entry, its bytes 28–31 the
+  time stamps, its first 16 the GUID, and the age is 1. So an image
+  shuffled from its objects and linked again and the same image
+  shuffled as an image get the same identity. Without `/Brepro`, the
+  content GUID of 8.6.3.
+
+**Two roads, one image.** Road 1 shuffles the objects and libraries
+with seed S and links them with turbonop-link; road 2 links the
+originals with `/DEBUGTYPE:CV,FIXUP`, raises the image, and shuffles it
+with seed S. tools/shuffle's programs (`eh.cpp` with FH4 and FH3,
+`seh.c`; `/O2 /Zi` and `/Od /Z7`), linked with `/NODEFAULTLIB` and the
+CRT's libraries by path (so road 1 shuffles them too), `/Brepro`,
+`/OPT:REF`, `/OPT:NOICF`, for seeds 1, 2, and 3:
+
+| Program | Functions moved (seeds 1, 2, 3) | Images |
+|---|---|---|
+| eh, `/O2`, FH4 | 427, 437, 438 | byte-identical |
+| eh, `/O2`, FH3 | 394, 403, 404 | byte-identical |
+| eh, `/Od`, FH4 | 455, 465, 463 | byte-identical |
+| eh, `/Od`, FH3 | 422, 432, 430 | byte-identical |
+| seh, `/O2` | 374, 387, 384 | byte-identical |
+| seh, `/Od` | 377, 391, 386 | byte-identical |
+
+All 18 images are byte-identical, headers, GUID, and time stamps
+included, and every function road 2 moved, road 1 moved the same way.
+The PDBs, compared by content (`compare-images`, with road 1 linked
+again with its shuffled program object where the original was, so the
+module's name is the same, and the libraries' type-server PDBs beside
+the shuffled libraries), differ in four things, 5 to 16 per program:
+
+- the linker's record of the PDB's path: each road writes its own;
+- 1 to 4 line blocks, of MASM modules (`strncmp`, `strlen`, `chkstk`,
+  `amdsecgs`) whose lines start before the procedure: road 1 keeps the
+  block's old code size; road 2 gives the new one;
+- 2 to 7 funclets (`catch`, `filt`, `fin`) whose `S_LABEL32` or
+  `S_CALLSITEINFO` names an address in its parent's code, or the
+  parent's end where the next function starts: road 1's object knows
+  which function the relocation names; road 2 takes the address map's
+  word for it, and the end of one function is the start of the next.
+
+Rust's `panic.rs` (`-O0` and `-O2`, its libraries and `msvcrt.lib`'s by
+path) doesn't reach one image: 24 to 45 KB differ. The cause is two
+functions of `core` (`Display::fmt` for `Wtf8` and for `char`) with
+LLVM jump tables in `.rdata`: in the object each entry is a `REL32` to
+the function's symbol plus an addend, a distance to code no label
+describes, so road 1 keeps the function in order; the image's FIXUP
+records name the targets themselves, so road 2 moves it. Every other
+function of the 253 road 2 moved, road 1 moved the same way. There is
+no clang-cl on this machine, so clang's builds weren't tried.
+
+**Shuffled programs run.** Every shuffled program above prints what its
+original prints, and `check` finds no difference: tools/shuffle's six
+programs linked by turbonop-link (seeds 1–3) and five linked by
+link.exe (seeds 1 and 2; the same functions move, as the seeds are by
+content), 21,720 to 25,764 instructions each unwound the same and with
+the same lines and inline frames; Rust's `panic.rs` (`-O0`, `-O2`, by
+both linkers, seeds 1 and 2), 19,398 to 30,912 instructions. With seed
+0, every image comes out the same bytes. hexcavator.exe (release, 20.1
+MB, its PDB 190 MB, linked by turbonop-link with
+`/DEBUGTYPE:CV,FIXUP`): 35,420 functions, 21,490 moved, 8,284 lexical
+blocks widened; `check` unwinds 2,176,770 instructions the same, with
+the same lines, and the shuffled program's `dump`, `pdb`, `size`,
+`checksec`, `symbolize`, `xref`, `info`, and `diff` print what the
+original's do. Seed 2: 21,648 moved, 126 kept for chained unwind
+information, 2,176,539 instructions unwound the same.
+
+**`compare-images`** (turbonop-verify) now reads a distance in data as
+what it names: a word whose difference from the datum's start, from
+the last such word's table, from itself, or from a word before it,
+names the same thing in both images (LLVM's jump tables for COFF, each
+entry its target's distance from the table). hexcavator.exe spread by
+16 (8.6.3's check) was 885 differences; it is now equivalent, with
+34,479 such entries matched.
+
+**Throughput**, release, every core allowed, on hexcavator.exe (20.1 MB
+image, 190 MB PDB), seed 2: 162 s, about 0.12 MB/s of image; seed 0
+(nothing moved, the same bytes out): 72 s. Of seed 2's 162 s: the PDB
+read 0.05 s; the raise 0.8 s; the raise to functions 4.8 s (the
+`.debug$S` sections laid in, on every core, then 8.5's raise); the
+image lowered as raised (the address map's original) 8.1 s; the
+orders 34 s; 8.5's lowering with its metadata 81 s; the image lowered
+15 s; the PDB rewritten 1.1 s. Keeping the functions with chained
+unwind information before the first lowering, rather than after a
+pass that finds them, halved the lowering (it was 159 s): every pass
+lowers the whole module. The bottlenecks, likely (measured by step,
+not profiled): 8.5's lowering and its `placements`, which run over
+the image as one module of 35,420 functions, assembling every code
+piece's layout more than once (for the orders' placements, for the
+old layout, for the new) and materializing every data section's bytes
+(the PDB's module streams among them) on one thread; and the image
+lowering of a module whose code carries every block's label (15 s,
+against 0.1 s for the image as raised).
+
+**Refused,** each with its reason: an image without a FIXUP stream; an
+ARM64 image (the raise is x64's; and where a function's regenerated
+`.xdata` doesn't fit, 8.5's lowering adds a section, which an image's
+lowering refuses: it must grow the piece); anything 8.5
+refuses for an object (a function is kept in order, with its reason:
+chained unwind information, a prolog that would move, CodeView records
+the rebuild doesn't support, ...).
+
+**Not done here:** ARM64 (raising `ADRP` pairs and `BRANCH26` from the
+FIXUP stream, range thunks dropped at raise and made again at lower);
+clang builds; the funclet and MASM line differences above.
 
 ## Decisions
 

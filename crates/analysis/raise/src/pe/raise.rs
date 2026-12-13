@@ -325,7 +325,17 @@ impl<'data> Layout<'data> {
                     alignment = 1 << rva.trailing_zeros();
                 }
                 if offset > cursor && !o.padding(cursor, offset, alignment) {
-                    gap(&mut pieces, cursor, offset);
+                    // (An empty section the PDB doesn't list, an
+                    // object's `.text$mn` most often, aligned it further:
+                    // the least alignment, up to 16, that the padding
+                    // reaches.)
+                    match (1..=4)
+                        .map(|k| 1u32 << k)
+                        .find(|&a| a > alignment && o.padding(cursor, offset, a))
+                    {
+                        Some(further) => alignment = further,
+                        None => gap(&mut pieces, cursor, offset),
+                    }
                 }
                 pieces.push(Piece {
                     output,

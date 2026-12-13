@@ -34,15 +34,18 @@
 //! header sizes, and the checksum.
 
 mod debug;
+mod functions;
 mod lower;
 mod pdb;
 mod raise;
 mod value;
 
 pub use debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
-pub use lower::{LabelPlace, Lowered, Relocation, SortedPiece, lower};
+pub use functions::{ImageFunctions, LoweredFunctions, ModuleDebug, read_modules};
+pub use lower::{LabelPlace, Lowered, Relocation, SortedPiece, lower, lower_pieces};
 pub use pdb::{
     FixupCounts, FixupError, PdbError, WithPdb, address_map, fixups, identify, with_pdb,
+    with_pdb_functions,
 };
 pub use raise::raise;
 

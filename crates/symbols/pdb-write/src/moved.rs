@@ -221,6 +221,26 @@ impl AddressMap {
         (new, self.end(old.saturating_add(len)).saturating_sub(new))
     }
 
+    /// Where the range of `len` bytes at `old` is now, as a whole whose
+    /// parts moved within it: from where its first byte went to the end
+    /// of the last of its parts. (A function's blocks, shuffled: the
+    /// range is its new code.)
+    pub fn span(&self, old: u32, len: u32) -> (u32, u32) {
+        let new = self.point(old);
+        let end = old.saturating_add(len);
+        let mut last = self.end(end);
+        let mut k = self.stretches.partition_point(|s| s.old_end() <= old);
+        while let Some(s) = self.stretches.get(k).filter(|s| s.old < end) {
+            last = last.max(if s.old_end() <= end {
+                s.new_end()
+            } else {
+                s.byte(end - 1) + 1
+            });
+            k += 1;
+        }
+        (new, last.saturating_sub(new))
+    }
+
     /// Where the code of the function of `len` bytes at `old` went: whole,
     /// or in pieces ([`CodeMap`]), its first byte (the entry) first.
     ///
@@ -287,6 +307,21 @@ pub struct MovedImage<'a> {
     pub age: u32,
     /// The new FIXUP stream's records, if the PDB is to have one.
     pub fixups: Option<&'a [Fixup]>,
+    /// Functions whose code moved in pieces, by their old RVA (sorted):
+    /// each one's map. A procedure (and a lines subsection) that starts at
+    /// one is rebuilt over it, rather than over the map the stretches give
+    /// (which can't say where code was inserted after the last old byte).
+    pub functions: &'a [(u32, CodeMap)],
+    /// Contributions whose new place and size are known whole, by their
+    /// old RVA (sorted): a section contribution at one's old place, of its
+    /// old size, is moved to its new place and size (rather than to where
+    /// the stretches say its bytes went: they can't say where code was
+    /// inserted after the last old byte).
+    pub contributions: &'a [Stretch],
+    /// Contributions whose bytes changed, by their old RVA (sorted): their
+    /// CRCs, of bytes the image no longer holds, are made 0 (as a linker
+    /// leaves them when it doesn't know them).
+    pub changed: &'a [u32],
 }
 
 /// A PDB, rewritten.
@@ -600,8 +635,19 @@ fn module_stream(
     sizes: (usize, usize, usize),
     sections: &Sections,
     map: &AddressMap,
+    functions: &[(u32, CodeMap)],
 ) -> Result<ModuleOut, RewriteError> {
     let (symbols_len, c11_len, c13_len) = sizes;
+    // Where a function's code went: its own map, if it was given one.
+    let function = |rva: u32, len: u32| -> Result<FunctionMove, CodeMapError> {
+        match functions.binary_search_by_key(&rva, |f| f.0) {
+            Ok(k) => Ok(FunctionMove {
+                new: map.point(rva),
+                map: Some(functions[k].1.clone()),
+            }),
+            Err(_) => map.function(rva, len),
+        }
+    };
     let too_short = || RewriteError::Read("module stream", truncated());
     if c11_len != 0 {
         return Err(RewriteError::Unsupported("C11 line numbers"));
@@ -652,13 +698,11 @@ fn module_stream(
     let mut maps: Vec<(usize, u32, CodeMap)> = Vec::new();
     let mut new_starts: Vec<u32> = Vec::with_capacity(procedures.len());
     for (k, p) in procedures.iter().enumerate() {
-        let moved = map
-            .function(p.rva, p.len)
-            .map_err(|error| RewriteError::Code {
-                module: index,
-                rva: p.rva,
-                error,
-            })?;
+        let moved = function(p.rva, p.len).map_err(|error| RewriteError::Code {
+            module: index,
+            rva: p.rva,
+            error,
+        })?;
         new_starts.push(moved.new);
         if let Some(m) = moved.map {
             maps.push((k, p.record, m));
@@ -704,7 +748,8 @@ fn module_stream(
             let value = u32_at(symbols, at as usize)?;
             let section = u16_at(symbols, section_at as usize)?;
             let rva = sections.old_rva(section, value)?;
-            (p.rva <= rva && rva < p.rva + p.len).then_some(k)
+            // (Its end too: a label after its last instruction.)
+            (p.rva <= rva && rva <= p.rva + p.len).then_some(k)
         };
         // The inlinees' files, from the module's inlinee lines.
         let mut inlinee_files: HashMap<u32, u32> = HashMap::new();
@@ -784,13 +829,11 @@ fn module_stream(
                 c13::push_subsection(&mut new_c13, s.kind, &data);
                 continue;
             };
-            let moved = map
-                .function(rva, lines.code_size)
-                .map_err(|error| RewriteError::Code {
-                    module: index,
-                    rva,
-                    error,
-                })?;
+            let moved = function(rva, lines.code_size).map_err(|error| RewriteError::Code {
+                module: index,
+                rva,
+                error,
+            })?;
             let mut new_lines = match &moved.map {
                 Some(m) => rebuild_lines(&lines, m).map_err(|error| RewriteError::Function {
                     module: index,
@@ -885,7 +928,15 @@ mod dbi_header {
 }
 
 /// A section contribution (its first 28 bytes) moved in place.
-fn move_contribution(c: &mut [u8], sections: &Sections, map: &AddressMap) {
+/// (One known whole goes where it went; one whose bytes changed loses
+/// its CRCs, if `c` holds them.)
+fn move_contribution(
+    c: &mut [u8],
+    sections: &Sections,
+    map: &AddressMap,
+    known: &[Stretch],
+    changed: &[u32],
+) {
     let (Some(section), Some(offset), Some(size)) = (u16_at(c, 0), u32_at(c, 4), u32_at(c, 8))
     else {
         return;
@@ -896,7 +947,15 @@ fn move_contribution(c: &mut [u8], sections: &Sections, map: &AddressMap) {
     ) else {
         return;
     };
-    let (new, new_size) = map.range(rva, size);
+    let (new, new_size) = match known.binary_search_by_key(&rva, |c| c.old) {
+        Ok(k) if known[k].old_len == size => (known[k].new, known[k].new_len),
+        _ => map.span(rva, size),
+    };
+    if changed.binary_search(&rva).is_ok()
+        && let Some(crcs) = c.get_mut(20..28)
+    {
+        crcs.fill(0);
+    }
     let (s2, o2) = sections.at(section, start, new);
     put16(c, 0, s2);
     put32(c, 4, o2);
@@ -910,10 +969,10 @@ fn dbi_stream(
     old: &[u8],
     modules: &[ModuleOut],
     sections: &Sections,
-    map: &AddressMap,
-    age: u32,
+    image: &MovedImage<'_>,
     fixup_stream: Option<u16>,
 ) -> Result<Vec<u8>, RewriteError> {
+    let (map, known, changed, age) = (image.map, image.contributions, image.changed, image.age);
     let bad = || RewriteError::Read("DBI stream", truncated());
     let mut out = old.to_vec();
     if out.len() < dbi_header::SIZE {
@@ -938,7 +997,7 @@ fn dbi_stream(
     let mut at = module_start;
     let mut index = 0;
     while at + 64 <= contributions_start {
-        move_contribution(&mut out[at + 4..at + 32], sections, map);
+        move_contribution(&mut out[at + 4..at + 32], sections, map, known, changed);
         if let Some(m) = modules.get(index) {
             put32(&mut out, at + 36, m.symbols_len);
             put32(&mut out, at + 44, m.c13_len);
@@ -971,7 +1030,7 @@ fn dbi_stream(
         let entries = &mut out[contributions_start + 4..section_map_start];
         let whole = entries.len() / stride * stride;
         for c in entries[..whole].chunks_mut(stride) {
-            move_contribution(c, sections, map);
+            move_contribution(c, sections, map, known, changed);
         }
         let mut order: Vec<(u16, u32, u32)> = entries[..whole]
             .chunks(stride)
@@ -1194,7 +1253,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
                 });
             };
             let data = msf.stream(stream).map_err(read("module stream"))?;
-            module_stream(m.index, &data, sizes, &sections, map)
+            module_stream(m.index, &data, sizes, &sections, map, image.functions)
         })
     };
     let records_and_publics = || -> Result<RecordsAndPublics, RewriteError> {
@@ -1240,7 +1299,7 @@ pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteE
     let old_dbi = msf
         .stream(turbonop_pdb::stream::DBI)
         .map_err(read("DBI stream"))?;
-    let new_dbi = dbi_stream(&old_dbi, &modules_out, &sections, map, image.age, fixup_new)?;
+    let new_dbi = dbi_stream(&old_dbi, &modules_out, &sections, image, fixup_new)?;
     lap("DBI");
 
     // The other streams with addresses.

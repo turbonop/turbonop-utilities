@@ -151,6 +151,9 @@ pub(crate) struct Fields {
     pub tls: u64,
     /// Names of compiler temporaries (`$S25`) in `/RTC1` data.
     pub temporaries: u64,
+    /// Distances in data naming the same thing (jump tables' entries,
+    /// relative to the table).
+    pub relative_data: u64,
 }
 
 /// The length (with its NUL) of a compiler temporary's name `$S<n>` at
@@ -275,6 +278,8 @@ pub(crate) fn compare<A: Names + ?Sized, B: Names + ?Sized>(
 
     // What still differs: image-relative words, or a difference.
     let mut differs: Option<usize> = None;
+    // The last jump table's start (an offset in the datum).
+    let mut table: Option<i64> = None;
     let mut at = 0;
     while at < len {
         if masked[at] || a.bytes[at] == b.bytes[at] {
@@ -296,6 +301,53 @@ pub(crate) fn compare<A: Names + ?Sized, B: Names + ?Sized>(
             let (na, nb) = (a.image.name(wa), b.image.name(wb));
             if na.is_some() && nb.is_some() && same(a.image, Some(wa), b.image, Some(wb)) {
                 fields.inferred += 1;
+                masked[start..start + 4].fill(true);
+                at = start + 4;
+                continue;
+            }
+        }
+        // In data, a word holding a distance to what it names: from a
+        // jump table's start (its entry, relative to the table, as LLVM
+        // writes them for COFF: `REL32` relocations in data, which the
+        // FIXUP stream lists), the table at the datum's start, at the
+        // last such word's table, at the word itself (a table's first
+        // entry), or at a word before it; or from the word's own end (a `REL32` to the place
+        // itself). Both images' words must name the same thing from the
+        // same base.
+        if fits && isa == Isa::Data {
+            let wa = i64::from(word(a.bytes, start, 4) as u32 as i32);
+            let wb = i64::from(word(b.bytes, start, 4) as u32 as i32);
+            let at_a = i64::from(a.rva) + start as i64;
+            let at_b = i64::from(b.rva) + start as i64;
+            let target = |base: i64, w: i64| u32::try_from(base + w).ok();
+            // (Or a table whose first entries were the same in both: the
+            // words before this one, nearest first.)
+            let before = (1..)
+                .map(|k| start as i64 - 4 * k)
+                .take_while(|&b| b >= 0)
+                .map(Some);
+            let bases = [Some(0), table, Some(start as i64)]
+                .into_iter()
+                .chain(before);
+            let found = bases.flatten().find(|&base| {
+                let (ta, tb) = (
+                    target(i64::from(a.rva) + base, wa),
+                    target(i64::from(b.rva) + base, wb),
+                );
+                ta.and_then(|t| a.image.name(t)).is_some()
+                    && tb.and_then(|t| b.image.name(t)).is_some()
+                    && same(a.image, ta, b.image, tb)
+            });
+            let (ta, tb) = (target(at_a + 4, wa), target(at_b + 4, wb));
+            let own = found.is_none()
+                && ta.and_then(|t| a.image.name(t)).is_some()
+                && tb.and_then(|t| b.image.name(t)).is_some()
+                && same(a.image, ta, b.image, tb);
+            if found.is_some() || own {
+                if found.is_some() {
+                    table = found;
+                }
+                fields.relative_data += 1;
                 masked[start..start + 4].fill(true);
                 at = start + 4;
                 continue;

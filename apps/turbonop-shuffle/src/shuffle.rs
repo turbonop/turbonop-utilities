@@ -30,6 +30,8 @@ pub struct Shuffled {
 /// A moved function: how to find it, and where its code went.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Move {
+    /// Its module (an image's PDB module's name), if not the object's.
+    pub module: Option<String>,
     /// Its first procedure record's name (`S_*PROC32`), and how many
     /// procedures of that name come before it in the object; empty if it
     /// has none.
@@ -45,7 +47,93 @@ pub struct Move {
     pub instructions: Vec<u32>,
 }
 
-/// SplitMix64's step: a function's own seed.
+/// Each function's order for `seed`: its blocks shuffled by its own seed
+/// ([`function_seed`]), keeping what its metadata needs
+/// ([`FunctionModule::placements`]); for seed 0, the original orders.
+pub fn orders(fm: &FunctionModule<'_>, seed: u64) -> Result<Vec<Vec<usize>>, String> {
+    if seed == 0 {
+        return Ok(fm.identity());
+    }
+    let placements = fm.placements().map_err(|e| e.to_string())?;
+    let keys = function_keys(fm);
+    Ok(fm
+        .functions
+        .iter()
+        .zip(&placements)
+        .zip(&keys)
+        .map(|((f, p), &key)| shuffle_placed(f, p, function_seed(seed, key)))
+        .collect())
+}
+
+/// A function's own seed: `seed` and the function's `key` mixed. A
+/// function's key is its contents', not its place's, so the same function
+/// shuffles the same way wherever it is raised from: from its object, or
+/// from an image linked from it (two roads, one image).
+pub fn function_seed(seed: u64, key: u64) -> u64 {
+    mix(seed ^ mix(key))
+}
+
+/// Each function's key: a hash of its blocks, each block's length in
+/// bytes, its instructions and data items (not its labels, which raising
+/// an image binds more of), and its terminator. Identical functions get
+/// the same key, and so the same order: a link that folds them folds them
+/// still.
+pub fn function_keys(fm: &FunctionModule<'_>) -> Vec<u64> {
+    let Some(isa) = fm.module.isa.as_ref() else {
+        return vec![0; fm.functions.len()];
+    };
+    let layouts: Vec<Option<(Vec<u64>, Vec<bool>)>> = fm
+        .module
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match &s.contents {
+            Contents::Code(code) => u32::try_from(i)
+                .ok()
+                .and_then(|i| item_offsets(isa, code, SectionId(i)).ok())
+                .map(|(offsets, _)| (offsets, turbonop_isa_code::any::visit(isa, Labels(code)))),
+            _ => None,
+        })
+        .collect();
+    fm.functions
+        .iter()
+        .map(|f| {
+            let Some(Some((offsets, labels))) = layouts.get(f.section.0 as usize) else {
+                return 0;
+            };
+            let at = |k: usize| offsets.get(k).copied().unwrap_or(0);
+            let mut h = mix(f.blocks.len() as u64);
+            for b in &f.blocks {
+                let items = b
+                    .items
+                    .clone()
+                    .filter(|&k| !labels.get(k).copied().unwrap_or(true));
+                let end = at(b.items.end);
+                h = mix(h ^ (end - at(b.items.start)));
+                h = mix(h ^ items.count() as u64);
+                h = mix(h ^ b.terminator as u64);
+            }
+            h
+        })
+        .collect()
+}
+
+/// Which items are labels.
+struct Labels<'a>(&'a AnyCode);
+
+impl VisitCode for Labels<'_> {
+    type Output = Vec<bool>;
+    fn visit<I: AnyEncode>(self, _: &I) -> Vec<bool> {
+        I::code(self.0).map_or_else(Vec::new, |c| {
+            c.items
+                .iter()
+                .map(|i| matches!(i, Item::Label(_)))
+                .collect()
+        })
+    }
+}
+
+/// SplitMix64's step.
 fn mix(x: u64) -> u64 {
     let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -85,19 +173,9 @@ pub fn object(data: &[u8], seed: u64) -> Shuffled {
         functions: fm.functions.len() as u64,
         ..Shuffled::default()
     };
-    let orders: Vec<Vec<usize>> = if seed == 0 {
-        fm.identity()
-    } else {
-        let placements = match fm.placements() {
-            Ok(p) => p,
-            Err(e) => return skipped(format!("doesn't lay out: {e}")),
-        };
-        fm.functions
-            .iter()
-            .zip(&placements)
-            .enumerate()
-            .map(|(k, (f, p))| shuffle_placed(f, p, mix(seed ^ mix(k as u64))))
-            .collect()
+    let orders = match orders(&fm, seed) {
+        Ok(o) => o,
+        Err(e) => return skipped(format!("doesn't lay out: {e}")),
     };
     let lowered = match fm.lower_with_metadata(&orders) {
         Ok(l) => l,
@@ -131,7 +209,7 @@ pub fn object(data: &[u8], seed: u64) -> Shuffled {
         .iter()
         .map(|k| (name(k.function), k.reason.to_string()))
         .collect();
-    let moves = moves(&fm, &lowered.maps, &lowered.procedures, &name);
+    let moves = moves(&fm, &lowered.maps, &lowered.procedures, &name, &|_| None);
     Shuffled {
         bytes: Some(bytes),
         skipped: None,
@@ -143,12 +221,15 @@ pub fn object(data: &[u8], seed: u64) -> Shuffled {
     }
 }
 
-/// Each moved function's [`Move`].
-fn moves(
+/// Each moved function's [`Move`]. `module(f)` names the module whose
+/// procedures function `f`'s is counted among (an image's PDB module), if
+/// not the object's.
+pub fn moves(
     fm: &FunctionModule<'_>,
     maps: &[Option<turbonop_codeview::rebuild::CodeMap>],
     procedures: &[function::ProcedureMap],
     name: &dyn Fn(usize) -> String,
+    module: &dyn Fn(usize) -> Option<String>,
 ) -> Vec<Move> {
     let Some(isa) = fm.module.isa.as_ref() else {
         return Vec::new();
@@ -169,7 +250,8 @@ fn moves(
             _ => None,
         });
     }
-    let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut seen: std::collections::HashMap<(Option<String>, String), u32> =
+        std::collections::HashMap::new();
     let mut out = Vec::new();
     for (f, function) in fm.functions.iter().enumerate() {
         let procedure = function
@@ -178,10 +260,11 @@ fn moves(
             .first()
             .and_then(|p| procedure_name(&fm.module, p.section, p.start))
             .unwrap_or_default();
+        let module = module(f);
         let occurrence = if procedure.is_empty() {
             0
         } else {
-            let n = seen.entry(procedure.clone()).or_default();
+            let n = seen.entry((module.clone(), procedure.clone())).or_default();
             *n += 1;
             *n - 1
         };
@@ -203,6 +286,7 @@ fn moves(
             continue;
         };
         out.push(Move {
+            module,
             procedure,
             occurrence,
             symbol: name(f),
@@ -244,7 +328,7 @@ impl VisitCode for Instructions<'_> {
 }
 
 /// The name of the procedure record at `at` in a `.debug$S`.
-fn procedure_name(
+pub fn procedure_name(
     module: &turbonop_raise::Module<'_>,
     section: SectionId,
     at: u32,

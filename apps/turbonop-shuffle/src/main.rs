@@ -20,6 +20,7 @@
 use turbonop_global_alloc as _;
 
 mod check;
+mod image;
 mod shuffle;
 
 use std::collections::BTreeMap;
@@ -30,12 +31,19 @@ use shuffle::Shuffled;
 
 const USAGE: &str = "\
 usage: turbonop-shuffle [options] --out <dir> <object or library>...
+       turbonop-shuffle [options] --out <dir> <image> [--pdb <its PDB>]
        turbonop-shuffle link [options] --out <dir> -- <linker> <its arguments>...
        turbonop-shuffle check <original image> <shuffled image> <moves file>
 
 Shuffles the basic blocks of each function of the objects, regenerating
 their unwind, exception-handling and debug information, and writes the
 shuffled copies to <dir> (as NNNN-<name>; libraries rebuilt).
+
+An image (.exe, .dll) is raised from its PDB (by default the image's
+name with .pdb), which must hold the FIXUP stream (/DEBUGTYPE:CV,FIXUP);
+its functions are shuffled as the objects it was linked from would be
+(the same function, the same order), and the image and its PDB, rewritten
+for the new layout, are written to <dir> under their names.
 
 link: shuffles the objects the linker's command line names (and its
 libraries named by path, with --libraries), and runs it with them
@@ -51,6 +59,7 @@ options:
   --identity     the same as --seed 0: the output must be the input's bytes
   --libraries    shuffle libraries' members too
   --moves FILE   write where each moved function's code went (for check)
+  --pdb FILE     an image's PDB
   -j N           use N threads (default: one per core)
   -v             list the functions kept in their order, and why
 ";
@@ -60,6 +69,7 @@ struct Options {
     out: Option<PathBuf>,
     libraries: bool,
     moves: Option<PathBuf>,
+    pdb: Option<PathBuf>,
     verbose: bool,
     rest: Vec<String>,
 }
@@ -70,6 +80,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         out: None,
         libraries: false,
         moves: None,
+        pdb: None,
         verbose: false,
         rest: Vec::new(),
     };
@@ -86,6 +97,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--libraries" => o.libraries = true,
             "--out" => o.out = Some(PathBuf::from(value()?)),
             "--moves" => o.moves = Some(PathBuf::from(value()?)),
+            "--pdb" => o.pdb = Some(PathBuf::from(value()?)),
             "-j" => {
                 let n: usize = value()?.parse().map_err(|_| "-j needs a number")?;
                 turbonop_par::set_threads(n);
@@ -114,7 +126,10 @@ fn main() -> ExitCode {
         Some("link") => parse(&args[1..]).and_then(|o| link(&o)),
         Some(_) => parse(&args).and_then(|o| {
             let inputs: Vec<PathBuf> = o.rest.iter().map(PathBuf::from).collect();
-            shuffle_files(&o, &inputs, true).map(|_| 0)
+            match inputs.as_slice() {
+                [one] if is_image(one) => shuffle_image(&o, one).map(|()| 0),
+                _ => shuffle_files(&o, &inputs, true).map(|_| 0),
+            }
         }),
     };
     match result {
@@ -125,6 +140,76 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the file at `path` is an image (it starts as one does: `MZ`).
+fn is_image(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 2];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && magic == *b"MZ"
+}
+
+/// Shuffles the image `input` into `--out`: the image under its name, its
+/// PDB under the image's name with `.pdb`.
+fn shuffle_image(o: &Options, input: &Path) -> Result<(), String> {
+    let out = o.out.as_ref().ok_or("--out is needed")?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let pdb_path = o.pdb.clone().unwrap_or_else(|| input.with_extension("pdb"));
+    let (data, pdb) = (read(input)?, read(&pdb_path)?);
+    let started = std::time::Instant::now();
+    let r = image::image(&data, &pdb, o.seed).map_err(|e| format!("{}: {e}", input.display()))?;
+    let elapsed = started.elapsed();
+    let name = input.file_name().ok_or("the image has no name")?;
+    let image_path = out.join(name);
+    let pdb_out = image_path.with_extension("pdb");
+    std::fs::write(&image_path, &r.image).map_err(|e| format!("{}: {e}", image_path.display()))?;
+    std::fs::write(&pdb_out, &r.pdb).map_err(|e| format!("{}: {e}", pdb_out.display()))?;
+    if let Some(m) = &o.moves {
+        let mut text = String::new();
+        for mv in &r.moves {
+            let module = mv.module.as_deref().unwrap_or("");
+            text.push_str(&mv.line(module, module));
+            text.push('\n');
+        }
+        std::fs::write(m, text).map_err(|e| format!("{}: {e}", m.display()))?;
+    }
+    if r.certificate_dropped {
+        eprintln!(
+            "turbonop-shuffle: warning: {} was signed; its certificate was dropped",
+            input.display()
+        );
+    }
+    let mb = data.len() as f64 / 1e6;
+    eprintln!(
+        "turbonop-shuffle: seed {}: {}: {} functions, {} moved; {} lexical blocks widened; {mb:.1} MB in {:.2} s ({:.1} MB/s)",
+        o.seed,
+        input.display(),
+        r.functions,
+        r.moved,
+        r.widenings,
+        elapsed.as_secs_f64(),
+        mb / elapsed.as_secs_f64().max(1e-9),
+    );
+    if o.verbose {
+        for (what, t) in &r.times {
+            eprintln!("  {what}: {:.3} s", t.as_secs_f64());
+        }
+    }
+    let mut kept: BTreeMap<&str, u64> = BTreeMap::new();
+    for (name, reason) in &r.kept {
+        *kept.entry(reason).or_default() += 1;
+        if o.verbose {
+            eprintln!("  {name}: kept: {reason}");
+        }
+    }
+    for (reason, n) in &kept {
+        eprintln!("  kept in order: {n}: {reason}");
+    }
+    Ok(())
 }
 
 /// The base name of a path (either separator).

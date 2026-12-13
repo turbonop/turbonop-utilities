@@ -235,22 +235,56 @@ fn codeview_entry(image: &[u8]) -> Option<usize> {
     None
 }
 
-/// Gives `image` a new identity for its PDB: a GUID made from its bytes
-/// (its CodeView entry's GUID and age, and its checksum, zeroed first, so
-/// that the same image gets the same GUID), and age 1, written into its
-/// CodeView entry, and its checksum made again (if it has one). The GUID,
-/// or `None` if the image has no CodeView entry.
+/// Gives `image` a new identity for its PDB, and returns its GUID (`None`
+/// if the image has no CodeView entry), with age 1, written into its
+/// CodeView entry; then its checksum made again, if it has one.
+///
+/// - **A `/Brepro` image** (one with a repro debug entry) gets link.exe's
+///   (and turbonop-link's): the SHA-256 of the image with its time stamps
+///   (the file header's, each debug directory entry's, the export
+///   directory's) and its CodeView entry's GUID and age all ones, and the
+///   repro entry's data and the checksum zeros; the hash goes in the repro
+///   entry, its last 4 bytes in every time stamp, and its first 16 are the
+///   GUID. So an image lowered unchanged keeps its identity, and one
+///   lowered changed has the identity a link of the same image would.
+/// - **Any other** gets a GUID made from its bytes (its CodeView entry's
+///   GUID and age, and its checksum, zeroed first), so that the same image
+///   gets the same GUID.
 pub fn identify(image: &mut [u8]) -> Option<[u8; 16]> {
     let at = codeview_entry(image)?;
     let checksum = model::Image::parse(image)
         .ok()
         .filter(|m| m.headers.check_sum != 0)
         .map(|m| m.checksum_offset());
-    image[at..at + 20].fill(0);
-    if let Some(c) = checksum {
-        image[c..c + 4].fill(0);
-    }
-    let guid = turbonop_pdb_write::content_guid(image);
+    let guid = match repro(image) {
+        Some(r) => {
+            use sha2::Digest;
+            let mut normal = image.to_vec();
+            for &s in &r.stamps {
+                normal[s..s + 4].fill(0xFF);
+            }
+            normal[at..at + 20].fill(0xFF);
+            normal[r.entry..r.entry + 36].fill(0);
+            if let Some(c) = checksum {
+                normal[c..c + 4].fill(0);
+            }
+            let hash: [u8; 32] = sha2::Sha256::digest(&normal).into();
+            image[r.entry + 4..r.entry + 36].copy_from_slice(&hash);
+            for &s in &r.stamps {
+                image[s..s + 4].copy_from_slice(&hash[28..32]);
+            }
+            let mut guid = [0u8; 16];
+            guid.copy_from_slice(&hash[..16]);
+            guid
+        }
+        None => {
+            image[at..at + 20].fill(0);
+            if let Some(c) = checksum {
+                image[c..c + 4].fill(0);
+            }
+            turbonop_pdb_write::content_guid(image)
+        }
+    };
     image[at..at + 16].copy_from_slice(&guid);
     image[at + 16..at + 20].copy_from_slice(&1u32.to_le_bytes());
     if let Some(c) = checksum {
@@ -260,6 +294,53 @@ pub fn identify(image: &mut [u8]) -> Option<[u8; 16]> {
     Some(guid)
 }
 
+/// Where a `/Brepro` image's identity is: its repro entry's data (36
+/// bytes: the hash's length, then the hash), and its time stamps' file
+/// offsets.
+struct Repro {
+    entry: usize,
+    stamps: Vec<usize>,
+}
+
+/// An image's repro entry and time stamps, if it has a repro entry whose
+/// data is a 32-byte hash.
+fn repro(image: &[u8]) -> Option<Repro> {
+    let file = ImageFile::parse(image).ok()?;
+    let d = file.data_directory(directory::DEBUG)?;
+    let (start, size) = (d.virtual_address.get(), d.size.get());
+    if start == 0 {
+        return None;
+    }
+    let table = file.bytes_at_rva(turbonop_core::Rva(start), size).ok()?;
+    let table_at = usize::try_from(file.rva_to_offset(turbonop_core::Rva(start))?).ok()?;
+    let pe = usize::try_from(u32::from_le_bytes(image.get(0x3C..0x40)?.try_into().ok()?)).ok()?;
+    let mut stamps = alloc::vec![pe + 8];
+    let mut entry = None;
+    for (i, e) in table.as_chunks::<28>().0.iter().enumerate() {
+        stamps.push(table_at + 28 * i + 4);
+        let word = |at: usize| u32::from_le_bytes([e[at], e[at + 1], e[at + 2], e[at + 3]]);
+        if word(12) == debug_type::REPRO && word(16) == 36 {
+            let at = word(24) as usize;
+            if image.get(at..at + 4)? == 32u32.to_le_bytes() && image.len() >= at + 36 {
+                entry = Some(at);
+            }
+        }
+    }
+    if let Some(e) = file.data_directory(directory::EXPORT)
+        && e.virtual_address.get() != 0
+    {
+        let at = file.rva_to_offset(turbonop_core::Rva(e.virtual_address.get()))?;
+        stamps.push(usize::try_from(at).ok()? + 4);
+    }
+    if stamps.iter().any(|&s| s + 4 > image.len()) {
+        return None;
+    }
+    Some(Repro {
+        entry: entry?,
+        stamps,
+    })
+}
+
 /// A lowered image and its PDB, rewritten for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WithPdb {
@@ -267,7 +348,8 @@ pub struct WithPdb {
     pub image: Vec<u8>,
     /// The PDB.
     pub pdb: Vec<u8>,
-    /// The new GUID (age 1).
+    /// The GUID: a new one (age 1), or, for an image lowered unchanged,
+    /// its own (its age kept too).
     pub guid: [u8; 16],
     /// The address map the PDB was rewritten over.
     pub map: AddressMap,
@@ -308,7 +390,8 @@ impl core::fmt::Display for PdbError {
 /// as raised, with `fixups` its FIXUP stream's records) rewritten for the
 /// new layout ([`moved::rewrite`]), with a new FIXUP stream ([`fixups`]),
 /// and a new GUID, age 1, which the image's CodeView entry names too
-/// ([`identify`]).
+/// ([`identify`]). An image lowered unchanged (`lowered`'s bytes are
+/// `original`'s) keeps its GUID and age.
 ///
 /// # Errors
 ///
@@ -319,10 +402,62 @@ pub fn with_pdb(
     pdb: &[u8],
     fixups: &[Fixup],
 ) -> Result<WithPdb, PdbError> {
+    with_pdb_functions(original, lowered, pdb, fixups, &[])
+}
+
+/// [`with_pdb`], with the maps of the functions whose code moved in
+/// pieces (by old RVA, sorted: [`LoweredFunctions::procedures`](super::LoweredFunctions::procedures)),
+/// which their procedures and lines are rebuilt over.
+///
+/// # Errors
+///
+/// [`PdbError`].
+pub fn with_pdb_functions(
+    original: &Lowered,
+    lowered: &Lowered,
+    pdb: &[u8],
+    fixups: &[Fixup],
+    functions: &[(u32, turbonop_codeview::rebuild::CodeMap)],
+) -> Result<WithPdb, PdbError> {
     let map = address_map(original, lowered).map_err(PdbError::Map)?;
+    // Each piece, where it went whole: its contribution's new place. (The
+    // two images' pieces, if they are the same pieces: as many, each
+    // where the map takes its start.)
+    let pieces: Vec<usize> = if original.rvas.len() == lowered.rvas.len() {
+        (0..original.rvas.len())
+            .filter(|&k| map.point(original.rvas[k]) == lowered.rvas[k])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut contributions: Vec<Stretch> = pieces
+        .iter()
+        .map(|&k| Stretch {
+            old: original.rvas[k],
+            new: lowered.rvas[k],
+            old_len: original.sizes[k],
+            new_len: lowered.sizes[k],
+        })
+        .collect();
+    contributions.sort_unstable();
+    let changed = changed_pieces(original, lowered, &pieces);
     let (records, counts) = self::fixups(fixups, &map, lowered).map_err(PdbError::Fixup)?;
     let mut image = lowered.image.clone();
-    let guid = identify(&mut image).ok_or(PdbError::NoCodeView)?;
+    // (An image lowered unchanged keeps its identity, its age too.)
+    let (guid, age) = if lowered.image == original.image {
+        let at = codeview_entry(&image).ok_or(PdbError::NoCodeView)?;
+        let mut guid = [0u8; 16];
+        guid.copy_from_slice(&image[at..at + 16]);
+        let age = u32::from_le_bytes([
+            image[at + 16],
+            image[at + 17],
+            image[at + 18],
+            image[at + 19],
+        ]);
+        (guid, age)
+    } else {
+        (identify(&mut image).ok_or(PdbError::NoCodeView)?, 1)
+    };
     let headers = model::Image::parse(&image).map_err(|_| PdbError::Image)?;
     let section_headers = image
         .get(headers.section_table_offset()..headers.headers_end())
@@ -333,8 +468,11 @@ pub fn with_pdb(
             map: &map,
             section_headers,
             guid,
-            age: 1,
+            age,
             fixups: Some(&records),
+            functions,
+            contributions: &contributions,
+            changed: &changed,
         },
     )
     .map_err(PdbError::Rewrite)?;
@@ -346,4 +484,127 @@ pub fn with_pdb(
         fixups: counts,
         rewritten,
     })
+}
+
+/// The old RVAs (sorted) of the pieces whose object bytes changed, as
+/// far as the image tells: their bytes but for the fields a linker
+/// relocates, or those fields' addends. (The CRCs of them its
+/// contribution has no longer hold.)
+fn changed_pieces(original: &Lowered, lowered: &Lowered, pieces: &[usize]) -> Vec<u32> {
+    let (Some(old), Some(new)) = (Unrelocated::new(original), Unrelocated::new(lowered)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<u32> = pieces
+        .iter()
+        .copied()
+        .filter(|&k| {
+            original.sizes[k] != lowered.sizes[k]
+                || old.piece(original.rvas[k], original.sizes[k])
+                    != new.piece(lowered.rvas[k], lowered.sizes[k])
+        })
+        .map(|k| original.rvas[k])
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// A lowered image's pieces as an object holds them, as far as the image
+/// tells: each relocated field zero, and its addend apart.
+struct Unrelocated<'a> {
+    lowered: &'a Lowered,
+    file: ImageFile<'a>,
+    base: u64,
+    machine: turbonop_coff::Machine,
+}
+
+/// A piece's bytes, each relocated field zero; and each field's offset,
+/// relocation type, and addend (if its type says how to find it).
+type UnrelocatedPiece = (Vec<u8>, Vec<(u32, u16, Option<i64>)>);
+
+impl<'a> Unrelocated<'a> {
+    fn new(lowered: &'a Lowered) -> Option<Self> {
+        let file = ImageFile::parse(&lowered.image).ok()?;
+        Some(Self {
+            lowered,
+            base: file.optional_header().image_base().0,
+            machine: file.machine(),
+            file,
+        })
+    }
+
+    /// The piece of `size` bytes at `rva` (none past the file's data).
+    fn piece(&self, rva: u32, size: u32) -> UnrelocatedPiece {
+        use turbonop_coff::relocation::{amd64, arm64};
+        let section = self.file.sections().iter().find(|s| {
+            let va = s.virtual_address.get();
+            va <= rva && rva < va.saturating_add(s.virtual_size.get().max(s.size_of_raw_data.get()))
+        });
+        let mut bytes = match section {
+            Some(section) => {
+                let offset = rva - section.virtual_address.get();
+                let held = section
+                    .size_of_raw_data
+                    .get()
+                    .saturating_sub(offset)
+                    .min(size);
+                let start = section.pointer_to_raw_data.get().saturating_add(offset) as usize;
+                self.lowered
+                    .image
+                    .get(start..start + held as usize)
+                    .unwrap_or_default()
+                    .to_vec()
+            }
+            None => Vec::new(),
+        };
+        let x64 = self.machine == turbonop_coff::Machine::AMD64;
+        let arm64 = self.machine == turbonop_coff::Machine::ARM64;
+        let end = rva.saturating_add(size);
+        let relocations = &self.lowered.relocations;
+        let first = relocations.partition_point(|r| r.site < rva);
+        let mut fields = Vec::new();
+        for r in relocations[first..].iter().take_while(|r| r.site < end) {
+            let at = (r.site - rva) as usize;
+            let wide = (x64 && r.kind == amd64::ADDR64) || (arm64 && r.kind == arm64::ADDR64);
+            let width = if wide { 8 } else { 4 };
+            let held = bytes.len();
+            let Some(field) = bytes.get_mut(at..(at + width).min(held)) else {
+                continue;
+            };
+            let value = match field.len() {
+                8 => i64::from_le_bytes(field.try_into().unwrap_or_default()),
+                4 => i64::from(u32::from_le_bytes(field.try_into().unwrap_or_default())),
+                _ => 0,
+            };
+            let target = i64::from(r.target);
+            let base = i64::try_from(self.base).unwrap_or(0);
+            // (What the object's field held: the value, less what the
+            // linker added; 32 bits of it, but for an address's 64.)
+            let added = match r.kind {
+                _ if wide => Some(base + target),
+                k if (x64 && k == amd64::ADDR32) || (arm64 && k == arm64::ADDR32) => {
+                    Some(base + target)
+                }
+                k if (x64 && k == amd64::ADDR32NB) || (arm64 && k == arm64::ADDR32NB) => {
+                    Some(target)
+                }
+                k if x64 && (amd64::REL32..=amd64::REL32_5).contains(&k) => {
+                    Some(target - i64::from(r.site) - 4 - i64::from(k - amd64::REL32))
+                }
+                _ => None,
+            };
+            let addend = added.map(|a| {
+                let held = value.wrapping_sub(a);
+                if wide {
+                    held
+                } else {
+                    // (Its low 32 bits, signed.)
+                    let low: [u8; 4] = held.to_le_bytes()[..4].try_into().unwrap_or_default();
+                    i64::from(i32::from_le_bytes(low))
+                }
+            });
+            field.fill(0);
+            fields.push((r.site - rva, r.kind, addend));
+        }
+        (bytes, fields)
+    }
 }

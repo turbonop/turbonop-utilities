@@ -639,6 +639,7 @@ fn contents(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
         fields.relative += f.relative;
         fields.inferred += f.inferred;
         fields.temporaries += f.temporaries;
+        fields.relative_data += f.relative_data;
         compared += n;
     }
     rep.checked(
@@ -655,6 +656,10 @@ fn contents(a: &Linked<'_>, b: &Linked<'_>, rep: &mut Report) {
         fields.absolute,
     );
     rep.checked("PC-relative operands matched by name", fields.relative);
+    rep.checked(
+        "distances in data (jump tables' entries) matched by name",
+        fields.relative_data,
+    );
     rep.checked(
         "image-relative words matched by name (inferred)",
         fields.inferred,

@@ -22,6 +22,7 @@ turbonop-pe-image.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pdb-write.workspace = true
 turbonop-par.workspace = true
+sha2.workspace = true
 
 # (No unit tests: their build of the crate would be wasted. The workspace's
 # tests check that a target marked so has none.)

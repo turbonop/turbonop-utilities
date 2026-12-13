@@ -718,7 +718,7 @@ lists every COFF group with its address and size) and by experiment:
   - `FIXUP` (slot 2): each relocation the image applied, 12 bytes:
     - its type (u16);
     - flags (u16): 0x8000 if the symbol is a function (its definition's
-      type), 0x4000 if a label, else 0;
+      type, or an import's thunk), 0x4000 if a label, else 0;
     - the site's RVA (in `.pdata`, the sorted entry's) and the symbol's
       RVA (u32 each, without the addend).
 
@@ -726,9 +726,11 @@ lists every COFF group with its address and size) and by experiment:
     the tables turbonop-link builds where link.exe relocates import
     library pieces: the import and delay-load tables, thunks, tail merges
     and descriptors. It also holds the debug directory's CodeView entry.
-    The function table's entries come last, by address. The set of
-    records is link.exe's; the order of the objects is ours (link.exe
-    follows its own module order).
+    The function table's entries come last, by address. The files come
+    in link.exe's module order: the command line's objects from the last
+    to the first, then each library's members from the last in the
+    archive to the first. The records for what the linker makes have the
+    machine's relocation types (x64's, ARM64's, x86's), as link.exe's.
   - `FIXUP` makes the image non-incremental, as link.exe's (no
     `/TURBONOP:incremental`). A patch relink doesn't make `PDATA`'s
     copies yet, so with `PDATA` a relink links in full.
@@ -1195,9 +1197,8 @@ on these machines). What differs from x64, and how turbonop-link does it:
   code (link.exe's flags 0, turbonop-link's 1: `__NLG_Dispatch2`,
   `_memcpy_strict_align`) and `<name>_$fo_default$` absolute publics that
   link.exe doesn't list.
-- **Not yet:** the `.exp`'s and
-  `/DEBUGTYPE:FIXUP`'s ARM64 specifics, `/TURBONOP:incremental` (x64's
-  only), Rust's `aarch64-pc-windows-msvc` links, ARM64EC and ARM64X.
+- **Not yet:** the `.exp`'s ARM64 specifics, `/TURBONOP:incremental`
+  (x64's only), Rust's `aarch64-pc-windows-msvc` links, ARM64EC and ARM64X.
 
 ## x86
 

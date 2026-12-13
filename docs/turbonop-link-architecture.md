@@ -96,10 +96,10 @@ hardest, not what it will conclude.
 
 ## Phase 0: the safety net
 
-Delivers two commands, `identity` and `performance`, that take two linkers
-and say pass or fail. The scripts come into the repository
-(`tools/turbonop-link/`), with machine paths taken out and put in a local
-file. Inputs, outputs, and traces stay on our machines.
+Delivers two gates, `identity` and `performance`
+(`tools/turbonop-link/gate.py`), that take two linkers and say pass or
+fail. Machine paths are in a workload file that stays on its machine, as do
+the inputs, outputs, and traces.
 
 ### The workloads
 
@@ -118,14 +118,15 @@ file. Inputs, outputs, and traces stay on our machines.
 ### The identity gate
 
 Both linkers link every workload to the same output path, with the same
-`/Brepro` inputs. The outputs must be the same bytes. Today's chrome.dll
-comparison leaves two module symbols and one image byte to explain away,
-because the linker's own path and the PDB's age differ. The gate fixes
-both, so that the expected difference is nothing.
+`/Brepro` inputs. The outputs must be the same bytes, and what they say the
+same text. The chrome.dll comparison until now left two module symbols and
+one image byte to explain away, because the linker's own path and the PDB's
+age differed. The gate runs each linker from the same path, into an empty
+directory, so that the expected difference is nothing.
 
 Relinks are compared as sequences: the same edits, from the same first
-link. Each linker also runs at 1, 3, and all threads, since output mustn't
-depend on the thread count.
+link. The linker after the change also runs at 1 and 3 threads, since
+output mustn't depend on the thread count.
 
 ### The performance gate
 
@@ -139,11 +140,11 @@ chrome.dll, 12 pairs gave standard errors of about:
 | Kernel CPU | 40 s | 1.5 s | 7.5% |
 | Peak commit | 8,440 MiB | 25 MiB | 0.6% |
 
-- **Fail:** any of these worse by more than two standard errors, in two
-  separate runs. (One run isn't enough: with four measures, chance alone
-  fails about one harmless change in eleven.)
-- **Unclear:** worse by one to two. Run twice as many pairs, then decide.
-- **Pass:** otherwise.
+- **Pass:** none of these worse by more than one standard error.
+- **Otherwise** a second run of twice as many pairs decides, on its own:
+  any of them worse by more than two standard errors, and the gate fails.
+  (One run isn't enough: with four measures, chance alone puts one of them
+  past two errors for about one harmless change in eleven.)
 - **The slow leak:** thirty pull requests that each cost 0.3% all pass, and
   add up to 9%. So main is also measured against one **pinned baseline**,
   the linker as it is when this work starts, after every few merges and at

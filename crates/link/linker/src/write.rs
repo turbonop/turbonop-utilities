@@ -31,10 +31,10 @@ use turbonop_coff::relocation::{Types, amd64, arm64, i386};
 /// its global, its definition), and a batch's are independent of each
 /// other, so they overlap; found as each relocation is applied, each
 /// waited.
-fn with_targets(
-    relocations: &[turbonop_coff::raw::Relocation],
+fn with_targets<'r>(
+    relocations: &'r [turbonop_coff::raw::Relocation],
     target: impl Fn(&turbonop_coff::raw::Relocation) -> Target,
-) -> impl Iterator<Item = (&turbonop_coff::raw::Relocation, Target)> {
+) -> impl Iterator<Item = (&'r turbonop_coff::raw::Relocation, Target)> {
     const AHEAD: usize = 32;
     relocations.chunks(AHEAD).flat_map(move |chunk| {
         let mut targets = [Target::None; AHEAD];

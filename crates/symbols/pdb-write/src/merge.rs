@@ -2816,21 +2816,10 @@ fn kept_of<T: Copy + Send + Sync>(list: &[T], keep: &[bool]) -> Vec<T> {
 /// `sources`), by tag key, in order: made in parts (by key), each part on
 /// its own core, each key's list in order.
 fn find_definitions(sources: &[&Source<'_>], ty: &[Winner]) -> Vec<Definitions> {
-    // (Each batch's records found first, then their keys: a record is
-    // found through misses one after another, and a batch's overlap.)
-    let keys =
-        turbonop_par::map_chunks(ty, 1024, |part| {
-            let mut out = Vec::with_capacity(part.len());
-            let mut records: Vec<&[u8]> = Vec::with_capacity(256);
-            for batch in part.chunks(256) {
-                records.clear();
-                records.extend(batch.iter().map(|(p, _, _)| winner_record(sources, p)));
-                out.extend(records.iter().map(|r| {
-                    tag_key(r, false).map(|(class, key)| (class, key, key_hash(class, key)))
-                }));
-            }
-            out
-        });
+    let keys = turbonop_par::map(ty, 1024, |(p, _, _)| {
+        tag_key(winner_record(sources, p), false)
+            .map(|(class, key)| (class, key, key_hash(class, key)))
+    });
     // (Each stretch's records by part, in order: each part then reads its
     // own alone, not every key.)
     const STRETCH: usize = 1 << 16;

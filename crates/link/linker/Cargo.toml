@@ -15,6 +15,7 @@ turbonop-core.workspace = true
 turbonop-hash.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
+turbonop-process.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pdb-write.workspace = true
 turbonop-coff.workspace = true

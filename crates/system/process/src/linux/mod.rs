@@ -329,5 +329,18 @@ pub(crate) fn display_name(comm: &str, exe: Option<&str>, argv0: Option<&str>) -
     comm.to_owned()
 }
 
+/// The cores of the logical processors whose `topology/thread_siblings_list`
+/// files say `lists` (one per online processor): one core per distinct
+/// list.
+pub(crate) fn cores_of(lists: &[String]) -> crate::Cores {
+    let mut distinct: Vec<&str> = lists.iter().map(|l| l.trim()).collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    crate::Cores {
+        physical: distinct.len(),
+        logical: lists.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests;

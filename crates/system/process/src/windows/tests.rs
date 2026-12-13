@@ -236,3 +236,57 @@ fn machines() {
     assert_eq!(machine_name(0x1c4), Some("arm"));
     assert_eq!(machine_name(0), None);
 }
+
+/// A `RelationProcessorCore` entry: its group masks, `Size` bytes in all.
+fn core_entry(masks: &[u64]) -> Vec<u8> {
+    let size = 32 + 16 * masks.len().max(1);
+    let mut b = vec![0u8; size];
+    b[4..8].copy_from_slice(&u32::try_from(size).unwrap().to_ne_bytes());
+    b[30..32].copy_from_slice(&u16::try_from(masks.len()).unwrap().to_ne_bytes());
+    for (g, m) in masks.iter().enumerate() {
+        b[32 + 16 * g..40 + 16 * g].copy_from_slice(&m.to_ne_bytes());
+        b[40 + 16 * g..42 + 16 * g].copy_from_slice(&u16::try_from(g).unwrap().to_ne_bytes());
+    }
+    b
+}
+
+#[test]
+fn cores_counts_each_core_and_its_logical_processors() {
+    // Two SMT cores, one without SMT, one with processors in two groups.
+    let mut b = Vec::new();
+    for masks in [&[0b11u64][..], &[0b1100], &[0b1_0000], &[1, 1]] {
+        b.extend(core_entry(masks));
+    }
+    // An entry of another relationship is passed over.
+    let mut other = core_entry(&[u64::MAX]);
+    other[0] = 2;
+    b.extend(other);
+    assert_eq!(
+        cores_in(&b),
+        crate::Cores {
+            physical: 4,
+            logical: 7
+        }
+    );
+}
+
+#[test]
+fn cores_stops_at_a_short_or_cut_entry() {
+    let mut b = core_entry(&[0b11]);
+    let cut = core_entry(&[0b11]);
+    b.extend(&cut[..20]);
+    assert_eq!(
+        cores_in(&b),
+        crate::Cores {
+            physical: 1,
+            logical: 2
+        }
+    );
+    assert_eq!(
+        cores_in(&[0u8; 8]),
+        crate::Cores {
+            physical: 0,
+            logical: 0
+        }
+    );
+}

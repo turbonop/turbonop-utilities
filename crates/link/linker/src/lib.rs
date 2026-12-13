@@ -39,14 +39,38 @@ pub mod warm;
 pub mod write;
 
 /// What a link sets for the whole process, from its command line: the
-/// threads (`/TURBONOP:threads`, else every processor: no environment
+/// threads (`/TURBONOP:threads`, else [`default_threads`]: no environment
 /// variable says otherwise) and `/TIME+`'s detail (the PDB's phases too).
 pub fn start(config: &config::Config) {
     turbonop_par::ignore_environment();
     if let Some(n) = config.turbonop.threads {
         turbonop_par::set_threads(n);
+    } else if let (Ok(n), Some(cores)) = (
+        std::thread::available_parallelism(),
+        turbonop_process::cores(),
+    ) {
+        turbonop_par::set_threads(default_threads(n.get(), cores));
     }
     turbonop_pdb_write::set_timing(config.time_detail);
+}
+
+/// The threads a link runs when none are asked for, `available` of them
+/// available on a machine of `cores`: every one without simultaneous
+/// multithreading; with it, a quarter of the share that are a core's
+/// second (or later) thread fewer. A link is bound by memory and soft
+/// faults, which a core's sibling threads share, so the siblings cost CPU
+/// for little time. chrome.dll on a 16-core, 32-thread ThreadRipper 1950X,
+/// 12 paired links each against 32 threads: 28 took the same time
+/// (−0.02 ± 0.11 s of 13.7) for 11.4 s less CPU (of 167) and 109 MiB less
+/// commit; 26 took 0.13 ± 0.09 s more (twice so) for 13.8 s less CPU;
+/// 30 took 0.37 s less in an earlier sweep, for 6 s less CPU. 28 is what
+/// this gives there.
+pub fn default_threads(available: usize, cores: turbonop_process::Cores) -> usize {
+    if cores.physical == 0 || cores.physical >= cores.logical {
+        return available;
+    }
+    let siblings = available * (cores.logical - cores.physical) / cores.logical;
+    (available - siblings / 4).max(1)
 }
 
 /// Writes `text` to the output as link.exe writes its messages: each line

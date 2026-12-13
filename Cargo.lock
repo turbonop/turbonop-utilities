@@ -1460,6 +1460,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pdb-write",
+ "turbonop-process",
 ]
 
 [[package]]

@@ -464,3 +464,11 @@ pub(crate) fn signal(key: Key, signal: c_int) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+/// The machine's cores (`hw.physicalcpu`, `hw.logicalcpu`).
+pub(crate) fn cores() -> Option<crate::Cores> {
+    Some(crate::Cores {
+        physical: usize::try_from(sysctl_number(c"hw.physicalcpu")?).ok()?,
+        logical: usize::try_from(sysctl_number(c"hw.logicalcpu")?).ok()?,
+    })
+}

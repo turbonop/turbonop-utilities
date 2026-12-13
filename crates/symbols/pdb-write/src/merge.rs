@@ -2196,12 +2196,11 @@ fn number(
 /// ids' apart) claimed once, by whichever finding comes first
 /// ([`Prepared::finish_claiming`]).
 pub struct Claim {
-    /// Each type winner's, each id winner's: whether it is claimed, a bit
-    /// each (3 MB for chrome.dll's 24 million: in cache, where a byte each
-    /// was a miss for most claims).
-    seen: [Vec<std::sync::atomic::AtomicU64>; 2],
-    /// How many type and id winners.
-    counts: [usize; 2],
+    /// Each type winner's, each id winner's: whether it is claimed. (A
+    /// byte each: a bit each, 64 to a word and 512 to a line, had the
+    /// threads' claims take lines from each other: 2 s more CPU on
+    /// chrome.dll.)
+    seen: [Vec<std::sync::atomic::AtomicBool>; 2],
     /// How many types and ids a known table has (written already: never
     /// claimed).
     base: [u32; 2],
@@ -2219,35 +2218,29 @@ impl Claim {
     /// Whether winner `g` (of the ids if `id`) is claimed now, by this.
     fn claim_winner(&self, id: bool, g: u32) -> bool {
         use std::sync::atomic::Ordering;
-        let k = usize::from(id);
-        if g as usize >= self.counts[k] {
-            return false;
-        }
-        let bit = 1u64 << (g % 64);
         // (Read first: most are claimed already, and a read leaves the
-        // line shared where an update takes it.)
-        self.seen[k].get(g as usize / 64).is_some_and(|w| {
-            w.load(Ordering::Relaxed) & bit == 0 && w.fetch_or(bit, Ordering::Relaxed) & bit == 0
-        })
+        // line shared where a swap takes it.)
+        self.seen[usize::from(id)]
+            .get(g as usize)
+            .is_some_and(|b| !b.load(Ordering::Relaxed) && !b.swap(true, Ordering::Relaxed))
     }
 
     /// Whether winner `g` (of the ids if `id`) is claimed.
     fn is_claimed(&self, id: bool, g: usize) -> bool {
         self.seen[usize::from(id)]
-            .get(g / 64)
-            .is_some_and(|w| w.load(std::sync::atomic::Ordering::Relaxed) & (1 << (g % 64)) != 0)
+            .get(g)
+            .is_some_and(|b| b.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Nothing claimed yet, of `types` type and `ids` id winners.
     fn new(types: usize, ids: usize, base: [u32; 2]) -> Claim {
-        let bits = |n: usize| {
-            (0..n.div_ceil(64))
-                .map(|_| std::sync::atomic::AtomicU64::new(0))
+        let none = |n: usize| {
+            (0..n)
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
                 .collect()
         };
         Claim {
-            seen: [bits(types), bits(ids)],
-            counts: [types, ids],
+            seen: [none(types), none(ids)],
             base,
         }
     }

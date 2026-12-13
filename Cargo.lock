@@ -1763,6 +1763,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-shuffle"
+version = "0.0.1"
+dependencies = [
+ "turbonop-archive",
+ "turbonop-codeview",
+ "turbonop-coff",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-isa",
+ "turbonop-isa-code",
+ "turbonop-par",
+ "turbonop-pdb",
+ "turbonop-pe-image",
+ "turbonop-raise",
+ "turbonop-symbolize",
+ "turbonop-unwind",
+]
+
+[[package]]
 name = "turbonop-signature"
 version = "0.0.7"
 dependencies = [

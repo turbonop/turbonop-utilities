@@ -38,6 +38,7 @@ STEPS = {
     "coff": (["cmd", "/c", r"R:\tools\coff\build.cmd"], ["msvc"]),
     "lines": (["cmd", "/c", r"R:\tools\lines\build.cmd"], ["msvc"]),
     "xref": (["cmd", "/c", r"R:\tools\xref\build.cmd"], ["msvc"]),
+    "fixup": (["cmd", "/c", r"R:\tools\fixup\build.cmd"], ["msvc"]),
     "types": (["cmd", "/c", r"R:\tools\types\build.cmd"], ["msvc"]),
     "linkerlog": (["cmd", "/c", r"R:\tools\linkerlog\build.cmd"], ["msvc"]),
     "linkopts-msvc": (["cmd", "/c", r"R:\tools\linkopts\build-msvc.cmd"], ["msvc"]),

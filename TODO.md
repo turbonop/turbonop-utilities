@@ -2596,10 +2596,10 @@ same but for the PDB's GUID, age, and name.
 
 - **Phase 0 of [the plan](docs/rtti-strip.md).** A corpus with RTTI
   (LTCG release builds); the bytes at stake; descriptor alignment; where
-  `.data$r` lands; the FIXUP stream's coverage under LTCG; FH4's
+  `.data$r` lands; the FIXUP stream's coverage under LTCG over a
+  corpus (one small program's is complete: testdata/fixup); FH4's
   encoding.
 - **Phase 1: pad mode**, its checker, and the test program.
-- **The FIXUP stream's parser** in `crates/symbols/pdb`.
 
 ## Ideas
 

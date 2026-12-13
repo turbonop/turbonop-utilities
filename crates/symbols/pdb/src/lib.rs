@@ -21,6 +21,7 @@
 use turbonop_global_alloc as _;
 
 pub mod dbi;
+pub mod fixup;
 pub mod gsi;
 pub mod hash;
 pub mod info;
@@ -313,6 +314,16 @@ impl<'data> Pdb<'data> {
                 (word(12), word(8), name)
             })
             .collect())
+    }
+
+    /// The FIXUP stream's records ([`fixup`]): `None` when the PDB has
+    /// none (the linker wasn't given `/DEBUGTYPE:FIXUP`).
+    pub fn fixups(&self) -> Result<Option<Vec<fixup::Fixup>>> {
+        let dbi = self.dbi()?;
+        let Some(index) = dbi.debug_stream(dbi::dbg_stream::FIXUP) else {
+            return Ok(None);
+        };
+        fixup::parse(&self.msf.stream(index)?).map(Some)
     }
 
     /// Converts `section:offset` (1-based section) to an RVA.

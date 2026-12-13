@@ -1,0 +1,342 @@
+//! The PDB of a lowered image: rewritten for the new layout, with a new
+//! FIXUP stream and a new identity (docs/raising-images.md, "The PDB").
+
+use alloc::vec::Vec;
+
+use turbonop_pdb::fixup::Fixup;
+use turbonop_pdb_write::moved::{self, AddressMap, MapError, MovedImage, Stretch};
+use turbonop_pe_image::{ImageFile, debug_type, directory, model};
+
+use super::Lowered;
+
+/// The image's address map: where each address of the image lowered as
+/// raised (`original`: the image the PDB describes) is in `lowered`. Each
+/// piece of `original` is cut at its labels, and each stretch between two
+/// goes where its first label went: so code moved in pieces within a piece
+/// is mapped piece by piece. A sorted table whose entries moved is mapped
+/// entry by entry, and the base relocations' table, made again whole, as
+/// one stretch from the old to the new.
+///
+/// # Errors
+///
+/// Two stretches overlap in the original image: two pieces did.
+pub fn address_map(original: &Lowered, lowered: &Lowered) -> Result<AddressMap, MapError> {
+    let place = |l: &Lowered, label: turbonop_isa::Label| -> Option<(u32, u32)> {
+        let k = l.labels.binary_search_by_key(&label, |p| p.label).ok()?;
+        let p = l.labels[k];
+        Some((p.piece, l.rvas.get(p.piece as usize)? + p.offset))
+    };
+    // Each original piece's labels inside it, by offset.
+    let mut by_piece: Vec<Vec<(u32, turbonop_isa::Label)>> =
+        alloc::vec![Vec::new(); original.rvas.len()];
+    for p in &original.labels {
+        if let Some(v) = by_piece.get_mut(p.piece as usize)
+            && p.offset < original.sizes[p.piece as usize]
+        {
+            v.push((p.offset, p.label));
+        }
+    }
+    let mut stretches = Vec::new();
+    for (k, mut anchors) in by_piece.into_iter().enumerate() {
+        let (start, size) = (original.rvas[k], original.sizes[k]);
+        anchors.sort_unstable();
+        anchors.dedup_by_key(|a| a.0);
+        for (i, &(offset, label)) in anchors.iter().enumerate() {
+            let next = anchors.get(i + 1).map_or(size, |a| a.0);
+            let Some((piece, new)) = place(lowered, label) else {
+                continue;
+            };
+            // A sorted table whose entries moved: entry by entry.
+            if offset == 0
+                && next == size
+                && let Some(s) = lowered.sorted.iter().find(|s| s.piece == piece)
+            {
+                for (e, &to) in s.order.iter().enumerate() {
+                    let e = u32::try_from(e).unwrap_or(u32::MAX);
+                    stretches.push(Stretch {
+                        old: start + e * s.stride,
+                        new: new + to * s.stride,
+                        old_len: s.stride,
+                        new_len: s.stride,
+                    });
+                }
+                let whole = u32::try_from(s.order.len()).unwrap_or(0) * s.stride;
+                if whole < size {
+                    stretches.push(Stretch {
+                        old: start + whole,
+                        new: new + whole,
+                        old_len: size - whole,
+                        new_len: size - whole,
+                    });
+                }
+                continue;
+            }
+            stretches.push(Stretch {
+                old: start + offset,
+                new,
+                old_len: next - offset,
+                new_len: next - offset,
+            });
+        }
+    }
+    // The base relocations.
+    let relocations = |image: &[u8]| -> Option<(u32, u32)> {
+        let file = ImageFile::parse(image).ok()?;
+        let d = file.data_directory(directory::BASERELOC)?;
+        (d.virtual_address.get() != 0).then(|| (d.virtual_address.get(), d.size.get()))
+    };
+    if let (Some(old), Some(new)) = (relocations(&original.image), relocations(&lowered.image)) {
+        stretches.push(Stretch {
+            old: old.0,
+            new: new.0,
+            old_len: old.1,
+            new_len: new.1,
+        });
+    }
+    AddressMap::new(stretches)
+}
+
+/// How a new FIXUP stream was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FixupCounts {
+    /// The records of the old stream, each at its moved site, its type and
+    /// target its reference's.
+    pub kept: usize,
+    /// The records added: relocations in code that no old record moved to
+    /// (code a transform made).
+    pub added: usize,
+    /// The old records whose site is gone (code a transform removed).
+    pub dropped: usize,
+}
+
+/// Why a new FIXUP stream couldn't be made: a record whose moved site
+/// holds a reference of another type, or to another place than the
+/// record's moved target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FixupError {
+    /// The old record.
+    pub old: Fixup,
+    /// The relocation at its moved site.
+    pub found: super::Relocation,
+    /// Where its target moved.
+    pub target: u32,
+}
+
+impl core::fmt::Display for FixupError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "the FIXUP record at {:#x} (type {:#x}, to {:#x}) moved to {:#x}, where a reference of type {:#x} goes to {:#x}, not {:#x}",
+            self.old.site,
+            self.old.kind,
+            self.old.target,
+            self.found.site,
+            self.found.kind,
+            self.found.target,
+            self.target
+        )
+    }
+}
+
+/// The FIXUP stream of `lowered`, from its references: each record of the
+/// old stream (`old`, of the image the map is from) at its moved site, if
+/// a reference is there, with that reference's type and target, in the
+/// old stream's order and with its flags; then a record for each
+/// relocation in code that no old record moved to, by site, with its
+/// target's flags. (A reference in data that no record moved to is one of
+/// the format's tables', which FIXUP doesn't list.)
+///
+/// # Errors
+///
+/// A record's moved site holds a reference of another type, or one whose
+/// target isn't the record's moved target.
+pub fn fixups(
+    old: &[Fixup],
+    map: &AddressMap,
+    lowered: &Lowered,
+) -> Result<(Vec<Fixup>, FixupCounts), FixupError> {
+    let relocations = &lowered.relocations;
+    let mut used = alloc::vec![false; relocations.len()];
+    let mut out = Vec::with_capacity(old.len());
+    let mut counts = FixupCounts::default();
+    for f in old {
+        let site = map.point(f.site);
+        let k = relocations.partition_point(|r| r.site < site);
+        let Some(i) = (k..relocations.len())
+            .take_while(|&i| relocations[i].site == site)
+            .find(|&i| !used[i])
+        else {
+            counts.dropped += 1;
+            continue;
+        };
+        let r = relocations[i];
+        let target = map.point(f.target);
+        if r.kind != f.kind || r.target != target {
+            return Err(FixupError {
+                old: *f,
+                found: r,
+                target,
+            });
+        }
+        used[i] = true;
+        out.push(Fixup {
+            kind: r.kind,
+            flags: f.flags,
+            site: r.site,
+            target: r.target,
+        });
+        counts.kept += 1;
+    }
+    for (r, _) in relocations
+        .iter()
+        .zip(&used)
+        .filter(|(r, u)| r.in_code && !**u)
+    {
+        out.push(Fixup {
+            kind: r.kind,
+            flags: r.flags,
+            site: r.site,
+            target: r.target,
+        });
+        counts.added += 1;
+    }
+    Ok((out, counts))
+}
+
+/// Where an image's CodeView entry (`RSDS`) holds its PDB's GUID and age:
+/// their file offset.
+fn codeview_entry(image: &[u8]) -> Option<usize> {
+    let file = ImageFile::parse(image).ok()?;
+    let d = file.data_directory(directory::DEBUG)?;
+    let (start, size) = (d.virtual_address.get(), d.size.get());
+    if start == 0 {
+        return None;
+    }
+    let table = file.bytes_at_rva(turbonop_core::Rva(start), size).ok()?;
+    for entry in table.chunks_exact(28) {
+        let word = |at: usize| {
+            u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
+        };
+        if word(12) != debug_type::CODEVIEW {
+            continue;
+        }
+        let at = word(24) as usize;
+        if image.get(at..at + 4)? == b"RSDS" && image.len() >= at + 24 {
+            return Some(at + 4);
+        }
+    }
+    None
+}
+
+/// Gives `image` a new identity for its PDB: a GUID made from its bytes
+/// (its CodeView entry's GUID and age, and its checksum, zeroed first, so
+/// that the same image gets the same GUID), and age 1, written into its
+/// CodeView entry, and its checksum made again (if it has one). The GUID,
+/// or `None` if the image has no CodeView entry.
+pub fn identify(image: &mut [u8]) -> Option<[u8; 16]> {
+    let at = codeview_entry(image)?;
+    let checksum = model::Image::parse(image)
+        .ok()
+        .filter(|m| m.headers.check_sum != 0)
+        .map(|m| m.checksum_offset());
+    image[at..at + 20].fill(0);
+    if let Some(c) = checksum {
+        image[c..c + 4].fill(0);
+    }
+    let guid = turbonop_pdb_write::content_guid(image);
+    image[at..at + 16].copy_from_slice(&guid);
+    image[at + 16..at + 20].copy_from_slice(&1u32.to_le_bytes());
+    if let Some(c) = checksum {
+        let sum = model::checksum(image, c);
+        image[c..c + 4].copy_from_slice(&sum.to_le_bytes());
+    }
+    Some(guid)
+}
+
+/// A lowered image and its PDB, rewritten for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WithPdb {
+    /// The image, its CodeView entry naming the new PDB.
+    pub image: Vec<u8>,
+    /// The PDB.
+    pub pdb: Vec<u8>,
+    /// The new GUID (age 1).
+    pub guid: [u8; 16],
+    /// The address map the PDB was rewritten over.
+    pub map: AddressMap,
+    /// How the FIXUP stream was made.
+    pub fixups: FixupCounts,
+    /// What the rewrite did.
+    pub rewritten: moved::Rewritten,
+}
+
+/// Why a lowered image's PDB couldn't be made.
+#[derive(Debug)]
+pub enum PdbError {
+    /// The address map: two stretches overlap.
+    Map(MapError),
+    /// The new FIXUP stream.
+    Fixup(FixupError),
+    /// The image has no CodeView entry to name a new PDB.
+    NoCodeView,
+    /// The lowered image's section headers don't read.
+    Image,
+    /// The rewrite.
+    Rewrite(moved::RewriteError),
+}
+
+impl core::fmt::Display for PdbError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            PdbError::Map(e) => write!(f, "the address map: {e}"),
+            PdbError::Fixup(e) => write!(f, "{e}"),
+            PdbError::NoCodeView => write!(f, "the image has no CodeView debug entry"),
+            PdbError::Image => write!(f, "the lowered image's section headers don't read"),
+            PdbError::Rewrite(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// `lowered` and its PDB: `pdb` (the PDB of `original`, the module lowered
+/// as raised, with `fixups` its FIXUP stream's records) rewritten for the
+/// new layout ([`moved::rewrite`]), with a new FIXUP stream ([`fixups`]),
+/// and a new GUID, age 1, which the image's CodeView entry names too
+/// ([`identify`]).
+///
+/// # Errors
+///
+/// [`PdbError`].
+pub fn with_pdb(
+    original: &Lowered,
+    lowered: &Lowered,
+    pdb: &[u8],
+    fixups: &[Fixup],
+) -> Result<WithPdb, PdbError> {
+    let map = address_map(original, lowered).map_err(PdbError::Map)?;
+    let (records, counts) = self::fixups(fixups, &map, lowered).map_err(PdbError::Fixup)?;
+    let mut image = lowered.image.clone();
+    let guid = identify(&mut image).ok_or(PdbError::NoCodeView)?;
+    let headers = model::Image::parse(&image).map_err(|_| PdbError::Image)?;
+    let section_headers = image
+        .get(headers.section_table_offset()..headers.headers_end())
+        .ok_or(PdbError::Image)?;
+    let mut rewritten = moved::rewrite(
+        pdb,
+        &MovedImage {
+            map: &map,
+            section_headers,
+            guid,
+            age: 1,
+            fixups: Some(&records),
+        },
+    )
+    .map_err(PdbError::Rewrite)?;
+    Ok(WithPdb {
+        pdb: core::mem::take(&mut rewritten.pdb),
+        image,
+        guid,
+        map,
+        fixups: counts,
+        rewritten,
+    })
+}

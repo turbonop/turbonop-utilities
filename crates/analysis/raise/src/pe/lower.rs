@@ -29,6 +29,57 @@ pub struct Lowered {
     pub certificate_dropped: bool,
     /// Each piece's RVA in it, by the module's section order.
     pub rvas: Vec<u32>,
+    /// Each piece's size in it, by the module's section order.
+    pub sizes: Vec<u32>,
+    /// Where every label is, sorted by label.
+    pub labels: Vec<LabelPlace>,
+    /// Every reference a linker applies a relocation for, sorted by site:
+    /// what a FIXUP record says of it.
+    pub relocations: Vec<Relocation>,
+    /// The sorted tables whose entries the sort moved: each entry's new
+    /// place.
+    pub sorted: Vec<SortedPiece>,
+}
+
+/// Where a label is in a lowered image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LabelPlace {
+    /// The label.
+    pub label: Label,
+    /// Its piece, by the module's section order.
+    pub piece: u32,
+    /// Its offset there.
+    pub offset: u32,
+}
+
+/// A relocation a linker would have applied to a lowered image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Relocation {
+    /// The RVA of its field.
+    pub site: u32,
+    /// Its COFF relocation type.
+    pub kind: u16,
+    /// The RVA of the symbol it names, without the addend.
+    pub target: u32,
+    /// What a FIXUP record says of the symbol ([`turbonop_pdb::fixup::flags`]):
+    /// a function, or a label.
+    pub flags: u16,
+    /// Whether it is in code (an instruction's, or data in a code
+    /// piece's), rather than data's (where the format's own tables' fields,
+    /// which a FIXUP stream doesn't list, are references too).
+    pub in_code: bool,
+}
+
+/// A sorted table whose entries lowering moved: its piece, its entries'
+/// size, and each entry's new index (by its index in the module's bytes).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SortedPiece {
+    /// The piece, by the module's section order.
+    pub piece: u32,
+    /// Each entry's size.
+    pub stride: u32,
+    /// Each entry's new index.
+    pub order: Vec<u32>,
 }
 
 /// A piece, lowered on its own.
@@ -223,6 +274,7 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
     };
 
     // Each piece patched (and sorted), in parallel.
+    let flags_of = |id: turbonop_isa::SymbolId| -> u16 { fixup_flags(module, id) };
     let patched = turbonop_par::map_balanced(&indexes, 16, |&k| {
         patch(
             module,
@@ -233,9 +285,33 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
             map,
             &places,
             &resolve,
+            &flags_of,
         )
     });
-    let patched: Vec<Vec<u8>> = patched.into_iter().collect::<Result<_, _>>()?;
+    let patched: Vec<Patched> = patched.into_iter().collect::<Result<_, _>>()?;
+    let mut relocations: Vec<Relocation> = Vec::new();
+    let mut sorted = Vec::new();
+    let mut label_places: Vec<LabelPlace> = Vec::with_capacity(labels.len());
+    for (k, (p, out)) in patched.iter().zip(&outs).enumerate() {
+        relocations.extend_from_slice(&p.relocations);
+        let piece = u32::try_from(k).map_err(|_| LowerError::Layout)?;
+        if let Some((stride, order)) = &p.order {
+            sorted.push(SortedPiece {
+                piece,
+                stride: *stride,
+                order: order.clone(),
+            });
+        }
+        for &(label, offset) in &out.labels {
+            label_places.push(LabelPlace {
+                label,
+                piece,
+                offset: u32::try_from(offset).map_err(|_| LowerError::Layout)?,
+            });
+        }
+    }
+    relocations.sort_unstable_by_key(|r| (r.site, r.kind));
+    label_places.sort_unstable_by_key(|l| l.label);
 
     // The sections' bytes.
     let mut new = image.clone();
@@ -245,7 +321,7 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
                 let mut data = vec![output.fill; place.held as usize];
                 for &k in &by_output[i] {
                     let at = (piece_rvas[k] - place.rva) as usize;
-                    let bytes = &patched[k];
+                    let bytes = &patched[k].bytes;
                     if let Some(slot) = data.get_mut(at..at + bytes.len()) {
                         slot.copy_from_slice(bytes);
                     }
@@ -365,7 +441,41 @@ pub fn lower(module: &Module<'_>) -> Result<Lowered, LowerError> {
         image: bytes,
         certificate_dropped,
         rvas: piece_rvas,
+        sizes: outs.iter().map(|o| o.size).collect(),
+        labels: label_places,
+        relocations,
+        sorted,
     })
+}
+
+/// What a FIXUP record says of a reference to `id`: a function, or a
+/// `LABEL` symbol (as the record it was raised from said, for a target no
+/// symbol of the PDB named), else nothing.
+fn fixup_flags(module: &Module<'_>, id: turbonop_isa::SymbolId) -> u16 {
+    use turbonop_pdb::fixup::flags;
+    match module.symbol(id).map(|s| &s.format) {
+        Some(SymbolFormat::Pe(f)) => match f.kind {
+            SymbolKind::Target { flags } => flags,
+            SymbolKind::Debug(super::DebugSymbolKind::Procedure { .. }) => flags::FUNCTION,
+            // (A public's flags: `cvpsfFunction`, 2.)
+            SymbolKind::Debug(super::DebugSymbolKind::Public { flags: f }) if f & 2 != 0 => {
+                flags::FUNCTION
+            }
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// A piece, patched.
+struct Patched {
+    /// Its bytes.
+    bytes: Vec<u8>,
+    /// Its references' relocations, at their sites in the image.
+    relocations: Vec<Relocation>,
+    /// If its entries were sorted, and moved: their size, and each one's
+    /// new index.
+    order: Option<(u32, Vec<u32>)>,
 }
 
 /// Piece `k` lowered on its own: code assembled, its references to other
@@ -493,9 +603,11 @@ fn patch(
     map: &RelocationMap,
     places: &NewPlaces<'_>,
     resolve: &(impl Fn(Referent) -> Option<u32> + Sync),
-) -> Result<Vec<u8>, LowerError> {
+    flags_of: &(impl Fn(turbonop_isa::SymbolId) -> u16 + Sync),
+) -> Result<Patched, LowerError> {
     let section = SectionId(u32::try_from(k).unwrap_or(u32::MAX));
     let mut bytes = out.bytes.clone();
+    let mut relocations = Vec::with_capacity(out.relocations.len());
     let symbol_rva = |id: turbonop_isa::SymbolId| resolve(Referent::Symbol(id));
     for r in &out.relocations {
         let failed = || LowerError::Value {
@@ -516,6 +628,13 @@ fn patch(
             return Err(failed());
         }
         field[..usize::from(width)].copy_from_slice(&value.to_le_bytes()[..usize::from(width)]);
+        relocations.push(Relocation {
+            site: rva + r.offset,
+            kind: r.kind,
+            target,
+            flags: flags_of(r.symbol),
+            in_code: true,
+        });
     }
     if let Contents::Data(data) = &module.sections[k].contents {
         for r in &data.references {
@@ -566,8 +685,29 @@ fn patch(
                 .get_mut(at..at + width as usize)
                 .ok_or_else(failed)?
                 .copy_from_slice(&value.to_le_bytes()[..width as usize]);
+            // Its relocation, if it has a type: the FIXUP stream's, where
+            // the stream gave another than the map's first.
+            let kind = piece
+                .kinds
+                .iter()
+                .find(|c| c.label.is_none() && c.offset == r.offset)
+                .map(|c| c.kind)
+                .or_else(|| {
+                    map.kind(r.field, r.reference.relation, r.reference.part)
+                        .map(|m| m.kind)
+                });
+            if let (Some(kind), Referent::Symbol(id)) = (kind, r.reference.referent) {
+                relocations.push(Relocation {
+                    site: rva + r.offset,
+                    kind,
+                    target: u32::try_from(target).map_err(|_| failed())?,
+                    flags: flags_of(id),
+                    in_code: matches!(module.sections[k].kind, crate::SectionKind::Code),
+                });
+            }
         }
     }
+    let mut order = None;
     if let Some(sort) = piece.sort {
         let stride = sort.stride as usize;
         if stride < 4 {
@@ -575,11 +715,31 @@ fn patch(
         }
         // A table whose entries are 5 bytes may end in padding; it stays.
         let whole = bytes.len() - bytes.len() % stride;
-        let mut entries: Vec<&[u8]> = bytes[..whole].chunks(stride).collect();
-        entries.sort_by_key(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
-        let mut sorted = entries.concat();
+        let mut entries: Vec<(usize, &[u8])> = bytes[..whole].chunks(stride).enumerate().collect();
+        entries.sort_by_key(|e| u32::from_le_bytes([e.1[0], e.1[1], e.1[2], e.1[3]]));
+        if entries.iter().enumerate().any(|(i, e)| i != e.0) {
+            // Each entry's new index, and its references with it.
+            let mut new_index = vec![0u32; entries.len()];
+            for (i, e) in entries.iter().enumerate() {
+                new_index[e.0] = u32::try_from(i).map_err(|_| LowerError::Layout)?;
+            }
+            for r in &mut relocations {
+                let at = (r.site - rva) as usize;
+                if at < whole {
+                    let to = new_index[at / stride] as usize * stride + at % stride;
+                    r.site = rva + u32::try_from(to).map_err(|_| LowerError::Layout)?;
+                }
+            }
+            relocations.sort_unstable_by_key(|r| r.site);
+            order = Some((sort.stride, new_index));
+        }
+        let mut sorted: Vec<u8> = entries.iter().flat_map(|e| e.1.iter().copied()).collect();
         sorted.extend_from_slice(&bytes[whole..]);
         bytes = sorted;
     }
-    Ok(bytes)
+    Ok(Patched {
+        bytes,
+        relocations,
+        order,
+    })
 }

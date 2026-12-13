@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use turbonop_raise::{RaiseError, Unsupported, pe};
 
-use super::spread;
+use super::{rewrite, spread};
 
 fn read(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -117,5 +117,62 @@ fn images_raising_refuses() {
             ..
         }) => {}
         other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// Lowered with nothing moved, the PDB rewritten reads as the original:
+/// every stream the same bytes but the PDB's identity (the info stream's
+/// GUID and age, the DBI's age).
+#[test]
+fn x64_pdbs_rewrite_to_themselves() {
+    for &(image, pdb) in IMAGES {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&pdb).unwrap();
+        let identity =
+            rewrite::identity(&data, &pdb_data, &debug).unwrap_or_else(|e| panic!("{image}: {e}"));
+        // (The info stream; the DBI's age, if it wasn't 1.)
+        assert!(
+            identity.differing == [1] || identity.differing == [1, 3],
+            "{image}: {:?}",
+            identity.differing
+        );
+        assert!(!identity.file_identical);
+    }
+}
+
+/// Lowered with bytes before every code piece, the PDB rewritten
+/// describes the moved image: equivalent by `compare-images`, every
+/// public, procedure, and line at its moved address, the symbolizer
+/// agreeing, and the new FIXUP stream raising the image again.
+#[test]
+fn x64_pdbs_rewrite_for_moved_images() {
+    for &(image, pdb) in IMAGES {
+        let data = read(image);
+        let pdb_data = read(pdb);
+        let pdb = turbonop_pdb::Pdb::parse(&pdb_data).unwrap();
+        let debug = pe::Debug::read(&pdb).unwrap();
+        for padding in [1, 16, 4096] {
+            let moved = rewrite::moved(&data, &pdb_data, &debug, padding)
+                .unwrap_or_else(|e| panic!("{image}, {padding} bytes before each code piece: {e}"));
+            assert!(
+                moved.procedures > 50,
+                "{image}: {} procedures",
+                moved.procedures
+            );
+            assert!(moved.lines > 200, "{image}: {} lines", moved.lines);
+            assert!(moved.publics > 50, "{image}: {} publics", moved.publics);
+            assert!(
+                moved.symbolized > 100,
+                "{image}: {} symbolized",
+                moved.symbolized
+            );
+            assert_eq!(
+                moved.fixups,
+                debug.fixups.as_ref().unwrap().len(),
+                "{image}"
+            );
+        }
     }
 }

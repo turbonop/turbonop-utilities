@@ -1,0 +1,1302 @@
+//! A PDB rewritten for its image's contents moved: every address in it
+//! said again for the new layout, so that the image's new code and data
+//! are described as its old ones were (docs/raising-images.md, "The PDB").
+//!
+//! The move is an [`AddressMap`]: stretches of the old image, each moved
+//! whole to a place in the new one. [`rewrite`] reads the old PDB and
+//! writes, through [`msf::Update`](crate::msf::Update), only the streams
+//! with an address in them:
+//!
+//! - **Module streams**, in parallel: a function whose code moved as one
+//!   piece has its addresses moved; one whose code moved in pieces is
+//!   rebuilt over a [`CodeMap`] ([`rebuild_symbols`], [`rebuild_lines`]).
+//!   Every other address (a static, another function, a lines subsection's
+//!   start, frame data) is moved as a point. The linker module's
+//!   `S_SECTION` records take the new section headers, and its
+//!   `S_COFFGROUP` records their groups' new extents.
+//! - **The DBI:** each module's contribution, the section contributions
+//!   (sorted again by section and offset, those at one place in their old
+//!   order), the section map's lengths, the modules' stream sizes, and the
+//!   age.
+//! - **The symbol records** (publics, and the globals' data), and the
+//!   publics' address map, sorted again (stably: publics at one address
+//!   keep their order). The hash tables are of names, so they stay.
+//! - **The section headers** stream: the new image's.
+//! - **FPO and frame data** (x86's): each record's start moved, sorted
+//!   again.
+//! - **The FIXUP stream**: the given one.
+//! - **The info stream**: the new GUID and age (and `/src/headerblock`'s
+//!   age).
+//!
+//! Types, ids, names, and the other named streams are kept as they are,
+//! in their blocks. A PDB that describes its image through OMAP (its
+//! sections' original headers, `OMAP_TO_SRC`), or that holds the image's
+//! `.pdata` or `.xdata` as debug streams, is refused: the rewritten PDB is
+//! clean, every stream in the new layout, never mapped.
+
+use std::collections::HashMap;
+
+use turbonop_codeview::c13::{self, Lines};
+use turbonop_codeview::lines::subsection;
+use turbonop_codeview::rebuild::{
+    self, CodeMap, CodeMapError, FieldMove, MovedFunction, Piece, rebuild_lines, rebuild_symbols,
+};
+use turbonop_codeview::symbol_refs::{self, Field};
+use turbonop_codeview::symbols::{SymbolIter, kind};
+use turbonop_pdb::dbi::dbg_stream;
+use turbonop_pdb::fixup::Fixup;
+use turbonop_pdb::msf::SN_NIL;
+
+use crate::msf::{NewStream, Update, UpdateError};
+
+/// A stretch of the old image moved whole: `old_len` bytes at `old`, now
+/// `new_len` bytes at `new`. The two lengths are the same but for a table
+/// made again whole (the base relocations), whose start maps to its start
+/// and end to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Stretch {
+    /// Its RVA in the old image.
+    pub old: u32,
+    /// Its RVA in the new image.
+    pub new: u32,
+    /// Its length in the old image.
+    pub old_len: u32,
+    /// Its length in the new image.
+    pub new_len: u32,
+}
+
+impl Stretch {
+    fn old_end(&self) -> u32 {
+        self.old + self.old_len
+    }
+
+    fn new_end(&self) -> u32 {
+        self.new + self.new_len
+    }
+
+    /// Where old byte `old` (in it) is now.
+    fn byte(&self, old: u32) -> u32 {
+        self.new + (old - self.old).min(self.new_len.saturating_sub(1))
+    }
+}
+
+/// Where each address of an old image is in a new one: stretches of the
+/// old image, each moved whole.
+///
+/// An address in no stretch moves as the stretches around it say: before
+/// the first, it stays (the headers); at a stretch's end, it is the
+/// stretch's new end; between two stretches (alignment padding), it keeps
+/// its distance from the next one's start; past the last, from the last
+/// one's end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddressMap {
+    /// By old RVA, apart; neighbours that moved by the same distance
+    /// joined.
+    stretches: Vec<Stretch>,
+}
+
+/// Why stretches don't make an [`AddressMap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapError {
+    /// Two stretches overlap in the old image, at this RVA.
+    Overlap(u32),
+    /// A stretch runs past the end of the address space, at this RVA.
+    TooLong(u32),
+}
+
+impl core::fmt::Display for MapError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            MapError::Overlap(at) => write!(f, "two stretches overlap at {at:#x}"),
+            MapError::TooLong(at) => write!(f, "a stretch at {at:#x} runs past 4 GB"),
+        }
+    }
+}
+
+/// Where a function's code went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionMove {
+    /// Its new start.
+    pub new: u32,
+    /// Its code's map, if it moved in pieces; `None` if it moved whole.
+    pub map: Option<CodeMap>,
+}
+
+impl AddressMap {
+    /// The map of `stretches` (in any order; empty ones are dropped).
+    ///
+    /// # Errors
+    ///
+    /// Two stretches overlap in the old image, or one runs past 4 GB.
+    pub fn new(mut stretches: Vec<Stretch>) -> Result<AddressMap, MapError> {
+        stretches.retain(|s| s.old_len != 0);
+        stretches.sort_unstable();
+        let mut out: Vec<Stretch> = Vec::with_capacity(stretches.len());
+        for s in stretches {
+            if s.old.checked_add(s.old_len).is_none() || s.new.checked_add(s.new_len).is_none() {
+                return Err(MapError::TooLong(s.old));
+            }
+            if let Some(last) = out.last_mut() {
+                if s.old < last.old_end() {
+                    return Err(MapError::Overlap(s.old));
+                }
+                let whole = |x: &Stretch| x.old_len == x.new_len;
+                if whole(last) && whole(&s) && s.old == last.old_end() && s.new == last.new_end() {
+                    last.old_len += s.old_len;
+                    last.new_len += s.new_len;
+                    continue;
+                }
+            }
+            out.push(s);
+        }
+        Ok(AddressMap { stretches: out })
+    }
+
+    /// The stretches, by old RVA, neighbours that moved together joined.
+    pub fn stretches(&self) -> &[Stretch] {
+        &self.stretches
+    }
+
+    /// Whether nothing moved.
+    pub fn is_identity(&self) -> bool {
+        self.stretches
+            .iter()
+            .all(|s| s.old == s.new && s.old_len == s.new_len)
+    }
+
+    /// The stretch holding old byte `old`, by index.
+    fn holding(&self, old: u32) -> Option<usize> {
+        let k = self.stretches.partition_point(|s| s.old <= old);
+        let k = k.checked_sub(1)?;
+        (old < self.stretches[k].old_end()).then_some(k)
+    }
+
+    /// Where the old address `old` is now (see [`AddressMap`] for one in
+    /// no stretch).
+    pub fn point(&self, old: u32) -> u32 {
+        let k = self.stretches.partition_point(|s| s.old <= old);
+        if let Some(s) = k.checked_sub(1).map(|k| &self.stretches[k]) {
+            if old < s.old_end() {
+                return s.byte(old);
+            }
+            if old == s.old_end() {
+                return s.new_end();
+            }
+            return match self.stretches.get(k) {
+                Some(next) => next.new.saturating_sub(next.old - old),
+                None => s.new_end().saturating_add(old - s.old_end()),
+            };
+        }
+        // (Before the first stretch: the headers, which stay.)
+        old
+    }
+
+    /// Where a range that ended at `old_end` (its last byte before it)
+    /// ends now.
+    pub fn end(&self, old_end: u32) -> u32 {
+        let Some(last) = old_end.checked_sub(1) else {
+            return self.point(0);
+        };
+        match self.holding(last) {
+            Some(k) => {
+                let s = &self.stretches[k];
+                if old_end == s.old_end() {
+                    s.new_end()
+                } else {
+                    s.byte(last) + 1
+                }
+            }
+            None => self.point(old_end),
+        }
+    }
+
+    /// Where the range of `len` bytes at `old` is now: its start and
+    /// length.
+    pub fn range(&self, old: u32, len: u32) -> (u32, u32) {
+        let new = self.point(old);
+        if len == 0 {
+            return (new, 0);
+        }
+        (new, self.end(old.saturating_add(len)).saturating_sub(new))
+    }
+
+    /// Where the code of the function of `len` bytes at `old` went: whole,
+    /// or in pieces ([`CodeMap`]), its first byte (the entry) first.
+    ///
+    /// # Errors
+    ///
+    /// Its code isn't all in stretches that moved whole, or its pieces
+    /// don't make a function's code (the entry isn't first, or pieces
+    /// overlap).
+    pub fn function(&self, old: u32, len: u32) -> Result<FunctionMove, CodeMapError> {
+        let new = self.point(old);
+        let end = old.saturating_add(len);
+        let mut pieces = Vec::new();
+        let mut at = old;
+        let mut k = self.holding(old);
+        while at < end {
+            let Some(i) = k else {
+                return Err(CodeMapError::NotCovered { old: at - old });
+            };
+            let s = self.stretches[i];
+            if s.old > at || s.old_len != s.new_len {
+                return Err(CodeMapError::NotCovered { old: at - old });
+            }
+            let stop = s.old_end().min(end);
+            let start = s.byte(at);
+            if start < new {
+                return Err(CodeMapError::EntryMoved);
+            }
+            pieces.push(Piece {
+                old_start: at - old,
+                new_start: start - new,
+                len: stop - at,
+            });
+            at = stop;
+            k = (i + 1 < self.stretches.len()).then_some(i + 1);
+        }
+        if pieces.len() <= 1 {
+            return Ok(FunctionMove { new, map: None });
+        }
+        let new_len = pieces
+            .iter()
+            .map(|p| p.new_start + p.len)
+            .max()
+            .unwrap_or(0);
+        let map = CodeMap::new(len, new_len, pieces)?;
+        Ok(FunctionMove {
+            new,
+            map: (!map.is_identity()).then_some(map),
+        })
+    }
+}
+
+/// The new image, for its PDB: where its contents went, its section
+/// headers, and its identity.
+#[derive(Clone, Copy, Debug)]
+pub struct MovedImage<'a> {
+    /// Where each old address is now.
+    pub map: &'a AddressMap,
+    /// The new image's section headers (40 bytes each), as many as the
+    /// old image's.
+    pub section_headers: &'a [u8],
+    /// The new PDB's GUID (the image's CodeView entry's).
+    pub guid: [u8; 16],
+    /// The new PDB's age.
+    pub age: u32,
+    /// The new FIXUP stream's records, if the PDB is to have one.
+    pub fixups: Option<&'a [Fixup]>,
+}
+
+/// A PDB, rewritten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rewritten {
+    /// The new PDB file.
+    pub pdb: Vec<u8>,
+    /// The streams written (changed, or new).
+    pub streams_written: usize,
+    /// The streams kept in their blocks.
+    pub streams_kept: usize,
+    /// The functions whose code moved in pieces, rebuilt.
+    pub functions_rebuilt: usize,
+    /// The lexical blocks those widened.
+    pub blocks_widened: usize,
+    /// The addresses moved.
+    pub addresses: usize,
+}
+
+/// Why a PDB can't be rewritten.
+#[derive(Debug)]
+pub enum RewriteError {
+    /// The old PDB doesn't read: a stream, by what it is.
+    Read(&'static str, turbonop_core::Error),
+    /// Something the old PDB holds that a rewrite doesn't handle: what.
+    Unsupported(&'static str),
+    /// The new section headers don't match the old PDB's.
+    Sections,
+    /// A function's records couldn't be rebuilt: its module, and why.
+    Function {
+        /// The module's index.
+        module: usize,
+        /// Why.
+        error: rebuild::Error,
+    },
+    /// A function's code didn't move as a function's can: its module, its
+    /// old RVA, and why.
+    Code {
+        /// The module's index.
+        module: usize,
+        /// The function's old RVA.
+        rva: u32,
+        /// Why.
+        error: CodeMapError,
+    },
+    /// A rebuilt module stream is too large.
+    TooLarge,
+    /// The MSF update couldn't be made.
+    Update(UpdateError),
+}
+
+impl core::fmt::Display for RewriteError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            RewriteError::Read(what, e) => write!(f, "the PDB's {what}: {e}"),
+            RewriteError::Unsupported(what) => write!(f, "the PDB holds {what}"),
+            RewriteError::Sections => {
+                write!(f, "the new section headers aren't the old PDB's sections")
+            }
+            RewriteError::Function { module, error } => write!(f, "module {module}: {error}"),
+            RewriteError::Code { module, rva, error } => {
+                write!(f, "module {module}, the function at {rva:#x}: {error}")
+            }
+            RewriteError::TooLarge => write!(f, "a module stream would be too large"),
+            RewriteError::Update(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for RewriteError {}
+
+/// The bytes of a FIXUP stream of `fixups`, in their order.
+pub fn fixup_stream(fixups: &[Fixup]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(fixups.len() * Fixup::SIZE);
+    for f in fixups {
+        out.extend_from_slice(&f.kind.to_le_bytes());
+        out.extend_from_slice(&f.flags.to_le_bytes());
+        out.extend_from_slice(&f.site.to_le_bytes());
+        out.extend_from_slice(&f.target.to_le_bytes());
+    }
+    out
+}
+
+/// The old and new images' sections: where each starts.
+struct Sections {
+    old: Vec<u32>,
+    /// The old sections' sizes.
+    old_sizes: Vec<u32>,
+    new: Vec<u32>,
+    /// The new headers, each 40 bytes.
+    headers: Vec<[u8; 40]>,
+}
+
+impl Sections {
+    /// The new place of `section:offset` (sections from 1; 0 and those
+    /// past the last are absolute, and stay).
+    fn moved(&self, map: &AddressMap, section: u16, offset: u32) -> (u16, u32) {
+        let Some(k) = usize::from(section).checked_sub(1) else {
+            return (section, offset);
+        };
+        let (Some(&old), Some(&new)) = (self.old.get(k), self.new.get(k)) else {
+            return (section, offset);
+        };
+        let rva = map.point(old.wrapping_add(offset));
+        self.at(section, new, rva)
+    }
+
+    /// `rva` as a section and offset: in `section` (starting at `start`)
+    /// if it is at or after its start, else in the section holding it.
+    fn at(&self, section: u16, start: u32, rva: u32) -> (u16, u32) {
+        if rva >= start {
+            return (section, rva - start);
+        }
+        let k = self.new.partition_point(|&s| s <= rva);
+        match k.checked_sub(1) {
+            Some(i) => (u16::try_from(i + 1).unwrap_or(section), rva - self.new[i]),
+            None => (section, rva.wrapping_sub(start)),
+        }
+    }
+
+    /// The old RVA of `section:offset`, if it is in a section.
+    fn old_rva(&self, section: u16, offset: u32) -> Option<u32> {
+        let k = usize::from(section).checked_sub(1)?;
+        Some(self.old.get(k)?.wrapping_add(offset))
+    }
+
+    /// The new start of section `section` (from 1).
+    fn new_start(&self, section: u16) -> Option<u32> {
+        self.new.get(usize::from(section).checked_sub(1)?).copied()
+    }
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn put16(b: &mut [u8], at: usize, v: u16) {
+    if let Some(s) = b.get_mut(at..at + 2) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn put32(b: &mut [u8], at: usize, v: u32) {
+    if let Some(s) = b.get_mut(at..at + 4) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// Moves the address whose offset is at `offset` and section at `section`
+/// in `b`, by `map`: whether it was there to move.
+fn move_address(
+    b: &mut [u8],
+    offset: usize,
+    section: usize,
+    sections: &Sections,
+    map: &AddressMap,
+) -> bool {
+    let (Some(o), Some(s)) = (u32_at(b, offset), u16_at(b, section)) else {
+        return false;
+    };
+    let (s2, o2) = sections.moved(map, s, o);
+    put32(b, offset, o2);
+    put16(b, section, s2);
+    true
+}
+
+/// Records' addresses moved in place (`records`: whole records, each with
+/// its length and kind): every address field, `S_COFFGROUP`'s size, and
+/// `S_SECTION`'s place and size. `in_function` gives the new value of an
+/// address (by its offset part's place) that is in its function's moved
+/// code: (the function's old RVA, its new RVA). How many moved.
+fn move_records(
+    records: &mut [u8],
+    sections: &Sections,
+    map: &AddressMap,
+    in_function: &HashMap<u32, (u32, u32)>,
+) -> usize {
+    let mut moved = 0;
+    let mut at = 0usize;
+    while at + 4 <= records.len() {
+        let len = usize::from(u16_at(records, at).unwrap_or(0));
+        let kind = u16_at(records, at + 2).unwrap_or(0);
+        let end = at + 2 + len;
+        if len < 2 || end > records.len() {
+            break;
+        }
+        let body = at + 4;
+        let mut fields: Vec<(u32, u32)> = Vec::new();
+        let _ = symbol_refs::fields(kind, &records[body..end], |f| {
+            if let Field::Address { offset, section } = f {
+                fields.push((offset, section));
+            }
+        });
+        match kind {
+            kind::S_SECTION => {
+                // isec(2) align(1) reserved(1) rva(4) cb(4) characteristics(4)
+                // (Its size is the section's, as the linker knew it: for
+                // the base relocations, link.exe's is more than the
+                // table. It grows or shrinks as the section did.)
+                if let Some(k) = u16_at(records, body).and_then(|i| usize::from(i).checked_sub(1))
+                    && let (Some(h), Some(&old_size)) =
+                        (sections.headers.get(k), sections.old_sizes.get(k))
+                {
+                    let size = u32_at(h, 8).unwrap_or(0);
+                    let rva = u32_at(h, 12).unwrap_or(0);
+                    let cb = u32_at(records, body + 8).unwrap_or(0);
+                    put32(records, body + 4, rva);
+                    put32(
+                        records,
+                        body + 8,
+                        cb.wrapping_add(size).wrapping_sub(old_size),
+                    );
+                    moved += 1;
+                }
+            }
+            kind::S_COFFGROUP => {
+                // cb(4) characteristics(4) off(4) seg(2)
+                let (Some(size), Some(offset), Some(section)) = (
+                    u32_at(records, body),
+                    u32_at(records, body + 8),
+                    u16_at(records, body + 12),
+                ) else {
+                    at = end;
+                    continue;
+                };
+                if let (Some(rva), Some(start)) = (
+                    sections.old_rva(section, offset),
+                    sections.new_start(section),
+                ) {
+                    let (new, new_size) = map.range(rva, size);
+                    let (s2, o2) = sections.at(section, start, new);
+                    put32(records, body, new_size);
+                    put32(records, body + 8, o2);
+                    put16(records, body + 12, s2);
+                    moved += 1;
+                }
+            }
+            _ => {
+                for (offset, section) in fields {
+                    let (o, s) = (body + offset as usize, body + section as usize);
+                    if let Some(&(old, new)) = in_function.get(&u32::try_from(o).unwrap_or(0)) {
+                        let (Some(value), Some(sec)) = (u32_at(records, o), u16_at(records, s))
+                        else {
+                            continue;
+                        };
+                        if let (Some(rva), Some(start)) =
+                            (sections.old_rva(sec, value), sections.new_start(sec))
+                        {
+                            let (s2, o2) =
+                                sections.at(sec, start, rva.wrapping_sub(old).wrapping_add(new));
+                            put32(records, o, o2);
+                            put16(records, s, s2);
+                            moved += 1;
+                        }
+                    } else if move_address(records, o, s, sections, map) {
+                        moved += 1;
+                    }
+                }
+            }
+        }
+        at = end;
+    }
+    moved
+}
+
+/// A procedure in a module's symbols: its record's offset in them, and
+/// its code's old RVA and length.
+#[derive(Clone, Copy, Debug)]
+struct Procedure {
+    record: u32,
+    /// Its scope's end: the offset after its last record.
+    end: u32,
+    rva: u32,
+    len: u32,
+}
+
+fn is_procedure(kind: u16) -> bool {
+    matches!(
+        kind,
+        kind::S_GPROC32
+            | kind::S_LPROC32
+            | kind::S_GPROC32_ID
+            | kind::S_LPROC32_ID
+            | kind::S_LPROC32_DPC
+            | kind::S_LPROC32_DPC_ID
+    )
+}
+
+/// A module stream, rewritten.
+struct ModuleOut {
+    bytes: Option<Vec<u8>>,
+    symbols_len: u32,
+    c13_len: u32,
+    /// Old record offsets (in the stream) and new, for records that
+    /// moved within it: so that references to them follow.
+    record_moves: Vec<(u32, u32)>,
+    functions_rebuilt: usize,
+    blocks_widened: usize,
+    addresses: usize,
+}
+
+/// Module `index`'s stream (`data`: its symbols' size first, then its C11
+/// and C13 sizes), rewritten.
+fn module_stream(
+    index: usize,
+    data: &[u8],
+    sizes: (usize, usize, usize),
+    sections: &Sections,
+    map: &AddressMap,
+) -> Result<ModuleOut, RewriteError> {
+    let (symbols_len, c11_len, c13_len) = sizes;
+    let too_short = || RewriteError::Read("module stream", truncated());
+    if c11_len != 0 {
+        return Err(RewriteError::Unsupported("C11 line numbers"));
+    }
+    let symbols = data.get(4..symbols_len).ok_or_else(too_short)?;
+    let c13_start = symbols_len + c11_len;
+    let c13 = data
+        .get(c13_start..c13_start + c13_len)
+        .ok_or_else(too_short)?;
+    let rest = &data[c13_start + c13_len..];
+
+    // The procedures, and the ones whose code moved in pieces.
+    let mut procedures: Vec<Procedure> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut depth = 0usize;
+    for r in SymbolIter::new(symbols, 0) {
+        let end = r.offset + 4 + u32::try_from(r.data.len()).unwrap_or(0);
+        if is_procedure(r.kind) && depth == 0 {
+            let (Some(len), Some(offset), Some(section)) =
+                (u32_at(r.data, 12), u32_at(r.data, 28), u16_at(r.data, 32))
+            else {
+                continue;
+            };
+            if let Some(rva) = sections.old_rva(section, offset) {
+                procedures.push(Procedure {
+                    record: r.offset,
+                    end,
+                    rva,
+                    len,
+                });
+                open.push(procedures.len() - 1);
+            }
+        }
+        if kind::opens_scope(r.kind) {
+            depth += 1;
+        } else if matches!(
+            r.kind,
+            kind::S_END | kind::S_PROC_ID_END | kind::S_INLINESITE_END
+        ) {
+            depth = depth.saturating_sub(1);
+            if depth == 0
+                && let Some(p) = open.pop()
+            {
+                procedures[p].end = end;
+            }
+        }
+    }
+    let mut maps: Vec<(usize, u32, CodeMap)> = Vec::new();
+    let mut new_starts: Vec<u32> = Vec::with_capacity(procedures.len());
+    for (k, p) in procedures.iter().enumerate() {
+        let moved = map
+            .function(p.rva, p.len)
+            .map_err(|error| RewriteError::Code {
+                module: index,
+                rva: p.rva,
+                error,
+            })?;
+        new_starts.push(moved.new);
+        if let Some(m) = moved.map {
+            maps.push((k, p.record, m));
+        }
+    }
+
+    let mut out = ModuleOut {
+        bytes: None,
+        symbols_len: u32::try_from(symbols_len).map_err(|_| RewriteError::TooLarge)?,
+        c13_len: u32::try_from(c13_len).map_err(|_| RewriteError::TooLarge)?,
+        record_moves: Vec::new(),
+        functions_rebuilt: maps.len(),
+        blocks_widened: 0,
+        addresses: 0,
+    };
+
+    // The symbols: rebuilt where code moved in pieces, then every address
+    // moved.
+    let mut in_function: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut new_symbols = if maps.is_empty() {
+        symbols.to_vec()
+    } else {
+        // Each address field's offset part and its record, in the old
+        // records.
+        let mut address_of: HashMap<u32, (u32, u32)> = HashMap::new(); // offset place -> (section place, record)
+        for r in SymbolIter::new(symbols, 0) {
+            let _ = symbol_refs::fields(r.kind, r.data, |f| {
+                if let Field::Address { offset, section } = f {
+                    address_of.insert(r.offset + 4 + offset, (r.offset + 4 + section, r.offset));
+                }
+            });
+        }
+        // Which procedure a record is in.
+        let procedure_of = |record: u32| -> Option<usize> {
+            let k = procedures.partition_point(|p| p.record <= record);
+            let k = k.checked_sub(1)?;
+            (record < procedures[k].end).then_some(k)
+        };
+        let in_code = |at: u32| -> Option<usize> {
+            let &(section_at, record) = address_of.get(&at)?;
+            let k = procedure_of(record)?;
+            let p = &procedures[k];
+            let value = u32_at(symbols, at as usize)?;
+            let section = u16_at(symbols, section_at as usize)?;
+            let rva = sections.old_rva(section, value)?;
+            (p.rva <= rva && rva < p.rva + p.len).then_some(k)
+        };
+        // The inlinees' files, from the module's inlinee lines.
+        let mut inlinee_files: HashMap<u32, u32> = HashMap::new();
+        for s in c13::subsections(c13).unwrap_or_default() {
+            if s.kind == subsection::DEBUG_S_INLINEELINES
+                && let Ok(lines) = c13::InlineeLines::parse(s.data)
+            {
+                for e in lines.entries {
+                    inlinee_files.entry(e.inlinee).or_insert(e.file);
+                }
+            }
+        }
+        let moved: Vec<MovedFunction<'_>> = maps
+            .iter()
+            .map(|(_, record, m)| MovedFunction {
+                procedure: *record,
+                lines: None,
+                map: m,
+            })
+            .collect();
+        let rebuilt = rebuild_symbols(
+            symbols,
+            4,
+            4,
+            &moved,
+            |at| in_code(at).is_some(),
+            |inlinee| inlinee_files.get(&inlinee).copied(),
+        )
+        .map_err(|error| RewriteError::Function {
+            module: index,
+            error,
+        })?;
+        out.blocks_widened = rebuilt.widenings.len();
+        // An address in its function's code moves with the function: the
+        // rebuilt value is its new offset from the old start.
+        for &FieldMove { old, new } in &rebuilt.field_moves {
+            if let Some(k) = in_code(old) {
+                in_function.insert(new, (procedures[k].rva, new_starts[k]));
+            }
+        }
+        // Each record that holds an address, where it went (for the
+        // globals' references to it).
+        let mut field_new: HashMap<u32, u32> = HashMap::new();
+        for m in &rebuilt.field_moves {
+            field_new.entry(m.old).or_insert(m.new);
+        }
+        let mut firsts: Vec<(u32, u32)> = Vec::new(); // (record, its first address's offset place)
+        for (&at, &(_, record)) in &address_of {
+            firsts.push((record, at));
+        }
+        firsts.sort_unstable();
+        firsts.dedup_by_key(|f| f.0);
+        for (record, at) in firsts {
+            if let Some(&new) = field_new.get(&at) {
+                let shift = at - record;
+                if new - shift != record {
+                    // (Offsets in the stream: the records start at 4.)
+                    out.record_moves.push((record + 4, new - shift + 4));
+                }
+            }
+        }
+        rebuilt.bytes
+    };
+    out.addresses += move_records(&mut new_symbols, sections, map, &in_function);
+
+    // The C13 subsections: lines rebuilt or moved, every other address
+    // moved.
+    let subsections = c13::subsections(c13)
+        .map_err(|_| RewriteError::Read("module stream's C13 lines", truncated()))?;
+    let mut new_c13 = Vec::with_capacity(c13.len());
+    for s in &subsections {
+        let mut data = s.data.to_vec();
+        if s.kind == subsection::DEBUG_S_LINES {
+            let lines = Lines::parse(s.data)
+                .map_err(|_| RewriteError::Read("module stream's lines", truncated()))?;
+            let Some(rva) = sections.old_rva(lines.segment, lines.offset) else {
+                c13::push_subsection(&mut new_c13, s.kind, &data);
+                continue;
+            };
+            let moved = map
+                .function(rva, lines.code_size)
+                .map_err(|error| RewriteError::Code {
+                    module: index,
+                    rva,
+                    error,
+                })?;
+            let mut new_lines = match &moved.map {
+                Some(m) => rebuild_lines(&lines, m).map_err(|error| RewriteError::Function {
+                    module: index,
+                    error,
+                })?,
+                None => lines.clone(),
+            };
+            let new_end = match &moved.map {
+                Some(m) => moved.new + m.new_len(),
+                None => map.end(rva.saturating_add(lines.code_size)),
+            };
+            let start = sections.new_start(lines.segment).unwrap_or(0);
+            let (s2, o2) = sections.at(lines.segment, start, moved.new);
+            new_lines.segment = s2;
+            new_lines.offset = o2;
+            new_lines.code_size = new_end.saturating_sub(moved.new);
+            data.clear();
+            new_lines.write(&mut data);
+            out.addresses += 1;
+        } else {
+            let mut places: Vec<(Option<usize>, usize)> = Vec::new();
+            let _ = c13::fields(s.kind, s.data, |f| match f {
+                Field::Address { offset, section } => {
+                    places.push((Some(section as usize), offset as usize));
+                }
+                Field::Rva(o) => places.push((None, o as usize)),
+                _ => {}
+            });
+            for (section, offset) in places {
+                match section {
+                    Some(section) => {
+                        if move_address(&mut data, offset, section, sections, map) {
+                            out.addresses += 1;
+                        }
+                    }
+                    None => {
+                        if let Some(rva) = u32_at(&data, offset) {
+                            put32(&mut data, offset, map.point(rva));
+                            out.addresses += 1;
+                        }
+                    }
+                }
+            }
+        }
+        c13::push_subsection(&mut new_c13, s.kind, &data);
+    }
+
+    let mut bytes = Vec::with_capacity(data.len() + new_symbols.len() - symbols.len());
+    bytes.extend_from_slice(&data[..4]);
+    bytes.extend_from_slice(&new_symbols);
+    bytes.extend_from_slice(&new_c13);
+    bytes.extend_from_slice(rest);
+    out.symbols_len = u32::try_from(4 + new_symbols.len()).map_err(|_| RewriteError::TooLarge)?;
+    out.c13_len = u32::try_from(new_c13.len()).map_err(|_| RewriteError::TooLarge)?;
+    if bytes != data {
+        out.bytes = Some(bytes);
+    }
+    Ok(out)
+}
+
+fn truncated() -> turbonop_core::Error {
+    turbonop_core::Error::new(turbonop_core::ErrorKind::Truncated, 0, "a stream")
+}
+
+/// The DBI header's fields' places.
+mod dbi_header {
+    pub const AGE: usize = 8;
+    pub const MODULE_INFO_SIZE: usize = 24;
+    pub const CONTRIBUTIONS_SIZE: usize = 28;
+    pub const SECTION_MAP_SIZE: usize = 32;
+    pub const SOURCE_INFO_SIZE: usize = 36;
+    pub const TYPE_SERVER_MAP_SIZE: usize = 40;
+    pub const DEBUG_HEADER_SIZE: usize = 48;
+    pub const EC_SIZE: usize = 52;
+    pub const SIZE: usize = 64;
+}
+
+/// A section contribution (its first 28 bytes) moved in place.
+fn move_contribution(c: &mut [u8], sections: &Sections, map: &AddressMap) {
+    let (Some(section), Some(offset), Some(size)) = (u16_at(c, 0), u32_at(c, 4), u32_at(c, 8))
+    else {
+        return;
+    };
+    let (Some(rva), Some(start)) = (
+        sections.old_rva(section, offset),
+        sections.new_start(section),
+    ) else {
+        return;
+    };
+    let (new, new_size) = map.range(rva, size);
+    let (s2, o2) = sections.at(section, start, new);
+    put16(c, 0, s2);
+    put32(c, 4, o2);
+    put32(c, 8, new_size);
+}
+
+/// The DBI stream, rewritten: the age, each module's contribution and
+/// stream sizes, the section contributions, and the section map; and the
+/// FIXUP stream's number, if it is new.
+fn dbi_stream(
+    old: &[u8],
+    modules: &[ModuleOut],
+    sections: &Sections,
+    map: &AddressMap,
+    age: u32,
+    fixup_stream: Option<u16>,
+) -> Result<Vec<u8>, RewriteError> {
+    let bad = || RewriteError::Read("DBI stream", truncated());
+    let mut out = old.to_vec();
+    if out.len() < dbi_header::SIZE {
+        return Err(bad());
+    }
+    put32(&mut out, dbi_header::AGE, age);
+    let size = |at: usize| -> Result<usize, RewriteError> {
+        usize::try_from(u32_at(old, at).ok_or_else(bad)?).map_err(|_| bad())
+    };
+    let module_info = size(dbi_header::MODULE_INFO_SIZE)?;
+    let contributions = size(dbi_header::CONTRIBUTIONS_SIZE)?;
+    let section_map = size(dbi_header::SECTION_MAP_SIZE)?;
+    let module_start = dbi_header::SIZE;
+    let contributions_start = module_start + module_info;
+    let section_map_start = contributions_start + contributions;
+    let after_map = section_map_start + section_map;
+    if after_map > old.len() {
+        return Err(bad());
+    }
+
+    // Each module: its contribution, and its stream's sizes.
+    let mut at = module_start;
+    let mut index = 0;
+    while at + 64 <= contributions_start {
+        move_contribution(&mut out[at + 4..at + 32], sections, map);
+        if let Some(m) = modules.get(index) {
+            put32(&mut out, at + 36, m.symbols_len);
+            put32(&mut out, at + 44, m.c13_len);
+        }
+        // (Its two names, then padding to 4.)
+        let mut end = at + 64;
+        for _ in 0..2 {
+            let n = old[end..contributions_start]
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or_else(bad)?;
+            end += n + 1;
+        }
+        at = (end + 3) & !3;
+        index += 1;
+    }
+
+    // The section contributions, moved, and sorted again (stably).
+    if contributions >= 4 {
+        let stride = match u32_at(old, contributions_start) {
+            Some(v) if v == 0xEFFE_0000 + 19_970_605 => 28,
+            Some(v) if v == 0xEFFE_0000 + 20_140_516 => 32,
+            _ => 0,
+        };
+        if stride == 0 {
+            return Err(RewriteError::Unsupported(
+                "a section contribution version other than V60 and V2",
+            ));
+        }
+        let entries = &mut out[contributions_start + 4..section_map_start];
+        let whole = entries.len() / stride * stride;
+        let mut moved: Vec<Vec<u8>> = entries[..whole]
+            .chunks(stride)
+            .map(|c| {
+                let mut c = c.to_vec();
+                move_contribution(&mut c, sections, map);
+                c
+            })
+            .collect();
+        moved.sort_by_key(|c| (u16_at(c, 0), u32_at(c, 4)));
+        for (slot, c) in entries[..whole].chunks_mut(stride).zip(&moved) {
+            slot.copy_from_slice(c);
+        }
+    }
+
+    // The section map: each section's length.
+    if section_map >= 4 {
+        let count = usize::from(u16_at(old, section_map_start).unwrap_or(0));
+        for i in 0..count {
+            let e = section_map_start + 4 + 20 * i;
+            if e + 20 > after_map {
+                break;
+            }
+            let frame = u16_at(old, e + 6).unwrap_or(0);
+            let length = u32_at(old, e + 16).unwrap_or(0);
+            if let Some(h) = usize::from(frame)
+                .checked_sub(1)
+                .and_then(|k| sections.headers.get(k))
+                && length != u32::MAX
+            {
+                put32(&mut out, e + 16, u32_at(h, 8).unwrap_or(length));
+            }
+        }
+    }
+
+    // The FIXUP stream's number, if it is new.
+    if let Some(stream) = fixup_stream {
+        let debug_header = size(dbi_header::DEBUG_HEADER_SIZE)?;
+        let start = after_map
+            + size(dbi_header::SOURCE_INFO_SIZE)?
+            + size(dbi_header::TYPE_SERVER_MAP_SIZE)?
+            + size(dbi_header::EC_SIZE)?;
+        let slot = start + 2 * dbg_stream::FIXUP;
+        if slot + 2 > start + debug_header {
+            return Err(RewriteError::Unsupported(
+                "an optional debug header too short for a FIXUP stream",
+            ));
+        }
+        put16(&mut out, slot, stream);
+    }
+    Ok(out)
+}
+
+/// The FPO (16 bytes each) or frame data (32) records `data`, each start
+/// (its first word, an RVA) moved, sorted again by it.
+fn frames(data: &[u8], stride: usize, map: &AddressMap) -> Vec<u8> {
+    let whole = data.len() / stride * stride;
+    let mut records: Vec<Vec<u8>> = data[..whole]
+        .chunks(stride)
+        .map(|r| {
+            let mut r = r.to_vec();
+            if let Some(rva) = u32_at(&r, 0) {
+                put32(&mut r, 0, map.point(rva));
+            }
+            r
+        })
+        .collect();
+    records.sort_by_key(|r| u32_at(r, 0));
+    let mut out = records.concat();
+    out.extend_from_slice(&data[whole..]);
+    out
+}
+
+/// The publics stream with its address map sorted again by the records'
+/// new addresses (`records`: the new symbol records), stably.
+fn publics_stream(old: &[u8], records: &[u8]) -> Result<Vec<u8>, RewriteError> {
+    let bad = || RewriteError::Read("publics stream", truncated());
+    let hash = u32_at(old, 0).ok_or_else(bad)? as usize;
+    let map_size = u32_at(old, 4).ok_or_else(bad)? as usize;
+    if u32_at(old, 8).ok_or_else(bad)? != 0 {
+        return Err(RewriteError::Unsupported(
+            "incremental linking's thunks in the publics",
+        ));
+    }
+    let start = 28usize.checked_add(hash).ok_or_else(bad)?;
+    let end = start.checked_add(map_size).ok_or_else(bad)?;
+    let mut out = old.to_vec();
+    let entries = out.get_mut(start..end).ok_or_else(bad)?;
+    let key = |offset: u32| -> (u16, u32) {
+        let o = offset as usize;
+        // S_PUB32: flags(4) off(4) seg(2), after the length and kind.
+        (
+            u16_at(records, o + 12).unwrap_or(u16::MAX),
+            u32_at(records, o + 8).unwrap_or(u32::MAX),
+        )
+    };
+    let mut offsets: Vec<u32> = entries
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    offsets.sort_by_key(|&o| key(o));
+    for (slot, o) in entries.chunks_exact_mut(4).zip(offsets) {
+        slot.copy_from_slice(&o.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// The symbol records (`records`), every address moved, and references to
+/// module records that moved in their streams following them
+/// (`record_moves`, by module index).
+fn symbol_records(
+    records: &[u8],
+    sections: &Sections,
+    map: &AddressMap,
+    record_moves: &[Vec<(u32, u32)>],
+) -> (Vec<u8>, usize) {
+    let mut out = records.to_vec();
+    let moved = move_records(&mut out, sections, map, &HashMap::new());
+    if record_moves.iter().any(|m| !m.is_empty()) {
+        let mut at = 0usize;
+        while at + 4 <= out.len() {
+            let len = usize::from(u16_at(&out, at).unwrap_or(0));
+            let kind = u16_at(&out, at + 2).unwrap_or(0);
+            if len < 2 {
+                break;
+            }
+            if matches!(
+                kind,
+                kind::S_PROCREF | kind::S_LPROCREF | kind::S_DATAREF | kind::S_ANNOTATIONREF
+            ) {
+                // sumName(4) ibSym(4) imod(2)
+                let module = u16_at(&out, at + 12).and_then(|m| usize::from(m).checked_sub(1));
+                if let (Some(moves), Some(offset)) = (
+                    module.and_then(|m| record_moves.get(m)),
+                    u32_at(&out, at + 8),
+                ) && let Ok(k) = moves.binary_search_by_key(&offset, |m| m.0)
+                {
+                    put32(&mut out, at + 8, moves[k].1);
+                }
+            }
+            at += 2 + len;
+        }
+    }
+    (out, moved)
+}
+
+/// `old` (a PDB file's bytes), rewritten for its image moved as `image`
+/// says (see the module's documentation), on every core.
+///
+/// # Errors
+///
+/// [`RewriteError`]: the PDB doesn't read, holds what a rewrite doesn't
+/// handle (OMAP, C11 lines, incremental thunks), names other sections than
+/// the new headers, or a function's code moved as code can't (its entry
+/// not first, or in stretches that change length).
+#[allow(clippy::too_many_lines)]
+pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteError> {
+    let read = |what: &'static str| move |e| RewriteError::Read(what, e);
+    let pdb = turbonop_pdb::Pdb::parse(old).map_err(read("MSF"))?;
+    let msf = pdb.msf();
+    let dbi = pdb.dbi().map_err(read("DBI stream"))?;
+    for (slot, what) in [
+        (dbg_stream::OMAP_TO_SRC, "OMAP"),
+        (dbg_stream::OMAP_FROM_SRC, "OMAP"),
+        (
+            dbg_stream::SECTION_HEADERS_ORIG,
+            "its image's original sections (OMAP)",
+        ),
+        (dbg_stream::PDATA, "a copy of its image's .pdata"),
+        (dbg_stream::XDATA, "a copy of its image's .xdata"),
+        (dbg_stream::EXCEPTION, "an exception data stream"),
+    ] {
+        if dbi.debug_stream(slot).is_some() {
+            return Err(RewriteError::Unsupported(what));
+        }
+    }
+
+    // The sections, old and new.
+    let old_sections = pdb.sections().map_err(read("section headers"))?;
+    let (headers, rest) = image.section_headers.as_chunks::<40>();
+    if !rest.is_empty() || headers.len() != old_sections.len() || headers.is_empty() {
+        return Err(RewriteError::Sections);
+    }
+    let sections = Sections {
+        old: old_sections.iter().map(|s| s.0).collect(),
+        old_sizes: old_sections.iter().map(|s| s.1).collect(),
+        new: headers.iter().map(|h| u32_at(h, 12).unwrap_or(0)).collect(),
+        headers: headers.to_vec(),
+    };
+    let map = image.map;
+
+    // The modules' streams, in parallel; then the symbol records, the
+    // publics, and the DBI.
+    let modules = dbi.modules();
+    let rewritten =
+        turbonop_par::map_balanced(modules, 4, |m| -> Result<ModuleOut, RewriteError> {
+            let h = m.header;
+            let sizes = (
+                h.sym_byte_size.get() as usize,
+                h.c11_byte_size.get() as usize,
+                h.c13_byte_size.get() as usize,
+            );
+            let Some(stream) = m.stream() else {
+                return Ok(ModuleOut {
+                    bytes: None,
+                    symbols_len: h.sym_byte_size.get(),
+                    c13_len: h.c13_byte_size.get(),
+                    record_moves: Vec::new(),
+                    functions_rebuilt: 0,
+                    blocks_widened: 0,
+                    addresses: 0,
+                });
+            };
+            let data = msf.stream(stream).map_err(read("module stream"))?;
+            module_stream(m.index, &data, sizes, &sections, map)
+        });
+    let modules_out: Vec<ModuleOut> = rewritten.into_iter().collect::<Result<_, _>>()?;
+    let record_moves: Vec<Vec<(u32, u32)>> = modules_out
+        .iter()
+        .map(|m| {
+            let mut v = m.record_moves.clone();
+            v.sort_unstable();
+            v
+        })
+        .collect();
+    let (records, record_addresses) =
+        symbol_records(pdb.symbol_records(), &sections, map, &record_moves);
+    let publics_index = dbi.publics_stream();
+    let publics = if publics_index == u32::from(SN_NIL) {
+        None
+    } else {
+        let old_publics = msf.stream(publics_index).map_err(read("publics stream"))?;
+        Some(publics_stream(&old_publics, &records)?)
+    };
+    let fixup_old = dbi.debug_stream(dbg_stream::FIXUP);
+    let stream_count = u32::try_from(msf.stream_count()).map_err(|_| RewriteError::TooLarge)?;
+    let fixup_new = match (image.fixups, fixup_old) {
+        (Some(_), None) => Some(u16::try_from(stream_count).map_err(|_| RewriteError::TooLarge)?),
+        _ => None,
+    };
+    let old_dbi = msf
+        .stream(turbonop_pdb::stream::DBI)
+        .map_err(read("DBI stream"))?;
+    let new_dbi = dbi_stream(&old_dbi, &modules_out, &sections, map, image.age, fixup_new)?;
+
+    // The other streams with addresses.
+    let mut info = msf
+        .stream(turbonop_pdb::stream::INFO)
+        .map_err(read("info stream"))?
+        .into_owned();
+    if info.len() < 28 {
+        return Err(RewriteError::Read("info stream", truncated()));
+    }
+    put32(&mut info, 8, image.age);
+    info[12..28].copy_from_slice(&image.guid);
+    let header_block = pdb
+        .info()
+        .named_stream("/src/headerblock")
+        .map(|s| -> Result<(u32, Vec<u8>), RewriteError> {
+            let mut b = msf
+                .stream(s)
+                .map_err(read("/src/headerblock"))?
+                .into_owned();
+            put32(&mut b, 16, image.age);
+            Ok((s, b))
+        })
+        .transpose()?;
+    let fixup_bytes = image.fixups.map(fixup_stream);
+    let section_header_stream = dbi.debug_stream(dbg_stream::SECTION_HEADERS);
+    let mut frame_streams: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (slot, stride) in [(dbg_stream::FPO, 16), (dbg_stream::NEW_FPO, 32)] {
+        if let Some(s) = dbi.debug_stream(slot) {
+            let data = msf.stream(s).map_err(read("FPO or frame data"))?;
+            frame_streams.push((s, frames(&data, stride, map)));
+        }
+    }
+
+    // Which streams changed.
+    let mut changed: HashMap<u32, &[u8]> = HashMap::new();
+    let module_streams: Vec<(u32, &Vec<u8>)> = modules
+        .iter()
+        .zip(&modules_out)
+        .filter_map(|(m, o)| Some((m.stream()?, o.bytes.as_ref()?)))
+        .collect();
+    for (s, b) in &module_streams {
+        changed.insert(*s, b);
+    }
+    changed.insert(turbonop_pdb::stream::DBI, &new_dbi);
+    changed.insert(turbonop_pdb::stream::INFO, &info);
+    changed.insert(dbi.symbol_records_stream(), &records);
+    if let Some(p) = &publics {
+        changed.insert(publics_index, p);
+    }
+    if let Some((s, b)) = &header_block {
+        changed.insert(*s, b);
+    }
+    if let Some(s) = section_header_stream {
+        changed.insert(s, image.section_headers);
+    }
+    if let (Some(s), Some(b)) = (fixup_old, &fixup_bytes) {
+        changed.insert(s, b);
+    }
+    for (s, b) in &frame_streams {
+        changed.insert(*s, b);
+    }
+    let mut streams: Vec<NewStream<'_>> = Vec::with_capacity(stream_count as usize + 1);
+    let (mut written, mut kept) = (0, 0);
+    for i in 0..stream_count {
+        let same = |b: &[u8]| msf.stream(i).is_ok_and(|old| *old == *b);
+        match changed.get(&i) {
+            Some(b) if !same(b) => {
+                streams.push(NewStream::Replace {
+                    old: i,
+                    pieces: vec![b],
+                });
+                written += 1;
+            }
+            _ => {
+                streams.push(NewStream::Keep(i));
+                kept += 1;
+            }
+        }
+    }
+    if let (Some(_), Some(b)) = (fixup_new, &fixup_bytes) {
+        streams.push(NewStream::Fresh(vec![b]));
+        written += 1;
+    }
+    let update = Update::new(old, &streams).map_err(RewriteError::Update)?;
+    let len = usize::try_from(update.len()).map_err(|_| RewriteError::TooLarge)?;
+    let writes = update.writes();
+    let mut pdb_out = Vec::with_capacity(len);
+    pdb_out.extend_from_slice(&old[..old.len().min(len)]);
+    pdb_out.resize(len, 0);
+    for w in writes {
+        let at = usize::try_from(w.offset).map_err(|_| RewriteError::TooLarge)?;
+        if let Some(slot) = pdb_out.get_mut(at..at + w.bytes.len()) {
+            slot.copy_from_slice(&w.bytes);
+        }
+    }
+    Ok(Rewritten {
+        pdb: pdb_out,
+        streams_written: written,
+        streams_kept: kept,
+        functions_rebuilt: modules_out.iter().map(|m| m.functions_rebuilt).sum(),
+        blocks_widened: modules_out.iter().map(|m| m.blocks_widened).sum(),
+        addresses: modules_out.iter().map(|m| m.addresses).sum::<usize>() + record_addresses,
+    })
+}

@@ -35,11 +35,15 @@
 
 mod debug;
 mod lower;
+mod pdb;
 mod raise;
 mod value;
 
 pub use debug::{Contribution, Debug, DebugSymbol, DebugSymbolKind};
-pub use lower::{Lowered, lower};
+pub use lower::{LabelPlace, Lowered, Relocation, SortedPiece, lower};
+pub use pdb::{
+    FixupCounts, FixupError, PdbError, WithPdb, address_map, fixups, identify, with_pdb,
+};
 pub use raise::raise;
 
 use alloc::borrow::Cow;

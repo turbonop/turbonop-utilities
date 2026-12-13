@@ -1499,13 +1499,16 @@ fn key_hash(class: u16, key: &[u8]) -> u64 {
         .fold(u64::from(class) ^ 0x9E37_79B9_7F4A_7C15, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
         });
-    // (Mixed: the table reads its top bits, the parts its low.)
+    // (Mixed: a table reads its low bits (its buckets) and its top seven
+    // (their tags), the parts bits from the middle.)
     (h ^ (h >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (h >> 32)
 }
 
 /// The part of the [`Definitions`] a tag key (by its [`key_hash`]) is in.
 fn definition_shard(hash: u64) -> usize {
-    usize::try_from(hash % DEFINITION_SHARDS as u64).unwrap_or(0)
+    // (Not by its low bits: those are the part's table's buckets, which
+    // would then be one in DEFINITION_SHARDS.)
+    usize::try_from((hash >> 32) % DEFINITION_SHARDS as u64).unwrap_or(0)
 }
 
 /// Merges `sources`' records. `roots` gives what the image refers to (the

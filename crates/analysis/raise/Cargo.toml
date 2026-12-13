@@ -20,6 +20,7 @@ turbonop-arm64.workspace = true
 turbonop-codeview.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-pdb.workspace = true
+turbonop-pdb-write.workspace = true
 turbonop-par.workspace = true
 
 # (No unit tests: their build of the crate would be wasted. The workspace's
@@ -34,3 +35,6 @@ workspace = true
 turbonop-global-alloc.workspace = true
 turbonop-archive.workspace = true
 turbonop-mmap.workspace = true
+turbonop-codeview.workspace = true
+turbonop-symbolize.workspace = true
+turbonop-verify.workspace = true

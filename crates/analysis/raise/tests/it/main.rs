@@ -8,4 +8,5 @@ mod function;
 mod metadata;
 mod pe;
 mod relocation;
+mod rewrite;
 mod spread;

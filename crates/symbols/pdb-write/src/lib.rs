@@ -18,6 +18,7 @@ pub mod ghash;
 pub mod gsi;
 pub mod merge;
 pub mod module;
+pub mod moved;
 pub mod msf;
 pub mod streams;
 

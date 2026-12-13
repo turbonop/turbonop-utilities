@@ -15,7 +15,7 @@
 //! - The entry point and every data directory but the base relocations'
 //!   moved with what they point at.
 //!
-//! (The PDB isn't rewritten for the moved image: that is 8.6.3.)
+//! (tests/it/rewrite.rs rewrites the PDB for the moved image: 8.6.3.)
 
 use std::borrow::Cow;
 

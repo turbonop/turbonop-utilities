@@ -3704,7 +3704,7 @@ pub fn resolve_with(
         // it), LNK2001 if not; about the file that refers to it, or
         // the link (an /INCLUDE, the entry point).
         // (Never with `/GL` objects whose code wasn't generated.)
-        let by = Some(g.referenced_by).filter(|_| l.stand_ins.is_empty());
+        let by = l.stand_ins.is_empty().then_some(g.referenced_by);
         let (code, message) = match by.and_then(|by| referring_function(&l, by, i)) {
             Some(f) => (
                 2019,

@@ -378,6 +378,7 @@ dependencies = [
  "turbonop-hash",
  "turbonop-image",
  "turbonop-isa",
+ "turbonop-java",
  "turbonop-linkerlog",
  "turbonop-linkmap",
  "turbonop-llvm-ir",
@@ -397,6 +398,7 @@ dependencies = [
  "turbonop-wasm",
  "turbonop-x86",
  "turbonop-xref",
+ "turbonop-zip",
 ]
 
 [[package]]
@@ -1284,6 +1286,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-isa",
  "turbonop-isa-code",
+ "turbonop-java",
  "turbonop-linker",
  "turbonop-linkerlog",
  "turbonop-linkmap",
@@ -1313,6 +1316,7 @@ dependencies = [
  "turbonop-wasm",
  "turbonop-wasm-isa",
  "turbonop-x86",
+ "turbonop-zip",
 ]
 
 [[package]]
@@ -1397,6 +1401,16 @@ dependencies = [
  "turbonop-wasm",
  "turbonop-wasm-isa",
  "turbonop-x86",
+]
+
+[[package]]
+name = "turbonop-java"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-par",
+ "turbonop-zip",
 ]
 
 [[package]]
@@ -2023,6 +2037,16 @@ dependencies = [
  "turbonop-powerpc",
  "turbonop-riscv",
  "turbonop-x86",
+]
+
+[[package]]
+name = "turbonop-zip"
+version = "0.0.7"
+dependencies = [
+ "miniz_oxide",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-par",
 ]
 
 [[package]]

@@ -88,6 +88,8 @@ Without it, mutation is blind (but much faster per input).
 | `link` | turbonop-link: the object or library linked twice, plain and with debug information, a map and `/GUARD:CF` (`/FORCE`, so that undefined symbols don't end it); `/GL` objects aren't (the back end is Microsoft's) |
 | `link-options` | turbonop-link's command line, response files' words and environment, read into its configuration; nothing is linked |
 | `bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
+| `java` | Java class files: the constant pool and its lookups, every attribute, descriptors and signatures, bytecode, javap's text; `info` |
+| `zip` | ZIP archives and JARs: entries, extra fields, data descriptors, inflated data, manifests, multi-release layout, every class; `info` |
 | `clr` | .NET assemblies and portable PDBs: every table, heap, name, signature, method body and its IL, custom attribute, resource, and PDB record; `info` |
 | `pdb` | `pdb -all`, `types`, and every `DebugInfo` query: symbols, lines, inline sites, annotations, classes, variables, layouts, values |
 | `etl` | the ETL reader: buffers, records, extended data, LZ77 decompression, the timestamp merge |

@@ -11,11 +11,14 @@ repository.workspace = true
 [dependencies]
 turbonop-core.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
 turbonop-image.workspace = true
 turbonop-macho.workspace = true
+turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true
 turbonop-mmap.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-pe-image.workspace = true
 
 [lints]
 workspace = true

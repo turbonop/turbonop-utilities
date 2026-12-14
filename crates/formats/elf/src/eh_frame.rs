@@ -10,7 +10,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use turbonop_core::Endian;
+use turbonop_core::{Endian, leb128};
 
 use crate::{Class, read_u16, read_u32, read_u64};
 
@@ -54,36 +54,11 @@ impl Cursor<'_> {
     }
 
     fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= u64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
+        leb128::read_unsigned(self.data, &mut self.pos).ok()
     }
 
     fn sleb(&mut self) -> Option<i64> {
-        let mut v = 0i64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= i64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                if shift < 64 && b & 0x40 != 0 {
-                    v |= -1i64 << shift;
-                }
-                return Some(v);
-            }
-        }
+        leb128::read_signed(self.data, &mut self.pos).ok()
     }
 
     fn cstr(&mut self) -> Option<&[u8]> {

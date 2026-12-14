@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use turbonop_pe::ltcg::*;
+use turbonop_coff_object::ltcg::*;
 fn main() {
     let mut bad = 0;
     let mut n = 0;

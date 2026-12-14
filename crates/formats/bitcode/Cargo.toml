@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-bitcode"
-description = "LLVM bitcode: the bitstream container (any bitstream: IR, serialized diagnostics, remarks), and LLVM IR modules (types, globals, functions and their instructions, constants, metadata and debug information, the LTO symbol table), embedded in objects and archives too"
+description = "LLVM bitcode's container: any bitstream (IR, serialized diagnostics, remarks), read, written, and dumped as llvm-bcanalyzer dumps it; LLVM's record codes; the identification, string, and LTO symbol tables; bitcode as an object on turbonop-object's view (the IR is turbonop-llvm-ir's)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,12 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-core.workspace = true
-turbonop-par.workspace = true
-turbonop-elf.workspace = true
-turbonop-macho.workspace = true
-turbonop-coff.workspace = true
-turbonop-wasm.workspace = true
-turbonop-archive.workspace = true
+turbonop-object.workspace = true
 
 [lints]
 workspace = true

@@ -12,6 +12,8 @@
 //! storing offsets instead would save.
 
 use rustc_hash::FxHashMap;
+use turbonop_elf::{Machine, SectionType, section_index};
+use turbonop_image::ImageView;
 
 /// One relocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,18 +81,19 @@ impl Relocations {
 }
 
 /// An image's relocations (none for an object, or a format without them).
-pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
+pub fn relocations(image: &turbonop_image::AnyImage<'_>) -> Relocations {
     let slots: FxHashMap<u64, Option<u64>> = image
         .pointer_slots()
         .into_iter()
-        .map(|p| (p.addr, p.target))
+        .map(|p| (p.address, p.target))
         .collect();
     let mut out = if let Some(elf) = image.elf() {
-        elf_relocations(elf, &slots)
-    } else if let Some(pe) = image.pe() {
-        pe_relocations(pe, image.image_base(), &slots)
+        elf_relocations(elf, image.elf_image(), &slots)
+    } else if image.coff().is_some() {
+        // (An object's: none, as an image's without base relocations.)
+        pe_relocations(image.pe(), image.image_base(), &slots)
     } else if let Some(m) = image.macho() {
-        macho_relocations(m)
+        macho_relocations(m, image.macho_image())
     } else {
         Relocations::default()
     };
@@ -99,10 +102,10 @@ pub fn relocations(image: &turbonop_image::Image<'_>) -> Relocations {
 }
 
 fn elf_relocations(
-    elf: &turbonop_elf::ElfFile<'_>,
+    elf: &turbonop_elf::Elf<'_>,
+    image: Option<&turbonop_elf_image::ImageFile<'_>>,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
-    use turbonop_elf::consts::*;
     let word: u8 = if elf.class() == turbonop_elf::Class::Elf64 {
         8
     } else {
@@ -117,17 +120,17 @@ fn elf_relocations(
     }
     let machine = elf.header().machine;
     let relative = relative_type(machine);
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     let dynsym = sections
         .iter()
-        .find(|s| s.kind == SHT_DYNSYM)
-        .map(|s| elf.symbols(s))
+        .find(|s| s.kind == SectionType::DYNSYM)
+        .map(|s| elf.symbols_in(s))
         .unwrap_or_default();
     for s in sections.iter().filter(|s| s.is_alloc()) {
         let table = out.tables.len() as u32;
         let mut entries = 0u64;
-        if s.kind == SHT_RELA || s.kind == SHT_REL {
-            for r in elf.relocations(s) {
+        if s.kind == SectionType::RELA || s.kind == SectionType::REL {
+            for r in elf.relocations_in(s) {
                 let kind = turbonop_elf::relocation_name(machine, r.kind)
                     .unwrap_or_else(|| format!("type {}", r.kind));
                 let sym = (r.symbol != 0)
@@ -135,7 +138,7 @@ fn elf_relocations(
                     .flatten();
                 let is_relative = Some(r.kind) == relative || r.symbol == 0;
                 let target = slots.get(&r.offset).copied().flatten().or_else(|| {
-                    let s = sym.filter(|s| s.shndx != u32::from(SHN_UNDEF))?;
+                    let s = sym.filter(|s| s.shndx != section_index::UNDEF)?;
                     Some(s.value.wrapping_add_signed(r.addend.unwrap_or(0)))
                 });
                 out.list.push(Relocation {
@@ -150,8 +153,8 @@ fn elf_relocations(
                 });
                 entries += 1;
             }
-        } else if s.kind == SHT_RELR || s.kind == SHT_ANDROID_RELR {
-            for at in elf.relr(s) {
+        } else if s.kind == SectionType::RELR || s.kind == SectionType::ANDROID_RELR {
+            for at in image.map(|i| i.relr(s)).unwrap_or_default() {
                 out.list.push(Relocation {
                     addr: at,
                     kind: "RELR".into(),
@@ -174,29 +177,27 @@ fn elf_relocations(
     out
 }
 
-/// The relative relocation type of `machine`.
-fn relative_type(machine: u16) -> Option<u32> {
-    use turbonop_elf::consts::*;
+/// The relative relocation type of `machine` (those it is counted for).
+pub(crate) fn relative_type(machine: Machine) -> Option<u32> {
+    use turbonop_elf::relocation::*;
     Some(match machine {
-        EM_X86_64 | EM_386 => 8,
-        EM_AARCH64 => 1027,
-        EM_ARM => 23,
-        EM_RISCV => 3,
-        EM_PPC64 => 22,
+        Machine::X86_64 => x86_64::R_X86_64_RELATIVE,
+        Machine::I386 => i386::R_386_RELATIVE,
+        Machine::AARCH64 => aarch64::R_AARCH64_RELATIVE,
+        Machine::ARM => arm::R_ARM_RELATIVE,
+        Machine::RISCV => riscv::R_RISCV_RELATIVE,
+        Machine::PPC64 => ppc64::R_PPC64_RELATIVE,
         _ => return None,
     })
 }
 
 fn pe_relocations(
-    pe: &turbonop_pe::PeFile<'_>,
+    pe: Option<&turbonop_pe_image::ImageFile<'_>>,
     base: u64,
     slots: &FxHashMap<u64, Option<u64>>,
 ) -> Relocations {
-    use turbonop_pe::reloc::base_reloc as kind;
-    let word: u8 = if pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
+    use turbonop_pe_image::relocation::base_relocation_type as kind;
+    let word: u8 = if pe.is_some_and(|pe| pe.optional_header().is_64()) {
         8
     } else {
         4
@@ -207,9 +208,12 @@ fn pe_relocations(
     };
     // (The directory's bytes, padding and block headers among them.)
     let size = pe
-        .data_directory(turbonop_pe::consts::directory::BASERELOC)
+        .and_then(|pe| pe.data_directory(turbonop_pe_image::directory::BASERELOC))
         .map_or(0, |d| u64::from(d.size.get()));
-    for r in pe.base_relocs() {
+    for r in pe
+        .into_iter()
+        .flat_map(turbonop_pe_image::ImageFile::base_relocations)
+    {
         let name = match r.kind {
             // (Padding: in the table's bytes, not a relocation.)
             kind::ABSOLUTE => continue,
@@ -254,26 +258,32 @@ fn pe_relocations(
     out
 }
 
-fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
-    use turbonop_macho::FixupKind;
-    use turbonop_macho::consts::*;
+fn macho_relocations(
+    m: &turbonop_macho::MachO<'_>,
+    image: Option<&turbonop_macho_image::ImageFile<'_>>,
+) -> Relocations {
+    use turbonop_macho::LoadCommandType;
+    use turbonop_macho_image::FixupKind;
     let mut out = Relocations {
         word: if m.header().is64 { 8 } else { 4 },
         ..Relocations::default()
     };
-    if m.is_object() {
+    // (An object's relocations are the linker's.)
+    let Some(image) = image else {
         return out;
-    }
+    };
     // The tables: chained fixups' (one), or the opcodes' (rebases', and
     // binds' of every kind).
     let mut chained = None;
     let mut opcodes = None;
     for lc in m.load_commands() {
         match lc.cmd {
-            LC_DYLD_CHAINED_FIXUPS => chained = m.linkedit_data(&lc).map(|(_, size)| size),
-            LC_DYLD_INFO | LC_DYLD_INFO_ONLY => {
-                opcodes = m
-                    .dyld_info(&lc)
+            LoadCommandType::DYLD_CHAINED_FIXUPS => {
+                chained = m.linkedit_data(lc).map(|(_, size)| size);
+            }
+            LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
+                opcodes = image
+                    .dyld_info(lc)
                     .map(|i| (i.rebase.1, i.bind.1 + i.weak_bind.1 + i.lazy_bind.1));
             }
             _ => {}
@@ -303,7 +313,7 @@ fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
         }
         (None, None) => return out,
     };
-    for f in m.fixups() {
+    for f in image.fixups() {
         let (kind, table, target, symbol, relative) = match f.kind {
             FixupKind::Rebase { target } => ("rebase", rebases, Some(target), None, true),
             FixupKind::Bind { symbol, .. } => (
@@ -316,7 +326,7 @@ fn macho_relocations(m: &turbonop_macho::MachO<'_>) -> Relocations {
         };
         out.tables[table as usize].entries += 1;
         out.list.push(Relocation {
-            addr: f.addr,
+            addr: f.address,
             kind: kind.into(),
             table,
             target,
@@ -382,18 +392,18 @@ pub fn pointer_tables(
 }
 
 /// An image's own symbols, of any format (see
-/// [`turbonop_image::Image::symbols`]), as (start, end, name) by start,
+/// [`turbonop_image::AnyImage::symbols`]), as (start, end, name) by start,
 /// for where relocations are without debug information: each address's
 /// first name.
-pub fn image_symbols(image: &turbonop_image::Image<'_>) -> Vec<(u64, u64, String)> {
+pub fn image_symbols(image: &turbonop_image::AnyImage<'_>) -> Vec<(u64, u64, String)> {
     let mut out: Vec<(u64, u64, String)> = image
         .symbols()
         .into_iter()
         .filter_map(|s| {
             let size = s.size.filter(|&n| n > 0)?;
             Some((
-                s.addr,
-                s.addr + size,
+                s.address,
+                s.address + size,
                 String::from_utf8_lossy(s.name).into_owned(),
             ))
         })

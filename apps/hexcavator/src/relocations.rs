@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
 use turbonop_size::relocations::{
@@ -35,7 +36,7 @@ struct Args {
     json: bool,
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let mut a = Args {
         image: None,
         pdb: None,
@@ -64,7 +65,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let Some(image) = a.image.clone() else {
         return usage("no image given");
     };
-    match report(&image, &a) {
+    match report(&image, &a, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator relocations: {e}");
@@ -89,12 +90,13 @@ pub(crate) struct Summary {
     pub sections: Vec<(u64, u64, String)>,
 }
 
-fn report(path: &Path, a: &Args) -> Result<String, String> {
+fn report(path: &Path, a: &Args, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let show = |p: &Path| p.display().to_string();
     let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
-    let image = turbonop_image::Image::parse(&map).map_err(|e| format!("{}: {e}", show(path)))?;
+    let image = turbonop_image::AnyImage::parse_with(&map, slice)
+        .map_err(|e| format!("{}: {e}", show(path)))?;
     // The debug information's symbols, if any is found; else the image's.
-    let debug_symbols = match turbonop_program::Opened::open(path, a.pdb.as_deref()) {
+    let debug_symbols = match turbonop_program::Opened::open_with(path, a.pdb.as_deref(), slice) {
         Ok(opened) => {
             let program = opened.program()?;
             let syms = program.symbols()?;
@@ -106,7 +108,7 @@ fn report(path: &Path, a: &Args) -> Result<String, String> {
             v.sort_by_key(|s| s.0);
             // (And the debug file's symbol table, a stripped image's
             // statics among them.)
-            Some(merge_symbols(v, debug_file_symbols(&program.debug)))
+            Some(merge_symbols(v, debug_file_symbols(&program.debug, slice)))
         }
         Err(turbonop_program::Error::NoDebug { .. }) if a.pdb.is_none() => None,
         Err(e) => return Err(e.to_string()),
@@ -126,7 +128,7 @@ fn report(path: &Path, a: &Args) -> Result<String, String> {
 /// The relocations of `image`, with the symbols to name where they are
 /// (`debug_symbols`, else the image's own).
 pub(crate) fn summarize(
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
     debug_symbols: Option<Vec<(u64, u64, String)>>,
 ) -> Summary {
     let relocs = relocations(image);
@@ -143,8 +145,8 @@ pub(crate) fn summarize(
         .filter(|s| s.vm_size > 0)
         .map(|s| {
             (
-                s.addr,
-                s.addr + s.vm_size,
+                s.address,
+                s.address + s.vm_size,
                 String::from_utf8_lossy(s.name).into_owned(),
             )
         })
@@ -162,6 +164,7 @@ pub(crate) fn summarize(
 /// which keeps what stripping the image removed), demangled.
 pub(crate) fn debug_file_symbols(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Vec<(u64, u64, String)> {
     let Some(data) = debug
         .dwarf()
@@ -169,7 +172,7 @@ pub(crate) fn debug_file_symbols(
     else {
         return Vec::new();
     };
-    match turbonop_image::Image::parse(data) {
+    match turbonop_image::AnyImage::parse_with(data, slice) {
         Ok(file) if file.elf().is_some() => demangled(image_symbols(&file), &file),
         _ => Vec::new(),
     }
@@ -180,12 +183,12 @@ pub(crate) fn debug_file_symbols(
 /// Swift's), and C names as they are (Mach-O's less their `_`).
 pub(crate) fn demangled(
     mut symbols: Vec<(u64, u64, String)>,
-    image: &turbonop_image::Image<'_>,
+    image: &turbonop_image::AnyImage<'_>,
 ) -> Vec<(u64, u64, String)> {
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     let mut d = turbonop_demangle::Demangler::new();
     for s in &mut symbols {
-        s.2 = d.source_name(&s.2, turbonop_demangle::msvc::flags::NO_PTR64, macho);
+        s.2 = d.source_name(&s.2, turbonop_demangle::msvc::flags::NO_PTR64, c_prefix);
     }
     symbols
 }

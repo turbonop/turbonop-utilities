@@ -22,8 +22,8 @@ use crate::signature::{
     parse_method_spec, parse_type_spec,
 };
 use crate::tables::{
-    AssemblyRefRow, FieldRow, MemberRefRow, MethodDefRow, MethodSpecRow, ModuleRefRow, TableId,
-    Token, TypeDefRow, TypeRefRow, TypeSpecRow,
+    AssemblyRefRow, FieldRow, MemberRefRow, MethodDefRow, MethodSpecRow, ModuleRefRow,
+    StandAloneSigRow, TableId, Token, TypeDefRow, TypeRefRow, TypeSpecRow,
 };
 
 /// How deep names may nest (types in types, TypeRefs in TypeRefs, type
@@ -421,6 +421,52 @@ impl<'d> Metadata<'d> {
         self.row::<MemberRefRow>(rid)
             .and_then(|r| self.blob(r.signature).ok())
             .is_some_and(|b| b.first() == Some(&CC::FIELD))
+    }
+
+    /// What a token names, as IL names an instruction's operand: a type, a
+    /// member (with `with_kind`, `field ` or `method ` before it, as
+    /// `ldtoken` names it), a quoted user string, or a stand-alone
+    /// signature; `None` if it names no row (or string), `undecodable` if
+    /// what it names doesn't decode.
+    pub fn token_text(&self, token: Token, with_kind: bool) -> Option<String> {
+        if token.is_user_string() {
+            return self
+                .user_strings()
+                .get(token.rid())
+                .ok()
+                .map(|s| quote_utf16(s.units()));
+        }
+        let table = token.table()?;
+        if token.rid() == 0 || token.rid() > self.tables().rows(table) {
+            return None;
+        }
+        let kind = |kind: &str, m: String| {
+            if with_kind { format!("{kind} {m}") } else { m }
+        };
+        let r = match table {
+            TableId::TypeDef | TableId::TypeRef | TableId::TypeSpec => {
+                Ok(self.type_token_name(token))
+            }
+            TableId::MethodDef | TableId::MethodSpec => {
+                self.member_name(token).map(|m| kind("method", m))
+            }
+            TableId::Field => self.member_name(token).map(|m| kind("field", m)),
+            TableId::MemberRef => self.member_name(token).map(|m| {
+                if self.member_ref_is_field(token.rid()) {
+                    kind("field", m)
+                } else {
+                    kind("method", m)
+                }
+            }),
+            TableId::StandAloneSig => self
+                .row::<StandAloneSigRow>(token.rid())
+                .ok_or(Error::new(ErrorKind::Malformed, 0, "StandAloneSig"))
+                .and_then(|s| self.blob(s.signature))
+                .and_then(parse_method_sig)
+                .and_then(|m| self.method_sig_name(&m)),
+            _ => return None,
+        };
+        Some(r.unwrap_or_else(|_| "undecodable".into()))
     }
 }
 

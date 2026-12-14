@@ -12,8 +12,11 @@ use std::fmt;
 pub enum Arg {
     /// `/name[:value]` (or `-name[:value]`).
     Option {
-        /// The name, in lower case (`out`, `defaultlib`, `opt`).
-        name: String,
+        /// The name, in lower case (`out`, `defaultlib`, `opt`): a
+        /// directive's not copied (see [`COMMON`]).
+        name: std::borrow::Cow<'static, str>,
+        /// The letters of the name that were capitals, as messages show it.
+        capitals: Capitals,
         /// What follows the first `:`, as written (`/OPT:REF,ICF` has
         /// `REF,ICF`); `None` without a `:`.
         value: Option<String>,
@@ -21,6 +24,70 @@ pub enum Arg {
     /// An input: an object, a library, a `.res`, a `.def` (a word that
     /// isn't an option).
     Input(String),
+}
+
+/// Which of an option's name's letters were written as capitals: a bit for
+/// each, the first's the lowest (none for those past the 64th).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capitals(u64);
+
+impl Capitals {
+    /// `name`'s, as written.
+    pub fn of(name: &str) -> Capitals {
+        let bits = name.bytes().take(64).enumerate();
+        Capitals(bits.fold(0, |all, (i, b)| {
+            all | (u64::from(b.is_ascii_uppercase()) << i)
+        }))
+    }
+
+    /// `name` (in lower case) as it was written.
+    fn applied(self, name: &str) -> String {
+        let letters = name.char_indices();
+        letters
+            .map(|(i, c)| {
+                if i < 64 && self.0 >> i & 1 == 1 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
+}
+
+/// The names objects' directives give most (millions in a link), in lower
+/// case: an option of one names it, not a copy.
+const COMMON: &[&str] = &[
+    "defaultlib",
+    "include",
+    "alternatename",
+    "export",
+    "failifmismatch",
+    "merge",
+    "nodefaultlib",
+    "manifestdependency",
+    "disallowlib",
+    "guardsym",
+    "editandcontinue",
+    "throwingnew",
+    "inferasanlibs",
+    "section",
+    "entry",
+    "subsystem",
+    "stack",
+    "heap",
+    "release",
+    "incremental",
+    "dependentloadflag",
+    "ltcgout",
+];
+
+/// `name` in lower case: one of [`COMMON`], or a copy.
+fn lower_name(name: &str) -> std::borrow::Cow<'static, str> {
+    match COMMON.iter().find(|c| c.eq_ignore_ascii_case(name)) {
+        Some(&c) => std::borrow::Cow::Borrowed(c),
+        None => std::borrow::Cow::Owned(name.to_ascii_lowercase()),
+    }
 }
 
 impl Arg {
@@ -31,25 +98,32 @@ impl Arg {
         };
         match rest.split_once(':') {
             Some((name, value)) => Arg::Option {
-                name: name.to_ascii_lowercase(),
+                name: lower_name(name),
+                capitals: Capitals::of(name),
                 value: Some(value.to_owned()),
             },
             None => Arg::Option {
-                name: rest.to_ascii_lowercase(),
+                name: lower_name(rest),
+                capitals: Capitals::of(rest),
                 value: None,
             },
         }
     }
 }
 
+/// The word as link.exe's messages show it: an option's name as written,
+/// after a `/`.
 impl fmt::Display for Arg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Arg::Option { name, value: None } => write!(f, "/{}", name.to_ascii_uppercase()),
             Arg::Option {
                 name,
-                value: Some(v),
-            } => write!(f, "/{}:{v}", name.to_ascii_uppercase()),
+                capitals,
+                value,
+            } => {
+                write!(f, "/{}", capitals.applied(name))?;
+                value.as_ref().map_or(Ok(()), |v| write!(f, ":{v}"))
+            }
             Arg::Input(path) => f.write_str(path),
         }
     }
@@ -63,11 +137,23 @@ impl fmt::Display for Arg {
 /// an odd one makes the quote literal.
 pub fn split_words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
-    let mut word = String::new();
+    each_word(text, false, |w| words.push(w.to_owned()));
+    words
+}
+
+/// [`split_words`]'s words, each given to `f` in turn (from one buffer,
+/// none copied). `nul_is_space`: NULs read as spaces (a directive
+/// section's, as link.exe reads them).
+fn each_word(text: &str, nul_is_space: bool, mut f: impl FnMut(&str)) {
+    // (Room for the longest word at once, as most texts are short.)
+    let mut word = String::with_capacity(text.len().min(1024));
     // Whether a word has begun (so that `""` is an empty word).
     let mut started = false;
     let mut quoted = false;
-    let mut chars = text.chars().peekable();
+    let mut chars = text
+        .chars()
+        .map(|c| if nul_is_space && c == '\0' { ' ' } else { c })
+        .peekable();
     while let Some(c) = chars.next() {
         match c {
             '\\' => {
@@ -98,7 +184,8 @@ pub fn split_words(text: &str) -> Vec<String> {
             }
             ' ' | '\t' | '\r' | '\n' if !quoted => {
                 if started {
-                    words.push(std::mem::take(&mut word));
+                    f(&word);
+                    word.clear();
                     started = false;
                 }
             }
@@ -109,9 +196,8 @@ pub fn split_words(text: &str) -> Vec<String> {
         }
     }
     if started {
-        words.push(word);
+        f(&word);
     }
-    words
 }
 
 /// The text of a response file: UTF-16 (little- or big-endian) or UTF-8
@@ -194,14 +280,25 @@ pub fn command_line(
     link_env_after: Option<&str>,
     read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
 ) -> Result<Vec<Arg>, ArgsError> {
+    Ok(command_words(argv, link_env, link_env_after, read)?
+        .iter()
+        .map(|w| Arg::parse(w))
+        .collect())
+}
+
+/// [`command_line`]'s words as written, before they are classified (a
+/// repro case's `link.rsp` keeps them so).
+pub fn command_words(
+    argv: impl IntoIterator<Item = String>,
+    link_env: Option<&str>,
+    link_env_after: Option<&str>,
+    read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<Vec<String>, ArgsError> {
     let mut words = Vec::new();
     words.extend(link_env.map(split_words).unwrap_or_default());
     words.extend(argv);
     words.extend(link_env_after.map(split_words).unwrap_or_default());
-    Ok(expand_response_files(words, read)?
-        .iter()
-        .map(|w| Arg::parse(w))
-        .collect())
+    expand_response_files(words, read)
 }
 
 /// The options of a `.drectve` section's text (an object's directives to
@@ -210,14 +307,22 @@ pub fn command_line(
 /// caller to warn of (as `link.exe` does, LNK4229).
 pub fn directives(text: &[u8]) -> Vec<Arg> {
     // A directive section is ANSI or UTF-8 text, sometimes with a UTF-8
-    // byte-order mark; NULs pad it.
-    let text = decode_text(text);
-    split_words(text.trim_end_matches('\0'))
-        .iter()
-        .filter(|w| !w.is_empty())
-        .map(|w| Arg::parse(w))
-        .collect()
+    // byte-order mark; NULs pad it, and separate words as spaces do (as
+    // link.exe reads them: `-export:f\0-export:g`).
+    // (Plain ASCII, as nearly every one is, read where it is.)
+    let decoded;
+    let text = match std::str::from_utf8(text) {
+        Ok(t) if text.is_ascii() => t,
+        _ => {
+            decoded = decode_text(text);
+            &decoded
+        }
+    };
+    let mut args = Vec::new();
+    each_word(text, true, |w| {
+        if !w.is_empty() {
+            args.push(Arg::parse(w));
+        }
+    });
+    args
 }
-
-#[cfg(test)]
-mod tests;

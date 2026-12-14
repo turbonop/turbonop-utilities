@@ -21,6 +21,7 @@
 use turbonop_global_alloc as _;
 
 pub mod dbi;
+pub mod fixup;
 pub mod gsi;
 pub mod hash;
 pub mod info;
@@ -130,6 +131,42 @@ impl<'data> Pdb<'data> {
         self.cached(&self.records_data, index)
     }
 
+    /// The shared symbol records the global or public hash refers to, in
+    /// stream order: the image's global and public symbols. (An
+    /// incremental link's update of its PDB leaves records nothing refers
+    /// to any more, such as a moved function's old public, in the stream.)
+    /// Every record, if neither hash can be read.
+    pub fn live_symbol_records(&self) -> Vec<SymbolRecord<'_>> {
+        let data = self.symbol_records();
+        let mut offsets: Vec<u32> = Vec::new();
+        let mut read = false;
+        let mut add = |h: &SymbolHash<'_>| {
+            read = true;
+            offsets.extend(
+                h.records()
+                    .iter()
+                    .filter_map(|r| u32::try_from(r.offset.get()).ok()?.checked_sub(1)),
+            );
+        };
+        if let Ok(g) = self.globals() {
+            add(&g);
+        }
+        if let Ok(p) = self.publics() {
+            add(&p.hash);
+        }
+        if !read {
+            return turbonop_codeview::symbols::SymbolIter::new(data, 0).collect();
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
+            .into_iter()
+            .filter_map(|o| {
+                turbonop_codeview::symbols::SymbolIter::new(data.get(o as usize..)?, o).next()
+            })
+            .collect()
+    }
+
     pub fn publics(&self) -> Result<PublicsStream<'_>> {
         let index = self.dbi().ok().map(|d| d.publics_stream());
         PublicsStream::parse(self.cached(&self.publics_data, index))
@@ -181,6 +218,28 @@ impl<'data> Pdb<'data> {
         }
         let t = self.type_stream(stream::IPI)?;
         Ok(self.ipi.get_or_init(|| t))
+    }
+
+    /// The type stream's (TPI's) records, whole, read where they lie (see
+    /// [`tpi::whole_records_in_place`]).
+    pub fn whole_type_records(&self) -> Result<Vec<StreamData<'data>>> {
+        tpi::whole_records_in_place(&self.msf, stream::TPI)
+    }
+
+    /// The id stream's (IPI's) records, whole, read where they lie.
+    pub fn whole_id_records(&self) -> Result<Vec<StreamData<'data>>> {
+        tpi::whole_records_in_place(&self.msf, stream::IPI)
+    }
+
+    /// The type stream's (TPI's) records, packed (see
+    /// [`tpi::PackedRecords`]).
+    pub fn packed_type_records(&self) -> Result<tpi::PackedRecords> {
+        tpi::whole_records_packed(&self.msf, stream::TPI)
+    }
+
+    /// The id stream's (IPI's) records, packed.
+    pub fn packed_id_records(&self) -> Result<tpi::PackedRecords> {
+        tpi::whole_records_packed(&self.msf, stream::IPI)
     }
 
     /// The type stream (TPI), read a record at a time (see
@@ -255,6 +314,16 @@ impl<'data> Pdb<'data> {
                 (word(12), word(8), name)
             })
             .collect())
+    }
+
+    /// The FIXUP stream's records ([`fixup`]): `None` when the PDB has
+    /// none (the linker wasn't given `/DEBUGTYPE:FIXUP`).
+    pub fn fixups(&self) -> Result<Option<Vec<fixup::Fixup>>> {
+        let dbi = self.dbi()?;
+        let Some(index) = dbi.debug_stream(dbi::dbg_stream::FIXUP) else {
+            return Ok(None);
+        };
+        fixup::parse(&self.msf.stream(index)?).map(Some)
     }
 
     /// Converts `section:offset` (1-based section) to an RVA.

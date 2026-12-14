@@ -1,8 +1,13 @@
 //! Hexcavator's fuzzer.
 //!
 //!     turbonop-fuzz list
-//!     turbonop-fuzz run <target>... [-seconds N] [-seed S] [-batch N] [-timeout S]
+//!     turbonop-fuzz run <target>... [-seconds N] [-batches N] [-seed S] [-batch N] [-timeout S]
 //!     turbonop-fuzz replay <target> <file>
+//!     turbonop-fuzz minimize <target> <file>
+//!
+//! A run's seed (`-seed`, or one of its own, which it prints) and a batch's
+//! number make the batch's mutations: blind, with a seed and a count of
+//! batches (`-batches`), a run tries the same inputs every time.
 //!
 //! `run` mutates the corpus's inputs (the repository's `testdata`, each file
 //! seeding the targets that read its kind) and runs each in a child process,
@@ -269,6 +274,10 @@ fn seeds(t: &Target) -> Vec<Vec<u8>> {
     let mut all = Vec::new();
     if let Some(dir) = testdata() {
         files(&dir, &mut all);
+        // (And the module-definition files the import-library tests read.)
+        if let Some(root) = dir.parent() {
+            files(&root.join("tools/coff/archives/def"), &mut all);
+        }
     }
     let by_line = matches!(t.name, "demangle" | "query");
     let mut out: Vec<Vec<u8>> = Vec::new();
@@ -455,12 +464,14 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
     let mut kept = Vec::new();
     files(&corpus_dir(t), &mut kept);
     pool.extend(kept.iter().filter_map(|p| std::fs::read(p).ok()));
-    let mut rng =
-        Rng::new(seed ^ batch.wrapping_mul(0x1000_0000_01B3) ^ u64::from(std::process::id()));
+    // (The run's seed and the batch's number: the same mutations each time.)
+    let mut rng = Rng::new(seed ^ batch.wrapping_mul(0x1000_0000_01B3));
     let scratch = Scratch { dir: scratch_dir() };
     let mut seen = Seen::new();
     // What the pool reaches already isn't new.
+    // (Each written first too, as a mutation is: a seed can fail.)
     for data in pool.iter().take(4096) {
+        let _ = std::fs::write(current, data);
         run_one(t, data, &scratch);
         seen.take();
     }
@@ -527,8 +538,14 @@ fn child_file(t: &Target, path: &Path) -> ExitCode {
 
 struct Options {
     targets: Vec<&'static Target>,
-    seconds: u64,
-    seed: u64,
+    /// How long to run (by default, a minute; with `batches`, until they
+    /// are done).
+    seconds: Option<u64>,
+    /// How many batches of each target to run (by default, until the
+    /// time is up).
+    batches: Option<u64>,
+    /// The mutations' seed (by default, one of the run's own).
+    seed: Option<u64>,
     batch: u64,
     timeout: Duration,
     jobs: usize,
@@ -639,7 +656,18 @@ struct Totals {
 
 fn run(o: &Options) -> ExitCode {
     let exe = std::env::current_exe().expect("this program's path");
-    let deadline = Instant::now() + Duration::from_secs(o.seconds);
+    let seconds = match (o.seconds, o.batches) {
+        (Some(s), _) => Some(s),
+        (None, Some(_)) => None,
+        (None, None) => Some(60),
+    };
+    let deadline = seconds.map(|s| Instant::now() + Duration::from_secs(s));
+    let seed = o.seed.unwrap_or_else(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nanos ^ u64::from(std::process::id()).rotate_left(32)
+    });
     let totals: Vec<std::sync::Mutex<Totals>> = o
         .targets
         .iter()
@@ -651,14 +679,22 @@ fn run(o: &Options) -> ExitCode {
     std::thread::scope(|s| {
         for _ in 0..o.jobs.max(1) {
             s.spawn(|| {
-                while Instant::now() < deadline {
-                    let k = next.fetch_add(1, Ordering::Relaxed) % o.targets.len();
-                    let t = o.targets[k];
-                    let batch = {
+                while deadline.is_none_or(|d| Instant::now() < d) {
+                    // The next target with batches to run (in turn), and
+                    // its next batch's number; none: all done.
+                    let claimed = (0..o.targets.len()).find_map(|_| {
+                        let k = next.fetch_add(1, Ordering::Relaxed) % o.targets.len();
                         let mut tot = totals[k].lock().expect("the totals");
+                        if o.batches.is_some_and(|n| tot.batches >= n) {
+                            return None;
+                        }
                         tot.batches += 1;
-                        tot.batches
+                        Some((k, tot.batches))
+                    });
+                    let Some((k, batch)) = claimed else {
+                        break;
                     };
+                    let t = o.targets[k];
                     let current = tmp.join(format!(
                         "turbonop-fuzz-current-{}-{k}-{batch}.bin",
                         std::process::id()
@@ -666,7 +702,7 @@ fn run(o: &Options) -> ExitCode {
                     let args = [
                         "child".to_string(),
                         t.name.to_string(),
-                        o.seed.to_string(),
+                        seed.to_string(),
                         batch.to_string(),
                         o.batch.to_string(),
                         current.to_string_lossy().into_owned(),
@@ -704,7 +740,7 @@ fn run(o: &Options) -> ExitCode {
         findings += tot.findings;
     }
     println!(
-        "{findings} findings{}",
+        "{findings} findings, seed {seed}{}",
         if cfg!(feature = "coverage") {
             ""
         } else {
@@ -732,6 +768,106 @@ fn replay(t: &Target, path: &Path) -> ExitCode {
     );
     let _ = std::fs::remove_dir_all(&scratch);
     eprintln!("ok: {} in {:?}", path.display(), start.elapsed());
+    ExitCode::SUCCESS
+}
+
+/// The last panic's location and message, its digits left out (a
+/// finding's offsets and sizes change as it shrinks), for `minimize`.
+static LAST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What `data` makes `t` do, in this process (capped): the panic it makes
+/// (where, and why, without digits), if it makes one.
+fn panic_of(t: &Target, data: &[u8], scratch: &Scratch) -> Option<String> {
+    *LAST_PANIC.lock().expect("the last panic") = None;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_one(t, data, scratch)));
+    CAP.store(usize::MAX, Ordering::Relaxed);
+    r.is_err().then(|| {
+        LAST_PANIC
+            .lock()
+            .expect("the last panic")
+            .clone()
+            .unwrap_or_default()
+    })
+}
+
+/// Shrinks a finding that panics, keeping its panic (where, and why): ever
+/// smaller spans of bytes removed, then zeroed, while it still panics so.
+/// Each step that keeps it is saved to `<file>.min` at once (an input that
+/// allocates past the cap ends the process, the steps before it kept).
+fn minimize(t: &Target, path: &Path) -> ExitCode {
+    let mut data = std::fs::read(path).expect("reading the input");
+    let out = PathBuf::from(format!("{}.min", path.display()));
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("")
+            .replace(char::is_numeric, "");
+        let location = info.location().map(ToString::to_string).unwrap_or_default();
+        *LAST_PANIC.lock().expect("the last panic") = Some(format!("{location}: {message}"));
+    }));
+    let scratch = Scratch { dir: scratch_dir() };
+    let Some(want) = panic_of(t, &data, &scratch) else {
+        eprintln!(
+            "{}: doesn't panic in this process (replay it)",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    };
+    eprintln!("panics at {want}");
+    let start = Instant::now();
+    let mut shrunk = true;
+    while shrunk && start.elapsed() < Duration::from_secs(600) {
+        shrunk = false;
+        let mut chunk = data.len().div_ceil(2).max(1);
+        loop {
+            let mut at = 0;
+            while at < data.len() {
+                let mut candidate = data[..at].to_vec();
+                candidate.extend_from_slice(&data[(at + chunk).min(data.len())..]);
+                if panic_of(t, &candidate, &scratch).as_ref() == Some(&want) {
+                    data = candidate;
+                    shrunk = true;
+                    let _ = std::fs::write(&out, &data);
+                } else {
+                    at += chunk;
+                }
+            }
+            if chunk == 1 {
+                break;
+            }
+            chunk = chunk.div_ceil(2);
+        }
+    }
+    // Then as many bytes zero as can be.
+    let mut chunk = data.len().div_ceil(2).max(1);
+    loop {
+        for at in (0..data.len()).step_by(chunk) {
+            let end = (at + chunk).min(data.len());
+            if data[at..end].iter().all(|&b| b == 0) {
+                continue;
+            }
+            let mut candidate = data.clone();
+            candidate[at..end].fill(0);
+            if panic_of(t, &candidate, &scratch).as_ref() == Some(&want) {
+                data = candidate;
+            }
+        }
+        if chunk == 1 {
+            break;
+        }
+        chunk = chunk.div_ceil(2);
+    }
+    let _ = std::fs::write(&out, &data);
+    let _ = std::fs::remove_dir_all(&scratch.dir);
+    eprintln!(
+        "{} bytes, {} not zero: {}",
+        data.len(),
+        data.iter().filter(|&&b| b != 0).count(),
+        out.display()
+    );
     ExitCode::SUCCESS
 }
 
@@ -786,9 +922,10 @@ fn selftest() -> ExitCode {
 
 const USAGE: &str = "usage:
   turbonop-fuzz list
-  turbonop-fuzz run <target>...|all [-seconds N] [-seed S] [-batch N] [-timeout S] [-jobs N]
+  turbonop-fuzz run <target>...|all [-seconds N] [-batches N] [-seed S] [-batch N] [-timeout S] [-jobs N]
   turbonop-fuzz replay <target> <file>       (in a capped, timed child)
   turbonop-fuzz replay-here <target> <file>  (in this process, capped: to debug)
+  turbonop-fuzz minimize <target> <file>     (a panic's input shrunk: <file>.min)
   turbonop-fuzz selftest";
 
 fn main() -> ExitCode {
@@ -843,6 +980,13 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("minimize") => match (arg(1).and_then(target), arg(2)) {
+            (Some(t), Some(p)) => minimize(t, Path::new(p)),
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         // In this process (to debug): still under the allocation cap.
         Some("replay-here") => match (arg(1).and_then(target), arg(2)) {
             (Some(t), Some(p)) => replay(t, Path::new(p)),
@@ -854,8 +998,9 @@ fn main() -> ExitCode {
         Some("run") => {
             let mut o = Options {
                 targets: Vec::new(),
-                seconds: 60,
-                seed: 1,
+                seconds: None,
+                batches: None,
+                seed: None,
                 batch: 2000,
                 timeout: Duration::from_secs(20),
                 jobs: std::thread::available_parallelism().map_or(4, |n| n.get() / 2),
@@ -871,8 +1016,9 @@ fn main() -> ExitCode {
                     v
                 };
                 match a {
-                    "-seconds" => o.seconds = num("-seconds").unwrap_or(o.seconds),
-                    "-seed" => o.seed = num("-seed").unwrap_or(o.seed),
+                    "-seconds" => o.seconds = num("-seconds").or(o.seconds),
+                    "-batches" => o.batches = num("-batches").or(o.batches),
+                    "-seed" => o.seed = num("-seed").or(o.seed),
                     "-batch" => o.batch = num("-batch").unwrap_or(o.batch).max(1),
                     "-timeout" => o.timeout = Duration::from_secs(num("-timeout").unwrap_or(20)),
                     "-jobs" => o.jobs = num("-jobs").unwrap_or(1) as usize,

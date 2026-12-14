@@ -4,24 +4,22 @@
 
 #[inline]
 pub(crate) fn u16_at(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
+    turbonop_core::u16_le_at(b, at).expect("a u16 in bounds")
 }
 
 #[inline]
 pub(crate) fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    turbonop_core::u32_le_at(b, at).expect("a u32 in bounds")
 }
 
 #[inline]
 pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
-    let mut a = [0u8; 8];
-    a.copy_from_slice(&b[at..at + 8]);
-    u64::from_le_bytes(a)
+    turbonop_core::u64_le_at(b, at).expect("a u64 in bounds")
 }
 
 #[inline]
 pub(crate) fn i64_at(b: &[u8], at: usize) -> i64 {
-    u64_at(b, at) as i64
+    turbonop_core::i64_le_at(b, at).expect("an i64 in bounds")
 }
 
 #[inline]

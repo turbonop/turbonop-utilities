@@ -44,6 +44,7 @@ mod wasm;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+use turbonop_image::Format;
 use turbonop_mmap::Mmap;
 
 /// How far the analysis goes.
@@ -68,6 +69,9 @@ pub struct Options {
     /// problems). Without, a system library is a leaf, checked only for
     /// what it exports.
     pub system: bool,
+    /// A universal file's image to read (the root's, and its libraries'
+    /// when the root isn't a Mach-O image).
+    pub slice: turbonop_macho::SliceChoice,
 }
 
 impl Default for Options {
@@ -79,26 +83,7 @@ impl Default for Options {
             symbols: true,
             max_modules: 4096,
             system: false,
-        }
-    }
-}
-
-/// A module's format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Format {
-    Pe,
-    Elf,
-    MachO,
-    Wasm,
-}
-
-impl Format {
-    pub fn name(self) -> &'static str {
-        match self {
-            Format::Pe => "PE",
-            Format::Elf => "ELF",
-            Format::MachO => "Mach-O",
-            Format::Wasm => "WebAssembly",
+            slice: turbonop_macho::SliceChoice::Host,
         }
     }
 }
@@ -353,6 +338,7 @@ pub struct Module {
     /// Its name: the file's, or the name it was first loaded by.
     pub name: String,
     pub status: Status,
+    /// Its format (PE, ELF, Mach-O, or WebAssembly), if it was read.
     pub format: Option<Format>,
     /// Its architecture's name.
     pub arch: Option<String>,
@@ -403,17 +389,61 @@ pub struct Graph {
     pub sysroot: Option<PathBuf>,
 }
 
-/// An image read: its file and, for a universal Mach-O file, the slice's
-/// place in it.
+/// An image read: its file (for a universal Mach-O file, the slice's place
+/// in it), its architecture (see [`search::identify`]), and what the search
+/// reads of it, each read when first asked for, and kept.
 pub(crate) struct Loaded {
     pub map: Mmap,
     pub range: std::ops::Range<usize>,
+    pub arch: Option<search::Arch>,
+    pub file: ModuleFile,
 }
 
 impl Loaded {
+    /// The image identified as of `format` and `arch`, at `range` in `map`,
+    /// nothing of it read yet.
+    pub fn new(
+        map: Mmap,
+        range: std::ops::Range<usize>,
+        format: Format,
+        arch: Option<search::Arch>,
+    ) -> Self {
+        let file = match format {
+            Format::Pe | Format::Coff => ModuleFile::Pe,
+            Format::Elf => ModuleFile::Elf(Box::default()),
+            Format::MachO => ModuleFile::MachO(Box::default()),
+            Format::Wasm => ModuleFile::Wasm,
+        };
+        Self {
+            map,
+            range,
+            arch,
+            file,
+        }
+    }
+
+    /// Its bytes.
     pub fn data(&self) -> &[u8] {
         self.map.get(self.range.clone()).unwrap_or(&[])
     }
+
+    /// Its image (its headers read again: what is read of it is kept by
+    /// its [`ModuleFile`]); `None` for a universal file's slice that isn't
+    /// one.
+    pub fn image(&self) -> Option<turbonop_image::AnyImage<'_>> {
+        turbonop_image::AnyImage::parse(self.data()).ok()
+    }
+}
+
+/// What the search keeps of a module, by its format, of what it asks for
+/// more than once (boxed: kept for every module, filled for some). (What it
+/// asks for once, a PE image's or a WebAssembly module's imports, it reads
+/// when it asks.)
+pub(crate) enum ModuleFile {
+    Pe,
+    Elf(Box<elf::File>),
+    MachO(Box<macho::File>),
+    Wasm,
 }
 
 /// The analysis under way.
@@ -436,6 +466,7 @@ pub(crate) struct Ctx<'o> {
 
 /// What a module names, to be found: its name, how it's loaded, and what
 /// it imports.
+#[derive(Clone)]
 pub(crate) struct Wanted {
     pub name: String,
     pub kind: DepKind,
@@ -460,13 +491,14 @@ pub(crate) enum Resolved {
 /// image.
 pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
     let map = Mmap::open(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let (format, range) = search::identify(&map, None).ok_or_else(|| {
+    let identified = search::identify(&map, None, options.slice).ok_or_else(|| {
         format!(
             "{}: not a PE, ELF, Mach-O, or WebAssembly image",
             root.display()
         )
     })?;
-    let loaded = Loaded { map, range };
+    let (format, arch, range) = (identified.format, identified.arch, identified.range);
+    let loaded = Loaded::new(map, range, format, arch.clone());
     let root_dir = root
         .parent()
         .map(Path::to_path_buf)
@@ -476,7 +508,6 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
         .sysroot
         .clone()
         .or_else(|| search::host_sysroot(format));
-    let arch = search::arch_of(format, loaded.data());
     let mut ctx = Ctx {
         options,
         format,
@@ -490,7 +521,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
         by_path: HashMap::new(),
         by_name: HashMap::new(),
         parent: Vec::new(),
-        search: search::Search::new(format, arch),
+        search: search::Search::new(format, arch, options.slice),
         pe: pe::State::default(),
     };
     if format == Format::Pe {
@@ -529,8 +560,9 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, String> {
             Format::Pe => pe::check(&mut ctx),
             Format::Elf => elf::check(&mut ctx),
             Format::MachO => macho::check(&mut ctx),
-            // (What a host provides isn't a module to check.)
-            Format::Wasm => {}
+            // (What a host provides isn't a module to check; nothing loads
+            // a COFF object.)
+            Format::Wasm | Format::Coff => {}
         }
     }
     ctx.problems();
@@ -548,6 +580,8 @@ impl Ctx<'_> {
             Format::Elf => elf::wanted(self, m),
             Format::MachO => macho::wanted(self, m),
             Format::Wasm => wasm::wanted(self, m),
+            // (Nothing loads a COFF object: a root is an image.)
+            Format::Coff => Vec::new(),
         }
     }
 
@@ -559,6 +593,7 @@ impl Ctx<'_> {
             Format::Elf => elf::resolve(self, loader, name, kind),
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
+            Format::Coff => Resolved::Other(Status::Missing { tried: Vec::new() }),
         };
         // The same file (or the same unfound name) is one module.
         let key = match &resolved {
@@ -643,10 +678,7 @@ impl Ctx<'_> {
             }
         };
         let (format, arch) = match &loaded {
-            Some(l) => (
-                Some(self.format),
-                search::arch_of(self.format, l.data()).map(|a| a.name),
-            ),
+            Some(l) => (Some(self.format), l.arch.as_ref().map(|a| a.name.clone())),
             None => (None, None),
         };
         // (A found module is named by its file.)
@@ -755,7 +787,15 @@ impl Ctx<'_> {
                             DepKind::DelayLoad => "delay-loaded",
                             DepKind::WeakDylib => "weakly linked",
                             DepKind::LazyDylib => "lazily loaded",
-                            _ => "loaded",
+                            DepKind::Import
+                            | DepKind::Forwarder
+                            | DepKind::ApiSetHost
+                            | DepKind::Assembly
+                            | DepKind::Needed
+                            | DepKind::Interpreter
+                            | DepKind::Dylib
+                            | DepKind::ReexportDylib
+                            | DepKind::UpwardDylib => "loaded",
                         },
                         m.name
                     ),

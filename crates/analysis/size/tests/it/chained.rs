@@ -16,7 +16,7 @@ fn macho(name: &str) -> Vec<u8> {
 
 #[test]
 fn estimates_match_the_linkers() {
-    use turbonop_macho::consts::LC_DYLD_CHAINED_FIXUPS;
+    use turbonop_macho::LoadCommandType;
     for name in [
         "pointers-arm64",
         "pointers-x86_64",
@@ -26,22 +26,22 @@ fn estimates_match_the_linkers() {
         "table-x86_64",
     ] {
         let opcodes = macho(&format!("{name}-opcodes.dylib"));
-        let m = turbonop_macho::MachO::parse(&opcodes).unwrap();
-        let page = if m.header().cputype == turbonop_macho::consts::CPU_TYPE_ARM64 {
+        let m = turbonop_macho_image::ImageFile::parse(&opcodes).unwrap();
+        let page = if m.header().cputype == turbonop_macho::CpuType::ARM64 {
             0x4000
         } else {
             0x1000
         };
         let estimate =
-            turbonop_size::recommend::chained_fixups_size(&m.segments(), &m.fixups(), page);
+            turbonop_size::recommend::chained_fixups_size(m.segments(), &m.fixups(), page);
         let chained = macho(&format!("{name}.dylib"));
         let c = turbonop_macho::MachO::parse(&chained).unwrap();
         let lc = c
             .load_commands()
-            .into_iter()
-            .find(|l| l.cmd == LC_DYLD_CHAINED_FIXUPS)
+            .iter()
+            .find(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS)
             .unwrap();
-        let (_, size) = c.linkedit_data(&lc).unwrap();
+        let (_, size) = c.linkedit_data(lc).unwrap();
         assert_eq!(estimate, u64::from(size), "{name}");
     }
 }

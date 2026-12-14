@@ -3,10 +3,11 @@ extern crate std;
 use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
+use turbonop_elf::{SectionType, section_flags, section_index};
 
 use super::*;
 
-fn section<'a>(name: &'a [u8], kind: u32, flags: u64, data: Data<'a>) -> Section<'a> {
+fn section<'a>(name: &'a [u8], kind: SectionType, flags: u64, data: Data<'a>) -> Section<'a> {
     Section {
         name: Cow::Borrowed(name),
         name_offset: 0,
@@ -52,56 +53,61 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
     let mut sections = vec![
         Section {
             data: Data::NoBits,
-            ..section(b"", sht::NULL, 0, Data::NoBits)
+            ..section(b"", SectionType::NULL, 0, Data::NoBits)
         },
         section(
             b".text",
-            sht::PROGBITS,
-            shf::ALLOC | shf::EXECINSTR,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR,
             Data::Bytes(Cow::Borrowed(b"\x90\x90\xc3")),
         ),
         section(
             b".group",
-            sht::GROUP,
+            SectionType::GROUP,
             0,
             Data::Group(Group {
                 flags: 1,
-                members: vec![3, 4],
+                members: vec![SectionId(3), SectionId(4)],
             }),
         ),
         section(
             b".text._Z1fv",
-            sht::PROGBITS,
-            shf::ALLOC | shf::EXECINSTR | shf::GROUP,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR | section_flags::GROUP,
             Data::Bytes(Cow::Borrowed(b"\xe8\0\0\0\0\xc3")),
         ),
         section(
             b".rela.text._Z1fv",
-            sht::RELA,
-            shf::INFO_LINK | shf::GROUP,
+            SectionType::RELA,
+            section_flags::INFO_LINK | section_flags::GROUP,
             Data::Relocations(vec![].into()),
         ),
         section(
             b".data",
-            sht::PROGBITS,
-            shf::ALLOC | shf::WRITE,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::WRITE,
             Data::Bytes(Cow::Borrowed(b"\x01\x02\x03\x04\x05")),
         ),
         Section {
             nobits_size: 64,
             addralign: 16,
-            ..section(b".bss", sht::NOBITS, shf::ALLOC | shf::WRITE, Data::NoBits)
+            ..section(
+                b".bss",
+                SectionType::NOBITS,
+                section_flags::ALLOC | section_flags::WRITE,
+                Data::NoBits,
+            )
         },
-        section(b".symtab", sht::SYMTAB, 0, Data::Symbols(vec![])),
+        section(b".symtab", SectionType::SYMTAB, 0, Data::Symbols(vec![])),
         section(
             b".strtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
         section(
             b".shstrtab",
-            sht::STRTAB,
+            SectionType::STRTAB,
             0,
             Data::Bytes(Cow::Borrowed(b"\0")),
         ),
@@ -121,18 +127,18 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
     sections[7].entsize = symsize;
     sections[7].data = Data::Symbols(vec![
         sym(b"", 0, 0, 0),
-        sym(b"a.c", 4, SHN_ABS, 0),
+        sym(b"a.c", 4, section_index::ABS, 0),
         sym(b"", 3, 1, 0),
         sym(b"_Z1fv", (2 << 4) | 2, 3, 0),
         sym(b"global", (1 << 4) | 1, 5, 1),
-        sym(b"common", (1 << 4) | 1, SHN_COMMON, 8),
+        sym(b"common", (1 << 4) | 1, section_index::COMMON, 8),
         sym(b"undefined", 1 << 4, 0, 0),
     ]);
     let mut o = Object {
         header: Header {
             ident,
-            kind: 1,
-            machine,
+            kind: turbonop_elf::FileType::Relocatable,
+            machine: turbonop_elf::Machine(machine),
             version: 1,
             entry: 0,
             flags: 0,
@@ -146,7 +152,7 @@ fn object(class: Class, endian: Endian, machine: u16) -> Object<'static> {
         info: 4,
         addend: -4,
     };
-    o.set_reloc_symbol(&mut r, 6);
+    o.set_relocation_symbol(&mut r, SymbolId(6));
     o.sections[4].data = Data::Relocations(vec![r].into());
     o
 }
@@ -184,7 +190,7 @@ fn round_trip(o: &Object<'_>) {
                     );
                 }
             }
-            (Data::Bytes(_), Data::Bytes(_)) if a.kind == sht::STRTAB => {}
+            (Data::Bytes(_), Data::Bytes(_)) if a.kind == SectionType::STRTAB => {}
             (x, y) => assert_eq!(x, y),
         }
     }
@@ -193,7 +199,7 @@ fn round_trip(o: &Object<'_>) {
     assert_eq!(gathered(&back), bytes);
     // Laid out afresh, the same too (the writer's own layout).
     let mut fresh = back.clone();
-    fresh.relayout();
+    fresh.forget_layout();
     assert_eq!(fresh.write().unwrap(), bytes);
     assert_eq!(gathered(&fresh), bytes);
 }
@@ -209,9 +215,7 @@ fn parts_borrow_what_is_unchanged() {
         // Without a section (and its group's member), and a name changed:
         // laid out afresh, its tables rebuilt.
         let mut edited = back.clone();
-        let mut keep = vec![true; edited.sections.len()];
-        keep[6] = false;
-        edited.retain_sections(&keep);
+        edited.remove_sections(|id, _| id == SectionId(6)).unwrap();
         edited.symbols_mut().unwrap()[4].name = Cow::Borrowed(b"renamed_global");
         assert!(!edited.keeps_layout());
         let again = gathered(&edited);
@@ -230,7 +234,7 @@ fn parts_borrow_what_is_unchanged() {
         for (i, s) in edited.sections.iter().enumerate().skip(1) {
             if let Data::Bytes(b) = &s.data
                 && !b.is_empty()
-                && s.kind != sht::STRTAB
+                && s.kind != SectionType::STRTAB
             {
                 let at = p.offsets[i] as usize;
                 assert_eq!(&again[at..at + b.len()], &b[..]);
@@ -256,7 +260,7 @@ fn every_class_and_byte_order() {
         let Data::Relocations(rs) = &back.sections[4].data else {
             panic!("relocations");
         };
-        assert_eq!(back.reloc_symbol(rs.get(0).unwrap()), 6);
+        assert_eq!(back.relocation_symbol(rs.get(0).unwrap()), SymbolId(6));
         assert_eq!(rs.get(0).unwrap().addend, -4);
     }
 }
@@ -265,10 +269,10 @@ fn every_class_and_byte_order() {
 fn reader_agrees_with_turbonop_elf() {
     let o = object(Class::Elf64, Endian::Little, 62);
     let bytes = o.write().unwrap();
-    let elf = turbonop_elf::ElfFile::parse(&bytes).unwrap();
-    let names: Vec<&[u8]> = elf.sections().map(|s| s.name).collect();
+    let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
+    let names: Vec<&[u8]> = elf.sections().iter().map(|s| s.name).collect();
     assert_eq!(names[3], b".text._Z1fv");
-    let symbols = elf.all_symbols();
+    let symbols = elf.symbols();
     assert_eq!(symbols[4].name, b"global");
     assert_eq!(symbols[4].shndx, 5);
     assert_eq!(symbols[5].shndx, 0xFFF2);
@@ -307,11 +311,11 @@ fn mips64_relocations() {
             info,
             addend: 0,
         };
-        assert_eq!(o.reloc_symbol(r), 6);
-        assert_eq!(o.reloc_type(r), 7 | (24 << 8) | (5 << 16));
-        o.set_reloc_symbol(&mut r, 0x0102_0304);
-        assert_eq!(o.reloc_symbol(r), 0x0102_0304);
-        assert_eq!(o.reloc_type(r), 7 | (24 << 8) | (5 << 16));
+        assert_eq!(o.relocation_symbol(r), SymbolId(6));
+        assert_eq!(o.relocation_type(r), 7 | (24 << 8) | (5 << 16));
+        o.set_relocation_symbol(&mut r, SymbolId(0x0102_0304));
+        assert_eq!(o.relocation_symbol(r), SymbolId(0x0102_0304));
+        assert_eq!(o.relocation_type(r), 7 | (24 << 8) | (5 << 16));
     }
 }
 
@@ -358,8 +362,8 @@ fn extended_numbering() {
             alloc::boxed::Box::leak(alloc::format!(".text.f{i}").into_bytes().into_boxed_slice());
         o.sections.push(section(
             name,
-            sht::PROGBITS,
-            shf::ALLOC | shf::EXECINSTR,
+            SectionType::PROGBITS,
+            section_flags::ALLOC | section_flags::EXECINSTR,
             Data::Bytes(Cow::Borrowed(b"\xc3")),
         ));
     }
@@ -368,12 +372,17 @@ fn extended_numbering() {
     symtab.link = base + 2;
     if let Data::Symbols(s) = &mut symtab.data {
         let mut last = sym(b"far", (1 << 4) | 2, 0, 0);
-        last.set_section(base - 1);
+        last.set_section(SectionId(base - 1));
         assert!(last.xindex);
         s.push(last);
     }
     o.sections.push(symtab);
-    let mut shndx = section(b".symtab_shndx", sht::SYMTAB_SHNDX, 0, Data::SymtabShndx);
+    let mut shndx = section(
+        b".symtab_shndx",
+        SectionType::SYMTAB_SHNDX,
+        0,
+        Data::SymtabShndx,
+    );
     shndx.link = base;
     shndx.entsize = 4;
     shndx.addralign = 4;
@@ -395,47 +404,179 @@ fn extended_numbering() {
         (&b"far"[..], base - 1, true)
     );
     assert_eq!(back.write().unwrap(), bytes);
-    let elf = turbonop_elf::ElfFile::parse(&bytes).unwrap();
-    assert_eq!(elf.all_symbols().last().unwrap().shndx, base - 1);
+    let elf = turbonop_elf::Elf::parse(&bytes).unwrap();
+    assert_eq!(elf.symbols().last().unwrap().shndx, base - 1);
 }
 
 #[test]
-fn retain_sections_renumbers() {
+fn section_0_has_no_contents_whatever_its_type() {
+    // (elf-model's findings: section 0 typed, with a size and offset that
+    // span the file, read as contents and written back with size 0.)
+    let o = object(Class::Elf64, Endian::Little, 62);
+    let mut bytes = o.write().unwrap();
+    let shoff = usize::try_from(u64::from_le_bytes(bytes[40..48].try_into().unwrap())).unwrap();
+    for kind in [
+        SectionType::PROGBITS,
+        SectionType::SYMTAB_SHNDX,
+        SectionType(0x14),
+    ] {
+        bytes[shoff + 4..shoff + 8].copy_from_slice(&kind.0.to_le_bytes());
+        // sh_size: e_shnum isn't 0, so it isn't the count.
+        bytes[shoff + 32..shoff + 40].copy_from_slice(&0xf0u64.to_le_bytes());
+        let read = Object::parse(&bytes).unwrap();
+        let s0 = &read.sections[0];
+        assert_eq!(
+            (s0.kind, &s0.data, s0.nobits_size),
+            (kind, &Data::NoBits, 0xf0)
+        );
+        assert!(read.keeps_layout());
+        assert_eq!(read.write().unwrap(), bytes);
+        let mut fresh = read.clone();
+        fresh.forget_layout();
+        let again = fresh.write().unwrap();
+        let back = Object::parse(&again).unwrap();
+        assert_eq!(back.sections[0], read.sections[0]);
+        assert_eq!(back.write().unwrap(), again);
+    }
+}
+
+#[test]
+fn remove_sections_renumbers() {
     let o = object(Class::Elf64, Endian::Little, 62);
     let bytes = o.write().unwrap();
     let mut back = Object::parse(&bytes).unwrap();
-    // Drop the group and its members.
-    let keep = [
-        true, true, false, false, false, true, true, true, true, true,
-    ];
-    let map = back.retain_sections(&keep);
-    assert_eq!(map[5], Some(2));
-    assert_eq!(map[7], Some(4));
+    // The group and its members, and with them the symbol defined in them.
+    let map = back
+        .remove_sections(|id, _| (2..=3).contains(&id.0))
+        .unwrap();
+    // (Its relocation section went with its section.)
+    assert_eq!(map.section(SectionId(4)), None);
+    assert_eq!(map.section(SectionId(5)), Some(SectionId(2)));
+    assert_eq!(map.section(SectionId(7)), Some(SectionId(4)));
+    assert_eq!(map.symbol(SymbolId(3)), None);
+    assert_eq!(map.symbol(SymbolId(4)), Some(SymbolId(3)));
     assert_eq!(back.shstrndx, 6);
     assert_eq!(back.sections[4].link, 5);
-    let s = back.symbols();
-    assert_eq!(s[3].shndx, SHN_UNDEF);
-    assert_eq!(s[4].shndx, 2);
-    assert_eq!(s[2].shndx, 1);
-    assert_eq!(s[5].shndx, SHN_COMMON);
-    // Then the symbol that was in the group.
-    let mut keep = vec![true; s.len()];
-    keep[3] = false;
-    let smap = back.retain_symbols(&keep);
-    assert_eq!(smap[4], Some(3));
+    // The first global, from the bindings.
     assert_eq!(back.sections[4].info, 3);
+    let s = back.symbols();
+    assert_eq!(s.len(), 6);
+    assert_eq!(s[3].section(), Some(SectionId(2)));
+    assert_eq!(s[2].section(), Some(SectionId(1)));
+    assert_eq!(s[4].shndx, section_index::COMMON);
     let out = back.write().unwrap();
     let reread = Object::parse(&out).unwrap();
     assert_eq!(reread.symbols().len(), 6);
     assert_eq!(&*reread.symbols()[3].name, b"global");
 }
 
+/// Each edit `edit` makes of the test object is refused with `error`, and
+/// the object is as it was.
+fn refused(
+    edit: impl Fn(&mut Object<'_>) -> core::result::Result<Renumbering, EditError>,
+    error: EditError,
+) {
+    for (class, endian) in [(Class::Elf64, Endian::Little), (Class::Elf32, Endian::Big)] {
+        let bytes = object(class, endian, 62).write().unwrap();
+        let mut o = Object::parse(&bytes).unwrap();
+        assert_eq!(edit(&mut o), Err(error));
+        assert!(o.keeps_layout());
+        assert_eq!(o.write().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn what_stays_refers_to_nothing_removed() {
+    // A symbol kept in a removed section.
+    refused(
+        |o| o.retain(|id, _| id != SectionId(3), |_, _| true),
+        EditError::SymbolInRemovedSection {
+            symbol: SymbolId(3),
+            section: SectionId(3),
+        },
+    );
+    // A relocation naming a removed symbol (after a relocation section's
+    // entries renumbered: put back).
+    refused(
+        |o| o.remove_symbols(|id, _| id == SymbolId(6) || id == SymbolId(1)),
+        EditError::SectionRefersToRemovedSymbol {
+            section: SectionId(4),
+            symbol: SymbolId(6),
+        },
+    );
+    // A group's signature removed with its section.
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(3)),
+        EditError::SectionRefersToRemovedSymbol {
+            section: SectionId(2),
+            symbol: SymbolId(3),
+        },
+    );
+    // A group removed, its members kept.
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(2)),
+        EditError::SectionInRemovedGroup {
+            section: SectionId(3),
+            group: SectionId(2),
+        },
+    );
+    // A link to a removed section (the symbol table's strings).
+    refused(
+        |o| o.remove_sections(|id, _| id == SectionId(8)),
+        EditError::SectionRefersToRemovedSection {
+            section: SectionId(7),
+            target: SectionId(8),
+        },
+    );
+}
+
+#[test]
+fn relocations_renumbered_in_place() {
+    for (class, endian) in [(Class::Elf64, Endian::Little), (Class::Elf32, Endian::Big)] {
+        let bytes = object(class, endian, 62).write().unwrap();
+        let mut o = Object::parse(&bytes).unwrap();
+        let map = o.remove_symbols(|id, _| id == SymbolId(5)).unwrap();
+        assert_eq!(map.symbol(SymbolId(6)), Some(SymbolId(5)));
+        let Data::Relocations(rs) = &o.sections[4].data else {
+            panic!("relocations");
+        };
+        assert_eq!(o.relocation_symbol(rs.get(0).unwrap()), SymbolId(5));
+        let back = Object::parse(&o.write().unwrap()).unwrap().write().unwrap();
+        assert_eq!(back, o.write().unwrap());
+    }
+}
+
+#[test]
+fn reorder_symbols_renumbers() {
+    let bytes = object(Class::Elf64, Endian::Little, 62).write().unwrap();
+    let mut o = Object::parse(&bytes).unwrap();
+    let order: Vec<SymbolId> = [0, 1, 2, 6, 3, 4, 5].map(SymbolId).to_vec();
+    let map = o.reorder_symbols(&order).unwrap();
+    assert_eq!(map.symbol(SymbolId(6)), Some(SymbolId(3)));
+    assert_eq!(map.symbol(SymbolId(3)), Some(SymbolId(4)));
+    assert_eq!(&*o.symbols()[3].name, b"undefined");
+    // The relocation follows its symbol, the group its signature.
+    let Data::Relocations(rs) = &o.sections[4].data else {
+        panic!("relocations");
+    };
+    assert_eq!(o.relocation_symbol(rs.get(0).unwrap()), SymbolId(3));
+    assert_eq!(o.sections[2].info, 4);
+    assert_eq!(o.sections[7].info, 3);
+    // Not an order: refused.
+    let bad: Vec<SymbolId> = [0, 1, 2, 2, 3, 4, 5].map(SymbolId).to_vec();
+    assert_eq!(o.reorder_symbols(&bad), Err(EditError::NotAnOrder));
+    assert_eq!(o.reorder_symbols(&order[..3]), Err(EditError::NotAnOrder));
+}
+
 #[test]
 fn not_objects() {
-    assert_eq!(Object::parse(b"!<arch>\n").unwrap_err(), ReadError::NotElf);
     assert_eq!(
-        Object::parse(b"\x7fELF\x03\x01").unwrap_err(),
-        ReadError::NotElf
+        Object::parse(b"!<arch>\n").unwrap_err().kind,
+        turbonop_core::ErrorKind::BadMagic
+    );
+    assert_eq!(
+        Object::parse(b"\x7fELF\x03\x01").unwrap_err().kind,
+        turbonop_core::ErrorKind::BadMagic
     );
     let o = object(Class::Elf64, Endian::Little, 62);
     let mut bytes = o.write().unwrap();
@@ -443,127 +584,6 @@ fn not_objects() {
     let n = bytes.len();
     bytes.truncate(n - 64 * 10 + 64 * 5);
     assert!(Object::parse(&bytes).is_err());
-}
-
-#[test]
-fn rebuilt_tables_share_tails() {
-    let names: [&[u8]; 6] = [
-        b".text._Z1fv",
-        b"_Z1fv",
-        b".rela.text._Z1fv",
-        b"",
-        b"other",
-        b"_Z1fv",
-    ];
-    let (table, offsets) = crate::write::build(names.iter().copied());
-    // Each name once, the shorter ones inside `.rela.text._Z1fv`.
-    assert_eq!(table, b"\0.rela.text._Z1fv\0other\0");
-    for (n, &at) in names.iter().zip(&offsets) {
-        let at = at as usize;
-        assert_eq!(&table[at..at + n.len()], *n);
-        assert_eq!(table[at + n.len()], 0);
-    }
-    assert_eq!(offsets[3], 0);
-    assert_eq!(offsets[1], offsets[5]);
-    // The same set in another order: the same bytes.
-    let mut shuffled = names;
-    shuffled.reverse();
-    assert_eq!(crate::write::build(shuffled.iter().copied()).0, table);
-}
-
-/// The table as one name after another builds it: each name in order a
-/// tail of the last one written whole, or written whole.
-fn reference_table(names: &[&[u8]]) -> (Vec<u8>, Vec<u32>) {
-    let mut order: Vec<usize> = (0..names.len()).filter(|&i| !names[i].is_empty()).collect();
-    order.sort_by(|&a, &b| crate::write::backwards(names[b], names[a]).then(a.cmp(&b)));
-    let mut table = vec![0u8];
-    let mut offsets = vec![0u32; names.len()];
-    let mut last: Option<(&[u8], usize)> = None;
-    for i in order {
-        let n = names[i];
-        let place = match last {
-            Some((l, off)) if l.ends_with(n) => off + l.len() - n.len(),
-            _ => {
-                let off = table.len();
-                table.extend_from_slice(n);
-                table.push(0);
-                last = Some((n, off));
-                off
-            }
-        };
-        offsets[i] = place as u32;
-    }
-    (table, offsets)
-}
-
-/// Large tables (built in stretches on every core) are the same bytes.
-#[test]
-fn large_tables_are_built_alike() {
-    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-    let mut next = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
-    };
-    let mut owned: Vec<Vec<u8>> = Vec::new();
-    for _ in 0..60_000 {
-        let r = next();
-        // Families sharing tails, duplicates, long names, empty ones.
-        let tail = alloc::format!("_tail{}", r % 97).into_bytes();
-        let len = (r >> 8) as usize % 200;
-        let mut n: Vec<u8> = (0..len)
-            .map(|k| b'a' + ((r >> (k % 50)) % 26) as u8)
-            .collect();
-        match r % 5 {
-            0 => n.clear(),
-            1 => n = tail.clone(),
-            _ => n.extend_from_slice(&tail),
-        }
-        if r % 11 == 0 {
-            n = alloc::format!("{r}").into_bytes();
-            n.extend(core::iter::repeat_n(b'x', 3000 + (r % 5000) as usize));
-        }
-        owned.push(n);
-    }
-    let names: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
-    let (table, offsets) = crate::write::build(names.iter().copied());
-    assert!(table.len() > 4 << 20);
-    assert_eq!((table.clone(), offsets.clone()), reference_table(&names));
-    for (n, &at) in names.iter().zip(&offsets) {
-        let at = at as usize;
-        assert_eq!(&table[at..at + n.len()], *n);
-        assert_eq!(table[at + n.len()], 0);
-    }
-}
-
-/// Names compared backwards eight bytes at a time order as byte by byte.
-#[test]
-fn backwards_order_is_bytewise() {
-    let mut names: Vec<Vec<u8>> = Vec::new();
-    let mut x = 0x2545_F491_4F6C_DD1Du64;
-    for len in 0..40usize {
-        for _ in 0..6 {
-            let v: Vec<u8> = (0..len)
-                .map(|_| {
-                    x ^= x << 13;
-                    x ^= x >> 7;
-                    x ^= x << 17;
-                    b"ab\0\xFF"[(x % 4) as usize]
-                })
-                .collect();
-            names.push(v);
-        }
-    }
-    for a in &names {
-        for b in &names {
-            assert_eq!(
-                crate::write::backwards(a, b),
-                a.iter().rev().cmp(b.iter().rev()),
-                "{a:?} {b:?}"
-            );
-        }
-    }
 }
 
 /// Relocations kept as the file's bytes read, edit, and write back as
@@ -709,4 +729,49 @@ fn crel_round_trips() {
             assert_eq!(decode_crel(&bytes[..bytes.len() - 1], class), None);
         }
     }
+}
+
+#[test]
+fn object_files_are_laid_out_and_images_refused() {
+    let mut o = object(Class::Elf64, Endian::Little, 62);
+    let bytes = o.write().unwrap();
+    let file = ObjectFile::parse(&bytes).unwrap();
+    assert_eq!(file.machine(), turbonop_elf::Machine::X86_64);
+    // Allocated sections from OBJECT_BASE in order, each at its
+    // alignment; the others at 0.
+    let addresses = file.section_addresses();
+    let mut next = OBJECT_BASE;
+    for s in file.sections() {
+        let want = if s.is_alloc() && s.kind != SectionType::NULL {
+            let at = next.next_multiple_of(s.addralign.max(1));
+            next = at + s.size;
+            at
+        } else {
+            0
+        };
+        assert_eq!(addresses[s.index], want, "{:?}", s.name);
+    }
+    // A symbol in a section is at its section's address plus its value;
+    // a special index's is its value.
+    let symbols = file.symbols();
+    let global = symbols.iter().find(|s| s.name == b"global").unwrap();
+    assert_eq!(
+        file.symbol_address(global, &addresses),
+        addresses[global.shndx as usize] + global.value
+    );
+    let common = symbols.iter().find(|s| s.name == b"common").unwrap();
+    assert_eq!(file.symbol_address(common, &addresses), common.value);
+    // An image is not an object.
+    o.header.kind = turbonop_elf::FileType::Executable;
+    o.forget_layout();
+    let image = o.write().unwrap();
+    assert!(turbonop_elf::Elf::parse(&image).is_ok());
+    assert_eq!(
+        ObjectFile::parse(&image).unwrap_err().kind,
+        turbonop_core::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        turbonop_elf::file_kind(&image),
+        Some(turbonop_elf::FileType::Executable)
+    );
 }

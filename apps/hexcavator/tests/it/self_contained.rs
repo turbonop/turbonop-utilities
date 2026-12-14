@@ -30,6 +30,10 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__",
     "corpus",
     "external",
+    // (The fuzzer's: its corpus and findings, mutated from testdata, the
+    // third party's files too.)
+    "fuzz-corpus",
+    "fuzz-findings",
 ];
 
 /// Others' files, as they published them (and what their tools say of

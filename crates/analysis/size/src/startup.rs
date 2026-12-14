@@ -19,11 +19,12 @@
 //! groups) or the sections; their entries are read from the file, through
 //! the loader's relocations where it writes them.
 
-use turbonop_image::Image;
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Edge;
 
 use crate::Model;
 use crate::xref::Xref;
+use turbonop_elf::{FileType, Machine, SegmentType};
 
 /// A phase of loading: what runs, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,9 +65,10 @@ pub struct Startup {
 const MAX_ENTRIES: u64 = 1 << 16;
 
 /// What runs when `image` (whose graph is `x`) is loaded.
-pub fn startup(image: &Image<'_>, x: &Xref, model: &Model) -> Startup {
-    let mut s = if let Some(pe) = image.pe() {
-        pe_startup(image, pe, x, model)
+pub fn startup(image: &AnyImage<'_>, x: &Xref, model: &Model) -> Startup {
+    let mut s = if let Some(coff) = image.coff() {
+        // (An object's: what its CRT lists hold.)
+        pe_startup(image, coff, image.pe(), x, model)
     } else if let Some(elf) = image.elf() {
         elf_startup(image, elf, x)
     } else if let Some(m) = image.macho() {
@@ -99,7 +101,7 @@ fn entry(x: &Xref, addr: u64, slot: Option<u64>) -> Entry {
     }
 }
 
-use crate::loader_lists::words;
+use turbonop_image::initializers::relocated_words;
 
 /// The code node named one of `names` (by its name without parameters),
 /// a global one first.
@@ -121,15 +123,21 @@ fn named(x: &Xref, names: &[&str]) -> Option<u32> {
     })
 }
 
-fn pe_startup(image: &Image<'_>, pe: &turbonop_pe::PeFile<'_>, x: &Xref, model: &Model) -> Startup {
+fn pe_startup(
+    image: &AnyImage<'_>,
+    coff: &turbonop_coff::Coff<'_>,
+    pe: Option<&turbonop_pe_image::ImageFile<'_>>,
+    x: &Xref,
+    model: &Model,
+) -> Startup {
     let base = image.image_base();
-    let wide = pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64);
-    let library = pe.is_dll();
+    let wide = pe.is_some_and(|pe| pe.optional_header().is_64());
+    let library =
+        coff.file_header().characteristics.get() & turbonop_coff::file_characteristics::DLL != 0;
     let mut phases = Vec::new();
     let tls: Vec<Entry> = pe
-        .tls_callbacks()
+        .into_iter()
+        .flat_map(turbonop_pe_image::ImageFile::tls_callbacks)
         .take(MAX_ENTRIES as usize)
         .filter_map(|va| va.get().checked_sub(base))
         .map(|rva| entry(x, rva, None))
@@ -139,9 +147,9 @@ fn pe_startup(image: &Image<'_>, pe: &turbonop_pe::PeFile<'_>, x: &Xref, model: 
         detail: "the loader calls each before the entry point (and again as each thread starts and ends)",
         entries: tls,
     });
-    let start = pe
-        .optional_header()
-        .map_or(0, |h| u64::from(h.address_of_entry_point()));
+    let start = pe.map_or(0, |pe| {
+        u64::from(pe.optional_header().address_of_entry_point())
+    });
     if start != 0 {
         phases.push(Phase {
             name: "the entry point".into(),
@@ -174,7 +182,7 @@ fn pe_startup(image: &Image<'_>, pe: &turbonop_pe::PeFile<'_>, x: &Xref, model: 
     };
     groups.sort_by(|a, b| (rank(&a.name), &a.name).cmp(&(rank(&b.name), &b.name)));
     for g in groups {
-        let entries: Vec<Entry> = words(
+        let entries: Vec<Entry> = relocated_words(
             image,
             g.addr,
             g.addr.saturating_add(g.size.vm.max(g.size.file)),
@@ -207,15 +215,17 @@ fn pe_startup(image: &Image<'_>, pe: &turbonop_pe::PeFile<'_>, x: &Xref, model: 
     }
 }
 
-fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::ElfFile<'_>, x: &Xref) -> Startup {
-    use crate::loader_lists::{List, When};
-    use turbonop_elf::consts::*;
+fn elf_startup(image: &AnyImage<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Startup {
+    use turbonop_image::{InitializerList, When};
     let h = elf.header();
-    let library = h.kind == ET_DYN && !elf.segments().any(|s| s.kind == PT_INTERP);
+    let library = h.kind == FileType::SharedObject
+        && !image
+            .elf_image()
+            .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
     // (Thumb functions' addresses have their low bit set.)
-    let code = |v: u64| if h.machine == EM_ARM { v & !1 } else { v };
-    let lists = crate::loader_lists::lists(image);
-    let of = |pick: &dyn Fn(&List) -> bool| -> Vec<Entry> {
+    let code = |v: u64| if h.machine == Machine::ARM { v & !1 } else { v };
+    let lists = image.initializers();
+    let of = |pick: &dyn Fn(&InitializerList) -> bool| -> Vec<Entry> {
         lists
             .iter()
             .filter(|l| pick(l))
@@ -264,13 +274,13 @@ fn elf_startup(image: &Image<'_>, elf: &turbonop_elf::ElfFile<'_>, x: &Xref) -> 
     }
 }
 
-fn macho_startup(image: &Image<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> Startup {
-    use crate::loader_lists::When;
-    const MH_EXECUTE: u32 = 2;
-    let library = m.header().filetype != MH_EXECUTE;
+fn macho_startup(image: &AnyImage<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> Startup {
+    use turbonop_image::When;
+    let library = m.header().filetype != turbonop_macho::FileType::EXECUTE;
     let mut entries = Vec::new();
     let mut names = Vec::new();
-    for l in crate::loader_lists::lists(image)
+    for l in image
+        .initializers()
         .into_iter()
         .filter(|l| l.when == When::Init)
     {
@@ -290,7 +300,11 @@ fn macho_startup(image: &Image<'_>, m: &turbonop_macho::MachO<'_>, x: &Xref) -> 
         },
         entries,
     }];
-    if !library && let Some(e) = m.entry() {
+    if !library
+        && let Some(e) = image
+            .macho_image()
+            .and_then(turbonop_macho_image::ImageFile::entry)
+    {
         phases.push(Phase {
             name: "the entry point".into(),
             detail: "dyld calls it last (LC_MAIN's is main itself)",
@@ -382,7 +396,7 @@ fn function_address(m: &turbonop_wasm::Module<'_>, index: u32) -> Option<u64> {
 /// The code `node` calls or jumps to (a tail call, a jump table), each
 /// once, in the order its code first does (its pieces', disassembled
 /// again for their call sites; any the scan doesn't place, after).
-pub fn callees(image: &Image<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
+pub fn callees(image: &AnyImage<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
     let nodes = x.graph.nodes();
     let mut set: Vec<(u32, Edge)> = Vec::new();
     // (A function split in pieces: all of its pieces' references.)
@@ -410,7 +424,7 @@ pub fn callees(image: &Image<'_>, x: &Xref, node: u32) -> Vec<(u32, Edge)> {
                 x.mode,
                 code,
                 n.start,
-                image.pe().map(|_| 0),
+                image.coff().map(|_| 0),
                 &mut refs,
             );
         }

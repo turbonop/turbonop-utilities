@@ -15,7 +15,7 @@ use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 use turbonop_core::Result;
 use turbonop_debuginfo::{DebugInfo, Symbol as DebugSymbol, SymbolKind as DebugKind};
-use turbonop_image::Image;
+use turbonop_image::{AnyImage, ImageView};
 
 use crate::{Model, Size};
 
@@ -248,7 +248,7 @@ struct Candidate<'a> {
 
 /// Builds the symbol list of `image` from `debug`, attributing sizes as
 /// file or memory-only by the groups of `model`.
-pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
+pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
     let symbols = debug.symbols()?;
     // Thunks of modules with no section contributions at all (lld-link
     // records its import thunks in such modules, `Import:<dll>`) are not
@@ -294,7 +294,7 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
     }
     let image_pe = image
         .pe()
-        .filter(|_| image.kind() != turbonop_image::Kind::Object);
+        .filter(|_| image.kind() != turbonop_image::FileType::Object);
     let scan = || {
         image_pe.map(|pe| {
             crate::eh::scan(pe, &|addr| {
@@ -385,7 +385,7 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
     // Symbols for what the image itself describes.
     let Some(pe) = image
         .pe()
-        .filter(|_| image.kind() != turbonop_image::Kind::Object)
+        .filter(|_| image.kind() != turbonop_image::FileType::Object)
     else {
         // (DWARF describes only what was compiled with it: the image's own
         // symbols name the rest, as a PDB's publics do; and an object's
@@ -406,7 +406,7 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
     // (the entries and resources are), nor those at the address of one of
     // the image's own structures.
     let pdata = pe
-        .data_directory(turbonop_pe::consts::directory::EXCEPTION)
+        .data_directory(turbonop_pe_image::directory::EXCEPTION)
         .map(|d| {
             let start = u64::from(d.virtual_address.get());
             (start, start + u64::from(d.size.get()))
@@ -438,7 +438,11 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
 /// names) where none of them is: code and data the debug information
 /// doesn't describe (the C runtime's, assembly, what the linker made, a
 /// library built without it), as publics, as a PDB's publics name them.
-fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>) -> Vec<Symbol> {
+fn with_image_symbols(
+    image: &AnyImage<'_>,
+    model: &Model,
+    mut symbols: Vec<Symbol>,
+) -> Vec<Symbol> {
     use turbonop_image::SymbolKind as ImageKind;
     // What the debug information's symbols cover, by start.
     let mut covered: Vec<(u64, u64)> = symbols
@@ -452,7 +456,7 @@ fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>
         // (A few back: symbols inside others.)
         covered[..i].iter().rev().take(8).any(|&(_, e)| e > start)
     };
-    let macho = image.macho().is_some();
+    let c_prefix = image.symbol_prefix();
     let mut demangler = turbonop_demangle::Demangler::new();
     let mut seen: HashSet<u64> = HashSet::default();
     let mut extra = Vec::new();
@@ -461,8 +465,8 @@ fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>
             continue;
         };
         if !matches!(s.kind, ImageKind::Function | ImageKind::Data)
-            || overlaps(s.addr, s.addr + size)
-            || !seen.insert(s.addr)
+            || overlaps(s.address, s.address + size)
+            || !seen.insert(s.address)
         {
             continue;
         }
@@ -470,19 +474,23 @@ fn with_image_symbols(image: &Image<'_>, model: &Model, mut symbols: Vec<Symbol>
         let file = model
             .sections
             .iter()
-            .find(|sec| s.addr >= sec.addr && s.addr < sec.addr + sec.size.vm.max(sec.size.file))
+            .find(|sec| {
+                s.address >= sec.addr && s.address < sec.addr + sec.size.vm.max(sec.size.file)
+            })
             .map_or(0, |sec| {
-                (sec.addr + sec.size.file).saturating_sub(s.addr).min(size)
+                (sec.addr + sec.size.file)
+                    .saturating_sub(s.address)
+                    .min(size)
             });
         extra.push(Symbol {
-            addr: s.addr,
+            addr: s.address,
             size: Size { file, vm: size },
             kind: SymbolKind::Public,
             folded: false,
             name: demangler.source_name(
                 &String::from_utf8_lossy(s.name),
                 turbonop_demangle::msvc::flags::NO_PTR64,
-                macho,
+                c_prefix,
             ),
             compiland: None,
             file_static: false,
@@ -526,7 +534,7 @@ impl crate::eh::Context for Targets<'_> {
 /// A string literal's name as SizeBench shows it: `` `string': "text" ``
 /// (`L"text"` for wide strings), with newlines, returns, and tabs escaped.
 /// Its contents are read from the image; `None` if they can't be.
-pub fn string_name(image: &Image<'_>, addr: u64, size: u64, decorated: &str) -> Option<String> {
+pub fn string_name(image: &AnyImage<'_>, addr: u64, size: u64, decorated: &str) -> Option<String> {
     let bytes = image.bytes_at(addr, size)?;
     let wide = decorated.starts_with("??_C@_1");
     let text = if wide {

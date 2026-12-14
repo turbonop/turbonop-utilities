@@ -4,7 +4,7 @@
 //! import descriptor, the null thunk (`\x7fx_NULL_THUNK_DATA`), and a
 //! short import object for each export not `PRIVATE`; with both linker
 //! members (symbol tables) and a long-names member. As link.exe 14.52
-//! writes it (docs/turbolink.md, "The import library"):
+//! writes it (docs/turbonop-link.md, "The import library"):
 //!
 //! - every member's date is -1, with or without `/Brepro`;
 //! - each member's time stamp is the first 4 bytes of the SHA-256 of the
@@ -18,6 +18,8 @@
 //! - an export given an ordinal (`@n`) is imported by it, as `NONAME`'s.
 
 use crate::config::Export;
+use turbonop_coff::relocation::{Types, amd64};
+use turbonop_coff::{Machine, StorageClass};
 
 /// `IMAGE_SCN_*` for the descriptors' sections.
 const ALIGN_1: u32 = 0x0010_0000;
@@ -47,15 +49,15 @@ type BuiltSection = (&'static [u8], u32, Vec<u8>, Vec<(u32, u32, u16)>);
 
 /// A COFF object with initialized-data sections, for the descriptors.
 struct CoffBuilder {
-    machine: u16,
+    machine: Machine,
     sections: Vec<BuiltSection>,
-    symbols: Vec<(Vec<u8>, u32, i16, u8)>,
+    symbols: Vec<(Vec<u8>, u32, i16, StorageClass)>,
 }
 
 impl CoffBuilder {
     /// An object for `dll`'s descriptors, its `.debug$S` (section 1) and
     /// `@comp.id` (symbol 0) already in it.
-    fn new(machine: u16, dll: &str) -> CoffBuilder {
+    fn new(machine: Machine, dll: &str) -> CoffBuilder {
         let mut o = CoffBuilder {
             machine,
             sections: Vec::new(),
@@ -78,7 +80,7 @@ impl CoffBuilder {
 
     /// A symbol: name, value, section number (1-based; 0 undefined, -1
     /// absolute), storage class.
-    fn symbol(&mut self, name: &[u8], value: u32, section: i16, class: u8) {
+    fn symbol(&mut self, name: &[u8], value: u32, section: i16, class: StorageClass) {
         self.symbols.push((name.to_vec(), value, section, class));
     }
 
@@ -101,13 +103,19 @@ impl CoffBuilder {
             placed.push((raw, last_relocations));
         }
         let symtab = at;
-        out.extend_from_slice(&self.machine.to_le_bytes());
+        out.extend_from_slice(&self.machine.0.to_le_bytes());
         out.extend_from_slice(&(crate::n16(n)).to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&(crate::n32(symtab)).to_le_bytes());
         out.extend_from_slice(&(crate::n32(self.symbols.len())).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
+        let characteristics: u16 = if self.machine == Machine::I386 {
+            0x100
+        } else {
+            0
+        };
+        out.extend_from_slice(&characteristics.to_le_bytes());
         for ((name, chars, data, relocs), (raw, rel)) in self.sections.iter().zip(&placed) {
             let mut h = [0u8; 8];
             h[..name.len()].copy_from_slice(name);
@@ -145,7 +153,7 @@ impl CoffBuilder {
             out.extend_from_slice(&value.to_le_bytes());
             out.extend_from_slice(&section.to_le_bytes());
             out.extend_from_slice(&0u16.to_le_bytes());
-            out.push(*class);
+            out.push(class.0);
             out.push(0);
         }
         out.extend_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
@@ -154,27 +162,23 @@ impl CoffBuilder {
     }
 }
 
-const EXTERNAL: u8 = 2;
-const STATIC: u8 = 3;
-const SECTION: u8 = 104;
+const EXTERNAL: StorageClass = StorageClass::EXTERNAL;
+const STATIC: StorageClass = StorageClass::STATIC;
+const SECTION: StorageClass = StorageClass::SECTION;
 
-/// `IMAGE_REL_*_ADDR32NB` for `machine`.
-fn addr32nb(machine: u16) -> u16 {
-    match machine {
-        0x14C => 7,                    // I386 DIR32NB
-        0x1C4 => 2,                    // ARM ADDR32NB
-        0xAA64 | 0xA641 | 0xA64E => 2, // ARM64 ADDR32NB
-        _ => 3,                        // AMD64 ADDR32NB
-    }
+/// `IMAGE_REL_*_ADDR32NB` for `machine` (x64's for those without
+/// relocation types here).
+fn addr32nb(machine: Machine) -> u16 {
+    Types::of(machine).map_or(amd64::ADDR32NB, Types::addr32nb)
 }
 
 /// CodeView's machine (`CV_CFL_*`) for `machine`.
-fn cv_machine(machine: u16) -> u16 {
+fn cv_machine(machine: Machine) -> u16 {
     match machine {
-        0x14C => 0x03,                    // 80386
-        0x1C4 => 0xF4,                    // ARMNT
-        0xAA64 | 0xA641 | 0xA64E => 0xF6, // ARM64
-        _ => 0xD0,                        // AMD64
+        Machine::I386 => 0x03,                                       // 80386
+        Machine::ARMNT => 0xF4,                                      // ARMNT
+        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => 0xF6, // ARM64
+        _ => 0xD0,                                                   // AMD64
     }
 }
 
@@ -189,7 +193,7 @@ fn pascal(out: &mut Vec<u8>, s: &[u8]) {
 /// `S_OBJNAME_ST` (signature 0, the DLL's name) and `S_COMPILE2_ST` (LINK,
 /// the machine, front end 0.0.0, back end 14.52.37029, "Microsoft (R)
 /// LINK"), not padded.
-fn debug_s(dll: &str, machine: u16) -> Vec<u8> {
+fn debug_s(dll: &str, machine: Machine) -> Vec<u8> {
     let mut out = 2u32.to_le_bytes().to_vec();
     let mut record = |kind: u16, body: &[u8]| {
         out.extend_from_slice(&crate::n16(body.len() + 2).to_le_bytes());
@@ -215,7 +219,7 @@ fn stem(dll: &str) -> &str {
     dll.rsplit_once('.').map_or(dll, |(s, _)| s)
 }
 
-fn descriptor(dll: &str, machine: u16) -> Member {
+fn descriptor(dll: &str, machine: Machine) -> Member {
     let lib = stem(dll);
     let mut o = CoffBuilder::new(machine, dll);
     let nb = addr32nb(machine);
@@ -249,7 +253,7 @@ fn descriptor(dll: &str, machine: u16) -> Member {
     }
 }
 
-fn null_descriptor(dll: &str, machine: u16) -> Member {
+fn null_descriptor(dll: &str, machine: Machine) -> Member {
     let mut o = CoffBuilder::new(machine, dll);
     o.section(b".idata$3", ALIGN_4 | DATA_RW, vec![0; 20], Vec::new());
     o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 2, EXTERNAL);
@@ -261,7 +265,7 @@ fn null_descriptor(dll: &str, machine: u16) -> Member {
     }
 }
 
-fn null_thunk(dll: &str, machine: u16, is64: bool) -> Member {
+fn null_thunk(dll: &str, machine: Machine, is64: bool) -> Member {
     let lib = stem(dll);
     let width = if is64 { 8 } else { 4 };
     let align = if is64 { ALIGN_8 } else { ALIGN_4 };
@@ -280,21 +284,32 @@ fn null_thunk(dll: &str, machine: u16, is64: bool) -> Member {
 
 /// A short import object for `e` (exported by `dll` with ordinal
 /// `e.ordinal` and hint `hint`), by ordinal if `by_ordinal`.
-fn short_import(dll: &str, machine: u16, e: &Export, hint: u16, by_ordinal: bool) -> Member {
-    // By ordinal (NONAME, or an ordinal given), or by the name as is
-    // (x64's names aren't decorated; x86's are undecorated by link.exe: to
-    // do with x86).
-    let (name_type, ordinal_or_hint) = if e.noname || by_ordinal {
-        (0u16, e.ordinal.unwrap_or(0))
-    } else if e.export_as.is_some() {
-        (4u16, hint)
+fn short_import(dll: &str, machine: Machine, e: &Export, hint: u16, by_ordinal: bool) -> Member {
+    // By ordinal (NONAME, or an ordinal given), or by name: as it is, or
+    // undecorated (x86's `_f`, `_f@4`; an undecorated name's match).
+    let name_type = if e.noname || by_ordinal {
+        0u16
     } else {
-        (1u16, hint)
+        crate::exports::name_type(e)
     };
-    let kind: u16 = if e.data { 1 } else { 0 };
+    let ordinal_or_hint = if name_type == 0 {
+        e.ordinal.unwrap_or(0)
+    } else {
+        hint
+    };
+    // (Code 0, data 1, a constant 2.)
+    let kind: u16 = if e.constant {
+        2
+    } else if e.data {
+        1
+    } else {
+        0
+    };
+    // The symbol programs refer to: the exported name, decorated as the
+    // symbol it was found as.
+    let symbol = crate::exports::import_symbol(e);
     let mut names = Vec::new();
-    // The symbol programs refer to is the exported name.
-    names.extend_from_slice(e.name.as_bytes());
+    names.extend_from_slice(symbol.as_bytes());
     names.push(0);
     names.extend_from_slice(dll.as_bytes());
     names.push(0);
@@ -306,21 +321,21 @@ fn short_import(dll: &str, machine: u16, e: &Export, hint: u16, by_ordinal: bool
     data.extend_from_slice(&0u16.to_le_bytes());
     data.extend_from_slice(&0xFFFFu16.to_le_bytes());
     data.extend_from_slice(&0u16.to_le_bytes());
-    data.extend_from_slice(&machine.to_le_bytes());
+    data.extend_from_slice(&machine.0.to_le_bytes());
     data.extend_from_slice(&0u32.to_le_bytes());
     data.extend_from_slice(&(crate::n32(names.len())).to_le_bytes());
     data.extend_from_slice(&ordinal_or_hint.to_le_bytes());
     data.extend_from_slice(&(kind | (name_type << 2)).to_le_bytes());
     data.extend_from_slice(&names);
-    let mut symbols = vec![[b"__imp_".as_slice(), e.name.as_bytes()].concat()];
-    if !e.data {
-        symbols.push(e.name.as_bytes().to_vec());
+    let mut symbols = vec![[b"__imp_".as_slice(), symbol.as_bytes()].concat()];
+    if !e.data || e.constant {
+        symbols.push(symbol.as_bytes().to_vec());
     }
     Member {
         name: dll.to_owned(),
         data,
         symbols,
-        key: e.name.as_bytes().to_vec(),
+        key: symbol.into_bytes(),
     }
 }
 
@@ -338,14 +353,15 @@ fn stamp(member: &mut [u8], at: usize) {
 /// The import library for `dll`'s `exports` (from
 /// [`crate::exports::finish`]; `hints[i]` is export `i`'s place in the
 /// name table; `ordinals_given`, the exported names given an ordinal).
+/// An error (LNK1189) if it has more members than it can number.
 pub fn write(
     dll: &str,
-    machine: u16,
+    machine: Machine,
     is64: bool,
     exports: &[Export],
     hints: &[u16],
-    ordinals_given: &[String],
-) -> Vec<u8> {
+    ordinals_given: &turbonop_hash::Set<&str>,
+) -> Result<Vec<u8>, crate::resolve::LinkError> {
     let mut members = vec![
         descriptor(dll, machine),
         null_descriptor(dll, machine),
@@ -360,17 +376,18 @@ pub fn write(
         .filter(|(e, _)| !e.private)
         .map(|(e, &h)| (e, h))
         .collect();
+    if members.len() + imports.len() > usize::from(u16::MAX) {
+        return Err(crate::exports::too_many());
+    }
     // (A SHA-256 each: on every core, for a DLL of many exports.)
     let built = turbonop_par::map(&imports, 256, |&(e, h)| {
-        let given = ordinals_given
-            .iter()
-            .any(|n| n == crate::exports::exported_name(e));
+        let given = ordinals_given.contains(crate::exports::exported_name(e));
         let mut m = short_import(dll, machine, e, h, given);
         stamp(&mut m.data, 8);
         m
     });
     members.extend(built);
-    archive(members)
+    Ok(archive(members))
 }
 
 fn header(out: &mut Vec<u8>, name: &str, size: usize) {
@@ -505,7 +522,26 @@ fn archive(mut members: Vec<Member>) -> Vec<u8> {
 mod tests {
     use super::*;
     use turbonop_archive::Archive;
-    use turbonop_pe::import_object::{ImportObject, ImportType};
+    use turbonop_coff_object::import_object::{ImportObject, ImportType};
+
+    #[test]
+    fn more_members_than_it_numbers_are_refused() {
+        let exports: Vec<Export> = (0..65_533)
+            .map(|k| Export::parse(&format!("f{k}")).unwrap())
+            .collect();
+        let library = |n: usize| {
+            write(
+                "a.dll",
+                Machine::AMD64,
+                true,
+                &exports[..n],
+                &vec![0; n],
+                &turbonop_hash::Set::default(),
+            )
+        };
+        assert!(library(65_532).is_ok());
+        assert_eq!(library(65_533).unwrap_err().code, 1189);
+    }
 
     #[test]
     fn readable_by_the_archive_reader() {
@@ -517,12 +553,13 @@ mod tests {
         p.ordinal = Some(3);
         let lib = write(
             "a_long_library_name.dll",
-            0x8664,
+            Machine::AMD64,
             true,
             &[f, d, p],
             &[0, 1, 2],
-            &[],
-        );
+            &turbonop_hash::Set::default(),
+        )
+        .unwrap();
         let a = Archive::parse(&lib).unwrap();
         let mut names: Vec<String> = a
             .symbols()
@@ -554,7 +591,7 @@ mod tests {
                 let o = crate::object::Object::parse(Box::leak(m.data.to_vec().into_boxed_slice()))
                     .unwrap();
                 assert_eq!(o.sections.len(), 3);
-                assert_eq!(o.sections[1].relocations.len(), 3);
+                assert_eq!(o.sections[1].relocations(&o).len(), 3);
             }
         }
     }

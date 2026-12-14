@@ -1,47 +1,27 @@
 //! A COFF object, read once into what the link needs: its sections (with
 //! their COMDAT selections), its symbols (one entry per symbol table
 //! record, so that relocations' symbol indices index it directly), and
-//! its directives. Names and contents borrow from the input's bytes,
-//! which live as long as the link (`'static`: inputs are never unmapped).
+//! its directives. Names, contents and relocations are offsets into the
+//! input's bytes ([`Object::bytes`]), which live as long as the link
+//! (`'static`: inputs are never unmapped); they are validated once, as the
+//! object is read, so their accessors can't fail.
 
+mod damage;
+
+use turbonop_coff::raw::Relocation;
+use turbonop_coff::{ComdatSelection, Machine, StorageClass};
+use turbonop_coff_object::ObjectFile;
 use turbonop_core::read_slice_at;
-use turbonop_pe::raw::Relocation;
-use turbonop_pe::{PeFile, comdat_select};
 
 use crate::args::Arg;
 
-/// `IMAGE_SCN_*` characteristics the link looks at.
+/// `IMAGE_SCN_*` characteristics, and what the link makes of them.
 pub mod scn {
-    /// Code.
-    pub const CNT_CODE: u32 = 0x0000_0020;
-    /// Initialized data.
-    pub const CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
-    /// Uninitialized data (`.bss`): no contents in the file.
-    pub const CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
-    /// Comments or other information (`.drectve`, `.debug$S`).
-    pub const LNK_INFO: u32 = 0x0000_0200;
-    /// Not part of the image.
-    pub const LNK_REMOVE: u32 = 0x0000_0800;
-    /// A COMDAT.
-    pub const LNK_COMDAT: u32 = 0x0000_1000;
-    /// The alignment field's mask (`IMAGE_SCN_ALIGN_*`).
-    pub const ALIGN_MASK: u32 = 0x00F0_0000;
-    /// More relocations than 0xFFFF: the first one's address is the count.
-    pub const LNK_NRELOC_OVFL: u32 = 0x0100_0000;
-    /// Discardable.
-    pub const MEM_DISCARDABLE: u32 = 0x0200_0000;
-    /// Not cached.
-    pub const MEM_NOT_CACHED: u32 = 0x0400_0000;
-    /// Not paged.
-    pub const MEM_NOT_PAGED: u32 = 0x0800_0000;
-    /// Shared.
-    pub const MEM_SHARED: u32 = 0x1000_0000;
-    /// Executable.
-    pub const MEM_EXECUTE: u32 = 0x2000_0000;
-    /// Readable.
-    pub const MEM_READ: u32 = 0x4000_0000;
-    /// Writable.
-    pub const MEM_WRITE: u32 = 0x8000_0000;
+    pub use turbonop_coff::section_characteristics::*;
+
+    /// What a section's memory may be used for.
+    pub const ACCESS: u32 = MEM_READ | MEM_WRITE | MEM_EXECUTE;
+
     /// What an image's section header keeps of a section's characteristics.
     pub const OUTPUT_MASK: u32 = CNT_CODE
         | CNT_INITIALIZED_DATA
@@ -53,24 +33,6 @@ pub mod scn {
         | MEM_EXECUTE
         | MEM_READ
         | MEM_WRITE;
-}
-
-/// `IMAGE_SYM_CLASS_*` storage classes the link looks at.
-pub mod class {
-    /// A function's end (`.ef`) or a label in old objects.
-    pub const END_OF_FUNCTION: u8 = 0xFF;
-    /// External: defined, common, or undefined.
-    pub const EXTERNAL: u8 = 2;
-    /// Static: section symbols, `static` functions and data, labels.
-    pub const STATIC: u8 = 3;
-    /// A label.
-    pub const LABEL: u8 = 6;
-    /// `.file`.
-    pub const FILE: u8 = 103;
-    /// A section (old objects).
-    pub const SECTION: u8 = 104;
-    /// A weak external.
-    pub const WEAK_EXTERNAL: u8 = 105;
 }
 
 /// A COMDAT section's selection.
@@ -89,26 +51,149 @@ pub enum Selection {
     Associative(u32),
     /// The largest (`LARGEST`).
     Largest,
+    /// Another value (0, `NEWEST`): as link.exe takes it, good for a section
+    /// with no second copy.
+    Other(u8),
+}
+
+/// Which copy of a COMDAT is kept, of one defined and a later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// The first: the later one is dropped.
+    First,
+    /// The later one, in the first's place.
+    Later,
+    /// The first, and the later one is an error (LNK2005).
+    Duplicate,
+    /// Neither: their selections allow no second copy (LNK1163).
+    Invalid,
+}
+
+/// What choosing between two copies of a COMDAT depends on.
+#[derive(Clone, Copy, Debug)]
+pub struct ComdatCopy {
+    /// Its selection.
+    pub selection: Selection,
+    /// The checksum in its section's definition.
+    pub checksum: u32,
+    /// Its section's size.
+    pub size: u32,
+}
+
+impl ComdatCopy {
+    /// Which of this copy, the one defined, and `later` link.exe 14.52 keeps.
+    /// The first one's selection decides, and a later one of another is a
+    /// duplicate, but that `LARGEST` goes with any. (`SAME_SIZE` compares
+    /// the checksums, as `EXACT_MATCH` does, and not the sizes.)
+    pub fn choose(self, later: ComdatCopy) -> Choice {
+        match self.selection {
+            Selection::Largest if later.size > self.size => Choice::Later,
+            Selection::Largest => Choice::First,
+            first if first != later.selection && later.selection != Selection::Largest => {
+                Choice::Duplicate
+            }
+            Selection::Any if later.selection == Selection::Largest => Choice::Later,
+            Selection::Any => Choice::First,
+            Selection::SameSize | Selection::ExactMatch if self.checksum == later.checksum => {
+                Choice::First
+            }
+            Selection::SameSize
+            | Selection::ExactMatch
+            | Selection::NoDuplicates
+            // (An associative section's symbols lead nothing: not here.)
+            | Selection::Associative(_) => Choice::Duplicate,
+            Selection::Other(_) => Choice::Invalid,
+        }
+    }
+}
+
+/// A range of an object's bytes: where it starts, and how long it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Span {
+    offset: u32,
+    len: u32,
+}
+
+impl Span {
+    /// Where `part` (a part of `bytes`, or empty) is in `bytes`.
+    fn of(bytes: &[u8], part: &[u8]) -> Option<Span> {
+        if part.is_empty() {
+            return Some(Span::default());
+        }
+        let offset = part.as_ptr().addr().checked_sub(bytes.as_ptr().addr())?;
+        let end = offset.checked_add(part.len())?;
+        (end <= bytes.len()).then_some(Span {
+            offset: u32::try_from(offset).ok()?,
+            len: u32::try_from(part.len()).ok()?,
+        })
+    }
+
+    /// The bytes of `bytes` it covers (empty if it doesn't fit, which
+    /// [`Object::parse`] has made sure never happens).
+    #[inline]
+    fn get(self, bytes: &[u8]) -> &[u8] {
+        let start = self.offset as usize;
+        bytes
+            .get(start..start + self.len as usize)
+            .unwrap_or_default()
+    }
 }
 
 /// One section of an object.
 #[derive(Clone, Debug)]
 pub struct Section {
-    /// Its name (`.text$mn`).
-    pub name: &'static [u8],
+    /// Its name (`.text$mn`), in the object's bytes.
+    name: Span,
     /// Its characteristics.
     pub characteristics: u32,
-    /// Its contents (empty for uninitialized data).
-    pub data: &'static [u8],
+    /// Where its contents are in the object's bytes (`size` of them; none
+    /// for uninitialized data).
+    data_offset: u32,
     /// Its size (for uninitialized data, the size it occupies).
     pub size: u32,
-    /// Its relocations.
-    pub relocations: &'static [Relocation],
-    /// For a COMDAT, its selection, and its checksum (for `EXACT_MATCH`).
-    pub comdat: Option<(Selection, u32)>,
+    /// Its relocations' offset in the object's bytes, and their count.
+    relocations: Span,
+    /// For a COMDAT, its selection.
+    pub comdat: Option<Selection>,
+    /// Its contents' checksum, as its definition (the section symbol's
+    /// auxiliary record) gives it: 0 without one.
+    pub checksum: u32,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Section>() == 40);
+
 impl Section {
+    /// Its name (`.text$mn`).
+    #[inline]
+    pub fn name(&self, object: &Object) -> &'static [u8] {
+        self.name.get(object.bytes)
+    }
+
+    /// Its contents (empty for uninitialized data).
+    #[inline]
+    pub fn data(&self, object: &Object) -> &'static [u8] {
+        if self.characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
+            return &[];
+        }
+        Span {
+            offset: self.data_offset,
+            len: self.size,
+        }
+        .get(object.bytes)
+    }
+
+    /// Its relocations.
+    #[inline]
+    pub fn relocations(&self, object: &Object) -> &'static [Relocation] {
+        read_slice_at(
+            object.bytes,
+            u64::from(self.relocations.offset),
+            u64::from(self.relocations.len),
+        )
+        .unwrap_or_default()
+    }
+
     /// Its alignment in bytes (1 if none is given; a COMDAT or data
     /// section without one is aligned to 16, as link.exe does).
     pub fn alignment(&self) -> u32 {
@@ -120,9 +205,9 @@ impl Section {
 
     /// Whether the section is part of the image: not removed, not
     /// information for the linker or a debugger.
-    pub fn is_image(&self) -> bool {
+    pub fn is_image(&self, object: &Object) -> bool {
         self.characteristics & (scn::LNK_REMOVE | scn::LNK_INFO) == 0
-            && !self.name.starts_with(b".debug$")
+            && !self.name(object).starts_with(b".debug$")
     }
 }
 
@@ -169,41 +254,62 @@ pub enum SymbolKind {
 /// One record of the symbol table.
 #[derive(Clone, Copy, Debug)]
 pub struct Symbol {
-    /// Its name (empty for auxiliary records).
-    pub name: &'static [u8],
+    /// Its name (empty for auxiliary records), in the object's bytes.
+    name: Span,
     /// What it is.
     pub kind: SymbolKind,
     /// The `Type` field (0x20 for functions).
     pub ty: u16,
-    /// The storage class (2 external, 3 static, 6 label, ...).
-    pub class: u8,
+    /// The storage class.
+    pub class: StorageClass,
     /// How many auxiliary records follow it (a section's definition has
     /// one).
     pub aux: u8,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Symbol>() == 24);
+
 impl Symbol {
-    /// Whether the symbol is external (in the link's symbol table).
+    /// Its name (empty for auxiliary records).
+    #[inline]
+    pub fn name(&self, object: &Object) -> &'static [u8] {
+        self.name.get(object.bytes)
+    }
+
+    /// Whether the symbol is external (in the link's symbol table). An
+    /// absolute symbol is external only by its storage class: `@feat.00`
+    /// and `@comp.id` are static, a PCH object's `__@@_PchSym_` (cl's
+    /// `/Yc`, turbonop-lib's precompiled-types member) is external.
     pub fn is_external(&self) -> bool {
-        matches!(
-            self.kind,
+        match self.kind {
             SymbolKind::Defined { .. }
-                | SymbolKind::Undefined
-                | SymbolKind::Common(_)
-                | SymbolKind::Weak { .. }
-        )
+            | SymbolKind::Undefined
+            | SymbolKind::Common(_)
+            | SymbolKind::Weak { .. } => true,
+            SymbolKind::Absolute(_) => self.class == StorageClass::EXTERNAL,
+            SymbolKind::Aux | SymbolKind::Local { .. } | SymbolKind::Other => false,
+        }
     }
 }
 
 /// A COFF object, read.
 #[derive(Debug)]
 pub struct Object {
+    /// The file's bytes, which its sections' and symbols' names, contents
+    /// and relocations are in.
+    pub bytes: &'static [u8],
     /// The machine.
-    pub machine: u16,
+    pub machine: turbonop_coff::Machine,
     /// The sections, in order (0-based; COFF numbers them from 1).
     pub sections: Vec<Section>,
     /// The symbols, one per symbol table record.
     pub symbols: Vec<Symbol>,
+    /// The external symbols' names' hashes ([`turbonop_hash::name_hash`]),
+    /// in order: worked out as the object is read (on the thread that
+    /// reads it), for the link's table of names. Taken (emptied) once the
+    /// object's symbols are in the table.
+    pub hashes: Vec<u32>,
     /// For each COMDAT section, the symbol index of its leader (the first
     /// symbol after its section symbol in it); `u32::MAX` otherwise.
     pub comdat_leaders: Vec<u32>,
@@ -215,76 +321,197 @@ pub struct Object {
     /// `@comp.id`'s value: the tool that made the object (its product
     /// in the high 16 bits, its build in the low), for the Rich header.
     pub comp_id: Option<u32>,
+    /// Each name (without its `$` suffix) and attributes its sections have
+    /// (but those LNK4078 ignores: [`SECTION_ATTRIBUTES_IGNORED`]), once,
+    /// in order, with the characteristics of the first section of them;
+    /// not a `.drectve`'s or other `LNK_INFO` section's. Worked out as the
+    /// object is read, for LNK4078.
+    pub section_kinds: Vec<(&'static [u8], u32, u32)>,
+    /// Each name (without its `$` suffix) its sections have, once, in order,
+    /// with the characteristics of the first section of it.
+    pub section_names: Vec<(&'static [u8], u32)>,
+    /// The largest of its sections' alignments (1 without any), for
+    /// LNK1164.
+    pub largest_alignment: u32,
 }
+
+/// The characteristics LNK4078 doesn't compare: alignment, `LNK_COMDAT`,
+/// `LNK_INFO`, `LNK_REMOVE`.
+pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800;
 
 /// An object that can't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BadObject(pub String);
+pub struct BadObject {
+    /// link.exe's error for it.
+    pub code: u32,
+    /// What it says.
+    pub message: String,
+}
+
+impl BadObject {
+    /// LNK1136, with what is wrong if link.exe has no better number for it.
+    fn corrupt(why: String) -> BadObject {
+        BadObject {
+            code: 1136,
+            message: if why.is_empty() {
+                "not a file of a known kind, or a damaged one".to_owned()
+            } else {
+                format!("not a file of a known kind, or a damaged one: {why}")
+            },
+        }
+    }
+
+    /// Something in it ends at `end`, past the end of the file.
+    fn cannot_read(end: u64) -> BadObject {
+        BadObject {
+            code: 1107,
+            message: format!("the file is damaged: it ends before 0x{end:X}"),
+        }
+    }
+
+    /// Its symbol table isn't all there, or a symbol or a name isn't one.
+    fn symbol_table() -> BadObject {
+        BadObject {
+            code: 1235,
+            message: "the object's symbol table is damaged".to_owned(),
+        }
+    }
+}
 
 impl Object {
+    /// Its symbol table's bytes and its string table's, as they are in the
+    /// file.
+    pub fn symbol_table_bytes(&self) -> [&'static [u8]; 2] {
+        ObjectFile::parse(self.bytes)
+            .ok()
+            .and_then(|file| file.symbols().ok()?)
+            .map_or([&[], &[]], |table| table.bytes())
+    }
+
     /// Reads the object `data` (a regular or `/bigobj` COFF object).
     pub fn parse(data: &'static [u8]) -> Result<Object, BadObject> {
-        let bad = |what: &str| BadObject(what.to_owned());
-        let file = PeFile::parse_object(data).map_err(|e| BadObject(e.to_string()))?;
+        let bad = |what: &str| BadObject::corrupt(what.to_owned());
+        // (A COMDAT section, 0-based, that names a section or symbol it can't
+        // be associated with.)
+        let following = |section: usize, what: &str, number: u32| BadObject {
+            code: 1243,
+            message: format!(
+                "the object is damaged: COMDAT section 0x{:X} goes with a later one, {what} 0x{number:X}",
+                section + 1
+            ),
+        };
+        if u32::try_from(data.len()).is_err() {
+            return Err(bad("larger than 4 GiB"));
+        }
+        damage::check(data)?;
+        let span = |part: &[u8]| Span::of(data, part).ok_or_else(|| bad("a name outside the file"));
+        let file = ObjectFile::parse(data).map_err(|e| BadObject::corrupt(e.to_string()))?;
+        // (Others are corrupt to link.exe 14.52, 32-bit Arm's too.)
+        if !matches!(
+            file.machine(),
+            Machine::UNKNOWN
+                | Machine::I386
+                | Machine::AMD64
+                | Machine::ARM64
+                | Machine::ARM64EC
+                | Machine::ARM64X
+                | Machine::CHPE_X86
+                | Machine::EBC
+        ) {
+            return Err(bad(""));
+        }
         let headers = file.sections();
         let mut sections = Vec::with_capacity(headers.len());
         let mut directives = Vec::new();
         for h in headers {
             let characteristics = h.characteristics.get();
+            if h.raw_name().first() == Some(&b'/') && file.coff().strings().is_empty() {
+                return Err(BadObject {
+                    code: 1328,
+                    message: "the object has long names but no string table".to_owned(),
+                });
+            }
             let name = file.section_name(h);
+            // (A long name's offset that isn't in the string table.)
+            if let [b'/', digits @ ..] = name
+                && !digits.is_empty()
+                && digits.iter().all(u8::is_ascii_digit)
+            {
+                return Err(BadObject::symbol_table());
+            }
             let size = h.size_of_raw_data.get();
-            let contents = if characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
-                &[][..]
+            let (contents, data_offset) = if characteristics & scn::CNT_UNINITIALIZED_DATA != 0 {
+                (&[][..], 0)
             } else {
-                turbonop_core::bytes_at(
-                    data,
-                    u64::from(h.pointer_to_raw_data.get()),
-                    u64::from(size),
+                (
+                    turbonop_core::bytes_at(
+                        data,
+                        u64::from(h.pointer_to_raw_data.get()),
+                        u64::from(size),
+                    )
+                    .map_err(|_| {
+                        BadObject::cannot_read(
+                            u64::from(h.pointer_to_raw_data.get()) + u64::from(size),
+                        )
+                    })?,
+                    // (Within the file, which is no larger than 4 GiB.)
+                    h.pointer_to_raw_data.get(),
                 )
-                .map_err(|_| bad("section contents past the end of the file"))?
             };
             let mut count = u64::from(h.number_of_relocations.get());
             let mut at = u64::from(h.pointer_to_relocations.get());
             if characteristics & scn::LNK_NRELOC_OVFL != 0 && count == 0xFFFF {
                 // The first record's address is the count, itself included.
                 let first: &[Relocation] =
-                    read_slice_at(data, at, 1).map_err(|_| bad("relocations"))?;
+                    read_slice_at(data, at, 1).map_err(|_| BadObject::cannot_read(at + 10))?;
                 count = u64::from(first[0].virtual_address.get()).saturating_sub(1);
                 at += 10;
             }
-            let relocations = read_slice_at(data, at, count).map_err(|_| {
-                BadObject(format!(
-                    "section {}: {count} relocations at {at:#x}, past the end",
-                    String::from_utf8_lossy(name)
-                ))
-            })?;
+            let end = at + count * size_of::<Relocation>() as u64;
+            if end > data.len() as u64 {
+                // (link.exe doesn't read those of what isn't in the image.)
+                if characteristics & (scn::LNK_INFO | scn::LNK_REMOVE) == 0 {
+                    return Err(BadObject::cannot_read(end));
+                }
+                count = 0;
+            }
             if name == b".drectve" && characteristics & scn::LNK_INFO != 0 {
                 directives.extend(crate::args::directives(contents));
             }
+            // (None anywhere if there are none; else within the file.)
+            let relocations = match u32::try_from(count) {
+                Ok(0) => Span::default(),
+                Ok(len) => Span {
+                    offset: u32::try_from(at).map_err(|_| bad("relocations"))?,
+                    len,
+                },
+                Err(_) => return Err(bad("relocations")),
+            };
             sections.push(Section {
-                name,
+                name: span(name)?,
                 characteristics,
-                data: contents,
+                data_offset,
                 size,
                 relocations,
                 comdat: None,
+                checksum: 0,
             });
         }
 
         let table = file
             .symbols()
-            .map_err(|_| bad("symbol table"))?
+            .map_err(|_| BadObject::symbol_table())?
             .unwrap_or_default();
-        let mut symbols = vec![
-            Symbol {
-                name: b"",
-                kind: SymbolKind::Aux,
-                ty: 0,
-                class: 0,
-                aux: 0,
-            };
-            table.len()
-        ];
+        // (Each written once, in order: an auxiliary record's in its place,
+        // as it's passed.)
+        const AUX: Symbol = Symbol {
+            name: Span { offset: 0, len: 0 },
+            kind: SymbolKind::Aux,
+            ty: 0,
+            class: StorageClass::NULL,
+            aux: 0,
+        };
+        let mut symbols = Vec::with_capacity(table.len());
         let mut comdat_leaders = vec![u32::MAX; sections.len()];
         // Sections whose definition has been seen, and whose leader not yet.
         let mut awaiting_leader = vec![false; sections.len()];
@@ -295,10 +522,13 @@ impl Object {
             (usize::try_from(i).ok()? < headers.len()).then_some(i)
         };
         for s in table.iter() {
-            let name = table.name(&s).unwrap_or_default();
+            let name = table.name(&s).ok_or_else(BadObject::symbol_table)?;
             let index = s.index;
+            if usize::try_from(s.section).is_ok_and(|n| n > headers.len()) {
+                return Err(BadObject::symbol_table());
+            }
             let kind = match s.storage_class {
-                class::EXTERNAL => match s.section {
+                StorageClass::EXTERNAL => match s.section {
                     0 if s.value == 0 => SymbolKind::Undefined,
                     0 => SymbolKind::Common(s.value),
                     -1 => SymbolKind::Absolute(s.value),
@@ -307,10 +537,11 @@ impl Object {
                             section,
                             value: s.value,
                         },
-                        None => return Err(bad("a symbol in a section that isn't there")),
+                        // (A number that means nothing, -3 and below.)
+                        None => SymbolKind::Other,
                     },
                 },
-                class::WEAK_EXTERNAL => {
+                StorageClass::WEAK_EXTERNAL => {
                     let aux = s
                         .aux()
                         .next()
@@ -322,7 +553,10 @@ impl Object {
                         search: u32_at(4),
                     }
                 }
-                class::STATIC | class::LABEL | class::SECTION | class::END_OF_FUNCTION => {
+                StorageClass::STATIC
+                | StorageClass::LABEL
+                | StorageClass::SECTION
+                | StorageClass::END_OF_FUNCTION => {
                     match s.section {
                         -1 => {
                             if name == b"@feat.00" {
@@ -337,7 +571,7 @@ impl Object {
                                 section,
                                 // A SECTION-class symbol's value is the
                                 // section's characteristics, not an offset.
-                                value: if s.storage_class == class::SECTION {
+                                value: if s.storage_class == StorageClass::SECTION {
                                     0
                                 } else {
                                     s.value
@@ -355,26 +589,26 @@ impl Object {
                 && let Some(i) = section_index(s.section)
             {
                 let i = i as usize;
+                sections[i].checksum = def.checksum;
                 if sections[i].characteristics & scn::LNK_COMDAT != 0 {
                     let selection = match def.selection {
-                        comdat_select::NODUPLICATES => Selection::NoDuplicates,
-                        comdat_select::SAME_SIZE => Selection::SameSize,
-                        comdat_select::EXACT_MATCH => Selection::ExactMatch,
-                        comdat_select::ASSOCIATIVE => {
-                            match def
-                                .number
-                                .checked_sub(1)
-                                .filter(|&p| (p as usize) < headers.len())
-                            {
+                        ComdatSelection::NODUPLICATES => Selection::NoDuplicates,
+                        ComdatSelection::SAME_SIZE => Selection::SameSize,
+                        ComdatSelection::EXACT_MATCH => Selection::ExactMatch,
+                        ComdatSelection::ASSOCIATIVE => {
+                            // (Of an earlier section only, as link.exe
+                            // takes them.)
+                            match def.number.checked_sub(1).filter(|&p| (p as usize) < i) {
                                 Some(parent) => Selection::Associative(parent),
-                                None => return Err(bad("an associative COMDAT of no section")),
+                                None => return Err(following(i, "section", def.number)),
                             }
                         }
-                        comdat_select::LARGEST => Selection::Largest,
-                        // ANY, and the unknown (as link.exe, any).
-                        _ => Selection::Any,
+                        ComdatSelection(8) => return Err(following(i, "symbol", def.number)),
+                        ComdatSelection::LARGEST => Selection::Largest,
+                        ComdatSelection::ANY => Selection::Any,
+                        other => Selection::Other(other.0),
                     };
-                    sections[i].comdat = Some((selection, def.checksum));
+                    sections[i].comdat = Some(selection);
                     awaiting_leader[i] = !matches!(selection, Selection::Associative(_));
                 }
             } else if let SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. } =
@@ -384,22 +618,132 @@ impl Object {
                 awaiting_leader[section as usize] = false;
                 comdat_leaders[section as usize] = u32::try_from(index).unwrap_or(u32::MAX);
             }
-            symbols[index] = Symbol {
-                name,
+            symbols.resize(index, AUX);
+            symbols.push(Symbol {
+                name: span(name)?,
                 kind,
                 ty: s.kind,
                 class: s.storage_class,
                 aux: u8::try_from(s.aux_count()).unwrap_or(u8::MAX),
-            };
+            });
         }
+        symbols.resize(table.len(), AUX);
+        // (A COMDAT section without a definition has no selection; without a
+        // symbol after its definition, no name.)
+        if let Some(i) = (0..sections.len()).find(|&i| {
+            awaiting_leader[i]
+                || (sections[i].comdat.is_none()
+                    && sections[i].characteristics & scn::LNK_COMDAT != 0)
+        }) {
+            return Err(BadObject {
+                code: 1143,
+                message: format!(
+                    "the object is damaged: nothing names COMDAT section {:#x}",
+                    i + 1
+                ),
+            });
+        }
+        let hashes = symbols
+            .iter()
+            .filter(|s| s.is_external())
+            .map(|s| turbonop_hash::name_hash(s.name.get(data)))
+            .collect();
+        let mut section_kinds: Vec<(&'static [u8], u32, u32)> = Vec::new();
+        let mut section_names: Vec<(&'static [u8], u32)> = Vec::new();
+        let mut note_name = |base, characteristics| {
+            if !section_names.iter().any(|&(b, _)| b == base) {
+                section_names.push((base, characteristics));
+            }
+        };
+        for s in &sections {
+            let name = s.name.get(data);
+            let base = name.split(|&b| b == b'$').next().unwrap_or(name);
+            if s.characteristics & scn::LNK_REMOVE != 0 {
+                note_name(base, s.characteristics);
+                continue;
+            }
+            let attributes = s.characteristics & !SECTION_ATTRIBUTES_IGNORED;
+            // (The attributes compared first: they differ more cheaply.)
+            if !section_kinds
+                .iter()
+                .any(|&(b, a, _)| a == attributes && b == base)
+            {
+                section_kinds.push((base, attributes, s.characteristics));
+                // (A section of a kind met has a name met.)
+                note_name(base, s.characteristics);
+            }
+        }
+        let largest_alignment = sections.iter().map(Section::alignment).max().unwrap_or(1);
         Ok(Object {
+            bytes: data,
             machine: file.machine(),
             sections,
             symbols,
+            hashes,
             comdat_leaders,
             directives,
             feat_00,
             comp_id,
+            section_kinds,
+            section_names,
+            largest_alignment,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pair of selections, as link.exe 14.52 chooses: a later copy of
+    /// the same size and checksum, one of another checksum, a larger one,
+    /// and a smaller one (both of another checksum).
+    #[test]
+    fn copies_are_chosen_as_link_exe_chooses_them() {
+        const SELECTIONS: [Selection; 6] = [
+            Selection::NoDuplicates,
+            Selection::Any,
+            Selection::SameSize,
+            Selection::ExactMatch,
+            Selection::Largest,
+            Selection::Other(7),
+        ];
+        // A row for each first copy's selection, a column for each later
+        // one's: `1` the first kept, `2` the later, `D` a duplicate, `X`
+        // invalid.
+        const CHOICES: [[&str; 6]; 6] = [
+            ["DDDD", "DDDD", "DDDD", "DDDD", "DDDD", "DDDD"],
+            ["DDDD", "1111", "DDDD", "DDDD", "2222", "DDDD"],
+            ["DDDD", "DDDD", "1DDD", "DDDD", "1DDD", "DDDD"],
+            ["DDDD", "DDDD", "DDDD", "1DDD", "1DDD", "DDDD"],
+            ["1121", "1121", "1121", "1121", "1121", "1121"],
+            ["DDDD", "DDDD", "DDDD", "DDDD", "XXXX", "XXXX"],
+        ];
+        let copy = |selection, checksum, size| ComdatCopy {
+            selection,
+            checksum,
+            size,
+        };
+        for (first, row) in SELECTIONS.into_iter().zip(CHOICES) {
+            for (later, expected) in SELECTIONS.into_iter().zip(row) {
+                let chosen: String = [(1, 8), (2, 8), (3, 16), (4, 4)]
+                    .map(|(checksum, size)| {
+                        match copy(first, 1, 8).choose(copy(later, checksum, size)) {
+                            Choice::First => '1',
+                            Choice::Later => '2',
+                            Choice::Duplicate => 'D',
+                            Choice::Invalid => 'X',
+                        }
+                    })
+                    .iter()
+                    .collect();
+                assert_eq!(chosen, expected, "{first:?}, then {later:?}");
+            }
+        }
+        // The checksums count, not the sizes, for SAME_SIZE too.
+        assert_eq!(
+            copy(Selection::SameSize, 1, 8).choose(copy(Selection::SameSize, 1, 16)),
+            Choice::First
+        );
     }
 }

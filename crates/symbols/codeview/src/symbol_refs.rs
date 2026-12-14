@@ -253,6 +253,10 @@ pub fn fields(kind: u16, body: &[u8], visit: impl FnMut(Field)) -> Result<(), Fi
         // tagValue(4) symRecordOffset(4), each: the offsets are from the
         // enclosing S_LPROC32_DPC, not the stream's start.
         S_DPC_SYM_TAG_MAP => Ok(()),
+        // Neither has S_FRAMEREG's: MSVC's, in ARM64 funclets. Its 4 bytes are
+        // a register, the frame register the funclet's S_REGREL32 records use
+        // (74 in testdata's `vtables-arm64.pdb`).
+        S_FRAMEREG => Ok(()),
 
         // startsym(4) seg(2): the procedure's record, by offset.
         S_SSEARCH => o.links(&[0]),
@@ -555,7 +559,6 @@ pub fn fields(kind: u16, body: &[u8], visit: impl FnMut(Field)) -> Result<(), Fi
         | S_LOCAL_2005
         | S_DEFRANGE_2005
         | S_DEFRANGE2_2005
-        | S_FRAMEREG
         | S_FASTLINK
         | S_BPREL32_INDIR
         | S_GPROC32EX
@@ -607,4 +610,5 @@ pub fn refs(
 }
 
 #[cfg(test)]
+#[path = "symbol_refs_tests.rs"]
 mod tests;

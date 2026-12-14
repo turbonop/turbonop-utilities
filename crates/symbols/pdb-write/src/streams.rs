@@ -12,7 +12,10 @@ use turbonop_pdb::hash::{hash_record, hash_v1};
 #[derive(Debug, Clone)]
 pub struct StringTable {
     buffer: Vec<u8>,
-    offsets: turbonop_hash::Map<Vec<u8>, u32>,
+    /// Each string's (offset, length) in `buffer`, by its bytes there (none
+    /// copied apart).
+    offsets: hashbrown::HashTable<(u32, u32)>,
+    state: turbonop_hash::State,
     order: Vec<u32>,
 }
 
@@ -20,7 +23,8 @@ impl Default for StringTable {
     fn default() -> Self {
         StringTable {
             buffer: vec![0],
-            offsets: turbonop_hash::Map::default(),
+            offsets: hashbrown::HashTable::new(),
+            state: turbonop_hash::State::default(),
             order: Vec::new(),
         }
     }
@@ -32,13 +36,22 @@ impl StringTable {
         if s.is_empty() {
             return 0;
         }
-        if let Some(&o) = self.offsets.get(s) {
+        use std::hash::BuildHasher;
+        let hash = |state: &turbonop_hash::State, s: &[u8]| state.hash_one(s);
+        let buffer = &self.buffer;
+        let at = |&(o, n): &(u32, u32)| &buffer[o as usize..(o + n) as usize];
+        if let Some(&(o, _)) = self.offsets.find(hash(&self.state, s), |e| at(e) == s) {
             return o;
         }
         let o = u32::try_from(self.buffer.len()).expect("a string table under 4 GB");
+        let n = u32::try_from(s.len()).expect("a string table under 4 GB");
         self.buffer.extend_from_slice(s);
         self.buffer.push(0);
-        self.offsets.insert(s.to_vec(), o);
+        let (buffer, state) = (&self.buffer, &self.state);
+        self.offsets
+            .insert_unique(hash(state, s), (o, n), |&(o, n)| {
+                hash(state, &buffer[o as usize..(o + n) as usize])
+            });
         self.order.push(o);
         o
     }
@@ -162,6 +175,113 @@ pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u3
     out
 }
 
+/// An injected source file of the PDB (`/NATVIS`'s): its names (offsets in
+/// `/names`) and its contents' size and CRC, as `/src/headerblock` lists
+/// it (`SrcHeaderOut`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceFile {
+    /// Its name, as given.
+    pub file: u32,
+    /// Its object's (empty for `/NATVIS`'s).
+    pub object: u32,
+    /// Its virtual name: the name in lower case, its stream's name after
+    /// `/src/files/` (and its key: one entry per virtual name).
+    pub virtual_name: u32,
+    /// The PDB's CRC-32 of its contents (`SigForPbCb`, from 0).
+    pub sig: u32,
+    /// Its size.
+    pub size: u32,
+}
+
+/// `/src/headerblock`, as link.exe 14.52 writes it: a `SrcHeaderBlock`
+/// (version 19980827, its size, `filetime`, the PDB's age, 44 bytes of
+/// zeros), then a map of each file's 40-byte `SrcHeaderOut` by its virtual
+/// name: the reference implementation's `Map<NI, SHO>` (its size, its
+/// capacity, the present and deleted bits, then each present bucket's key
+/// and value). The map starts with one bucket and, once its count reaches
+/// two thirds of them and one, grows to twice that, as the reference
+/// implementation's does; a key's bucket is its low 16 bits modulo the
+/// capacity, probing on. A later file of a virtual name replaces the
+/// earlier's.
+pub fn source_header_block(age: u32, filetime: u64, files: &[SourceFile]) -> Vec<u8> {
+    let load_max = |capacity: usize| capacity * 2 / 3 + 1;
+    let mut buckets: Vec<Option<SourceFile>> = vec![None; 1];
+    let mut count = 0usize;
+    let place = |buckets: &mut Vec<Option<SourceFile>>, f: SourceFile| -> bool {
+        let n = buckets.len();
+        let mut i = (f.virtual_name & 0xFFFF) as usize % n;
+        loop {
+            match &mut buckets[i] {
+                Some(e) if e.virtual_name == f.virtual_name => {
+                    *e = f;
+                    return false;
+                }
+                Some(_) => i = (i + 1) % n,
+                slot @ None => {
+                    *slot = Some(f);
+                    return true;
+                }
+            }
+        }
+    };
+    for &f in files {
+        if !place(&mut buckets, f) {
+            continue;
+        }
+        count += 1;
+        if count >= load_max(buckets.len()) {
+            // (Rehashed in bucket order.)
+            let size = 2 * load_max(buckets.len());
+            let old = std::mem::replace(&mut buckets, vec![None; size]);
+            for e in old.into_iter().flatten() {
+                place(&mut buckets, e);
+            }
+        }
+    }
+    let mut map = Vec::new();
+    map.extend_from_slice(&u32::try_from(count).expect("small").to_le_bytes());
+    map.extend_from_slice(&u32::try_from(buckets.len()).expect("small").to_le_bytes());
+    let words = buckets.len().div_ceil(32);
+    map.extend_from_slice(&u32::try_from(words).expect("small").to_le_bytes());
+    for w in 0..words {
+        let mut v = 0u32;
+        for b in 0..32 {
+            if buckets.get(w * 32 + b).is_some_and(Option::is_some) {
+                v |= 1 << b;
+            }
+        }
+        map.extend_from_slice(&v.to_le_bytes());
+    }
+    map.extend_from_slice(&0u32.to_le_bytes()); // no deleted bits
+    for f in buckets.iter().flatten() {
+        map.extend_from_slice(&f.virtual_name.to_le_bytes());
+        for v in [
+            40,
+            SOURCE_VERSION,
+            f.sig,
+            f.size,
+            f.file,
+            f.object,
+            f.virtual_name,
+        ] {
+            map.extend_from_slice(&v.to_le_bytes());
+        }
+        // (Compression none, flags none, padding, a reserved pointer.)
+        map.extend_from_slice(&[0; 12]);
+    }
+    let mut out = Vec::with_capacity(64 + map.len());
+    out.extend_from_slice(&SOURCE_VERSION.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(64 + map.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(&filetime.to_le_bytes());
+    out.extend_from_slice(&age.to_le_bytes());
+    out.extend_from_slice(&[0; 44]);
+    out.extend(map);
+    out
+}
+
+/// The injected sources' version (`srcverOne`).
+const SOURCE_VERSION: u32 = 19_980_827;
+
 /// The type records' hash buckets (`NumHashBuckets`).
 pub const TPI_BUCKETS: u32 = 0x3FFFF;
 
@@ -175,6 +295,68 @@ fn is_anonymous(name: &[u8]) -> bool {
 /// A class's, structure's, union's, or enum's properties, name, and unique
 /// name (`record` whole); `None` for other records.
 pub fn tag(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+    let (props, name, rest) = tag_parts(record)?;
+    let unique = memchr::memchr(0, rest).map_or(&[][..], |e| &rest[..e]);
+    Some((props, name, unique))
+}
+
+/// A class's, structure's, union's, or enum's name (`record` whole), as
+/// [`tag`] gives it, without looking for its unique name.
+pub fn tag_name(record: &[u8]) -> Option<&[u8]> {
+    tag_parts(record).map(|(_, name, _)| name)
+}
+
+/// Whether `record` (whole) is a class, structure, union, or enum whose
+/// name, as [`tag_name`] would give it, is the one `name` starts with (up
+/// to its first NUL, or all of it if it has none). Compared without first
+/// looking for either name's end.
+pub fn tag_named(record: &[u8], name: &[u8]) -> bool {
+    tag_props_and_rest(record).is_some_and(|(_, rest)| same_name(name, rest))
+}
+
+/// Whether the name `a` starts with (up to its first NUL, or all of it)
+/// is the one `b` starts with (up to its first NUL; none if `b` has no
+/// NUL): eight bytes at a time.
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let (mut a, mut b) = (a, b);
+    while let (Some((x, a_rest)), Some((y, b_rest))) =
+        (a.split_first_chunk::<8>(), b.split_first_chunk::<8>())
+    {
+        let (x, y) = (u64::from_le_bytes(*x), u64::from_le_bytes(*y));
+        // The lowest set bit is exactly the first NUL's (higher ones may
+        // be false).
+        let zeros = x.wrapping_sub(ONES) & !x & HIGHS;
+        if x != y {
+            // Equal only if both ended (at the same NUL) before they
+            // differ.
+            return zeros != 0 && zeros.trailing_zeros() < (x ^ y).trailing_zeros();
+        }
+        if zeros != 0 {
+            return true;
+        }
+        (a, b) = (a_rest, b_rest);
+    }
+    let mut i = 0;
+    loop {
+        let x = a.get(i).copied().unwrap_or(0);
+        let Some(&y) = b.get(i) else {
+            return false;
+        };
+        if x != y {
+            return false;
+        }
+        if x == 0 {
+            return true;
+        }
+        i += 1;
+    }
+}
+
+/// A tag record's properties and its bytes from its name on (its name,
+/// NUL-terminated, then its unique name, if it has one).
+pub fn tag_props_and_rest(record: &[u8]) -> Option<(u16, &[u8])> {
     use turbonop_codeview::types::leaf;
     let kind = u16::from_le_bytes([*record.get(2)?, *record.get(3)?]);
     let body = &record[4..];
@@ -190,15 +372,14 @@ pub fn tag(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     if kind != leaf::LF_ENUM {
         turbonop_codeview::types::read_numeric(&mut r).ok()?;
     }
-    let rest = r.remaining();
-    let end = rest.iter().position(|&b| b == 0)?;
-    let name = &rest[..end];
-    let rest = &rest[end + 1..];
-    let unique = rest
-        .iter()
-        .position(|&b| b == 0)
-        .map_or(&[][..], |e| &rest[..e]);
-    Some((props, name, unique))
+    Some((props, r.remaining()))
+}
+
+/// A tag record's properties, name, and what follows the name.
+fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+    let (props, rest) = tag_props_and_rest(record)?;
+    let end = memchr::memchr(0, rest)?;
+    Some((props, &rest[..end], &rest[end + 1..]))
 }
 
 /// A type record's hash, as the TPI hash stream keys it: a UDT by its
@@ -233,25 +414,118 @@ pub fn type_hash(record: &[u8]) -> u32 {
     hash_record(record)
 }
 
-/// A TPI or IPI stream (header and records) and its hash stream, for
-/// `records` (each whole, 4-byte aligned, the first index 0x1000), with
-/// `hashes` each record's [`type_hash`], `hash_stream` its stream number.
-pub fn tpi_streams(
+/// A TPI or IPI stream's header and hash stream as the last PDB's
+/// (`old_head`: its stream's first 56 bytes; `old_index`: its hash stream's
+/// index offsets) with `records` appended (their offsets in them, and
+/// their hashes): the new header; the new hash stream's bytes after the
+/// old values (the new values, then the index offsets: the old, and one
+/// each 8 KB on, as if the records had been written with the old); and how
+/// many of the old hash stream's first bytes (its values) are kept, not
+/// read. `None` if the old streams aren't ones this writes (values first,
+/// the index after them, no adjusters).
+pub fn tpi_streams_appended(
+    old_head: &[u8],
+    old_index: &[u8],
     records: &[u8],
+    offsets: &[u32],
+    hashes: &[u32],
+) -> Option<(Vec<u8>, Vec<u8>, usize)> {
+    let u32_at = |o: usize| -> Option<u32> {
+        old_head
+            .get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    if u32_at(0)? != 20_040_203
+        || u32_at(4)? != 56
+        || u32_at(24)? != 4
+        || u32_at(28)? != TPI_BUCKETS
+        || u32_at(32)? != 0
+        || u32_at(40)? != u32_at(36)?
+        || u32_at(44)? as usize != old_index.len()
+        || u32_at(52)? != 0
+    {
+        return None;
+    }
+    let (end, bytes) = (u32_at(12)?, u32_at(16)?);
+    let values_len = u32_at(36)? as usize;
+    // The values after the old: each new record's bucket.
+    let mut tail = Vec::with_capacity(4 * hashes.len() + old_index.len() + 64);
+    for &h in hashes {
+        tail.extend_from_slice(&(h % TPI_BUCKETS).to_le_bytes());
+    }
+    let values = u32::try_from(values_len + tail.len()).ok()?;
+    let mut index_offsets = old_index.to_vec();
+    let mut size = bytes as usize;
+    for (i, &o) in offsets.iter().enumerate() {
+        let next = offsets.get(i + 1).map_or(records.len(), |&n| n as usize);
+        let len = next - o as usize;
+        if (size + len) / 8192 > size / 8192 {
+            index_offsets.extend_from_slice(&(end + u32::try_from(i).ok()?).to_le_bytes());
+            index_offsets.extend_from_slice(&(bytes + o).to_le_bytes());
+        }
+        size += len;
+    }
+    tail.extend_from_slice(&index_offsets);
+    let mut out = old_head[..56].to_vec();
+    let new_end = end + u32::try_from(offsets.len()).ok()?;
+    let new_bytes = bytes + u32::try_from(records.len()).ok()?;
+    out[12..16].copy_from_slice(&new_end.to_le_bytes());
+    out[16..20].copy_from_slice(&new_bytes.to_le_bytes());
+    let index_len = u32::try_from(index_offsets.len()).ok()?;
+    for (k, v) in [0, values, values, index_len, values, 0]
+        .into_iter()
+        .enumerate()
+    {
+        out[32 + 4 * k..36 + 4 * k].copy_from_slice(&v.to_le_bytes());
+    }
+    Some((out, tail, values_len))
+}
+
+/// A TPI's (or IPI's) stream and its hash stream: the stream's header
+/// (its records follow it), and the hash stream (each record's bucket, of
+/// `hashes`, then an offset every 8 KB).
+pub fn tpi_streams(
+    records_len: usize,
     offsets: &[u32],
     hashes: &[u32],
     hash_stream: u16,
 ) -> (Vec<u8>, Vec<u8>) {
-    // The hash stream: each record's bucket, then an offset every 8 KB.
-    let mut hash = Vec::with_capacity(hashes.len() * 4 + offsets.len() / 8);
+    let index_offsets = tpi_index_offsets(records_len, offsets);
+    let mut hash = Vec::with_capacity(hashes.len() * 4 + index_offsets.len());
     for &h in hashes {
         hash.extend_from_slice(&(h % TPI_BUCKETS).to_le_bytes());
     }
-    let values = u32::try_from(hash.len()).expect("small");
+    let head = tpi_head_of(
+        records_len,
+        offsets.len(),
+        hash.len(),
+        index_offsets.len(),
+        hash_stream,
+    );
+    hash.extend_from_slice(&index_offsets);
+    (head, hash)
+}
+
+/// [`tpi_streams`]' header alone, before the records' hashes are known
+/// (it needs only how many there are).
+pub fn tpi_head(records_len: usize, offsets: &[u32], hash_stream: u16) -> Vec<u8> {
+    let index_len = tpi_index_offsets(records_len, offsets).len();
+    tpi_head_of(
+        records_len,
+        offsets.len(),
+        4 * offsets.len(),
+        index_len,
+        hash_stream,
+    )
+}
+
+/// The hash stream's index offsets: (type index, offset) at the first
+/// record and each 8 KB.
+fn tpi_index_offsets(records_len: usize, offsets: &[u32]) -> Vec<u8> {
     let mut index_offsets = Vec::new();
     let mut size = 0usize;
     for (i, &o) in offsets.iter().enumerate() {
-        let next = offsets.get(i + 1).map_or(records.len(), |&n| n as usize);
+        let next = offsets.get(i + 1).map_or(records_len, |&n| n as usize);
         let len = next - o as usize;
         if (size + len) / 8192 > size / 8192 || i == 0 {
             index_offsets
@@ -260,15 +534,27 @@ pub fn tpi_streams(
         }
         size += len;
     }
-    hash.extend_from_slice(&index_offsets);
-    let mut out = Vec::with_capacity(56 + records.len());
-    let end = 0x1000 + u32::try_from(offsets.len()).expect("small");
+    index_offsets
+}
+
+/// A TPI's header: `count` records of `records_len` bytes, its hash
+/// stream's values `values_len` bytes and its index offsets `index_len`.
+fn tpi_head_of(
+    records_len: usize,
+    count: usize,
+    values_len: usize,
+    index_len: usize,
+    hash_stream: u16,
+) -> Vec<u8> {
+    let values = u32::try_from(values_len).expect("small");
+    let mut out = Vec::with_capacity(56);
+    let end = 0x1000 + u32::try_from(count).expect("small");
     for v in [
         20_040_203u32,
         56,
         0x1000,
         end,
-        u32::try_from(records.len()).expect("under 4 GB"),
+        u32::try_from(records_len).expect("under 4 GB"),
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -278,10 +564,59 @@ pub fn tpi_streams(
     out.extend_from_slice(&TPI_BUCKETS.to_le_bytes());
     // The buffers' (offset, length): hash values, index offsets, hash
     // adjustments (none; written after the values, before the offsets).
-    let index_len = u32::try_from(index_offsets.len()).expect("small");
+    let index_len = u32::try_from(index_len).expect("small");
     for v in [0, values, values, index_len, values, 0] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(records);
-    (out, hash)
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_name;
+
+    /// The plain definition `same_name` is compared with.
+    fn slow(a: &[u8], b: &[u8]) -> bool {
+        let a = &a[..a.iter().position(|&c| c == 0).unwrap_or(a.len())];
+        b.iter()
+            .position(|&c| c == 0)
+            .is_some_and(|end| &b[..end] == a)
+    }
+
+    #[test]
+    fn same_name_is_the_plain_comparison() {
+        // Every pair of short strings over a few bytes (NUL among them),
+        // at lengths around the eight-byte steps.
+        let alphabet = [0u8, b'a', b'b', 0x80, 0xFF];
+        let mut cases: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for len in 1..=19 {
+            for _ in 0..40 {
+                let v = (0..len)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        alphabet[(state % 5) as usize]
+                    })
+                    .collect();
+                cases.push(v);
+            }
+        }
+        // And equal names, with and without what follows.
+        for len in [0, 1, 7, 8, 9, 15, 16, 17] {
+            let name: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
+            let mut z = name.clone();
+            z.push(0);
+            cases.push(name.clone());
+            cases.push(z.clone());
+            z.extend_from_slice(b"\xF3\xF2\xF1");
+            cases.push(z);
+        }
+        for a in &cases {
+            for b in &cases {
+                assert_eq!(same_name(a, b), slow(a, b), "{a:?} {b:?}");
+            }
+        }
+    }
 }

@@ -1,4 +1,5 @@
-//! Read-only memory mapping of files.
+//! Read-only memory mapping of files (and, on Windows, writable mappings
+//! of a new file: [`Output`]).
 //!
 //! On Windows and Unix the file is mapped (with the `memmap2` crate);
 //! elsewhere, such as WebAssembly, it is read into memory. Either way the
@@ -16,8 +17,10 @@
 //! a local process able to write the file, which could do worse; so we
 //! accept it.
 
-// The one `unsafe` call is `memmap2::MmapOptions::map`, unsafe only because
-// of the caveat above.
+// The `unsafe` calls are `memmap2::MmapOptions::map`, unsafe only because
+// of the caveat above, and `map_mut` for `Output` (a file this process
+// created and holds without sharing: see there); and [`open_static`]'s
+// slice of a mapping it leaks.
 #![allow(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -43,8 +46,8 @@ enum Inner {
     Mapped {
         map: memmap2::Mmap,
         // Held so that, on Windows, other processes cannot open the file for
-        // writing while it is mapped.
-        _file: File,
+        // writing while it is mapped (and lent out by `file`).
+        file: File,
     },
 }
 
@@ -52,6 +55,17 @@ impl Mmap {
     /// Maps the file at `path`.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = open_read_only(path.as_ref())?;
+        let len = file.metadata()?.len();
+        Self::of_file(file, len)
+    }
+
+    /// Maps the file at `path`, letting this process write it through
+    /// another handle while it is mapped (in places the mapping's reader
+    /// knows aren't read meanwhile, or are rewritten with the same bytes):
+    /// a state file updated in place. Other processes may write it too, so
+    /// only the program's own files are opened so.
+    pub fn open_updatable(path: impl AsRef<Path>) -> io::Result<Self> {
+        let file = open_updatable(path.as_ref())?;
         let len = file.metadata()?.len();
         Self::of_file(file, len)
     }
@@ -89,7 +103,7 @@ impl Mmap {
         // we read, but parsers treat the bytes as untrusted input anyway.
         let map = unsafe { memmap2::MmapOptions::new().len(len).map(&file)? };
         Ok(Self {
-            inner: Inner::Mapped { map, _file: file },
+            inner: Inner::Mapped { map, file },
         })
     }
 
@@ -117,6 +131,19 @@ impl Mmap {
         !matches!(self.inner, Inner::Owned(_))
     }
 
+    /// The file mapped, opened for reading (none for data held in memory):
+    /// for copying its bytes elsewhere within the kernel (`copy_file_range`)
+    /// without faulting the mapping in. Its position is the caller's to
+    /// set; the mapping doesn't use it.
+    #[inline]
+    pub fn file(&self) -> Option<&File> {
+        match &self.inner {
+            Inner::Owned(_) => None,
+            #[cfg(any(windows, unix))]
+            Inner::Mapped { file, .. } => Some(file),
+        }
+    }
+
     /// Starts reading the mapped file into the system's cache, from its
     /// start, on `threads` threads, `chunk` bytes per read: so that a
     /// parser reading the mapping finds its pages in memory instead of
@@ -131,8 +158,8 @@ impl Mmap {
         match &self.inner {
             Inner::Owned(_) => Ok(Prefetch::done(self.len() as u64)),
             #[cfg(any(windows, unix))]
-            Inner::Mapped { _file, .. } => {
-                Prefetch::start(_file.try_clone()?, self.len() as u64, threads, chunk)
+            Inner::Mapped { file, .. } => {
+                Prefetch::start(file.try_clone()?, self.len() as u64, threads, chunk)
             }
         }
     }
@@ -290,6 +317,15 @@ impl From<Vec<u8>> for Mmap {
     }
 }
 
+/// The bytes of the file at `path`, mapped ([`Mmap::open`]), for the rest
+/// of the process: the mapping is never given back (the system takes it
+/// back when the process ends; on Windows, the file can't be truncated or
+/// deleted until then).
+pub fn open_static(path: impl AsRef<Path>) -> io::Result<&'static [u8]> {
+    let map: &'static Mmap = Box::leak(Box::new(Mmap::open(path)?));
+    Ok(map.as_slice())
+}
+
 impl Deref for Mmap {
     type Target = [u8];
 
@@ -339,6 +375,176 @@ pub fn evict_from_cache(path: &Path) -> io::Result<bool> {
         std::fs::metadata(path)?;
         Ok(false)
     }
+}
+
+/// A new file written through mappings of it, so that many threads can
+/// write it at once (Windows). Writing a file at offsets from many threads
+/// is slow there: NTFS zero-fills a file up to each write past its valid
+/// data length, which a write out of order is; through a mapping, the
+/// pages are the file cache's, written to the disk later, in any order.
+///
+/// The file is created here, held without sharing for as long as this
+/// lives (no other process can open it, to write it or to truncate it),
+/// and its length set before it is mapped; its views are disjoint, and
+/// each is lent out once.
+#[cfg(windows)]
+pub struct Output {
+    file: File,
+    len: u64,
+}
+
+/// A writable view of part of an [`Output`]: its bytes, and where they
+/// are in the file. Dropping it unmaps it (its pages stay in the file
+/// cache until the system writes them).
+#[cfg(windows)]
+pub struct ViewMut<'f> {
+    map: memmap2::MmapMut,
+    offset: u64,
+    _file: std::marker::PhantomData<&'f mut Output>,
+}
+
+#[cfg(windows)]
+impl Output {
+    /// Creates the file at `path`, which must not exist, `len` bytes long
+    /// (zeros until written). A file that would be compressed or sparse
+    /// (its directory's attributes) is refused, as writing a view of one
+    /// can fail on a full disk with no way to report it but a crash: the
+    /// file is removed again and an error returned.
+    pub fn create_new(path: &Path, len: u64) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(path)?;
+        Self::sized(file, len).inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+    }
+
+    /// Opens the file at `path`, which must exist, to be written whole
+    /// again, `len` bytes long: in place, so that its pages in the file
+    /// cache are written over rather than new ones taken (taking millions
+    /// of pages from the standby list contends on its lock). Fails if any
+    /// other handle has it open (a running image, a debugger's PDB), or if
+    /// it is compressed or sparse (see [`Output::create_new`]); the file
+    /// is then as it was, unless its length couldn't be set.
+    pub fn open_existing(path: &Path, len: u64) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)?;
+        Self::sized(file, len)
+    }
+
+    /// `file` as an output of `len` bytes, unless it is compressed or
+    /// sparse.
+    fn sized(file: File, len: u64) -> io::Result<Self> {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x800;
+        let m = file.metadata()?;
+        if m.file_attributes() & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED) != 0 {
+            return Err(io::Error::other("a compressed or sparse file"));
+        }
+        // (NTFS allocates the clusters here: a full disk is this error,
+        // not a failed write to a view.)
+        file.set_len(len)?;
+        Ok(Self { file, len })
+    }
+
+    /// The file's length.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the file is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The whole file as views of `size` bytes each (the last one
+    /// shorter), in order. `size` is rounded up to a multiple of 64 KiB
+    /// (where Windows lets a view start). None for an empty file.
+    pub fn views(&mut self, size: usize) -> io::Result<Vec<ViewMut<'_>>> {
+        const GRANULE: usize = 64 << 10;
+        let size = size.max(1).div_ceil(GRANULE) * GRANULE;
+        let mut out = Vec::new();
+        let mut offset = 0u64;
+        while offset < self.len {
+            let len = usize::try_from((self.len - offset).min(size as u64))
+                .map_err(|_| io::Error::other("a view too large"))?;
+            // SAFETY: the file is this process's alone (created here,
+            // without sharing: see the type), and stays this long while
+            // the views live (they borrow `self` mutably). The views don't
+            // overlap, and each is made once, so no two references reach
+            // the same bytes.
+            let map = unsafe {
+                memmap2::MmapOptions::new()
+                    .offset(offset)
+                    .len(len)
+                    .map_mut(&self.file)?
+            };
+            out.push(ViewMut {
+                map,
+                offset,
+                _file: std::marker::PhantomData,
+            });
+            offset += len as u64;
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(windows)]
+impl ViewMut<'_> {
+    /// Where the view starts in the file.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+
+#[cfg(windows)]
+impl Deref for ViewMut<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.map
+    }
+}
+
+#[cfg(windows)]
+impl std::ops::DerefMut for ViewMut<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.map
+    }
+}
+
+#[cfg(windows)]
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Output").field("len", &self.len).finish()
+    }
+}
+
+#[cfg(windows)]
+impl fmt::Debug for ViewMut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ViewMut")
+            .field("offset", &self.offset)
+            .field("len", &self.map.len())
+            .finish()
+    }
+}
+
+/// Reads exactly `buf.len()` bytes of `file` at `offset`, without moving
+/// a shared file position (so that threads can read one handle at once).
+#[cfg(any(windows, unix))]
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    read_at(file, buf, offset)
 }
 
 /// The local regular file at `path` (one a file names: see
@@ -463,6 +669,25 @@ fn open_read_only(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// Opens a file to map that this process will write (see
+/// [`Mmap::open_updatable`]): on Windows, sharing it for reading and
+/// writing (not for deleting: it can't be replaced while mapped).
+#[cfg(windows)]
+fn open_updatable(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_updatable(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
 /// Opens a path a file names (see [`Mmap::open_named`]): on Unix, without
 /// blocking (`O_NONBLOCK`: a FIFO's open would wait for a writer; a regular
 /// file's reads are unaffected).
@@ -483,6 +708,25 @@ fn open_named_read_only(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file [`open_static`] mapped reads as its bytes; on Windows it
+    /// can't be rewritten while the process lives.
+    #[test]
+    fn a_static_mapping_is_kept() {
+        let dir = std::env::temp_dir().join(format!("turbonop-mmap-static-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("in.bin");
+        std::fs::write(&p, b"input bytes").unwrap();
+        let bytes = open_static(&p).unwrap();
+        assert_eq!(bytes, b"input bytes");
+        if cfg!(windows) {
+            assert!(
+                std::fs::write(&p, b"rewritten").is_err(),
+                "mapped: not writable"
+            );
+        }
+        assert_eq!(bytes, b"input bytes");
+    }
 
     fn temp_file(name: &str, contents: &[u8]) -> std::path::PathBuf {
         let path =

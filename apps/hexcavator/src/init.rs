@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use serde_json::{Value, json};
 use turbonop_size::startup::{self, Startup};
@@ -90,7 +91,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -98,7 +99,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match report(&o) {
+    match report(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator init: {e}");
@@ -109,7 +110,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
 /// A function's name, place, and source line, as shown.
 struct Named<'x, 'data> {
-    image: &'x turbonop_image::Image<'data>,
+    image: &'x turbonop_image::AnyImage<'data>,
     x: &'x Xref,
     locator: turbonop_debuginfo::Locator<'x, 'data>,
     /// What the image's tools add to its addresses (a PE image's base).
@@ -138,14 +139,14 @@ impl Named<'_, '_> {
     }
 }
 
-fn report(o: &Options) -> Result<String, String> {
+fn report(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
     let path = Path::new(o.image.as_deref().unwrap_or_default());
-    let opened = turbonop_program::Opened::open(path, o.pdb.as_deref())?;
+    let opened = turbonop_program::Opened::open_with(path, o.pdb.as_deref(), slice)?;
     let program = opened.program()?;
     let model = program.model()?;
     let syms = program.symbols()?;
     // (Kept, for an editor's next question: what a function calls.)
-    let x = turbonop_program::cache::remember(&program.files(), "xref", || {
+    let x = turbonop_program::cache::remember(&program.files(), slice, "xref", || {
         turbonop_size::xref::build(&program.image, &program.debug, model, syms)
     })
     .map_err(|e| format!("{}: {e}", path.display()))?;

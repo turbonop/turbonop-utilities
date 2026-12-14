@@ -3,7 +3,9 @@
 //! `tools/x86access`).
 
 use std::collections::BTreeSet;
-use turbonop_x86::{Flags, Instruction, Mnemonic, Mode, RegClass, Register, decode, form_origin};
+use turbonop_x86::{
+    EncodedInstruction, Flags, Mnemonic, Mode, Register, RegisterClass, decode, form_origin,
+};
 
 fn bytes(hex: &str) -> Vec<u8> {
     hex.split_whitespace()
@@ -15,8 +17,8 @@ fn bytes(hex: &str) -> Vec<u8> {
 fn xed_name(r: Register) -> Option<String> {
     let r = r.full();
     Some(match r.class() {
-        RegClass::Ip => return None,
-        RegClass::System => match r {
+        RegisterClass::Ip => return None,
+        RegisterClass::System => match r {
             Register::FPSW => "x87status".to_string(),
             Register::FPCW => "x87control".to_string(),
             Register::FPTW => "x87tag".to_string(),
@@ -63,14 +65,14 @@ struct Summary {
     flags_written: u32,
 }
 
-fn ours(inst: &Instruction) -> Summary {
+fn ours(inst: &EncodedInstruction) -> Summary {
     let mut s = Summary::default();
-    for r in inst.read_registers().iter() {
+    for r in inst.read_registers().registers() {
         if let Some(n) = xed_name(r) {
             s.reads.insert(n);
         }
     }
-    for r in inst.written_registers().iter() {
+    for r in inst.written_registers().registers() {
         if let Some(n) = xed_name(r) {
             s.writes.insert(n);
         }
@@ -197,6 +199,18 @@ const OVER_APPROXIMATE: &[(&str, &str)] = &[
     ),
     ("clzero", "XED leaves out the cache line written at [rAX]"),
     (
+        "v4fmadd*",
+        "XED leaves out the three registers after the second operand",
+    ),
+    (
+        "v4fnmadd*",
+        "XED leaves out the three registers after the second operand",
+    ),
+    (
+        "vp4dpwssd*",
+        "XED leaves out the three registers after the second operand",
+    ),
+    (
         "enqcmd*",
         "XED leaves out the 64 bytes written at the destination",
     ),
@@ -253,7 +267,7 @@ fn agrees_with_xed() {
     let mut hint_nops = 0;
     for c in &cases {
         let b = bytes(&c.hex);
-        let inst = match decode(&b, c.mode, 0x1000) {
+        let inst = match decode(&b, c.mode) {
             Ok(i) if i.len() == c.len => i,
             _ => {
                 undecoded.push(format!("{} ({})", c.hex, c.iclass));
@@ -337,7 +351,7 @@ fn agrees_with_xed() {
             format!(
                 "{} {} [{} {}]",
                 c.hex,
-                turbonop_x86::format::to_string(&inst),
+                turbonop_x86::format::format(&inst, 0x1000),
                 c.iclass,
                 form_origin(inst.form()).unwrap_or("?")
             )
@@ -372,19 +386,19 @@ fn agrees_with_xed() {
 fn show() {
     let input = std::env::var("ACCESS_HEX").unwrap_or_default();
     for hex in input.split(';').filter(|h| !h.trim().is_empty()) {
-        let Ok(inst) = decode(&bytes(hex), Mode::Bits64, 0x1000) else {
+        let Ok(inst) = decode(&bytes(hex), Mode::Bits64) else {
             println!("{hex}: invalid");
             continue;
         };
         println!(
             "{hex}: {} [{}]",
-            turbonop_x86::format::to_string(&inst),
+            turbonop_x86::format::format(&inst, 0x1000),
             form_origin(inst.form()).unwrap_or("?")
         );
         for a in inst.accesses() {
             println!(
                 "    {:?} {:?}{}",
-                a.rw,
+                a.access,
                 a.operand,
                 if a.implicit { " (implicit)" } else { "" }
             );

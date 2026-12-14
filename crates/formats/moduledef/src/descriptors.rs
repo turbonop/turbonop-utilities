@@ -1,6 +1,6 @@
 //! The three import descriptor objects at the head of an import library
 //! (laid out in [`crate::imports`]'s documentation), written with
-//! `turbonop-coff` as `lib.exe` and `llvm-lib` write them, and the time
+//! `turbonop-coff-object` as `lib.exe` and `llvm-lib` write them, and the time
 //! stamps `lib.exe /Brepro` gives the members it makes.
 //!
 //! **`/Brepro`'s time stamps** (measured on every member of every `/DEF`
@@ -10,14 +10,18 @@
 //! first four bytes, little-endian, with the top two bits set
 //! (`| 0xC000_0000`).
 
+use turbonop_coff::relocation::{Types, amd64};
+use turbonop_coff::{Machine, StorageClass};
+
 use alloc::vec;
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
-use turbonop_archive::write::Tool;
-use turbonop_coff::{Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol};
-use turbonop_coff::{SectionId, SymbolId, storage_class};
-use turbonop_pe::consts::machine;
+use turbonop_archive::coff::Tool;
+use turbonop_coff_object::{
+    Format, Object, Relocation, Section, SectionData, SectionNumber, Symbol,
+};
+use turbonop_coff_object::{SectionId, SymbolId};
 
 /// A member's time stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,8 +45,12 @@ pub fn brepro_stamp(member: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([d[0], d[1], d[2], d[3]]) | 0xC000_0000
 }
 
-/// Sets the time stamp at `at` in `member` to `stamp`.
+/// Sets the time stamp at `at` in `member` to `stamp` (none in a member
+/// too short to hold one: one a writer refused, which is empty).
 pub fn set_stamp(member: &mut [u8], at: usize, stamp: Stamp) {
+    if member.len() < at + 4 {
+        return;
+    }
     let v = match stamp {
         Stamp::Time(t) => t,
         Stamp::Brepro => brepro_stamp(member, at),
@@ -73,7 +81,7 @@ const SECTION_SYMBOL_VALUE: u32 = 0xC000_0040;
 pub struct Descriptors<'a> {
     /// The library's machine: x64, x86, ARM64, ARM64EC, or ARM64X (whose
     /// descriptors are ARM64 objects).
-    pub machine: u16,
+    pub machine: Machine,
     /// The DLL's file name.
     pub dll: &'a [u8],
     /// What the symbols are named for (the DLL's name without its last
@@ -85,25 +93,21 @@ pub struct Descriptors<'a> {
 
 impl Descriptors<'_> {
     /// The objects' machine: ARM64 for ARM64EC and ARM64X.
-    fn object_machine(&self) -> u16 {
+    fn object_machine(&self) -> Machine {
         match self.machine {
-            machine::ARM64EC | machine::ARM64X => machine::ARM64,
+            Machine::ARM64EC | Machine::ARM64X => Machine::ARM64,
             m => m,
         }
     }
 
     fn is_x86(&self) -> bool {
-        self.machine == machine::I386
+        self.machine == Machine::I386
     }
 
-    /// The `ADDR32NB` relocation type of the machine.
+    /// The `ADDR32NB` relocation type of the machine (x64's for those
+    /// with no relocation types here).
     fn addr32nb(&self) -> u16 {
-        match self.object_machine() {
-            machine::I386 => 7,
-            machine::ARM64 => 2,
-            // x64.
-            _ => 3,
-        }
+        Types::of(self.object_machine()).map_or(amd64::ADDR32NB, Types::addr32nb)
     }
 
     /// The symbols: `__IMPORT_DESCRIPTOR_<stem>`, `__NULL_IMPORT_DESCRIPTOR`,
@@ -132,9 +136,9 @@ impl Descriptors<'_> {
         d.extend_from_slice(name);
         // S_COMPILE2_ST.
         let cv_machine: u16 = match self.machine {
-            machine::I386 => 0x03,
-            machine::ARM64 => 0xF6,
-            machine::ARM64EC | machine::ARM64X => 0xF8,
+            Machine::I386 => 0x03,
+            Machine::ARM64 => 0xF6,
+            Machine::ARM64EC | Machine::ARM64X => 0xF8,
             _ => 0xD0,
         };
         const LINKER: &[u8; 18] = b"Microsoft (R) LINK";
@@ -154,7 +158,7 @@ impl Descriptors<'_> {
     fn object(&self) -> Object<'static> {
         let mut o = Object::new(Format::Regular, self.object_machine());
         if self.is_x86() {
-            o.characteristics = turbonop_pe::consts::file_characteristics::MACHINE_32BIT;
+            o.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
         }
         o
     }
@@ -177,7 +181,7 @@ impl Descriptors<'_> {
                 COMP_ID,
                 SectionNumber::Absolute,
                 0,
-                storage_class::STATIC,
+                StorageClass::STATIC,
             ));
         }
     }
@@ -224,46 +228,40 @@ impl Descriptors<'_> {
         let section_value = if lib { SECTION_SYMBOL_VALUE } else { 0 };
         let defined = |id| SectionNumber::Section(section(id));
         o.symbols.extend([
-            Symbol::new(descriptor, 0, defined(1), 0, storage_class::EXTERNAL),
+            Symbol::new(descriptor, 0, defined(1), 0, StorageClass::EXTERNAL),
             Symbol::new(
                 &b".idata$2"[..],
                 section_value,
                 defined(1),
                 0,
-                storage_class::SECTION,
+                StorageClass::SECTION,
             ),
-            Symbol::new(&b".idata$6"[..], 0, defined(2), 0, storage_class::STATIC),
+            Symbol::new(&b".idata$6"[..], 0, defined(2), 0, StorageClass::STATIC),
             Symbol::new(
                 &b".idata$4"[..],
                 section_value,
                 SectionNumber::Undefined,
                 0,
-                storage_class::SECTION,
+                StorageClass::SECTION,
             ),
             Symbol::new(
                 &b".idata$5"[..],
                 section_value,
                 SectionNumber::Undefined,
                 0,
-                storage_class::SECTION,
+                StorageClass::SECTION,
             ),
-            Symbol::new(
-                null,
-                0,
-                SectionNumber::Undefined,
-                0,
-                storage_class::EXTERNAL,
-            ),
+            Symbol::new(null, 0, SectionNumber::Undefined, 0, StorageClass::EXTERNAL),
             Symbol::new(
                 thunk,
                 0,
                 SectionNumber::Undefined,
                 0,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ),
         ]);
         let mut bytes = write(&o);
-        if lib {
+        if lib && bytes.len() >= 20 + 40 * (first_section as usize + 2) {
             // lib.exe gives .idata$6 (no relocations) .idata$2's pointer
             // to its relocations; the writer's fresh layout gives it 0.
             let header = |n: usize| 20 + 40 * n;
@@ -292,7 +290,7 @@ impl Descriptors<'_> {
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
         self.stamped(write(&o), stamp)
     }
@@ -321,7 +319,7 @@ impl Descriptors<'_> {
             0,
             SectionNumber::Section(id),
             0,
-            storage_class::EXTERNAL,
+            StorageClass::EXTERNAL,
         ));
         self.stamped(write(&o), stamp)
     }
@@ -351,6 +349,3 @@ pub(crate) fn count(n: usize) -> u32 {
 fn write(o: &Object<'_>) -> Vec<u8> {
     o.write().unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests;

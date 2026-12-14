@@ -95,7 +95,7 @@ fn crates_depend_only_on_earlier_layers() {
     }
     // The manifests were read: known edges are there.
     let deps_of = |c: &str| &crates.get(c).unwrap_or_else(|| panic!("{c}")).2;
-    assert!(deps_of("turbonop-unwind").contains(&"turbonop-pe".to_string()));
+    assert!(deps_of("turbonop-unwind").contains(&"turbonop-pe-image".to_string()));
     assert!(deps_of("hexcavator").contains(&"turbonop-size".to_string()));
     let mut violations = Vec::new();
     for (name, (layer, rank, deps)) in &crates {

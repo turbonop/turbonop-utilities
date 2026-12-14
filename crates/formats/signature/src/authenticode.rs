@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use turbonop_pe::PeFile;
+use turbonop_pe_image::ImageFile;
 
 use crate::cms::{IndirectData, MAX_NESTING, OpusInfo, SignedData};
 use crate::crypto::Hash;
@@ -59,13 +59,13 @@ pub(crate) fn unreadable(kind: &'static str, why: String) -> Signature {
 
 /// A PE image's Authenticode hash with `h`: all of it but its checksum, its
 /// certificate table's directory entry, and the certificates.
-pub fn image_hash(pe: &PeFile<'_>, h: Hash) -> Option<Vec<u8>> {
+pub fn image_hash(pe: &ImageFile<'_>, h: Hash) -> Option<Vec<u8>> {
     let data = pe.data();
     let len = data.len() as u64;
     let (checksum, entry) =
-        pe.checksum_and_directory_offsets(turbonop_pe::consts::directory::SECURITY)?;
+        pe.checksum_and_directory_offsets(turbonop_pe_image::directory::SECURITY);
     let (start, size) = pe
-        .data_directory(turbonop_pe::consts::directory::SECURITY)
+        .data_directory(turbonop_pe_image::directory::SECURITY)
         .map_or((len, 0), |d| {
             (u64::from(d.virtual_address.get()), u64::from(d.size.get()))
         });
@@ -92,14 +92,14 @@ pub fn image_hash(pe: &PeFile<'_>, h: Hash) -> Option<Vec<u8>> {
 }
 
 /// Every Authenticode signature of a PE image, checked.
-pub fn pe(pe: &PeFile<'_>) -> Vec<Signature> {
+pub fn pe(pe: &ImageFile<'_>) -> Vec<Signature> {
     let mut out = Vec::new();
     let mut hashes: HashMap<Hash, Option<Vec<u8>>> = HashMap::new();
     for cert in pe.certificates() {
         if out.len() >= MAX_SIGNATURES {
             break;
         }
-        if cert.kind != turbonop_pe::extras::WIN_CERT_TYPE_PKCS_SIGNED_DATA {
+        if cert.kind != turbonop_pe_image::extras::WIN_CERT_TYPE_PKCS_SIGNED_DATA {
             out.push(unreadable(
                 "Authenticode",
                 format!("a certificate of type {:#x}, not PKCS #7", cert.kind),
@@ -115,7 +115,7 @@ pub fn pe(pe: &PeFile<'_>) -> Vec<Signature> {
 }
 
 fn one(
-    pe: &PeFile<'_>,
+    pe: &ImageFile<'_>,
     sd: &SignedData<'_>,
     kind: &'static str,
     depth: usize,

@@ -1,12 +1,12 @@
 //! Moving an object file's addresses to an image's, by the image's debug
-//! map (see [`turbonop_macho::debugmap`]): each of the object's
+//! map (see [`turbonop_macho_image::debugmap`]): each of the object's
 //! functions and variables the map names is where the map says, and the
 //! bytes after it (to the object's next symbol, or a function's end) with
 //! it. Bytes of nothing the map names (code the linker dropped) are
 //! nowhere.
 
 use turbonop_macho::MachO;
-use turbonop_macho::debugmap::DebugMapSymbol;
+use turbonop_macho_image::debugmap::DebugMapSymbol;
 
 /// Where an object file's pieces are in the image.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl AddrMap {
                 end = start.saturating_add(size).min(section_end.max(start));
             }
             if end > start {
-                pieces.push((start, end, to.addr));
+                pieces.push((start, end, to.address));
             }
         }
         pieces.sort_unstable();

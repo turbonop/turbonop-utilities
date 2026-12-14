@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: Apache-2.0
+# What the Arm ARM's decode pseudocode says about A32 and T32 encodings
+# that AARCHMRS (aarch32.txt) doesn't carry, by hand: the encodings'
+# UNDEFINED cases; their CONSTRAINED UNPREDICTABLE cases that have no
+# assembler syntax (a register list past D31, a bitfield whose msb is below
+# its lsb, MSR with no fields), which aren't decoded; bits no operand reads
+# whose other values are UNPREDICTABLE (encoding choices); and choices'
+# alternatives' values. tools/isa-gen reads it (see `supplement`); its
+# syntax is there.
+#
+# Besides these, tools/isa-gen makes UNDEFINED, from the tables: a
+# quadword register's odd number (`if Q == '1' && (Vd<0> == '1' || ...)
+# then UNDEFINED`) and an Advanced SIMD data type no alternative of its
+# choice names (`if size == '11' then UNDEFINED`); and not decoded, a
+# banked register no alternative names (UNPREDICTABLE).
+#
+# Fields: D 22, Vd 15:12 (d is D:Vd, or Vd:D for single precision);
+# single-lane loads' and stores' index_align 7:4; all-lanes' size 7:6, T 5,
+# a 4; multiple-element structures' type 11:8, align 5:4.
+
+# VLD1, VST1 (single element to one lane).
+VLD1_1_A1* VLD1_1_T1* VST1_1_A1* VST1_1_T1*
+  undefined [4:4] == '1'
+VLD1_1_A2* VLD1_1_T2* VST1_1_A2* VST1_1_T2*
+  undefined [5:5] == '1'
+VLD1_1_A3* VLD1_1_T3* VST1_1_A3* VST1_1_T3*
+  undefined [6:6] == '1'
+  undefined [5:4] IN {'01', '10'}
+
+# VLD2, VST2 (single 2-element structure to one lane): d2 = d + inc.
+VLD2_1_A1* VLD2_1_T1* VST2_1_A1* VST2_1_T1*
+  unpredictable UInt([22:22] :: [15:12]) + 1 > 31
+VLD2_1_A2* VLD2_1_T2* VST2_1_A2* VST2_1_T2*
+  unpredictable UInt([22:22] :: [15:12]) + 1 + UInt([5:5]) > 31
+VLD2_1_A3* VLD2_1_T3* VST2_1_A3* VST2_1_T3*
+  undefined [5:5] == '1'
+  unpredictable UInt([22:22] :: [15:12]) + 1 + UInt([6:6]) > 31
+
+# VLD3, VST3 (single 3-element structure to one lane): d3 = d + 2 * inc.
+VLD3_1_A1* VLD3_1_T1* VST3_1_A1* VST3_1_T1*
+  undefined [4:4] == '1'
+  unpredictable UInt([22:22] :: [15:12]) + 2 > 31
+VLD3_1_A2* VLD3_1_T2* VST3_1_A2* VST3_1_T2*
+  undefined [4:4] == '1'
+  unpredictable UInt([22:22] :: [15:12]) + 2 + UInt([5:5]) + UInt([5:5]) > 31
+VLD3_1_A3* VLD3_1_T3* VST3_1_A3* VST3_1_T3*
+  undefined [5:4] != '00'
+  unpredictable UInt([22:22] :: [15:12]) + 2 + UInt([6:6]) + UInt([6:6]) > 31
+
+# VLD4, VST4 (single 4-element structure to one lane): d4 = d + 3 * inc.
+VLD4_1_A1* VLD4_1_T1* VST4_1_A1* VST4_1_T1*
+  unpredictable UInt([22:22] :: [15:12]) + 3 > 31
+VLD4_1_A2* VLD4_1_T2* VST4_1_A2* VST4_1_T2*
+  unpredictable UInt([22:22] :: [15:12]) + 3 + UInt([5:5]) + UInt([5:5]) + UInt([5:5]) > 31
+VLD4_1_A3* VLD4_1_T3* VST4_1_A3* VST4_1_T3*
+  undefined [5:4] == '11'
+  unpredictable UInt([22:22] :: [15:12]) + 3 + UInt([6:6]) + UInt([6:6]) + UInt([6:6]) > 31
+
+# VLD1 .. VLD4 (to all lanes); inc is T + 1 (size 11: the data type's).
+VLD1_a_A1* VLD1_a_T1*
+  undefined [7:6] == '00' && [4:4] == '1'
+  unpredictable UInt([22:22] :: [15:12]) + 1 + UInt([5:5]) > 32
+VLD2_a_A1* VLD2_a_T1*
+  unpredictable UInt([22:22] :: [15:12]) + 1 + UInt([5:5]) > 31
+VLD3_a_A1* VLD3_a_T1*
+  unpredictable UInt([22:22] :: [15:12]) + 2 + UInt([5:5]) + UInt([5:5]) > 31
+VLD4_a_A1* VLD4_a_T1*
+  undefined [7:6] == '11' && [4:4] == '0'
+  unpredictable UInt([22:22] :: [15:12]) + 3 + UInt([5:5]) + UInt([5:5]) + UInt([5:5]) > 31
+
+# VLD1, VST1 (multiple single elements): 1, 2, 3, 4 registers (type 0111,
+# 1010, 0110, 0010).
+VLD1_m_A1* VLD1_m_T1* VST1_m_A1* VST1_m_T1*
+  undefined [5:5] == '1'
+VLD1_m_A2* VLD1_m_T2* VST1_m_A2* VST1_m_T2*
+  undefined [5:4] == '11'
+  unpredictable UInt([22:22] :: [15:12]) + 2 > 32
+VLD1_m_A3* VLD1_m_T3* VST1_m_A3* VST1_m_T3*
+  undefined [5:5] == '1'
+  unpredictable UInt([22:22] :: [15:12]) + 3 > 32
+VLD1_m_A4* VLD1_m_T4* VST1_m_A4* VST1_m_T4*
+  unpredictable UInt([22:22] :: [15:12]) + 4 > 32
+
+# VLD2, VST2 (multiple 2-element structures): type 1000, 1001 (inc 1, 2;
+# a register each), 0011 (two each, inc 2); d2 + regs > 32.
+VLD2_m_A1* VLD2_m_T1* VST2_m_A1* VST2_m_T1*
+  undefined [5:4] == '11'
+  unpredictable UInt([22:22] :: [15:12]) + 2 + UInt([8:8]) > 32
+VLD2_m_A2* VLD2_m_T2* VST2_m_A2* VST2_m_T2*
+  unpredictable UInt([22:22] :: [15:12]) + 4 > 32
+
+# VLD3, VST3 (multiple 3-element structures): type 0100, 0101 (inc 1, 2).
+VLD3_m_A1* VLD3_m_T1* VST3_m_A1* VST3_m_T1*
+  undefined [5:5] == '1'
+  unpredictable UInt([22:22] :: [15:12]) + 2 + UInt([8:8]) + UInt([8:8]) > 31
+
+# VLD4, VST4 (multiple 4-element structures): type 0000, 0001 (inc 1, 2).
+VLD4_m_A1* VLD4_m_T1* VST4_m_A1* VST4_m_T1*
+  unpredictable UInt([22:22] :: [15:12]) + 3 + UInt([8:8]) + UInt([8:8]) + UInt([8:8]) > 31
+
+# VTBL, VTBX: `if n+length > 32 then UNPREDICTABLE` (n is N:Vn, length
+# len + 1).
+VTBL_A1 VTBX_A1 VTBL_T1 VTBX_T1
+  unpredictable UInt([7:7] :: [19:16]) + 1 + UInt([9:8]) > 32
+
+# VLDM, VSTM (and VPOP, VPUSH): `if regs == 0 || regs > 16 || (d+regs) >
+# 32 then UNPREDICTABLE` (doubles: regs = imm8 DIV 2; FLDMX and FSTMX are
+# those whose imm8<0> is 1), `if regs == 0 || (d+regs) > 32 then
+# UNPREDICTABLE` (singles).
+VLDM_A1 VLDMDB_A1 VSTM_A1 VSTMDB_A1 FLDMIAX_A1 FLDMDBX_A1 FSTMIAX_A1 FSTMDBX_A1 VLDM_T1 VLDMDB_T1 VSTM_T1 VSTMDB_T1 FLDMIAX_T1 FLDMDBX_T1 FSTMIAX_T1 FSTMDBX_T1
+  unpredictable UInt([7:1]) == 0 || UInt([7:1]) > 16 || UInt([22:22] :: [15:12]) + UInt([7:1]) > 32
+VLDM_A2 VLDMDB_A2 VSTM_A2 VSTMDB_A2 VLDM_T2 VLDMDB_T2 VSTM_T2 VSTMDB_T2
+  unpredictable UInt([7:0]) == 0 || UInt([15:12] :: [22:22]) + UInt([7:0]) > 32
+
+# BFC, BFI: `if msbit < lsbit then UNPREDICTABLE` (a width below 1).
+BFC_A1 BFI_A1
+  unpredictable UInt([20:16]) < UInt([11:7])
+BFC_T1 BFI_T1
+  unpredictable UInt([4:0]) < UInt([14:12] :: [7:6])
+
+# MSR: `if mask == '0000' then UNPREDICTABLE` (no fields).
+MSR_r_A1_AS MSR_i_A1_AS
+  unpredictable [19:16] == '0000'
+MSR_r_T1_AS
+  unpredictable [11:8] == '0000'
+
+# CPS: the flags without imod<1> (CPS), the mode without M (CPSID, CPSIE
+# without a mode) are UNPREDICTABLE but 0.
+CPS_A1_AS
+  choice 0x1C0
+CPS_T2_AS
+  choice 0xE0
+CPSID_A1_AS CPSIE_A1_AS CPSID_T2_AS CPSIE_T2_AS
+  choice 0x1F
+
+# SUBS PC, LR (T5): Rn is (1)(1)(1)(0).
+SUBS_PC_T5_AS
+  choice 0xF0000
+
+# Fixed sizes and Q (tools/isa-gen's `choice_bits` makes them choices; the
+# other values are UNDEFINED, not choices).
+AESE_A1 AESD_A1 AESMC_A1 AESIMC_A1 AESE_T1 AESD_T1 AESMC_T1 AESIMC_T1 VREV16* VCNT* VMVN_r*
+  undefined [19:18] != '00'
+SHA1H_A1 SHA1SU1_A1 SHA256SU0_A1 SHA1H_T1 SHA1SU1_T1 SHA256SU0_T1
+  undefined [19:18] != '10'
+VCVT_hs_A1 VCVT_sh_A1 VCVT_hs_T1 VCVT_sh_T1
+  undefined [19:18] != '01'
+SHA1C_A1 SHA1P_A1 SHA1M_A1 SHA1SU0_A1 SHA256H_A1 SHA256H2_A1 SHA256SU1_A1 SHA1C_T1 SHA1P_T1 SHA1M_T1 SHA1SU0_T1 SHA256H_T1 SHA256H2_T1 SHA256SU1_T1
+  undefined [6:6] == '0'
+VPADD_i_A1 VPADD_i_T1 VPADD_f_A1 VPADD_f_T1
+  undefined [6:6] == '1'
+
+# VEXT: `if Q == '0' && imm4<3> == '1' then UNDEFINED`.
+VEXT_A1_D VEXT_T1_D
+  undefined [11:11] == '1'
+
+# VDUP (scalar): `if imm4 IN {'x000'} then UNDEFINED`.
+VDUP_s*
+  undefined [18:16] == '000'
+
+# VDUP (general-purpose register): `if B:E == '11' then UNDEFINED`.
+VDUP_r*
+  undefined [22:22] == '1' && [5:5] == '1'
+
+# VMOV (general-purpose register to scalar): opc1:opc2 0x10 is UNDEFINED.
+VMOV_rs_A1 VMOV_rs_T1
+  undefined [22:22] == '0' && [6:5] == '10'
+
+# VMOV (scalar to general-purpose register): U:opc1:opc2 10x00 and x0x10
+# are UNDEFINED.
+VMOV_sr_A1 VMOV_sr_T1
+  undefined [23:22] == '10' && [6:5] == '00'
+  undefined [22:22] == '0' && [6:5] == '10'
+
+# DMB, DSB, ISB: the options' values (other values are reserved, written
+# as their number).
+values CRm_option__4
+  CRm_SY_DSB_32 1111
+  CRm_ST_32 1110
+  CRm_LD 1101
+  CRm_ISH_DSB 1011
+  CRm_ISHST 1010
+  CRm_ISHLD 1001
+  CRm_NSH_DSB 0111
+  CRm_NSHST 0110
+  CRm_NSHLD 0101
+  CRm_OSH_DSB 0011
+  CRm_OSHST 0010
+  CRm_OSHLD 0001
+  + 0000 #0x0
+  + 0100 #0x4
+  + 1000 #0x8
+  + 1100 #0xc
+values CRm_option__5
+  CRm_SY_DMB_32 1111
+  CRm_ST_32 1110
+  CRm_LD 1101
+  CRm_ISH 1011
+  CRm_ISHST 1010
+  CRm_ISHLD 1001
+  CRm_NSH 0111
+  CRm_NSHST 0110
+  CRm_NSHLD 0101
+  CRm_OSH 0011
+  CRm_OSHST 0010
+  CRm_OSHLD 0001
+  + 0000 #0x0
+  + 0100 #0x4
+  + 1000 #0x8
+  + 1100 #0xc
+values CRm_SY__4
+  + 1111 SY
+  + 0000 #0x0
+  + 0001 #0x1
+  + 0010 #0x2
+  + 0011 #0x3
+  + 0100 #0x4
+  + 0101 #0x5
+  + 0110 #0x6
+  + 0111 #0x7
+  + 1000 #0x8
+  + 1001 #0x9
+  + 1010 #0xa
+  + 1011 #0xb
+  + 1100 #0xc
+  + 1101 #0xd
+  + 1110 #0xe
+
+# VCVT (between floating-point and fixed-point, floating-point):
+# `frac_bits = size - UInt(imm4:i); if frac_bits < 0 then UNPREDICTABLE`,
+# size 16 when sx is 0: a negative #<fbits> has no syntax.
+VCVT_xv* VCVT_toxv*
+  unpredictable [7:7] == '0' && UInt([3:0] :: [5:5]) > 16
+
+# VSHLL (maximum shift): `if size == '11' then UNDEFINED`.
+VSHLL_A2 VSHLL_T2
+  undefined [19:18] == '11'
+
+# VMSR, VMRS: the registers other than FPSID, FPSCR, FPEXC (both), MVFR0-2
+# (VMRS) and the IMPLEMENTATION DEFINED FPINST and FPINST2 (which LLVM
+# names) are UNPREDICTABLE, with no assembler syntax.
+VMSR_A1_AS VMSR_T1_AS
+  unpredictable [19:16] IN {'0010', '0011', '0100', '0101', '0110', '0111', '1011', '1100', '1101', '1110', '1111'}
+VMRS_A1_AS VMRS_T1_AS
+  unpredictable [19:16] IN {'0010', '0011', '0100', '1011', '1100', '1101', '1110', '1111'}
+
+# VMOV (between two general-purpose registers and two single-precision
+# registers): `if m == 31 then UNPREDICTABLE` (<Sm1> would be S32).
+VMOV_toss_A1 VMOV_ss_A1 VMOV_toss_T1 VMOV_ss_T1
+  unpredictable UInt([3:0] :: [5:5]) == 31
+
+# CLZ, RBIT, REV, REV16, REVSH (T32): `if !Consistent(Rm) then
+# UNPREDICTABLE` (Rm given twice; two registers have no syntax).
+CLZ_T1 RBIT_T1 REV_T2 REV16_T2 REVSH_T2
+  unpredictable UInt([19:16]) != UInt([3:0])

@@ -1,8 +1,8 @@
 # The IL in MSVC's `/GL` objects
 
 What `cl /GL` writes for `link /LTCG` to hand to its back end (c2.dll), as
-far as it is understood. Read by `turbonop_pe::ltcg`
-(crates/formats/pe/src/ltcg) and dumped by `hexcavator ltcg`.
+far as it is understood. Read by `turbonop_coff_object::ltcg`
+(crates/formats/coff-object/src/ltcg) and dumped by `hexcavator ltcg`.
 
 The format is undocumented. Everything here was worked out from objects
 MSVC 14.52 (19.52.37029) writes: small sources varied one thing at a time,
@@ -106,9 +106,10 @@ size, common fields, c32 type, [u8 alignment if 0x02], references,
 - size: as the IL counts it: RTTI's image-relative fields count at pointer
   size (certain: RTTI records' sizes against their initializers).
 - references: if the common fields' extra has 0x0080 (a dynamic
-  initializer's pointer, `x$initializer$`), exactly two (id, u8 how) with
+  initializer's pointer, `x$initializer$`), exactly two (id, c16 uses) with
   no count; else if the attributes have 0x80 (initialized), a c32 count
-  and that many (id, u8 how); else none (certain).
+  and that many (id, c16 uses); else none (certain, but for the uses' being
+  c16 as functions' are: likely, none above 127 seen).
 
 ### Functions (0x0E, 0x04, 0x10)
 
@@ -118,8 +119,12 @@ fields, c32 type index (LF_PROCEDURE/LF_MFUNCTION), u32 id index
 
 `c32 IL offset (.cil$ex), c32 locals offset (.cil$sy), c16 weight, u32 1,
 u32 body flags, c16 parameter count (this counted), c32 reference count,
-references (id, u8 how: 1 direct, 2 address taken, 0 virtual call),
-[attributes]`.
+references (id, c16 uses), [attributes]`.
+
+- uses: how many times the IL names the symbol; a call, a read, a write,
+  and an address taken each count one; 0 a virtual function called through
+  its vtable; id 0 stands for indirect calls (certain: objects of
+  `tools/coff/ltcg-refs.cpp`, one symbol named 1 to 361 times).
 
 - S: 3 static, 4 declared, 5 defined, 9 dllexport, 10 dllimport (certain).
 - weight: grows with the body, by about one per operation (`a + 1` → `a +
@@ -162,8 +167,8 @@ u32 1, u8[4] kind, kind's fields`.
 ## Public definitions: what lib.exe lists (certain over the corpus)
 
 lib.exe's index of a `/GL` object lists the public definitions (and
-commons) that a root reaches through references that are direct or take
-an address (a virtual call needs the vftable, not the function), a vector
+commons) that a root reaches through references named at least once (a
+virtual call, 0 uses, needs the vftable, not the function), a vector
 deleting destructor reaching its scalar deleting destructor. Roots:
 
 - functions whose body flags have 0x20;

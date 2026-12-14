@@ -18,8 +18,4 @@ takes minutes on a busy machine, so it is captured once).
   initializers' owners). `reach.py` (with `STATIC_ROOTS=1`),
   `pubrule.py`: the lib.exe index rule against the indexes.
 - `rcheck.rs`: the same checks against the Rust reader (a scratch cargo
-  project depending on turbonop-pe by path).
-- `size-wip.patch`: a draft of `hexcavator size` for `/GL` objects
-  (turbonop-size's objects.rs, hexcavator's is_object_input); compiled
-  once, never tested. See TODO.md.
-- `pr-draft.md`: a draft pull request description.
+  project depending on turbonop-coff-object by path).

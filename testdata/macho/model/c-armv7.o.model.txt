@@ -1,0 +1,87 @@
+header magic=0xfeedface endian=Little cpu=Arm (0xc) subtype=0x9 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=2 type=Regular flags=0x80000400 reserved=0,0,0 bytes 258 crc32=d25ee51a
+    relocation address=0xd8 scattered value=0x144 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x64 scattered value=0xdc pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0xd4 scattered value=0x144 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0xdc pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0xc4 scattered value=0x104 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x38 scattered value=0xc8 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0xbe scattered value=0x104 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0xc8 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0xba scattered value=0x140 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x7a scattered value=0xc2 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0xb6 scattered value=0x140 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0xc2 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0xb2 symbol=8 pcrel=1 length=2 type=ARM_THUMB_RELOC_BR22 (6)
+    relocation address=0xa4 scattered value=0x12c pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x7e scattered value=0xaa pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x9e scattered value=0x12c pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0xaa pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x9a scattered value=0x113 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x67 scattered value=0xa8 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x96 scattered value=0x113 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0xa8 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x92 scattered value=0x10c pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x66 scattered value=0xa2 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x8e scattered value=0x10c pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0xa2 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x86 scattered value=0x10c pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x7e scattered value=0x8a pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x82 scattered value=0x10c pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x8a pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x7e symbol=8 pcrel=1 length=2 type=ARM_THUMB_RELOC_BR22 (6)
+    relocation address=0x72 scattered value=0x137 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xbb scattered value=0x78 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x6e scattered value=0x137 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x78 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x6a scattered value=0x122 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xa8 scattered value=0x76 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x66 scattered value=0x122 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x76 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x62 symbol=8 pcrel=1 length=2 type=ARM_THUMB_RELOC_BR22 (6)
+    relocation address=0x54 scattered value=0x131 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xd3 scattered value=0x5a pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x4e scattered value=0x131 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x5a pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x4a scattered value=0x10c pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xb6 scattered value=0x52 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x46 scattered value=0x10c pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x52 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x42 scattered value=0x119 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xbd scattered value=0x58 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x3c scattered value=0x119 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x58 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x34 scattered value=0x148 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x10c scattered value=0x38 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x30 scattered value=0x148 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x38 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x2c symbol=8 pcrel=1 length=2 type=ARM_THUMB_RELOC_BR22 (6)
+    relocation address=0x20 scattered value=0x126 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xfc scattered value=0x26 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x1c scattered value=0x126 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x26 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+    relocation address=0x18 scattered value=0x110 pcrel=0 length=3 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0xe8 scattered value=0x24 pcrel=0 length=3 type=ARM_RELOC_PAIR (1)
+    relocation address=0x14 scattered value=0x110 pcrel=0 length=2 type=ARM_RELOC_HALF_SECTDIFF (9)
+    relocation address=0x0 scattered value=0x24 pcrel=0 length=2 type=ARM_RELOC_PAIR (1)
+  section "__DATA","__custom" addr=0x104 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 4 crc32=99f8b879
+  section "__DATA","__data" addr=0x108 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 8 crc32=77977087
+    relocation address=0x0 symbol=8 pcrel=0 length=2 type=ARM_RELOC_VANILLA (0)
+  section "__TEXT","__cstring" addr=0x110 align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 45 crc32=d2956676
+  section "__DATA","__bss" addr=0x148 align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4
+  section "__DATA","__nl_symbol_ptr" addr=0x140 align=2 type=NonLazySymbolPointers flags=0x6 reserved=0,0,0 bytes 8 crc32=6522df69
+command 0x25 bytes 8 crc32=422d8ea1
+command 0x29 bytes 8 crc32=9d6c901d
+symtab
+dysymtab locals=0+2 external=2+4 undefined=6+3
+symbol 0 "_big_zero.0" name@75 type=0x0e sect=5 desc=0x0000 value=0x148
+symbol 1 "_counter" name@15 type=0x0e sect=3 desc=0x0000 value=0x10c
+symbol 2 "_callback" name@50 type=0x0f sect=3 desc=0x0000 value=0x108
+symbol 3 "_custom" name@36 type=0x0f sect=2 desc=0x0000 value=0x104
+symbol 4 "_pick" name@44 type=0x0f sect=1 desc=0x0008 value=0x0
+symbol 5 "_scale" name@68 type=0x0f sect=1 desc=0x0008 value=0xe8
+symbol 6 "_common_array" name@1 type=0x01 sect=0 desc=0x0200 value=0x100
+symbol 7 "_common_sym" name@24 type=0x01 sect=0 desc=0x0200 value=0x4
+symbol 8 "_printf" name@60 type=0x01 sect=0 desc=0x0000 value=0x0
+indirect symbols 0x6,0x7

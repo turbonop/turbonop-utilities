@@ -3,7 +3,7 @@ rem Builds the import-library writer's test inputs into testdata\coff\imports:
 rem for each line of imports\cases.txt (name|tool|arguments), what lib.exe
 rem (with /Brepro) or llvm-lib writes of the .def files in imports\ (and of
 rem x86 objects: archives\decorated.c and imports\exports.c): the library,
-rem and lib.exe's export files. turbolib's tests run the same lines.
+rem and lib.exe's export files. turbonop-lib's tests run the same lines.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
 if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)

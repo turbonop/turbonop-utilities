@@ -9,9 +9,9 @@
 use alloc::string::String;
 use core::fmt::Write as _;
 
-use turbonop_tablegen::Print;
+use turbonop_tablegen::{Instruction, Print};
 
-use crate::{Features, Instruction, Operand, Reg, files, tables};
+use crate::{EncodedInstruction, Features, Operand, Reg, files, tables};
 
 /// A register's name, as LLVM writes it (without its `$`).
 pub fn reg_name(r: Reg) -> String {
@@ -31,7 +31,10 @@ const FCC: [&str; 16] = [
 ];
 
 /// The instruction as LLVM's disassembler writes it, at `address`.
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    let i = &d;
     let mut out = String::new();
     let rdhwr = matches!(i.name(), "RDHWR" | "RDHWR64");
     if rdhwr {
@@ -139,7 +142,7 @@ fn operand(
         Print::Branch => {
             let mut target = address.wrapping_add_signed(imm);
             // (As LLVM's printer: 32 bits, wherever MIPS32 is on.)
-            if features.contains("mips32") {
+            if features.has(crate::feature_ids::MIPS32) {
                 target &= 0xFFFF_FFFF;
             }
             let _ = write!(out, "{target:#x}");

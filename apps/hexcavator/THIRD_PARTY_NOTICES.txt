@@ -213,10 +213,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ============================================================================
-hexcavator, turbonop-arm64, turbonop-bitcode, turbonop-demangle,
-turbonop-dwarf, turbonop-elf, turbonop-loongarch, turbonop-mips,
-turbonop-powerpc, turbonop-riscv, turbonop-x86: derived in part from the
-LLVM Project (Apache-2.0 WITH LLVM-exception)
+hexcavator, turbonop-archive, turbonop-arm64, turbonop-bitcode,
+turbonop-coff, turbonop-coff-object, turbonop-core, turbonop-demangle,
+turbonop-dwarf, turbonop-elf, turbonop-elf-object, turbonop-llvm-ir,
+turbonop-loongarch, turbonop-macho, turbonop-macho-image,
+turbonop-macho-object, turbonop-mips, turbonop-powerpc, turbonop-riscv,
+turbonop-x86: derived in part from the LLVM Project (Apache-2.0 WITH
+LLVM-exception)
 ============================================================================
 
 ==============================================================================
@@ -2046,6 +2049,54 @@ LICENSE-APACHE: as for base16ct (LICENSE-APACHE)
 LICENSE-MIT: as for const-oid (LICENSE-MIT)
 
 ============================================================================
+crossbeam-deque 0.8.8 (MIT OR Apache-2.0)
+============================================================================
+
+LICENSE-APACHE: as for bumpalo (LICENSE-APACHE)
+--- LICENSE-MIT ---
+The MIT License (MIT)
+
+Copyright (c) 2019 The Crossbeam Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+============================================================================
+crossbeam-epoch 0.9.21 (MIT OR Apache-2.0)
+============================================================================
+
+LICENSE-APACHE: as for bumpalo (LICENSE-APACHE)
+LICENSE-MIT: as for crossbeam-deque (LICENSE-MIT)
+
+============================================================================
+crossbeam-utils 0.8.23 (MIT OR Apache-2.0)
+============================================================================
+
+LICENSE-APACHE: as for bumpalo (LICENSE-APACHE)
+LICENSE-MIT: as for crossbeam-deque (LICENSE-MIT)
+
+============================================================================
 crypto-bigint 0.7.11 (Apache-2.0 OR MIT)
 ============================================================================
 
@@ -2636,6 +2687,38 @@ See the License for the specific language governing permissions and
 limitations under the License.
 --- LICENSE-MIT ---
 Copyright (c) 2018-2026 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+============================================================================
+either 1.19.0 (MIT OR Apache-2.0)
+============================================================================
+
+LICENSE-APACHE: as for bumpalo (LICENSE-APACHE)
+--- LICENSE-MIT ---
+Copyright (c) 2015
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4401,6 +4484,45 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+============================================================================
+rayon 1.12.0 (MIT OR Apache-2.0)
+============================================================================
+
+LICENSE-APACHE: as for bumpalo (LICENSE-APACHE)
+--- LICENSE-MIT ---
+Copyright (c) 2010 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+============================================================================
+rayon-core 1.13.0 (MIT OR Apache-2.0)
+============================================================================
+
+LICENSE-APACHE: as for bumpalo (LICENSE-APACHE)
+LICENSE-MIT: as for rayon (LICENSE-MIT)
 
 ============================================================================
 regex 1.13.1 (MIT OR Apache-2.0)

@@ -3,8 +3,9 @@
 //! before it makes the image.
 
 use crate::config::{Config, WINDOWS_8};
+use crate::diagnostic::{Code, Diagnostic};
 use crate::object::Section;
-use crate::resolve::{Def, FileKind, LinkError, Resolved};
+use crate::resolve::{Def, FileKind, Resolved};
 
 /// x86's `SEHandlerTable` and `SEHandlerCount`: where each is, and the
 /// linker's symbol whose address it must have.
@@ -92,7 +93,7 @@ fn place(r: &Resolved) -> Option<(u32, &Section, u32)> {
 /// the options are about, or its `Size` isn't the size of any of that data.
 /// (The `Size` of an x86 image's doesn't matter before Windows 8, which
 /// takes it as 0x40.)
-pub(crate) fn refused(r: &Resolved) -> Option<LinkError> {
+pub(crate) fn refused(r: &Resolved) -> Option<Diagnostic> {
     let (file, section, value) = place(r)?;
     let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
         return None;
@@ -114,7 +115,10 @@ pub(crate) fn refused(r: &Resolved) -> Option<LinkError> {
         data.len(),
         ends.needed(&r.config).max(4)
     );
-    Some(LinkError::error(1329, message).about(&r.files[file as usize].name))
+    Some(
+        Diagnostic::error(Code::BAD_LOAD_CONFIGURATION, message)
+            .about(&r.files[file as usize].name),
+    )
 }
 
 /// The file that defines x86's load configuration, if its fields for the

@@ -6,7 +6,7 @@ fn def(text: &str) -> (DefFile, Vec<(Option<String>, u32, String)>) {
     let (d, m) = parse_def(text, "x.def");
     let m = m
         .into_iter()
-        .map(|e| (e.source, e.code, e.message))
+        .map(|e| (e.source.clone(), e.number(), e.message))
         .collect();
     (d, m)
 }
@@ -87,6 +87,23 @@ fn def_names() {
     );
     assert_eq!(codes(r"LIBRARY d\a"), [4093]);
     assert_eq!(codes("LIBRARY a\nNAME b"), [4275]);
+}
+
+/// What a `.def` file says besides its exports is the export object's
+/// directives, in the file's order: as link.exe 14.52 writes them.
+#[test]
+fn def_statements_are_directives() {
+    let directives = |text: &str| def(text).0.directives;
+    assert_eq!(
+        directives(
+            "VERSION 3.07\nHEAPSIZE 0x3000\nSTACKSIZE ,0x2000\nSECTIONS\n .a WRITE READ\n\
+             .b SHARED\nNAME u BASE=0xABC0000\nSTACKSIZE 8,4"
+        ),
+        " /VERSION:3.7 /HEAP:12288 /STACK:,8192 /SECTION:.a,RW /SECTION:.b,S /OUT:u.exe \
+         /BASE:0xabc0000 /STACK:8,4"
+    );
+    assert_eq!(directives("LIBRARY foo\nNAME b"), " /DLL /OUT:foo.dll");
+    assert_eq!(directives("LIBRARY\nEXPORTS\n a"), "");
 }
 
 #[test]
@@ -309,5 +326,5 @@ fn more_exports_than_ordinals_are_too_many() {
             .collect()
     };
     assert_eq!(finish(&exports(65_535), &[]).unwrap().len(), 65_535);
-    assert_eq!(finish(&exports(65_536), &[]).unwrap_err().code, 1189);
+    assert_eq!(finish(&exports(65_536), &[]).unwrap_err().number(), 1189);
 }

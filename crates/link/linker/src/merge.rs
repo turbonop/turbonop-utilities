@@ -38,8 +38,9 @@
 //! - A driver's import tables but the address table go to `INIT`.
 
 use crate::config::{Config, Merge};
+use crate::diagnostic::{Code, Diagnostic};
 use crate::object::scn;
-use crate::resolve::{FileKind, LinkError, Resolved};
+use crate::resolve::{FileKind, Resolved};
 use turbonop_coff_object::import_object::ImportType;
 use turbonop_hash::Map;
 
@@ -165,27 +166,9 @@ pub struct Plan {
     /// link.exe's own placing of the section `.tls` went to (see [`plan`]).
     pub unchanging: Vec<Vec<u8>>,
     /// LNK4254, LNK4253, LNK1145, LNK1272, LNK1184.
-    pub diagnostics: Vec<LinkError>,
+    pub diagnostics: Vec<Diagnostic>,
     /// Whether one of them stops the link.
     pub fatal: bool,
-}
-
-fn fatal(code: u32, message: String) -> LinkError {
-    LinkError {
-        code,
-        message,
-        warning: false,
-        source: None,
-    }
-}
-
-fn warning(code: u32, message: String) -> LinkError {
-    LinkError {
-        code,
-        message,
-        warning: true,
-        source: None,
-    }
 }
 
 /// An input section's attributes as the image's section has them
@@ -241,19 +224,22 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
 
 /// The merges' names checked as link.exe checks them first (LNK1184,
 /// LNK1272): the diagnostic that stops the link, if one does.
-fn checked_names(config: &Config) -> Option<LinkError> {
+fn checked_names(config: &Config) -> Option<Diagnostic> {
     for merge in &config.merges {
         let (a, b) = (&merge.from, &merge.into);
         if a.contains('$') || b.contains('$') {
             let bad = if a.contains('$') { a } else { b };
-            return Some(fatal(
-                1184,
+            return Some(Diagnostic::error(
+                Code::BAD_SECTION_NAME,
                 format!("'{bad}' can't name a section, in 'MERGE:{a}={b}'"),
             ));
         }
         for n in [a, b] {
             if UNMERGEABLE.contains(&n.as_str()) {
-                return Some(fatal(1272, format!("section '{n}' can't be merged")));
+                return Some(Diagnostic::error(
+                    Code::CANNOT_MERGE,
+                    format!("section '{n}' can't be merged"),
+                ));
             }
         }
     }
@@ -293,9 +279,9 @@ fn leads_to(sections: &[Section], from: usize, to: usize) -> bool {
 }
 
 /// LNK1145, about section `name`.
-fn circle(name: &[u8]) -> LinkError {
-    fatal(
-        1145,
+fn circle(name: &[u8]) -> Diagnostic {
+    Diagnostic::error(
+        Code::MERGES_IN_A_CIRCLE,
         format!(
             "the /MERGE options go round in a circle at section '{}'",
             String::from_utf8_lossy(name)
@@ -348,9 +334,9 @@ pub fn plan(r: &Resolved) -> Plan {
             merge.into.as_bytes().to_vec(),
         );
         // (A directive's: about its object.)
-        let warning = |code, message| match &merge.by {
-            Some(object) => warning(code, message).about(object),
-            None => warning(code, message),
+        let warning = |code: Code, message| match &merge.by {
+            Some(object) => Diagnostic::warning(code, message).about(object),
+            None => Diagnostic::warning(code, message),
         };
         let Some(&from) = names.get(&a) else {
             continue;
@@ -367,8 +353,7 @@ pub fn plan(r: &Resolved) -> Plan {
                 let (fc, tc) = (sections[from].characteristics, sections[to].characteristics);
                 // (link.exe's own merge says nothing of it.)
                 if given && fc != tc && !(fc == 0x4000_0040 && tc & scn::CNT_CODE != 0) {
-                    plan.diagnostics.push(warning(
-                        4254,
+                    plan.diagnostics.push(warning(Code::MERGE_ATTRIBUTES_DIFFER,
                         format!(
                             "merging section '{}' ({fc:08X}) into '{}' ({tc:08X}), whose attributes it takes",
                             String::from_utf8_lossy(&a),
@@ -387,8 +372,7 @@ pub fn plan(r: &Resolved) -> Plan {
                     .find(|(_, i)| **i == already)
                     .map(|(n, _)| String::from_utf8_lossy(n).into_owned())
                     .unwrap_or_default();
-                plan.diagnostics.push(warning(
-                    4253,
+                plan.diagnostics.push(warning(Code::MERGED_ALREADY,
                     format!(
                         "section '{}' isn't merged into '{}': an earlier /MERGE took it to '{name}'",
                         String::from_utf8_lossy(&a),

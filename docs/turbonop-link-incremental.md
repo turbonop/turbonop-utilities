@@ -676,7 +676,8 @@ PDB. Next, by size:
 
    **The patch relink, built** (`/TURBONOP:patch`, opt-in while it is
    proven). Each half was first built as a check beside the pinned
-   relink (`/TURBONOP:check-patch`): the last image patched from the
+   relink (in the linker then; now `tests/it/relinked_programs.rs` does
+   each relink both ways and compares them): the last image patched from the
    state alone is the relink's, byte for byte, in all 197 fuzzed relinks
    a patch could do, and on clang's one-object edit (226 MB); the last
    PDB patched for the changed objects alone is the relink's update,
@@ -738,9 +739,8 @@ PDB. Next, by size:
      changed (only when something moved);
    - the symbol table's, the state's places and sections' entries updated
      in place;
-   - `/TURBONOP:check-patch` can't compare such a patch with the pinned
-     relink (which uses overflow sections): it says so, and the fuzzer's
-     equivalence check is what proves it.
+   - such a patch isn't the pinned relink's bytes (that one uses overflow
+     sections): the fuzzer's equivalence check is what proves it.
    Done (PR #205): under the fuzzer with /Gy, 303 of 672 steps patch (175
    before the reference and move work), 191 without /Gy; every step
    equivalent.

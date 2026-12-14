@@ -1429,7 +1429,8 @@ compaction is opt-in, with `compact` (the plan's "Settings").
 
 ## turbonop-link
 
-[The plan](docs/turbonop-link.md). What links so far: C and C++ with every
+[What it is](docs/turbonop-link.md), and
+[link.exe's rules](docs/link-exe/README.md). What links so far: C and C++ with every
 CRT, DLLs and import libraries, resources, delay loading, `/DEBUG` (the
 PDB), LLVM's `llvm-tblgen`. Byte for byte link.exe's images (time stamps
 aside): C and C++ with the dynamic, static, and debug CRTs, a DLL with
@@ -1437,7 +1438,7 @@ exports (and its x64 import library, byte for byte, and export object),
 delay loading, resources; with `/DEBUG /INCREMENTAL:NO`, the
 same but for the PDB's GUID, age, and name.
 
-- **ARM64, the rest** (docs/turbonop-link.md, "ARM64"; plain ARM64 links
+- **ARM64, the rest** (docs/link-exe/arm64.md; plain ARM64 links
   byte for byte: C, C++, DLLs, `/DEBUG`, delay loading). Left:
   - Range-extension thunks: islands' `* Linker *` contributions in the
     PDB (as for the `/DEBUG` room); an island between code sections of
@@ -1469,7 +1470,7 @@ same but for the PDB's GUID, age, and name.
     in local time.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,
     replayed through both linkers.
-- **x86, the rest** (docs/turbonop-link.md, "x86"; x86 links byte for
+- **x86, the rest** (docs/link-exe/x86.md; x86 links byte for
   byte: C, C++, SEH, TLS, DLLs, `/DEBUG`, delay loading, `/GUARD:CF`,
   exports, Rust). Left:
   - `TOKEN` relocations (CLR's): not supported.
@@ -1481,19 +1482,9 @@ same but for the PDB's GUID, age, and name.
     `/names` order (logically the same).
   - `/TURBONOP:incremental` for x86 (x64's only); modules' frame data
     would need patching in the DBI.
-- **`/TURBONOP:check-patch` reports a difference where the patch is
-  equivalent** (found 2026-12-06 by the wide fuzz, seed 34, `/Gy` with
-  library units: toggle-import, add-function, change-function; plan in
-  `X:\fz\wide-gy\failures\seed-34-step-16\minimal.txt` on the
-  ThreadRipper). The check, against the pinned relink, finds a library
-  member's `.text$mn` and a stub's jump different (`Stubs+0x366`), and the
-  link falls back to a full one; the same plan without the check patches,
-  and the image is equivalent. Likely a function added or moved by an
-  earlier patch, reached through a stub in one and directly in the other,
-  beyond the case the check already declines ("a function a patch added,
-  reached without a stub"). The fuzzer counts it a failure. Also with
-  the linker from before #256 and #257.
-- **Edits undone link in full** (2026-12-14, tests/relinks.rs): a function,
+- **ARM64EC and ARM64X images, and EBC's** (`/MACHINE`): refused as not
+  supported yet.
+- **Edits undone link in full** (2026-12-14, tests/it/relinked_programs.rs): a function,
   an object or a library's member added back after a patch removed it isn't
   patched: the last image's names still have it ("a name added that the
   last image defines"), or a library's member would be taken anew. Right,
@@ -1582,6 +1573,10 @@ same but for the PDB's GUID, age, and name.
     null descriptor's group (`.idata$3`) after it; turbonop-link drops it.
   - `/MERGE:.rdata=.tls /MERGE:.tls=.foo`: an image (with LNK4078) in
     link.exe; LNK1145 in turbonop-link.
+  - ARM64, `/MERGE:.rdata=.text` (with `/OPT:REF`): link.exe rounds the
+    section's virtual size up to 4 bytes (and the last group's); without
+    `/OPT:REF`, or with only other sections merged into the code, it
+    doesn't, as turbonop-link never does.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
     a provisional size in some layouts (`/FILEALIGN:8192`).
 - **Not yet, for native x64 images:** `/GUARD:XFG`; `/INCREMENTAL`'s
@@ -1620,15 +1615,13 @@ same but for the PDB's GUID, age, and name.
     That is not linear in the final blocks, so the estimate probably
     comes from link.exe's provisional layout. Scripts: the ThreadRipper's
     Z:\jm\tmp\edge3.py, fit2.py, fit3.py.
-- **Options' values, the rest** (docs/turbonop-link.md, "Options'
-  values"; the probes are the session's scratch `opts\sweep.py`,
+- **Options' values, the rest** (docs/link-exe/messages.md; the probes are the session's scratch `opts\sweep.py`,
   `nums.py`, `edge.py`, `rng.py`):
   - `/INFERASANLIBS` (link.exe's LNK1394 when it can't find the ASAN
     libraries) and `/SECTION:x,R,ALIGN=n` with `/DRIVER` aren't probed.
   - `/VERBOSE` and `/TIME` print turbonop-link's own lines, not
     link.exe's.
-- **Drivers and other subsystems, the rest** (docs/turbonop-link.md,
-  "`/DRIVER`"; the probes are the session's scratch `drv\drv2.py`,
+- **Drivers and other subsystems, the rest** (docs/link-exe/image.md; the probes are the session's scratch `drv\drv2.py`,
   `sec.py`, `sec2.py`, `rsrc.py`, `ssv.py`, `ssv2.py`, `efi.py`; all
   else in them matches link.exe's bytes):
   - `/DRIVER` and `/KERNEL` turn function overrides on in link.exe 14.52
@@ -1639,9 +1632,6 @@ same but for the PDB's GUID, age, and name.
     (Nothing in the drivers tried has such names.)
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
-  - When the exports pass ends the link, link.exe leaves the image empty
-    (as turbonop-link now does) and, with `/DEBUG`, an `.ilk` and a
-    `.pdb`; turbonop-link leaves neither. Probe what they hold.
   - link.exe's .def probes (218 cases, scratch `probe.py`) cover x64 DLLs
     only: check `NAME` for an EXE, x86's decorated names (`_f@4` with
     `/EXPORT:f`), and the `.def`'s `BASE=` against `/BASE`.
@@ -1729,9 +1719,10 @@ same but for the PDB's GUID, age, and name.
   `CodeGen6`'s three lists and `Init`'s switches as link.exe's. Still to
   do:
   - **The switch mapping:** link options to the back end's
-    code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done; `/GUARD`,
-    CET, `/DYNAMICBASE`...), learned with the probe. `Init`'s
-    (`-optref`, `-msilDebug`) are done.
+    code-generation switches (`-GA`/`-GD`, `-ThrowingNew` done), learned
+    with the probe. `Init`'s are done (`/D2`, `/CGTHREADS`, `/LTCGASMLIST`,
+    `/OPT:REF`, `/GUARD:CF` and `EHCONT`, `/DEBUG`), and `/CETCOMPAT` has
+    none: a small program's images are link.exe's with each.
   - **More of LLVM with `/GL`:** `llvm-min-tblgen`, `llvm-tblgen`,
     `llvm-nm` and `llc` (with `Process.cpp` native, for the back end's
     crash; scripts in the private data, `llvm-ltcg`) are link.exe's byte
@@ -1749,7 +1740,16 @@ same but for the PDB's GUID, age, and name.
   - **Kind 6 (weak aliases) in stand-ins:** a `??_E` vector deleting
     destructor isn't defined by its stand-in, so a native reference to
     one wouldn't find it before code generation.
-  - **Incremental LTCG, PGO, `/LTCGOUT`, `/cgthreads`.**
+  - **Not supported yet, each a warning when the link has `/GL` objects**
+    (the code is generated whole, as `/LTCG` has it, and the program is
+    right):
+    - incremental LTCG: `/LTCG:INCREMENTAL` (Visual Studio's default for
+      Release) and its `.iobj`, `/LTCGOUT`;
+    - profile-guided optimization: `/GENPROFILE`, `/FASTGENPROFILE`,
+      `/USEPROFILE`, and `/LTCG:PGINSTRUMENT`, `PGOPTIMIZE`, `PGUPDATE`;
+    - `/LTCG:OFF`: each `/GL` object's code generated by itself.
+  - **Refused:** `/GL` objects for x86 and ARM64 (LNK1257), and
+    `/GUARD:RETPOLINE` and `XFG` (with `/GL` or without).
   - **Speed:** run native work while `CodeGen6` runs, and read the
     `ICOFFObj` directly with no COFF round trip.
   - **One COM wrapper:** move `ltcg-drive` onto `turbonop-linker`'s

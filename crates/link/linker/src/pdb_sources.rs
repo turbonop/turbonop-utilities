@@ -2,7 +2,7 @@
 //! (visualizers) and `/SOURCELINK`'s (where a debugger finds the sources).
 
 use crate::config::{PdbSource, PdbSourceKind};
-use crate::resolve::LinkError;
+use crate::diagnostic::{Code, Diagnostic};
 use turbonop_pdb_write::StringTable;
 use turbonop_pdb_write::module::ModuleStream;
 
@@ -18,7 +18,7 @@ pub struct SourceFile {
 /// One that can't be read is LNK1104, and an empty one LNK1136, as
 /// link.exe: the first kind of either first, the visualizers before the
 /// source links.
-pub fn read(sources: &[PdbSource]) -> Result<Vec<SourceFile>, LinkError> {
+pub fn read(sources: &[PdbSource]) -> Result<Vec<SourceFile>, Diagnostic> {
     let read = turbonop_par::map(sources, 1, |s| std::fs::read(&s.path).ok());
     let by_kind = || {
         [PdbSourceKind::Natvis, PdbSourceKind::SourceLink]
@@ -30,12 +30,12 @@ pub fn read(sources: &[PdbSource]) -> Result<Vec<SourceFile>, LinkError> {
     };
     if let Some((s, _)) = by_kind().find(|(_, bytes)| bytes.is_none()) {
         let message = format!("cannot open file '{}'", s.path.display());
-        return Err(LinkError::error(1104, message));
+        return Err(Diagnostic::error(Code::CANNOT_OPEN_FILE, message));
     }
     if let Some((s, _)) = by_kind().find(|(_, bytes)| bytes.as_ref().is_some_and(Vec::is_empty)) {
-        let error = LinkError::error(
-            1136,
-            "not a file of a known kind, or a damaged one".to_owned(),
+        let error = Diagnostic::error(
+            Code::UNKNOWN_FILE_KIND,
+            "not a file of a known kind, or a damaged one",
         );
         return Err(error.about(&s.path.to_string_lossy()));
     }

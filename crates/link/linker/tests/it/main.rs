@@ -1,12 +1,34 @@
-//! The integration tests, as one binary.
+//! The integration tests, as one binary. Most check link.exe's rules that
+//! turbonop-link follows, each on a small link of objects (and libraries)
+//! made here: what link.exe 14.52 does with the same inputs, found by
+//! experiment, is what each test expects.
 
 use turbonop_global_alloc as _;
 
 mod absolute;
 mod alternate;
 mod args;
+mod arm64;
+mod common;
+mod exports;
+mod fixups;
+mod folding;
+mod guard;
+mod image;
+mod imports;
 mod ltcg;
+mod map;
+mod messages;
+mod outputs;
+mod pdb;
+mod relink;
+mod relinked_programs;
+mod relocations;
+mod sections;
+mod symbols;
+mod types;
 mod whole_archive;
+mod x86;
 
 #[test]
 fn default_threads_spares_some_sibling_threads() {

@@ -4,7 +4,7 @@
 //! import descriptor, the null thunk (`\x7fx_NULL_THUNK_DATA`), and a
 //! short import object for each export not `PRIVATE`; with both linker
 //! members (symbol tables) and a long-names member. As link.exe 14.52
-//! writes it (docs/turbonop-link.md, "The import library"):
+//! writes it (docs/link-exe/exports.md):
 //!
 //! - every member's date is -1, with or without `/Brepro`;
 //! - each member's time stamp is the first 4 bytes of the SHA-256 of the
@@ -361,7 +361,7 @@ pub fn write(
     exports: &[Export],
     hints: &[u16],
     ordinals_given: &turbonop_hash::Set<&str>,
-) -> Result<Vec<u8>, crate::resolve::LinkError> {
+) -> Result<Vec<u8>, crate::diagnostic::Diagnostic> {
     let mut members = vec![
         descriptor(dll, machine),
         null_descriptor(dll, machine),
@@ -540,7 +540,7 @@ mod tests {
             )
         };
         assert!(library(65_532).is_ok());
-        assert_eq!(library(65_533).unwrap_err().code, 1189);
+        assert_eq!(library(65_533).unwrap_err().number(), 1189);
     }
 
     #[test]

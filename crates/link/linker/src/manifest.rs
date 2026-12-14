@@ -14,10 +14,10 @@
 //! manifest and embeds what `mt.exe` writes; turbonop-link runs `mt.exe` the
 //! same way (`/MANIFESTINPUT` needs `/MANIFEST:EMBED`, LNK1220).
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, Manifest};
-use crate::resolve::LinkError;
 use crate::resources::{Id, Resource};
 
 /// The manifest link.exe writes for `c`.
@@ -66,26 +66,24 @@ pub fn choice(c: &Config) -> Manifest {
 
 /// Writes the manifest beside the image `out`, or returns it as the
 /// resource to embed, as `c` asks.
-pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
-    let error = |code: u32, message: String| LinkError {
-        code,
-        message,
-        warning: false,
-        source: None,
-    };
+pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, Diagnostic> {
     let choice = choice(c);
     if !c.manifest_inputs.is_empty() && !matches!(choice, Manifest::Embed { .. }) {
-        return Err(error(
-            1220,
-            "/MANIFESTINPUT only works with /MANIFEST:EMBED".into(),
+        return Err(Diagnostic::error(
+            Code::NEEDS_OTHER_OPTION,
+            "/MANIFESTINPUT only works with /MANIFEST:EMBED",
         ));
     }
     match choice {
         Manifest::No => Ok(None),
         Manifest::SideBySide => {
             let path = c.manifest_file.clone().unwrap_or_else(|| beside(out));
-            crate::output::write_whole(&path, &xml(c))
-                .map_err(|e| error(1104, format!("cannot open file '{}': {e}", path.display())))?;
+            crate::output::write_whole(&path, &xml(c)).map_err(|e| {
+                Diagnostic::error(
+                    Code::CANNOT_OPEN_FILE,
+                    format!("cannot open file '{}': {e}", path.display()),
+                )
+            })?;
             Ok(None)
         }
         Manifest::Embed { id } => {
@@ -106,6 +104,12 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
     }
 }
 
+/// Where [`make`] writes the manifest of the image at `out`, if beside it.
+pub fn side_by_side(c: &Config, out: &Path) -> Option<PathBuf> {
+    matches!(choice(c), Manifest::SideBySide)
+        .then(|| c.manifest_file.clone().unwrap_or_else(|| beside(out)))
+}
+
 /// `out.exe.manifest` for `out.exe`.
 fn beside(out: &Path) -> PathBuf {
     let mut name = out.as_os_str().to_owned();
@@ -116,8 +120,8 @@ fn beside(out: &Path) -> PathBuf {
 /// What `mt.exe` makes of the `inputs` and `ours` merged, run as link.exe
 /// runs it: `mt.exe /nologo /out:merged /manifest inputs... ours`. LNK1158
 /// if it can't be run, LNK1327 if it fails.
-fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, LinkError> {
-    let failed = |m: String| LinkError::error(1327, m);
+fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, Diagnostic> {
+    let failed = |m: String| Diagnostic::error(Code::MANIFEST_TOOL_FAILED, m);
     let dir = std::env::temp_dir();
     let tag = format!(
         "turbonop-link-{}-{:?}",
@@ -142,8 +146,8 @@ fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, LinkError> {
             "mt.exe failed: {}",
             String::from_utf8_lossy(&o.stdout).trim()
         ))),
-        Err(e) => Err(LinkError::error(
-            1158,
+        Err(e) => Err(Diagnostic::error(
+            Code::CANNOT_RUN_PROGRAM,
             format!("mt.exe couldn't be run: {e}"),
         )),
     };

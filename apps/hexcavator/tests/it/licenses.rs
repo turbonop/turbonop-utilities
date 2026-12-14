@@ -5,8 +5,9 @@
 //! has our license and all of their notices. After a dependency or a
 //! license file changes, regenerate the notices with
 //! `HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::`.
-//! turbonop-lib's release has its own (apps/turbonop-lib/THIRD_PARTY_NOTICES.txt,
-//! shipped beside `turbonop-lib.exe`), made and checked here too, so that the
+//! turbonop-lib's and turbonop-link's releases have their own
+//! (apps/turbonop-lib/THIRD_PARTY_NOTICES.txt, shipped beside `turbonop-lib.exe`,
+//! and apps/turbonop-link's), made and checked here too, so that the
 //! repository's licensing is checked in one place.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,19 +217,25 @@ fn third_party_licenses_are_permissive() {
     let m = metadata();
     let programs = linked(&m, "hexcavator")
         .into_iter()
-        .chain(linked(&m, "turbonop-lib"));
+        .chain(linked(&m, "turbonop-lib"))
+        .chain(linked(&m, "turbonop-link"));
     for p in programs.filter(|p| !p["source"].is_null()) {
         let name = p["name"].as_str().unwrap();
         let license = p["license"]
             .as_str()
             .unwrap_or_else(|| panic!("{name}: no license"));
-        // (Old manifests write "MIT/Apache-2.0" for "MIT OR Apache-2.0".)
-        for id in license.split(|c: char| "() /".contains(c)) {
-            if id.is_empty() || matches!(id, "AND" | "OR" | "WITH") {
-                continue;
-            }
-            assert!(ALLOWED.contains(&id), "{name}: {license}");
-        }
+        // (Of those it may be had under, one allowed is enough. Old
+        // manifests write "MIT/Apache-2.0" for "MIT OR Apache-2.0".)
+        let allowed = |terms: &str| {
+            terms
+                .split(|c: char| "() ".contains(c))
+                .filter(|id| !matches!(*id, "" | "AND" | "OR" | "WITH"))
+                .all(|id| ALLOWED.contains(&id))
+        };
+        let license = license.replace('/', " OR ");
+        let whole = license.contains('(');
+        let one_is = !whole && license.split(" OR ").any(allowed);
+        assert!(one_is || allowed(&license), "{name}: {license}");
     }
 }
 
@@ -393,20 +400,24 @@ fn notices_are_current() {
     );
 }
 
-/// turbonop-lib's, for its release's zip (turbonop-lib-release.yml); regenerated
-/// with the same HEXCAVATOR_UPDATE_NOTICES=1.
+/// turbonop-lib's and turbonop-link's, for their releases' zips
+/// (turbonop-lib-release.yml, turbonop-link-release.yml); regenerated with the
+/// same HEXCAVATOR_UPDATE_NOTICES=1.
 #[test]
-fn turbonop_lib_notices_are_current() {
-    let path = root().join("apps/turbonop-lib/THIRD_PARTY_NOTICES.txt");
-    let want = notices("turbonop-lib", "turbonop-lib");
-    if std::env::var_os("HEXCAVATOR_UPDATE_NOTICES").is_some() {
-        std::fs::write(&path, &want).unwrap();
+fn the_other_tools_notices_are_current() {
+    for tool in ["turbonop-lib", "turbonop-link"] {
+        let file = format!("apps/{tool}/THIRD_PARTY_NOTICES.txt");
+        let path = root().join(&file);
+        let want = notices(tool, tool);
+        if std::env::var_os("HEXCAVATOR_UPDATE_NOTICES").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert!(
+            have == want,
+            "{file} is out of date: HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::"
+        );
     }
-    let have = std::fs::read_to_string(&path)
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
-    assert!(
-        have == want,
-        "apps/turbonop-lib/THIRD_PARTY_NOTICES.txt is out of date: HEXCAVATOR_UPDATE_NOTICES=1 cargo test -p hexcavator --test it licenses::"
-    );
 }

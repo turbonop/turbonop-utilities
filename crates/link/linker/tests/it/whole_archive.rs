@@ -6,7 +6,8 @@
 use turbonop_linker::resolve;
 use turbonop_linker::{args, config};
 
-use crate::absolute::{Sym, archive, object};
+use crate::absolute::{Sym, object};
+use crate::common::archive;
 
 /// The members each link loads, of x\a.lib and y\a.lib (neither referred
 /// to: only `/WHOLEARCHIVE` loads them), as link.exe loads them.
@@ -62,7 +63,7 @@ fn whole_archive_names_one_library_by_its_path_or_file_name() {
         let mut errors = Vec::new();
         let resolved =
             resolve::resolve(config, &mut errors).unwrap_or_else(|| panic!("{errors:?}"));
-        assert!(errors.iter().all(|e| e.warning), "{errors:?}");
+        assert!(errors.iter().all(|e| !e.is_error()), "{errors:?}");
         let loaded: Vec<&str> = resolved
             .files
             .iter()

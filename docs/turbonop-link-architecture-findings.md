@@ -5,8 +5,8 @@ and what I propose to do about it. Every module of the linker and of
 `pdb-write` was read in full twice, by two readers who hadn't seen each
 other's notes. Figures are of 2026-12-13.
 
-**Status:** waiting for your review. Nothing below is started, except the
-bugs, which were fixed as they were found.
+**Status:** approved 2026-12-14, with the answers below. The bugs were fixed
+as they were found.
 
 ## In short
 
@@ -24,19 +24,17 @@ bugs, which were fixed as they were found.
   only with itself. Comparing its small programs with link.exe's results,
   by hand, found differences in all three machines' images or PDBs.
 
-## What I need from you
+## The decisions
 
-Each has a recommendation. Approving them all is enough to start.
-
-| | Question | I recommend |
+| | Question | Decided |
 |---|---|---|
-| Q1 | Which of the proposals below, and in what order? | All of A and B, in the order given; C only where a measurement shows a gain |
-| Q2 | Should crates be split off? | Two: the compiler back end's interface (`c2`), and the relink engine after its cycles are gone. The rest stays one crate |
-| Q3 | `/TURBONOP:check-patch` (325 lines that compare a patch with a full link): keep it? | Keep it, moved out of the driver: the fuzzer depends on it |
-| Q4 | Options that should reach the back end with `/GL` but don't (`/GUARD:CF`, `/CETCOMPAT`, `/CGTHREADS`, PGO): until they work, what? | A warning for each. A security option that silently does nothing is the worst outcome |
-| Q5 | Only x64 `/GL` objects are supported. x86 and ARM64? | Refuse them clearly (done); support them later if you want them |
-| Q6 | Damaged or enormous input: what must never happen? | A panic. Every limit becomes a message |
-| Q7 | Documents: one per reader? | Yes: see B6 |
+| Q1 | What to do, and in what order? | All of A and B, in whatever order is best. C where linking chrome.dll gains, or where some other link plausibly would |
+| Q2 | Split off crates? | Where the architecture gains from it. Planned: the compiler back end's interface (`c2`), and the relink engine once its cycles are gone |
+| Q3 | `/TURBONOP:check-patch`? | Out of the linker, **done**. `turbonop-equivalence`'s fuzzer compares each patch with a full link; the linker's own tests (`tests/it/relinked_programs.rs`) do each relink both ways, as a patch and pinned, and compare the files |
+| Q4 | Options that `/GL` objects' code doesn't honour yet? | A warning for each, and a list in TODO.md; the easy ones done. (This register was wrong about `/GUARD:CF`, `/CETCOMPAT` and `/CGTHREADS`: they work, and give link.exe's images) |
+| Q5 | x86 and ARM64 `/GL` objects? | Refused clearly; supported later if wanted |
+| Q6 | Damaged or enormous input? | Never a panic, on any input. An error ends cleanly, **and leaves no output files** |
+| Q7 | Documents by reader? | Yes: see B6 |
 
 ## A. Structure
 
@@ -46,7 +44,7 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 
 | | Proposal | Heat | Risk | Size | Needs |
 |---|---|---|---|---|---|
-| A1 | One diagnostic type, at the bottom | cold | low | M | |
+| A1 | One diagnostic type, at the bottom (**done 2026-12-14** but for the audit of panics) | cold | low | M | |
 | A2 | Untie the modules | cold | low | M | A1 |
 | A3 | Make modules private, remove what is then dead | none | low | S | A2 |
 | A4 | State each rule once | mixed | medium | L | A2 |
@@ -63,7 +61,14 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 
 ### A1. One diagnostic type
 
-There are three models today: `config::Diagnostic` (seven variants, turned
+**Done (2026-12-14):** `diagnostic.rs` has the one type, its severities, and a
+name for each number; `command.rs` has the command line from its words to the
+exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. An image past 2 GB
+or 65,534 sections is refused, where its addresses or numbers wrapped. A panic,
+if there is one after all, ends the link as LNK1000 and leaves no files. Left:
+the `Result<_, String>` of the relink (A9) and of the back end (A14). As it was:
+
+There were three models: `config::Diagnostic` (seven variants, turned
 into text by hand in two places), `resolve::LinkError`, and
 `Result<_, String>` (63 places). A string can't say whether a patch was
 declined, a PDB is damaged, or a disk is full, and callers have to guess.
@@ -205,7 +210,7 @@ shared with the pinned relink (A4).
 `link_reporting_all` (1,477 lines) becomes a list of stages. Its middle, the
 schedule that makes the image, the PDB, the map, and the state at once, is
 on the critical path: it keeps exactly today's overlap, written as named
-tasks. The patch checker moves out first. Checks whose answer is known after
+tasks. The patch checker is out already. Checks whose answer is known after
 layout are made then, not after the image is written; the order of messages
 stays link.exe's.
 
@@ -270,14 +275,14 @@ In this order, before the structure moves:
 
 | | What | Why |
 |---|---|---|
-| B1 | **Compare with link.exe, automatically.** Small committed inputs through both linkers, in CI on Windows; `turbonop-lib` already does this with `lib.exe` | The largest gap. It would have caught most of what was found by hand |
+| B1 | **Done (2026-12-14).** **Compare with link.exe, automatically.** Small committed inputs through both linkers, in CI on Windows; `turbonop-lib` already does this with `lib.exe` | The largest gap. It would have caught most of what was found by hand |
 | B2 | **Fuzz targets:** an object into a link, a library, directives, `.def`, `.res`, and `.ilk` | Every panic on damaged input found this week would have been found by one. `.ilk` matters most: it is trusted to patch an image |
-| B3 | **Split `rules.rs`** (13,077 lines, 174 tests) by subject, with one shared module of object, library, PE, and PDB helpers | Three sets of builders today. Two helpers are started by exact test name, and must be renamed with care: a wrong name runs 0 tests and passes |
-| B4 | **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
+| B3 | **Done (2026-12-14).** **Split `rules.rs`** (13,077 lines, 174 tests) by subject, with one shared module of object, library, PE, and PDB helpers | Three sets of builders today. Two helpers are started by exact test name, and must be renamed with care: a wrong name runs 0 tests and passes |
+| B4 | **Done (2026-12-14).** **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
 | B5 | **The gates cover more:** a `/GL` DLL with exports and `/DEBUG`, a driver's `PAGE` sections, a Rust program, a relink that can't patch; outputs that must exist are named | None of these is covered, and bugs were found in the first two |
-| B6 | **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
-| B7 | **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
-| B8 | **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
+| B6 | **Done but for the design and history apart in `incremental.md` and `speed.md` (2026-12-14).** **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
+| B7 | **Done (2026-12-14).** **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
+| B8 | **Comments moved (2026-12-14); history still to move.** **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
 
 Also: each message code keeps a test that names it. Eight of 99 had none;
 they have one now.
@@ -326,7 +331,8 @@ Differences from link.exe, all rare:
 
 Robustness, to be done with A1 (Q6):
 
-- PDB streams and type records over 4 GB panic.
+- A PDB stream (the types', say) over 4 GB is LNK1000, a panic caught, where it
+  should be an error of its own.
 - An output under 8 MB is written over the old file, its first page last. A
   link killed at that moment leaves a file that is plainly no image or
   library, not the old one. Keeping the old one was tried: the rename costs

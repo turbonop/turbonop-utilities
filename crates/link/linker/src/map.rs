@@ -50,12 +50,12 @@ const ABSOLUTES: &[&[u8]] = &[
     b"__x64_code_ranges_to_entry_points_count",
 ];
 
-/// The sections `/GUARD:CF` reads its tables from (and drops), whose
-/// static symbols link.exe lists at their values.
 /// The export object's place among the files, for the statics' order (no
 /// file's index).
 const EXPORT_OBJECT: u32 = u32::MAX - 1;
 
+/// The sections `/GUARD:CF` reads its tables from (and drops), whose
+/// static symbols link.exe lists at their values.
 const GUARD_INPUTS: &[&[u8]] = &[b".gfids$y", b".giats$y", b".gljmp$y", b".gehcont$y"];
 
 /// One line of the publics or the statics.
@@ -76,7 +76,7 @@ struct Entry {
 /// its directories), else the object's name without its directories.
 pub(crate) fn origin(name: &str, library: bool) -> String {
     let base = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned();
-    if library && let Some((lib, member)) = crate::resolve::library_and_member(name) {
+    if library && let Some((lib, member)) = crate::diagnostic::library_and_member(name) {
         let lib = std::path::Path::new(lib)
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
@@ -935,9 +935,15 @@ impl Image<'_> {
             for e in by_ordinal {
                 let ordinal = e.ordinal.unwrap_or(0);
                 let exported = crate::exports::exported_name(e);
-                let internal = e.internal.as_deref().unwrap_or(exported);
-                line(&mut out, format!("{ordinal:>9}    {internal}").as_bytes());
-                if internal != exported {
+                let (what, internal) = match crate::exports::forwarder(e) {
+                    Some(f) => ("Forwarded to ", f),
+                    None => ("", crate::exports::target(e)),
+                };
+                line(
+                    &mut out,
+                    format!("{ordinal:>9}    {what}{internal}").as_bytes(),
+                );
+                if internal != exported && !e.noname {
                     line(
                         &mut out,
                         format!("               exported name: {exported}").as_bytes(),

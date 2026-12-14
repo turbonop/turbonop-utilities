@@ -256,8 +256,9 @@ took, each [obs] against link.exe 14.52:
   sorted by that object's name.
 
 `/LTCG:STATUS` and
-`NOSTATUS` are accepted. `/LTCG:INCREMENTAL`, PGO and `/LTCGOUT` are
-still "not yet". The back end's messages (`ILinkNotify2::OnError`:
+`NOSTATUS` are accepted. `/LTCG:INCREMENTAL`, `/LTCG:OFF`, PGO's options
+and `/LTCGOUT` are a warning each, and the code is generated as plain
+`/LTCG` has it. The back end's messages (`ILinkNotify2::OnError`:
 warnings, errors, an internal compiler error's `fatal error C1001`) are
 shown as they come, on the output, as link.exe shows them, with its CR
 LF line ends: after a C1001 the back end crashes, in link.exe as in
@@ -301,7 +302,6 @@ command-line place.
   across objects [obs]. turbonop-link generates the code as `/LTCG` does:
   the program is right, but its code isn't link.exe's;
 - incremental LTCG and PGO;
-- `/cgthreads`;
 - the overlap of native work with `CodeGen6`;
 - reading the `ICOFFObj` directly, instead of writing it and reading it
   back (it is written as a `/bigobj` object: `llvm-tblgen`'s generated

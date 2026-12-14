@@ -57,7 +57,10 @@ fn resolve_with(dir: &Path, library: &str) -> (Vec<String>, Vec<String>) {
     let mut errors = Vec::new();
     let resolved =
         resolve::resolve(config, &mut errors).unwrap_or_else(|| panic!("{library}: {errors:?}"));
-    assert!(errors.iter().all(|e| e.warning), "{library}: {errors:?}");
+    assert!(
+        errors.iter().all(|e| !e.is_error()),
+        "{library}: {errors:?}"
+    );
     let loaded = resolved
         .files
         .iter()

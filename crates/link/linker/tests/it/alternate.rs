@@ -5,7 +5,8 @@
 use turbonop_linker::resolve;
 use turbonop_linker::{args, config};
 
-use crate::absolute::{Sym, archive, object};
+use crate::absolute::{Sym, object};
+use crate::common::archive;
 
 /// a.obj refers to `my_tick`, then b.obj to `my_sleep`; the alternate
 /// names are given `my_sleep` first. link.exe 14.52 loads `real_tick`'s
@@ -67,7 +68,7 @@ fn alternate_targets_load_in_the_order_of_the_names_they_stand_for() {
         let mut errors = Vec::new();
         let resolved =
             resolve::resolve(config, &mut errors).unwrap_or_else(|| panic!("{errors:?}"));
-        assert!(errors.iter().all(|e| e.warning), "{errors:?}");
+        assert!(errors.iter().all(|e| !e.is_error()), "{errors:?}");
         let loaded: Vec<&str> = resolved
             .files
             .iter()

@@ -559,9 +559,10 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// and in its own section; with `/GUARD:CF`, export suppression information
 /// present; and the long-jump and EH continuation tables and guarded memcpy,
 /// each with its kind.
-/// With tables, the function table's stride (its entries' metadata bytes) is the top
-/// nibble: link.exe's entry size less 4, also when it has no entries nor
-/// metadata (0 less 4).
+///
+/// With tables, the function table's stride (its entries' metadata bytes)
+/// is the top nibble: link.exe's entry size less 4, also when it has no
+/// entries nor metadata (0 less 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     let c = &r.config;
     let has_delay_loading = matches!(

@@ -1,7 +1,8 @@
 use super::*;
 use crate::args::split_words;
+use crate::diagnostic::{Code, Diagnostic};
 
-fn config(line: &str) -> (Config, Vec<Diagnostic>) {
+fn config(line: &str) -> (Config, Vec<OptionProblem>) {
     let args: Vec<Arg> = split_words(line).iter().map(|w| Arg::parse(w)).collect();
     let mut d = Vec::new();
     let c = parse(&args, &mut d);
@@ -12,6 +13,11 @@ fn clean(line: &str) -> Config {
     let (c, d) = config(line);
     assert!(d.is_empty(), "{line}: {d:?}");
     c
+}
+
+/// Whether `problems` is one, of number `code`.
+fn says(problems: &[OptionProblem], code: Code) -> bool {
+    matches!(problems, [OptionProblem::Said(d)] if d.code == Some(code))
 }
 
 #[test]
@@ -84,7 +90,10 @@ fn common_options() {
     assert!(c.guard_cf && c.cet_compat && c.repro && c.delay_unload);
     assert_eq!(c.delay_load, ["user32.dll"]);
     assert_eq!(c.warnings_as_errors, Some(vec![]));
-    assert_eq!(c.ignore_warnings, [4099, 4217]);
+    assert_eq!(
+        c.ignore_warnings,
+        [Code::PDB_NOT_FOUND, Code::LOCAL_SYMBOL_IMPORTED_IN_FUNCTION]
+    );
     assert_eq!(c.incremental, Some(false));
     // /NODEFAULTLIB alone wins over named ones.
     let c = clean("/NODEFAULTLIB:a /NODEFAULTLIB /NODEFAULTLIB:b");
@@ -137,35 +146,35 @@ fn export_grammar_is_link_exes() {
         ("f,@3,,NONAME", Ok((Some(3), true, false, false))),
         ("f,,,", Ok((None, false, false, false))),
         ("=f", Ok((None, false, false, false))),
-        ("f,NONAME", Err(1161)),
-        ("f,NONAME,@3", Err(1161)),
-        ("f,DATA,@3", Err(1161)),
-        ("f,@3,DATA,NONAME", Err(1161)),
-        ("f,PRIVATE,@3", Err(1161)),
-        ("f,PRIVATE,DATA", Err(1161)),
-        ("f,EXPORTAS,g,DATA", Err(1161)),
-        ("f,PRIVATE,EXPORTAS,g", Err(1161)),
-        ("f,DATA,EXPORTAS,g,PRIVATE", Err(1161)),
-        ("f,EXPORTAS", Err(1161)),
-        ("f,EXPORTAS,,", Err(1161)),
-        ("f,@3,NONAME,NONAME", Err(1161)),
-        ("f,@3,@4", Err(1161)),
-        ("f,DATA,DATA", Err(1161)),
-        ("f,CONSTANT", Err(1161)),
-        ("f,EXPORTAS=g", Err(1161)),
-        (",f", Err(1161)),
-        ("f,@0", Err(1119)),
-        ("f,@65536", Err(1119)),
-        ("f,@99999999999", Err(1119)),
-        ("f,@abc", Err(1119)),
-        ("f,@-1", Err(1119)),
-        ("f,@0x10", Err(1119)),
-        ("f,@", Err(1119)),
+        ("f,NONAME", Err(Code::BAD_EXPORT)),
+        ("f,NONAME,@3", Err(Code::BAD_EXPORT)),
+        ("f,DATA,@3", Err(Code::BAD_EXPORT)),
+        ("f,@3,DATA,NONAME", Err(Code::BAD_EXPORT)),
+        ("f,PRIVATE,@3", Err(Code::BAD_EXPORT)),
+        ("f,PRIVATE,DATA", Err(Code::BAD_EXPORT)),
+        ("f,EXPORTAS,g,DATA", Err(Code::BAD_EXPORT)),
+        ("f,PRIVATE,EXPORTAS,g", Err(Code::BAD_EXPORT)),
+        ("f,DATA,EXPORTAS,g,PRIVATE", Err(Code::BAD_EXPORT)),
+        ("f,EXPORTAS", Err(Code::BAD_EXPORT)),
+        ("f,EXPORTAS,,", Err(Code::BAD_EXPORT)),
+        ("f,@3,NONAME,NONAME", Err(Code::BAD_EXPORT)),
+        ("f,@3,@4", Err(Code::BAD_EXPORT)),
+        ("f,DATA,DATA", Err(Code::BAD_EXPORT)),
+        ("f,CONSTANT", Err(Code::BAD_EXPORT)),
+        ("f,EXPORTAS=g", Err(Code::BAD_EXPORT)),
+        (",f", Err(Code::BAD_EXPORT)),
+        ("f,@0", Err(Code::BAD_ORDINAL)),
+        ("f,@65536", Err(Code::BAD_ORDINAL)),
+        ("f,@99999999999", Err(Code::BAD_ORDINAL)),
+        ("f,@abc", Err(Code::BAD_ORDINAL)),
+        ("f,@-1", Err(Code::BAD_ORDINAL)),
+        ("f,@0x10", Err(Code::BAD_ORDINAL)),
+        ("f,@", Err(Code::BAD_ORDINAL)),
     ] {
-        assert_eq!(ok(v).map_err(|(code, _)| code), want, "{v}");
+        assert_eq!(ok(v).map_err(|e| e.code.unwrap()), want, "{v}");
     }
     assert_eq!(
-        Export::parse_spec("f,@0x10").unwrap_err().1,
+        Export::parse_spec("f,@0x10").unwrap_err().message,
         "not an export ordinal: '0x10'"
     );
     let e = Export::parse_spec("f,DATA,EXPORTAS,g").unwrap();
@@ -191,8 +200,8 @@ fn export_grammar_is_link_exes() {
     }
     // On the command line: LNK4051 for each, LNK1161 and LNK1119 fatal,
     // kept for the exports pass; LNK1146 for none, at once.
-    use crate::resolve::LinkError;
-    let lnk4051 = LinkError::warning(4051, "/EXPORT has a comma too many".into());
+    use crate::diagnostic::Diagnostic;
+    let lnk4051 = Diagnostic::warning(Code::EXTRA_COMMA, "/EXPORT has a comma too many");
     let (c, d) = config("/EXPORT:f, /EXPORT:g,,");
     assert!(d.is_empty());
     assert_eq!(c.export_messages, [lnk4051.clone(), lnk4051]);
@@ -200,9 +209,12 @@ fn export_grammar_is_link_exes() {
     assert!(d.is_empty());
     assert_eq!(
         c.export_messages,
-        [LinkError::error(1161, "malformed export".into())]
+        [Diagnostic::error(Code::BAD_EXPORT, "malformed export")]
     );
-    assert!(matches!(config("/EXPORT:").1[..], [Diagnostic::Missing(_)]));
+    assert!(matches!(
+        config("/EXPORT:").1[..],
+        [OptionProblem::Missing(_)]
+    ));
 }
 
 #[test]
@@ -281,23 +293,58 @@ fn manifests() {
     );
 }
 
+/// What link-time code generation doesn't do yet is kept, to be warned of
+/// if the link has `/GL` objects; `/LTCGASMLIST` is a switch of the back
+/// end's, in its place among `/D2`'s.
+#[test]
+fn ltcg_options() {
+    let (c, d) = config("/LTCG /LTCG:STATUS /D2:-a /LTCGASMLIST /D2:-b");
+    assert_eq!(d, []);
+    assert!(c.ltcg && c.ltcg_undone.is_empty());
+    assert_eq!(c.back_end_switches, ["-a", "-FAa", "-b"]);
+    let (c, d) = config("/LTCG:incremental /LTCGOUT:x.iobj /USEPROFILE");
+    assert_eq!(d, []);
+    assert!(c.ltcg);
+    let undone = ["/LTCG:incremental", "/LTCGOUT:x.iobj", "/USEPROFILE"];
+    assert_eq!(c.ltcg_undone, undone);
+    let (c, d) = config("/LTCG:OFF");
+    assert_eq!(d, []);
+    assert!(!c.ltcg);
+    assert_eq!(c.ltcg_undone, ["/LTCG:OFF"]);
+    let (_, d) = config("/LTCGASMLIST:x");
+    assert!(says(&d[..], Code::OPTION_SYNTAX), "{d:?}");
+}
+
 #[test]
 fn diagnostics() {
-    let (_, d) = config("/BOGUS /CLRIMAGETYPE:IJW /LTCG:INCREMENTAL /WINMD /OUT /MACHINE:Z80");
+    let (_, d) = config("/BOGUS /CLRIMAGETYPE:IJW /WINMD /OUT /MACHINE:Z80");
     assert_eq!(
         d,
         [
-            Diagnostic::Unknown("/BOGUS".into()),
-            Diagnostic::NotYet("/LTCG:INCREMENTAL".into()),
-            Diagnostic::NotYet("/WINMD".into()),
-            Diagnostic::Missing("/OUT".into()),
-            Diagnostic::Warning(
-                4012,
+            OptionProblem::Unknown("/BOGUS".into()),
+            OptionProblem::NotYet("/WINMD".into()),
+            OptionProblem::Missing("/OUT".into()),
+            OptionProblem::warning(
+                Code::UNKNOWN_MACHINE,
                 "invalid value 'Z80', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
-                    .into()
             ),
         ]
     );
+    // Machines whose images aren't made.
+    for (m, not_yet) in [
+        ("ARM64EC", true),
+        ("arm64x", true),
+        ("EBC", true),
+        ("ARM", false),
+    ] {
+        let (c, d) = config(&format!("/MACHINE:{m}"));
+        let expected = if not_yet {
+            matches!(&d[..], [OptionProblem::NotYet(o)] if *o == format!("/MACHINE:{m}"))
+        } else {
+            says(&d[..], Code::MACHINE_NOT_SUPPORTED)
+        };
+        assert!(expected && c.machine.is_none(), "{m}: {d:?}");
+    }
     // /LTCG:OFF asks for nothing.
     let (c, d) = config("/LTCG:OFF");
     assert!(!c.ltcg && d.is_empty());
@@ -333,14 +380,16 @@ fn failifmismatch_is_only_a_directive() {
     // On the command line link.exe doesn't know it (LNK4044, ignored).
     let (c, d) = config("/FAILIFMISMATCH:Key=Three x.obj");
     assert!(c.fail_if_mismatch.is_empty());
-    assert_eq!(d, [Diagnostic::Unknown("/FAILIFMISMATCH:Key=Three".into())]);
+    assert_eq!(
+        d,
+        [OptionProblem::Unknown("/FAILIFMISMATCH:Key=Three".into())]
+    );
 }
 
-/// The patch relink is the default under the incremental layout, but not
-/// under `check-patch` (which compares one with the pinned relink); `patch`
-/// and `no-patch` say which, either way.
+/// The patch relink is the default under the incremental layout; `patch` and
+/// `no-patch` say which, the last one given winning.
 #[test]
-fn the_patch_relink_is_the_default_but_when_checked() {
+fn the_patch_relink_is_the_default() {
     let patches = |settings: &[&str]| {
         let mut t = Turbonop::default();
         for s in settings {
@@ -350,8 +399,7 @@ fn the_patch_relink_is_the_default_but_when_checked() {
     };
     assert!(patches(&["incremental"]));
     assert!(!patches(&["incremental", "no-patch"]));
-    assert!(!patches(&["incremental", "check-patch"]));
-    assert!(patches(&["incremental", "check-patch", "patch"]));
+    assert!(patches(&["incremental", "no-patch", "patch"]));
     assert!(!patches(&["incremental", "patch", "no-patch"]));
 }
 
@@ -371,9 +419,9 @@ fn debug_types() {
     let (_, d) = config("/DEBUGTYPE:OMAP");
     assert_eq!(
         d,
-        [Diagnostic::Fatal(
-            1117,
-            "syntax error in option 'DEBUGTYPE:OMAP'".into()
+        [OptionProblem::error(
+            Code::OPTION_SYNTAX,
+            "syntax error in option 'DEBUGTYPE:OMAP'"
         )]
     );
 }
@@ -387,7 +435,7 @@ fn the_state_file_is_ilks() {
     let c = clean("/ILK:y/state.xyz");
     assert_eq!(c.ilk_path(out), std::path::Path::new("y/state.xyz"));
     let (_, d) = config("/ILK");
-    assert_eq!(d, [Diagnostic::Missing("/ILK".into())]);
+    assert_eq!(d, [OptionProblem::Missing("/ILK".into())]);
 }
 
 /// `/GUARDSYM:name,S` names a suppressed guard target; link.exe takes no
@@ -399,7 +447,7 @@ fn guardsym() {
     let (_, d) = config("/GUARDSYM:f,E");
     assert_eq!(
         d,
-        [Diagnostic::Bad(
+        [OptionProblem::Bad(
             "syntax error in option 'GUARDSYM:f,E'".into()
         )]
     );
@@ -419,13 +467,13 @@ fn base_forms() {
         Some((PathBuf::from("x/bases.txt"), "Key".to_owned()))
     );
     let (_, d) = config("/BASE:@bases.txt");
-    assert_eq!(d, [Diagnostic::Missing("/BASE:@bases.txt".into())]);
+    assert_eq!(d, [OptionProblem::Missing("/BASE:@bases.txt".into())]);
     let (_, d) = config("/BASE:0x180000000,zz");
     assert_eq!(
         d,
-        [Diagnostic::Fatal(
-            1147,
-            "not a number this option can take: '/BASE:0x180000000,zz'".into()
+        [OptionProblem::error(
+            Code::BAD_NUMBER,
+            "not a number this option can take: '/BASE:0x180000000,zz'"
         )]
     );
 }
@@ -455,14 +503,14 @@ fn repro_options() {
     assert!(clean("/NOLINKREPRO /LINKREPRO:rp").no_link_repro);
     // `/ONFAILREPRO` without a directory: link.exe's LNK1146.
     let (_, d) = config("/ONFAILREPRO a.obj");
-    assert_eq!(d, [Diagnostic::Missing("/ONFAILREPRO".into())]);
+    assert_eq!(d, [OptionProblem::Missing("/ONFAILREPRO".into())]);
     let (c, d) = config("/PDBMAP:a.pdb a.obj");
     assert!(c.pdb_maps.is_empty());
     assert_eq!(
         d,
-        [Diagnostic::Fatal(
-            1117,
-            "syntax error in option 'PDBMAP:a.pdb'".into()
+        [OptionProblem::error(
+            Code::OPTION_SYNTAX,
+            "syntax error in option 'PDBMAP:a.pdb'"
         )]
     );
 }
@@ -476,8 +524,8 @@ fn repro_options() {
 fn option_values_as_link_exe_reports_them() {
     let one = |line: &str| config(line).1;
     let syntax = |o: &str| {
-        vec![Diagnostic::Fatal(
-            1117,
+        vec![OptionProblem::error(
+            Code::OPTION_SYNTAX,
             format!("syntax error in option '{o}'"),
         )]
     };
@@ -492,34 +540,34 @@ fn option_values_as_link_exe_reports_them() {
     );
     assert_eq!(
         one("/CLRTHREADATTRIBUTE:STA"),
-        [Diagnostic::Ignored("/CLRTHREADATTRIBUTE:STA".into())]
+        [OptionProblem::Ignored("/CLRTHREADATTRIBUTE:STA".into())]
     );
     assert_eq!(
         one("/HEAP:x"),
-        [Diagnostic::Fatal(
-            1147,
-            "not a number this option can take: '/HEAP:x'".into()
+        [OptionProblem::error(
+            Code::BAD_NUMBER,
+            "not a number this option can take: '/HEAP:x'"
         )]
     );
     assert_eq!(
         one("/IGNORE:abc"),
-        [Diagnostic::Fatal(
-            1147,
-            "not a number this option can take: '/IGNORE:abc'".into()
+        [OptionProblem::error(
+            Code::BAD_NUMBER,
+            "not a number this option can take: '/IGNORE:abc'"
         )]
     );
     assert_eq!(
         one("/ALIGN:3"),
-        [Diagnostic::Warning(
-            4043,
-            "3 isn't a power of 2, so '/ALIGN' keeps its default".into()
+        [OptionProblem::warning(
+            Code::NOT_A_POWER_OF_TWO,
+            "3 isn't a power of 2, so '/ALIGN' keeps its default"
         )]
     );
     assert_eq!(
         one("/RELEASE:NO"),
-        [Diagnostic::Warning(
-            4056,
-            "more values than needed, the rest unused, for option '/RELEASE:NO'".into()
+        [OptionProblem::warning(
+            Code::EXTRA_VALUES,
+            "more values than needed, the rest unused, for option '/RELEASE:NO'"
         )]
     );
     let c = clean(r"x x. sub\y a.lib b.obj");
@@ -532,14 +580,14 @@ fn option_values_as_link_exe_reports_them() {
 fn option_numbers_as_link_exe_checks_them() {
     let one = |line: &str| config(line).1;
     let number = |o: &str| {
-        vec![Diagnostic::Fatal(
-            1147,
+        vec![OptionProblem::error(
+            Code::BAD_NUMBER,
             format!("not a number this option can take: '{o}'"),
         )]
     };
     let extra = |o: &str| {
-        vec![Diagnostic::Warning(
-            4056,
+        vec![OptionProblem::warning(
+            Code::EXTRA_VALUES,
             format!("more values than needed, the rest unused, for option '{o}'"),
         )]
     };
@@ -553,10 +601,17 @@ fn option_numbers_as_link_exe_checks_them() {
             assert_eq!(one(&format!("/{o}:{v}")), [], "{o}:{v}");
         }
         let a = format!("/{o}:,4099");
-        assert_eq!(one(&a), [Diagnostic::Missing(a.clone())]);
+        assert_eq!(one(&a), [OptionProblem::Missing(a.clone())]);
     }
-    assert_eq!(clean("/IGNORE:4099,0x1000").ignore_warnings, [4099, 4096]);
-    assert_eq!(clean("/WX:4217").warnings_as_errors, Some(vec![4217]));
+    let ignored = clean("/IGNORE:4099,0x1000").ignore_warnings;
+    assert_eq!(
+        ignored.iter().map(|c| c.number()).collect::<Vec<_>>(),
+        [4099, 4096]
+    );
+    assert_eq!(
+        clean("/WX:4217").warnings_as_errors,
+        Some(vec![Code::LOCAL_SYMBOL_IMPORTED_IN_FUNCTION])
+    );
     // /STACK and /HEAP: each part rounded up to 4; the reserve may be
     // left out, the commit not.
     let c = clean("/STACK:0x1001 /HEAP:,8");
@@ -568,31 +623,31 @@ fn option_numbers_as_link_exe_checks_them() {
     assert_eq!(one("/VERSION:65536"), number("/VERSION:65536"));
     assert_eq!(
         one("/VERSION:1.2.3"),
-        [Diagnostic::Fatal(
-            1117,
-            "syntax error in option 'VERSION:1.2.3'".into()
+        [OptionProblem::error(
+            Code::OPTION_SYNTAX,
+            "syntax error in option 'VERSION:1.2.3'"
         )]
     );
     // Out of range, a warning and the default.
     assert_eq!(
         one("/TLBID:0x10000"),
         [
-            Diagnostic::Warning(4220, "/TLBID can't be 65536; using the default".into()),
-            Diagnostic::Ignored("/TLBID:0x10000".into()),
+            OptionProblem::warning(Code::BAD_TLB_ID, "/TLBID can't be 65536; using the default"),
+            OptionProblem::Ignored("/TLBID:0x10000".into()),
         ]
     );
     assert_eq!(
         one("/CGTHREADS:65")[0],
-        Diagnostic::Warning(
-            4271,
-            "/CGTHREADS takes 1 to 64 threads, not 65; using 4".into()
+        OptionProblem::warning(
+            Code::BAD_THREAD_COUNT,
+            "/CGTHREADS takes 1 to 64 threads, not 65; using 4"
         )
     );
     assert_eq!(
         one("/PDBPAGESIZE:2048"),
-        [Diagnostic::Fatal(
-            1399,
-            "/PDBPAGESIZE can't be 0x00000800: choose 4096, 8192, 16384 or 32768".into()
+        [OptionProblem::error(
+            Code::BAD_PDB_PAGE_SIZE,
+            "/PDBPAGESIZE can't be 0x00000800: choose 4096, 8192, 16384 or 32768"
         )]
     );
     assert_eq!(
@@ -602,21 +657,16 @@ fn option_numbers_as_link_exe_checks_them() {
     // /EXPORTPADMIN: wrapping to 32 bits.
     assert_eq!(clean("/EXPORTPADMIN:-1").export_pad_min, Some(u32::MAX));
     assert_eq!(one("/EXPORTPADMIN:1,2"), extra("/EXPORTPADMIN:1,2"));
-    // /ALIGN: LNK4108 without /DRIVER; /SECTION's ALIGN=, its own.
+    // /ALIGN: LNK4108 without /DRIVER; /SECTION's ALIGN=, only of a section
+    // that is there.
     assert_eq!(
         one("/ALIGN:16"),
-        [Diagnostic::Warning(
-            4108,
-            "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".into()
+        [OptionProblem::warning(
+            Code::ALIGNMENT_WITHOUT_DRIVER,
+            "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image"
         )]
     );
-    assert_eq!(
-        one("/SECTION:.text,R,ALIGN=16"),
-        [Diagnostic::Warning(
-            4108,
-            "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into()
-        )]
-    );
+    clean("/SECTION:.text,R,ALIGN=16");
 }
 
 /// `/DEBUG:FASTLINK` is a full link, with LNK4315, as link.exe 14.52 has it.
@@ -625,9 +675,9 @@ fn fastlink_is_a_full_link() {
     let (c, d) = config("/DEBUG:FASTLINK");
     assert_eq!(
         d,
-        [Diagnostic::Warning(
-            4315,
-            "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL".to_owned(),
+        [OptionProblem::warning(
+            Code::NO_FASTLINK,
+            "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL",
         )]
     );
     assert_ne!(c.debug, Debug::None);
@@ -637,9 +687,9 @@ fn fastlink_is_a_full_link() {
 /// `/DEBUG` doesn't imply it.
 #[test]
 fn kernel_is_not_incremental() {
-    let fatal = [Diagnostic::Fatal(
-        1295,
-        "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'".to_owned(),
+    let fatal = [OptionProblem::error(
+        Code::OPTIONS_CONFLICT,
+        "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'",
     )];
     for options in ["", "/OPT:LBR", "/LTCG"] {
         let (_, d) = config(&format!("/KERNEL /INCREMENTAL {options}"));
@@ -656,8 +706,8 @@ fn kernel_is_not_incremental() {
 #[test]
 fn incremental_ruled_out() {
     let warn = |o: &str| {
-        vec![Diagnostic::Warning(
-            4075,
+        vec![OptionProblem::warning(
+            Code::OPTION_WITHOUT_EFFECT,
             format!("'/INCREMENTAL' has no effect together with '{o}'"),
         )]
     };
@@ -676,9 +726,9 @@ fn incremental_ruled_out() {
     assert!(config("/DEBUG /OPT:REF").1.is_empty());
     assert!(config("/INCREMENTAL /INCREMENTAL:NO /OPT:REF").1.is_empty());
     // (/OPT:LBR: after the first four, and not a warning.)
-    let fatal = [Diagnostic::Fatal(
-        1295,
-        "'/INCREMENTAL' can't be combined with '/OPT:LBR'; remove '/INCREMENTAL'".to_owned(),
+    let fatal = [OptionProblem::error(
+        Code::OPTIONS_CONFLICT,
+        "'/INCREMENTAL' can't be combined with '/OPT:LBR'; remove '/INCREMENTAL'",
     )];
     for options in ["/FIXED", "/OPT:REF", "/RELEASE"] {
         let line = format!("/INCREMENTAL /OPT:LBR {options}");
@@ -725,23 +775,33 @@ fn options_checked_as_link_exe_checks_them() {
     // (Options accepted and ignored aside.)
     let one = |line: &str| {
         let mut d = config(line).1;
-        d.retain(|d| !matches!(d, Diagnostic::Ignored(_)));
+        d.retain(|d| !matches!(d, OptionProblem::Ignored(_)));
         d
     };
-    let fatal = |code: u32, m: &str| vec![Diagnostic::Fatal(code, m.into())];
-    let syntax = |o: &str| fatal(1117, &format!("syntax error in option '{o}'"));
-    let number = |o: &str| fatal(1147, &format!("not a number this option can take: '{o}'"));
+    let fatal = |code: Code, m: &str| vec![OptionProblem::error(code, m)];
+    let syntax = |o: &str| {
+        fatal(
+            Code::OPTION_SYNTAX,
+            &format!("syntax error in option '{o}'"),
+        )
+    };
+    let number = |o: &str| {
+        fatal(
+            Code::BAD_NUMBER,
+            &format!("not a number this option can take: '{o}'"),
+        )
+    };
     assert_eq!(
         one("/DLL /ALLOWISOLATION:NO"),
         fatal(
-            1295,
+            Code::OPTIONS_CONFLICT,
             "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'"
         )
     );
     assert_eq!(
         one("/DELAYSIGN"),
         fatal(
-            1220,
+            Code::NEEDS_OTHER_OPTION,
             "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER"
         )
     );
@@ -786,26 +846,26 @@ fn options_checked_as_link_exe_checks_them() {
     assert_eq!(one("/MANIFESTINPUT:a,b"), syntax("MANIFESTINPUT:a,b"));
     assert_eq!(
         one("/GUARDSYM:f"),
-        [Diagnostic::Bad(
+        [OptionProblem::Bad(
             "syntax error in option 'GUARDSYM:f'".into()
         )]
     );
     // The repro options: no value, unknown; an empty one, each its own.
     assert_eq!(
         one("/LINKREPRO"),
-        [Diagnostic::Unknown("/LINKREPRO".into())]
+        [OptionProblem::Unknown("/LINKREPRO".into())]
     );
     assert_eq!(
         one("/LINKREPRO:"),
-        [Diagnostic::Warning(
-            4046,
-            "LINK_REPRO is empty, so no repro case is made".into()
+        [OptionProblem::warning(
+            Code::EMPTY_REPRO_VARIABLE,
+            "LINK_REPRO is empty, so no repro case is made"
         )]
     );
     assert!(one("/LINKREPROTARGET:").is_empty());
-    assert!(matches!(
-        one("/LINKREPROFULLPATHRSP:")[..],
-        [Diagnostic::Fatal(1104, _)]
+    assert!(says(
+        &one("/LINKREPROFULLPATHRSP:")[..],
+        Code::CANNOT_OPEN_FILE
     ));
     // /WINMD:NO, the default; another word, LNK1117.
     assert!(one("/WINMD:NO /WINMDDELAYSIGN:NO").is_empty());
@@ -820,8 +880,8 @@ fn options_checked_as_link_exe_checks_them() {
 #[test]
 fn delay_loads_of_the_helpers_dlls_are_refused() {
     let refused = |dll: &str| {
-        Diagnostic::Warning(
-            4194,
+        OptionProblem::warning(
+            Code::CANNOT_DELAY_LOAD,
             format!("{dll} can't be delay-loaded; it is loaded with the program"),
         )
     };
@@ -867,10 +927,7 @@ fn lists_of_words() {
         "/INCREMENTAL:foo",
     ] {
         let (_, d) = config(line);
-        assert!(
-            matches!(d[..], [Diagnostic::Fatal(1117, _)]),
-            "{line}: {d:?}"
-        );
+        assert!(says(&d[..], Code::OPTION_SYNTAX), "{line}: {d:?}");
     }
 }
 
@@ -890,7 +947,7 @@ fn iterations_of_icf() {
     }
     let (c, d) = config("/OPT:icf=3,noref");
     assert!(
-        matches!(d[..], [Diagnostic::Warning(4056, _)]) && c.opt_ref.is_none(),
+        says(&d[..], Code::EXTRA_VALUES) && c.opt_ref.is_none(),
         "{d:?}"
     );
 }
@@ -905,13 +962,35 @@ fn values_that_are_only_warned_of() {
         "/EXPORTPADMIN:6,2",
     ] {
         let (c, d) = config(line);
-        assert!(
-            matches!(d[..], [Diagnostic::Warning(4056, _)]),
-            "{line}: {d:?}"
-        );
+        assert!(says(&d[..], Code::EXTRA_VALUES), "{line}: {d:?}");
         assert_eq!(c.function_pad_min.or(c.export_pad_min), Some(6), "{line}");
     }
     let (c, d) = config("/INCREMENTAL:yes");
-    assert!(matches!(d[..], [Diagnostic::Warning(4224, _)]), "{d:?}");
+    assert!(says(&d[..], Code::OLD_OPTION), "{d:?}");
     assert_eq!(c.incremental, Some(true));
+}
+
+/// `/IGNORE` leaves a warning unsaid, and then `/WX` makes no error of it;
+/// but not those link.exe always says.
+#[test]
+fn ignored_warnings_and_warnings_as_errors() {
+    let warning = |code: Code| Diagnostic::warning(code, "");
+    let ignorable = warning(Code::NOT_A_POWER_OF_TWO);
+    let always = warning(Code::UNKNOWN_OPTION);
+    let c = clean("/IGNORE:4043,4044");
+    assert!(c.ignores(&ignorable) && !c.ignores(&always));
+    assert!(!c.makes_an_error_of(&ignorable) && !c.makes_an_error_of(&always));
+    let c = clean("/IGNORE:4043,4044 /WX");
+    assert!(!c.makes_an_error_of(&ignorable) && c.makes_an_error_of(&always));
+    let c = clean("/WX:4043");
+    assert!(c.makes_an_error_of(&ignorable) && !c.makes_an_error_of(&always));
+    // (One without a number: only by `/WX` alone.)
+    let own = Diagnostic::warning(None, "");
+    assert!(!c.makes_an_error_of(&own) && clean("/WX").makes_an_error_of(&own));
+    // (Errors and notes are neither's, but what `/FORCE` lets through is.)
+    let c = clean("/WX");
+    let error = Diagnostic::error(Code::UNDEFINED_SYMBOL, "");
+    assert!(!c.makes_an_error_of(&error));
+    assert!(c.makes_an_error_of(&error.forced_if(true)));
+    assert!(!c.makes_an_error_of(&Diagnostic::note(String::new())));
 }

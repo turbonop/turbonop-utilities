@@ -500,10 +500,12 @@ mod imp {
             )
         };
         if hr >= 0 && kind == FATAL {
-            const CODE: u32 = 1257;
-            let error = crate::resolve::LinkError::error(CODE, "no code was generated".to_owned());
+            let error = crate::diagnostic::Diagnostic::error(
+                crate::diagnostic::Code::CODE_GENERATION_FAILED,
+                "no code was generated",
+            );
             crate::say(&error.line());
-            std::process::exit(CODE.cast_signed());
+            std::process::exit(error.exit_code());
         }
         S_OK
     }

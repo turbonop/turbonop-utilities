@@ -5,14 +5,14 @@
 //! that a failure can be reproduced. Also `/LINKREPROTARGET` (only for
 //! that output), `/ONFAILREPRO` (only a failed link's), and
 //! `/LINKREPROFULLPATHRSP` (the inputs' full paths). What link.exe 14.52
-//! writes, measured, is described in `docs/turbonop-link.md`.
+//! writes, measured, is described in `docs/link-exe/repro.md`.
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::args::Arg;
 use crate::config::Config;
-use crate::resolve::LinkError;
 
 /// A file the link read, as a repro case needs to know it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -443,16 +443,14 @@ fn creating(dir: &Path) -> String {
 }
 
 /// LNK1144: the case's `link.rsp` can't be written.
-fn cannot_open(dir: &Path) -> LinkError {
-    LinkError {
-        code: 1144,
-        message: format!(
+fn cannot_open(dir: &Path) -> Diagnostic {
+    Diagnostic::error(
+        Code::CANNOT_OPEN_REPRO_DIRECTORY,
+        format!(
             "LINK_REPRO names what can't be opened: '{}'",
             full_path(&dir.join("link.rsp"))
         ),
-        warning: false,
-        source: None,
-    }
+    )
 }
 
 /// A repro case a link makes, as its command line asks (see
@@ -481,7 +479,7 @@ pub struct Said {
     /// Lines after them (`/ONFAILREPRO`'s case).
     pub after: Vec<String>,
     /// What went wrong.
-    pub diagnostics: Vec<LinkError>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl Plan {
@@ -518,7 +516,7 @@ impl Plan {
 
     /// Before the link: link.exe's first line, and the case's `link.rsp`
     /// opened (LNK1144 if it can't be: the directory must exist).
-    pub fn begin(&self) -> Result<Vec<String>, (Vec<String>, LinkError)> {
+    pub fn begin(&self) -> Result<Vec<String>, (Vec<String>, Diagnostic)> {
         let Some(dir) = &self.dir else {
             return Ok(Vec::new());
         };
@@ -563,12 +561,10 @@ impl Plan {
         if let Some(file) = &self.full_path_rsp
             && let Err(e) = std::fs::write(file, response_file(&case.full_path_rsp))
         {
-            said.diagnostics.push(LinkError {
-                code: 1104,
-                message: format!("cannot open file '{}': {e}", file.display()),
-                warning: false,
-                source: None,
-            });
+            said.diagnostics.push(Diagnostic::error(
+                Code::CANNOT_OPEN_FILE,
+                format!("cannot open file '{}': {e}", file.display()),
+            ));
         }
         said
     }
@@ -576,7 +572,7 @@ impl Plan {
 
 /// Makes `case` in `dir`: its files copied (on every core), `link.rsp`
 /// and `env.setting` written. Its `Copying:` lines.
-fn make(dir: &Path, case: &Case, diagnostics: &mut Vec<LinkError>) -> Vec<String> {
+fn make(dir: &Path, case: &Case, diagnostics: &mut Vec<Diagnostic>) -> Vec<String> {
     let copied = turbonop_par::map_balanced(&case.copies, 1, |(from, _, name)| {
         std::fs::copy(from, dir.join(name)).map(|_| ())
     });
@@ -584,24 +580,20 @@ fn make(dir: &Path, case: &Case, diagnostics: &mut Vec<LinkError>) -> Vec<String
     for ((from, shown, _), r) in case.copies.iter().zip(copied) {
         lines.push(format!("Copying: {shown}"));
         if let Err(e) = r {
-            diagnostics.push(LinkError {
-                code: 0,
-                message: format!("cannot copy '{}' to the repro case: {e}", from.display()),
-                warning: true,
-                source: None,
-            });
+            diagnostics.push(Diagnostic::warning(
+                None,
+                format!("cannot copy '{}' to the repro case: {e}", from.display()),
+            ));
         }
     }
     if std::fs::write(dir.join("link.rsp"), response_file(&case.rsp)).is_err() {
         diagnostics.push(cannot_open(dir));
     }
     if let Err(e) = std::fs::write(dir.join("env.setting"), environment()) {
-        diagnostics.push(LinkError {
-            code: 0,
-            message: format!("cannot write the repro case's env.setting: {e}"),
-            warning: true,
-            source: None,
-        });
+        diagnostics.push(Diagnostic::warning(
+            None,
+            format!("cannot write the repro case's env.setting: {e}"),
+        ));
     }
     lines
 }

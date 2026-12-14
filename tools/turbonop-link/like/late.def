@@ -1,0 +1,4 @@
+LIBRARY late.dll
+EXPORTS
+    late_once
+    late_twice @12 NONAME

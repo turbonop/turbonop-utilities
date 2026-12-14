@@ -87,6 +87,9 @@ Without it, mutation is blind (but much faster per input).
 | `elf`, `macho`, `wasm` | `size` by every data source, `-disassemble` (text and JSON) |
 | `link` | turbonop-link: the object or library linked twice, plain and with debug information, a map and `/GUARD:CF` (`/FORCE`, so that undefined symbols don't end it); `/GL` objects aren't (the back end is Microsoft's) |
 | `link-options` | turbonop-link's command line, response files' words and environment, read into its configuration; nothing is linked |
+| `link-def` | turbonop-link: a small DLL linked with the module-definition file, its import library and export object written |
+| `link-directives` | turbonop-link: an object with the directives (`.drectve`) linked beside a small program's |
+| `link-relink` | turbonop-link: a small program relinked, one object changed, from an `.ilk` and a PDB with a few words of each changed. Where a patch relink patches from damaged state, it must end in an image or an error (that the image is right isn't checked). Not on Linux: the state isn't taken for an image whose times aren't its own |
 | `bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
 | `java` | Java class files: the constant pool and its lookups, every attribute, descriptors and signatures, bytecode, javap's text; `info` |
 | `zip` | ZIP archives and JARs: entries, extra fields, data descriptors, inflated data, manifests, multi-release layout, every class; `info` |

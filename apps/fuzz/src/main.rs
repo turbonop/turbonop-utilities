@@ -268,6 +268,18 @@ const QUERIES: &[&str] = &[
     "(kind=data or kind=public) and not name~'x' select name, file",
 ];
 
+/// Objects' directives: every option one can give that does something.
+const DIRECTIVES: &[&str] = &[
+    "/DEFAULTLIB:\"LIBCMT\" /DEFAULTLIB:\"OLDNAMES\" /nodefaultlib:x.lib /disallowlib:msvcrt",
+    "/EXPORT:a_run /EXPORT:b=a_run,@3,NONAME,PRIVATE /export:c,DATA /EXPORT:d=other.e",
+    "/INCLUDE:a_run /ALTERNATENAME:_x=a_run /alternatename:y=z /guardsym:a_run,S",
+    "/FAILIFMISMATCH:\"_MSC_VER=1900\" /FAILIFMISMATCH:\"_MSC_VER=1800\"",
+    "/merge:.CRT=.rdata /MERGE:.xdata=.text /SECTION:.data,RWS,ALIGN=64 /section:.text,!R",
+    "/manifestdependency:\"type='win32' name='a' version='1.0.0.0'\" /EDITANDCONTINUE",
+    "/ENTRY:a_run /SUBSYSTEM:CONSOLE,6.02 /STACK:0x200000,4096 /HEAP:1,2 /BASE:0x10000000",
+    "/ALIGN:8192 /DLL /VERSION:3.4 /HOTPATCHCOMPATIBLE /INCREMENTAL /OUT:a /THROWINGNEW",
+];
+
 /// The target's seeds: the corpus's files it reads (whole, or, for those
 /// that read names and queries, by line).
 fn seeds(t: &Target) -> Vec<Vec<u8>> {
@@ -313,6 +325,13 @@ fn seeds(t: &Target) -> Vec<Vec<u8>> {
     }
     if t.name == "query" {
         out.extend(QUERIES.iter().map(|q| q.as_bytes().to_vec()));
+    }
+    if t.name == "link-relink" {
+        // (Edits, eight bytes each: one to eight.)
+        out.extend((1..=8u8).map(|n| (0..n * 8).map(|i| (i ^ n).wrapping_mul(151)).collect()));
+    }
+    if t.name == "link-directives" {
+        out.extend(DIRECTIVES.iter().map(|d| d.as_bytes().to_vec()));
     }
     if t.name == "demangle" {
         // The Swift project's test names (testdata has few Swift binaries).
@@ -799,7 +818,7 @@ fn replay(t: &Target, path: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The last panic's location and message, its digits left out (a
+/// The input's first panic's location and message, its digits left out (a
 /// finding's offsets and sizes change as it shrinks), for `minimize`.
 static LAST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -834,7 +853,11 @@ fn minimize(t: &Target, path: &Path) -> ExitCode {
             .unwrap_or("")
             .replace(char::is_numeric, "");
         let location = info.location().map(ToString::to_string).unwrap_or_default();
-        *LAST_PANIC.lock().expect("the last panic") = Some(format!("{location}: {message}"));
+        // (The first of an input's: a link's is caught, and then reported.)
+        LAST_PANIC
+            .lock()
+            .expect("the last panic")
+            .get_or_insert(format!("{location}: {message}"));
     }));
     let scratch = Scratch { dir: scratch_dir() };
     let Some(want) = panic_of(t, &data, &scratch) else {
@@ -983,6 +1006,13 @@ fn main() -> ExitCode {
         Some("child-file") => match (arg(1).and_then(target), arg(2)) {
             (Some(t), Some(p)) => child_file(t, Path::new(p)),
             _ => ExitCode::from(2),
+        },
+        Some(turbonop_fuzz::link::FIRST_LINK) => match arg(1) {
+            Some(dir) => {
+                turbonop_fuzz::link::link_program(Path::new(dir));
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::from(2),
         },
         Some("selftest") => selftest(),
         // In a supervised child: capped, and timed out (a finding can hang

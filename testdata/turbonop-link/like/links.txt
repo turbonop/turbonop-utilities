@@ -1,0 +1,72 @@
+# The links of turbonop-link's like test: each made by link.exe 14.52 from the
+# inputs in <machine>/in, and kept in <machine>; turbonop-link must write the same
+# bytes (apps/turbonop-link/tests/like_link_exe.rs, on every platform;
+# tools/turbonop-link/like/links.py check runs a real link.exe too).
+#
+#   <image> | <machines> | <words>
+#
+# Each link runs in a directory holding a copy of <machine>/in, with
+# the words here after these:
+#
+#   /NOLOGO /Brepro /NODEFAULTLIB /OUT:<image>
+#
+# <machines> is `all`, or some of x64, x86, and arm64. Of the words, {program}
+# is `main.obj more.obj support.obj library.lib host.lib /ENTRY:entry
+# /SUBSYSTEM:CONSOLE`. What a link writes is compared, whatever it is (an
+# import library, a .map), but for PDBs (turbonop-link's hold the same facts
+# otherwise arranged) and, here, export objects (they name their linker's path).
+
+plain.exe | all | {program}
+kept.exe | all | {program} /OPT:NOREF
+folded.exe | all | {program} /OPT:REF /OPT:ICF
+unfolded.exe | all | {program} /OPT:REF /OPT:NOICF
+debug.exe | all | {program} /DEBUG /PDBALTPATH:%_PDB% /INCREMENTAL:NO
+debug-opt.exe | all | {program} /DEBUG /PDBALTPATH:%_PDB% /OPT:REF /OPT:ICF
+profile.exe | all | {program} /PROFILE /PDBALTPATH:%_PDB%
+map.exe | all | {program} exported.obj /MAP /MAPINFO:EXPORTS /EXPORT:plain,@9,NONAME /EXPORT:other=forty,DATA /EXPORT:elsewhere=host.host_add
+guard.exe | all | {program} /GUARD:CF
+guard-all.exe | x64 arm64 | {program} /GUARD:CF,LONGJMP,EHCONT
+cet.exe | x64 | {program} /CETCOMPAT
+fixed.exe | x64 x86 | {program} /FIXED /BASE:0x10000000
+static.exe | x64 x86 | {program} /DYNAMICBASE:NO
+low.exe | x64 | {program} /HIGHENTROPYVA:NO /LARGEADDRESSAWARE:NO /BASE:0x400000
+aware.exe | x86 | {program} /LARGEADDRESSAWARE
+flags.exe | all | {program} /NXCOMPAT:NO /TSAWARE:NO /ALLOWISOLATION:NO /ALLOWBIND:NO
+appcontainer.exe | all | {program} /APPCONTAINER
+windows.exe | all | {program} /SUBSYSTEM:WINDOWS,10.0 /OSVERSION:10.0 /VERSION:4.2
+sizes.exe | all | {program} /STACK:0x300000,0x4000 /HEAP:0x200000,0x3000
+aligned.exe | all | {program} /ALIGN:8192
+packed.exe | all | {program} /FILEALIGN:4096
+merged.exe | x64 x86 | {program} /MERGE:.rdata=.text /MERGE:.CRT=.text
+merged-arm64.exe | arm64 | {program} /MERGE:.pdata=.text /MERGE:.CRT=.text
+sections.exe | all | {program} /SECTION:.data,RWS /SECTION:.text,ERW
+ordered.exe | all | {program} /ORDER:@../order.txt
+included.exe | x64 arm64 | {program} /INCLUDE:library_extra
+included-x86.exe | x86 | {program} /INCLUDE:_library_extra
+alternate.exe | x64 arm64 | {program} /INCLUDE:missing /ALTERNATENAME:missing=plain
+alternate-x86.exe | x86 | {program} /INCLUDE:_missing /ALTERNATENAME:_missing=_plain
+checksum.exe | all | {program} /RELEASE
+swaprun.exe | all | {program} /SWAPRUN:CD /SWAPRUN:NET
+padded.exe | x64 x86 | {program} /FUNCTIONPADMIN
+loadflags.exe | all | {program} /DEPENDENTLOADFLAG:0x800
+whole.exe | all | {program} /WHOLEARCHIVE:library.lib
+reversed.exe | all | library.lib host.lib support.obj more.obj main.obj /ENTRY:entry /SUBSYSTEM:CONSOLE
+resources.exe | all | {program} resources.res
+manifest.exe | all | {program} /MANIFEST:EMBED /MANIFESTUAC:level='requireAdministrator'
+manifest-apart.exe | all | {program} /MANIFEST
+both.exe | all | {program} more.res resources.res /MANIFEST:EMBED
+no-rich.exe | all | {program} /EMITTOOLVERSIONINFO:NO
+no-groups.exe | all | {program} /NOCOFFGRPINFO
+driver.sys | all | {program} /DRIVER /SUBSYSTEM:NATIVE
+def.exe | all | {program} exported.obj /DEF:../exports.def
+export.dll | all | {program} exported.obj /DLL /EXPORT:plain /EXPORT:renamed=plain,@4 /EXPORT:forty,DATA /EXPORT:hidden=plain,PRIVATE
+export-numbers.dll | all | {program} exported.obj /DLL /EXPORT:plain,@3,NONAME /EXPORT:elsewhere=host.host_add
+no-entry.dll | all | exported.obj more.obj support.obj library.lib host.lib /DLL /NOENTRY
+resources.dll | all | resources.res /DLL /NOENTRY
+two-resources.dll | x64 | resources.res more.res /DLL /NOENTRY /MACHINE:X64
+debug.dll | all | {program} exported.obj /DLL /DEBUG /PDBALTPATH:%_PDB% /OPT:REF /OPT:ICF /GUARD:CF
+debug-type.exe | all | {program} /DEBUG /PDBALTPATH:%_PDB% /DEBUGTYPE:CV,FIXUP /INCREMENTAL:NO
+delay.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll
+delay-unload.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE /DELAYLOAD:late.dll /DELAY:UNLOAD /DELAY:NOBIND
+not-delayed.exe | all | main.obj late.obj support.obj library.lib host.lib late.lib /ENTRY:entry /SUBSYSTEM:CONSOLE
+no-handlers.exe | x86 | {program} /SAFESEH:NO

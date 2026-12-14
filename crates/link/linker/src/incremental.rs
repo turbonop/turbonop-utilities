@@ -1911,10 +1911,6 @@ fn pins(
     }
 }
 
-/// An incremental link's first step, once laid out: the chunks'
-/// identities (for the state it leaves: see [`state`]), and, if the last
-/// link left its state, what a relink pinned to it does: if it can,
-/// pinned (see [`Layout::pin`]). Says what it did.
 /// What [`prepare`] found: the chunks' identities; what it says; and, by
 /// file, whether its module is the same as the last link's (the object's
 /// contents the same, its contributions where they were, the relink
@@ -1926,11 +1922,12 @@ pub struct Prepared {
     /// The objects' contents' hashes, if it worked them out (for the
     /// state: see [`state`]).
     pub contents: Option<Contents>,
-    /// If a patch relink could do this one: the last link's state, and the
-    /// changed objects (by file).
-    pub patch: Option<(Box<State>, Vec<usize>)>,
 }
 
+/// An incremental link's first step, once laid out: the chunks'
+/// identities (for the state it leaves: see [`state`]), and, if the last
+/// link left its state, what a relink pinned to it does: if it can,
+/// pinned (see [`Layout::pin`]). Says what it did.
 pub fn prepare(
     r: &Resolved,
     l: &mut Layout,
@@ -1956,7 +1953,6 @@ pub fn prepare(
             ids,
             message: None,
             contents: None,
-            patch: None,
         };
     };
     note("state read");
@@ -2105,35 +2101,11 @@ turbonop-link: incremental patch: {}",
             format!("no: {}", no_patch.join(" & "))
         }
     );
-    // (The changed objects, for a patch.)
-    let patch = (no_patch.is_empty())
-        .then(|| {
-            let (now, _, _, _) = contents.as_ref()?;
-            let changed: Vec<usize> = r
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| matches!(file.kind, FileKind::Object { .. }))
-                .filter(|&(_, file)| {
-                    let key = object_key(file);
-                    let c = |list: &[(Id, Id)]| {
-                        list.binary_search_by_key(&key, |o| o.0)
-                            .ok()
-                            .map(|i| list[i].1)
-                    };
-                    c(now) != c(&last.objects)
-                })
-                .map(|(f, _)| f)
-                .collect();
-            Some((Box::new(last), changed))
-        })
-        .flatten();
     Prepared {
         ids,
         message: Some(message),
         unchanged,
         contents,
-        patch,
     }
 }
 

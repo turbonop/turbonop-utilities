@@ -3,15 +3,16 @@
 //! its entry point. Every call, pointer, base relocation, unwind entry and
 //! public it reaches must be the program's.
 //!
-//! Each scenario runs as a patch and as a relink that checks one
-//! (`check-patch`: the patch must be what the pinned relink writes).
-
-use turbonop_global_alloc as _;
+//! Each scenario runs as patches, and as pinned relinks with each also
+//! done as a patch from the same state: where the pinned relink moves
+//! nothing, the two must write the same.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use turbonop_linker::{args, config, link};
+
+use crate::common::{at_rva, directory, n32, scratch, u32_at};
 
 /// What a program's object defines.
 #[derive(Clone)]
@@ -104,10 +105,6 @@ fn find<'p>(program: &'p Program, name: &str) -> &'p Item {
         .flatten()
         .find(|i| i.name() == name)
         .unwrap_or_else(|| panic!("{name}: not in the program"))
-}
-
-fn n32(n: usize) -> u32 {
-    u32::try_from(n).unwrap()
 }
 
 fn n16(n: usize) -> u16 {
@@ -524,7 +521,10 @@ fn publics(path: &Path) -> Vec<(String, u16, u32)> {
     parsed.collect()
 }
 
-const CHILD: &str = "link_in_a_process_of_its_own";
+const CHILD: &str = "relinked_programs::link_in_a_process_of_its_own";
+
+/// Set for the child to relink pinned (see [`How`]).
+const PINNED: &str = "TURBONOP_RELINKS_PINNED";
 
 /// The link of [`linked`]'s command line, in its process.
 #[test]
@@ -535,16 +535,21 @@ fn link_in_a_process_of_its_own() {
     };
     let words = words.lines().map(str::to_owned);
     let words = args::command_line(words, None, None, &|p| std::fs::read(p)).unwrap();
-    let outcome = link::link(config::parse(&words, &mut Vec::new()));
-    for d in outcome.diagnostics.iter().filter(|d| !d.warning) {
-        println!("error LNK{}: {}", d.code, d.message);
+    let mut config = config::parse(&words, &mut Vec::new());
+    // (Not by its option: a relink patches only what the same options made.)
+    if std::env::var_os(PINNED).is_some() {
+        config.turbonop.patch = Some(false);
+    }
+    let outcome = link::link(config);
+    for d in outcome.diagnostics.iter().filter(|d| d.is_error()) {
+        println!("error LNK{}: {}", d.number(), d.message);
     }
     println!("linked");
 }
 
 /// Links `program`'s files in `dir` (in a process of its own, as the linker
 /// keeps its inputs mapped until it ends): what the linker said.
-fn linked(dir: &Path, program: &Program, options: &[&str], context: &str) -> String {
+fn linked(dir: &Path, program: &Program, options: &[&str], how: How, context: &str) -> String {
     let mut words: Vec<String> = [
         "/NODEFAULTLIB",
         "/ENTRY:main",
@@ -558,7 +563,11 @@ fn linked(dir: &Path, program: &Program, options: &[&str], context: &str) -> Str
     .map(|&w| w.to_owned())
     .collect();
     words.extend(program.iter().map(|i| i.file().to_owned()));
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    if how == How::Pinned {
+        child.env(PINNED, "1");
+    }
+    let child = child
         .args(["--exact", CHILD, "--ignored", "--nocapture"])
         .env("TURBONOP_RELINKS_WORDS", words.join("\n"))
         .current_dir(dir)
@@ -572,6 +581,14 @@ fn linked(dir: &Path, program: &Program, options: &[&str], context: &str) -> Str
     said
 }
 
+/// How a relink that can be a patch is done.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Patch,
+    /// In full, but everything kept where it was.
+    Pinned,
+}
+
 /// What a relink is to be.
 #[derive(Clone, Copy)]
 enum Expect {
@@ -581,12 +598,89 @@ enum Expect {
     Full(&'static str),
 }
 
+/// A copy of the directory `dir` beside it (`what` in its name), its files'
+/// times kept (a relink goes by them).
+fn copied(dir: &Path, what: &str) -> PathBuf {
+    let mut name = dir.file_name().unwrap().to_owned();
+    name.push(format!("-{what}"));
+    let copy = dir.with_file_name(name);
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(&copy).unwrap();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let to = copy.join(entry.file_name());
+        std::fs::copy(entry.path(), &to).unwrap();
+        let file = std::fs::File::options().write(true).open(to).unwrap();
+        let modified = entry.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified).unwrap();
+    }
+    copy
+}
+
+/// The image in `dir`, but for what two links of the same program differ
+/// in: its time stamps, and its CodeView record's GUID.
+fn image_but_for_its_link(dir: &Path) -> Vec<u8> {
+    let mut image = std::fs::read(dir.join("out.exe")).unwrap();
+    let header = u32_at(&image, 0x3C) as usize;
+    let mut varying = Vec::new();
+    varying.push(header + 8..header + 12);
+    let (rva, size) = directory(&image, 6);
+    let offset = |rva: u32| {
+        let at = at_rva(&image, rva, 1).as_ptr();
+        at.addr() - image.as_ptr().addr()
+    };
+    for at in (offset(rva)..).step_by(28).take(size as usize / 28) {
+        varying.push(at + 4..at + 8);
+        if u32_at(&image, at + 12) == 2 {
+            let record = offset(u32_at(&image, at + 20));
+            varying.push(record + 4..record + 20);
+        }
+    }
+    for range in varying {
+        image[range].fill(0);
+    }
+    image
+}
+
+fn assert_same_image(a: &Path, b: &Path, context: &str) {
+    let (a, b) = (image_but_for_its_link(a), image_but_for_its_link(b));
+    assert_eq!(a.len(), b.len(), "{context}: the images' sizes");
+    let differ = a.iter().zip(&b).position(|(x, y)| x != y);
+    assert_eq!(differ, None, "{context}: where the images differ");
+}
+
+/// The PDBs in `a` and `b` are the same, stream by stream (but for the
+/// information stream's signature and GUID).
+fn assert_same_pdb(a: &Path, b: &Path, context: &str) {
+    const INFORMATION: usize = 1;
+    const SIGNATURE: std::ops::Range<usize> = 4..8;
+    const GUID: std::ops::Range<usize> = 12..28;
+    let streams = |dir: &Path| -> Vec<Option<Vec<u8>>> {
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let msf = turbonop_pdb::Msf::parse(&data).unwrap();
+        let mut streams: Vec<_> = (0..n32(msf.stream_count()))
+            .map(|i| msf.stream(i).ok().map(|s| s.to_vec()))
+            .collect();
+        let information = streams[INFORMATION].as_mut().unwrap();
+        information[SIGNATURE].fill(0);
+        information[GUID].fill(0);
+        streams
+    };
+    let (a, b) = (streams(a), streams(b));
+    assert_eq!(a.len(), b.len(), "{context}: the PDBs' streams");
+    for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+        assert!(a == b, "{context}: the PDBs' stream {i} differs");
+    }
+}
+
 /// Links `first`, then each of `steps` (what the edit is, the program after
-/// it, what its relink is to be), checking each image.
-fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) {
+/// it, what its relink is to be), checking each image. Returns how many
+/// patches were compared with the pinned relink.
+fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) -> usize {
+    let mut compared = 0;
     for (mode, options) in [
-        ("patch", &["/OPT:NOREF"][..]),
-        ("check", &["/OPT:NOREF", "/TURBONOP:check-patch"]),
+        ("patch", &["/OPT:NOREF"]),
+        ("both", &["/OPT:NOREF"]),
         ("ref", &["/OPT:REF"]),
     ] {
         let dir = scratch(&format!("{name}-{mode}"));
@@ -599,7 +693,7 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) {
             file.set_modified(then).unwrap();
         }
         let context = format!("{name} ({mode}), the first link");
-        linked(&dir, first, options, &context);
+        linked(&dir, first, options, How::Patch, &context);
         check(&dir, first, &context);
         for (edit, program, expect) in steps {
             let context = format!("{name} ({mode}), {edit}");
@@ -609,8 +703,30 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) {
                     std::fs::write(&path, bytes).unwrap();
                 }
             }
-            let said = linked(&dir, program, options, &context);
+            let last = (mode == "both").then(|| copied(&dir, "last"));
+            let said = linked(&dir, program, options, How::Patch, &context);
             check(&dir, program, &context);
+            // (The same relink from the same state, pinned: in the same
+            // directory, which the image and the PDB name.)
+            if let Some(last) = last {
+                let patched = copied(&dir, "patched");
+                std::fs::remove_dir_all(&dir).unwrap();
+                std::fs::rename(&last, &dir).unwrap();
+                let pinned_said = linked(&dir, program, options, How::Pinned, &context);
+                check(&dir, program, &context);
+                // (What moves goes elsewhere in a patch than in a pinned
+                // relink: a section's tail, not a section of its own.)
+                if pinned_said.contains("incremental patch: yes") {
+                    assert!(
+                        said.contains("incremental patch: done"),
+                        "{context}: {said}"
+                    );
+                    assert_same_image(&patched, &dir, &context);
+                    assert_same_pdb(&patched, &dir, &context);
+                    compared += 1;
+                }
+                std::fs::remove_dir_all(&patched).unwrap();
+            }
             match (mode, expect) {
                 ("patch", Expect::Patch) => {
                     assert!(
@@ -625,34 +741,12 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) {
                         "{context}: not for {why:?}: {said}"
                     );
                 }
-                ("check", Expect::Patch) => {
-                    let check = |l: &&str| l.contains("incremental patch check");
-                    let lines: Vec<&str> = said.lines().filter(check).collect();
-                    let refused = said.contains("incremental patch: no: ");
-                    let same = |l: &&str| {
-                        l.contains(" 0 differ; the image patched: 0 runs differ")
-                            || l.ends_with("the PDB: the same")
-                    };
-                    assert!(
-                        refused || lines.len() == 2 && lines.iter().all(same),
-                        "{context}: {said}"
-                    );
-                }
                 _ => {}
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "turbonop-link-relinks-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    compared
 }
 
 /// A program of two objects, a table of pointers, and a library of two
@@ -708,7 +802,7 @@ fn a_function_changed_grown_and_moved() {
     let shrunk = edited(&grown, "a.obj", |i| {
         i[0] = function("one", 33, 32, &[], &["value"]);
     });
-    scenario(
+    let compared = scenario(
         "function",
         &first,
         &[
@@ -717,6 +811,7 @@ fn a_function_changed_grown_and_moved() {
             ("shrunk", shrunk, Expect::Patch),
         ],
     );
+    assert!(compared > 0, "no patch was one a pinned relink could be");
 }
 
 #[test]

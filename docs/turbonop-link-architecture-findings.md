@@ -345,8 +345,7 @@ machines then have one place to fill in.
 
 ### A14. The back end's interface
 
-**Done (2026-12-14)**, but for what giving its objects back would do to peak
-commit. `turbonop-c2` has the interfaces as tables, a line a method; the
+**Done (2026-12-14).** `turbonop-c2` has the interfaces as tables, a line a method; the
 generated object is plain data, written as COFF by code that needs no back
 end; errors are a type of their own; and the linker forbids `unsafe` code.
 
@@ -355,8 +354,11 @@ type and `unsafe` block. A wrong number is undefined behaviour, and nothing
 would say so. Each interface becomes a structure of function pointers with
 one safe wrapper per method, used by the linker and by `ltcg-probe`, in a
 crate of its own. Then the rest of the linker can forbid `unsafe` code.
-Nothing of the back end is ever released; whether doing so lowers peak
-commit is to be measured.
+Nothing of the back end is ever released. Measured, with one run each: giving
+back the generated code's objects once they are read makes llvm-min-tblgen's
+peak commit 815 MiB, not 841, and llvm-nm's 2,001, not 2,121, with about 2%
+more CPU time and the same images. So they stay as they are: 3 to 6% of the
+commit isn't worth more calls into code that isn't ours.
 
 ## B. Tests, tools, and documents
 

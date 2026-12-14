@@ -1,0 +1,5 @@
+LIBRARY host.dll
+EXPORTS
+    host_add
+    host_say @7
+    host_level DATA

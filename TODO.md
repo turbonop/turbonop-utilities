@@ -1582,6 +1582,10 @@ same but for the PDB's GUID, age, and name.
     null descriptor's group (`.idata$3`) after it; turbonop-link drops it.
   - `/MERGE:.rdata=.tls /MERGE:.tls=.foo`: an image (with LNK4078) in
     link.exe; LNK1145 in turbonop-link.
+  - ARM64, `/MERGE:.rdata=.text` (with `/OPT:REF`): link.exe rounds the
+    section's virtual size up to 4 bytes (and the last group's); without
+    `/OPT:REF`, or with only other sections merged into the code, it
+    doesn't, as turbonop-link never does.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
     a provisional size in some layouts (`/FILEALIGN:8192`).
 - **Not yet, for native x64 images:** `/GUARD:XFG`; `/INCREMENTAL`'s

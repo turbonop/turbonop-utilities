@@ -30,6 +30,18 @@ so it isn't here. Its form is at the top of `gate.py`.
 `small_workloads.py` makes the small programs (x64, x86, ARM64, a DLL, a
 driver, LTCG, and Rust if it is installed) and their entries in it.
 
+## Like link.exe
+
+`like/` holds small programs, each linked many ways by link.exe, whose
+outputs are kept in `testdata/turbonop-link/like`: the linker's tests compare
+its own with them byte for byte. `like/build.cmd` makes the inputs and runs
+the links of `testdata/turbonop-link/like/links.txt` (it needs link.exe
+14.52, and compilers for x64, x86, and ARM64). To run both linkers here:
+
+```text
+python -I like/links.py check <turbonop-link.exe> [--link <link.exe>] [<image> ...]
+```
+
 ## Coverage
 
 `coverage.py` says what the linker's tests never run: the lines missed in

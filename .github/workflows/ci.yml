@@ -59,6 +59,19 @@ jobs:
       - run: cargo build --release -p turbonop-lib
       - run: ${{ matrix.python }} tools/turbonop-lib/defaults/archives.py check --turbonop-lib target/release/turbonop-lib --require ${{ matrix.require }}
 
+  # turbonop-link's promise: what link.exe writes, byte for byte. `cargo xtask
+  # test` compares its output with link.exe 14.52's, committed, on every
+  # runner (apps/turbonop-link/tests/like_link_exe.rs); here the runner's own
+  # link.exe makes every link again beside turbonop-link's
+  # (tools/turbonop-link/like/links.py).
+  turbonop-link-like:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release -p turbonop-link
+      - run: python -I tools/turbonop-link/like/links.py check target/release/turbonop-link.exe --require-link
+
   # Hosts without memory mapping (WebAssembly) read files into memory
   # instead; check that everything still builds for one.
   wasm:

@@ -33,9 +33,9 @@ pub const EXPORT_COMP_ID: u32 = 0x0100_90A5;
 /// makes of the `.res` files, seen before every input.
 pub const CVTRES_COMP_ID: u32 = 0x00FF_90A5;
 
-/// What each `.res` file counts as when a manifest is embedded too
-/// (product 0x97, build 0).
-pub const RES_BESIDE_MANIFEST_COMP_ID: u32 = 0x0097_0000;
+/// What each `.res` file but one counts as (product 0x97, build 0), an
+/// embedded manifest one of them.
+pub const MERGED_RES_COMP_ID: u32 = 0x0097_0000;
 
 /// What an import object counts as.
 pub(crate) const IMPORT: u32 = 0x0001_0000;
@@ -50,13 +50,13 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
         FileKind::Import { .. } => IMPORT,
     };
     let mut walk: Vec<u32> = Vec::new();
-    // (An embedded manifest with .res files besides: each .res counts
-    // first, as link.exe has rc.exe and cvtres rework them; then cvtres, for
-    // any resources; then the export object.)
+    // (Several .res files, an embedded manifest one of them: each but one
+    // counts first, as cvtres merges them; then cvtres, for any resources;
+    // then the export object.)
     if let Some(res) = resources {
         walk.extend(std::iter::repeat_n(
-            RES_BESIDE_MANIFEST_COMP_ID,
-            res.res_beside_manifest as usize,
+            MERGED_RES_COMP_ID,
+            res.files_merged as usize,
         ));
         walk.push(CVTRES_COMP_ID);
     }

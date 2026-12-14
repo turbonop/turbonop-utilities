@@ -935,9 +935,15 @@ impl Image<'_> {
             for e in by_ordinal {
                 let ordinal = e.ordinal.unwrap_or(0);
                 let exported = crate::exports::exported_name(e);
-                let internal = e.internal.as_deref().unwrap_or(exported);
-                line(&mut out, format!("{ordinal:>9}    {internal}").as_bytes());
-                if internal != exported {
+                let (what, internal) = match crate::exports::forwarder(e) {
+                    Some(f) => ("Forwarded to ", f),
+                    None => ("", crate::exports::target(e)),
+                };
+                line(
+                    &mut out,
+                    format!("{ordinal:>9}    {what}{internal}").as_bytes(),
+                );
+                if internal != exported && !e.noname {
                     line(
                         &mut out,
                         format!("               exported name: {exported}").as_bytes(),

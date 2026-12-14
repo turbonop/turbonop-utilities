@@ -10,9 +10,9 @@
 //! - `.debug$S`: CodeView symbols (`S_OBJNAME`, `S_COMPILE3` for LINK,
 //!   `S_ENVBLOCK` with the directory and the linker's path, an `S_EXPORT`
 //!   per export) and, with a `.def` file, its SHA-256 and its path;
-//! - `.drectve`, with a `.def` file that names the image (`LIBRARY` or
-//!   `NAME`): ` /DLL /OUT:<its name>` (no `/DLL` for `NAME`; a UTF-8 byte
-//!   order mark before it).
+//! - `.drectve`, with a `.def` file that says more than `EXPORTS`: its
+//!   statements as options (` /DLL /OUT:<its name>`, no `/DLL` for `NAME`;
+//!   ` /STACK:65536`), a UTF-8 byte order mark before them.
 //!
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
 //! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
@@ -29,8 +29,8 @@ pub struct Inputs<'a> {
     pub path: &'a std::path::Path,
     /// The DLL's name (the directory's).
     pub dll_name: &'a str,
-    /// What the `.def` file says to link with (` /DLL /OUT:x.dll` for
-    /// `LIBRARY x`, ` /OUT:x.exe` for `NAME x`): `.drectve`'s.
+    /// What the `.def` file's statements ask for, as options
+    /// ([`crate::exports::DefFile::directives`]): `.drectve`'s.
     pub directives: Option<&'a str>,
     /// The machine (and through it CodeView's).
     pub machine: turbonop_coff::Machine,
@@ -158,10 +158,10 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let relocations_at = (edata_at + edata.len()).next_multiple_of(2);
     let debug_at = relocations_at + 10 * relocation_count;
     let drectve_at = debug_at + debug.len();
-    // (A NUL after .drectve that its size doesn't count, as link.exe's.)
+    // (To an even length, the NUL after .drectve not counted in its size.)
     let symbols_at = drectve
         .as_ref()
-        .map_or(drectve_at, |d| drectve_at + d.len() + 1);
+        .map_or(drectve_at, |d| drectve_at + d.len().next_multiple_of(2));
     let mut strings: Vec<u8> = Vec::new();
     let mut name8 = |n: &str| -> [u8; 8] {
         let mut r = [0u8; 8];

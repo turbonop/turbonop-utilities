@@ -27,9 +27,9 @@ pub struct Resource {
     pub data: &'static [u8],
     /// The `.res` file it's from (its index among the link's).
     pub source: u32,
-    /// Where its data is in the resources' data as cvtres converts them
-    /// (each `.res` file's in order, each on 8 bytes): what its `$R`
-    /// symbol is named for.
+    /// Where its data is in the resources' data, which stays in the order
+    /// of the `.res` files as cvtres converts them (each on 8 bytes): what
+    /// its `$R` symbol is named for.
     pub converted: u32,
 }
 
@@ -104,21 +104,24 @@ pub fn parse_res(data: &'static [u8]) -> Result<Vec<Resource>, String> {
 pub struct Rsrc {
     /// By type, name, language.
     resources: Vec<Resource>,
+    /// The types' and names' strings, each once.
+    strings: Strings,
     /// The size of the section.
     pub size: u32,
     /// The directory's size (with its strings, to 16 bytes): where the
     /// data starts (link.exe's `.rsrc$01` group, the data `.rsrc$02`).
     pub directory_size: u32,
-    /// With an embedded manifest, how many `.res` files there are besides
-    /// (the Rich header counts each so: link.exe has rc.exe and cvtres
-    /// rework them); 0 without one.
-    pub res_beside_manifest: u32,
+    /// How many `.res` files they come from (an embedded manifest one of
+    /// them), but the one: the Rich header counts these.
+    pub files_merged: u32,
 }
 
 /// Plans `.rsrc` for `resources`, in each directory by [`Id`]'s order
 /// (names by their code units as they are, two that differ in case apart,
 /// as link.exe has them). An error for two of one type, name, and language,
 /// which `link.exe` refuses (CVT1100), and for what a section can't hold.
+/// A resource without data isn't one, as cvtres has it (with no other, the
+/// section is an empty directory).
 pub fn plan(mut resources: Vec<Resource>) -> Result<Rsrc, String> {
     /// The most entries of a kind in a directory, and the longest name.
     const MOST: usize = 0xFFFF;
@@ -140,8 +143,15 @@ pub fn plan(mut resources: Vec<Resource>) -> Result<Rsrc, String> {
     if total > u64::from(u32::MAX) {
         return Err("the resources are over 4 GB together".to_owned());
     }
+    resources.retain(|r| !r.data.is_empty());
+    let mut strings = Strings::default();
     let mut at = 0u32;
     for r in &mut resources {
+        for id in [&r.ty, &r.name] {
+            if let Id::Name(s) = id {
+                strings.add(s);
+            }
+        }
         r.converted = at;
         at = (at + crate::n32(r.data.len()) + 7) & !7;
     }
@@ -154,7 +164,7 @@ pub fn plan(mut resources: Vec<Resource>) -> Result<Rsrc, String> {
             ));
         }
     }
-    let t = Tree::of(&resources);
+    let t = Tree::of(&resources, &strings);
     let full = |ids: &mut dyn Iterator<Item = &Id>| {
         let (names, numbers): (Vec<&Id>, Vec<&Id>) = ids.partition(|i| matches!(i, Id::Name(_)));
         names.len().max(numbers.len()) > MOST
@@ -166,14 +176,37 @@ pub fn plan(mut resources: Vec<Resource>) -> Result<Rsrc, String> {
     {
         return Err(format!("a resource directory has over {MOST} entries"));
     }
-    let size = t.data_end(&resources);
     let directory_size = t.data_start();
+    let size = directory_size + at;
     Ok(Rsrc {
         resources,
+        strings,
         size,
         directory_size,
-        res_beside_manifest: 0,
+        files_merged: 0,
     })
+}
+
+/// Strings after one another, each once and after its length, in the order
+/// they are first added: as cvtres writes the types and names of the `.res`
+/// files, type before name.
+#[derive(Clone, Debug, Default)]
+struct Strings {
+    all: Vec<Vec<u16>>,
+    /// Where each is, from the first.
+    at: turbonop_hash::Map<Vec<u16>, u32>,
+    /// Their size together.
+    size: u32,
+}
+
+impl Strings {
+    fn add(&mut self, s: &[u16]) {
+        if !self.at.contains_key(s) {
+            self.at.insert(s.to_vec(), self.size);
+            self.all.push(s.to_vec());
+            self.size += 2 + 2 * crate::n32(s.len());
+        }
+    }
 }
 
 /// A type's names, each with the indices of its languages' resources.
@@ -184,14 +217,15 @@ struct Tree {
     /// Per type: its name directories; per name: the indices (into the
     /// sorted resources) of its languages.
     types: Vec<(Id, Names)>,
-    /// Offsets: the directories end here; then data entries, names, data.
+    /// Where each kind ends: the directories, the data entries, the
+    /// strings (then the data).
     directories: u32,
     entries: u32,
     strings: u32,
 }
 
 impl Tree {
-    fn of(resources: &[Resource]) -> Tree {
+    fn of(resources: &[Resource], strings: &Strings) -> Tree {
         let mut types: Vec<(Id, Names)> = Vec::new();
         for (i, r) in resources.iter().enumerate() {
             if types.last().is_none_or(|t| t.0 != r.ty) {
@@ -212,22 +246,11 @@ impl Tree {
             }
         }
         let entries = directories + 16 * crate::n32(resources.len());
-        let mut strings = entries;
-        let mut seen = turbonop_hash::Set::default();
-        for (ty, names) in &types {
-            for id in std::iter::once(ty).chain(names.iter().map(|n| &n.0)) {
-                if let Id::Name(s) = id
-                    && seen.insert(s.clone())
-                {
-                    strings += 2 + 2 * crate::n32(s.len());
-                }
-            }
-        }
         Tree {
             types,
             directories,
             entries,
-            strings,
+            strings: entries + strings.size,
         }
     }
 
@@ -236,15 +259,6 @@ impl Tree {
     fn data_start(&self) -> u32 {
         (self.strings + 15) & !15
     }
-
-    /// The section's size: the data's end, on 8 bytes (as link.exe's).
-    fn data_end(&self, resources: &[Resource]) -> u32 {
-        let mut at = self.data_start();
-        for r in resources {
-            at = ((at + 7) & !7) + crate::n32(r.data.len());
-        }
-        (at + 7) & !7
-    }
 }
 
 impl Rsrc {
@@ -252,13 +266,10 @@ impl Rsrc {
     /// the data was in its object, six hex digits), each with where the
     /// data is in the section and its `.res` file.
     pub fn symbols(&self) -> Vec<(String, u32, u32)> {
-        let mut at = self.directory_size;
         self.resources
             .iter()
             .map(|r| {
-                at = (at + 7) & !7;
-                let here = at;
-                at += crate::n32(r.data.len());
+                let here = self.directory_size + r.converted;
                 (format!("$R{:06X}", r.converted), here, r.source)
             })
             .collect()
@@ -266,36 +277,24 @@ impl Rsrc {
 
     /// Writes the section (at `rva`) into `out`.
     pub fn write(&self, out: &mut [u8], rva: u32) {
-        let t = Tree::of(&self.resources);
+        let t = Tree::of(&self.resources, &self.strings);
         let put32 = |out: &mut [u8], at: u32, v: u32| {
             out[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
         };
         let put16 = |out: &mut [u8], at: u32, v: u16| {
             out[at as usize..at as usize + 2].copy_from_slice(&v.to_le_bytes());
         };
-        // Strings: each distinct name once, length-prefixed.
-        let mut string_at: turbonop_hash::Map<Vec<u16>, u32> = turbonop_hash::Map::default();
-        let mut next_string = t.entries;
-        let mut string = |out: &mut [u8], s: &[u16]| -> u32 {
-            if let Some(&o) = string_at.get(s) {
-                return o;
-            }
-            let o = next_string;
-            put16(out, o, crate::n16(s.len()));
+        let mut at = t.entries;
+        for s in &self.strings.all {
+            put16(out, at, crate::n16(s.len()));
             for (k, &c) in s.iter().enumerate() {
-                put16(out, o + 2 + 2 * crate::n32(k), c);
+                put16(out, at + 2 + 2 * crate::n32(k), c);
             }
-            next_string += 2 + 2 * crate::n32(s.len());
-            string_at.insert(s.to_vec(), o);
-            o
-        };
+            at += 2 + 2 * crate::n32(s.len());
+        }
         // A directory table at `at` with `ids`; returns where each entry's
         // offset field is.
-        let table = |out: &mut [u8],
-                     at: u32,
-                     ids: &[&Id],
-                     string: &mut dyn FnMut(&mut [u8], &[u16]) -> u32|
-         -> Vec<u32> {
+        let table = |out: &mut [u8], at: u32, ids: &[&Id]| -> Vec<u32> {
             let named = ids.iter().filter(|i| matches!(i, Id::Name(_))).count();
             put16(out, at + 12, crate::n16(named));
             put16(out, at + 14, crate::n16(ids.len() - named));
@@ -304,7 +303,7 @@ impl Rsrc {
                 let e = at + 16 + 8 * crate::n32(k);
                 let name = match id {
                     Id::Number(n) => u32::from(*n),
-                    Id::Name(s) => 0x8000_0000 | string(out, s),
+                    Id::Name(s) => 0x8000_0000 | (t.entries + self.strings.at[s]),
                 };
                 put32(out, e, name);
                 fields.push(e + 4);
@@ -314,16 +313,15 @@ impl Rsrc {
         // Breadth first: the types' table, then each type's names' table,
         // then each name's languages' table.
         let ty_ids: Vec<&Id> = t.types.iter().map(|x| &x.0).collect();
-        let type_fields = table(out, 0, &ty_ids, &mut string);
+        let type_fields = table(out, 0, &ty_ids);
         let mut at = 16 + 8 * crate::n32(t.types.len());
         let mut name_tables = Vec::new();
         for ((_, names), field) in t.types.iter().zip(&type_fields) {
             put32(out, *field, 0x8000_0000 | at);
             let ids: Vec<&Id> = names.iter().map(|x| &x.0).collect();
-            name_tables.push((at, table(out, at, &ids, &mut string)));
+            name_tables.push((at, table(out, at, &ids)));
             at += 16 + 8 * crate::n32(names.len());
         }
-        let mut data_at = t.data_start();
         let mut entry = 0u32;
         for ((_, names), (_, fields)) in t.types.iter().zip(&name_tables) {
             for ((_, langs), field) in names.iter().zip(fields) {
@@ -333,18 +331,17 @@ impl Rsrc {
                     .map(|&i| Id::Number(self.resources[i].language))
                     .collect();
                 let refs: Vec<&Id> = lang_ids.iter().collect();
-                let lang_fields = table(out, at, &refs, &mut string);
+                let lang_fields = table(out, at, &refs);
                 at += 16 + 8 * crate::n32(langs.len());
                 for (&i, lf) in langs.iter().zip(&lang_fields) {
                     let r = &self.resources[i];
                     let e = t.directories + 16 * entry;
                     entry += 1;
                     put32(out, *lf, e);
-                    data_at = (data_at + 7) & !7;
+                    let data_at = self.directory_size + r.converted;
                     put32(out, e, rva + data_at);
                     put32(out, e + 4, crate::n32(r.data.len()));
                     out[data_at as usize..data_at as usize + r.data.len()].copy_from_slice(r.data);
-                    data_at += crate::n32(r.data.len());
                 }
             }
         }
@@ -417,7 +414,7 @@ mod tests {
             resource("Z", 1033),
         ])
         .unwrap();
-        let names: Vec<_> = Tree::of(&plan.resources).types[0]
+        let names: Vec<_> = Tree::of(&plan.resources, &plan.strings).types[0]
             .1
             .iter()
             .map(|(n, languages)| (n.clone(), languages.len()))
@@ -437,6 +434,38 @@ mod tests {
             converted: 0,
         };
         assert!(plan(vec![long]).is_err());
+    }
+
+    /// The strings and the data are in the order of the `.res` file, type
+    /// before name; what has no data isn't there, and is nobody's
+    /// duplicate; nothing else there, the directory is empty: as link.exe
+    /// 14.52 writes them.
+    #[test]
+    fn strings_and_data_stay_in_the_files_order() {
+        let resource = |ty: &str, n: &str, data: &'static [u8]| Resource {
+            ty: name(ty),
+            name: name(n),
+            language: 1033,
+            data,
+            source: 0,
+            converted: 0,
+        };
+        let r = plan(vec![
+            resource("T", "Z", b"first"),
+            resource("T", "E", b""),
+            resource("S", "Z", b"second"),
+            resource("T", "A", b"third"),
+            resource("T", "A", b""),
+        ])
+        .unwrap();
+        let mut out = vec![0; r.size as usize];
+        r.write(&mut out, 0x2000);
+        let strings = [1u16, 0x54, 1, 0x5A, 1, 0x53, 1, 0x41].map(u16::to_le_bytes);
+        let at = out.len() - 24 - 16;
+        assert_eq!(out[at..at + 16], *strings.as_flattened());
+        assert_eq!(out[at + 16..], *b"first\0\0\0second\0\0third\0\0\0");
+        let empty = plan(vec![resource("T", "E", b"")]).unwrap();
+        assert_eq!(empty.size, 16);
     }
 
     #[test]

@@ -1332,7 +1332,7 @@ fn recounted(
     if entries.iter().any(|e| {
         matches!(
             e.0,
-            rich::CVTRES_COMP_ID | rich::EXPORT_COMP_ID | rich::RES_BESIDE_MANIFEST_COMP_ID
+            rich::CVTRES_COMP_ID | rich::EXPORT_COMP_ID | rich::MERGED_RES_COMP_ID
         )
     }) || entries.last().map(|e| e.0) != Some(rich::LINKER_COMP_ID)
     {

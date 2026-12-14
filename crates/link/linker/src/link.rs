@@ -95,7 +95,7 @@ pub fn output_path(c: &Config) -> Option<PathBuf> {
 }
 
 /// `/ORDER:@file`'s order: each named function's section (file, section)
-/// and its place in the file. A name nothing defines is LNK4037, one
+/// and its place in the file. A line is a name, a `;` starts a comment. A name nothing defines is LNK4037, one
 /// whose section isn't a COMDAT LNK4065, as link.exe warns (and ignores
 /// them).
 fn function_order(
@@ -118,7 +118,20 @@ fn function_order(
         }
         resolve::FileKind::Import { .. } => false,
     };
-    for name in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    // (A `;` starts a comment, wherever in its line it is.)
+    let names = text
+        .lines()
+        .map(|l| l.split(';').next().unwrap_or(l).trim())
+        .filter(|l| !l.is_empty());
+    for name in names {
+        // (x86's C names without their underscore; C++'s and fastcall's as
+        // they are.)
+        let name = match r.config.machine {
+            Some(crate::config::Machine::X86) if !name.starts_with(['?', '@']) => {
+                format!("_{name}")
+            }
+            _ => name.to_owned(),
+        };
         let place = r.names.get(name.as_bytes()).and_then(|g| {
             let mut g = g;
             for _ in 0..64 {
@@ -640,14 +653,14 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         }
     }
     // The manifest: written beside the image, or one of its resources.
-    let mut res_beside_manifest = 0;
+    let mut res_files = resolved.resources.len();
     let manifest = crate::manifest::make(&resolved.config, &path);
     if manifest.is_ok() {
         (out.files).extend(crate::manifest::side_by_side(&resolved.config, &path));
     }
     match manifest {
         Ok(Some(embedded)) => {
-            res_beside_manifest = crate::n32(resolved.resources.len());
+            res_files += 1;
             all.push(embedded);
         }
         Ok(None) => {}
@@ -656,12 +669,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             return out;
         }
     }
-    let resources = if all.is_empty() {
+    let resources = if res_files == 0 {
         None
     } else {
         match crate::resources::plan(all) {
             Ok(mut r) => {
-                r.res_beside_manifest = res_beside_manifest;
+                r.files_merged = crate::n32(res_files - 1);
                 Some(r)
             }
             Err(m) => {

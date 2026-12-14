@@ -2929,6 +2929,19 @@ impl<'a> Image<'a> {
         (out, problems)
     }
 
+    /// Chunk `i`'s size with the padding after it: up to what follows it in
+    /// its section (its own if nothing does).
+    fn size_with_padding(&self, i: usize) -> u32 {
+        let chunk = &self.l.chunks[i];
+        let rva = |&c: &u32| self.l.chunks[c as usize].rva;
+        let section = self.l.sections.iter().rfind(|s| s.rva <= chunk.rva);
+        let next = section.and_then(|s| {
+            let after = s.chunks.partition_point(|c| rva(c) <= chunk.rva);
+            s.chunks.get(after)
+        });
+        next.map_or(chunk.size, |n| rva(n) - chunk.rva)
+    }
+
     fn headers(&self, out: &mut [u8], entry: Option<u32>) {
         let c: &Config = &self.r.config;
         let machine = c.machine.unwrap_or(Machine::X64);
@@ -3127,12 +3140,7 @@ impl<'a> Image<'a> {
             // Its size up to what follows it in its section, as link.exe
             // gives it; its own if nothing does.
             let e = &self.l.chunks[i];
-            let next = self.l.sections.iter().find_map(|s| {
-                let at = s.chunks.iter().position(|&c| c as usize == i)?;
-                s.chunks.get(at + 1)
-            });
-            let size = next.map_or(e.size, |&n| self.l.chunks[n as usize].rva - e.rva);
-            dirs[0] = (e.rva, size);
+            dirs[0] = (e.rva, self.size_with_padding(i));
         }
         if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {
             dirs[6] = (d.rva, d.size);
@@ -3143,16 +3151,16 @@ impl<'a> Image<'a> {
                 // The DLLs' entries and the null one after them.
                 dirs[1] = (d.rva, d.size + 20);
             }
-            let iats: Vec<_> = self
-                .iat
-                .iter()
-                .map(|&c| self.l.chunks[c as usize])
-                .collect();
+            // (Its size too up to what follows it.)
+            let rva = |&c: &u32| self.l.chunks[c as usize].rva;
             if let (Some(first), Some(last)) = (
-                iats.iter().map(|c| c.rva).min(),
-                iats.iter().map(|c| c.rva + c.size).max(),
+                self.iat.iter().map(rva).min(),
+                self.iat.iter().max_by_key(|&c| rva(c)),
             ) {
-                dirs[12] = (first, last - first);
+                dirs[12] = (
+                    first,
+                    rva(last) + self.size_with_padding(*last as usize) - first,
+                );
             }
         }
         // The delay-load directory: the descriptors and the null one.

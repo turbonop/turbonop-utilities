@@ -280,7 +280,8 @@ lists every COFF group with its address and size) and by experiment:
   unwind data: `.rdata`, `.edata`, `.rdata$voltmd`, `.rdata$zzzdbg`;
   with unwind data: `.rdata`, `.rdata$voltmd`, `.rdata$zzzdbg`, `.xdata`,
   `.edata`).
-- **`/ORDER:@file`:** each line a decorated name; the functions named go
+- **`/ORDER:@file`:** each line a decorated name (x86's C names without
+  their underscore), `;` starting a comment; the functions named go
   first in their group (each group apart: a `.text$mn` function stays in
   `.text$mn`), in the file's order, the rest after them as they were;
   each function's associative sections (its unwind data) move with it.
@@ -799,8 +800,8 @@ lists every COFF group with its address and size) and by experiment:
   no whitespace), as turbonop-link does (LNK1327 if mt.exe fails).
   `/ALLOWISOLATION:NO` changes only the DLL characteristics (0x200). In
   the Rich header an embedded manifest counts as resources (cvtres's
-  entry, before the export object's), and with `.res` files besides,
-  each `.res` counts as 0x00970000 first.
+  entry, before the export object's); of several `.res` files, an
+  embedded manifest one of them, each but one counts as 0x00970000 first.
 - **The map** (`/MAP`, `crates/link/linker/src/map.rs`) is link.exe's,
   line for line, but the time stamp's (link.exe prints its date in local
   time; turbonop-link in UTC). CRLF lines: the output's stem, `Timestamp is`,
@@ -837,8 +838,9 @@ lists every COFF group with its address and size) and by experiment:
   `rgszName`, `rgwOrd`, `szName`, `$N` and the ordinal) come from
   `<out>.exp`; resources' `$R` and where cvtres put the data (six hex
   digits) from their `.res`; each tail merge's unwind data `xdata`. With
-  `/MAPINFO:EXPORTS`, the exports by ordinal (`exported name:` when it
-  differs from the internal name). With `/MAPINFO:PDATA`, the function
+  `/MAPINFO:EXPORTS`, the exports by ordinal, each its symbol (x86's with
+  its underscore) or `Forwarded to x.f`, and `exported name:` when it has
+  one and it is another. With `/MAPINFO:PDATA`, the function
   table's statics too (`$pdata$...`), those whose function was dropped at
   the image's base, against `.pdata`'s section; each where the sorted
   table has its entry. Under `/OPT:NOREF` (`/DEBUG`'s default), every
@@ -1043,6 +1045,11 @@ lists every COFF group with its address and size) and by experiment:
     - Any `.def`, even empty, makes an export table (with no exports, no
       address table: `AddressOfFunctions` 0), import library and export
       object, and the Rich header counts the export object.
+    - The export object's `.drectve` (after a UTF-8 byte order mark, its
+      data to an even length) has the statements but `EXPORTS` as options,
+      in their order: ` /DLL /OUT:x.dll /BASE:0x10000000`, ` /STACK:9,2`,
+      ` /HEAP:4096`, ` /VERSION:3.7`, ` /SECTION:.data,RW` (letters in the
+      alphabet's order); without any, none.
   - The directory's strings, after the DLL's name, go by export in the
     order of their names (`EXPORTAS` aside), each's exported name then
     its forwarder's string; the name pointers are sorted by exported
@@ -1190,7 +1197,10 @@ lists every COFF group with its address and size) and by experiment:
     after the DLL's).
 - **Resources** (`.res` files, cvtres's work): the directory (with its
   strings) is the `.rsrc$01` group, the data `.rsrc$02` from the next 16
-  bytes, each resource's on 8 and the whole to 8; the Rich header has
+  bytes, in the order of the `.res` files (not the directory's), each
+  resource's on 8 and the whole to 8, and the strings in theirs too (type
+  before name, each once). A resource without data is left out; with no
+  other, the section is an empty directory. The Rich header has
   cvtres's entry (0xFF, build 37029, once) before the inputs'.
 - **The headers** have room for exactly the section headers written: no
   `.reloc`'s when there are no base relocations (a minimal image's
@@ -1233,6 +1243,15 @@ lists every COFF group with its address and size) and by experiment:
 
 ## Verification
 
+- **Compared with link.exe:** small programs of our own for x64, x86, and
+  ARM64, each linked some 45 ways (`testdata/turbonop-link/like`:
+  `links.txt` and what link.exe 14.52 made of each; its sources are
+  `tools/turbonop-link/like`). Tests compare turbonop-link's images, import
+  libraries, and maps with those byte for byte on every platform
+  (`apps/turbonop-link/tests/like_link_exe.rs`). CI on Windows also runs the
+  runner's own link.exe beside turbonop-link (`links.py check`), comparing the
+  exit codes, the messages' codes, and the export objects too. An option that
+  changes an image belongs in the list.
 - **Extended tests** (they need Visual Studio, so they live in the private
   repository, `hexcavator-private`'s `turbonop-link/`: this repository's tests
   read nothing outside it): programs compiled with the installed Visual C++

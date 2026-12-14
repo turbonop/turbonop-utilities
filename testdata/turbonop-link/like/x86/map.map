@@ -1,0 +1,143 @@
+ map
+
+ Timestamp is c477a222 (reproducible build file hash)
+
+ Preferred load address is 00400000
+
+ Start         Length     Name                   Class
+ 0001:00000000 0000023aH .text$mn                CODE
+ 0002:00000000 00000010H .idata$5                DATA
+ 0002:00000010 00000000H .gfids$y                DATA
+ 0002:00000010 00000140H .rdata                  DATA
+ 0002:00000150 00000018H .rdata$T                DATA
+ 0002:00000168 00000018H .rdata$voltmd           DATA
+ 0002:00000180 000001bcH .rdata$zzzdbg           DATA
+ 0002:0000033c 00000004H .tls                    DATA
+ 0002:00000340 00000004H .tls$                   DATA
+ 0002:00000344 0000000cH .tls$ZZZ                DATA
+ 0002:00000350 00000098H .edata                  DATA
+ 0002:000003e8 00000014H .idata$2                DATA
+ 0002:000003fc 00000014H .idata$3                DATA
+ 0002:00000410 00000010H .idata$4                DATA
+ 0002:00000420 00000024H .idata$6                DATA
+ 0003:00000000 00000040H .data                   DATA
+ 0003:00000040 000004b8H .bss                    DATA
+ 0004:00000000 00000004H .CRT$XIA                DATA
+ 0004:00000004 00000004H .CRT$XIC                DATA
+ 0004:00000008 00000004H .CRT$XIZ                DATA
+ 0004:0000000c 00000004H .CRT$XLA                DATA
+ 0004:00000010 00000004H .CRT$XLZ                DATA
+
+  Address         Publics by Value              Rva+Base       Lib:Object
+
+ 0000:00000000       ___AbsoluteZero            00000000     <absolute>
+ 0000:00000000       ___arm64x_extra_rfe_table  00000000     <absolute>
+ 0000:00000000       ___arm64x_extra_rfe_table_size 00000000     <absolute>
+ 0000:00000000       ___arm64x_native_entrypoint 00000000     <absolute>
+ 0000:00000000       ___arm64x_redirection_metadata 00000000     <absolute>
+ 0000:00000000       ___arm64x_redirection_metadata_count 00000000     <absolute>
+ 0000:00000000       ___dynamic_value_reloc_table 00000000     <absolute>
+ 0000:00000000       ___enclave_config          00000000     <absolute>
+ 0000:00000000       ___guard_check_icall_a64n_fptr 00000000     <absolute>
+ 0000:00000000       ___guard_eh_cont_count     00000000     <absolute>
+ 0000:00000000       ___guard_eh_cont_table     00000000     <absolute>
+ 0000:00000000       ___guard_fids_count        00000000     <absolute>
+ 0000:00000000       ___guard_fids_table        00000000     <absolute>
+ 0000:00000000       ___guard_iat_count         00000000     <absolute>
+ 0000:00000000       ___guard_iat_table         00000000     <absolute>
+ 0000:00000000       ___guard_longjmp_count     00000000     <absolute>
+ 0000:00000000       ___guard_longjmp_table     00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_delayload_iat 00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_delayload_iat_copy 00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_iat    00000000     <absolute>
+ 0000:00000000       ___hybrid_auxiliary_iat_copy 00000000     <absolute>
+ 0000:00000000       ___hybrid_code_map         00000000     <absolute>
+ 0000:00000000       ___hybrid_code_map_count   00000000     <absolute>
+ 0000:00000000       ___hybrid_image_info_bitfield 00000000     <absolute>
+ 0000:00000000       ___safe_se_handler_count   00000000     <absolute>
+ 0000:00000000       ___safe_se_handler_table   00000000     <absolute>
+ 0000:00000000       ___x64_code_ranges_to_entry_points 00000000     <absolute>
+ 0000:00000000       ___x64_code_ranges_to_entry_points_count 00000000     <absolute>
+ 0000:0000002c       __tls_array                0000002c     <absolute>
+ 0000:00000100       ___guard_flags             00000100     <absolute>
+ 0001:0000000c       ?same_one@@YAHH@Z          0040100c f   main.obj
+ 0001:0000000c       ?same_two@@YAHH@Z          0040100c f   main.obj
+ 0001:00000020       ?area@?$Square@$02@@UBEHXZ 00401020 f i main.obj
+ 0001:00000024       ?area@?$Square@$04@@UBEHXZ 00401024 f i main.obj
+ 0001:00000028       ?sides@Shape@@UBEHXZ       00401028 f i main.obj
+ 0001:0000002c       _entry                     0040102c f   main.obj
+ 0001:00000178       _more                      00401178 f   more.obj
+ 0001:000001eb       _plain                     004011eb f   more.obj
+ 0001:000001f6       _exported_add              004011f6 f   exported.obj
+ 0001:0000020d       _from_library              0040120d f   library:library1.obj
+ 0001:0000021c       _library_next              0040121c f   library:library2.obj
+ 0002:00000000       __imp__host_say            00402000     host:host.dll
+ 0002:00000004       __imp__host_level          00402004     host:host.dll
+ 0002:00000008       __imp__host_add            00402008     host:host.dll
+ 0002:0000000c       \177host_NULL_THUNK_DATA   0040200c     host:host.dll
+ 0002:00000010       ?chosen@@3QBHB             00402010     main.obj
+ 0002:00000020       ??_C@_03OHDNLOHO@one@      00402020     main.obj
+ 0002:00000024       ??_C@_03IJDNBOJF@two@      00402024     main.obj
+ 0002:00000028       ??_C@_05OAGMNDDJ@three@    00402028     main.obj
+ 0002:00000040       ??_7?$Square@$02@@6B@      00402040     main.obj
+ 0002:00000048       ??_7?$Square@$04@@6B@      00402048     main.obj
+ 0002:00000050       ___guard_check_icall_fptr  00402050     support.obj
+ 0002:00000054       ___guard_dispatch_icall_fptr 00402054     support.obj
+ 0002:00000058       __load_config_used         00402058     support.obj
+ 0002:00000150       __tls_used                 00402150     support.obj
+ 0002:00000168       ___volatile_metadata       00402168     <linker-defined>
+ 0002:0000033c       __tls_start                0040233c     support.obj
+ 0002:00000340       ?per_thread@@3HA           00402340     main.obj
+ 0002:00000344       __tls_end                  00402344     support.obj
+ 0002:000003e8       __IMPORT_DESCRIPTOR_host   004023e8     host:host.dll
+ 0002:000003fc       __NULL_IMPORT_DESCRIPTOR   004023fc     host:host.dll
+ 0003:00000000       ?counted@@3HA              00403000     main.obj
+ 0003:00000010       ?half@@3NA                 00403010     more.obj
+ 0003:00000018       _forty                     00403018     more.obj
+ 0003:0000001c       ___security_cookie         0040301c     support.obj
+ 0003:00000020       __fltused                  00403020     support.obj
+ 0003:00000024       _exported_level            00403024     exported.obj
+ 0003:00000028       ?library_data@@3PAHA       00403028     library:library2.obj
+ 0003:00000040       ?cleared@@3PAHA            00403040     main.obj
+ 0003:000004f0       ?calls@?1??shared_count@@YAHH@Z@4HA 004034f0     main.obj
+ 0003:000004f4       __tls_index                004034f4     <common>
+ 0004:00000000       _first_initializer         00404000     main.obj
+ 0004:00000004       _begin_initializer         00404004     main.obj
+ 0004:00000008       _last_initializer          00404008     main.obj
+ 0004:0000000c       _callbacks_start           0040400c     support.obj
+ 0004:00000010       _callbacks_end             00404010     support.obj
+
+ entry point at        0001:0000002c
+
+ Static symbols
+
+ 0001:00000000       ?begin@@YAHXZ              00401000 f   main.obj
+ 0001:000001f3       _nothing                   004011f3 f   support.obj
+ 0002:00000030       ?names@@3QBQBDB            00402030     main.obj
+ 0002:00000350       .edata                     00402350     map.exp
+ 0002:00000378       rgpv                       00402378     map.exp
+ 0002:0000038c       rgszName                   0040238c     map.exp
+ 0002:0000039c       rgwOrd                     0040239c     map.exp
+ 0002:000003a4       szName                     004023a4     map.exp
+ 0002:000003ac       $N00010                    004023ac     map.exp
+ 0002:000003b6       _elsewhere                 004023b6     map.exp
+ 0002:000003c4       $N00011                    004023c4     map.exp
+ 0002:000003d1       $N00012                    004023d1     map.exp
+ 0002:000003e0       $N00013                    004023e0     map.exp
+ 0002:0000043a       .idata$6                   0040243a     host:host.dll
+ 0003:00000004       ?chosen_one@@3R6AHH@ZA     00403004     main.obj
+ 0003:00000008       ?chosen_two@@3R6AHH@ZA     00403008     main.obj
+
+ Exports
+
+  ordinal    name
+
+        9    _plain
+       10    Forwarded to host.host_add
+               exported name: elsewhere
+       11    _exported_add
+               exported name: exported_add
+       12    _exported_level
+               exported name: exported_level
+       13    _forty
+               exported name: other

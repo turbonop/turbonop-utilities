@@ -89,6 +89,23 @@ fn def_names() {
     assert_eq!(codes("LIBRARY a\nNAME b"), [4275]);
 }
 
+/// What a `.def` file says besides its exports is the export object's
+/// directives, in the file's order: as link.exe 14.52 writes them.
+#[test]
+fn def_statements_are_directives() {
+    let directives = |text: &str| def(text).0.directives;
+    assert_eq!(
+        directives(
+            "VERSION 3.07\nHEAPSIZE 0x3000\nSTACKSIZE ,0x2000\nSECTIONS\n .a WRITE READ\n\
+             .b SHARED\nNAME u BASE=0xABC0000\nSTACKSIZE 8,4"
+        ),
+        " /VERSION:3.7 /HEAP:12288 /STACK:,8192 /SECTION:.a,RW /SECTION:.b,S /OUT:u.exe \
+         /BASE:0xabc0000 /STACK:8,4"
+    );
+    assert_eq!(directives("LIBRARY foo\nNAME b"), " /DLL /OUT:foo.dll");
+    assert_eq!(directives("LIBRARY\nEXPORTS\n a"), "");
+}
+
 #[test]
 fn def_sizes_and_versions() {
     assert_eq!(def("STACKSIZE 9,2,3").0.stack, Some((Some(9), Some(2))));

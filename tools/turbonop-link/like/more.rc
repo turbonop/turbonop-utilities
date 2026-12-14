@@ -1,0 +1,8 @@
+// A second file of resources: one without data, and one in the first's type.
+nothing RCDATA
+BEGIN
+END
+another RCDATA
+BEGIN
+    "from the second file"
+END

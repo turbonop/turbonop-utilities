@@ -1,0 +1,14 @@
+; The .def file of the links that give one.
+NAME named.exe
+DESCRIPTION 'nothing reads this'
+STACKSIZE 0x200000,0x2000
+VERSION 3.7
+SECTIONS
+    .rdata READ WRITE
+EXPORTS
+    plain
+    plain_again = plain @5
+    by_number = plain @9 NONAME
+    forty DATA
+    hidden = plain PRIVATE
+    elsewhere = host.host_add

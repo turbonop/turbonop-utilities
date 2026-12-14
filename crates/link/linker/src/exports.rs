@@ -2,6 +2,8 @@
 //! `.def` file's `EXPORTS` ask for; their ordinals; and the export
 //! directory (`.edata`) that lists them.
 
+use std::fmt::Write as _;
+
 use crate::config::{Config, Export};
 use crate::resolve::LinkError;
 
@@ -10,6 +12,9 @@ use crate::resolve::LinkError;
 pub struct DefFile {
     /// `LIBRARY name` or `NAME name`: the name, its directory taken away.
     pub name: Option<String>,
+    /// The name with the extension it is given if it has none (`.dll` for
+    /// `LIBRARY`, `.exe` for `NAME`).
+    pub output: Option<String>,
     /// Whether the statement was `LIBRARY` (a DLL).
     pub library: bool,
     /// `LIBRARY name BASE=n`.
@@ -28,6 +33,10 @@ pub struct DefFile {
     /// `SECTIONS`: each section given attributes, as `/SECTION` gives
     /// them.
     pub sections: Vec<crate::config::SectionAttributes>,
+    /// What the statements but `EXPORTS` ask for, as options, each after a
+    /// space, in their order (` /STACK:65536 /DLL /OUT:x.dll`): the export
+    /// object's directives.
+    pub directives: String,
 }
 
 /// Reads a `.def` file's text (`shown`, its name in messages) as link.exe
@@ -129,7 +138,18 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                             .about_as_given(&at),
                         );
                     }
+                    let mut output = std::path::PathBuf::from(file);
+                    if output.extension().is_none() {
+                        output.set_extension(if def.library { "dll" } else { "exe" });
+                    }
+                    let output = output.to_string_lossy().into_owned();
+                    let dll = if def.library { " /DLL" } else { "" };
+                    let _ = write!(def.directives, "{dll} /OUT:{output}");
                     def.name = Some(file.to_owned());
+                    def.output = Some(output);
+                }
+                if let Some(base) = def.base {
+                    let _ = write!(def.directives, " /BASE:{base:#x}");
                 }
             }
             "EXPORTS" => {
@@ -175,11 +195,16 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     );
                     return (def, messages);
                 }
-                let slot = if head == "STACKSIZE" {
-                    &mut def.stack
+                let (option, slot) = if head == "STACKSIZE" {
+                    ("STACK", &mut def.stack)
                 } else {
-                    &mut def.heap
+                    ("HEAP", &mut def.heap)
                 };
+                let number = |n: Option<u64>| n.map_or(String::new(), |n| n.to_string());
+                let _ = write!(def.directives, " /{option}:{}", number(reserve));
+                if commit.is_some() {
+                    let _ = write!(def.directives, ",{}", number(commit));
+                }
                 if slot.is_none() {
                     *slot = Some((reserve, commit));
                 }
@@ -194,6 +219,7 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     messages.push(syntax(head));
                     return (def, messages);
                 };
+                let _ = write!(def.directives, " /VERSION:{}.{}", v.0, v.1);
                 def.version = Some(v);
             }
             _ => match state {
@@ -402,6 +428,12 @@ fn def_section(def: &mut DefFile, words: &[&str], at: &str) -> Result<(), LinkEr
         && let Ok(a) = crate::config::SectionAttributes::parse(&format!("{},{letters}", words[0]))
     {
         def.sections.push(a);
+        // (Each letter once, in the alphabet's order.)
+        let mut letters: Vec<char> = letters.chars().collect();
+        letters.sort_unstable();
+        letters.dedup();
+        let letters: String = letters.into_iter().collect();
+        let _ = write!(def.directives, " /SECTION:{},{letters}", words[0]);
     }
     Ok(())
 }
@@ -468,16 +500,13 @@ pub fn apply_def(c: &mut Config, def: &DefFile) {
     if def.library {
         c.dll = true;
     }
-    if let Some(n) = &def.name {
-        let mut p = std::path::PathBuf::from(n);
-        if p.extension().is_none() {
-            p.set_extension(if def.library { "dll" } else { "exe" });
-        }
-        c.library_name = Some(p.to_string_lossy().into_owned());
-        let dll = if def.library { " /DLL" } else { "" };
-        c.def_directives = Some(format!("{dll} /OUT:{}", p.display()));
+    if !def.directives.is_empty() {
+        c.def_directives = Some(def.directives.clone());
+    }
+    if let Some(output) = &def.output {
+        c.library_name = Some(output.clone());
         if c.out.is_none() {
-            c.image = Some(p);
+            c.image = Some(output.into());
         }
     }
     if c.base.is_none() {

@@ -5,7 +5,8 @@
 use turbonop_linker::resolve;
 use turbonop_linker::{args, config};
 
-use crate::absolute::{Sym, archive, object};
+use crate::absolute::{Sym, object};
+use crate::common::archive;
 
 /// a.obj refers to `my_tick`, then b.obj to `my_sleep`; the alternate
 /// names are given `my_sleep` first. link.exe 14.52 loads `real_tick`'s

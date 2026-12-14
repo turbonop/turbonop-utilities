@@ -85,7 +85,7 @@ hardest, not what it will conclude.
 - **Full links and patches overlap.** `pdb::build` and `pdb::build_patch`,
   and `layout` and `patch`, may each state the same link.exe rule twice.
 - **The strongest tests aren't automated.** CI runs the unit tests and the
-  98 tests of `rules.rs` (one file of 8,960 lines). lld's tests, the
+  98 tests of `rules.rs` (one file of 8,960 lines; split by subject since). lld's tests, the
   equivalence fuzzer, the comparison with link.exe, and every performance
   measurement are run by hand, some from scripts that exist only on the
   ThreadRipper.
@@ -169,13 +169,13 @@ chrome.dll, 12 pairs gave standard errors of about:
 
 ### The coverage report
 
-A coverage run over the unit tests, `rules.rs`, lld's tests, and the
+A coverage run over the unit tests, the integration tests, lld's tests, and the
 equivalence fuzzer, each separately and together
 (`tools/turbonop-link/coverage.py`, which runs `cargo test`'s). Coverage
 says what is never run. It isn't a target to reach.
 
 On 2026-12-14 the tests ran 81% of the linker's lines, and with the tests
-the report led to, 86% (`relinks.rs`, programs edited and relinked, and the
+the report led to, 86% (`relinked_programs.rs`, programs edited and relinked, and the
 map's). What's left is mostly `/GL`'s (`c2.rs`, `ltcg.rs`: 1,246 of 4,712
 lines missed), which needs Microsoft's back end and which the gates run,
 then `patch.rs` (74% run). lld's tests and the fuzzer aren't counted yet.

@@ -10,7 +10,7 @@ profiles with rustc's own LLVM tools: `--llvm-tools` is the directory with
 llvm-cov and llvm-profdata of the toolchain's `llvm-tools` component (its
 version must be rustc's LLVM's).
 
-`--test` runs only those test binaries (`rules`, `relinks`, `it`, or `lib`,
+`--test` runs only those test binaries (`it`, or `lib`,
 the unit tests): what each covers alone. Files named list their runs of at
 least N lines missed (6); with none named, only the table is printed.
 

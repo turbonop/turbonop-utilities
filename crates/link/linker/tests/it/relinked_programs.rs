@@ -6,12 +6,12 @@
 //! Each scenario runs as a patch and as a relink that checks one
 //! (`check-patch`: the patch must be what the pinned relink writes).
 
-use turbonop_global_alloc as _;
-
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use turbonop_linker::{args, config, link};
+
+use crate::common::{n32, scratch};
 
 /// What a program's object defines.
 #[derive(Clone)]
@@ -104,10 +104,6 @@ fn find<'p>(program: &'p Program, name: &str) -> &'p Item {
         .flatten()
         .find(|i| i.name() == name)
         .unwrap_or_else(|| panic!("{name}: not in the program"))
-}
-
-fn n32(n: usize) -> u32 {
-    u32::try_from(n).unwrap()
 }
 
 fn n16(n: usize) -> u16 {
@@ -524,7 +520,7 @@ fn publics(path: &Path) -> Vec<(String, u16, u32)> {
     parsed.collect()
 }
 
-const CHILD: &str = "link_in_a_process_of_its_own";
+const CHILD: &str = "relinked_programs::link_in_a_process_of_its_own";
 
 /// The link of [`linked`]'s command line, in its process.
 #[test]
@@ -643,16 +639,6 @@ fn scenario(name: &str, first: &Program, steps: &[(&str, Program, Expect)]) {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "turbonop-link-relinks-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
 }
 
 /// A program of two objects, a table of pointers, and a library of two

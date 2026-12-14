@@ -6,7 +6,8 @@
 use turbonop_linker::resolve;
 use turbonop_linker::{args, config};
 
-use crate::absolute::{Sym, archive, object};
+use crate::absolute::{Sym, object};
+use crate::common::archive;
 
 /// The members each link loads, of x\a.lib and y\a.lib (neither referred
 /// to: only `/WHOLEARCHIVE` loads them), as link.exe loads them.

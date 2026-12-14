@@ -50,5 +50,5 @@ own version (the toolchain's `llvm-tools` component, or that component's
 archive from static.rust-lang.org, unpacked anywhere):
 
 ```text
-python -I coverage.py --llvm-tools <dir> --target <dir> [--test relinks] [patch.rs ...]
+python -I coverage.py --llvm-tools <dir> --target <dir> [--test it] [patch.rs ...]
 ```

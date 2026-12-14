@@ -798,9 +798,9 @@ struct Linker {
     /// Whether `/FORCE` let a problem through (LNK4088 once the image is
     /// made): a multiply defined symbol's.
     forced: bool,
-    /// The libraries a member of another machine than the target's came
-    /// from (skipped, as link.exe skips them: LNK4272 once the link's
-    /// errors are said), with the member's machine; in order.
+    /// The libraries not searched, their members being of another machine
+    /// than the target's (LNK4272 once the link's errors are said), with that
+    /// machine; in order.
     wrong_machine: Vec<(u32, turbonop_coff::Machine)>,
     /// `/DISALLOWLIB`'s libraries, each once.
     disallowed: Vec<Disallowed>,
@@ -859,7 +859,8 @@ impl Linker {
     fn add(&mut self, name: String, kind: LoadedKind) {
         // The target machine: `/MACHINE`, or the first file's. A file of
         // another: an object, LNK1112 (fatal); a library's member, skipped
-        // (LNK4272 for its library, at the end), as link.exe does.
+        // without a word, as link.exe does (LNK4272 is said of a library
+        // that isn't searched at all).
         let machine = match &kind {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),
@@ -895,10 +896,7 @@ impl Linker {
                     ),
                 },
                 Some(t) if !t.takes(m) => {
-                    if let Some(lib) = self.loading_from {
-                        if !self.wrong_machine.iter().any(|&(l, _)| l == lib) {
-                            self.wrong_machine.push((lib, m));
-                        }
+                    if self.loading_from.is_some() {
                         self.loading_member = None;
                         return;
                     }

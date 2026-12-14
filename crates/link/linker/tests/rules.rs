@@ -5822,26 +5822,22 @@ fn a_file_of_another_machine() {
         &[Sym("main", 1), Sym("g", 0)],
     );
     std::fs::write(dir.join("main.obj"), main).unwrap();
-    let lines = output_lines(
-        &dir,
-        &[
-            "/NODEFAULTLIB",
-            "/ENTRY:main",
-            "/SUBSYSTEM:CONSOLE",
-            "main.obj",
-            "x86.lib",
-        ],
-    );
     let lib = input(&dir, "x86.lib");
     let out = input(&dir, "out.img");
-    assert_eq!(
-        lines,
-        [
-            "main.obj : error LNK2019: undefined symbol g, used by function main".to_owned(),
-            format!("{lib} : warning LNK4272: a library for x86, in a link for x64"),
-            format!("{out} : fatal error LNK1120: 1 undefined symbols"),
-        ]
-    );
+    let whole = format!("/WHOLEARCHIVE:{lib}");
+    for library in ["x86.lib", &whole] {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        assert_eq!(
+            output_lines(&dir, &[&options[..], &["main.obj", library]].concat()),
+            [
+                "main.obj : error LNK2019: undefined symbol g, used by function main".to_owned(),
+                format!("{lib} : warning LNK4272: a library for x86, in a link for x64"),
+                format!("{out} : fatal error LNK1120: 1 undefined symbols"),
+            ]
+        );
+    }
+    // (Loaded whole, its members are passed over without a word.)
+    assert_eq!(with(&["one.obj", &whole]), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

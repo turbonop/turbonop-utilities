@@ -1182,9 +1182,12 @@ lists every COFF group with its address and size) and by experiment:
 - **The headers** have room for exactly the section headers written: no
   `.reloc`'s when there are no base relocations (a minimal image's
   headers are 0x200 bytes, the Rich header unpadded).
-- **The subsystem** without `/SUBSYSTEM`: the console's if `main` or
-  `wmain` is defined, Windows' if `WinMain` or `wWinMain` is, else a
-  DLL's is Windows' (entry point or not) and an EXE's is LNK1221.
+- **The subsystem** without `/SUBSYSTEM`: the console's if the objects
+  name `main` or `wmain` (defined or not), Windows' if they name `WinMain`
+  or `wWinMain`, else a DLL's is Windows' (entry point or not). An EXE's is
+  then told by the same names once the libraries were searched (their
+  members'), or is LNK1221 (LNK1561 without `/ENTRY`). The entry point is
+  chosen when the subsystem is.
 - **Status:** link.exe's images byte for byte, time stamps aside, for C
   and C++ (exceptions, TLS, iostreams) with the dynamic and the static
   CRT, C with the debug CRT, a DLL with exports (its import library byte

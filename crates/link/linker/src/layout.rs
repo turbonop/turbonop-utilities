@@ -3876,10 +3876,11 @@ fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>
     let mut handlers: Vec<(u32, u32)> = Vec::new();
     let mut seen: turbonop_hash::Set<(u32, u32)> = turbonop_hash::Set::default();
     for (f, object, globals) in objects() {
+        // (Information for the linker: one of ordinary data is only data.)
         for sec in object
             .sections
             .iter()
-            .filter(|s| s.name(object) == b".sxdata")
+            .filter(|s| s.name(object) == b".sxdata" && s.characteristics & scn::LNK_INFO != 0)
         {
             for entry in sec.data(object).as_chunks::<4>().0 {
                 let i = u32::from_le_bytes(*entry) as usize;

@@ -2431,11 +2431,6 @@ same but for the PDB's GUID, age, and name.
     function table leaves out what isn't in an executable section.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
     a provisional size in some layouts (`/FILEALIGN:8192`).
-- **SafeSEH and `.sxdata`:** turbonop-link's SafeSEH table also takes
-  `.sxdata` sections with ordinary data characteristics. link.exe ignores
-  those, and takes only the `.sxdata` with the linker-info
-  characteristics (`IMAGE_SCN_LNK_INFO`). (Found while measuring
-  link.exe, 2026-12-12.)
 - **Not yet, for native x64 images:** delay loading on other machines;
   `/GUARD:XFG`; `/MAPINFO`'s
   other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links

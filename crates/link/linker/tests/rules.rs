@@ -9794,10 +9794,10 @@ fn safeseh_wants_every_object_compatible() {
 #[test]
 fn a_load_configuration_without_the_handlers_is_not_safeseh() {
     let text = [vec![0xC3; 1], vec![0xCC; 0x0F], vec![0xC3; 1]].concat();
-    let object = |handlers: bool, fields: &[(u32, u32, u16)]| {
+    let object = |handlers: Option<u32>, fields: &[(u32, u32, u16)]| {
         // (Symbols: two per section, then _main, _h, the configuration,
         // the linker's two.)
-        let at = if handlers { 6 } else { 4 };
+        let at = if handlers.is_some() { 6 } else { 4 };
         let mut sections = vec![
             code(&text, &[], false),
             Section {
@@ -9808,10 +9808,10 @@ fn a_load_configuration_without_the_handlers_is_not_safeseh() {
                 comdat: None,
             },
         ];
-        if handlers {
+        if let Some(characteristics) = handlers {
             sections.push(Section {
                 name: ".sxdata",
-                characteristics: 0x200,
+                characteristics,
                 data: (at + 1).to_le_bytes().to_vec(),
                 relocations: Vec::new(),
                 comdat: None,
@@ -9829,14 +9829,17 @@ fn a_load_configuration_without_the_handlers_is_not_safeseh() {
         coff_for(0x14C, &sections, &symbols)
     };
     const DIR32: u16 = 6;
+    const LNK_INFO: u32 = 0x200;
     let both = [(0x40, 3, DIR32), (0x44, 4, DIR32)];
     let swapped = [(0x40, 4, DIR32), (0x44, 3, DIR32)];
     for (k, (handlers, fields, right)) in [
-        (true, &both[..], true),
-        (true, &swapped[..], false),
-        (true, &both[..1], false),
-        (true, &[][..], false),
-        (false, &[][..], true),
+        (Some(LNK_INFO), &both[..], true),
+        (Some(LNK_INFO), &swapped[..], false),
+        (Some(LNK_INFO), &both[..1], false),
+        (Some(LNK_INFO), &[][..], false),
+        (None, &[][..], true),
+        // (A section of data named as the handlers' is isn't it.)
+        (Some(0x4000_0040), &[][..], true),
     ]
     .into_iter()
     .enumerate()
@@ -9850,7 +9853,8 @@ fn a_load_configuration_without_the_handlers_is_not_safeseh() {
         let has_table = |image: &[u8]| coff_groups(image).iter().any(|g| g.2 == ".rdata$sxdata");
         let (image, said) = link(&[]);
         assert_eq!(said.contains(&4239), !right, "{k}: {said:?}");
-        assert_eq!(has_table(&image.unwrap()), handlers && right, "{k}");
+        let expected = handlers == Some(LNK_INFO) && right;
+        assert_eq!(has_table(&image.unwrap()), expected, "{k}");
         let (image, _) = link(&["/SAFESEH"]);
         assert_eq!(
             image.map(|_| ()),

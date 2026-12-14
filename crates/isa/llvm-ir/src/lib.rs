@@ -52,7 +52,7 @@
 //! - Real bitcode, the reader against itself (private: everything it
 //!   decodes of the 609 modules in 594 bitcode files clang made of LLVM's
 //!   sources and embedded in testdata's, the same before and after the
-//!   split from turbonop-bitcode; see TODO.md's step 8).
+//!   split from turbonop-bitcode; see #141).
 //! - The unit tests (`src/tests.rs`, CI): names as LLVM writes them, types,
 //!   constants, attribute groups, and metadata records of every kind,
 //!   relative and absolute value IDs, short, truncated, and corrupted

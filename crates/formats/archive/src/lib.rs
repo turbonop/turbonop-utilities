@@ -71,7 +71,7 @@
 //!   Windows SDK's and MSVC 14.52's 1,851 libraries, the clang build's 265
 //!   archives; see docs/turbonop-lib.md) write each back byte for byte and
 //!   compute its index from the members; turbonop-lib's comparisons with the
-//!   tools themselves are in TODO.md's step 7 (private).
+//!   tools themselves are in #140 (private).
 //! - The reader's and writers' parts: the unit tests (`src/tests.rs`,
 //!   `src/coff/tests.rs`, `src/coff/symbols/tests.rs`).
 //! - Damage: the `archive-write` fuzz target (archives read and written

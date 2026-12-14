@@ -85,7 +85,7 @@ impl Linker {
     }
 
     /// `g` is wanted by the command line, if by nothing else.
-    fn want_for_command_line(&mut self, g: u32) {
+    pub(super) fn want_for_command_line(&mut self, g: u32) {
         let global = &mut self.globals[g as usize];
         if global.referenced_by == NONE {
             global.referenced_by = COMMAND_LINE;

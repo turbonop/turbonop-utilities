@@ -11949,6 +11949,60 @@ fn aliases_in_a_circle_are_unresolved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A weak external whose default nothing defines is unresolved besides it; an
+/// `/ALTERNATENAME`'s source is instead of its target, unless something
+/// refers to that too: as link.exe 14.52 says them.
+#[test]
+fn an_alias_of_something_undefined_is_undefined_too() {
+    let dir = scratch("undefined-aliases");
+    let mut weak = weak_alias(3);
+    // (`target` undefined: its value and section 0.)
+    let symbols_at = usize::try_from(u32_at(&weak, 8)).unwrap();
+    weak[symbols_at + 18 + 8..][..6].fill(0);
+    write_all(
+        &dir,
+        &[
+            ("weak.obj", weak),
+            ("to_a.obj", taking(&["a"])),
+            ("to_both.obj", taking(&["b", "a"])),
+        ],
+    );
+    // Each unresolved symbol's code and name.
+    let unresolved = |words: &[&str]| -> Vec<(String, String)> {
+        let common = ["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE"];
+        output_lines(&dir, &[&common[..], words].concat())
+            .iter()
+            .filter_map(|line| {
+                let (before, symbol) = line.split_once("undefined symbol ")?;
+                let code = before.split("LNK").nth(1)?.get(..4)?;
+                Some((code.to_owned(), symbol.split(',').next()?.to_owned()))
+            })
+            .collect()
+    };
+    let expected = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
+        (lines
+            .iter()
+            .map(|(c, s)| ((*c).to_owned(), (*s).to_owned())))
+        .collect()
+    };
+    for force in [&[][..], &["/FORCE"]] {
+        let of = |words: &[&str]| unresolved(&[words, force].concat());
+        assert_eq!(
+            of(&["weak.obj", "/ENTRY:main"]),
+            expected(&[("2001", "target"), ("2019", "alias")])
+        );
+        assert_eq!(
+            of(&["to_a.obj", "/ENTRY:start", "/ALTERNATENAME:a=b"]),
+            expected(&[("2019", "a")])
+        );
+        assert_eq!(
+            of(&["to_both.obj", "/ENTRY:start", "/ALTERNATENAME:a=b"]),
+            expected(&[("2019", "b"), ("2019", "a")])
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One object named twice, once as it is and once as `/LIBPATH` finds it.
 #[test]
 fn an_object_found_twice_is_taken_once() {
@@ -12046,6 +12100,68 @@ fn the_entry_point_is_link_exes() {
     // A DLL of these needs none.
     assert_eq!(ends(&["/SUBSYSTEM:NATIVE", "/DLL"]).0, []);
     assert_eq!(ends(&["/SUBSYSTEM:BOOT_APPLICATION", "/DLL"]).0, []);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What only refers to `main` and its like says the subsystem and the entry
+/// point too, as link.exe 14.52 has it, and, if the objects name none, what
+/// the libraries' members do.
+#[test]
+fn the_entry_point_is_told_by_the_names_alone() {
+    let dir = scratch("entry-point-names");
+    let wmain_and_x = || {
+        let names = [Sym("wmain", 1), Sym("x", 1)];
+        archive(&[("wmain.obj", object(&[0xC3], &[], &names), &["wmain", "x"])])
+    };
+    write_all(
+        &dir,
+        &[
+            ("main.obj", defining("main")),
+            ("main_crt.obj", defining("mainCRTStartup")),
+            ("wmain_crt.obj", defining("wmainCRTStartup")),
+            ("to_wmain.obj", taking(&["wmain"])),
+            ("to_WinMain.obj", taking(&["WinMain"])),
+            ("to_x.obj", taking(&["x"])),
+            ("wmain.lib", wmain_and_x()),
+        ],
+    );
+    let link = |words: &[&str]| {
+        let (codes, image) = said(&dir, &[&["/NODEFAULTLIB"], words].concat());
+        let subsystem = image.map(|d| u16_at(&d, optional_header(&d) + 68));
+        (codes, subsystem)
+    };
+    let ends = |codes: &[u32]| (codes.to_vec(), None);
+    // (Both: `wmain` itself, and the `wmainCRTStartup` wanted for it.)
+    assert_eq!(link(&["to_wmain.obj"]), ends(&[2019, 2001, 1120]));
+    assert_eq!(
+        link(&["main.obj", "main_crt.obj", "to_WinMain.obj"]),
+        ends(&[4031, 2019, 1120])
+    );
+    // (Given an entry point as well.)
+    assert_eq!(
+        link(&["main.obj", "to_WinMain.obj", "/ENTRY:main"]),
+        ends(&[4031, 2019, 1120])
+    );
+    // (Named by a member loaded for something else; not one left out.)
+    let crts = ["to_x.obj", "main_crt.obj", "wmain_crt.obj"];
+    let (codes, image) = said(&dir, &[&["/NODEFAULTLIB", "wmain.lib"], &crts[..]].concat());
+    let image = image.expect("links");
+    let entry = u32_at(&image, optional_header(&image) + 16);
+    let code = text_rva(&image);
+    assert_eq!(codes, []);
+    // (`to_x.obj`'s code (8 bytes), then the two entry points', aligned.)
+    assert_eq!(entry - code, 0x20);
+    assert_eq!(
+        link(&["main_crt.obj", "wmain_crt.obj", "wmain.lib"]),
+        ends(&[1561])
+    );
+    // (Never a DLL's: Windows, if its own objects name none.)
+    assert_eq!(
+        link(&["to_x.obj", "wmain.lib", "/DLL", "/NOENTRY"]),
+        (vec![], Some(2))
+    );
+    // (The exports the command line asks for end the link first.)
+    assert_eq!(link(&["main_crt.obj", "/EXPORT:none"]), ends(&[2001, 1120]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -903,6 +903,10 @@ pub fn layout(
                 } else {
                     output_name(b".data", &merges)
                 }
+            } else if name.starts_with(b".idata$") && chars & scn::MEM_WRITE == 0 {
+                // (An object's, read-only: not the imports' section, which
+                // link.exe makes writable, so not placed as that is.)
+                b".idata".to_vec()
             } else if let Some(directory) = &plan.import_directory
                 && name.starts_with(b".idata$")
                 && name != b".idata$5"
@@ -1568,10 +1572,14 @@ pub fn layout(
         // apart, as the incremental layout keeps them, they take the null
         // import descriptor's, as the import libraries' own tables have
         // them: with other characteristics its `.idata$3` would be a section
-        // of its own, and the directory would have no null entry after it.)
+        // of its own, and the directory would have no null entry after it.
+        // Otherwise they're writable while the link puts its sections
+        // together, as link.exe has them, so that objects' writable
+        // `.idata$` sections join them, as rustc's raw-dylib null
+        // descriptors do.)
         let data = match null_descriptor {
             Some((_, chars)) if config.turbonop.incremental => chars,
-            _ => scn::CNT_INITIALIZED_DATA | scn::MEM_READ,
+            _ => IMPORTS,
         };
         // (In the incremental layout, null slots after each DLL's entries:
         // room for the imports a patch adds; the loader stops at the first
@@ -1611,12 +1619,11 @@ pub fn layout(
             },
             &mut chunks,
         );
-        // (With its object's characteristics: in one group with the other
-        // objects' .idata$3, put in its object's place below.)
-        let apart = output_name(b".idata$2", &merges) == b".idata";
+        // (In one group with the other objects' .idata$3, put in its
+        // object's place below.)
         add(
             b".idata$3",
-            null_descriptor.map_or(data, |(_, chars)| if apart { data } else { chars }),
+            data,
             Chunk {
                 kind: ChunkKind::NullImportDescriptor,
                 align: piece_align(b".idata$3"),
@@ -2278,46 +2285,55 @@ pub fn layout(
     // data; within those,
     // the sections link.exe makes first (in `ORDER`'s order), then as the
     // link met them, then those the merges made.
-    let rank =
-        |name: &[u8], own: Option<u32>, chars: u32| -> (u32, u32, usize, (usize, usize), usize) {
-            let fixed = ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
-            let first = match made_rank.get(name) {
-                Some(&i) if !seen_name.contains_key(name) => (usize::MAX / 2, i),
-                _ => seen_name
-                    .get(name)
-                    .or_else(|| seen_merged.get(name))
-                    .copied()
-                    .unwrap_or((usize::MAX, 0)),
-            };
-            let first_own = own
-                .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
-                .unwrap_or(usize::MAX);
-            let order = if discardable(name, chars) {
-                3
-            } else if name == b".rsrc" {
-                2
-            } else if kept_in_memory(name) {
-                0
-            } else {
-                1
-            };
-            let kind = if chars & scn::CNT_CODE != 0 {
-                0
-            } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
-                1
-            } else {
-                2
-            };
-            (order, kind, fixed, first, first_own)
+    let rank = |name: &[u8],
+                own: Option<u32>,
+                chars: u32|
+     -> (u32, u32, usize, (usize, usize), (bool, usize)) {
+        let fixed = ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
+        let first = match made_rank.get(name) {
+            Some(&i) if !seen_name.contains_key(name) => (usize::MAX / 2, i),
+            _ => seen_name
+                .get(name)
+                .or_else(|| seen_merged.get(name))
+                .copied()
+                .unwrap_or((usize::MAX, 0)),
         };
+        // (The imports' own section before an object's read-only one.)
+        let imports = name == b".idata" && own == Some(IMPORTS);
+        let first_own = own
+            .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
+            .unwrap_or(usize::MAX);
+        let first_own = (!imports, first_own);
+        let order = if discardable(name, chars) {
+            3
+        } else if name == b".rsrc" {
+            2
+        } else if kept_in_memory(name) {
+            0
+        } else {
+            1
+        };
+        let kind = if chars & scn::CNT_CODE != 0 {
+            0
+        } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
+            1
+        } else {
+            2
+        };
+        (order, kind, fixed, first, first_own)
+    };
     out_names.sort_by_key(|(n, k, c)| rank(n, *k, *c));
     let sections_keys: Vec<(Vec<u8>, Option<u32>)> =
         out_names.iter().map(|(n, k, _)| (n.clone(), *k)).collect();
     let mut sections: Vec<OutputSection> = out_names
         .into_iter()
         .map(|(name, _, characteristics)| OutputSection {
+            characteristics: if name == b".idata" && !config.turbonop.incremental {
+                characteristics & !scn::MEM_WRITE
+            } else {
+                characteristics
+            },
             name,
-            characteristics,
             chunks: Vec::new(),
             rva: 0,
             virtual_size: 0,
@@ -3144,6 +3160,10 @@ const UNINITIALIZED_ROOM: u32 = 16;
 /// The null slots after each DLL's import lookup and address entries in
 /// the incremental layout: imports a patch may add to the DLL.
 const IMPORT_ROOM: usize = 16;
+
+/// The attributes of the import tables while the link puts its sections
+/// together. (In a section of their own, its header says read-only.)
+const IMPORTS: u32 = scn::CNT_INITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE;
 
 /// The room after the import names in the incremental layout, in bytes:
 /// added imports' hint/name entries.

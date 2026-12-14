@@ -5697,6 +5697,87 @@ fn raw_dylib_null_descriptors_are_in_load_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An object's own `.idata$` section joins the import tables if it is
+/// writable (rustc's raw-dylib null descriptors), wherever they are: with
+/// `.rdata` merged into code, in the one `.idata`, which the header calls
+/// read-only. A read-only one is a `.idata` of its own, after theirs, and
+/// isn't placed in `.rdata` as they are. (link.exe 14.52's, the same.)
+#[test]
+fn objects_idata_joins_the_imports_if_writable() {
+    let dir = scratch("own-idata");
+    std::fs::write(dir.join("a.obj"), object(&[0xC3], &[], &[Sym("A0", 1)])).unwrap();
+    run_as(
+        &dir,
+        &["/NODEFAULTLIB", "/NOENTRY", "/DLL", "/EXPORT:A0", "a.obj"],
+        "a.dll",
+    )
+    .expect("the DLL links");
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4)],
+        &[Sym("main", 1), Sym("__imp_A0", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    for (name, characteristics) in [("w.obj", 0xC030_0040), ("r.obj", 0x4030_0040)] {
+        let own = Section {
+            name: ".idata$7",
+            characteristics,
+            data: vec![0x11; 20],
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        std::fs::write(dir.join(name), coff(&[own], &[Symbol("own", 0, 1, 0, 2)])).unwrap();
+    }
+    const MERGED: &str = "/MERGE:.rdata=.text";
+    // (Whether each `.idata` of the image is the object's alone.)
+    for (name, options, found) in [
+        ("w.obj", &[][..], &[][..]),
+        ("w.obj", &[MERGED][..], &[false][..]),
+        ("r.obj", &[][..], &[true][..]),
+        ("r.obj", &[MERGED][..], &[false, true][..]),
+    ] {
+        let base = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/OPT:NOREF",
+            name,
+            "main.obj",
+            "a.lib",
+        ];
+        let image = run(&dir, &[options, &base[..]].concat()).expect("links");
+        let headers = optional_header(&image) + 240;
+        let idata: Vec<(bool, u32)> = sections(&image)
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.0 == ".idata")
+            .map(|(i, s)| (s.1 == 20, u32_at(&image, headers + 40 * i + 36)))
+            .collect();
+        let want: Vec<(bool, u32)> = found.iter().map(|&alone| (alone, 0x4000_0040)).collect();
+        assert_eq!(idata, want, "{name} {options:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/NOIMPLIB` and `/IMPLIB`: the later holds.
+#[test]
+fn an_import_library_named_after_noimplib_is_written() {
+    let dir = scratch("implib-after");
+    std::fs::write(dir.join("a.obj"), object(&[0xC3], &[], &[Sym("A0", 1)])).unwrap();
+    let library = dir.join("q.lib");
+    let named = format!("/IMPLIB:{}", library.display());
+    for (options, written) in [
+        (["/NOIMPLIB", &named], true),
+        ([&named, "/NOIMPLIB"], false),
+    ] {
+        let base = ["/NODEFAULTLIB", "/NOENTRY", "/DLL", "/EXPORT:A0", "a.obj"];
+        run(&dir, &[&base[..], &options].concat()).expect("links");
+        assert_eq!(library.exists(), written, "{options:?}");
+        let _ = std::fs::remove_file(&library);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An object of another machine than the target's, as link.exe 14.52 says
 /// it: `/MACHINE`'s, or the first file's; LNK1112 (fatal: the link goes no
 /// further), about the object as the command line names it. A library

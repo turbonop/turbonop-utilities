@@ -2606,7 +2606,11 @@ pub(crate) fn apply(
             }
         }
         "def" => c.def = need(d).map(PathBuf::from),
-        "implib" => c.implib = need(d).map(PathBuf::from),
+        // (After /NOIMPLIB, it asks for the library again.)
+        "implib" => {
+            c.implib = need(d).map(PathBuf::from);
+            c.no_implib = false;
+        }
         "noimplib" => c.no_implib = true,
         "noexp" => c.no_exp = true,
         "opt" => {

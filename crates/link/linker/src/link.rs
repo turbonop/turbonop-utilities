@@ -348,6 +348,10 @@ fn patched(
             crate::tell(&format!(
                 "turbonop-link: incremental patch: not done: {why}"
             ));
+            // (Neither link's: gone, if the full link doesn't write them.)
+            if matches!(why, crate::patch::NotPatched::Failed(_)) {
+                out.files.extend([path.to_owned(), pdb]);
+            }
             false
         }
     }

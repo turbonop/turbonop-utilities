@@ -204,8 +204,7 @@ impl Section {
         .unwrap_or_default()
     }
 
-    /// Its alignment in bytes (1 if none is given; a COMDAT or data
-    /// section without one is aligned to 16, as link.exe does).
+    /// Its alignment in bytes (16 if none is given, as link.exe's).
     pub fn alignment(&self) -> u32 {
         match (self.characteristics & scn::ALIGN_MASK) >> 20 {
             0 => 16,
@@ -343,6 +342,40 @@ pub struct Object {
     /// The largest of its sections' alignments (1 without any), for
     /// LNK1164.
     pub largest_alignment: u32,
+}
+
+/// An object's external symbols by the section that defines them.
+pub struct DefinedSymbols {
+    /// Each one's section, its index, and its offset in the section: sorted.
+    symbols: Vec<(u32, u32, u32)>,
+}
+
+impl DefinedSymbols {
+    pub fn of(object: &Object) -> DefinedSymbols {
+        let symbols = (0u32..).zip(&object.symbols);
+        let mut symbols: Vec<(u32, u32, u32)> = symbols
+            .filter_map(|(i, sym)| match sym.kind {
+                SymbolKind::Defined { section, value } => Some((section, i, value)),
+                _ => None,
+            })
+            .collect();
+        symbols.sort_unstable();
+        DefinedSymbols { symbols }
+    }
+
+    /// Those that `object` (its object) defines in `section` (by index), in
+    /// order, each with its offset in it.
+    pub fn in_section<'a>(
+        &'a self,
+        object: &'a Object,
+        section: usize,
+    ) -> impl Iterator<Item = (&'a Symbol, u32)> {
+        let from = self.symbols.partition_point(|s| (s.0 as usize) < section);
+        self.symbols[from..]
+            .iter()
+            .take_while(move |s| s.0 as usize == section)
+            .map(|&(_, i, value)| (&object.symbols[i as usize], value))
+    }
 }
 
 /// A section's characteristics with what it contains: initialized data, if

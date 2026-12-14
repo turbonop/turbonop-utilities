@@ -3268,6 +3268,15 @@ impl SymbolTable {
         })
     }
 
+    /// Where in the table the kinds are of the globals whose names'
+    /// [`stable_id`]s are `gone`: for [`write_gone`].
+    pub fn gone_entries<'a>(&self, gone: impl IntoIterator<Item = &'a Id>) -> Vec<usize> {
+        gone.into_iter()
+            .filter_map(|&name| self.index_of_key(name))
+            .map(|i| SYMS_HEAD + SYMS_ENTRY * i + 24)
+            .collect()
+    }
+
     /// Where in its file the entries of the globals named `moved` are, and
     /// their new addresses (each one's RVA): for [`write_moved`].
     pub fn moved_entries(&self, moved: &[(&[u8], u32)]) -> Vec<(usize, u32)> {
@@ -3342,21 +3351,12 @@ pub fn aliases_of(side: &Side, of: &turbonop_hash::Set<Id>) -> Option<Vec<(Id, V
     Some(found)
 }
 
-/// Marks the globals whose names' [`stable_id`]s are `gone` as no longer in
-/// the image (their entries' kinds: none), in the symbol table at `path`
-/// (`table`, open), in place.
-pub fn write_gone(side: &Side, table: SymbolTable, gone: &[Id]) -> std::io::Result<()> {
-    let at: Vec<usize> = gone
-        .iter()
-        .filter_map(|&k| table.index_of_key(k))
-        .map(|i| SYMS_HEAD + SYMS_ENTRY * i + 24)
-        .collect();
-    drop(table);
-    if at.is_empty() {
-        return Ok(());
-    }
-    for a in at {
-        side.write_at(a as u64, &[0])?;
+/// Marks the globals at `entries` (see [`SymbolTable::gone_entries`]) as no
+/// longer in the image (their entries' kinds: none), in the symbol table at
+/// `path`, in place.
+pub fn write_gone(side: &Side, entries: &[usize]) -> std::io::Result<()> {
+    for &at in entries {
+        side.write_at(at as u64, &[0])?;
     }
     Ok(())
 }
@@ -5363,7 +5363,9 @@ mod tests {
         drop(t);
         assert!(add_syms(&crate::ilk::write_side(&path), &[(b"g", 1)]).is_err());
         let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
-        write_gone(&crate::ilk::write_side(&path), t, &[stable_id(&[b"g"])]).unwrap();
+        let gone = t.gone_entries(&[stable_id(&[b"g"])]);
+        drop(t);
+        write_gone(&crate::ilk::write_side(&path), &gone).unwrap();
         let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
         assert_eq!(t.place(b"g").map(|p| p.target), Some(Target::None));
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));

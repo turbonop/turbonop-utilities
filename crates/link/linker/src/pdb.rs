@@ -5083,12 +5083,11 @@ pub fn build_patch(
     }
     // (Removed sections' contributions left out.)
     if !patcher.removed.is_empty() {
+        let removed: turbonop_hash::Set<u32> =
+            patcher.removed.iter().map(|(_, place)| place.rva).collect();
         contribs.retain(|c| {
             !(fresh.contains_key(&usize::from(c.module))
-                && patcher
-                    .removed
-                    .iter()
-                    .any(|r| r.0 == section_rva(c.section) + c.offset))
+                && removed.contains(&(section_rva(c.section) + c.offset)))
         });
     }
     for &(rva, size, characteristics, module, data_crc) in &added_contribs {

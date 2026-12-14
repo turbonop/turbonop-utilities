@@ -2300,8 +2300,7 @@ same but for the PDB's GUID, age, and name.
   - A `.def`'s syntax error's wording: link.exe's `k.def(3) : fatal error
     LNK1118: syntax error in '1.0' statement`, turbonop-link's names the
     file only, with its own words (all machines).
-  - The PDB: the same gaps as x64's (import libraries' modules, thunks'
-    contributions' characteristics, IPI's `LF_UDT_MOD_SRC_LINE`, named
+  - The PDB: the same gaps as x64's (IPI's `LF_UDT_MOD_SRC_LINE`, named
     streams), and the new FPO's string offsets follow turbonop-link's
     `/names` order (logically the same).
   - `/TURBONOP:incremental` for x86 (x64's only); modules' frame data
@@ -2390,34 +2389,14 @@ same but for the PDB's GUID, age, and name.
     (`VirtualUnlock` of unlocked pages drops them; re-touching them costs
     soft faults). Tried and not kept: packed record offsets (see
     docs/turbonop-link-speed.md).
-- **The PDB's modules and contributions, what's left after module merging**
-  (measured 2026-12-09 on a C link and a Rust one, procupine, rustc's
-  link line replayed):
-  - **`Import:` modules, one per DLL and library.** link.exe makes one
-    per (DLL, import library): `Import:ntdll.dll` twice, for an rlib's
-    import library and the SDK's. It lists each import with
-    `S_OBJNAME` and `S_COMPILE3`, and `S_THUNK32` and `S_END` only if it
-    has a thunk. Rust's imports through `__imp_` have none, so
-    turbonop-link writes those modules no stream. turbonop-link makes
-    one `Import:` module per DLL and lists only the imports with thunks
-    (Rust: 5 `Import:` modules fewer than link.exe's 136 modules).
-  - **The linker's pieces' characteristics.** link.exe gives what it
-    makes an input section's characteristics: the debug directory's and
-    the CodeView record's `0x40300040`, common data `0xC0401080`.
-    turbonop-link gives the output section's. link.exe also lists no
-    contribution for `.reloc`, nor any for `.pdata`; turbonop-link lists
-    `.pdata`'s input sections and `* Linker *`'s `.reloc`.
-  - The C link's modules now match link.exe's (47, the same names and
-    objects, in its order). The Rust link is 131 to 136 for the reasons
-    above.
 - **`/DEBUGTYPE:PDATA` in a patch relink:** the patch would remake the
   PDB's copies of the function table and unwind data (a relink now links
   in full). Also `/DEBUGTYPE:FIXUP`'s order of objects, if anything
   needs link.exe's.
 - **Odd images, the rest** (measured 2026-12-13, x64):
   - Every import of a `/DELAYLOAD` DLL discarded by `/OPT:REF`: link.exe
-    keeps its empty `.didat` groups, makes a `.reloc` section, and drops
-    the helper; turbonop-link keeps the helper and none of the groups.
+    makes a `.reloc` section with one empty block, and its `coffgrp` debug
+    data is 4 bytes longer; turbonop-link does neither.
   - On purpose: `/DELAYLOAD` of two DLLs whose names differ only in case
     (`foo.dll`, `FOO.dll`) is one descriptor in link.exe's, whose name
     table has only the first one's imports; two, with all of them, in

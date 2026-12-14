@@ -5807,6 +5807,54 @@ fn raw_dylib_null_descriptors_are_in_load_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A DLL's name's contribution in the PDB is as long as its import
+/// descriptor's object has it: rustc's import libraries don't pad one to an
+/// even size, as lib.exe's do (link.exe 14.52's, the same).
+#[test]
+fn a_dlls_names_contribution_is_its_objects() {
+    let dir = scratch("dll-name-size");
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4)],
+        &[Sym("main", 1), Sym("__imp_f", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    for name in [&b"xx.dll\0"[..], b"xx.dll\0\0"] {
+        let idata = |name, characteristics, data: &[u8]| Section {
+            name,
+            characteristics,
+            data: data.to_vec(),
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        let descriptor = coff(
+            &[
+                idata(".idata$2", 0xC030_0040, &[0; 20]),
+                idata(".idata$6", 0xC020_0040, name),
+            ],
+            &[Symbol("__IMPORT_DESCRIPTOR_xx", 0, 1, 0, 2)],
+        );
+        let library = archive(&[
+            ("xx.dll", descriptor, &["__IMPORT_DESCRIPTOR_xx"]),
+            ("xx.dll", import("xx.dll", "f", 0), &["f", "__imp_f"]),
+        ]);
+        write_aged(&dir.join("xx.lib"), &library);
+        assert!(!patched_apart(&dir, &debug_link(&["main.obj", "xx.lib"])));
+        let data = std::fs::read(dir.join("out.pdb")).unwrap();
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let dbi = pdb.dbi().unwrap();
+        let named = |c: &&turbonop_pdb::dbi::SectionContrib| c.characteristics.get() == 0xC020_0040;
+        let contributions = dbi.section_contribs().unwrap();
+        let sizes: Vec<i32> = contributions
+            .iter()
+            .filter(named)
+            .map(|c| c.size.get())
+            .collect();
+        assert_eq!(sizes, [i32::try_from(name.len()).unwrap()]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An object's own `.idata$` section joins the import tables if it is
 /// writable (rustc's raw-dylib null descriptors), wherever they are: with
 /// `.rdata` merged into code, in the one `.idata`, which the header calls
@@ -13648,8 +13696,8 @@ fn an_image_without_unwind_data_has_empty_copies() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An `Import:` module's thunks: by their symbols' decorated names, the
-/// last first, each named as undecorated; the module's first contribution
+/// An `Import:` module's thunks: as their library's members, the last
+/// first, each named as undecorated; the module's first contribution
 /// is its first thunk's, and a module without code has none.
 #[test]
 fn import_thunks_are_in_link_exes_order() {
@@ -13675,11 +13723,12 @@ fn import_thunks_are_in_link_exes_order() {
     std::fs::write(dir.join("main.obj"), main).unwrap();
     let data = [x86_data(&[1, 2, 3, 4], 4, &[])];
     std::fs::write(dir.join("data.obj"), coff(&data, &[])).unwrap();
-    let mut words = debug_link(&["/OPT:NOREF", "main.obj", "data.obj"]);
-    for (k, file) in ["0.obj", "1.obj", "2.obj"].into_iter().enumerate() {
-        std::fs::write(dir.join(file), import("x.dll", names[k], 0)).unwrap();
-        words.push(file);
-    }
+    let library = archive(&[2, 0, 1].map(|k: usize| {
+        let defines = std::slice::from_ref(&names[k]);
+        ("x.dll", import("x.dll", names[k], 0), defines)
+    }));
+    std::fs::write(dir.join("x.lib"), library).unwrap();
+    let words = debug_link(&["/OPT:NOREF", "main.obj", "data.obj", "x.lib"]);
     run(&dir, &words).expect("links");
     let data = std::fs::read(dir.join("out.pdb")).unwrap();
     let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
@@ -13698,7 +13747,7 @@ fn import_thunks_are_in_link_exes_order() {
         })
         .collect();
     let in_order: Vec<&[u8]> = thunks.iter().map(|t| &t.0[..]).collect();
-    assert_eq!(in_order, [&b"c"[..], b"b", b"N::get"]);
+    assert_eq!(in_order, [&b"N::get"[..], b"b", b"c"]);
     let first = &imports.header.section_contrib;
     assert_eq!(first.section.get(), 1);
     assert_eq!(u32::try_from(first.offset.get()).unwrap(), thunks[0].1);
@@ -13778,6 +13827,22 @@ fn a_dlls_imports_are_their_librarys_modules() {
     let full = [module("b.lib", 1, &[]), module("a.lib", 2, &["f"])];
     assert_eq!(modules(), full);
 
+    // (A library an object asks for is searched after the command line's,
+    // and its module is after theirs.)
+    let directive = Section {
+        name: ".drectve",
+        characteristics: 0x0010_0A00,
+        data: b" /DEFAULTLIB:a.lib ".to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    std::fs::write(dir.join("asks.obj"), coff(&[directive], &[])).unwrap();
+    let here = format!("/LIBPATH:{}", dir.display());
+    let words = debug_link(&["/OPT:REF", &here, "asks.obj", "main.obj", "b.lib"]);
+    assert_eq!(words[0], "/NODEFAULTLIB");
+    assert!(!patched_apart(&dir, &words[1..]));
+    assert_eq!(modules(), full);
+
     let words = incremental_link(&["main.obj", "b.lib", "a.lib"]);
     for (calls, patched, expected) in [
         (
@@ -13806,6 +13871,164 @@ fn a_dlls_imports_are_their_librarys_modules() {
         assert_eq!(modules(), expected, "{calls:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A delay-loaded DLL's imports are `Import:` modules as others are (link.exe
+/// 14.52): each import's code and table entries its library's module's; the
+/// DLL's own pieces the first import's that loaded, though `/OPT:REF`
+/// discards it (then the tail merge comes before the first import kept). x64
+/// has an import's own thunk before its `__imp_load_`, x86 after it. The
+/// helper is in the image only while a delay-loaded import is, and a guarded
+/// function only x64's.
+#[test]
+fn a_delay_loaded_dlls_pieces_are_its_first_imports_modules() {
+    for x86 in [false, true] {
+        let dir = scratch(if x86 {
+            "delay-modules-x86"
+        } else {
+            "delay-modules"
+        });
+        let machine = if x86 { 0x14C } else { 0x8664 };
+        let (call, through) = if x86 { (0x14, 6) } else { (4, 4) };
+        let [main, dead, f, imp_f, g, imp_g, h, imp_h, helper] = if x86 {
+            [
+                "_main",
+                "_dead",
+                "_f",
+                "__imp__f",
+                "_g",
+                "__imp__g",
+                "_h",
+                "__imp__h",
+                "___delayLoadHelper2@8",
+            ]
+        } else {
+            [
+                "main",
+                "dead",
+                "f",
+                "__imp_f",
+                "g",
+                "__imp_g",
+                "h",
+                "__imp_h",
+                "__delayLoadHelper2",
+            ]
+        };
+        // (`dead`, which nothing calls, loads f; the helper is a COMDAT.)
+        let made = [
+            code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 6, through)], true),
+            code(&[0x0F, 0x0B, 0xC3], &[], true),
+        ];
+        let symbols = [
+            Symbol(dead, 0, 1, 0x20, 2),
+            Symbol(helper, 0, 2, 0x20, 2),
+            Symbol(imp_f, 0, 0, 0, 2),
+        ];
+        let object = coff_for(machine, &made, &symbols);
+        std::fs::write(dir.join("dead.obj"), object).unwrap();
+        // (main calls g itself, and h through its pointer.)
+        let calls = [0xE8, 0, 0, 0, 0, 0xFF, 0x15, 0, 0, 0, 0, 0xC3];
+        let calls = code(&calls, &[(1, 3, call), (7, 4, through)], false);
+        let symbols = [
+            Symbol(main, 0, 1, 0x20, 2),
+            Symbol(g, 0, 0, 0x20, 2),
+            Symbol(imp_h, 0, 0, 0, 2),
+        ];
+        let object = coff_for(machine, &[calls], &symbols);
+        std::fs::write(dir.join("main.obj"), object).unwrap();
+        let object = coff_for(machine, &[code(&[0xC3], &[], false)], &symbols[..1]);
+        std::fs::write(dir.join("none.obj"), object).unwrap();
+        let library = |imports: &[(&str, [&str; 2])]| {
+            let members: Vec<(&str, Vec<u8>, &[&str])> = imports
+                .iter()
+                .map(|(n, defines)| ("x.dll", import_for(machine, "x.dll", n, 0), &defines[..]))
+                .collect();
+            archive(&members)
+        };
+        std::fs::write(dir.join("a.lib"), library(&[(f, [f, imp_f])])).unwrap();
+        let b = library(&[(g, [g, imp_g]), (h, [h, imp_h])]);
+        std::fs::write(dir.join("b.lib"), b).unwrap();
+
+        // (The `Import:` modules' libraries, thunks (in the records' order)
+        // and contributions' count; and the image.)
+        let link = |objects: &[&str]| {
+            let mut words = debug_link(&["/OPT:REF", "/GUARD:CF", "/DELAYLOAD:x.dll"]);
+            words.extend_from_slice(objects);
+            words.extend(["a.lib", "b.lib"]);
+            let image = run(&dir, &words).expect("links");
+            let data = std::fs::read(dir.join("out.pdb")).unwrap();
+            let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+            let dbi = pdb.dbi().unwrap();
+            let contributions = dbi.section_contribs().unwrap();
+            let mut modules = Vec::new();
+            for (i, m) in dbi.modules().iter().enumerate() {
+                if m.name != b"Import:x.dll" {
+                    continue;
+                }
+                let stream = pdb.module_stream(m).unwrap().unwrap();
+                let thunks: Vec<(String, u32)> =
+                    turbonop_pdb_write::gsi::records(stream.symbol_bytes())
+                        .filter(|r| u16_at(r, 2) == 0x1102) // S_THUNK32
+                        .map(|r| {
+                            let name = r[25..].split(|&b| b == 0).next().unwrap();
+                            (String::from_utf8_lossy(name).into_owned(), u32_at(r, 16))
+                        })
+                        .collect();
+                let library = String::from_utf8_lossy(m.object_name).into_owned();
+                let library = library.rsplit(['/', '\\']).next().unwrap().to_owned();
+                let mine = contributions.iter();
+                let mine = mine.filter(|c| usize::from(c.module_index.get()) == i);
+                modules.push((library, thunks, mine.count()));
+            }
+            (image, modules)
+        };
+        let names = |thunks: &[(String, u32)]| -> Vec<String> {
+            thunks.iter().map(|t| t.0.clone()).collect()
+        };
+        let helpers = |image: &[u8]| {
+            let text = sections(image)
+                .into_iter()
+                .find(|s| s.0 == ".text")
+                .unwrap();
+            let code = at_rva(image, text.2, text.1 as usize).to_vec();
+            let at = code.windows(3).position(|w| w == [0x0F, 0x0B, 0xC3]);
+            at.map(|at| text.2 + n32(at))
+        };
+
+        let (image, modules) = link(&["dead.obj", "main.obj"]);
+        // (The DLL's: the tail merge, its name, module handle, descriptor,
+        // the null descriptor, the three tables' ends; x64's unwind data.
+        // An import's: its code, three entries, its hint and name.)
+        let [(a, first, dlls), (b, rest, others)] = &modules[..] else {
+            panic!("{modules:?}");
+        };
+        assert_eq!((&a[..], &b[..]), ("a.lib", "b.lib"));
+        assert_eq!(names(first), ["__tailMerge_x_dll"]);
+        assert_eq!((*dlls, *others), (if x86 { 8 } else { 9 }, 6 + 5));
+        let order = if x86 {
+            ["__imp_load_h", "__imp_load_g", "g"]
+        } else {
+            ["__imp_load_h", "g", "__imp_load_g"]
+        };
+        assert_eq!(names(rest), order);
+        // (In the image: the tail merge, g's as in the records, h's.)
+        let placed = [first[0].1, rest[1].1, rest[2].1, rest[0].1];
+        assert!(placed.is_sorted(), "{placed:?}");
+        let helper = helpers(&image).expect("the helper");
+        let groups = coff_groups(&image);
+        let gfids = groups.iter().find(|g| g.2 == ".gfids").expect(".gfids");
+        let guarded = at_rva(&image, gfids.0, gfids.1 as usize).chunks(4);
+        let guarded = guarded.map(|e| u32_at(e, 0)).any(|e| e == helper);
+        assert_eq!(guarded, !x86, "the helper guarded");
+
+        // (Nothing delay-loaded is used: the import has its records, and
+        // the helper isn't there.)
+        let (image, modules) = link(&["dead.obj", "none.obj"]);
+        assert_eq!(modules, [("a.lib".to_owned(), Vec::new(), 0)]);
+        assert_eq!(helpers(&image), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// x86's `/ENTRY`: a C++ function's decorated name is taken as it is (a C

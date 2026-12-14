@@ -289,6 +289,9 @@ pub struct Layout {
     /// Each delay-loaded DLL's imports in its name, address, and unload
     /// tables' order (link.exe's sort of them: [`delay_tables`]).
     pub delay_tables: Vec<Vec<u32>>,
+    /// Each delay-loaded DLL's first import loaded, in the image or not:
+    /// the DLL's pieces are that import's, as link.exe has it.
+    pub delay_first_loaded: Vec<u32>,
     /// Each delay-loaded DLL's bound address table's entry that the map
     /// names `\x7fx_NULL_THUNK_DATA_DLB`. (link.exe makes that table's
     /// null entry right after the DLL's first import as loaded, then drops
@@ -617,6 +620,19 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     };
     // What global `g` keeps: a section (pushed to `next` if newly
     // claimed), a common, an import.
+    // (A delay-loaded import keeps the helper that its DLL's tail merge
+    // calls.)
+    let helper = (!r.config.delay_load.is_empty())
+        .then(|| r.names.get(r.config.target_machine().delay_load_helper()))
+        .flatten();
+    let helper_of = |f: u32| {
+        helper.filter(|_| {
+            matches!(
+                r.files[f as usize].kind,
+                FileKind::Import { delay: true, .. }
+            )
+        })
+    };
     let global = |g: u32, next: &mut Vec<u32>, commons: &mut Vec<u32>| {
         let mut g = g;
         for _ in 0..64 {
@@ -637,12 +653,18 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
                 }
                 Def::ImportAddress(f) => {
                     set(&imports[f as usize]);
-                    return;
+                    match helper_of(f) {
+                        Some(h) => g = h,
+                        None => return,
+                    }
                 }
                 Def::ImportThunk(f) => {
                     set(&imports[f as usize]);
                     set(&thunks[f as usize]);
-                    return;
+                    match helper_of(f) {
+                        Some(h) => g = h,
+                        None => return,
+                    }
                 }
                 _ => return,
             }
@@ -959,7 +981,7 @@ pub fn layout(
     let mut delay_slots: Map<u32, (u32, u32)> = Map::default();
     // Whether each delay-loaded DLL's first import (as loaded, live or not)
     // is live: see `Layout::delay_bound_mark`.
-    let mut delay_first_live: Map<&'static [u8], bool> = Map::default();
+    let mut delay_first_loaded: Map<&'static [u8], u32> = Map::default();
     // What becomes of each object's sections, worked out file by file in
     // parallel; then, in order, the chunks are made.
     let fates: Vec<Vec<Fate>> = turbonop_par::map_range(r.files.len(), 64, |f| {
@@ -1174,9 +1196,9 @@ pub fn layout(
             FileKind::Import { import, delay, .. } => {
                 section_chunks.push(Vec::new());
                 if *delay {
-                    delay_first_live
+                    delay_first_loaded
                         .entry(import.dll)
-                        .or_insert(live.imports[f]);
+                        .or_insert(crate::n32(f));
                 }
                 if !live.imports[f] {
                     continue;
@@ -1184,15 +1206,16 @@ pub fn layout(
                 let code = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
                 if *delay {
                     // A call to the import itself (not through __imp_) goes
-                    // through an ordinary thunk to its delay-load slot. It
-                    // comes before the DLL's tail merge when this is the
-                    // DLL's first import; after it when the DLL's first
-                    // import loaded isn't kept (the tail merge is where the
-                    // first one kept is, then its thunk: LLVM's clang, whose
-                    // shell32 thunk follows __tailMerge_shell32_dll), as
-                    // link.exe has them.
-                    let thunk_first = delay_index.contains_key(import.dll)
-                        || delay_first_live.get(import.dll) != Some(&false);
+                    // through an ordinary thunk to its delay-load slot: before
+                    // its `__imp_load_` (x86's after it). The DLL's tail merge
+                    // is with the first import kept: between those two, or
+                    // after x86's; or before both when the DLL's first import
+                    // loaded isn't kept (LLVM's clang, whose shell32 thunk
+                    // follows __tailMerge_shell32_dll).
+                    let own_first = delay_index.contains_key(import.dll)
+                        || delay_first_loaded
+                            .get(import.dll)
+                            .is_none_or(|&first| live.imports[first as usize]);
                     macro_rules! thunk {
                         () => {
                             if live.thunks[f] {
@@ -1212,11 +1235,6 @@ pub fn layout(
                             }
                         };
                     }
-                    if thunk_first {
-                        thunk!();
-                    }
-                    // (x86's `__imp_load_` before its DLL's tail merge, as
-                    // link.exe places the first one.)
                     let delay_thunk = |chunks: &mut Vec<Chunk>, add: &mut AddChunk<'_>| {
                         add(
                             b".text$mn",
@@ -1232,8 +1250,11 @@ pub fn layout(
                             chunks,
                         );
                     };
-                    if x86 {
-                        delay_thunk(&mut chunks, &mut add);
+                    if own_first {
+                        if x86 {
+                            delay_thunk(&mut chunks, &mut add);
+                        }
+                        thunk!();
                     }
                     // A delay-loaded DLL's pieces, where its first import
                     // loads (as link.exe places them): the tail merge (code),
@@ -1335,7 +1356,10 @@ pub fn layout(
                             d
                         }
                     };
-                    if !thunk_first {
+                    if !own_first && x86 {
+                        delay_thunk(&mut chunks, &mut add);
+                    }
+                    if !own_first {
                         thunk!();
                     }
                     let slot = &mut delay_dlls[d as usize].imports;
@@ -2594,9 +2618,16 @@ pub fn layout(
         local_imports,
         dlls,
         directory_order,
+        delay_first_loaded: delay_dlls
+            .iter()
+            .filter_map(|dll| delay_first_loaded.get(dll.name).copied())
+            .collect(),
         delay_bound_mark: delay_dlls
             .iter()
-            .map(|dll| u32::from(delay_first_live.get(dll.name).copied().unwrap_or(true)))
+            .map(|dll| {
+                let first = delay_first_loaded.get(dll.name);
+                u32::from(first.is_none_or(|&f| live.imports[f as usize]))
+            })
             .collect(),
         delay_dlls,
         delay_slots,
@@ -4081,6 +4112,16 @@ fn delay_tables(
         }
     }
     (order, tables, room)
+}
+
+/// A delay-loaded DLL's tail merge's name: `__tailMerge_kernel32_dll`.
+pub fn tail_merge_name(dll: &[u8]) -> Vec<u8> {
+    let mut name = b"__tailMerge_".to_vec();
+    name.extend(dll.iter().map(|&b| match b {
+        b'.' => b'_',
+        b => b.to_ascii_lowercase(),
+    }));
+    name
 }
 
 /// The name link.exe sorts a module's pieces by: its file name, without

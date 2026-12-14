@@ -256,11 +256,15 @@ pub fn tables(
         }
     }
     // The functions objects not compiled with /guard:cf may take the
-    // address of; and with delay loading, its helper (x64's tail merges call
-    // it; not ARM64's, whose `bl` it is). Not with /GUARD:LONGJMP alone.
+    // address of; and with delay loading, its helper in x64's (not in x86's
+    // or ARM64's, though their tail merges call it too). Not with
+    // /GUARD:LONGJMP alone.
     let mut helper = None;
     if r.config.guard_cf || r.config.guard_ehcont {
-        if !delay_thunks.is_empty() && !r.config.target_machine().is_arm64() {
+        if !delay_thunks.is_empty()
+            && !r.config.target_machine().is_arm64()
+            && !r.config.target_machine().is_x86()
+        {
             helper = r.names.get(r.config.target_machine().delay_load_helper());
         }
         for p in unguarded(r, chunk_of, &global) {

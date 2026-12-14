@@ -861,6 +861,10 @@ fn lists_of_words() {
         "/OPT:icf,5x",
         "/OPT:icf,5,6",
         "/OPT:noicf,5",
+        "/IGNORE:4001=3",
+        "/WX:4001,a=b",
+        "/ALTERNATENAME:a,c=b",
+        "/INCREMENTAL:foo",
     ] {
         let (_, d) = config(line);
         assert!(
@@ -889,4 +893,25 @@ fn iterations_of_icf() {
         matches!(d[..], [Diagnostic::Warning(4056, _)]) && c.opt_ref.is_none(),
         "{d:?}"
     );
+}
+
+/// Values with more after them than the option reads (LNK4056), and one
+/// out of date (LNK4224): warnings.
+#[test]
+fn values_that_are_only_warned_of() {
+    for line in [
+        "/FUNCTIONPADMIN:6,2",
+        "/FUNCTIONPADMIN:6,",
+        "/EXPORTPADMIN:6,2",
+    ] {
+        let (c, d) = config(line);
+        assert!(
+            matches!(d[..], [Diagnostic::Warning(4056, _)]),
+            "{line}: {d:?}"
+        );
+        assert_eq!(c.function_pad_min.or(c.export_pad_min), Some(6), "{line}");
+    }
+    let (c, d) = config("/INCREMENTAL:yes");
+    assert!(matches!(d[..], [Diagnostic::Warning(4224, _)]), "{d:?}");
+    assert_eq!(c.incremental, Some(true));
 }

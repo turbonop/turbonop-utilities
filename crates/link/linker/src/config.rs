@@ -1786,7 +1786,6 @@ const YES_OR_NO: &[&str] = &[
     "emittoolversioninfo",
     "fixed",
     "highentropyva",
-    "incremental",
     "inferasanlibs",
     "largeaddressaware",
     "nxcompat",
@@ -2677,6 +2676,7 @@ pub(crate) fn apply(
                 c.includes.push(v);
             }
         }
+        "alternatename" if value.is_some_and(|v| v.contains(',')) => bad(d),
         "alternatename" => match value.and_then(pair_of) {
             Some((from, to)) => c.add_alternate_name(from, to),
             None => bad(d),
@@ -2842,22 +2842,25 @@ pub(crate) fn apply(
         },
         // (A number wrapping to 32 bits, `-1` taken; after a `,`, the
         // rest ignored: LNK4056.)
-        "exportpadmin" => match value {
-            None => c.export_pad_min = Some(0),
-            Some(v) => {
-                let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
-                match parse_number(v) {
-                    #[allow(clippy::cast_possible_truncation)]
-                    Some(n) => {
-                        c.export_pad_min = Some(n as u32);
-                        if more {
-                            extra(d);
-                        }
-                    }
-                    None => bad_number(d),
-                }
+        "exportpadmin" | "functionpadmin" => {
+            let (v, more) = match value {
+                Some(v) => v.split_once(',').map_or((v, false), |(v, _)| (v, true)),
+                None => ("0", false),
+            };
+            let Some(n) = parse_number(v) else {
+                return bad_number(d);
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let n = Some(n as u32);
+            if name == "exportpadmin" {
+                c.export_pad_min = n;
+            } else {
+                c.function_pad_min = n;
             }
-        },
+            if more {
+                extra(d);
+            }
+        }
         "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
         "emittoolversioninfo" => flag!(c.tool_version_info),
         "emitpogophaseinfo" | "nocoffgrpinfo" => c.coff_group_info = false,
@@ -2867,13 +2870,6 @@ pub(crate) fn apply(
         "pdbinject" => match value {
             Some(v) if v.eq_ignore_ascii_case("mapfile") => c.pdb_inject_map = true,
             _ => bad(d),
-        },
-        "functionpadmin" => match value {
-            None => c.function_pad_min = Some(0),
-            Some(v) => match parse_number(v).and_then(|n| u32::try_from(n).ok()) {
-                Some(n) => c.function_pad_min = Some(n),
-                None => bad_number(d),
-            },
         },
         "safeseh" => match yes_no(value) {
             Some(b) => c.safe_seh = Some(b),
@@ -2964,6 +2960,7 @@ pub(crate) fn apply(
             Some(p) => c.fail_if_mismatch.push(p),
             None => bad(d),
         },
+        "wx" | "ignore" if value.is_some_and(|v| v.contains('=')) => bad(d),
         "wx" => match value {
             None => c.warnings_as_errors = Some(Vec::new()),
             Some(v) if v.eq_ignore_ascii_case("no") => c.warnings_as_errors = None,
@@ -3033,6 +3030,14 @@ pub(crate) fn apply(
                     d.push(Diagnostic::NotYet(arg.to_string()));
                 }
             }
+        }
+        // (The link is incremental all the same.)
+        "incremental" if one_of(value, &["yes"]) => {
+            c.incremental = Some(true);
+            d.push(Diagnostic::Warning(
+                4224,
+                "'/INCREMENTAL:YES' is out of date: '/INCREMENTAL' says the same".into(),
+            ));
         }
         "incremental" => match yes_no(value) {
             Some(b) => c.incremental = Some(b),

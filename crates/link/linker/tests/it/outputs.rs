@@ -4,9 +4,10 @@
 use std::path::Path;
 use turbonop_linker::{args, config, link};
 
+#[cfg(windows)]
+use crate::common::{Sym, input, link_outcome, object, response_lines};
 use crate::common::{
-    Sym, archive, at_rva, defining, directory, input, link_outcome, link_to, object,
-    response_lines, run, scratch, u16_at, u32_at, write_all,
+    archive, at_rva, defining, directory, link_to, run, scratch, u16_at, u32_at, write_all,
 };
 
 /// The default manifest's lines, as link.exe writes them (CRLF).

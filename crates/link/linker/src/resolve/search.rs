@@ -2,7 +2,7 @@
 
 use super::Linker;
 use super::global::{Def, Global, NONE};
-use super::library::{Searched, member_bytes, member_machine};
+use super::library::Searched;
 use super::prefetch::{Prefetch, PrefetchState, Session};
 use turbonop_hash::Set;
 
@@ -149,35 +149,6 @@ impl Linker {
                     let mut pending = std::mem::take(&mut self.pending);
                     pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
                     self.pending = pending;
-                }
-                // (Searched for the first time, a name wanted (not only
-                // one the link looks for itself, `_load_config_used`): its
-                // machine, its first member's. Of another than the target's, it
-                // isn't searched: LNK4272.)
-                if self.libraries[lib].foreign.is_none()
-                    && self
-                        .pending
-                        .iter()
-                        .any(|&g| !self.globals[g as usize].optional)
-                {
-                    let library = &self.libraries[lib];
-                    let at = library.path.display().to_string();
-                    let m = library.archive.files().find_map(|m| {
-                        member_bytes(&library.archive, &at, &m)
-                            .ok()
-                            .and_then(member_machine)
-                    });
-                    let foreign = match (self.config.machine, m) {
-                        (Some(t), Some(m)) if !t.searches(m) => {
-                            self.wrong_machine.push((crate::n32(lib), m));
-                            true
-                        }
-                        _ => false,
-                    };
-                    self.libraries[lib].foreign = Some(foreign);
-                }
-                if self.libraries[lib].foreign == Some(true) {
-                    continue;
                 }
                 // (Nothing named since its last walk, which left nothing to
                 // load: this one would find what that one did, all loaded.)

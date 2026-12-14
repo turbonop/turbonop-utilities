@@ -58,10 +58,6 @@ pub(super) struct Library {
     /// [`File::member_ordinal`](super::file::File::member_ordinal)), by offset: worked out once a member is
     /// loaded.
     pub ordinals: Option<Map<u64, u32>>,
-    /// Whether its members are of another machine than the target's
-    /// (its first member's, found when it is first searched): then it is
-    /// not searched (LNK4272), as link.exe skips it.
-    pub foreign: Option<bool>,
     /// The globals below this were looked up in its index by its last
     /// walk (every one pending then: a name not pending then isn't again,
     /// but as [`Linker::forget_lookups`] says): of them, only `found`'s
@@ -72,9 +68,19 @@ pub(super) struct Library {
     pub found: Vec<(u32, u64)>,
 }
 
+/// The machine a library is for, as link.exe has it: that of the member of
+/// its first symbol, in its index's order (the second linker member's, by
+/// name). `None` if it has no index, or the member says none.
+pub(super) fn library_machine(library: &Library) -> Option<turbonop_coff::Machine> {
+    let first = library.archive.symbols().first()?.member;
+    let member = library.archive.member_at_offset(first)?;
+    let at = library.path.display().to_string();
+    member_machine(member_bytes(&library.archive, &at, &member).ok()?)
+}
+
 /// The machine of an archive member: an object's, or an import object's
 /// (or a big object's); `None` if it is neither or says none.
-pub(super) fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
+fn member_machine(data: &[u8]) -> Option<turbonop_coff::Machine> {
     let u16_at = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let m = if u16_at(0)? == 0 && u16_at(2)? == 0xFFFF {
         u16_at(6)?
@@ -433,7 +439,6 @@ impl Linker {
             ordinals: None,
             default: default.map(str::to_owned),
             unread: None,
-            foreign: None,
         });
         Ok(self.libraries.len() - 1)
     }

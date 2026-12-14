@@ -114,6 +114,14 @@ pub fn defining(name: &'static str) -> Vec<u8> {
 /// An archive of `members` (short names, each defining the names given),
 /// with both linker members.
 pub fn archive<Bytes: AsRef<[u8]>>(members: &[(&str, Bytes, &[&str])]) -> Vec<u8> {
+    archive_with(&[], members)
+}
+
+/// [`archive`], with `tables` between its linker members and its files.
+pub fn archive_with<Bytes: AsRef<[u8]>>(
+    tables: &[(&str, &[u8])],
+    members: &[(&str, Bytes, &[&str])],
+) -> Vec<u8> {
     let header = |name: &str, size: usize| {
         format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644).into_bytes()
     };
@@ -127,6 +135,7 @@ pub fn archive<Bytes: AsRef<[u8]>>(members: &[(&str, Bytes, &[&str])]) -> Vec<u8
     let second_size = 4 + 4 * members.len() + 4 + 2 * symbols.len() + names_size;
     let pad = |n: usize| n + (n & 1);
     let mut at = 8 + 60 + pad(first_size) + 60 + pad(second_size);
+    at += (tables.iter().map(|(_, data)| 60 + pad(data.len()))).sum::<usize>();
     let mut offsets = Vec::new();
     for (_, data, _) in members {
         offsets.push(n32(at));
@@ -163,9 +172,13 @@ pub fn archive<Bytes: AsRef<[u8]>>(members: &[(&str, Bytes, &[&str])]) -> Vec<u8
     if a.len() % 2 == 1 {
         a.push(b'\n');
     }
-    for (name, data, _) in members {
-        a.extend(header(&format!("{name}/"), data.as_ref().len()));
-        a.extend_from_slice(data.as_ref());
+    let tables = (tables.iter()).map(|&(name, data)| (name.to_owned(), data));
+    let files = members
+        .iter()
+        .map(|(name, data, _)| (format!("{name}/"), data.as_ref()));
+    for (name, data) in tables.chain(files) {
+        a.extend(header(&name, data.len()));
+        a.extend_from_slice(data);
         if a.len() % 2 == 1 {
             a.push(b'\n');
         }

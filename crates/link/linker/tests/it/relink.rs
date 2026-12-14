@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
+use crate::common::link_outcome;
 use crate::common::{
     Section, Sym, Symbol, archive, at_rva, checksum, code, coff, contribution_crcs, debug_link,
-    defining, directory, import, import_names, incremental_link, injected_sources, link_outcome,
-    link_to, linked_apart, main_returning, n32, object, optional_header, patched_apart,
-    pointer_section, procedures_with_types, publics_of, relocated, returned_types, run, scratch,
+    defining, directory, import, import_names, incremental_link, injected_sources, link_to,
+    linked_apart, main_returning, n32, object, optional_header, patched_apart, pointer_section,
+    procedures_with_types, publics_of, relocated, returned_types, run, scratch,
     section_characteristics, sections, source_links, thin_archive, u16_at, u32_at, weak_alias,
     with_checksums, with_directives, write_aged,
 };

@@ -37,8 +37,8 @@ impl Linker {
     pub fn add(&mut self, name: String, kind: LoadedKind) {
         // The target machine: `/MACHINE`, or the first file's. A file of
         // another: an object, LNK1112 (fatal); a library's member, skipped
-        // without a word, as link.exe does (LNK4272 is said of a library
-        // that isn't searched at all).
+        // without a word, as link.exe does (LNK4272 is only said of a library
+        // that gave the link nothing).
         let machine = match &kind {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),

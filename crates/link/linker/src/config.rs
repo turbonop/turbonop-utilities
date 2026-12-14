@@ -67,11 +67,11 @@ impl Machine {
         }
     }
 
-    /// Whether a library whose (first) members are of COFF machine `m` is
-    /// searched for this machine's image: those of a machine it takes, and
-    /// for ARM64, ARM64EC's too (the toolset's ARM64 libraries are hybrid,
-    /// their first members ARM64EC's; link.exe gives no LNK4272 for them,
-    /// nor for one of ARM64EC members only).
+    /// Whether a library for COFF machine `m` may have something for this
+    /// machine's image: one of a machine it takes, and for ARM64,
+    /// ARM64EC's too (the toolset's ARM64 libraries are hybrid, their first
+    /// members ARM64EC's; link.exe gives no LNK4272 for them, nor for one of
+    /// ARM64EC members only).
     pub fn searches(self, m: turbonop_coff::Machine) -> bool {
         self.takes(m) || (self == Machine::Arm64 && m == turbonop_coff::Machine::ARM64EC)
     }

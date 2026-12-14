@@ -118,6 +118,11 @@ fn defining(name: &'static str) -> Vec<u8> {
 /// An archive of `members` (short names, each defining the names given),
 /// with both linker members.
 fn archive(members: &[(&str, Vec<u8>, &[&str])]) -> Vec<u8> {
+    archive_with(&[], members)
+}
+
+/// [`archive`], with `tables` between its linker members and its files.
+fn archive_with(tables: &[(&str, &[u8])], members: &[(&str, Vec<u8>, &[&str])]) -> Vec<u8> {
     let header = |name: &str, size: usize| {
         format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644).into_bytes()
     };
@@ -131,6 +136,7 @@ fn archive(members: &[(&str, Vec<u8>, &[&str])]) -> Vec<u8> {
     let second_size = 4 + 4 * members.len() + 4 + 2 * symbols.len() + names_size;
     let pad = |n: usize| n + (n & 1);
     let mut at = 8 + 60 + pad(first_size) + 60 + pad(second_size);
+    at += (tables.iter().map(|(_, data)| 60 + pad(data.len()))).sum::<usize>();
     let mut offsets = Vec::new();
     for (_, data, _) in members {
         offsets.push(n32(at));
@@ -167,8 +173,12 @@ fn archive(members: &[(&str, Vec<u8>, &[&str])]) -> Vec<u8> {
     if a.len() % 2 == 1 {
         a.push(b'\n');
     }
-    for (name, data, _) in members {
-        a.extend(header(&format!("{name}/"), data.len()));
+    let tables = (tables.iter()).map(|&(name, data)| (name.to_owned(), data));
+    let files = members
+        .iter()
+        .map(|(name, data, _)| (format!("{name}/"), &data[..]));
+    for (name, data) in tables.chain(files) {
+        a.extend(header(&name, data.len()));
         a.extend_from_slice(data);
         if a.len() % 2 == 1 {
             a.push(b'\n');
@@ -5939,9 +5949,8 @@ fn an_import_library_named_after_noimplib_is_written() {
 /// An object of another machine than the target's, as link.exe 14.52 says
 /// it: `/MACHINE`'s, or the first file's; LNK1112 (fatal: the link goes no
 /// further), about the object as the command line names it. A library
-/// whose members are of another machine isn't searched: its names stay
-/// unresolved, and LNK4272 about it follows them (only if a name was
-/// wanted from it).
+/// whose members are of another machine gives the link nothing: its names
+/// stay unresolved, and LNK4272 about it follows them.
 #[test]
 fn a_file_of_another_machine() {
     let dir = scratch("machine");
@@ -5969,7 +5978,7 @@ fn a_file_of_another_machine() {
             "{x86_path} : fatal error LNK1112: an object for x86, in a link for x64"
         )]
     );
-    // A library of x86 members: not searched for main's `g`.
+    // A library of x86 members: nothing in it for main's `g`.
     std::fs::write(dir.join("x86.lib"), archive(&[("x86.obj", x86, &["g"])])).unwrap();
     let main = object(
         &[0xE8, 0, 0, 0, 0, 0xC3],
@@ -5993,6 +6002,99 @@ fn a_file_of_another_machine() {
     }
     // (Loaded whole, its members are passed over without a word.)
     assert_eq!(with(&["one.obj", &whole]), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every library is searched, whatever its first member is, as link.exe
+/// 14.52 does: a Windows SDK's import library with a table of type hashes
+/// (`/<XFGHASHMAP>/`) first, which isn't an object at all; one with a stray
+/// file first; and one whose first member is of another machine. LNK4272 is
+/// only about a library that gave nothing to a link with undefined symbols,
+/// told by the member of its first symbol, by name.
+#[test]
+fn a_library_is_searched_whatever_its_first_member_is() {
+    let dir = scratch("first-member");
+    let x64 = |name| defining(name);
+    let x86 = |name| {
+        let mut object = defining(name);
+        object[..2].copy_from_slice(&0x014Cu16.to_le_bytes());
+        object
+    };
+    // (As user32.lib's begins: the first member's offset, and a hash.)
+    let hashes: &[u8] = &[
+        0x1A, 0x03, 0, 0, 0x70, 0x6B, 0x59, 0x50, 0x76, 0x0E, 0x31, 0xBB,
+    ];
+    let main = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("main", 1), Sym("g", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    // (Each library a file of its own: one read stays open.)
+    let link = |name: &str, library: Vec<u8>| {
+        std::fs::write(dir.join(name), library).unwrap();
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        output_lines(&dir, &[&options[..], &["main.obj", name]].concat())
+    };
+    let none = Vec::<String>::new();
+    let g = || ("g.obj", x64("g"), &["g"][..]);
+    let hash_map = ("/<XFGHASHMAP>/", hashes);
+    assert_eq!(link("map.lib", archive_with(&[hash_map], &[g()])), none);
+    assert_eq!(
+        link(
+            "stray.lib",
+            archive(&[("a.txt", hashes.to_vec(), &[]), g()])
+        ),
+        none
+    );
+    assert_eq!(
+        link("other.lib", archive(&[("f.obj", x86("f"), &["f"]), g()])),
+        none
+    );
+
+    // Undefined, the first symbol's member x64's: not a word of the
+    // library; x86's, though the first member is x64's: LNK4272.
+    let undefined = "main.obj : error LNK2019: undefined symbol g, used by function main";
+    let out = input(&dir, "out.img");
+    let ends = format!("{out} : fatal error LNK1120: 1 undefined symbols");
+    let x86_g = || ("g.obj", x86("g"), &["g"][..]);
+    assert_eq!(
+        link(
+            "mixed.lib",
+            archive(&[
+                ("z.obj", x86("z"), &["z"]),
+                ("f.obj", x64("f"), &["f"]),
+                x86_g()
+            ])
+        ),
+        [undefined.to_owned(), ends.clone()]
+    );
+    let lib = input(&dir, "foreign.lib");
+    assert_eq!(
+        link(
+            "foreign.lib",
+            archive(&[
+                ("z.obj", x64("z"), &["z"]),
+                ("f.obj", x86("f"), &["f"]),
+                x86_g()
+            ])
+        ),
+        [
+            undefined.to_owned(),
+            format!("{lib} : warning LNK4272: a library for x86, in a link for x64"),
+            ends
+        ]
+    );
+    // A machine that isn't one ends the link there.
+    let mut odd = defining("a");
+    odd[..2].copy_from_slice(&0x031Au16.to_le_bytes());
+    assert_eq!(
+        link("odd.lib", archive(&[("a.obj", odd, &["a"]), x86_g()])),
+        [
+            undefined.to_owned(),
+            "LINK : fatal error LNK1113: a library for machine 0x31A, which isn't known".to_owned()
+        ]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

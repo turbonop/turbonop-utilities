@@ -462,7 +462,7 @@ impl<'d> Builder<'d> {
             self.ar_ranges
                 .push((end, (offset + m.end()).saturating_sub(end), AR_HEADERS));
             match m.kind {
-                MemberKind::SymbolTable | MemberKind::EcSymbolTable => {
+                MemberKind::SymbolTable | MemberKind::EcSymbolTable | MemberKind::XfgHashMap => {
                     self.ar_ranges.push((data_at, size, AR_SYMBOLS));
                 }
                 MemberKind::LongNames => self.ar_ranges.push((data_at, size, AR_HEADERS)),

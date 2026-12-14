@@ -428,7 +428,7 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
             let pad = m.end() - (m.data_offset + m.data.len() as u64);
             b.file(m.data_offset + m.data.len() as u64, pad, AR_HEADERS);
             match m.kind {
-                MemberKind::SymbolTable | MemberKind::EcSymbolTable => {
+                MemberKind::SymbolTable | MemberKind::EcSymbolTable | MemberKind::XfgHashMap => {
                     b.file(m.data_offset, m.data.len() as u64, AR_SYMBOLS);
                 }
                 MemberKind::LongNames => b.file(m.data_offset, m.data.len() as u64, AR_LONG_NAMES),

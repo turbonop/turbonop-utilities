@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::ilk::{Ilk, kind};
 use std::time::Instant;
 
-use crate::config::Config;
+use crate::config::{Config, PAGE, SectionAlign};
 use crate::object::scn;
 use crate::resolve::{self, LinkError};
 use crate::write::Image;
@@ -77,13 +77,17 @@ pub fn output_path(c: &Config) -> Option<PathBuf> {
         .iter()
         .find(|p| input_kind(p) != resolve::InputKind::Library)?;
     let mut p = PathBuf::from(first);
-    p.set_extension(if c.driver.is_some() {
-        "sys"
-    } else if c.dll {
-        "dll"
-    } else {
-        "exe"
-    });
+    p.set_extension(
+        if c.subsystem.is_some_and(crate::config::Subsystem::is_efi) {
+            "efi"
+        } else if c.driver.is_some() {
+            "sys"
+        } else if c.dll {
+            "dll"
+        } else {
+            "exe"
+        },
+    );
     p.file_name().map(PathBuf::from)
 }
 
@@ -408,19 +412,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     if !read_base_file(&mut config, &mut out.diagnostics) {
         return out;
     }
-    // A driver can't be without base relocations: `/DYNAMICBASE:NO` is
-    // LNK1295, about the image.
-    if config.driver.is_some() && config.dynamic_base == Some(false) {
-        out.diagnostics.push(LinkError {
-            source: output_path(&config).map(|p| p.display().to_string()),
-            ..LinkError::error(
-                1295,
-                "'/DYNAMICBASE:NO' can't be combined with '/DRIVER'; remove '/DYNAMICBASE:NO'"
-                    .to_owned(),
-            )
-        });
-        return out;
-    }
     // `/STUB`: an MS-DOS program of at least a DOS header's 64 bytes, "MZ"
     // first (LNK1132); a header whose relocations start before 0x40 isn't
     // a full one (LNK4060). Each about the file, as given.
@@ -481,7 +472,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
         return out;
     }
-    // `/SUBSYSTEM`'s version too low: LNK4010, the default assumed.
+    // A directive's `/SUBSYSTEM` version too low: LNK4010, the default
+    // assumed (the command line's was said as the inputs were read).
     if let Some(m) = resolved.config.settle_subsystem_version() {
         out.diagnostics.push(LinkError::warning(4010, m));
     }
@@ -501,8 +493,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         out.diagnostics.push(e);
         return out;
     }
-    // The image's base, as link.exe checks it.
-    let said = crate::base_address::check(&mut resolved.config);
+    // The options that say how the image is loaded, and its base, as
+    // link.exe checks them.
+    let mut said = crate::loading::check(&mut resolved.config, &path);
+    if said.last().is_none_or(|e| e.warning) {
+        said.extend(crate::base_address::check(&resolved.config));
+    }
     let refused = said.last().is_some_and(|e| !e.warning);
     out.diagnostics.extend(said);
     if refused {
@@ -540,6 +536,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 return out;
             }
         }
+    }
+    if let Some(e) = crate::load_config::refused(&resolved) {
+        out.diagnostics.push(e);
+        return out;
     }
     lap("checks before the layout", &mut out);
     out.times.extend(resolved.times.iter().copied());
@@ -612,41 +612,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             e.source = output_path(&resolved.config).map(|p| p.display().to_string());
             out.diagnostics.push(e);
             return out;
-        }
-    }
-    // An x86 DLL's entry point that isn't `__stdcall` of three arguments
-    // (`_f@12`): LNK4086, about the image, as link.exe warns.
-    if resolved.config.dll
-        && resolved.config.target_machine().is_x86()
-        && let Some(g) = resolved.entry
-    {
-        let name = resolved.globals[g as usize].name;
-        if !name.ends_with(b"@12") {
-            let mut w = LinkError::warning(
-                4086,
-                format!(
-                    "the DLL's entry point '{}' should be __stdcall and take three arguments; loading the DLL may fail",
-                    String::from_utf8_lossy(name)
-                ),
-            );
-            w.source = output_path(&resolved.config).map(|p| p.display().to_string());
-            out.diagnostics.push(w);
-        }
-    }
-    // `/GUARD:CF` without a load configuration: LNK4266, as link.exe
-    // warns (the image is made, its tables unreachable).
-    if resolved.config.guard_cf {
-        let name = resolved.config.symbol(b"_load_config_used");
-        let defined = resolved
-            .names
-            .get(&name[..])
-            .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
-        if !defined {
-            out.diagnostics.push(LinkError::warning(
-                4266,
-                "no _load_config_used is defined, so Windows won't see the effect of /GUARD"
-                    .to_owned(),
-            ));
         }
     }
     let mut all = Vec::new();
@@ -1001,9 +966,27 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             }
         }
     }
+    // `/DEPENDENTLOADFLAG`, or `/GUARD`'s tables (below), with no load
+    // configuration to hold them: LNK4266 (the image is made, its tables
+    // unreachable), but of an image Windows doesn't load.
+    let has_load_config = resolved
+        .names
+        .get(&resolved.config.symbol(b"_load_config_used")[..])
+        .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+    let lacks_load_config = !has_load_config && resolved.config.is_for_windows();
+    let no_load_config = |option: &str| {
+        LinkError::warning(
+            4266,
+            format!("no _load_config_used is defined, so Windows won't see the effect of {option}"),
+        )
+    };
+    if lacks_load_config && resolved.config.dependent_load_flag.is_some_and(|f| f != 0) {
+        out.diagnostics.push(no_load_config("/DEPENDENTLOADFLAG"));
+    }
     // `/SECTION` naming a section the image hasn't: LNK4039. One the
-    // image has, given a letter link.exe doesn't take: LNK1137, the link
-    // ends; SHARED without WRITE: LNK4223.
+    // image has, given a letter or an alignment link.exe doesn't take:
+    // LNK1137, the link ends; aligned to more than a page: LNK4226; SHARED
+    // without WRITE: LNK4223.
     let mut shared_imports = false;
     for attributes in &resolved.config.sections {
         let name = attributes.name.as_bytes();
@@ -1017,7 +1000,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     .map(|s| s.characteristics)
             });
         if let Some(characteristics) = section {
-            if attributes.invalid {
+            let align = attributes.align;
+            // (Against `/ALIGN`'s, though an EFI ROM image's isn't that.)
+            let least = resolved.config.align.unwrap_or(PAGE);
+            if attributes.invalid || align.is_some_and(|a| !a.is_valid(least)) {
                 out.diagnostics.push(LinkError {
                     code: 1137,
                     message: format!("/SECTION doesn't take '{}'", attributes.given),
@@ -1025,6 +1011,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     source: None,
                 });
                 return out;
+            }
+            if let Some(SectionAlign::To(align)) = align
+                && align > PAGE
+            {
+                let message = crate::config::alignment_past_a_page(align);
+                out.diagnostics.push(LinkError::warning(4226, message));
             }
             if attributes.set & scn::MEM_SHARED == 0 {
                 // (Nothing to say of it.)
@@ -1063,6 +1055,31 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 .to_owned(),
         ));
     }
+    // (Said only if there is a function for the table.)
+    if lacks_load_config && resolved.config.guard_tables() && !layout.guard.functions.is_empty() {
+        out.diagnostics.push(no_load_config("/GUARD"));
+    }
+    // Guarded, with the import addresses in a `.rdata` that is more than
+    // read (`/SECTION:.rdata,RW`): LNK4274, as link.exe 14.52 says it, of no
+    // other section.
+    if resolved.config.guard_tables()
+        && layout.sections.iter().any(|s| {
+            s.name == b".rdata"
+                && s.characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
+                && s.chunks.iter().any(|&c| {
+                    matches!(
+                        layout.chunks[c as usize].kind,
+                        crate::layout::ChunkKind::ImportAddresses(_)
+                    )
+                })
+        })
+    {
+        out.diagnostics.push(LinkError::warning(
+            4274,
+            "section '.rdata' holds the import addresses and isn't read-only, which weakens /GUARD"
+                .to_owned(),
+        ));
+    }
     // A shared, writable section with base relocations (each process would
     // relocate the one copy): LNK4092.
     for section in &layout.sections {
@@ -1078,21 +1095,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 ),
             ));
         }
-    }
-    // `/DEPENDENTLOADFLAG` with no load configuration to hold it:
-    // LNK4266.
-    if resolved.config.dependent_load_flag.is_some_and(|f| f != 0)
-        && !resolved
-            .names
-            .get(&resolved.config.symbol(b"_load_config_used")[..])
-            .is_some_and(|g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
-    {
-        out.diagnostics.push(LinkError {
-            code: 4266,
-            message: "no _load_config_used is defined, so Windows won't see the effect of /DEPENDENTLOADFLAG".into(),
-            warning: true,
-            source: None,
-        });
     }
     // `/BASE`'s size: the image larger is link.exe's LNK4013.
     if let Some(max) = resolved.config.base_max
@@ -1443,6 +1445,13 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // link.exe's, the image's hash never taken). (Found now: it reads the
     // inputs.)
     let unordered = image.unordered_function_table();
+    out.diagnostics
+        .extend(continuation_diagnostics(&resolved, &layout.guard));
+    out.diagnostics.extend(
+        layout
+            .safe_seh_refused
+            .map(|file| no_handlers_diagnostic(&resolved, file)),
+    );
     lap("write (and PDB)", &mut out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     // What ends the link without an image: known before the PDB is put in
@@ -2044,4 +2053,66 @@ fn write_pdb_by_parts(
             Err(e)
         }
     }
+}
+
+/// What is said of `file`'s load configuration when the image has
+/// exception handlers and it doesn't refer to their table: LNK4239, or with
+/// `/SAFESEH` LNK1280, as then no image is made.
+fn no_handlers_diagnostic(resolved: &resolve::Resolved, file: u32) -> LinkError {
+    let what = "its _load_config_used doesn't refer to __safe_se_handler_table and __safe_se_handler_count";
+    let e = if resolved.config.safe_seh == Some(true) {
+        LinkError::error(1280, format!("{what}, which /SAFESEH needs"))
+    } else {
+        LinkError::warning(
+            4239,
+            format!("{what}, so the image has no list of safe exception handlers"),
+        )
+    };
+    e.about(&resolved.files[file as usize].name)
+}
+
+/// What `/GUARD:EHCONT` says of the objects not compiled for it: LNK4291 of
+/// each whose table the linker makes out of its unwind information, LNK2047
+/// of each it can't, for which no image is made (LNK1386), or with
+/// `/FORCE:GUARDEHCONT` one whose table lacks them (LNK4088).
+fn continuation_diagnostics(
+    resolved: &resolve::Resolved,
+    tables: &crate::guard::Tables,
+) -> Vec<LinkError> {
+    let of = |f: &u32, mut e: LinkError| {
+        e.source = Some(resolved.files[*f as usize].name.clone());
+        e
+    };
+    let mut out: Vec<LinkError> = tables
+        .eh_perhaps
+        .iter()
+        .map(|f| {
+            let message = "its `__except` blocks weren't compiled with /guard:ehcont, so every code address in their tables is allowed as an exception's continuation";
+            of(f, LinkError::warning(4291, message.to_owned()))
+        })
+        .collect();
+    if tables.eh_unknown.is_empty() {
+        return out;
+    }
+    let forced = resolved.config.force_guard_ehcont;
+    out.extend(tables.eh_unknown.iter().map(|f| {
+        let message = "its exception handling wasn't compiled with /guard:ehcont, and where its exceptions continue can't be told".to_owned();
+        let mut e = LinkError::error(2047, message);
+        e.warning = forced;
+        of(f, e)
+    }));
+    let mut last = if forced {
+        LinkError::warning(
+            4088,
+            "the image is made in spite of the errors, as /FORCE asks; it may not work".to_owned(),
+        )
+    } else {
+        LinkError::error(
+            1386,
+            "no image made, as the objects above need compiling with /guard:ehcont (or /FORCE:GUARDEHCONT here, and their exceptions may end the program)".to_owned(),
+        )
+    };
+    last.source = output_path(&resolved.config).map(|p| p.display().to_string());
+    out.push(last);
+    out
 }

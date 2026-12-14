@@ -29,7 +29,7 @@ fn numbers_read_as_strtoul_does() {
 fn defaults() {
     let c = clean("a.obj");
     assert_eq!(c.inputs, ["a.obj"]);
-    assert!(c.dynamic_base() && c.nx_compat && c.allow_bind && c.allow_isolation);
+    assert!(c.dynamic_base() && c.nx_compat() && c.allow_bind && c.allow_isolation);
     assert_eq!(c.stack, (0x10_0000, None));
     assert_eq!(c.debug, Debug::None);
     // Without /DEBUG: REF and ICF; with it: neither, unless asked.
@@ -211,18 +211,53 @@ fn section_attributes() {
     assert_eq!(s.name, ".shared");
     assert_eq!(s.set, 0x4000_0000 | 0x8000_0000 | 0x1000_0000);
     assert_eq!(s.clear, 0);
-    // (Not cached, not paged, `N`: taken, nothing set.)
-    let s = SectionAttributes::parse(".x,!WKPN").unwrap();
-    assert_eq!((s.set, s.clear, s.invalid), (0, 0x8000_0000, false));
-    // (Another letter, or `ALIGN=` in the letters' place or after them:
-    // taken here, LNK1137 if the image has the section.)
+    // (A `!` is for every letter up to the next `!`; the last of a letter
+    // counts; `N` does nothing.)
+    let (read, write, execute) = (0x4000_0000, 0x8000_0000, 0x2000_0000);
+    let (shared, discardable, not_cached) = (0x1000_0000, 0x0200_0000, 0x0400_0000);
+    for (letters, set, clear, replaces_access, not_paged) in [
+        ("!WKPN", not_cached, write, false, true),
+        ("!ES", 0, execute | shared, false, false),
+        ("!W!S", shared, write, false, false),
+        ("!!W", write, 0, true, false),
+        ("!W!W", write, 0, true, false),
+        ("W!W", 0, write, true, false),
+        ("S!R!W", shared | write, read, true, false),
+        ("!D!E", execute, discardable, true, false),
+        ("!K!P", not_cached, 0, false, false),
+        ("!K!K", 0, 0, false, false),
+        ("!P!P", 0, 0, false, false),
+        ("K!P", 0, 0, false, true),
+    ] {
+        let s = SectionAttributes::parse(&format!(".x,{letters}")).unwrap();
+        assert_eq!(
+            (s.set, s.clear, s.replaces_access, s.not_paged, s.invalid),
+            (set, clear, replaces_access, not_paged, false),
+            "{letters}"
+        );
+    }
+    // (Another letter, or `ALIGN=` in the letters' place: taken here,
+    // LNK1137 if the image has the section.)
     for v in [".x,Q", ".x,ALIGN=16"] {
         let s = SectionAttributes::parse(v).unwrap();
-        assert!(s.invalid && !s.align_given, "{v}");
+        assert!(s.invalid && s.align.is_none(), "{v}");
     }
-    let s = SectionAttributes::parse(".x,R,align=16").unwrap();
-    assert!(s.invalid && s.align_given);
-    assert_eq!(s.given, ".x,R,align=16");
+    let s = SectionAttributes::parse(".x,R,align=8192").unwrap();
+    assert_eq!((s.set, s.invalid), (0x4000_0000, false));
+    assert_eq!(s.align, Some(SectionAlign::To(8192)));
+    assert_eq!(s.given, ".x,R,align=8192");
+    // (Not a power of 2, past 64 KB, or with more after it; at least the
+    // image's section alignment. Anything else there is ignored.)
+    for v in ["0", "100", "131072", "8192,D", "", "-1", "8192x"] {
+        let s = SectionAttributes::parse(&format!(".x,,ALIGN={v}")).unwrap();
+        assert_eq!(s.align, Some(SectionAlign::Invalid), "{v}");
+    }
+    assert!(SectionAlign::To(4096).is_valid(PAGE) && !SectionAlign::To(64).is_valid(PAGE));
+    for v in [".x,RW,RE", ".x,RW,", ".x,RW,align"] {
+        let s = SectionAttributes::parse(v).unwrap();
+        assert_eq!((s.set, s.align), (0xC000_0000, None), "{v}");
+        assert!(!s.invalid, "{v}");
+    }
     // (No name: LNK4039 for '', later.)
     assert_eq!(SectionAttributes::parse(",R").unwrap().name, "");
 }
@@ -253,7 +288,6 @@ fn diagnostics() {
         d,
         [
             Diagnostic::Unknown("/BOGUS".into()),
-            Diagnostic::Ignored("/CLRIMAGETYPE:IJW".into()),
             Diagnostic::NotYet("/LTCG:INCREMENTAL".into()),
             Diagnostic::NotYet("/WINMD".into()),
             Diagnostic::Missing("/OUT".into()),
@@ -585,6 +619,37 @@ fn option_numbers_as_link_exe_checks_them() {
     );
 }
 
+/// `/DEBUG:FASTLINK` is a full link, with LNK4315, as link.exe 14.52 has it.
+#[test]
+fn fastlink_is_a_full_link() {
+    let (c, d) = config("/DEBUG:FASTLINK");
+    assert_eq!(
+        d,
+        [Diagnostic::Warning(
+            4315,
+            "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL".to_owned(),
+        )]
+    );
+    assert_ne!(c.debug, Debug::None);
+}
+
+/// `/KERNEL` rules `/INCREMENTAL` out before anything else does, and
+/// `/DEBUG` doesn't imply it.
+#[test]
+fn kernel_is_not_incremental() {
+    let fatal = [Diagnostic::Fatal(
+        1295,
+        "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'".to_owned(),
+    )];
+    for options in ["", "/OPT:LBR", "/LTCG"] {
+        let (_, d) = config(&format!("/KERNEL /INCREMENTAL {options}"));
+        assert_eq!(d, fatal, "{options}");
+    }
+    assert!(config("/DEBUG").0.link_exe_incremental());
+    let (c, d) = config("/DEBUG /KERNEL");
+    assert!(d.is_empty() && !c.link_exe_incremental());
+}
+
 /// `/INCREMENTAL` given with an option that rules it out is link.exe's
 /// LNK4075 (/OPT:LBR's, which is LNK1295, aside), naming one (/LTCG, /PROFILE, /FORCE, /OPT:ICF, /OPT:REF,
 /// /ORDER, /RELEASE, in that order); /DEBUG's implied one says nothing.
@@ -680,11 +745,25 @@ fn options_checked_as_link_exe_checks_them() {
             "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER"
         )
     );
+    // (A value .NET's options don't take, whatever the image.)
+    for (option, taken) in [
+        ("/CLRTHREADATTRIBUTE:MTA", true),
+        ("/CLRTHREADATTRIBUTE:x", false),
+        ("/CLRLOADEROPTIMIZATION:mdh", true),
+        ("/CLRLOADEROPTIMIZATION:1", false),
+        ("/CLRSUPPORTLASTERROR", true),
+        ("/CLRSUPPORTLASTERROR:SYSTEMDLL", true),
+        ("/CLRSUPPORTLASTERROR:x", false),
+        ("/CLRIMAGETYPE:IJW", true),
+        ("/CLRIMAGETYPE:PURE", true),
+        ("/CLRIMAGETYPE:x", false),
+        ("/NOASSEMBLY", false),
+        ("/NOASSEMBLY /DLL", true),
+    ] {
+        assert_eq!(one(option).is_empty(), taken, "{option}");
+    }
     assert!(one("/DELAYSIGN:NO").is_empty());
     assert!(one("/DELAYSIGN /KEYFILE:k.snk").is_empty());
-    // (A DLL's LARGEADDRESSAWARE stays the default.)
-    let (c, _) = config("/DLL /LARGEADDRESSAWARE:NO /TSAWARE");
-    assert_eq!((c.large_address_aware, c.ts_aware), (None, None));
     // /ENTRY and /NOENTRY: the last given counts.
     let c = clean("/DLL /NOENTRY /ENTRY:start");
     assert_eq!(c.entry, Entry::Named("start".into()));
@@ -732,4 +811,27 @@ fn options_checked_as_link_exe_checks_them() {
     assert!(one("/WINMD:NO /WINMDDELAYSIGN:NO").is_empty());
     assert_eq!(one("/WINMD:X"), syntax("WINMD:X"));
     assert!(one("/LOWMEMORY").is_empty());
+}
+
+/// `/DELAYLOAD` of a DLL a program is always loaded with is refused
+/// (link.exe's LNK4194, once for each): kernel32.dll delay-loaded would leave
+/// the helper calling itself to find `LoadLibraryExA`. `/DRIVER` then has
+/// nothing more to say.
+#[test]
+fn delay_loads_of_the_helpers_dlls_are_refused() {
+    let refused = |dll: &str| {
+        Diagnostic::Warning(
+            4194,
+            format!("{dll} can't be delay-loaded; it is loaded with the program"),
+        )
+    };
+    let (c, d) = config(
+        "/DELAYLOAD:user32.dll /DELAYLOAD:KERNEL32.DLL /DELAYLOAD:kernel32.dll \
+         /DELAYLOAD:kernel32 /DELAYLOAD:msvcr100.dll /DELAYLOAD:msvcr120d.dll",
+    );
+    assert_eq!(d, [refused("KERNEL32.DLL"), refused("msvcr120d.dll")]);
+    assert_eq!(c.delay_load, ["user32.dll", "kernel32", "msvcr100.dll"]);
+    let (c, d) = config("/DRIVER /DELAYLOAD:ntdll.dll");
+    assert_eq!(d, [refused("ntdll.dll")]);
+    assert!(c.delay_load.is_empty());
 }

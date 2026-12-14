@@ -7,7 +7,7 @@
 use turbonop_coff_object::import_object::ImportObject;
 use turbonop_hash::Map;
 
-use crate::config::Config;
+use crate::config::{Config, SectionAlign};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -203,7 +203,7 @@ pub enum ChunkKind {
     /// A delay-loaded import's `__imp_load_x`: `lea rax, [__imp_x]`, then a
     /// jump to its DLL's tail merge (the import's file).
     DelayThunk(u32),
-    /// One of `/GUARD:CF`'s tables (as `guard::Symbol::Table` numbers them).
+    /// One of `/GUARD`'s tables (as `guard::Symbol::Table` numbers them).
     GuardTable(u8),
 }
 
@@ -307,11 +307,18 @@ pub struct Layout {
     /// x86's SafeSEH handlers (each a chunk and an offset in it, in no
     /// order), if the image is a SafeSEH image ([`safe_seh`]).
     pub safe_seh: Option<Vec<(u32, u32)>>,
+    /// The file whose load configuration keeps the image from being a
+    /// SafeSEH image ([`crate::load_config`]).
+    pub safe_seh_refused: Option<u32>,
     /// The places in each chunk that a base relocation patches and that
     /// could cross a page where the chunk is placed (each an offset and a
     /// width): link.exe never lets one cross a page, but moves the chunk
     /// on by its alignment until none does ([`page_crossers`]).
     pub page_crossers: Map<u32, Vec<(u32, u32)>>,
+    /// The sections moved on from where their alignment puts them, for the
+    /// guard targets in them to be on [`GUARD_TARGET_ALIGN`]: how far past
+    /// it each target is in its section ([`align_guard_targets`]).
+    target_offsets: Map<u32, u32>,
     /// The headers' size (file-aligned).
     pub headers_size: u32,
     /// The optional header's size (240 for PE32+, 224 for PE32).
@@ -358,6 +365,11 @@ pub struct Layout {
     pub file_size: u32,
     /// Section alignment.
     pub section_align: u32,
+    /// Whether the file is laid out as memory is, its sections aligned to
+    /// less than a page and so not mapped one by one.
+    mapped_whole: bool,
+    /// The sections aligned to more (`/SECTION`'s `ALIGN=`).
+    pub aligned_sections: Vec<(Vec<u8>, u32)>,
     /// File alignment.
     pub file_align: u32,
     /// Offsets of the import names chunk's entries: per import file, the
@@ -371,8 +383,8 @@ pub struct Layout {
     pub exports: Option<crate::exports::ExportTable>,
     /// The resources, if there are any.
     pub resources: Option<crate::resources::Rsrc>,
-    /// The Rich header: its entries, its checksum, and the PE header's
-    /// offset after it.
+    /// The Rich header: its entries (none, and there is no Rich header),
+    /// its checksum, and the PE header's offset after it.
     pub rich: (Vec<(u32, u32)>, u32, u32),
     /// The DOS header and stub's size: where the Rich header starts.
     pub stub_size: u32,
@@ -407,15 +419,37 @@ pub(crate) fn output_section(name: &[u8], config: &Config) -> Vec<u8> {
     output_name(name, &crate::merge::usual(config))
 }
 
-/// Sections that are never in the image (`/GUARD`'s tables, which the
-/// link reads instead, and the objects' debug information: `.debug`,
-/// `.debug$S`...; DWARF's `.debug_info` and the like are in it).
-fn dropped(name: &[u8]) -> bool {
+/// Whether a section is one of `/GUARD`'s tables, as objects have them.
+fn is_guard_table(name: &[u8]) -> bool {
     matches!(
         name,
-        b".gfids$y" | b".gfids$x" | b".giats$y" | b".gljmp$y" | b".gehcont$y" | b".chks64"
-    ) || name == b".debug"
+        b".gfids$y" | b".gfids$x" | b".giats$y" | b".gljmp$y" | b".gehcont$y"
+    )
+}
+
+/// Whether the objects' `/GUARD` tables are left in the image: with
+/// `/GUARD:MEMCPY` alone, when nothing reads them. (link.exe 14.52's
+/// omission: they tell the program nothing.)
+fn guard_tables_left_in(config: &Config) -> bool {
+    config.guard_memcpy && !config.guard_tables()
+}
+
+/// Sections that are never in the image: `/GUARD`'s tables, which the link
+/// reads instead (unless they are left in), and the objects' debug
+/// information: `.debug`, `.debug$S`...; DWARF's `.debug_info` and the like
+/// are in it.
+fn dropped(config: &Config, name: &[u8]) -> bool {
+    matches!(name, b".chks64" | b".debug")
         || name.starts_with(b".debug$")
+        || (is_guard_table(name) && !guard_tables_left_in(config))
+}
+
+/// The characteristics of `.bss`, which commons go in.
+const COMMON_DATA: u32 = scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE;
+
+/// What a common of `size` bytes is aligned to: its size, up to 32 bytes.
+fn common_alignment(size: u32) -> u32 {
+    size.min(32).next_power_of_two()
 }
 
 /// What is live: input sections, commons, imports, thunks.
@@ -489,6 +523,7 @@ impl MarkGraph {
                 (e, c, x) = (e2, c2, x2);
             }
         }
+        let guard_left_in = guard_tables_left_in(&r.config);
         turbonop_par::for_each_chunk_mut(&mut pieces, 64, |part| {
             for (f, eligible, first_child, next_sibling, frontier) in part.iter_mut() {
                 let f = *f;
@@ -497,11 +532,22 @@ impl MarkGraph {
                 };
                 let m = object.sections.len();
                 for (s, sec) in object.sections.iter().enumerate() {
-                    if !kept[s] || !sec.is_image(object) || dropped(sec.name(object)) {
+                    if !kept[s] || !sec.is_image(object) || dropped(&r.config, sec.name(object)) {
                         continue;
                     }
                     let i = base[f] + s;
                     eligible[s] = true;
+                    // (Even one of a function nothing refers to; not of
+                    // one another object's copy replaced.)
+                    if guard_left_in
+                        && is_guard_table(sec.name(object))
+                        && let Some(Selection::Associative(parent)) = sec.comdat
+                    {
+                        if kept.get(parent as usize) == Some(&true) {
+                            frontier.push(crate::n32(i));
+                        }
+                        continue;
+                    }
                     match sec.comdat {
                         Some(Selection::Associative(parent)) => {
                             let p = parent as usize;
@@ -656,8 +702,8 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
         );
     }
     // Commons go at the end of .bss, by the first file that defines each
-    // (link.exe allocates them module by module): the command line's
-    // in order, then each library's, the last loaded first (LIBCMT's
+    // (link.exe allocates them module by module): the command line's, then
+    // each library's, the last loaded first in each (LIBCMT's
     // ucrt_detection.obj's __scrt_ucrt_dll_is_in_use before
     // dyn_tls_dtor.obj's __dyn_tls_dtor_callback before dyn_tls_init.obj's
     // __dyn_tls_init_callback); one file's from its last symbol to its
@@ -671,7 +717,7 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
             return (u32::MAX, 0);
         }
         match r.files[file as usize].library {
-            None => (0, file),
+            None => (0, u32::MAX - file),
             Some(lib) => (lib + 1, u32::MAX - file),
         }
     };
@@ -679,11 +725,8 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     // keeps them.)
     if !gc {
         commons.extend(
-            r.globals
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| matches!(g.def, Def::Common { .. }))
-                .map(|(g, _)| crate::n32(g)),
+            (r.commons.iter().copied())
+                .filter(|&g| matches!(r.globals[g as usize].def, Def::Common { .. })),
         );
     }
     // (Each one's place among its file's symbols.)
@@ -838,7 +881,7 @@ pub fn layout(
     // name's groups of other characteristics stay a section of their own.
     let mut first_chars: Map<Vec<u8>, u32> = Map::default();
     let user_merges: Vec<&[u8]> = config.merges.iter().map(|m| m.from.as_bytes()).collect();
-    let guard_cf = config.guard_cf;
+    let guard_tables = config.guard_tables();
     // (The input sections' names' hashes, found in parallel with their
     // fates: `hint` gives the next call's, and `hashed` finds its partial
     // section by it, without hashing the name again.)
@@ -864,13 +907,17 @@ pub fn layout(
             // goes to .data as link.exe puts it, the rest of .didat to
             // .rdata.)
             let out = if name.starts_with(b".didat") && chars & scn::MEM_WRITE != 0 {
-                // (With /GUARD:CF, in a section of its own, which the
+                // (With /GUARD's tables, in a section of its own, which the
                 // loader can protect once the DLLs load.)
-                if guard_cf {
+                if guard_tables {
                     b".didat".to_vec()
                 } else {
                     output_name(b".data", &merges)
                 }
+            } else if name.starts_with(b".idata$") && chars & scn::MEM_WRITE == 0 {
+                // (An object's, read-only: not the imports' section, which
+                // link.exe makes writable, so not placed as that is.)
+                b".idata".to_vec()
             } else if let Some(directory) = &plan.import_directory
                 && name.starts_with(b".idata$")
                 && name != b".idata$5"
@@ -949,7 +996,7 @@ pub fn layout(
                 // 64 bytes when a discarded copy of one of its COMDATs
                 // wants 64, the copy kept 1).
                 if (kept_section(r, f, s) || sec.comdat.is_some()) && sec.is_image(object) {
-                    if dropped(sec.name(object)) {
+                    if dropped(config, sec.name(object)) {
                         fates.push(Fate::EmptyGroup(sec.name(object), sec.characteristics));
                     } else {
                         fates.push(Fate::Discarded(
@@ -1013,6 +1060,14 @@ pub fn layout(
         for (key, align) in m {
             let a = discarded.entry(key).or_insert(1);
             *a = (*a).max(align);
+        }
+    }
+    // (A common /OPT:REF discarded is one too: .bss still starts at its
+    // alignment.)
+    for &g in &r.commons {
+        if let Def::Common { size, .. } = r.globals[g as usize].def {
+            let a = discarded.entry((b".bss", COMMON_DATA)).or_insert(1);
+            *a = (*a).max(common_alignment(size));
         }
     }
     // The files in order, but the code generated for /GL objects in two
@@ -1257,13 +1312,13 @@ pub fn layout(
                                     &mut chunks,
                                 );
                             }
-                            // (With /GUARD:CF the address tables are a
+                            // (With /GUARD's the address tables are a
                             // section of their own, .didat, which link.exe
                             // places as the first delay-loaded import
                             // loads, before sections later files bring
                             // (the CRT's .fptable): its group begun here,
                             // empty, the tables added to it later.)
-                            if d == 0 && config.guard_cf {
+                            if d == 0 && config.guard_tables() {
                                 add(
                                     b".didat$5",
                                     data | scn::MEM_WRITE,
@@ -1329,10 +1384,10 @@ pub fn layout(
     // The incremental layout's stubs: one for each global defined in code
     // that's kept, in the globals' order, and room for more (as after each
     // contribution). First in .text (`.text$il` before `.text$mn`), as
-    // link.exe's incremental linking table. (Not with /GUARD:CF yet: its
+    // link.exe's incremental linking table. (Not with /GUARD yet: its
     // tables would list the stubs.)
     let mut stubs: Map<u32, u32> = Map::default();
-    if config.turbonop.incremental && !config.guard_cf {
+    if config.turbonop.incremental && !config.guard_tables() {
         for (g, global) in r.globals.iter().enumerate() {
             if let Def::Section { file, section, .. } = global.def
                 && section_chunks
@@ -1486,13 +1541,12 @@ pub fn layout(
     let mut common_chunks = Map::default();
     for &g in &live.commons {
         if let Def::Common { size, .. } = r.globals[g as usize].def {
-            let align = size.next_power_of_two().clamp(1, 32);
             let c = add(
                 b".bss",
-                scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE,
+                COMMON_DATA,
                 Chunk {
                     kind: ChunkKind::Common(g),
-                    align,
+                    align: common_alignment(size),
                     size,
                     uninitialized: true,
                     rva: 0,
@@ -1536,10 +1590,14 @@ pub fn layout(
         // apart, as the incremental layout keeps them, they take the null
         // import descriptor's, as the import libraries' own tables have
         // them: with other characteristics its `.idata$3` would be a section
-        // of its own, and the directory would have no null entry after it.)
+        // of its own, and the directory would have no null entry after it.
+        // Otherwise they're writable while the link puts its sections
+        // together, as link.exe has them, so that objects' writable
+        // `.idata$` sections join them, as rustc's raw-dylib null
+        // descriptors do.)
         let data = match null_descriptor {
             Some((_, chars)) if config.turbonop.incremental => chars,
-            _ => scn::CNT_INITIALIZED_DATA | scn::MEM_READ,
+            _ => IMPORTS,
         };
         // (In the incremental layout, null slots after each DLL's entries:
         // room for the imports a patch adds; the loader stops at the first
@@ -1579,12 +1637,11 @@ pub fn layout(
             },
             &mut chunks,
         );
-        // (With its object's characteristics: in one group with the other
-        // objects' .idata$3, put in its object's place below.)
-        let apart = output_name(b".idata$2", &merges) == b".idata";
+        // (In one group with the other objects' .idata$3, put in its
+        // object's place below.)
         add(
             b".idata$3",
-            null_descriptor.map_or(data, |(_, chars)| if apart { data } else { chars }),
+            data,
             Chunk {
                 kind: ChunkKind::NullImportDescriptor,
                 align: piece_align(b".idata$3"),
@@ -1674,8 +1731,8 @@ pub fn layout(
         );
     }
 
-    // /GUARD:CF's tables, in link.exe's groups (merged into .rdata).
-    let guard = if config.guard_cf {
+    // /GUARD's tables, in link.exe's groups (merged into .rdata).
+    let guard = if config.guard_tables() {
         let chunk_of = |f: u32, s: u32| {
             section_chunks
                 .get(f as usize)
@@ -1694,20 +1751,7 @@ pub fn layout(
     } else {
         crate::guard::Tables::default()
     };
-    // A function that is a valid target starts on 16 bytes, as control-flow
-    // guard's targets must: link.exe aligns its section so (an import thunk,
-    // packed otherwise; delayimp.lib's __delayLoadHelper2).
-    for p in &guard.functions {
-        if let crate::guard::Place::Chunk(c, 0) = *p
-            && matches!(
-                chunks[c as usize].kind,
-                ChunkKind::Thunk(_) | ChunkKind::Input(..)
-            )
-        {
-            let a = &mut chunks[c as usize].align;
-            *a = (*a).max(16);
-        }
-    }
+    let target_offsets = align_guard_targets(&guard, &mut chunks);
     for (i, group) in crate::guard::GROUPS.into_iter().enumerate() {
         let n = guard.count(u8::try_from(i).unwrap_or(0));
         let entry = crate::guard::entry_size(&guard);
@@ -1876,7 +1920,16 @@ pub fn layout(
 
     // x86's SafeSEH table: the handlers the objects' `.sxdata` sections
     // name, each once (`.rdata$sxdata`, before `.rdata$voltmd`).
-    let safe_seh = safe_seh(r, &section_chunks);
+    // (Windows finds it by the load configuration: without its place there,
+    // no SafeSEH image.)
+    let mut safe_seh = safe_seh(r, &section_chunks);
+    let safe_seh_refused = safe_seh
+        .as_ref()
+        .filter(|handlers| !handlers.is_empty())
+        .and_then(|_| crate::load_config::without_handlers(r));
+    if safe_seh_refused.is_some() {
+        safe_seh = None;
+    }
     if let Some(handlers) = &safe_seh
         && !handlers.is_empty()
     {
@@ -1900,11 +1953,9 @@ pub fn layout(
     // .rdata$zzzdbg.
     let data_ro = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
     // (In every x64 image, load configuration or not: link.exe writes it
-    // for an object with no CRT and /NODEFAULTLIB too. Not ARM64's. Not
-    // with /EMITVOLATILEMETADATA:NO: the load configuration's pointer
-    // then 0.)
-    // (x86's too.)
-    if config.emit_volatile_metadata && !config.target_machine().is_arm64() {
+    // for an object with no CRT and /NODEFAULTLIB too, and in x86's. Without
+    // it, the load configuration's pointer is 0.)
+    if config.emits_volatile_metadata() {
         add(
             b".rdata$voltmd",
             data_ro,
@@ -1918,17 +1969,17 @@ pub fn layout(
             &mut chunks,
         );
     }
-    let entries = crate::n32(debug_entries(config).len());
+    let entries = debug_entries(config);
     let mut coff_groups = None;
     let mut local_imports: Map<u32, u32> = Map::default();
-    if entries > 0 {
+    if !entries.is_empty() {
         add(
             b".rdata",
             data_ro,
             Chunk {
                 kind: ChunkKind::DebugDirectory,
                 align: 4,
-                size: 28 * entries,
+                size: 28 * crate::n32(entries.len()),
                 uninitialized: false,
                 rva: 0,
             },
@@ -1955,67 +2006,30 @@ pub fn layout(
             local_imports.insert(g, c);
         }
     }
-    if entries > 0 {
-        if config.debug != crate::config::Debug::None {
+    for ty in entries {
+        let kind = debug_data(ty);
+        let size = match kind {
             // Sized once the PDB's name is known (`set_codeview_name`).
-            for (kind, size) in [(ChunkKind::CodeView, 24), (ChunkKind::VcFeature, 20)] {
-                add(
-                    b".rdata$zzzdbg",
-                    data_ro,
-                    Chunk {
-                        kind,
-                        align: 4,
-                        size,
-                        uninitialized: false,
-                        rva: 0,
-                    },
-                    &mut chunks,
-                );
-            }
-        }
-        {
-            // Sized once the groups are known (below).
-            coff_groups = Some(add(
-                b".rdata$zzzdbg",
-                data_ro,
-                Chunk {
-                    kind: ChunkKind::CoffGroups,
-                    align: 4,
-                    size: 4,
-                    uninitialized: false,
-                    rva: 0,
-                },
-                &mut chunks,
-            ));
-        }
-        if config.repro {
-            add(
-                b".rdata$zzzdbg",
-                data_ro,
-                Chunk {
-                    kind: ChunkKind::Repro,
-                    align: 4,
-                    size: 36,
-                    uninitialized: false,
-                    rva: 0,
-                },
-                &mut chunks,
-            );
-        }
-        // (After the others, as link.exe puts it.)
-        if config.ex_dll_characteristics() != 0 {
-            add(
-                b".rdata$zzzdbg",
-                data_ro,
-                Chunk {
-                    kind: ChunkKind::ExDllCharacteristics,
-                    align: 4,
-                    size: 4,
-                    uninitialized: false,
-                    rva: 0,
-                },
-                &mut chunks,
-            );
+            ChunkKind::CodeView => 24,
+            ChunkKind::VcFeature => 20,
+            ChunkKind::Repro => 36,
+            // (The COFF groups' sized once the groups are known, below.)
+            _ => 4,
+        };
+        let c = add(
+            b".rdata$zzzdbg",
+            data_ro,
+            Chunk {
+                kind,
+                align: 4,
+                size,
+                uninitialized: false,
+                rva: 0,
+            },
+            &mut chunks,
+        );
+        if kind == ChunkKind::CoffGroups {
+            coff_groups = Some(c);
         }
     }
     note("chunks: the linker's");
@@ -2023,6 +2037,24 @@ pub fn layout(
     // discarded section aligned more than what stays: such a group still
     // starts at that alignment, as link.exe places it (LIBCMTD's .rdata on
     // 32 bytes though nothing kept in it wants more than 16).
+    // (And the tables of imports, if /OPT:REF discarded them all.)
+    if dlls.is_empty() && r.loads_imports(false) {
+        let others = [
+            (&b".idata$2"[..], 4),
+            (b".idata$3", 4),
+            (b".idata$4", pointer),
+            (b".idata$6", 2),
+        ];
+        // (A driver's others go to `INIT`, which the image then hasn't.)
+        let others = others
+            .iter()
+            .filter(|_| plan.import_directory.is_none())
+            .copied();
+        for (name, align) in others.chain([(&b".idata$5"[..], pointer)]) {
+            let a = discarded.entry((name, IMPORTS)).or_insert(1);
+            *a = (*a).max(align);
+        }
+    }
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();
     for ((name, chars), align) in discarded {
@@ -2296,46 +2328,55 @@ pub fn layout(
     // data; within those,
     // the sections link.exe makes first (in `ORDER`'s order), then as the
     // link met them, then those the merges made.
-    let rank =
-        |name: &[u8], own: Option<u32>, chars: u32| -> (u32, u32, usize, (usize, usize), usize) {
-            let fixed = ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
-            let first = match made_rank.get(name) {
-                Some(&i) if !seen_name.contains_key(name) => (usize::MAX / 2, i),
-                _ => seen_name
-                    .get(name)
-                    .or_else(|| seen_merged.get(name))
-                    .copied()
-                    .unwrap_or((usize::MAX, 0)),
-            };
-            let first_own = own
-                .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
-                .unwrap_or(usize::MAX);
-            let order = if discardable(name, chars) {
-                3
-            } else if name == b".rsrc" {
-                2
-            } else if kept_in_memory(name) {
-                0
-            } else {
-                1
-            };
-            let kind = if chars & scn::CNT_CODE != 0 {
-                0
-            } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
-                1
-            } else {
-                2
-            };
-            (order, kind, fixed, first, first_own)
+    let rank = |name: &[u8],
+                own: Option<u32>,
+                chars: u32|
+     -> (u32, u32, usize, (usize, usize), (bool, usize)) {
+        let fixed = ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
+        let first = match made_rank.get(name) {
+            Some(&i) if !seen_name.contains_key(name) => (usize::MAX / 2, i),
+            _ => seen_name
+                .get(name)
+                .or_else(|| seen_merged.get(name))
+                .copied()
+                .unwrap_or((usize::MAX, 0)),
         };
+        // (The imports' own section before an object's read-only one.)
+        let imports = name == b".idata" && own == Some(IMPORTS);
+        let first_own = own
+            .and_then(|c| seen_key.get(&(name.to_vec(), c)).copied())
+            .unwrap_or(usize::MAX);
+        let first_own = (!imports, first_own);
+        let order = if discardable(name, chars) {
+            3
+        } else if name == b".rsrc" {
+            2
+        } else if kept_in_memory(name) {
+            0
+        } else {
+            1
+        };
+        let kind = if chars & scn::CNT_CODE != 0 {
+            0
+        } else if chars & scn::CNT_UNINITIALIZED_DATA != 0 {
+            1
+        } else {
+            2
+        };
+        (order, kind, fixed, first, first_own)
+    };
     out_names.sort_by_key(|(n, k, c)| rank(n, *k, *c));
     let sections_keys: Vec<(Vec<u8>, Option<u32>)> =
         out_names.iter().map(|(n, k, _)| (n.clone(), *k)).collect();
     let mut sections: Vec<OutputSection> = out_names
         .into_iter()
         .map(|(name, _, characteristics)| OutputSection {
+            characteristics: if name == b".idata" && !config.turbonop.incremental {
+                characteristics & !scn::MEM_WRITE
+            } else {
+                characteristics
+            },
             name,
-            characteristics,
             chunks: Vec::new(),
             rva: 0,
             virtual_size: 0,
@@ -2488,10 +2529,8 @@ pub fn layout(
         }
     }
 
-    let section_align = config.align.unwrap_or(0x1000);
-    // (Not given, no more than `/ALIGN`'s, as link.exe's: `/ALIGN:16`
-    // aligns the file to 16.)
-    let file_align = config.file_align.unwrap_or(0x200.min(section_align));
+    let section_align = config.section_alignment();
+    let file_align = config.file_alignment();
     // DOS header and stub, PE signature, file header, optional header,
     // section headers (one more for `.reloc`).
     let optional = if config.machine.is_none_or(crate::config::Machine::is_64) {
@@ -2501,7 +2540,11 @@ pub fn layout(
     };
     // The Rich header (its size depends on its checksum and on the room
     // the headers have), then the PE header.
-    let rich_entries = crate::rich::entries(r, resources.as_ref());
+    let rich_entries = if config.tool_version_info {
+        crate::rich::entries(r, resources.as_ref())
+    } else {
+        Vec::new()
+    };
     let key = crate::rich::key(&crate::write::stub(config), &rich_entries);
     let header_sections = sections.len() + usize::from(!config.fixed());
     let page_crossers = page_crossers(r, &chunks);
@@ -2509,7 +2552,9 @@ pub fn layout(
         chunks,
         pointer,
         safe_seh,
+        safe_seh_refused,
         page_crossers,
+        target_offsets,
         sections,
         section_chunks,
         common_chunks,
@@ -2546,6 +2591,8 @@ pub fn layout(
         image_size: 0,
         file_size: 0,
         section_align,
+        mapped_whole: config.is_mapped_whole(),
+        aligned_sections: aligned_sections(config, section_align),
         file_align,
         name_offsets,
         dll_name_offsets,
@@ -3153,6 +3200,10 @@ const UNINITIALIZED_ROOM: u32 = 16;
 /// the incremental layout: imports a patch may add to the DLL.
 const IMPORT_ROOM: usize = 16;
 
+/// The attributes of the import tables while the link puts its sections
+/// together. (In a section of their own, its header says read-only.)
+const IMPORTS: u32 = scn::CNT_INITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE;
+
 /// The room after the import names in the incremental layout, in bytes:
 /// added imports' hint/name entries.
 const IMPORT_NAMES_ROOM: u32 = 1024;
@@ -3160,6 +3211,56 @@ const IMPORT_NAMES_ROOM: u32 = 1024;
 /// The least room at the TLS template's end in the incremental layout:
 /// a few variables' worth.
 const TLS_ROOM: u32 = 64;
+
+/// What control-flow guard's targets are aligned to: it checks a call's
+/// target by the 16 bytes it starts.
+const GUARD_TARGET_ALIGN: u32 = 16;
+
+/// Aligns the sections (and import thunks) with guard targets in them, as
+/// link.exe does: for all of one's targets to be on [`GUARD_TARGET_ALIGN`],
+/// if one place does it for all and its own alignment allows that. (A
+/// compiler aligns the functions in a section of several itself.) A target
+/// at its start is a matter of its alignment; for others, how far past
+/// [`GUARD_TARGET_ALIGN`] they are, by chunk.
+fn align_guard_targets(guard: &crate::guard::Tables, chunks: &mut [Chunk]) -> Map<u32, u32> {
+    let targets = || {
+        guard.functions.iter().filter_map(|p| match *p {
+            crate::guard::Place::Chunk(c, offset) => Some((c, offset % GUARD_TARGET_ALIGN)),
+            crate::guard::Place::Slot(_) => None,
+        })
+    };
+    let can_move = |chunk: &Chunk| matches!(chunk.kind, ChunkKind::Thunk(_) | ChunkKind::Input(..));
+    // The chunks with a target off the alignment, few: how far past it all
+    // their targets are, if that's the same for each.
+    let mut past: Map<u32, Option<u32>> = Map::default();
+    for (c, offset) in targets().filter(|&(_, offset)| offset != 0) {
+        let all = past.entry(c).or_insert(Some(offset));
+        if *all != Some(offset) {
+            *all = None;
+        }
+    }
+    for (c, _) in targets().filter(|&(_, offset)| offset == 0) {
+        if !past.is_empty()
+            && let Some(all) = past.get_mut(&c)
+        {
+            *all = None;
+            continue;
+        }
+        let chunk = &mut chunks[c as usize];
+        if can_move(chunk) {
+            chunk.align = chunk.align.max(GUARD_TARGET_ALIGN);
+        }
+    }
+    past.into_iter()
+        .filter_map(|(c, past)| {
+            let (chunk, past) = (&chunks[c as usize], past?);
+            (can_move(chunk)
+                && chunk.align < GUARD_TARGET_ALIGN
+                && past.is_multiple_of(chunk.align))
+            .then_some((c, past))
+        })
+        .collect()
+}
 
 /// Each input chunk's places that a base relocation patches (an address,
 /// `DIR32`/`ADDR32` or `ADDR64`) and that could cross a page, by its
@@ -3300,6 +3401,19 @@ fn discardable_section(config: &crate::config::Config, name: &[u8], chars: u32) 
     discardable
 }
 
+/// The sections `/SECTION` aligns to more than the others.
+fn aligned_sections(config: &Config, section_align: u32) -> Vec<(Vec<u8>, u32)> {
+    let mut aligned = Vec::new();
+    for s in &config.sections {
+        if let Some(SectionAlign::To(align)) = s.align
+            && align > section_align
+        {
+            aligned.push((s.name.clone().into_bytes(), align));
+        }
+    }
+    aligned
+}
+
 /// Whether section `name` is never paged: `/SECTION` gives it `!P`, or it
 /// is a driver's, but for those named `PAGE...` (in that case) and the
 /// export directory.
@@ -3317,15 +3431,19 @@ impl Layout {
     /// header after it.
     fn size_headers(&mut self, header_sections: usize) {
         let (entries, key, _) = &self.rich;
-        let padding = crate::rich::padding(
-            *key,
-            self.stub_size,
-            entries.len(),
-            header_sections,
-            self.optional_size == 240,
-            self.file_align,
-        );
-        let pe = crate::rich::pe_offset(self.stub_size, entries.len(), padding);
+        let pe = if entries.is_empty() {
+            self.stub_size
+        } else {
+            let padding = crate::rich::padding(
+                *key,
+                self.stub_size,
+                entries.len(),
+                header_sections,
+                self.optional_size == 240,
+                self.file_align,
+            );
+            crate::rich::pe_offset(self.stub_size, entries.len(), padding)
+        };
         self.rich.2 = pe;
         let headers = pe
             + 4
@@ -3499,16 +3617,29 @@ impl Layout {
         self.pins = Some(pins);
     }
 
+    /// What sections' addresses are multiples of: the larger of their two
+    /// alignments, so `/FILEALIGN:8192` puts them 8192 bytes apart in
+    /// memory too.
+    fn address_align(&self) -> u32 {
+        self.section_align.max(self.file_align)
+    }
+
     /// Gives every section and chunk its address and file offset.
     pub fn assign_addresses(&mut self) {
         if self.pins.is_some() {
             self.assign_pinned();
             return;
         }
-        let mut rva = align_up(self.headers_size, self.section_align);
+        let address_align = self.address_align();
+        let mut rva = align_up(self.headers_size, address_align);
         let mut file = self.headers_size;
         let (incremental, percent) = (self.header_room > 0, self.tail_room);
         for s in &mut self.sections {
+            // (The last given counts.)
+            let mut own = self.aligned_sections.iter().rev();
+            if let Some((_, align)) = own.find(|(name, _)| *name == s.name) {
+                rva = align_up(rva, *align);
+            }
             s.rva = rva;
             s.file_offset = file;
             let mut at = 0u32;
@@ -3557,16 +3688,27 @@ impl Layout {
                     0
                 }
                 .max(self.export_pads.get(&c).copied().unwrap_or(0));
-                if pad > 0 {
-                    // The group starts before the padding, aligned.
-                    if group_start.contains_key(&c) {
-                        self.group_starts.insert(c, rva + align_up(at, group_align));
-                    }
-                    at += pad;
-                }
                 let chunk = &mut self.chunks[c as usize];
-                let align = chunk.align.max(group_align);
+                let mut align = chunk.align.max(group_align);
+                if pad > 0 {
+                    // (A group starts as aligned as its chunks, the padding
+                    // counted from before that; the chunk after both,
+                    // aligned only as it asks.)
+                    let start = align_up(at, group_align);
+                    if group_start.contains_key(&c) {
+                        self.group_starts.insert(c, rva + start);
+                    }
+                    at = start.max(at + pad);
+                    align = chunk.align;
+                }
                 at = align_up(at, align);
+                if let Some(&past) = self.target_offsets.get(&c) {
+                    // (A group starts before that.)
+                    if group_start.contains_key(&c) {
+                        self.group_starts.entry(c).or_insert(rva + at);
+                    }
+                    at = align_up(at + past, GUARD_TARGET_ALIGN) - past;
+                }
                 if let Some(places) = self.page_crossers.get(&c) {
                     at = uncrossed(rva, at, align, places);
                 }
@@ -3581,6 +3723,12 @@ impl Layout {
                 if !chunk.uninitialized {
                     init_end = at;
                 }
+            }
+            // (Uninitialized data takes none of the file, but where sections
+            // aren't mapped one by one: there, in a section that has any
+            // other contents, or had.)
+            if self.mapped_whole && s.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+                init_end = at;
             }
             s.virtual_size = at;
             // (In the incremental layout, to the page: a relink's section can
@@ -3603,7 +3751,7 @@ impl Layout {
                 s.file_offset = 0;
             }
             file += s.raw_size;
-            rva = align_up(rva + (at + room).max(1), self.section_align);
+            rva = align_up(rva + (at + room).max(1), address_align);
         }
         self.image_size = rva;
         self.file_size = file;
@@ -3734,10 +3882,11 @@ fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>
     let mut handlers: Vec<(u32, u32)> = Vec::new();
     let mut seen: turbonop_hash::Set<(u32, u32)> = turbonop_hash::Set::default();
     for (f, object, globals) in objects() {
+        // (Information for the linker: one of ordinary data is only data.)
         for sec in object
             .sections
             .iter()
-            .filter(|s| s.name(object) == b".sxdata")
+            .filter(|s| s.name(object) == b".sxdata" && s.characteristics & scn::LNK_INFO != 0)
         {
             for entry in sec.data(object).as_chunks::<4>().0 {
                 let i = u32::from_le_bytes(*entry) as usize;
@@ -3920,16 +4069,22 @@ fn kept_section(r: &Resolved, f: usize, s: usize) -> bool {
     }
 }
 
-/// The debug directory's entries, in link.exe's order: the POGO (COFF
-/// groups) entry without /DEBUG, /Brepro's entry. (/DEBUG's CodeView and
-/// VC feature entries come with the PDB.)
+/// The debug directory's entries, each its type, in link.exe's order, which
+/// is their data's too: the CodeView and VC feature entries with `/DEBUG`,
+/// the POGO entry (the COFF groups), `/Brepro`'s, and the extended DLL
+/// characteristics. Options leave some out; with none, there is no debug
+/// directory.
 pub fn debug_entries(c: &Config) -> Vec<u32> {
     let mut v = Vec::new();
     if c.debug != crate::config::Debug::None {
         v.push(2); // IMAGE_DEBUG_TYPE_CODEVIEW
-        v.push(12); // IMAGE_DEBUG_TYPE_VC_FEATURE
+        if c.vc_feature && !c.profile {
+            v.push(12); // IMAGE_DEBUG_TYPE_VC_FEATURE
+        }
     }
-    v.push(13); // IMAGE_DEBUG_TYPE_POGO
+    if c.coff_group_info {
+        v.push(13); // IMAGE_DEBUG_TYPE_POGO
+    }
     if c.repro {
         v.push(16); // IMAGE_DEBUG_TYPE_REPRO
     }
@@ -3937,4 +4092,15 @@ pub fn debug_entries(c: &Config) -> Vec<u32> {
         v.push(20); // IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS
     }
     v
+}
+
+/// The data of a debug directory entry ([`debug_entries`]) of the type `ty`.
+pub fn debug_data(ty: u32) -> ChunkKind {
+    match ty {
+        2 => ChunkKind::CodeView,
+        12 => ChunkKind::VcFeature,
+        13 => ChunkKind::CoffGroups,
+        20 => ChunkKind::ExDllCharacteristics,
+        _ => ChunkKind::Repro,
+    }
 }

@@ -292,8 +292,10 @@ lists every COFF group with its address and size) and by experiment:
   external or a static), then the section's alignment; and before
   import thunks, delay-load thunks, and tail merges. None before an
   assembler's code (its symbols have no type), nor before a section
-  whose function isn't at its start. A group starts before its first
-  section's padding (aligned).
+  whose function isn't at its start. A group starts as aligned as its
+  sections; the padding before its first counts from the end of what is
+  before it, so that section is at the group's start or past the padding,
+  aligned only as it asks.
 - **Imports:** built from the import libraries' own pieces (each short
   import's slots, the import descriptors, the null thunks), which sort
   by member name (the DLL's: byte order, upper case first): the IAT, the
@@ -386,6 +388,10 @@ lists every COFF group with its address and size) and by experiment:
   - `.idata` (with `.00cfg`) is a section of its own when `.rdata` was
     merged into a writable or executable one: that one alone counts, not
     where a later `/MERGE` took it.
+  - `.00cfg`, with `/GUARD`'s tables and no import loaded (in the image or
+    not; delay-loaded ones don't count), is a section of its own.
+  - Imports loaded, none of which is in the image, leave their `.idata`
+    groups, empty.
   - The delay-load address tables (`.didat$5`) go where `.data` goes, or
     with `/GUARD:CF` to a `.didat` of their own, after `.pdata`.
   - `.bss` follows `.data` only if both have the same access.
@@ -427,7 +433,8 @@ lists every COFF group with its address and size) and by experiment:
   in a group that keeps others too: LIBCMTD's `.rdata` starts on 32
   bytes though nothing kept in it wants more than 16.
 - **Commons** go at the end of `.bss`, module by module: the command
-  line's objects in order, then each library's, the last loaded first. Each
+  line's objects, then each library's, the last loaded first in each, and
+  last those of the code generated for `/GL` objects. Each
   is the first object's that declares it, though a later one's is larger,
   and an object's go from its last symbol to its first.
 - **What link.exe adds to `.rdata`:** the volatile metadata
@@ -523,7 +530,16 @@ lists every COFF group with its address and size) and by experiment:
   rotated left by their offsets (`e_lfanew` zero), and each entry's ID
   rotated left by its count; then `(checksum >> 5) % 3 + 1` empty
   entries, as many as fit in the headers without enlarging them.
-- **Delay loading** (`/DELAYLOAD`, x64), as link.exe lays it out: a
+  `/EMITTOOLVERSIONINFO:NO` leaves the header out: the PE header is right
+  after the stub.
+- **The debug directory's entries**, in order: CodeView and VC feature with
+  `/DEBUG` (the second not with `/NOVCFEATURE` or `/PROFILE`), the COFF
+  groups (POGO; not with `/NOCOFFGRPINFO` or `/EMITPOGOPHASEINFO`),
+  `/Brepro`'s, the extended DLL characteristics. With none, there is no
+  directory.
+- **Delay loading** (`/DELAYLOAD`, x64), as link.exe lays it out (but the DLLs
+  a program is always loaded with, `kernel32.dll` and 16 others, which it
+  refuses: LNK4194): a
   delay-loaded DLL's import wants no import descriptor but
   `__delayLoadHelper2` (asked for as the first one loads). Where the DLL's
   first import loads: its `__tailMerge_dll` (0x79 bytes of code: the
@@ -573,7 +589,7 @@ lists every COFF group with its address and size) and by experiment:
   the same in every import library lib.exe or link.exe makes; an import
   object given on the command line goes by its DLL. A `/DELAYLOAD` name
   no import goes by is LNK4199.
-- **`/GUARD:CF`'s tables**, groups of `.rdata` after `.CRT`'s: `.gfids`
+- **`/GUARD`'s tables**, groups of `.rdata` after `.CRT`'s: `.gfids`
   (the function table: what the kept `.gfids$y` sections name, the entry
   point, `__delayLoadHelper2` with delay loading, and each exported
   function not otherwise there with metadata flag 2, export suppressed),
@@ -586,7 +602,8 @@ lists every COFF group with its address and size) and by experiment:
   typed (0x20, in a code section: a reference's type doesn't count), and
   not for `ADDR32NB` (unwind data's), `REL32_1` to `_5`, `SECREL`,
   `SECTION` or `SREL32` (link.exe rejects `ADDR32` with `/GUARD`, and
-  crashes on `TOKEN`). Each is its targets' RVAs, ascending, each once; the
+  crashes on `TOKEN`); of one in a COMDAT, the COMDAT's start, wherever the
+  function is in it. Each is its targets' RVAs, ascending, each once; the
   function table's entries take a metadata byte (5 bytes, stride 1 in
   `__guard_flags`' top nibble) once any function has metadata, in the
   table or not. The CRT's riscchandler.obj, which every CRT link pulls in,
@@ -594,16 +611,36 @@ lists every COFF group with its address and size) and by experiment:
   function "suppressed" (flag 1), and that marking alone gives the table
   its metadata byte, though no table lists `__C_specific_handler`.
   `/GUARDSYM` takes only the letter `S` (link.exe: LNK1117), and a name
-  nothing defines does nothing. Every function in the
-  table starts on 16 bytes (an import thunk, packed otherwise, too).
-  `__guard_flags` is 0x17500 (instrumented, function table, delay-load
-  IAT protected and in its own section, export suppression information,
-  long-jump table), with 0x400000 for `/GUARD:EHCONT` and 0x02000000 for
-  `/GUARD:MEMCPY` (guarded memcpy; `/GUARD:DELAYLOADSIGNRET` changes
-  nothing link.exe 14.52 writes); `/GUARD:NOLONGJMP`
-  (the last of it and `LONGJMP` counts) writes no long-jump table and
-  clears 0x10000; the delay-load
-  address tables go to a `.didat` section of their own (read-write).
+  nothing defines does nothing. A section with functions in the
+  table is put where they all start on 16 bytes, if one place does that and
+  its own alignment allows it (an import thunk, packed otherwise, too); if
+  not, where its alignment has it.
+  - The kinds are each their own, alone or together: `CF`, `EHCONT` and
+    `LONGJMP` each give the function table, put the delay-load address
+    tables in a `.didat` section of their own (read-write), and mark the
+    image `GUARD_CF`. With `LONGJMP` alone only what the objects list (and
+    the entry point) is in the function table; exported functions are only
+    with `CF`. `CF` gives `LONGJMP` too, until `NOLONGJMP`; `NO` takes back
+    them all.
+  - `__guard_flags`: 0x100 instrumented; 0x3400 for the function table and
+    the delay-load IAT, protected and in its own section; 0x4000 export
+    suppression information (`CF`); 0x10000 the long-jump table; 0x400000
+    the EH continuation table; 0x02000000 guarded memcpy.
+  - `MEMCPY` alone gives no tables: the flag and the mark only, and the
+    objects' `.gfids$y` and the like stay in `.rdata`, unread (even those
+    of functions nothing refers to). On x86 it is LNK1246, as `EHCONT` is.
+    `DELAYLOADSIGNRET` changes nothing link.exe 14.52 writes.
+  - `EHCONT` and an object not compiled for it (`@feat.00` without
+    0x4000), by its unwind information in the image: a function's of its own
+    section (`/Gy`) with `__except` blocks has every address its scope table
+    gives in the object's code listed (LNK4291, once for the object), with
+    `__finally` alone none; so are the bounds of a function's chained
+    parts (shrink-wrapped code: no exception continues there); C++ tables
+    that give such addresses, and several functions' unwind information in
+    one section (unless their handlers are only `__C_specific_handler` and
+    `__GSHandlerCheck`, without tables), are LNK2047, and there is no
+    image (LNK1386). `/FORCE:GUARDEHCONT` (not
+    `/FORCE`) makes one without those (LNK4088).
 - **x64's rarer relocations.** `SECREL7`: the byte, signed, plus the
   target's offset in its section, which must come to 0..127 (otherwise
   LNK2014, and the link fails, LNK1165).
@@ -666,18 +703,20 @@ lists every COFF group with its address and size) and by experiment:
     from 4096 to 32768 LNK1399; one that is, the PDB's block size (an
     incremental link's last PDB of another written anew).
   - `/ALIGN` not a power of 2: LNK4043, the default; one that is,
-    LNK4108 (without `/DRIVER`), and LNK1164 for the first input section
-    aligned more. The file alignment then defaults to the smaller of
-    0x200 and it.
+    LNK4108 (without `/DRIVER`; with it, LNK4226 for one above a page), and
+    LNK1164 for the first input section aligned more. Below a page, the file
+    is laid out as memory is: the file alignment is the section alignment,
+    and a section's uninitialized data is in the file, if anything else is in
+    the section.
   - `/SECTION`'s letters are `DEKNPRSW` and `!`, either case; another is
-    LNK1137 if the image has the section (LNK4039 if not), as is any
-    `ALIGN=` (after the letters, with LNK4108 first). `S` with no `W` in
-    the result is LNK4223.
+    LNK1137 if the image has the section (LNK4039 if not). `S` with no `W`
+    in the result is LNK4223. `ALIGN=` after them takes a power of 2 from
+    4096 to 65536 (LNK4226 above a page); another is LNK1137.
   - `/VERBOSE` takes `CLR`, `ICF`, `INCR`, `LIB`, `REF`, `SAFESEH`,
     `TELEMETRY`, `UNUSEDDELAYLOAD` and `UNUSEDLIBS` (a list); `/TIME`
     only `:NO`. A `/WHOLEARCHIVE` library not found is LNK1356.
   - `/DEPENDENTLOADFLAG`: written to the load configuration's
-    DependentLoadFlags; with none, LNK4266.
+    DependentLoadFlags, whatever its `Size`; with none, LNK4266.
   - Checked against each other, after the options are read: a DLL
     ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each, after
     `/ALIGN`'s LNK4108; an x64 DLL stays large-address aware), and
@@ -707,12 +746,18 @@ lists every COFF group with its address and size) and by experiment:
     subsystem's).
   - The default output is `.sys`; with no `/SUBSYSTEM`, LNK1221.
     `/DYNAMICBASE:NO` and `/MANIFEST` are LNK1295 (about the image);
-    `/ALIGN` and `/SECTION`'s `ALIGN=` give no LNK4108. A driver isn't
+    `/ALIGN` gives no LNK4108. A driver isn't
     linked incrementally (LNK4075, as `/RELEASE`).
   - `/NOENTRY` without `/DLL` is LNK1325, driver or not.
+- **`/KERNEL`** (a value is LNK4056): LNK4257 for each object, as it
+  loads, whose `@feat.00` has 0x80000000 without 0x40000000 (a compiler
+  that knows `/kernel`, not given it; a `/GL` object's too); no volatile
+  metadata in an x64 image unless `/EMITVOLATILEMETADATA` is given; never
+  linked incrementally (`/INCREMENTAL` is LNK1295, before any other
+  option's conflict with it but `/FIXED`'s).
 - **The checksum** (CheckSumMappedFile's: 16-bit words summed with their
   carries, then the file's length) is written for `/RELEASE` and for a
-  native image (a driver's), not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:
+  native, EFI or boot application's image, not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:
   0). A native image's `.rsrc` is discardable.
 - **A native image without `/DRIVER`** that imports from a DLL of the
   Windows subsystems (KERNEL32, USER32, MSVCRT...) is LNK4237, once for
@@ -925,7 +970,9 @@ lists every COFF group with its address and size) and by experiment:
     defaults and what the linker defines aren't definitions here. A
     directive's exports are only looked for as they are. What a member
     loaded later exports by a directive is not exported.
-  - A forwarder loads nothing: its function is only looked up so.
+  - A forwarder loads nothing: its function is only looked up so. Its
+    own name takes the decoration its function was found with
+    (`z=other.f`, `_f@8`: `_z@8`), as any export's does.
   - LNK4102 for an export whose exported name is a deleting destructor's
     (`??_G`, `??_E`).
   - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
@@ -1102,7 +1149,7 @@ lists every COFF group with its address and size) and by experiment:
   to its symbol and, if it has a name, the next name pointer to its
   string's `$N`); `.debug$S` (S_OBJNAME the `.exp`'s path as formed,
   S_COMPILE3 for LINK 14.52.37029, S_ENVBLOCK cwd and exe, an S_EXPORT per
-  export by name with its flags (a forwarder 0x20, named for itself);
+  export by name with its flags (a forwarder 0x20, its own symbol);
   with a `.def` file its SHA-256 (0xF4) and absolute path (0xF3));
   `.drectve` only when a `.def` file names the image (` /DLL /OUT:x.dll`
   for `LIBRARY x`, ` /OUT:x.exe` for `NAME`), with a NUL after it; the
@@ -1146,9 +1193,12 @@ lists every COFF group with its address and size) and by experiment:
 - **The headers** have room for exactly the section headers written: no
   `.reloc`'s when there are no base relocations (a minimal image's
   headers are 0x200 bytes, the Rich header unpadded).
-- **The subsystem** without `/SUBSYSTEM`: the console's if `main` or
-  `wmain` is defined, Windows' if `WinMain` or `wWinMain` is, else a
-  DLL's is Windows' (entry point or not) and an EXE's is LNK1221.
+- **The subsystem** without `/SUBSYSTEM`: the console's if the objects
+  name `main` or `wmain` (defined or not), Windows' if they name `WinMain`
+  or `wWinMain`, else a DLL's is Windows' (entry point or not). An EXE's is
+  then told by the same names once the libraries were searched (their
+  members'), or is LNK1221 (LNK1561 without `/ENTRY`). The entry point is
+  chosen when the subsystem is.
 - **Status:** link.exe's images byte for byte, time stamps aside, for C
   and C++ (exceptions, TLS, iostreams) with the dynamic and the static
   CRT, C with the debug CRT, a DLL with exports (its import library byte
@@ -1310,9 +1360,10 @@ on these machines). What differs from x64, and how turbonop-link does it:
   so with `/DEBUG`; an `/OPT:LBR` or `/OPT:NOLBR` given wins whatever
   the order): once the image's code (laid out as usual) is 0x8000 bytes
   or more (0x7FF0 isn't), link.exe leaves, after each section of code,
-  12 bytes of zeros (on 4 bytes) for each distinct address outside the
-  section that its branches (`BRANCH26`, `BRANCH19`, `BRANCH14`) go to,
-  and lays the image out again; with `/OPT:LBR`, none. `/INCREMENTAL`
+  12 bytes of zeros (on 4 bytes) for each symbol outside the section that
+  its branches (`BRANCH26`, `BRANCH19`, `BRANCH14`) name (`memcpy` and
+  `memmove` are two, though at one address, and so are two functions ICF
+  folded), and lays the image out again; with `/OPT:LBR`, none. `/INCREMENTAL`
   with `/OPT:LBR` is LNK1295, on every machine, but where `/LTCG`,
   `/PROFILE`, `/FORCE` or `/OPT:ICF` rules it out first. The PDB lists
   the room as `* Linker *`'s contributions (turbonop-link's doesn't
@@ -1442,7 +1493,11 @@ does it:
   sorted, and the load configuration's `SEHandlerTable` and `Count` point
   to them; with none, the image is `NO_SEH` (0x400). `/SAFESEH` with an
   incompatible object is LNK2026 for each (by its file's name), then
-  LNK1281.
+  LNK1281. If there are handlers and the load configuration's two fields
+  don't have the addresses of `___safe_se_handler_table` and
+  `___safe_se_handler_count` (whatever its `Size`), the image isn't
+  SafeSEH (LNK4239 about its object), or with `/SAFESEH` isn't made
+  (LNK1280).
 - **No function table** (`.pdata`), no unwind data.
 - **`.CRT`** is read-only on x86 whatever its sections say: a writable
   and a read-only `.CRT$X*` merge into one section without LNK4078 (x64
@@ -1480,7 +1535,11 @@ turbonop-link's on x64 and ARM64 too):
   section as to any other (not zeros).
 - **The load configuration** (`_load_config_used`) is looked for only if
   `__security_cookie` is defined or with `/GUARD:CF`; `/GUARD:CF` without
-  one is LNK4266.
+  one is LNK4266. One whose `Size` is below 4 or past its data's end (the
+  section's) is LNK1329, as is one whose data ends before a field an
+  option is about: `DependentLoadFlags`, `GuardFlags`, and the counts of
+  the address-taken imports (`CF`), `longjmp` targets and continuations.
+  On x86 the `Size` doesn't matter before Windows 8.
 - **A `/DEF` makes the exports** (the directory, the import library and
   the export object) though it exports nothing: the directory's tables'
   addresses are then 0, and the export object has no `rgpv`, `rgszName`

@@ -579,7 +579,10 @@ fn run_with_warnings(dir: &Path, words: &[&str]) -> (Result<Vec<u8>, Vec<u32>>, 
 
 /// Data directory `i`: (RVA, size).
 fn directory(d: &[u8], i: usize) -> (u32, u32) {
-    let at = optional_header(d) + 112 + 8 * i;
+    let header = optional_header(d);
+    // (PE32's, x86's, are 16 bytes before PE32+'s.)
+    let directories = if u16_at(d, header) == 0x10B { 96 } else { 112 };
+    let at = header + directories + 8 * i;
     (u32_at(d, at), u32_at(d, at + 4))
 }
 
@@ -2573,6 +2576,9 @@ EXPORTS
     link(&["/EXPORT:func"]);
     let exp = std::fs::read(dir.join("out.exp")).expect("the export object");
     assert_eq!(u16_at(&exp, 2), 2, "two sections");
+    // (Its relocations on 2 bytes, after an `.edata` of an odd size.)
+    let (size, at, relocations) = (u32_at(&exp, 36), u32_at(&exp, 40), u32_at(&exp, 44));
+    assert_eq!((size % 2, relocations), (1, at + size + 1));
     // With /NOIMPLIB, the export object alone; with /NOEXP, none.
     for f in ["out.exp", "out.lib"] {
         std::fs::remove_file(dir.join(f)).unwrap();
@@ -3440,6 +3446,457 @@ fn guard_cf_takes_the_targets_of_objects_compiled_without_it() {
         ("gx, called from a /guard:cf object", gx),
     ] {
         assert!(!entries.contains(&not), "{what}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An object whose section `.facts` holds what the linker gives a load
+/// configuration of `/GUARD`: `__guard_flags`, and the function and EH
+/// continuation tables' addresses and counts ([`guard_facts`]).
+fn asks_for_guard_facts() -> Vec<u8> {
+    let names = [
+        "__guard_flags",
+        "__guard_fids_table",
+        "__guard_fids_count",
+        "__guard_eh_cont_table",
+        "__guard_eh_cont_count",
+    ];
+    let facts = Section {
+        name: ".facts",
+        characteristics: 0x4040_0040,
+        data: vec![0; 8 * names.len()],
+        relocations: (0..n32(names.len())).map(|k| (8 * k, 2 + k, 1)).collect(),
+        comdat: None,
+    };
+    coff(&[facts], &names.map(|name| Symbol(name, 0, 0, 0, 2)))
+}
+
+/// What an image [`asks_for_guard_facts`] is in has: the flags, and the two
+/// tables' entries (of 4 bytes).
+fn guard_facts(image: &[u8]) -> (u64, Vec<u32>, Vec<u32>) {
+    let facts = sections(image).into_iter().find(|s| s.0 == ".facts");
+    let facts = at_rva(image, facts.expect(".facts").2, 40).to_vec();
+    let fact = |i: usize| u64::from_le_bytes(facts[8 * i..8 * i + 8].try_into().unwrap());
+    let table = |at: u64, count: u64| -> Vec<u32> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let at = u32::try_from(at - 0x1_4000_0000).unwrap();
+        let bytes = at_rva(image, at, 4 * usize::try_from(count).unwrap());
+        bytes.chunks(4).map(|e| u32_at(e, 0)).collect()
+    };
+    (fact(0), table(fact(1), fact(2)), table(fact(3), fact(4)))
+}
+
+/// Each of `/GUARD`'s kinds is taken, with another or alone, as link.exe
+/// 14.52 takes it: any marks the image guarded, and `__guard_flags` says
+/// which; all but `MEMCPY` give the function table. `CF` gives `LONGJMP`
+/// too; `NO` takes back them all.
+#[test]
+fn each_kind_of_guard_is_its_own() {
+    let dir = scratch("guard-kinds");
+    let main = coff(
+        &[code(&[0xC3; 16], &[], false)],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+    for (kinds, flags) in [
+        ("CF", 0x0001_7400),
+        ("CF,NOLONGJMP", 0x0000_7400),
+        ("NOLONGJMP,CF", 0x0001_7400),
+        ("LONGJMP", 0x0001_3400),
+        ("LONGJMP,NOLONGJMP", 0),
+        ("EHCONT", 0x0040_3400),
+        ("EHCONT,LONGJMP", 0x0041_3400),
+        ("CF,EHCONT", 0x0041_7400),
+        ("CF,EHCONT,NOEHCONT", 0x0001_7400),
+        ("MEMCPY", 0x0200_0000),
+        ("MEMCPY,EHCONT", 0x0240_3400),
+        ("CF,EHCONT,MEMCPY,NO", 0),
+    ] {
+        let guard = format!("/GUARD:{kinds}");
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            &guard,
+            "main.obj",
+            "facts.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let (found, functions, _) = guard_facts(&image);
+        assert_eq!(found, flags, "{kinds}");
+        let marked = u16_at(&image, optional_header(&image) + 70) & 0x4000 != 0;
+        assert_eq!(marked, flags != 0, "{kinds}");
+        assert_eq!(functions.is_empty(), flags & 0x400 == 0, "{kinds}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/GUARD:EHCONT` and an object not compiled for it, as link.exe 14.52
+/// takes it: an `__except` block's function in a section of its own has
+/// every address in its scope table allowed (LNK4291); `__finally` needs
+/// none. Where the linker can't tell (several functions' unwind information
+/// in one section, C++ exception handling), it makes no image (LNK2047,
+/// LNK1386), or with `/FORCE:GUARDEHCONT` one without them (LNK4088).
+#[test]
+fn continuations_of_objects_not_compiled_for_them() {
+    /// What the function's unwind information is.
+    struct Case {
+        handler: &'static str,
+        own_section: bool,
+        except: bool,
+        features: u32,
+    }
+    let object = |case: &Case| {
+        // After the unwind codes: the handler, the count of scopes, and one:
+        // its beginning, end, handler (a filter, always 1, or the `__finally`
+        // block), and target (the `__except` block).
+        let mut unwind = vec![0; 0x20];
+        let fields = [(0, 0x19), (12, 1), (16, 4), (20, 0x10)];
+        let last = if case.except {
+            [(24, 1), (28, 0x20)]
+        } else {
+            [(24, 0x28), (28, 0)]
+        };
+        for (at, value) in fields.into_iter().chain(last) {
+            unwind[at] = value;
+        }
+        let (handler, main) = (5, 4);
+        let block = if case.except { 28 } else { 24 };
+        let nb32 = 3;
+        let unwind = Section {
+            name: ".xdata",
+            characteristics: 0x4030_0040,
+            data: unwind,
+            relocations: vec![
+                (8, handler, nb32),
+                (16, main, nb32),
+                (20, main, nb32),
+                (block, main, nb32),
+            ],
+            comdat: case.own_section.then_some((5, 1)),
+        };
+        coff(
+            &[code(&[0xC3; 0x30], &[], case.own_section), unwind],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol(case.handler, 0, 0, 0x20, 2),
+                Symbol("@feat.00", case.features, -1, 0, 3),
+            ],
+        )
+    };
+    let c = |except| Case {
+        handler: "__C_specific_handler",
+        own_section: true,
+        except,
+        features: 0,
+    };
+    let refused = (&[][..], &[2047, 1386][..]);
+    for (what, case, (warnings, errors), listed) in [
+        (
+            "__except",
+            c(true),
+            (&[4291][..], &[][..]),
+            &[4, 0x10, 0x20][..],
+        ),
+        ("__finally", c(false), (&[], &[]), &[]),
+        (
+            "compiled for it",
+            Case {
+                features: 0x4000,
+                ..c(true)
+            },
+            (&[], &[]),
+            &[],
+        ),
+        (
+            "with the stack's check",
+            Case {
+                handler: "__GSHandlerCheck_SEH",
+                ..c(true)
+            },
+            (&[4291], &[]),
+            &[4, 0x10, 0x20],
+        ),
+        (
+            "in one section",
+            Case {
+                own_section: false,
+                ..c(true)
+            },
+            refused,
+            &[],
+        ),
+        (
+            "__finally in one section",
+            Case {
+                own_section: false,
+                ..c(false)
+            },
+            refused,
+            &[],
+        ),
+        (
+            "C++",
+            Case {
+                handler: "__CxxFrameHandler3",
+                ..c(true)
+            },
+            refused,
+            &[],
+        ),
+    ] {
+        let dir = scratch(&format!(
+            "guard-continuations-{}",
+            what.replace([' ', '+'], "-")
+        ));
+        std::fs::write(dir.join("main.obj"), object(&case)).unwrap();
+        std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+        let handler = coff(
+            &[code(&[0xC3; 16], &[], false)],
+            &[Symbol(case.handler, 0, 1, 0x20, 2)],
+        );
+        std::fs::write(dir.join("handler.obj"), handler).unwrap();
+        let link = |more: &[&str]| {
+            let mut words = vec![
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/GUARD:EHCONT",
+                "main.obj",
+                "handler.obj",
+                "facts.obj",
+            ];
+            words.extend_from_slice(more);
+            run_with_warnings(&dir, &words)
+        };
+        let (image, said) = link(&[]);
+        // (Nothing here defines a load configuration: LNK4266.)
+        let said: Vec<u32> = said.into_iter().filter(|&code| code != 4266).collect();
+        assert_eq!(said, warnings, "{what}");
+        match image {
+            Ok(image) => {
+                assert!(errors.is_empty(), "{what}");
+                let (_, _, continuations) = guard_facts(&image);
+                let main = u32_at(&image, optional_header(&image) + 16);
+                let listed: Vec<u32> = listed.iter().map(|at| main + at).collect();
+                assert_eq!(continuations, listed, "{what}");
+            }
+            Err(found) => {
+                assert_eq!(found, errors, "{what}");
+                let (image, said) = link(&["/FORCE:GUARDEHCONT"]);
+                let (_, _, continuations) = guard_facts(&image.expect("forced"));
+                assert!(continuations.is_empty(), "{what}");
+                assert!(said.ends_with(&[2047, 4088]), "{what}: {said:?}");
+                // (Not for a plain /FORCE.)
+                assert_eq!(link(&["/FORCE"]).0.unwrap_err(), errors, "{what}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `/GUARD:EHCONT` and an object not compiled for it whose only unwind
+/// addresses are the bounds of a function's parts, chained: link.exe 14.52
+/// lists them too (LNK4291).
+#[test]
+fn the_bounds_of_chained_parts_are_continuations() {
+    let dir = scratch("guard-chained");
+    // Sections 1 to 3; main is symbol 6, the function's own information 7.
+    let unwind = |data: &[u8], relocations: &[(u32, u32, u16)]| Section {
+        name: ".xdata",
+        characteristics: 0x4030_0040,
+        data: data.to_vec(),
+        relocations: relocations.to_vec(),
+        comdat: Some((5, 1)),
+    };
+    // One unwind code (and one to fill 4 bytes), then the part's bounds.
+    let chained = [
+        [0x21, 5, 1, 0, 5, 0x32, 0, 0],
+        [0x1A, 0, 0, 0, 0x24, 0, 0, 0],
+        [0; 8],
+    ]
+    .concat();
+    let object = coff(
+        &[
+            code(&[0xC3; 0x30], &[], true),
+            unwind(&[1, 4, 1, 0, 4, 0x42, 0, 0], &[]),
+            unwind(&chained, &[(8, 6, 3), (12, 6, 3), (16, 7, 3)]),
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol("$unwind", 0, 2, 0, 3)],
+    );
+    std::fs::write(dir.join("main.obj"), object).unwrap();
+    std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/GUARD:EHCONT",
+        "main.obj",
+        "facts.obj",
+    ];
+    let (image, said) = run_with_warnings(&dir, &words);
+    let image = image.expect("links");
+    assert!(said.contains(&4291), "{said:?}");
+    let main = u32_at(&image, optional_header(&image) + 16);
+    assert_eq!(guard_facts(&image).2, [main + 0x1A, main + 0x24]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The target a reference to a function in a COMDAT makes is the COMDAT's
+/// start, wherever the function is in it, as link.exe 14.52 has it (x86's
+/// C++ funclets, several in one COMDAT); in another section, the function.
+#[test]
+fn a_guard_target_in_a_comdat_is_its_start() {
+    for comdat in [true, false] {
+        let dir = scratch(&format!("guard-comdat-{comdat}"));
+        // `first` and, 0x20 after it, `inner`, whose address `.data` takes.
+        let object = coff(
+            &[
+                code(&[0xC3; 0x10], &[], false),
+                code(&[0xC3; 0x30], &[], comdat),
+                Section {
+                    name: ".data",
+                    characteristics: 0xC040_0040,
+                    data: vec![0; 8],
+                    relocations: vec![(0, 8, 1)],
+                    comdat: None,
+                },
+            ],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("first", 0, 2, 0x20, 2),
+                Symbol("inner", 0x20, 2, 0x20, 3),
+            ],
+        );
+        std::fs::write(dir.join("main.obj"), object).unwrap();
+        std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "main.obj",
+            "facts.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let main = u32_at(&image, optional_header(&image) + 16);
+        let target = main + if comdat { 0x10 } else { 0x30 };
+        assert_eq!(guard_facts(&image).1, [main, target], "{comdat}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A section with guard targets is put where all of them are on 16 bytes, if
+/// one place does that and its alignment allows it, as link.exe 14.52 puts
+/// it; else it stays where its alignment has it.
+#[test]
+fn guard_targets_are_aligned_in_their_section() {
+    const ON_1: u32 = 0x6010_0020;
+    const ON_4: u32 = 0x6030_0020;
+    const ON_8: u32 = 0x6040_0020;
+    let function = |characteristics, size| Section {
+        name: ".text$mn",
+        characteristics,
+        data: vec![0xC3; size],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // `before` is at 0x1000 to 0x1014.
+    for (alignment, entry, another, at) in [
+        (ON_4, 0, None, 0x1020),
+        (ON_4, 4, None, 0x1020),
+        (ON_4, 8, None, 0x1020),
+        (ON_8, 8, None, 0x1020),
+        // (Both 8 past 16 bytes.)
+        (ON_4, 8, Some(0x18), 0x1020),
+        // (One place for each, or none its alignment allows.)
+        (ON_4, 8, Some(0x10), 0x101C),
+        (ON_4, 0, Some(8), 0x1014),
+        (ON_8, 4, None, 0x101C),
+        (ON_4, 1, None, 0x1015),
+        (ON_1, 1, None, 0x1020),
+    ] {
+        let dir = scratch(
+            &format!("guard-alignment-{alignment:X}-{entry}-{another:?}").replace(['(', ')'], ""),
+        );
+        let before = coff(&[function(ON_4, 0x14)], &[Symbol("before", 0, 1, 0x20, 2)]);
+        std::fs::write(dir.join("before.obj"), before).unwrap();
+        // (What takes `another`'s address.)
+        let pointer = Section {
+            name: ".data",
+            characteristics: 0xC040_0040,
+            data: vec![0; 8],
+            relocations: another.map(|_| (0, 5, 1)).into_iter().collect(),
+            comdat: None,
+        };
+        let object = coff(
+            &[function(alignment, 0x20), pointer],
+            &[
+                Symbol("main", entry, 1, 0x20, 2),
+                Symbol("another", another.unwrap_or(0), 1, 0x20, 2),
+            ],
+        );
+        std::fs::write(dir.join("main.obj"), object).unwrap();
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "before.obj",
+            "main.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let found = u32_at(&image, optional_header(&image) + 16);
+        assert_eq!(found, at, "{alignment:X} {entry:X} {another:X?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// With `/GUARD:MEMCPY` alone, nothing reads the objects' guard tables, and
+/// link.exe 14.52 leaves them in the image: those of functions nothing
+/// refers to, too.
+#[test]
+fn guard_memcpy_alone_leaves_the_objects_tables() {
+    let dir = scratch("guard-memcpy-alone");
+    let table = |of: u16, index: [u8; 4]| Section {
+        name: ".gfids$y",
+        characteristics: 0x4030_0040,
+        data: index.to_vec(),
+        relocations: Vec::new(),
+        comdat: Some((5, of)),
+    };
+    let (used, unused) = ([0xA1, 0xB2, 0xC3, 0x74], [0xA5, 0xB6, 0xC7, 0x78]);
+    let object = coff(
+        &[
+            code(&[0xC3; 16], &[], true),
+            code(&[0xC3; 16], &[], true),
+            table(1, used),
+            table(2, unused),
+        ],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("nothing_calls_it", 0, 2, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), object).unwrap();
+    for (guard, left) in [("MEMCPY", true), ("MEMCPY,CF", false), ("NO", false)] {
+        let guard = format!("/GUARD:{guard}");
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/OPT:REF",
+            &guard,
+            "main.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        for index in [used, unused] {
+            let there = image.windows(4).any(|w| w == index);
+            assert_eq!(there, left, "{guard} {index:X?}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5246,6 +5703,87 @@ fn raw_dylib_null_descriptors_are_in_load_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An object's own `.idata$` section joins the import tables if it is
+/// writable (rustc's raw-dylib null descriptors), wherever they are: with
+/// `.rdata` merged into code, in the one `.idata`, which the header calls
+/// read-only. A read-only one is a `.idata` of its own, after theirs, and
+/// isn't placed in `.rdata` as they are. (link.exe 14.52's, the same.)
+#[test]
+fn objects_idata_joins_the_imports_if_writable() {
+    let dir = scratch("own-idata");
+    std::fs::write(dir.join("a.obj"), object(&[0xC3], &[], &[Sym("A0", 1)])).unwrap();
+    run_as(
+        &dir,
+        &["/NODEFAULTLIB", "/NOENTRY", "/DLL", "/EXPORT:A0", "a.obj"],
+        "a.dll",
+    )
+    .expect("the DLL links");
+    let main = object(
+        &[0xFF, 0x15, 0, 0, 0, 0, 0xC3],
+        &[(2, 1, 4)],
+        &[Sym("main", 1), Sym("__imp_A0", 0)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    for (name, characteristics) in [("w.obj", 0xC030_0040), ("r.obj", 0x4030_0040)] {
+        let own = Section {
+            name: ".idata$7",
+            characteristics,
+            data: vec![0x11; 20],
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        std::fs::write(dir.join(name), coff(&[own], &[Symbol("own", 0, 1, 0, 2)])).unwrap();
+    }
+    const MERGED: &str = "/MERGE:.rdata=.text";
+    // (Whether each `.idata` of the image is the object's alone.)
+    for (name, options, found) in [
+        ("w.obj", &[][..], &[][..]),
+        ("w.obj", &[MERGED][..], &[false][..]),
+        ("r.obj", &[][..], &[true][..]),
+        ("r.obj", &[MERGED][..], &[false, true][..]),
+    ] {
+        let base = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/OPT:NOREF",
+            name,
+            "main.obj",
+            "a.lib",
+        ];
+        let image = run(&dir, &[options, &base[..]].concat()).expect("links");
+        let headers = optional_header(&image) + 240;
+        let idata: Vec<(bool, u32)> = sections(&image)
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.0 == ".idata")
+            .map(|(i, s)| (s.1 == 20, u32_at(&image, headers + 40 * i + 36)))
+            .collect();
+        let want: Vec<(bool, u32)> = found.iter().map(|&alone| (alone, 0x4000_0040)).collect();
+        assert_eq!(idata, want, "{name} {options:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/NOIMPLIB` and `/IMPLIB`: the later holds.
+#[test]
+fn an_import_library_named_after_noimplib_is_written() {
+    let dir = scratch("implib-after");
+    std::fs::write(dir.join("a.obj"), object(&[0xC3], &[], &[Sym("A0", 1)])).unwrap();
+    let library = dir.join("q.lib");
+    let named = format!("/IMPLIB:{}", library.display());
+    for (options, written) in [
+        (["/NOIMPLIB", &named], true),
+        ([&named, "/NOIMPLIB"], false),
+    ] {
+        let base = ["/NODEFAULTLIB", "/NOENTRY", "/DLL", "/EXPORT:A0", "a.obj"];
+        run(&dir, &[&base[..], &options].concat()).expect("links");
+        assert_eq!(library.exists(), written, "{options:?}");
+        let _ = std::fs::remove_file(&library);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An object of another machine than the target's, as link.exe 14.52 says
 /// it: `/MACHINE`'s, or the first file's; LNK1112 (fatal: the link goes no
 /// further), about the object as the command line names it. A library
@@ -5287,26 +5825,22 @@ fn a_file_of_another_machine() {
         &[Sym("main", 1), Sym("g", 0)],
     );
     std::fs::write(dir.join("main.obj"), main).unwrap();
-    let lines = output_lines(
-        &dir,
-        &[
-            "/NODEFAULTLIB",
-            "/ENTRY:main",
-            "/SUBSYSTEM:CONSOLE",
-            "main.obj",
-            "x86.lib",
-        ],
-    );
     let lib = input(&dir, "x86.lib");
     let out = input(&dir, "out.img");
-    assert_eq!(
-        lines,
-        [
-            "main.obj : error LNK2019: undefined symbol g, used by function main".to_owned(),
-            format!("{lib} : warning LNK4272: a library for x86, in a link for x64"),
-            format!("{out} : fatal error LNK1120: 1 undefined symbols"),
-        ]
-    );
+    let whole = format!("/WHOLEARCHIVE:{lib}");
+    for library in ["x86.lib", &whole] {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        assert_eq!(
+            output_lines(&dir, &[&options[..], &["main.obj", library]].concat()),
+            [
+                "main.obj : error LNK2019: undefined symbol g, used by function main".to_owned(),
+                format!("{lib} : warning LNK4272: a library for x86, in a link for x64"),
+                format!("{out} : fatal error LNK1120: 1 undefined symbols"),
+            ]
+        );
+    }
+    // (Loaded whole, its members are passed over without a word.)
+    assert_eq!(with(&["one.obj", &whole]), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6428,8 +6962,8 @@ fn arm64_thunks_padding_and_function_table_are_link_exes() {
 }
 
 /// ARM64 images with `/OPT:NOLBR` whose code is 32 KB or more: after each
-/// piece of code, 12 bytes of zeros for each place outside it that it
-/// branches to (link.exe's room for range-extension thunks). Less code, or
+/// piece of code, 12 bytes of zeros for each symbol outside it that it
+/// branches to, two of one address too (link.exe's room for range-extension thunks). Less code, or
 /// `/OPT:LBR`, has none. (The default is `/OPT:REF`'s, so `/DEBUG` has it
 /// and `/DEBUG /OPT:REF` doesn't.)
 #[test]
@@ -6446,7 +6980,7 @@ fn arm64_images_without_lbr_leave_room_for_thunks() {
                 0x9400_0000,
                 0xD65F_03C0,
             ],
-            &[(0, 13, 3), (4, 14, 3), (8, 15, 3), (12, 16, 3)],
+            &[(0, 13, 3), (4, 14, 3), (8, 15, 3), (12, 18, 3)],
         )];
         for size in [0x2C, 0x14, 0x2C, 0x28] {
             let mut body = vec![0xD503_201F; size / 4 - 1];
@@ -6459,6 +6993,8 @@ fn arm64_images_without_lbr_leave_room_for_thunks() {
         for (k, name) in names.iter().enumerate() {
             symbols.push(Symbol(name, 0, i16::try_from(k).unwrap() + 2, 0x20, 2));
         }
+        // (f2's other name, which the last call is to.)
+        symbols.push(Symbol("f2also", 0, 4, 0x20, 2));
         let object = coff_for(0xAA64, &pieces, &symbols);
         let name = format!(
             "main{filler:x}{}.obj",
@@ -8981,6 +9517,46 @@ fn feat(flags: u32) -> Symbol {
     Symbol("@feat.00", flags, -1, 0, 3)
 }
 
+/// `/KERNEL` as link.exe 14.52 has it: LNK4257 of each object whose
+/// `@feat.00` says it was compiled without `/kernel` (not of one that says
+/// nothing), and no volatile metadata unless `/EMITVOLATILEMETADATA` asks.
+#[test]
+fn a_kernel_image() {
+    let dir = scratch("kernel");
+    let with = |name, flags: &[u32]| {
+        let symbols: Vec<Symbol> = [Symbol(name, 0, 1, 0x20, 2)]
+            .into_iter()
+            .chain(flags.iter().map(|&f| feat(f)))
+            .collect();
+        coff(&[code(&[0xC3], &[], false)], &symbols)
+    };
+    write_all(
+        &dir,
+        &[
+            ("user.obj", with("start", &[0x8001_0090])),
+            ("kernel.obj", with("start", &[0xC001_0090])),
+            ("old.obj", with("start", &[0x1])),
+            ("none.obj", with("start", &[])),
+        ],
+    );
+    let links = |words: &[&str]| {
+        let (codes, image) = started(&dir, words);
+        let groups = coff_groups(&image.expect("links"));
+        let metadata = groups.iter().any(|g| g.2 == ".rdata$voltmd");
+        (codes, metadata)
+    };
+    assert_eq!(links(&["user.obj"]), (vec![], true));
+    assert_eq!(links(&["user.obj", "/KERNEL"]), (vec![4257], false));
+    for quiet in ["kernel.obj", "old.obj", "none.obj"] {
+        assert_eq!(links(&[quiet, "/KERNEL"]), (vec![], false), "{quiet}");
+    }
+    assert_eq!(
+        links(&["kernel.obj", "/EMITVOLATILEMETADATA", "/KERNEL"]),
+        (vec![], true)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An x86 image (its first object's machine, I386) as link.exe 14.52
 /// writes it: PE32 (magic 0x10B, a 0xE0-byte optional header with
 /// `BaseOfData`, the RVA of the section after the code), image base
@@ -9211,6 +9787,86 @@ fn safeseh_wants_every_object_compatible() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// With SafeSEH handlers, a load configuration must refer to the linker's
+/// table of them and their count: one that doesn't makes an image without
+/// the table (LNK4239), or with `/SAFESEH` none (LNK1280), as link.exe
+/// 14.52 has it. With no handlers it's no matter.
+#[test]
+fn a_load_configuration_without_the_handlers_is_not_safeseh() {
+    let text = [vec![0xC3; 1], vec![0xCC; 0x0F], vec![0xC3; 1]].concat();
+    let object = |handlers: Option<u32>, fields: &[(u32, u32, u16)]| {
+        // (Symbols: two per section, then _main, _h, the configuration,
+        // the linker's two.)
+        let at = if handlers.is_some() { 6 } else { 4 };
+        let mut sections = vec![
+            code(&text, &[], false),
+            Section {
+                name: ".rdata",
+                characteristics: 0x4030_0040,
+                data: [&0x48u32.to_le_bytes()[..], &[0; 0x44]].concat(),
+                relocations: fields.iter().map(|&(o, s, t)| (o, at + s, t)).collect(),
+                comdat: None,
+            },
+        ];
+        if let Some(characteristics) = handlers {
+            sections.push(Section {
+                name: ".sxdata",
+                characteristics,
+                data: (at + 1).to_le_bytes().to_vec(),
+                relocations: Vec::new(),
+                comdat: None,
+            });
+        }
+        let symbols = [
+            Symbol("_main", 0, 1, 0x20, 2),
+            Symbol("_h", 0x10, 1, 0x20, 2),
+            Symbol("__load_config_used", 0, 2, 0, 2),
+            Symbol("___safe_se_handler_table", 0, 0, 0, 2),
+            Symbol("___safe_se_handler_count", 0, 0, 0, 2),
+            Symbol("___security_cookie", 0, 1, 0, 2),
+            feat(1),
+        ];
+        coff_for(0x14C, &sections, &symbols)
+    };
+    const DIR32: u16 = 6;
+    const LNK_INFO: u32 = 0x200;
+    let both = [(0x40, 3, DIR32), (0x44, 4, DIR32)];
+    let swapped = [(0x40, 4, DIR32), (0x44, 3, DIR32)];
+    for (k, (handlers, fields, right)) in [
+        (Some(LNK_INFO), &both[..], true),
+        (Some(LNK_INFO), &swapped[..], false),
+        (Some(LNK_INFO), &both[..1], false),
+        (Some(LNK_INFO), &[][..], false),
+        (None, &[][..], true),
+        // (A section of data named as the handlers' is isn't it.)
+        (Some(0x4000_0040), &[][..], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = scratch(&format!("safeseh-config-{k}"));
+        std::fs::write(dir.join("a.obj"), object(handlers, fields)).unwrap();
+        let link = |options: &[&str]| {
+            let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+            run_with_warnings(&dir, &[&base[..], options, &["a.obj"]].concat())
+        };
+        let has_table = |image: &[u8]| coff_groups(image).iter().any(|g| g.2 == ".rdata$sxdata");
+        let (image, said) = link(&[]);
+        assert_eq!(said.contains(&4239), !right, "{k}: {said:?}");
+        let expected = handlers == Some(LNK_INFO) && right;
+        assert_eq!(has_table(&image.unwrap()), expected, "{k}");
+        let (image, _) = link(&["/SAFESEH"]);
+        assert_eq!(
+            image.map(|_| ()),
+            if right { Ok(()) } else { Err(vec![1280]) },
+            "{k}"
+        );
+        let (image, said) = link(&["/SAFESEH:NO"]);
+        assert!(image.is_ok() && !said.contains(&4239), "{k}: {said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// x86 exports as link.exe 14.52 resolves them: a name without an `@` is
 /// looked up as a C name (`_g`); not defined, as any symbol whose name
 /// undecorated (one leading `_`, `@` or `?` off, then cut at the next
@@ -9288,6 +9944,80 @@ fn x86_exports_find_their_decorated_definitions() {
     assert_eq!(imports, want);
     let exp = std::fs::read(dir.join("out.exp")).expect("the export object");
     assert_eq!((u16_at(&exp, 0), u16_at(&exp, 18)), (0x14C, 0x100));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An x86 forwarder's name takes the decoration its target was found with:
+/// `/EXPORT:z=other.f`, `_f@8` defined, is `_z@8` in the import library,
+/// the export object and the map, and among the exports' ordinals. One
+/// given decorated isn't looked up, and is as named. (link.exe 14.52's.)
+#[test]
+fn x86_forwarders_are_decorated_as_their_targets() {
+    let dir = scratch("x86-forwarders");
+    let object = coff_for(
+        0x14C,
+        &[code(&[0xC3; 3], &[], false)],
+        &[
+            feat(1),
+            Symbol("_f@8", 0, 1, 0x20, 2),
+            Symbol("_g", 1, 1, 0x20, 2),
+            Symbol("@h@4", 2, 1, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let map = dir.join("out.map");
+    run(
+        &dir,
+        &[
+            "/DLL",
+            "/NOENTRY",
+            "/EXPORT:g",
+            "/EXPORT:z=other.f",
+            "/EXPORT:y=other.g",
+            "/EXPORT:x=other.h",
+            "/EXPORT:w=other._f@8",
+            &format!("/MAP:{}", map.display()),
+            "a.obj",
+        ],
+    )
+    .expect("links");
+    let library = std::fs::read(dir.join("out.lib")).expect("the import library");
+    let mut imports: Vec<(u16, String)> = archive_members(&library)
+        .into_iter()
+        .filter(|(name, o)| !name.starts_with(b"/") && u16_at(o, 2) == 0xFFFF)
+        .map(|(_, o)| {
+            let symbol = o[20..].split(|&b| b == 0).next().unwrap();
+            let hint = u16_at(o, 16);
+            (hint, String::from_utf8_lossy(symbol).into_owned())
+        })
+        .collect();
+    imports.sort();
+    let names = ["@x@4", "_g", "_y", "_z@8", "w"];
+    // (The hints are by the names exported: g, w, x, y, z.)
+    let hints = [2, 0, 3, 4, 1];
+    let mut want: Vec<(u16, String)> = hints.into_iter().zip(names.map(str::to_owned)).collect();
+    want.sort();
+    assert_eq!(imports, want);
+    let export_object: &[u8] = std::fs::read(dir.join("out.exp")).unwrap().leak();
+    let symbols = turbonop_linker::object::Object::parse(export_object).unwrap();
+    let shown: Vec<String> = symbols
+        .symbols
+        .iter()
+        .map(|s| String::from_utf8_lossy(s.name(&symbols)).into_owned())
+        .filter(|name| name.contains(['x', 'y', 'z', 'w']) && !name.starts_with("rg"))
+        .filter(|name| name != "szName")
+        .collect();
+    assert_eq!(shown, ["@x@4", "_y", "_z@8", "w"]);
+    // (Its S_EXPORT record: an ordinal, its flags, forwarder 0x20, the name.)
+    let record = b"\x20\0_z@8\0";
+    assert!(export_object.windows(record.len()).any(|w| w == record));
+    let map = std::fs::read_to_string(&map).unwrap();
+    for name in names.into_iter().filter(|name| *name != "_g") {
+        let listed = map
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name));
+        assert!(listed, "{name} in the map");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -9764,7 +10494,7 @@ fn a_stub_is_link_exes() {
 }
 
 /// A DLL ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each,
-/// after `/ALIGN`'s LNK4108): an x64 DLL stays large-address aware. (As
+/// once the link is resolved): an x64 DLL stays large-address aware. (As
 /// link.exe 14.52's.)
 #[test]
 fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
@@ -9778,26 +10508,13 @@ fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
         "/TSAWARE",
         "e.obj",
     ];
-    let argv = words.iter().map(|w| (*w).to_owned());
-    let mut diags = Vec::new();
-    config::parse(
-        &args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap(),
-        &mut diags,
-    );
     assert_eq!(
-        diags,
+        output_lines(&dir, &words),
         [
-            config::Diagnostic::Warning(
-                4075,
-                "'/TSAWARE' has no effect together with '/DLL'".into()
-            ),
-            config::Diagnostic::Warning(
-                4075,
-                "'/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'".into()
-            ),
+            "LINK : warning LNK4075: '/TSAWARE' has no effect together with '/DLL'",
+            "LINK : warning LNK4075: '/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'",
         ]
     );
-    assert_eq!(output_lines(&dir, &words), Vec::<String>::new());
     let image = std::fs::read(dir.join("out.dll")).unwrap();
     let pe = u32_at(&image, 0x3C) as usize;
     // (Characteristics: LARGE_ADDRESS_AWARE; DllCharacteristics: no
@@ -10211,7 +10928,10 @@ fn the_subsystem_version_is_link_exes() {
         let s = format!("/SUBSYSTEM:{subsystem}");
         let words = ["/NODEFAULTLIB", "/Brepro", "/ENTRY:f", s.as_str(), "f.obj"];
         let lines = output_lines(&dir, &words);
-        let image = std::fs::read(dir.join("out.img")).unwrap();
+        // (An EFI image is a DLL.)
+        let is_efi = subsystem.starts_with("EFI");
+        let name = if is_efi { "out.dll" } else { "out.img" };
+        let image = std::fs::read(dir.join(name)).unwrap();
         let o = optional_header(&image);
         let v = |at: usize| format!("{}.{}", u16_at(&image, o + at), u16_at(&image, o + at + 2));
         (lines, v(40), v(48))
@@ -11272,6 +11992,60 @@ fn aliases_in_a_circle_are_unresolved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A weak external whose default nothing defines is unresolved besides it; an
+/// `/ALTERNATENAME`'s source is instead of its target, unless something
+/// refers to that too: as link.exe 14.52 says them.
+#[test]
+fn an_alias_of_something_undefined_is_undefined_too() {
+    let dir = scratch("undefined-aliases");
+    let mut weak = weak_alias(3);
+    // (`target` undefined: its value and section 0.)
+    let symbols_at = usize::try_from(u32_at(&weak, 8)).unwrap();
+    weak[symbols_at + 18 + 8..][..6].fill(0);
+    write_all(
+        &dir,
+        &[
+            ("weak.obj", weak),
+            ("to_a.obj", taking(&["a"])),
+            ("to_both.obj", taking(&["b", "a"])),
+        ],
+    );
+    // Each unresolved symbol's code and name.
+    let unresolved = |words: &[&str]| -> Vec<(String, String)> {
+        let common = ["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE"];
+        output_lines(&dir, &[&common[..], words].concat())
+            .iter()
+            .filter_map(|line| {
+                let (before, symbol) = line.split_once("undefined symbol ")?;
+                let code = before.split("LNK").nth(1)?.get(..4)?;
+                Some((code.to_owned(), symbol.split(',').next()?.to_owned()))
+            })
+            .collect()
+    };
+    let expected = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
+        (lines
+            .iter()
+            .map(|(c, s)| ((*c).to_owned(), (*s).to_owned())))
+        .collect()
+    };
+    for force in [&[][..], &["/FORCE"]] {
+        let of = |words: &[&str]| unresolved(&[words, force].concat());
+        assert_eq!(
+            of(&["weak.obj", "/ENTRY:main"]),
+            expected(&[("2001", "target"), ("2019", "alias")])
+        );
+        assert_eq!(
+            of(&["to_a.obj", "/ENTRY:start", "/ALTERNATENAME:a=b"]),
+            expected(&[("2019", "a")])
+        );
+        assert_eq!(
+            of(&["to_both.obj", "/ENTRY:start", "/ALTERNATENAME:a=b"]),
+            expected(&[("2019", "b"), ("2019", "a")])
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One object named twice, once as it is and once as `/LIBPATH` finds it.
 #[test]
 fn an_object_found_twice_is_taken_once() {
@@ -11372,9 +12146,87 @@ fn the_entry_point_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Commons as link.exe 14.52 places them: by the first object that
-/// declares each, though a later one's is larger, and each object's from
-/// its last symbol to its first.
+/// `/ENTRY:f` with more than one symbol it could be ends the link: LNK4022,
+/// an LNK4002 for each, and LNK1152, as link.exe 14.52 says them, `/FORCE`
+/// or not.
+#[test]
+fn an_ambiguous_entry_point_ends_the_link() {
+    let dir = scratch("entry-ambiguous");
+    let two = object(&[0xC3], &[], &[Sym("?f@@YAXXZ", 1), Sym("?f@@YAXH@Z", 1)]);
+    std::fs::write(dir.join("two.obj"), two).unwrap();
+    for force in [&[][..], &["/FORCE"]] {
+        let options = ["/NODEFAULTLIB", "/ENTRY:f", "/SUBSYSTEM:CONSOLE", "two.obj"];
+        let (codes, image) = said(&dir, &[&options[..], force].concat());
+        assert_eq!((codes, image), (vec![4022, 4002, 4002, 1152], None));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What only refers to `main` and its like says the subsystem and the entry
+/// point too, as link.exe 14.52 has it, and, if the objects name none, what
+/// the libraries' members do.
+#[test]
+fn the_entry_point_is_told_by_the_names_alone() {
+    let dir = scratch("entry-point-names");
+    let wmain_and_x = || {
+        let names = [Sym("wmain", 1), Sym("x", 1)];
+        archive(&[("wmain.obj", object(&[0xC3], &[], &names), &["wmain", "x"])])
+    };
+    write_all(
+        &dir,
+        &[
+            ("main.obj", defining("main")),
+            ("main_crt.obj", defining("mainCRTStartup")),
+            ("wmain_crt.obj", defining("wmainCRTStartup")),
+            ("to_wmain.obj", taking(&["wmain"])),
+            ("to_WinMain.obj", taking(&["WinMain"])),
+            ("to_x.obj", taking(&["x"])),
+            ("wmain.lib", wmain_and_x()),
+        ],
+    );
+    let link = |words: &[&str]| {
+        let (codes, image) = said(&dir, &[&["/NODEFAULTLIB"], words].concat());
+        let subsystem = image.map(|d| u16_at(&d, optional_header(&d) + 68));
+        (codes, subsystem)
+    };
+    let ends = |codes: &[u32]| (codes.to_vec(), None);
+    // (Both: `wmain` itself, and the `wmainCRTStartup` wanted for it.)
+    assert_eq!(link(&["to_wmain.obj"]), ends(&[2019, 2001, 1120]));
+    assert_eq!(
+        link(&["main.obj", "main_crt.obj", "to_WinMain.obj"]),
+        ends(&[4031, 2019, 1120])
+    );
+    // (Given an entry point as well.)
+    assert_eq!(
+        link(&["main.obj", "to_WinMain.obj", "/ENTRY:main"]),
+        ends(&[4031, 2019, 1120])
+    );
+    // (Named by a member loaded for something else; not one left out.)
+    let crts = ["to_x.obj", "main_crt.obj", "wmain_crt.obj"];
+    let (codes, image) = said(&dir, &[&["/NODEFAULTLIB", "wmain.lib"], &crts[..]].concat());
+    let image = image.expect("links");
+    let entry = u32_at(&image, optional_header(&image) + 16);
+    let code = text_rva(&image);
+    assert_eq!(codes, []);
+    // (`to_x.obj`'s code (8 bytes), then the two entry points', aligned.)
+    assert_eq!(entry - code, 0x20);
+    assert_eq!(
+        link(&["main_crt.obj", "wmain_crt.obj", "wmain.lib"]),
+        ends(&[1561])
+    );
+    // (Never a DLL's: Windows, if its own objects name none.)
+    assert_eq!(
+        link(&["to_x.obj", "wmain.lib", "/DLL", "/NOENTRY"]),
+        (vec![], Some(2))
+    );
+    // (The exports the command line asks for end the link first.)
+    assert_eq!(link(&["main_crt.obj", "/EXPORT:none"]), ends(&[2001, 1120]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Commons as link.exe 14.52 places them: with the first object that
+/// declares each, though a later one's is larger; the last object's
+/// first; and each object's from its last symbol to its first.
 #[test]
 fn commons_are_in_link_exes_order() {
     let dir = scratch("commons-order");
@@ -11437,8 +12289,421 @@ fn commons_are_in_link_exes_order() {
     places.sort_unstable();
     let order: Vec<&str> = places.iter().map(|p| p.1).collect();
     // (c is the second object's: the first only refers to it.)
-    assert_eq!(order, ["a", "d", "b", "c"]);
-    assert_eq!(places[3].0 - places[2].0, 16, "b's larger size");
+    assert_eq!(order, ["c", "a", "d", "b"]);
+    // (b of its larger size, so aligned to 16.)
+    let after_c = places.iter().map(|p| p.0 - places[0].0);
+    assert_eq!(after_c.collect::<Vec<_>>(), [0, 8, 16, 32]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Commons of several files (link.exe 14.52): the command line's objects',
+/// the last first, then each library's, the last loaded first.
+#[test]
+fn commons_go_last_file_first() {
+    let dir = scratch("commons-files");
+    let defining = |function: &'static str, common: &'static str| {
+        coff(
+            &[code(&[0xC3], &[], false)],
+            &[Symbol(function, 0, 1, 0x20, 2), Symbol(common, 8, 0, 0, 2)],
+        )
+    };
+    let names = ["a", "b", "c", "d"];
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![0; 32],
+        relocations: (0..4).map(|k| (8 * k, 5 + k, 1)).collect(),
+        comdat: None,
+    };
+    let mut symbols = vec![Symbol("main", 0, 1, 0x20, 2)];
+    symbols.extend(names.map(|name| Symbol(name, 0, 0, 0, 2)));
+    let main = coff(&[code(&[0xC3], &[], false), data], &symbols);
+    write_all(
+        &dir,
+        &[
+            ("main.obj", main),
+            ("a.obj", defining("fa", "a")),
+            ("b.obj", defining("fb", "b")),
+            (
+                "cd.lib",
+                archive(&[
+                    ("c.obj", defining("fc", "c"), &["fc", "c"]),
+                    ("d.obj", defining("fd", "d"), &["fd", "d"]),
+                ]),
+            ),
+        ],
+    );
+    let order = |inputs: &[&str]| -> String {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        let image = run(&dir, &[&options[..], inputs].concat()).expect("links");
+        let data = sections(&image).into_iter().find(|s| s.0 == ".data");
+        let pointers = at_rva(&image, data.expect(".data").2, 32);
+        let mut places: Vec<(&[u8], &str)> = pointers.chunks(8).zip(names).collect();
+        places.sort_unstable_by_key(|p| u64::from_le_bytes(p.0.try_into().unwrap()));
+        places.iter().map(|p| p.1).collect()
+    };
+    assert_eq!(order(&["main.obj", "a.obj", "b.obj", "cd.lib"]), "badc");
+    assert_eq!(order(&["b.obj", "cd.lib", "a.obj", "main.obj"]), "abdc");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `.bss` starts at the alignment of a common `/OPT:REF` discards, as of
+/// any section it does; not at that of one something else defines.
+#[test]
+fn a_discarded_common_still_aligns_bss() {
+    let dir = scratch("commons-discarded");
+    let data = |size: usize, align: u32| Section {
+        name: ".data",
+        characteristics: 0xC000_0040 | align,
+        data: vec![1; size],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let main = coff(
+        &[code(&[0xC3], &[], false), data(4, 0x0030_0000)],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    let common = coff(&[], &[Symbol("unused", 64, 0, 0, 2)]);
+    let defined = coff(&[data(4, 0x0030_0000)], &[Symbol("unused", 0, 1, 0, 2)]);
+    write_all(
+        &dir,
+        &[
+            ("main.obj", main),
+            ("common.obj", common),
+            ("defined.obj", defined),
+        ],
+    );
+    let size = |inputs: &[&str]| {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        let image = run(&dir, &[&options[..], inputs].concat()).expect("links");
+        let data = sections(&image).into_iter().find(|s| s.0 == ".data");
+        data.expect(".data").1
+    };
+    assert_eq!(size(&["main.obj"]), 4);
+    assert_eq!(size(&["main.obj", "common.obj"]), 32);
+    assert_eq!(size(&["main.obj", "common.obj", "defined.obj"]), 8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A function this image defines, its address taken through `__imp_`
+/// (`.giats$y` names the pointer, LNK4217), is a valid target of CF
+/// guard's, aligned to 16 bytes as any other.
+#[test]
+fn a_local_imports_function_is_a_guard_target() {
+    let dir = scratch("guard-local-import");
+    let table = Section {
+        name: ".giats$y",
+        characteristics: 0x4030_0040,
+        // (The symbol `__imp_f`: after two sections' symbols, and `main`.)
+        data: 5u32.to_le_bytes().to_vec(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // main: mov rax, [__imp_f]; ret
+    let main = coff(
+        &[
+            code(&[0x48, 0x8B, 0x05, 0, 0, 0, 0, 0xC3], &[(3, 5, 4)], false),
+            table,
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol("__imp_f", 0, 0, 0, 2)],
+    );
+    let mut function = code(&[0xC3], &[], false);
+    function.characteristics = 0x6010_0020;
+    let f = coff(&[function], &[Symbol("f", 0, 1, 0x20, 2)]);
+    write_all(
+        &dir,
+        &[
+            ("main.obj", main),
+            ("f.obj", f),
+            ("facts.obj", asks_for_guard_facts()),
+        ],
+    );
+    let (image, warnings) = run_with_warnings(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "main.obj",
+            "f.obj",
+            "facts.obj",
+        ],
+    );
+    let image = image.expect("links");
+    assert_eq!(warnings, [4217, 4266]);
+    let (_, functions, _) = guard_facts(&image);
+    assert_eq!(functions, [0x1000, 0x1010]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An EFI ROM image's alignments (link.exe 14.52): 16 bytes in the file,
+/// and 64 in memory on x86, a page on the others, `/ALIGN` or not; and
+/// sections' addresses are multiples of the file's alignment too, in any
+/// image.
+#[test]
+fn an_efi_rom_image_is_aligned_to_less() {
+    let dir = scratch("efi-rom");
+    for (machine, entry, align) in [(0x8664u16, "f", 0x1000u32), (0x14C, "_f", 0x40)] {
+        let data = Section {
+            name: ".data",
+            characteristics: 0xC030_0040,
+            data: vec![1; 24],
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        let f = coff_for(
+            machine,
+            &[code(&[0xC3; 20], &[], false), data],
+            &[Symbol(entry, 0, 1, 0x20, 2)],
+        );
+        let object = format!("{machine:x}.obj");
+        std::fs::write(dir.join(&object), f).unwrap();
+        // (The alignments, and each section's address, size and place in
+        // the file but for the headers'.)
+        let link = |words: &[&str]| {
+            let words = [&["/NODEFAULTLIB", "/ENTRY:f", &object], words].concat();
+            let image = run(&dir, &words).expect("links");
+            let o = optional_header(&image);
+            let placed: Vec<(u32, u32)> = sections(&image)
+                .iter()
+                .filter(|s| s.0 == ".text" || s.0 == ".data")
+                .map(|s| (s.2, s.3))
+                .collect();
+            (u32_at(&image, o + 32), u32_at(&image, o + 36), placed)
+        };
+        let rom = "/SUBSYSTEM:EFI_ROM";
+        let (memory, file, placed) = link(&[rom]);
+        assert_eq!((memory, file), (align, 0x10));
+        assert!(placed.iter().all(|s| s.0 % align == 0 && s.1 == 0x20));
+        assert_eq!(link(&[rom, "/ALIGN:8192"]), (memory, file, placed));
+        let (memory, file, placed) = link(&[rom, "/FILEALIGN:512"]);
+        assert_eq!((memory, file), (align, 0x200));
+        let step = align.max(0x200);
+        assert!(placed.iter().all(|s| s.0 % step == 0 && s.1 == 0x200));
+        let (memory, file, placed) = link(&["/SUBSYSTEM:CONSOLE", "/FILEALIGN:8192"]);
+        assert_eq!((memory, file), (0x1000, 0x2000));
+        assert!(placed.iter().all(|s| s.0 % 0x2000 == 0 && s.1 == 0x2000));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When link.exe 14.52 warns of a subsystem version too low (LNK4010), an
+/// entry point that isn't a DLL's (LNK4086, x86) and a missing load
+/// configuration (LNK4266).
+#[test]
+fn warnings_about_the_kind_of_image() {
+    let dir = scratch("kind-of-image");
+    let object = |machine, name, calls: Option<&'static str>| {
+        let call: &[(u32, u32, u16)] = match (calls, machine) {
+            (None, _) => &[],
+            (_, 0x14C) => &[(1, 3, 0x14)],
+            _ => &[(1, 3, 4)],
+        };
+        let mut symbols = vec![Symbol(name, 0, 1, 0x20, 2)];
+        symbols.extend(calls.map(|name| Symbol(name, 0, 0, 0x20, 2)));
+        coff_for(
+            machine,
+            &[code(&[0xE8, 0, 0, 0, 0, 0xC3], call, false)],
+            &symbols,
+        )
+    };
+    let data = Section {
+        name: ".data",
+        characteristics: 0xC030_0040,
+        data: vec![1; 8],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    write_all(
+        &dir,
+        &[
+            ("f.obj", object(0x8664, "f", None)),
+            ("calls.obj", object(0x8664, "f", Some("none"))),
+            ("f86.obj", object(0x14C, "_f", None)),
+            ("calls86.obj", object(0x14C, "_f", Some("_none"))),
+            ("data.obj", coff(&[data], &[Symbol("d", 0, 1, 0, 2)])),
+            (
+                "directive.obj",
+                with_directives("g", "/SUBSYSTEM:CONSOLE,4.0"),
+            ),
+        ],
+    );
+    let said = |words: &str| -> Vec<u32> {
+        let out = format!("/OUT:{}", input(&dir, "out.img"));
+        let words: Vec<String> = ["/NODEFAULTLIB".to_owned(), out]
+            .into_iter()
+            .chain(words.split(' ').map(str::to_owned))
+            .collect();
+        let outcome = link_outcome(&dir, &words);
+        outcome.diagnostics.iter().map(|d| d.code).collect()
+    };
+    for (words, codes) in [
+        // (The version is said whatever else is wrong, and first.)
+        (
+            "/ENTRY:f calls.obj /SUBSYSTEM:CONSOLE,4.0",
+            &[4010, 2019, 1120][..],
+        ),
+        ("/ENTRY:f calls.obj directive.obj", &[4010, 2019, 1120]),
+        (
+            "/ENTRY:f f.obj none.obj /SUBSYSTEM:CONSOLE,4.0",
+            &[4010, 1181],
+        ),
+        // (Not yet known to be x64, x86's least is enough.)
+        ("/ENTRY:f none.obj /SUBSYSTEM:CONSOLE,5.1", &[1181]),
+        ("/ENTRY:f f.obj /SUBSYSTEM:CONSOLE,5.1", &[4010]),
+        ("/ENTRY:f f86.obj /SUBSYSTEM:CONSOLE,5.1", &[]),
+        // (Before the unresolved symbols; not for these subsystems' DLLs.)
+        ("/ENTRY:f f86.obj /DLL", &[4086]),
+        ("/ENTRY:f calls86.obj /DLL", &[4086, 2019, 1120]),
+        ("/ENTRY:f f86.obj /DLL /SUBSYSTEM:NATIVE", &[]),
+        ("/ENTRY:f f86.obj /DLL /SUBSYSTEM:POSIX", &[]),
+        ("/ENTRY:f f86.obj /SUBSYSTEM:EFI_APPLICATION", &[]),
+        ("/ENTRY:f f86.obj /SUBSYSTEM:BOOT_APPLICATION", &[4086]),
+        ("/ENTRY:f f86.obj /DLL /SUBSYSTEM:BOOT_APPLICATION", &[]),
+        // (Of an image Windows loads, and with a function for the table.)
+        ("/ENTRY:f f.obj /SUBSYSTEM:CONSOLE /GUARD:CF", &[4266]),
+        ("/ENTRY:f f.obj /SUBSYSTEM:EFI_APPLICATION /GUARD:CF", &[]),
+        ("/ENTRY:f f.obj /SUBSYSTEM:BOOT_APPLICATION /GUARD:CF", &[]),
+        ("/NOENTRY /DLL data.obj /GUARD:CF", &[]),
+        (
+            "/ENTRY:f f.obj /SUBSYSTEM:CONSOLE /GUARD:CF /SECTION:.none,R /DEPENDENTLOADFLAG:2048",
+            &[4266, 4039, 4266],
+        ),
+        (
+            "/ENTRY:f f.obj /SUBSYSTEM:EFI_APPLICATION /DEPENDENTLOADFLAG:2048",
+            &[],
+        ),
+    ] {
+        assert_eq!(said(words), codes, "{words}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Imports loaded but not in the image (link.exe 14.52): their tables'
+/// groups stay, empty, at their alignments.
+#[test]
+fn discarded_imports_leave_their_groups() {
+    let dir = scratch("imports-discarded");
+    let constant = Section {
+        name: ".rdata",
+        characteristics: 0x4030_0040,
+        data: vec![1; 4],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // (A function nothing refers to calls the import.)
+    let mut dead = code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 7, 4)], true);
+    dead.characteristics |= 0x1000;
+    let main = coff(
+        &[code(&[0xC3], &[], false), dead, constant],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("__imp_g", 0, 0, 0, 2),
+            Symbol("dead", 0, 2, 0x20, 2),
+        ],
+    );
+    let g = archive(&[(
+        "x.dll",
+        import_for(0x8664, "x.dll", "g", 0),
+        &["g", "__imp_g"],
+    )]);
+    write_all(&dir, &[("main.obj", main), ("x.lib", g)]);
+    let groups = |more: &[&str]| -> Vec<(String, u32)> {
+        let map = dir.join("out.map");
+        let option = format!("/MAP:{}", map.display());
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            &option,
+            "main.obj",
+            "x.lib",
+        ];
+        words.extend_from_slice(more);
+        run(&dir, &words).expect("links");
+        let map = std::fs::read_to_string(map).unwrap();
+        map.lines()
+            .filter_map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let [_, size, name, "DATA"] = words[..] else {
+                    return None;
+                };
+                let size = u32::from_str_radix(size.trim_end_matches('H'), 16).ok()?;
+                name.starts_with(".idata").then(|| (name.to_owned(), size))
+            })
+            .collect()
+    };
+    let names = |names: &[&str]| -> Vec<(String, u32)> {
+        names.iter().map(|&name| (name.to_owned(), 0)).collect()
+    };
+    assert_eq!(
+        groups(&[]),
+        names(&[".idata$5", ".idata$2", ".idata$3", ".idata$4", ".idata$6"])
+    );
+    assert_eq!(groups(&["/DRIVER"]), names(&[".idata$5"]));
+    assert!(groups(&["/OPT:NOREF"]).iter().any(|g| g.1 > 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The load configuration's guard pointers (`.00cfg`) go to `.rdata` with
+/// the imports (link.exe 14.52): with `/GUARD`'s tables, only if an import
+/// is loaded, in the image or not. And `__guard_flags` says delay loading
+/// is protected (0x3000) only of a console or GUI image.
+#[test]
+fn guard_pointers_go_where_the_imports_do() {
+    let dir = scratch("guard-pointers");
+    let pointers = Section {
+        name: ".00cfg",
+        characteristics: 0x4040_0040,
+        data: vec![0; 8],
+        relocations: vec![(0, 4, 1)],
+        comdat: None,
+    };
+    let main = coff(
+        &[code(&[0xC3], &[], false), pointers],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    let calls = coff(
+        &[code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 2, 4)], false)],
+        &[Symbol("__imp_g", 0, 0, 0, 2)],
+    );
+    let g = archive(&[(
+        "x.dll",
+        import_for(0x8664, "x.dll", "g", 0),
+        &["g", "__imp_g"],
+    )]);
+    write_all(
+        &dir,
+        &[
+            ("main.obj", main),
+            ("calls.obj", calls),
+            ("x.lib", g),
+            ("facts.obj", asks_for_guard_facts()),
+        ],
+    );
+    let link = |words: &[&str]| {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj", "facts.obj"];
+        let image = run(&dir, &[&options[..], words].concat()).expect("links");
+        let apart = sections(&image).iter().any(|s| s.0 == ".00cfg");
+        (apart, guard_facts(&image).0)
+    };
+    let console = "/SUBSYSTEM:CONSOLE";
+    assert!(!link(&[console]).0);
+    assert_eq!(link(&[console, "/GUARD:CF"]), (true, 0x1_7500 & !0x100));
+    let imports = ["calls.obj", "x.lib", "/OPT:NOREF", console];
+    assert!(!link(&[&imports[..], &["/GUARD:CF"]].concat()).0);
+    // (LNK4274: the import addresses writable.)
+    for (words, codes) in [
+        (&["/GUARD:CF"][..], &[4266][..]),
+        (&["/GUARD:CF", "/SECTION:.rdata,RW"], &[4266, 4274]),
+        (&["/SECTION:.rdata,RW"], &[]),
+    ] {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj"];
+        let words = [&options[..], &imports, words].concat();
+        assert_eq!(run_with_warnings(&dir, &words).1, codes, "{words:?}");
+    }
+    assert_eq!(link(&["/SUBSYSTEM:NATIVE", "/GUARD:CF"]), (true, 0x1_4400));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -12332,7 +13597,7 @@ fn exports_are_looked_up_in_objects_and_libraries() {
     let map = link(&["main.obj", "/EXPORT:g"]);
     assert!(has(&map, "g") && !has(&map, "?g@@YAHXZ"), "{map}");
     let map = link(&["main.obj", "/EXPORT:h=other.f"]);
-    assert!(has(&map, "h") && !has(&map, "?f@@YAHXZ"), "{map}");
+    assert!(has(&map, "?h@@YAHXZ") && !has(&map, "?f@@YAHXZ"), "{map}");
     let map = link(&["main.obj", "/EXPORT:more"]);
     assert!(has(&map, "more") && !has(&map, "g"), "{map}");
 
@@ -12990,7 +14255,7 @@ fn native_and_shared_imports_are_said() {
         (&["/SUBSYSTEM:NATIVE"][..], "/SUBSYSTEM:NATIVE"),
         (&["/SUBSYSTEM:NATIVE", "/DRIVER"], "/DRIVER"),
     ] {
-        let words = [options, &["/DELAYLOAD:kernel32.dll"]].concat();
+        let words = [options, &["/DELAYLOAD:user32.dll"]].concat();
         let words = words.iter().map(|&w| w.to_owned());
         let words = args::command_line(words, None, None, &|p| std::fs::read(p)).unwrap();
         let mut diags = Vec::new();
@@ -13259,5 +14524,368 @@ fn what_cannot_be_used_is_said_with_its_code() {
         assert_eq!(codes, [code], "{words:?}: {:?}", outcome.diagnostics);
         assert_eq!(outcome.written, written, "{words:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Below a page, `/ALIGN` is the file's alignment too, whatever
+/// `/FILEALIGN`, and uninitialized data merged into a section of data is in
+/// the file: Windows maps such an image whole. (A section of nothing else
+/// isn't, as link.exe 14.52 has it.)
+#[test]
+fn an_image_mapped_whole_is_laid_out_as_memory_is() {
+    let dir = scratch("mapped-whole");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let laid_out = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        let words = [&base[..], options, &["/MERGE:.u=.w", "a.obj"]].concat();
+        let image = run(&dir, &words).expect("links");
+        let file_align = u32_at(&image, optional_header(&image) + 36);
+        (file_align, sections(&image))
+    };
+    for options in [&["/ALIGN:64"][..], &["/ALIGN:64", "/FILEALIGN:512"]] {
+        let (file_align, sections) = laid_out(options);
+        assert_eq!(file_align, 64, "{options:?}");
+        for (name, size, rva, raw, offset) in sections {
+            let expected = (rva, size.next_multiple_of(64));
+            assert_eq!((offset, raw), expected, "{name} {options:?}");
+        }
+    }
+    let (file_align, _) = laid_out(&["/ALIGN:4096", "/FILEALIGN:64"]);
+    assert_eq!(file_align, 64);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/SECTION`'s `ALIGN=` places the section, the last given counting, with
+/// LNK4226 past a page; less than the other sections' is LNK1137.
+#[test]
+fn a_section_is_aligned_as_asked() {
+    let dir = scratch("section-align");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let link = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        let (codes, image) = said(&dir, &[&base[..], options, &["a.obj"]].concat());
+        let w = image.and_then(|d| sections(&d).into_iter().find(|s| s.0 == ".w"));
+        (codes, w.map(|s| s.2))
+    };
+    let natural = link(&[]).1.unwrap();
+    assert_ne!(natural % 0x1_0000, 0);
+    assert_eq!(
+        link(&["/SECTION:.w,,ALIGN=65536"]),
+        (vec![4226], Some(0x1_0000))
+    );
+    assert_eq!(
+        link(&["/SECTION:.w,RW,ALIGN=8192", "/SECTION:.w,,ALIGN=65536"]),
+        (vec![4226, 4226], Some(0x1_0000))
+    );
+    assert_eq!(link(&["/SECTION:.w,,ALIGN=4096"]), (vec![], Some(natural)));
+    assert_eq!(link(&["/SECTION:.w,,ALIGN=64"]), (vec![1137], None));
+    assert_eq!(link(&["/SECTION:.none,,ALIGN=8192"]).0, [4039]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What says where a program starts, without `/ENTRY` and `/SUBSYSTEM`:
+/// nothing, LNK1561, but `/DRIVER:WDM` makes a native image. One for an app
+/// container needs Windows 8.
+#[test]
+fn a_programs_subsystem_follows_its_options() {
+    let dir = scratch("subsystem-options");
+    std::fs::write(dir.join("nt.obj"), defining("NtProcessStartup")).unwrap();
+    let link = |options: &[&str]| {
+        let (codes, image) = said(&dir, &[&["/NODEFAULTLIB"], options, &["nt.obj"]].concat());
+        let found = image.map(|d| {
+            let o = optional_header(&d);
+            let version = (u16_at(&d, o + 48), u16_at(&d, o + 50));
+            // (Subsystem; whether it has a checksum.)
+            (version, u16_at(&d, o + 68), u32_at(&d, o + 64) != 0)
+        });
+        (codes, found)
+    };
+    const START: &str = "/ENTRY:NtProcessStartup";
+    assert_eq!(link(&[]), (vec![1561], None));
+    assert_eq!(link(&[START]), (vec![1221], None));
+    assert_eq!(link(&["/DRIVER:WDM"]), (vec![], Some(((1, 10), 1, false))));
+    assert_eq!(
+        link(&["/SUBSYSTEM:NATIVE"]),
+        (vec![], Some(((6, 0), 1, true)))
+    );
+    assert_eq!(
+        link(&["/SUBSYSTEM:CONSOLE,6.01", START, "/APPCONTAINER"]),
+        (vec![4010], Some(((6, 2), 3, false)))
+    );
+    assert_eq!(
+        link(&["/SUBSYSTEM:EFI_APPLICATION", "/EXPORT:f"]),
+        (vec![1294], None)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With `/FUNCTIONPADMIN`, the padding before a group's first function is
+/// counted from the end of what is before it, not from the group's start: the
+/// function is at that start, or past the padding, aligned as it asks (not as
+/// the largest of the group's).
+#[test]
+fn padding_before_a_group_counts_from_before_its_alignment() {
+    // main: 0x1010 to 0x1024, and the group on 16: at 0x1030. 8 bytes past
+    // main's end is before that; 16 bytes are past it.
+    for (pad, first, second) in [
+        ("/FUNCTIONPADMIN:8", "0001:00000030", "0001:00000040"),
+        ("/FUNCTIONPADMIN:16", "0001:00000034", "0001:00000050"),
+    ] {
+        padded_group(pad, first, second);
+    }
+}
+
+/// Links a group of two functions, on 4 and on 16, after `main`, with the
+/// option `pad`: they are at `first` and `second` in the map.
+fn padded_group(pad: &str, first: &str, second: &str) {
+    let dir = scratch(&format!("padded-group-{first}").replace(':', "-"));
+    let function = |name, characteristics, size| Section {
+        name,
+        characteristics,
+        data: vec![0xC3; size],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    const ON_4: u32 = 0x6030_0020;
+    const ON_16: u32 = 0x6050_0020;
+    let sections = [
+        function(".text$mn", ON_16, 0x14),
+        function(".text$x", ON_4, 4),
+        function(".text$x", ON_16, 4),
+    ];
+    let symbols = [
+        Symbol("main", 0, 1, 0x20, 2),
+        Symbol("first", 0, 2, 0x20, 2),
+        Symbol("second", 0, 3, 0x20, 2),
+    ];
+    std::fs::write(dir.join("a.obj"), coff(&sections, &symbols)).unwrap();
+    let out = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/OPT:NOREF",
+        pad,
+        "/DEBUG",
+        "/MAP",
+        "a.obj",
+    ];
+    let image = run(&dir, &out).expect("links");
+    let group = coff_groups(&image).into_iter().find(|g| g.2 == ".text$x");
+    assert_eq!(group.map(|g| g.0), Some(0x1030), "{pad}");
+    let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+    let place = |name: &str| {
+        let line = map
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name));
+        line.and_then(|l| l.split_whitespace().next())
+            .map(str::to_owned)
+    };
+    assert_eq!(place("first").as_deref(), Some(first), "{pad}");
+    assert_eq!(place("second").as_deref(), Some(second), "{pad}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The debug directory's entries follow the options: the COFF groups (13)
+/// left out by `/NOCOFFGRPINFO` and `/EMITPOGOPHASEINFO`, the VC feature
+/// entry (12) by `/NOVCFEATURE` and `/PROFILE`; a value, which none of them
+/// takes, is ignored, the option taken. With no entries, there is no
+/// directory.
+#[test]
+fn options_leave_out_debug_directory_entries() {
+    let dir = scratch("debug-entries");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    for (options, wanted) in [
+        (&["/DEBUG"][..], &[2u32, 12, 13][..]),
+        (&["/DEBUG", "/NOCOFFGRPINFO"], &[2, 12]),
+        (&["/DEBUG", "/EMITPOGOPHASEINFO"], &[2, 12]),
+        (&["/DEBUG", "/NOVCFEATURE"], &[2, 13]),
+        (&["/DEBUG", "/PROFILE"], &[2, 13]),
+        (&["/DEBUG", "/NOVCFEATURE:NO"], &[2, 13]),
+        (&["/NOCOFFGRPINFO:NO"], &[]),
+        (&[], &[13]),
+        (&["/NOCOFFGRPINFO", "/Brepro"], &[16]),
+        (&["/NOCOFFGRPINFO"], &[]),
+    ] {
+        let mut words = vec!["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj"];
+        words.extend_from_slice(options);
+        let image = run(&dir, &words).expect("links");
+        let (rva, size) = directory(&image, 6);
+        assert_eq!(rva == 0, wanted.is_empty(), "{options:?}");
+        let found: Vec<u32> = if rva == 0 {
+            Vec::new()
+        } else {
+            let entries = at_rva(&image, rva, size as usize);
+            entries.chunks(28).map(|e| u32_at(e, 12)).collect()
+        };
+        assert_eq!(found, wanted, "{options:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/EMITTOOLVERSIONINFO:NO` leaves out the Rich header: the PE header is
+/// right after the stub.
+#[test]
+fn without_tool_versions_there_is_no_rich_header() {
+    let dir = scratch("no-rich");
+    std::fs::write(dir.join("one.obj"), defining("f")).unwrap();
+    for (option, there) in [
+        ("/EMITTOOLVERSIONINFO", true),
+        ("/EMITTOOLVERSIONINFO:NO", false),
+    ] {
+        let words = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj", option];
+        let image = run(&dir, &words).expect("links");
+        let pe = u32_at(&image, 0x3C) as usize;
+        assert_eq!(&image[pe..pe + 4], b"PE\0\0");
+        assert_eq!(pe == 0x80, !there, "{option}");
+        let rich = image[..pe].windows(4).any(|w| w == b"Rich");
+        assert_eq!(rich, there, "{option}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An x86 image for Windows 8 or later gives its load configuration's own
+/// size; an earlier one 0x40, all that Windows read of it then.
+#[test]
+fn an_x86_load_configurations_size_follows_the_version() {
+    let dir = scratch("x86-load-config");
+    let configuration = Section {
+        name: ".rdata",
+        characteristics: 0x4030_0040,
+        data: [&0xC0u32.to_le_bytes()[..], &[0; 0xBC]].concat(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let symbols = [
+        Symbol("_main", 0, 1, 0x20, 2),
+        Symbol("__load_config_used", 0, 2, 0, 2),
+        // (What finds it: the linker asks for it by no option here.)
+        Symbol("@feat.00", 1, -1, 0, 3),
+    ];
+    let object = coff_for(0x14C, &[code(&[0xC3], &[], false), configuration], &symbols);
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let size = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:main", "/OPT:NOREF"];
+        let image = run(&dir, &[&base[..], options, &["a.obj"]].concat()).expect("links");
+        let directories = optional_header(&image) + 96;
+        u32_at(&image, directories + 10 * 8 + 4)
+    };
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE"]), 0x40);
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE,6.01"]), 0x40);
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE,6.02"]), 0xC0);
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE", "/APPCONTAINER"]), 0xC0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/FORCE` makes an image in spite of undefined symbols, but not of an
+/// undefined entry point, which ends the link as without it.
+#[test]
+fn force_makes_no_image_without_the_entry_point() {
+    let dir = scratch("force-entry");
+    let calls = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("main", 1), Sym("nope", 0)],
+    );
+    std::fs::write(dir.join("a.obj"), calls).unwrap();
+    for force in ["/FORCE", "/FORCE:UNRESOLVED"] {
+        let link = |entry| {
+            run_with_warnings(
+                &dir,
+                &["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE", force, entry, "a.obj"],
+            )
+        };
+        let (image, said) = link("/ENTRY:main");
+        assert!(image.is_ok(), "{force}");
+        assert!(said.contains(&4088), "{force}: {said:?}");
+        let (image, said) = link("/ENTRY:nowhere");
+        assert_eq!(image.unwrap_err(), [2001, 2019, 1120], "{force}");
+        assert!(!said.contains(&4088), "{force}: {said:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A load configuration must have the fields the options are about, and a
+/// `Size` of data that is there (x86's only from Windows 8): else LNK1329
+/// and no image, as link.exe 14.52 has it. `/DEPENDENTLOADFLAG`'s flags are
+/// written whatever the `Size`.
+#[test]
+fn a_load_configuration_has_what_the_options_need() {
+    let dir = scratch("load-config-size");
+    let write = |x86: bool, data: usize, size: u32| {
+        let configuration = Section {
+            name: ".rdata",
+            characteristics: 0x4040_0040,
+            data: [&size.to_le_bytes()[..], &vec![0; data - 4]].concat(),
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        let (machine, main, name) = if x86 {
+            (0x14C, "_main", "__load_config_used")
+        } else {
+            (0x8664, "main", "_load_config_used")
+        };
+        let symbols = [Symbol(main, 0, 1, 0x20, 2), Symbol(name, 0, 2, 0, 2)];
+        let object = coff_for(
+            machine,
+            &[code(&[0xC3], &[], false), configuration],
+            &symbols,
+        );
+        // (A file of its own for each, written once: it stays mapped.)
+        let name = format!("{x86}-{data}-{size}.obj");
+        if !dir.join(&name).exists() {
+            std::fs::write(dir.join(&name), object).unwrap();
+        }
+        name
+    };
+    let link = |object: &str, options: &str| {
+        let words: Vec<&str> = ["/NODEFAULTLIB", "/ENTRY:main", "/OPT:NOREF"]
+            .into_iter()
+            .chain(options.split_whitespace())
+            .chain([object])
+            .collect();
+        run(&dir, &words)
+    };
+    const CONSOLE: &str = "/SUBSYSTEM:CONSOLE";
+    const WINDOWS_8: &str = "/SUBSYSTEM:CONSOLE,6.02";
+    // (The least data each option takes.)
+    for (x86, option, least) in [
+        (false, "/DEPENDENTLOADFLAG:0x800", 0x50),
+        (false, "/GUARD:MEMCPY", 0x94),
+        (false, "/GUARD:CF,NOLONGJMP", 0xB0),
+        (false, "/GUARD:CF", 0xC0),
+        (false, "/GUARD:EHCONT", 0x118),
+        (true, "/DEPENDENTLOADFLAG:0x800", 0x38),
+        (true, "/GUARD:CF,NOLONGJMP", 0x70),
+        (true, "/GUARD:CF", 0x78),
+    ] {
+        let options = format!("{CONSOLE} {option}");
+        let enough = link(&write(x86, least, 4), &options);
+        assert!(enough.is_ok(), "{x86} {option}: {enough:?}");
+        let short = link(&write(x86, least - 4, 4), &options);
+        assert_eq!(short.unwrap_err(), [1329], "{x86} {option}");
+    }
+    for (x86, options, size, taken) in [
+        (false, CONSOLE, 0, false),
+        (false, CONSOLE, 3, false),
+        (false, CONSOLE, 4, true),
+        (false, CONSOLE, 0x40, true),
+        (false, CONSOLE, 0x41, false),
+        (true, CONSOLE, 0, true),
+        (true, CONSOLE, 0x41, true),
+        (true, WINDOWS_8, 3, false),
+        (true, WINDOWS_8, 0x40, true),
+        (true, WINDOWS_8, 0x41, false),
+    ] {
+        let image = link(&write(x86, 0x40, size), options);
+        assert_eq!(
+            image.map(|_| ()),
+            if taken { Ok(()) } else { Err(vec![1329]) },
+            "{x86} {options} {size}"
+        );
+    }
+    let options = format!("{CONSOLE} /DEPENDENTLOADFLAG:0x800");
+    let image = link(&write(false, 0x60, 4), &options).unwrap();
+    let (configuration, _) = directory(&image, 10);
+    assert_eq!(at_rva(&image, configuration + 0x4E, 2), [0x00, 0x08]);
     let _ = std::fs::remove_dir_all(&dir);
 }

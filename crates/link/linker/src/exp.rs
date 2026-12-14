@@ -76,7 +76,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let externals: Vec<(String, Option<u32>)> = by_own_name
         .iter()
         .map(|&i| match forwarder_at[i] {
-            Some(at) => (exports[i].name.clone(), Some(at)),
+            Some(at) => (crate::exports::import_symbol(&exports[i]), Some(at)),
             None => (internal(&exports[i]), None),
         })
         .collect();
@@ -88,20 +88,22 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         .into_iter()
         .filter(|n| statics.iter().any(|(s, _)| s == n))
         .collect();
-    // (`statics`: .edata, the tables, then the names.)
+    // (`statics`: .edata, the tables, then the names, then the forwarders'
+    // strings, which are among the externals here.)
     let tables = 1 + local_names.len();
+    let names = &statics[tables..tables + dir.names.len()];
     let local_index =
         |n: &str| 4 + crate::n32(local_names.iter().position(|&x| x == n).unwrap_or(0));
     // (The names' places, by their symbols' names, `$N` and the ordinal.)
     let mut name_at: turbonop_hash::Map<&str, u32> = turbonop_hash::Map::default();
-    for (k, (s, _)) in statics.iter().skip(tables).enumerate() {
+    for (k, (s, _)) in names.iter().enumerate() {
         name_at.entry(s).or_insert(crate::n32(k));
     }
     let name_symbol = |ordinal: u16| {
         let n = format!("$N{ordinal:05}");
         4 + crate::n32(local_names.len()) + name_at.get(n.as_str()).copied().unwrap_or(0)
     };
-    let first_external = 4 + crate::n32(local_names.len() + statics.len() - tables);
+    let first_external = 4 + crate::n32(local_names.len() + names.len());
 
     // .edata's relocations: the directory's four addresses, then each export
     // (by name): its address, then its name's.
@@ -150,10 +152,10 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         .map(|d| [&[0xEF, 0xBB, 0xBF][..], d.as_bytes()].concat());
     let sections: u16 = if drectve.is_some() { 3 } else { 2 };
 
-    // The file: header, three section headers, .edata and its relocations,
-    // .debug$S, .drectve, the symbols (on 4 bytes), the strings.
+    // The file: header, three section headers, .edata and its relocations
+    // (on 2 bytes), .debug$S, .drectve, the symbols (on 4 bytes), the strings.
     let edata_at = 20 + 40 * usize::from(sections);
-    let relocations_at = edata_at + edata.len();
+    let relocations_at = (edata_at + edata.len()).next_multiple_of(2);
     let debug_at = relocations_at + 10 * relocation_count;
     let drectve_at = debug_at + debug.len();
     // (A NUL after .drectve that its size doesn't count, as link.exe's.)
@@ -189,7 +191,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         let offset = statics.iter().find(|(s, _)| s == n).map_or(0, |&(_, o)| o);
         symbol(&mut symbols, name8(n), offset, 1, 3);
     }
-    for (n, offset) in statics.iter().skip(tables) {
+    for (n, offset) in names {
         symbol(&mut symbols, name8(n), *offset, 1, 3);
     }
     for (n, forwarder) in &externals {
@@ -261,6 +263,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         );
     }
     out.extend_from_slice(&edata);
+    out.resize(relocations_at, 0);
     // (x64's for ARM64EC: its exports' tables are x64's.)
     let addr32nb: u16 = {
         use turbonop_coff::Machine;
@@ -412,7 +415,7 @@ pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
             flags |= 0x20;
         }
         let name = if forwarded {
-            e.name.clone()
+            crate::exports::import_symbol(e)
         } else {
             crate::exports::target(e).to_owned()
         };

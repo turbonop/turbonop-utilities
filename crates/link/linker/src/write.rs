@@ -1495,8 +1495,8 @@ impl<'a> Image<'a> {
 
     /// [`crate::layout::Layout::islands`] with `/OPT:NOLBR`: for each input
     /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
-    /// to places outside it, 12 bytes for each place (by its address), by
-    /// chunk.
+    /// to places outside it, 12 bytes for each symbol they name (two of one
+    /// address are two, as link.exe counts them), by chunk.
     pub fn branch_islands(&self) -> Map<u32, u32> {
         let mut islands = Map::default();
         for sec in &self.l.sections {
@@ -1508,11 +1508,19 @@ impl<'a> Image<'a> {
                 let ChunkKind::Input(f, s) = chunk.kind else {
                     continue;
                 };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                let FileKind::Object {
+                    object, globals, ..
+                } = &self.r.files[f as usize].kind
+                else {
                     continue;
                 };
+                // (A global, or else a symbol of the object's own.)
+                let identity = |i: u32| match globals.get(i as usize) {
+                    Some(&g) if g != NONE => (true, g),
+                    _ => (false, i),
+                };
                 let inside = chunk.rva..chunk.rva + chunk.size;
-                let mut targets: Vec<u32> = object.sections[s as usize]
+                let mut targets: Vec<(bool, u32)> = object.sections[s as usize]
                     .relocations(object)
                     .iter()
                     .filter(|rel| {
@@ -1521,10 +1529,11 @@ impl<'a> Image<'a> {
                             arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14
                         )
                     })
-                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                        Target::Rva(t) if !inside.contains(&t) => Some(t),
-                        _ => None,
-                    })
+                    .map(|rel| rel.symbol_table_index.get())
+                    .filter(
+                        |&i| matches!(self.symbol(f, i), Target::Rva(t) if !inside.contains(&t)),
+                    )
+                    .map(identity)
                     .collect();
                 targets.sort_unstable();
                 targets.dedup();
@@ -2298,14 +2307,7 @@ impl<'a> Image<'a> {
                     .into_iter()
                     .enumerate()
                 {
-                    let data = match ty {
-                        2 => ChunkKind::CodeView,
-                        12 => ChunkKind::VcFeature,
-                        13 => ChunkKind::CoffGroups,
-                        20 => ChunkKind::ExDllCharacteristics,
-                        _ => ChunkKind::Repro,
-                    };
-                    let Some(d) = self.own_chunk(data) else {
+                    let Some(d) = self.own_chunk(crate::layout::debug_data(ty)) else {
                         continue;
                     };
                     let e = &mut out[i * 28..i * 28 + 28];
@@ -2867,7 +2869,8 @@ impl<'a> Image<'a> {
             }
         }
         // `/DEPENDENTLOADFLAG`: the load configuration's
-        // DependentLoadFlags, if its Size takes them in.
+        // DependentLoadFlags, whatever its Size (its data has them:
+        // `load_config`).
         if let Some(flags) = self.r.config.dependent_load_flag
             && let Some(g) = defined(self.r, b"_load_config_used")
             && let Some(rva) = self.rva_of(g)
@@ -2875,12 +2878,7 @@ impl<'a> Image<'a> {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
             let offset = if is64 { 0x4E } else { 0x36 };
             let start = self.file_offset(rva) as usize;
-            let size = out
-                .get(start..start + 4)
-                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            if size >= offset + 2
-                && let Some(f) = out.get_mut(start + offset as usize..start + offset as usize + 2)
-            {
+            if let Some(f) = out.get_mut(start + offset..start + offset + 2) {
                 f.copy_from_slice(&flags.to_le_bytes());
             }
         }
@@ -2937,9 +2935,11 @@ impl<'a> Image<'a> {
         // The DOS header and its stub, the Rich header, the PE header.
         let dos = stub(c);
         out[..dos.len()].copy_from_slice(&dos);
-        // The Rich header, then the PE header after it.
+        // The Rich header, if there is one, then the PE header.
         let (entries, key, pe) = &self.l.rich;
-        crate::rich::write(&mut out[dos.len()..], entries, *key);
+        if !entries.is_empty() {
+            crate::rich::write(&mut out[dos.len()..], entries, *key);
+        }
         out[0x3C..0x40].copy_from_slice(&pe.to_le_bytes());
         let mut w = Writer {
             out,
@@ -3012,7 +3012,11 @@ impl<'a> Image<'a> {
         w.u32(self.l.section_align);
         w.u32(self.l.file_align);
         // (Windows 8's, 6.2, the first for ARM64; else Vista's, 6.0.)
-        let least = if machine.is_arm64() { (6, 2) } else { (6, 0) };
+        let least = if machine.is_arm64() || c.app_container {
+            crate::config::WINDOWS_8
+        } else {
+            (6, 0)
+        };
         // (Resolution infers it without /SUBSYSTEM, as link.exe does.)
         let subsystem = c.subsystem.unwrap_or(if c.dll {
             Subsystem::Windows
@@ -3030,7 +3034,8 @@ impl<'a> Image<'a> {
             Subsystem::Console | Subsystem::Windows | Subsystem::Native
         );
         let (os_least, least) = if wdm {
-            ((1, 10), (1, 10))
+            let least = if is64 { (1, 10) } else { (1, 0) };
+            (least, least)
         } else if windows {
             (least, least)
         } else if subsystem == Subsystem::Posix {
@@ -3060,16 +3065,13 @@ impl<'a> Image<'a> {
         if c.dynamic_base() {
             dll |= 0x0040;
         }
-        // (64-bit's high entropy addresses: with `/FIXED` or without
-        // `/DYNAMICBASE` too, as link.exe marks them, not when the image
-        // isn't large address aware.)
-        if is64 && c.high_entropy_va.unwrap_or(true) && c.large_address_aware.unwrap_or(true) {
+        if c.high_entropy_va() {
             dll |= 0x0020;
         }
         if c.integrity_check {
             dll |= 0x0080;
         }
-        if c.nx_compat {
+        if c.nx_compat() {
             dll |= 0x0100;
         }
         if !c.allow_isolation {
@@ -3085,15 +3087,13 @@ impl<'a> Image<'a> {
         if self.l.safe_seh.as_ref().is_some_and(Vec::is_empty) {
             dll |= 0x0400;
         }
-        if c.guard_cf {
+        if c.guarded() {
             dll |= 0x4000;
         }
         if c.driver.is_some_and(|d| d.wdm) {
             dll |= 0x2000;
         }
-        // (Not a DLL's, a driver's, or a native image's by default.)
-        let native = c.subsystem == Some(crate::config::Subsystem::Native);
-        if !c.dll && c.ts_aware.unwrap_or(c.driver.is_none() && !native) {
+        if c.ts_aware() {
             dll |= 0x8000;
         }
         w.u16(dll);
@@ -3178,9 +3178,11 @@ impl<'a> Image<'a> {
         if let Some(g) = defined(self.r, b"_load_config_used")
             && let Some(rva) = self.rva_of(g)
         {
-            // (x86's: 0x40, whatever its own size says, as link.exe
-            // gives it, for loaders that know only that much of it.)
-            let size = if machine.is_x86() {
+            // (x86's, for loaders that know only that much of it, those
+            // before Windows 8: 0x40, whatever its own size says, as
+            // link.exe gives it.)
+            let before_8 = (sub_major, sub_minor) < crate::config::WINDOWS_8;
+            let size = if machine.is_x86() && before_8 {
                 0x40
             } else {
                 self.read_u32(rva)

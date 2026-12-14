@@ -372,7 +372,7 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
 }
 
 /// A back end for one object that defines `?f@@YAHXZ`, which notes the entry
-/// point it was told of.
+/// point it was told of, and `main`, which it leaves out.
 #[derive(Default)]
 struct OneFunction {
     entry: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -388,7 +388,7 @@ impl Ltcg for OneFunction {
         _: &'static [u8],
     ) -> Result<&'static [u8], String> {
         let il = IlObject {
-            publics: vec![public("?f@@YAHXZ", 2, None)],
+            publics: vec![public("?f@@YAHXZ", 2, None), public("main", 2, None)],
             directives: Vec::new(),
             token: 0,
         };
@@ -416,11 +416,22 @@ impl Ltcg for OneFunction {
 /// Resolves a link of the `/GL` object `data` alone, its entry point `f`:
 /// the errors' codes, and the entry point its back end was told of.
 fn resolve_one(name: &str, data: Vec<u8>) -> (Vec<u32>, Option<String>) {
+    let (errors, entry, _) = resolve_as(name, data, &["/ENTRY:f", "/SUBSYSTEM:CONSOLE"]);
+    (errors, entry)
+}
+
+/// [`resolve_one`], with options of its own; the subsystem inferred, too.
+fn resolve_as(
+    name: &str,
+    data: Vec<u8>,
+    options: &[&str],
+) -> (Vec<u32>, Option<String>, Option<config::Subsystem>) {
     let dir = std::env::temp_dir().join(format!("turbonop-link-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("f.obj"), data).unwrap();
-    let argv = ["/LTCG", "/ENTRY:f", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB"].map(str::to_owned);
+    let argv = [&["/LTCG", "/NODEFAULTLIB"], options].concat();
+    let argv = argv.into_iter().map(str::to_owned);
     let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
     let mut diags = Vec::new();
     let mut config = config::parse(&words, &mut diags);
@@ -429,10 +440,21 @@ fn resolve_one(name: &str, data: Vec<u8>) -> (Vec<u32>, Option<String>) {
     let backend = OneFunction::default();
     let entry = backend.entry.clone();
     let mut errors = Vec::new();
-    let _ = resolve::resolve_with(config, Some(Box::new(backend)), &mut errors);
+    let resolved = resolve::resolve_with(config, Some(Box::new(backend)), &mut errors);
+    let subsystem = resolved.and_then(|r| r.config.subsystem);
     let _ = std::fs::remove_dir_all(&dir);
     let entry = entry.lock().unwrap().clone();
-    (errors.iter().map(|e| e.code).collect(), entry)
+    (errors.iter().map(|e| e.code).collect(), entry, subsystem)
+}
+
+/// Without `/SUBSYSTEM`, a `main` a `/GL` object defines makes a console
+/// image, though nothing refers to it and no code is generated for it (a
+/// DLL's).
+#[test]
+fn a_main_left_out_of_the_generated_code_gives_the_subsystem() {
+    let (errors, _, subsystem) = resolve_as("ltcg-main", il(1), &["/DLL", "/NOENTRY"]);
+    assert_eq!(errors, [0u32; 0]);
+    assert_eq!(subsystem, Some(config::Subsystem::Console));
 }
 
 /// An entry point given undecorated is matched before code generation: the
@@ -657,6 +679,42 @@ fn generated_code_is_placed_as_its_comdats_are() {
     }
 }
 
+/// With `/GUARD:CF`, the functions generated code refers to aren't taken to
+/// be called through pointers, as those a native object compiled without
+/// `/guard:cf` refers to are: the generated object says itself whose
+/// addresses it takes.
+#[test]
+fn generated_code_is_no_unguarded_object() {
+    let call = || {
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1)],
+            &[("main", 1), ("f", 0)],
+        )
+    };
+    let function_count = |name: &str, main: Vec<u8>| {
+        let backend = Generated {
+            defines: |_| vec!["main"],
+            coff: call(),
+            origins: Vec::new(),
+            places: Vec::new(),
+        };
+        let names = [("f", 1), ("__guard_fids_count", 0)];
+        let f = object(&[0xC3], &[], &names);
+        let inputs = [("main.obj", main), ("f.obj", f)];
+        let dir = link_generated(name, &inputs, &["/GUARD:CF", "/MAP"], backend);
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = map.lines().find(|l| l.contains("__guard_fids_count"));
+        // (` 0000:00000001       __guard_fids_count ...`)
+        let value = line.unwrap().trim().split([':', ' ']).nth(1).unwrap();
+        u32::from_str_radix(value, 16).unwrap()
+    };
+    // (The entry point, and `f` if it's called by a native object.)
+    assert_eq!(function_count("ltcg-guard-native", call()), 2);
+    assert_eq!(function_count("ltcg-guard-generated", il(1)), 1);
+}
+
 /// Each `/GL` object is a module of the PDB, named for it, with its own
 /// functions and debug information (its types as its functions name them),
 /// after the objects loaded before code generation; what no one object gave,
@@ -750,6 +808,56 @@ fn each_gl_object_is_a_module_of_the_pdb() {
         let ty = u32::from_le_bytes(b[at + 28..at + 32].try_into().unwrap());
         let record = types.record(turbonop_codeview::TypeIndex(ty)).unwrap();
         assert_eq!(record.data[..4], to.to_le_bytes(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A link with an undefined symbol ends before any code is generated
+/// (the stand-in back end would panic): LNK2001 for each, native objects'
+/// too, about the object that refers to it, then the entry point no option
+/// names; with `/FORCE`, code is generated all the same, unless the entry
+/// point is the undefined one.
+#[test]
+fn an_undefined_symbol_ends_the_link_before_code_is_generated() {
+    let dir = std::env::temp_dir().join(format!("turbonop-link-ltcg-ends-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.obj"), il(1)).unwrap();
+    let calls = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1)],
+        &[("first_f", 1), ("nowhere", 0)],
+    );
+    std::fs::write(dir.join("first.obj"), calls).unwrap();
+    for (options, last) in [
+        (&["/ENTRY:main"][..], None),
+        (&[][..], Some("mainCRTStartup")),
+        (&["/FORCE", "/ENTRY:none"][..], None),
+    ] {
+        let argv = ["/LTCG", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB"]
+            .iter()
+            .chain(options)
+            .map(|&o| o.to_owned());
+        let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
+        let mut config = config::parse(&words, &mut Vec::new());
+        config.inputs = ["first.obj", "main.obj"]
+            .map(|f| dir.join(f).display().to_string())
+            .to_vec();
+        config.out = Some(dir.join("out.exe"));
+        let mut errors = Vec::new();
+        let backend = Box::new(FakeBackEnd::default());
+        assert!(resolve::resolve_with(config, Some(backend), &mut errors).is_none());
+        let said: Vec<(u32, &str)> = errors
+            .iter()
+            .map(|e| (e.code, e.message.rsplit(' ').next().unwrap()))
+            .collect();
+        let mut want = vec![(2001, "nowhere"), (2001, "lib_f")];
+        if options.contains(&"/ENTRY:none") {
+            want.insert(0, (2001, "none"));
+        }
+        want.extend(last.map(|entry| (2001, entry)));
+        want.push((1120, "symbols"));
+        assert_eq!(said, want, "{options:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

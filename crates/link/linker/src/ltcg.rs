@@ -40,13 +40,18 @@ pub fn find_backend(config: &Config) -> Option<PathBuf> {
     })
 }
 
-/// The switches link.exe initializes the back end with: `-optref` with
-/// `/OPT:REF`, `-msilDebug` with `/DEBUG` (both, in that order, with
-/// both).
-pub fn init_switches(config: &Config) -> Vec<&'static str> {
-    let mut s = Vec::new();
+/// The switches link.exe initializes the back end with, in its order:
+/// `/CGTHREADS`'s and `/D2`'s, as given; `-optref` with `/OPT:REF`;
+/// `-guardcompat4` with `/GUARD:CF` or `/GUARD:EHCONT`; `-msilDebug` with `/DEBUG`.
+pub fn init_switches(config: &Config) -> Vec<&str> {
+    let mut s: Vec<&str> = (config.back_end_switches.iter())
+        .map(String::as_str)
+        .collect();
     if config.gc_sections() {
         s.push("-optref");
+    }
+    if config.guard_cf || config.guard_ehcont {
+        s.push("-guardcompat4");
     }
     if config.debug != crate::config::Debug::None {
         s.push("-msilDebug");
@@ -909,6 +914,31 @@ mod tests {
     use super::*;
     use crate::c2::Public;
     use crate::object::{Object, SymbolKind};
+
+    /// The back end's switches for the options that give it any, as
+    /// link.exe 14.52 gives them.
+    #[test]
+    fn the_back_ends_switches_are_link_exes() {
+        let switches = |line: &str| -> String {
+            let argv = line.split(' ').map(str::to_owned);
+            let words = crate::args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
+            init_switches(&crate::config::parse(&words, &mut Vec::new())).join(" ")
+        };
+        for (options, expected) in [
+            ("/LTCG", "-optref"),
+            ("/OPT:NOREF", ""),
+            ("/DEBUG", "-msilDebug"),
+            ("/PROFILE", "-optref -msilDebug"),
+            ("/GUARD:CF /DEBUG", "-guardcompat4 -msilDebug"),
+            ("/GUARD:EHCONT", "-optref -guardcompat4"),
+            ("/GUARD:LONGJMP", "-optref"),
+            ("/GUARD:MEMCPY", "-optref"),
+            ("/D2:-a /CGTHREADS:4 /D2:-b", "-a -cgthreads4 -b -optref"),
+            ("/CGTHREADS:0", "-optref"),
+        ] {
+            assert_eq!(switches(options), expected, "{options}");
+        }
+    }
 
     /// A stand-in has each definition in a section of its own, in order, a
     /// COMDAT as the IL's is, however many there are; and its references

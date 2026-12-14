@@ -262,8 +262,20 @@ warnings, errors, an internal compiler error's `fatal error C1001`) are
 shown as they come, on the output, as link.exe shows them, with its CR
 LF line ends: after a C1001 the back end crashes, in link.exe as in
 turbonop-link (exit code 0xC0000005, `Process.cpp` of LLVM with `/GL`
-[obs]). If `c2.dll` cannot be found or fails, the link stops with
-`LNK1257`.
+[obs]). An error whose `ErrorType` is 5 (a switch it doesn't know,
+C1007) ends the link there, LNK1257, within `OnError` [obs]. If `c2.dll`
+cannot be found or fails, the link stops with `LNK1257`.
+
+**`Init`'s switches** [obs: some sixty options, one at a time]: those of
+`/CGTHREADS:n` (`-cgthreads<n>`) and `/D2:` (split at blanks) in the
+command line's order, `-FAa` for `/LTCGASMLIST`; then `-optref` unless
+`/OPT:NOREF` (or `/DEBUG`'s default); `-guardcompat4` with `/GUARD:CF` or
+`/GUARD:EHCONT` (not `LONGJMP` or `MEMCPY`); `-guardretpoline` with
+`/GUARD:RETPOLINE` or `DELAYLOADSF`; `-msilDebug` with `/DEBUG` or
+`/PROFILE`. No other option tried changes them. With `/GUARD:CF` the
+generated object's `.gfids$y` sections say which functions' addresses are
+taken, though its `@feat.00` lacks 0x800: link.exe doesn't look for more,
+as it does in other objects without it.
 
 LLVM built with `/GL` too: `llvm-min-tblgen`, `llvm-tblgen`, `llvm-nm`
 and `llc` (one native object in place of `Process.cpp`'s, which crashes
@@ -281,8 +293,13 @@ command-line place.
   looked for in libraries, not unresolved, as link.exe has it (a native
   function nothing calls may still refer to it). Only a section in the
   image that refers to it is an error.
-- **Code-generation switches** beyond `-GA`/`-GD`/`-ThrowingNew` (the
-  rest of the matrix: `/GUARD`, CET, ...);
+- `/LTCG:OFF` as link.exe does it: each `/GL` object becomes a native one
+  by itself, in a process of its own (`link /cvtcil /quiet /wx:no <object>
+  /out:<temporary>`, whose `Init` is given `-cvtcil` and
+  `-pdbpath:<current directory>\`, and which calls `CodeGen`, not
+  `CodeGen6`), and the link is then an ordinary one, with no optimization
+  across objects [obs]. turbonop-link generates the code as `/LTCG` does:
+  the program is right, but its code isn't link.exe's;
 - incremental LTCG and PGO;
 - `/cgthreads`;
 - the overlap of native work with `CodeGen6`;
@@ -645,10 +662,6 @@ What `link.exe /LTCG` does [obs], and `ltcg-drive` repeats [drive]:
 
 ## What's unknown
 
-- **The switch mapping.** Which `-G*` and other back-end switches link
-  options produce: `/OPT:*`, `/GUARD:*`, `/CETCOMPAT`, `/Brepro`,
-  `/DEBUG` kinds, DLL against EXE, and what `-ThrowingNew` follows. The
-  remedy is the probe over a matrix of link options: a few hours.
 - **The rest of `CodeGen6`'s outputs:** the `int` and the fourth
   buffer (the two lists are known: above).
 - **`IObjFile2` slot 10.** It's `CContrib` in c2 but `CloseCoffCon` in
@@ -712,7 +725,7 @@ can win over `link.exe` in an LTCG link.
   libraries included): about a day. `ltcg-drive` is most of the
   conversation already. *Done, libraries and the three lists included.*
 - **The switch matrix and the unknown outputs** with the probe: a few
-  hours.
+  hours. *The matrix is done ("`Init`'s switches").*
 - **Incremental LTCG, error paths, and the option corners:** a few
   days.
 - **The real bottleneck** is a corpus of real-world `/GL` programs

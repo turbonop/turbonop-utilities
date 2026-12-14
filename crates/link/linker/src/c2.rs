@@ -487,6 +487,24 @@ mod imp {
         if let Ok(mut m) = MESSAGES.lock() {
             m.push(text);
         }
+        // ILinkError2's slot 3, ErrorType(int*): a fatal error's ends the
+        // link here, as link.exe's does (the back end, returned to, would
+        // say it again and end the process itself).
+        const FATAL: i32 = 5;
+        let mut kind = 0i32;
+        // SAFETY: the back end's error object.
+        let hr = unsafe {
+            slot::<unsafe extern "system" fn(*mut c_void, *mut i32) -> Hr>(err, 3)(
+                err,
+                &raw mut kind,
+            )
+        };
+        if hr >= 0 && kind == FATAL {
+            const CODE: u32 = 1257;
+            let error = crate::resolve::LinkError::error(CODE, "no code was generated".to_owned());
+            crate::say(&error.line());
+            std::process::exit(CODE.cast_signed());
+        }
         S_OK
     }
     unsafe extern "system" fn notify_status(_: *mut c_void, _: u32, _: u32) -> Hr {

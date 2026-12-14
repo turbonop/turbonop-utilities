@@ -179,14 +179,19 @@ impl Image<'_> {
             } else {
                 "DATA"
             };
-            // A group starts at its first chunk; one with no chunks (a
+            // A group starts at its first chunk, the padding before that
+            // included; one with no chunks (a
             // table /GUARD's sections leave empty) where what's before it
             // ends. A group with contents runs to the next group with a
             // chunk (its padding with it); an empty one has no length.
             let starts: Vec<Option<u32>> = s
                 .groups
                 .iter()
-                .map(|(_, chunks)| chunks.iter().map(|&c| l.chunks[c as usize].rva).min())
+                .map(|(_, chunks)| {
+                    let first = chunks.first().and_then(|c| l.group_starts.get(c));
+                    let lowest = || chunks.iter().map(|&c| l.chunks[c as usize].rva).min();
+                    first.copied().or_else(lowest)
+                })
                 .collect();
             let ends: Vec<Option<u32>> = s
                 .groups
@@ -309,10 +314,10 @@ impl Image<'_> {
                 origin: "<absolute>".into(),
             });
         }
-        // With /GUARD:CF and no load configuration (LNK4266), link.exe
+        // With /GUARD and no load configuration (LNK4266), link.exe
         // lists `_load_config_used` at the image base, its own.
         let load_config = machine.symbol(b"_load_config_used");
-        if r.config.guard_cf
+        if r.config.guarded()
             && let Some(g) = r.names.get(&load_config[..])
             && r.globals[g as usize].def == Def::Undefined
         {
@@ -717,7 +722,7 @@ impl Image<'_> {
                 // `_volmd`): link.exe lists it anyway, at its value as an
                 // RVA, by the section its group is in, or section 0.)
                 let listed_anyway =
-                    (r.config.guard_cf && GUARD_INPUTS.contains(&sec_name) && !lost)
+                    (r.config.guard_tables() && GUARD_INPUTS.contains(&sec_name) && !lost)
                         || (r.config.map_pdata && sec_name == b".pdata")
                         || (!r.config.gc_sections() && file.idata.is_none());
                 if chunk_of(f, section).is_none() && listed_anyway {

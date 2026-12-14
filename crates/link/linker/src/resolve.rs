@@ -526,6 +526,9 @@ pub struct Resolved {
     pub files: Vec<File>,
     /// The globals.
     pub globals: Vec<Global>,
+    /// The globals that were commons when first defined, in that order
+    /// (some may be defined otherwise since, or be here twice).
+    pub commons: Vec<u32>,
     /// Each name's global.
     pub names: crate::global_names::GlobalNames,
     /// The entry point's global, if there is one.
@@ -574,6 +577,13 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// Whether any import was loaded from a library, in the image or not:
+    /// any that's delay-loaded, or any that isn't.
+    pub fn loads_imports(&self, delayed: bool) -> bool {
+        (self.files.iter())
+            .any(|f| matches!(f.kind, FileKind::Import { delay, .. } if delay == delayed))
+    }
+
     /// The `/GL` object that defines the generated object's symbol record
     /// `k`, if one does.
     pub fn gl_object(&self, k: usize) -> Option<&GlObject> {
@@ -709,8 +719,28 @@ pub fn identify(data: &[u8]) -> InputKind {
     }
 }
 
+/// Whether a file may join a `/KERNEL` image without a word: `@feat.00`
+/// doesn't say it was compiled without `/kernel` (an object of no compiler
+/// that knows the option says nothing).
+fn is_for_kernel(kind: &LoadedKind) -> bool {
+    /// `@feat.00`: the compiler knows of `/kernel`...
+    const KNOWS_KERNEL: u32 = 0x8000_0000;
+    /// ...and was given it.
+    const KERNEL: u32 = 0x4000_0000;
+    let feat_00 = match kind {
+        LoadedKind::Object(object) => object.feat_00,
+        LoadedKind::Import(_) => None,
+        LoadedKind::Il { data, .. } => turbonop_coff_object::ltcg::LtcgObject::parse(data)
+            .ok()
+            .and_then(|object| object.feat_00()),
+    };
+    feat_00.is_none_or(|f| f & (KNOWS_KERNEL | KERNEL) != KNOWS_KERNEL)
+}
+
 struct Linker {
     config: Config,
+    /// [`Resolved::commons`].
+    commons: Vec<u32>,
     /// The exports' names, as objects' directives add exports.
     directives: crate::directives::Directives,
     /// What the command line wants: the `/INCLUDE`s, in order, then the
@@ -798,9 +828,9 @@ struct Linker {
     /// Whether `/FORCE` let a problem through (LNK4088 once the image is
     /// made): a multiply defined symbol's.
     forced: bool,
-    /// The libraries a member of another machine than the target's came
-    /// from (skipped, as link.exe skips them: LNK4272 once the link's
-    /// errors are said), with the member's machine; in order.
+    /// The libraries not searched, their members being of another machine
+    /// than the target's (LNK4272 once the link's errors are said), with that
+    /// machine; in order.
     wrong_machine: Vec<(u32, turbonop_coff::Machine)>,
     /// `/DISALLOWLIB`'s libraries, each once.
     disallowed: Vec<Disallowed>,
@@ -859,7 +889,8 @@ impl Linker {
     fn add(&mut self, name: String, kind: LoadedKind) {
         // The target machine: `/MACHINE`, or the first file's. A file of
         // another: an object, LNK1112 (fatal); a library's member, skipped
-        // (LNK4272 for its library, at the end), as link.exe does.
+        // without a word, as link.exe does (LNK4272 is said of a library
+        // that isn't searched at all).
         let machine = match &kind {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),
@@ -895,10 +926,7 @@ impl Linker {
                     ),
                 },
                 Some(t) if !t.takes(m) => {
-                    if let Some(lib) = self.loading_from {
-                        if !self.wrong_machine.iter().any(|&(l, _)| l == lib) {
-                            self.wrong_machine.push((lib, m));
-                        }
+                    if self.loading_from.is_some() {
                         self.loading_member = None;
                         return;
                     }
@@ -916,6 +944,17 @@ impl Linker {
                 }
                 Some(_) => {}
             }
+        }
+        // (Its /GL objects were checked: not what was generated for them.)
+        if self.config.kernel && name != LTCG_FILE && !is_for_kernel(&kind) {
+            self.errors.push(
+                LinkError::warning(
+                    4257,
+                    "not compiled with /kernel, so the image may not work in kernel mode"
+                        .to_owned(),
+                )
+                .about(&name),
+            );
         }
         let start = std::time::Instant::now();
         if let (Some(w), LoadedKind::Object(o)) = (&self.warm, &kind) {
@@ -1015,6 +1054,11 @@ impl Linker {
                 let merges_before = self.config.merges.len();
                 self.directives
                     .apply(&mut self.config, &object.directives, &mut diags);
+                // (Its `/SUBSYSTEM`'s version too low: LNK4010, the default
+                // assumed, whatever else is wrong.)
+                if let Some(m) = self.config.settle_subsystem_version() {
+                    self.errors.push(LinkError::warning(4010, m));
+                }
                 for merge in &mut self.config.merges[merges_before..] {
                     merge.by = Some(name.clone());
                 }
@@ -1274,7 +1318,8 @@ impl Linker {
             }
             SymbolKind::Common(size) => match global.def {
                 Def::Undefined | Def::Dropped | Def::Synthetic(_) => {
-                    global.def = Def::Common { file: place, size }
+                    global.def = Def::Common { file: place, size };
+                    self.commons.push(g);
                 }
                 // (The first file's still, its place in .bss that file's.)
                 Def::Common { file, size: old } if size > old => {
@@ -1888,11 +1933,43 @@ impl Linker {
                     wanted::ambiguous(&given, &found).into_iter().collect();
                 errors.push(LinkError::error(
                     1152,
-                    "some undecorated names match no symbol".to_owned(),
+                    "an undecorated name must match just one symbol".to_owned(),
                 ));
                 Err(errors)
             }
         }
+    }
+
+    /// Whether the link ends at a symbol nothing defines, before any code is
+    /// generated: what the objects refer to, `/GL` or not, as link.exe looks
+    /// at it then. (Not what the linker itself defines later.)
+    fn ends_before_code(&self, entry: Option<u32>) -> bool {
+        let undefined = |g: &Global| {
+            g.def == Def::Undefined
+                && g.referenced_by != NONE
+                && !g.optional
+                && !g.alias_only
+                && g.weak.is_none()
+        };
+        let defined_later = |g: &Global| {
+            SYNTHETIC
+                .iter()
+                .any(|name| self.config.symbol(name)[..] == *g.name)
+                || g.name
+                    .strip_prefix(b"__imp_")
+                    .and_then(|x| self.names.get(x))
+                    .is_some_and(|x| {
+                        let x = &self.globals[x as usize];
+                        x.def != Def::Undefined || x.weak.is_some()
+                    })
+        };
+        let entry_undefined = entry.is_some_and(|entry| undefined(&self.globals[entry as usize]));
+        entry_undefined
+            || (!self.config.force_unresolved
+                && self
+                    .globals
+                    .iter()
+                    .any(|g| undefined(g) && !defined_later(g)))
     }
 
     /// Code generation, once the search is over: the stand-ins leave the
@@ -2354,7 +2431,7 @@ impl Linker {
                 // configuration (a last round, if a library has it); with
                 // /GL objects, once their code is generated. Only for an
                 // image with a security cookie (`__security_cookie`
-                // defined) or `/GUARD:CF`, as link.exe looks: a DLL of
+                // defined) or `/GUARD`, as link.exe looks: a DLL of
                 // plain C code with /NOENTRY has none, from LIBCMT or not,
                 // on x86 and x64.
                 let cookie = self
@@ -2363,7 +2440,7 @@ impl Linker {
                     .is_some_and(|g| self.globals[g as usize].def != Def::Undefined);
                 if !self.load_config_wanted
                     && self.stand_ins.is_empty()
-                    && (cookie || self.config.guard_cf)
+                    && (cookie || self.config.guarded())
                 {
                     self.load_config_wanted = true;
                     let g = self.intern_symbol(b"_load_config_used");
@@ -2464,9 +2541,8 @@ impl Linker {
     }
 
     /// Makes the aliases that lead back to themselves undefined, as link.exe
-    /// reports them: every alias left ends at something else. Returns what
-    /// those left are aliases of.
-    fn end_alias_cycles(&mut self) -> Set<u32> {
+    /// reports them: every alias left ends at something else.
+    fn end_alias_cycles(&mut self) {
         let aliases = globals_where(&self.globals, |_, g| matches!(g.def, Def::Alias(_)));
         // (The aliases known to end.)
         let mut ends: Set<u32> = Set::default();
@@ -2488,13 +2564,6 @@ impl Linker {
             }
             ends.extend(path);
         }
-        aliases
-            .iter()
-            .filter_map(|&g| match self.globals[g as usize].def {
-                Def::Alias(target) => Some(target),
-                _ => None,
-            })
-            .collect()
     }
 
     /// Weak externals take their defaults; `/ALTERNATENAME`s their
@@ -3015,6 +3084,7 @@ pub fn resolve_with(
         section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
+        commons: Vec::new(),
         names: crate::global_names::GlobalNames::default(),
         hashes: Vec::new(),
         libraries: Vec::new(),
@@ -3125,6 +3195,11 @@ pub fn resolve_with(
                 m != turbonop_coff::Machine::UNKNOWN && m != turbonop_coff::Machine::ARM64EC
             })
             .and_then(crate::config::Machine::of_coff);
+    }
+    // `/SUBSYSTEM`'s version too low for that machine: LNK4010, the default
+    // assumed, whatever else is wrong.
+    if let Some(m) = l.config.settle_subsystem_version() {
+        l.errors.push(LinkError::warning(4010, m));
     }
     // (Where link.exe refuses an option the machine rules out: once the
     // first object says the machine, before the inputs after it.)
@@ -3251,14 +3326,22 @@ pub fn resolve_with(
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
-    if let Some(refused) = crate::hot_patch::refused(&l.config) {
+    if let Some(refused) =
+        crate::hot_patch::refused(&l.config).or_else(|| crate::loading::refused_exports(&l.config))
+    {
         errors.append(&mut l.errors);
         errors.push(refused);
         return None;
     }
+    // (A WDM driver is a native image, whatever it defines.)
+    if l.config.driver.is_some_and(|d| d.wdm) {
+        let native = crate::config::Subsystem::Native;
+        l.config.subsystem.get_or_insert(native);
+    }
     // The entry point and the /INCLUDEs are wanted before the libraries
     // are searched.
-    let entry_name = match entry_point(&mut l) {
+    let mut mains = Mains::named(&l, false);
+    let mut entry_name = match entry_point(&mut l, mains) {
         Ok(name) => name,
         Err(e) => {
             l.errors.push(e);
@@ -3274,6 +3357,23 @@ pub fn resolve_with(
     times.push(("  libraries' indexes", lap.elapsed()));
     lap = std::time::Instant::now();
     l.search_libraries();
+    // (Nothing the objects name says what starts the program: what the
+    // libraries' members name may. A DLL's is for Windows then.)
+    if l.config.subsystem.is_none() && !l.config.dll && mains.subsystem().is_none() {
+        mains = Mains::named(&l, true);
+        // (Never an error: only a subsystem that's given has one.)
+        let found = entry_point(&mut l, mains).unwrap_or_default();
+        if entry_name.is_none()
+            && let Some(name) = found
+        {
+            let g = l.intern(Box::leak(name.clone().into_bytes().into_boxed_slice()));
+            entry_name = Some(name);
+            entry = Some(g);
+            l.want_for_command_line(g);
+            l.command_line_wants.push(g);
+            l.search_libraries();
+        }
+    }
     let no_code_generation = l.stand_ins.is_empty() && l.config.ltcg;
     if !l.stand_ins.is_empty() && !end_at_fatal(&mut l.errors) {
         times.push(("  library search (before code generation)", lap.elapsed()));
@@ -3283,7 +3383,9 @@ pub fn resolve_with(
         if let Some(Ok(Some(matched))) = entry.map(|g| l.match_entry(g)) {
             entry = Some(matched);
         }
-        l.generate_code(entry);
+        if !l.ends_before_code(entry) {
+            l.generate_code(entry);
+        }
         times.push(("  code generation, and the search after it", lap.elapsed()));
         lap = std::time::Instant::now();
     }
@@ -3308,15 +3410,19 @@ pub fn resolve_with(
         if let Some(g) = l.names.get(&l.config.symbol(name)[..])
             && l.globals[g as usize].def == Def::Undefined
         {
-            // (With /GUARD:CF, the tables the layout builds.)
-            let guard = crate::guard::Symbol::of(name).filter(|_| l.config.guard_cf);
+            // (With /GUARD's kinds, the flags, and the tables the layout
+            // builds.)
+            let guard = crate::guard::Symbol::of(name).filter(|symbol| {
+                l.config.guard_tables()
+                    || (l.config.guarded() && *symbol == crate::guard::Symbol::Flags)
+            });
             l.globals[g as usize].def =
                 Def::Synthetic(guard.map_or(Synthetic::Zero, Synthetic::Guard));
         }
     }
-    // __guard_flags without /GUARD:CF: "instrumented" (0x100) if an
+    // __guard_flags without /GUARD: "instrumented" (0x100) if an
     // object was compiled for it, as link.exe sets it.
-    if !l.config.guard_cf
+    if !l.config.guarded()
         && let Some(g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
         && crate::guard::instrumented(&l.config, &l.files)
@@ -3461,43 +3567,30 @@ pub fn resolve_with(
             return None;
         }
     }
+    let mut no_subsystem = None;
     let exported_entry = entry_name
         .as_ref()
         .filter(|entry| l.config.exports.iter().any(|e| e.name == **entry));
-    // Without /SUBSYSTEM, link.exe's inference: what the image defines
+    // Without /SUBSYSTEM, link.exe's inference: what the link names
     // (main or wmain: the console; WinMain or wWinMain: Windows), then a
     // DLL's (Windows, entry point or not); an EXE's can't be inferred.
     if l.config.subsystem.is_none() {
-        use crate::config::Subsystem;
-        // (A weak external counts: `main` as an alias of `default_main`.)
-        let defined = |n: &str| {
-            main_defined(&l, n, |g| {
-                matches!(g.def, Def::Section { .. } | Def::Alias(_))
-                    || (g.def == Def::Undefined && g.weak.is_some())
-            })
-        };
-        l.config.subsystem = if defined("main") || defined("wmain") {
-            Some(Subsystem::Console)
-        } else if defined("WinMain") || defined("wWinMain") || l.config.dll {
-            Some(Subsystem::Windows)
-        } else {
-            None
-        };
-        // (Fatal: the link goes no further, as link.exe's.)
+        let windows_dll = (l.config.dll).then_some(crate::config::Subsystem::Windows);
+        l.config.subsystem = mains.subsystem().or(windows_dll);
+        // (Without /ENTRY, it's the entry point that isn't known.)
         if l.config.subsystem.is_none() {
-            l.errors.push(LinkError::error(
-                1221,
-                "can't tell the subsystem: give /SUBSYSTEM".to_owned(),
-            ));
-            errors.append(&mut l.errors);
-            return None;
+            no_subsystem = Some(if l.config.entry == Entry::Inferred {
+                no_entry_point()
+            } else {
+                LinkError::error(1221, "can't tell the subsystem: give /SUBSYSTEM".to_owned())
+            });
         }
     }
 
-    // What is still undefined (an /ALTERNATENAME's target only while
-    // something is still its alias: its source may have been defined by a
-    // library since).
-    let alias_targets = l.end_alias_cycles();
+    // What is still undefined, an alias of something undefined included: a
+    // weak external is said besides its default, and an /ALTERNATENAME's
+    // source instead of its target (unless something refers to that too).
+    l.end_alias_cycles();
     let mut forced = l.forced;
     let mut unresolved = Vec::new();
     // (Where each export came from, by its symbol: an option's or the
@@ -3548,7 +3641,7 @@ pub fn resolve_with(
             || forwarded.is_none()
                 && l.names
                     .get(symbol.as_bytes())
-                    .is_none_or(|g| l.globals[g as usize].def == Def::Undefined);
+                    .is_none_or(|g| ends_undefined(&l.globals, &l.globals[g as usize]));
         // (A name with an `@` (decorated, as link.exe takes it) is left to
         // the export object, which refers to it: said with the objects'
         // unresolved symbols, below.)
@@ -3576,12 +3669,14 @@ pub fn resolve_with(
         .as_ref()
         .and_then(|o| o.file_stem())
         .map(|s| format!("{}.exp", s.to_string_lossy()));
-    let reported = globals_where(&l.globals, |i, g| {
-        g.def == Def::Undefined
-            && g.referenced_by != NONE
-            && !g.optional
-            && !(g.alias_only && !alias_targets.contains(&i))
+    let reported = globals_where(&l.globals, |_, g| {
+        g.referenced_by != NONE && !g.optional && !g.alias_only && ends_undefined(&l.globals, g)
     });
+    // (An entry point that's undefined ends the link whatever /FORCE says,
+    // as link.exe has it: no image could start.)
+    if entry.is_some_and(|entry| reported.contains(&entry)) {
+        l.config.force_unresolved = false;
+    }
     // (Each other object that refers to an unresolved symbol, in the
     // objects' order: LNK2001 about it, after the symbol's first line, as
     // link.exe's. Found in one pass, only when something is unresolved.)
@@ -3589,10 +3684,16 @@ pub fn resolve_with(
     // refers to it LNK2001, or the link if none does; then the rest.)
     let wanted: Set<u32> = l.command_line_wants.iter().copied().collect();
     let is_reported: Set<u32> = reported.iter().copied().collect();
-    let order: Vec<u32> = (l.command_line_wants.iter().copied())
+    let mut order: Vec<u32> = (l.command_line_wants.iter().copied())
         .filter(|g| is_reported.contains(g))
         .chain(reported.iter().copied().filter(|g| !wanted.contains(g)))
         .collect();
+    // (An entry point no option names is said last.)
+    if l.config.entry == Entry::Inferred
+        && let Some(at) = order.iter().position(|&g| Some(g) == entry)
+    {
+        order[at..].rotate_left(1);
+    }
     // (Each symbol's hint, after its lines.)
     let hints = hints::Hints::of(
         &l,
@@ -3626,7 +3727,9 @@ pub fn resolve_with(
         // LNK2019 if a function refers to it (named as link.exe names
         // it), LNK2001 if not; about the file that refers to it, or
         // the link (an /INCLUDE, the entry point).
-        let (code, message) = match referring_function(&l, g.referenced_by, i) {
+        // (Never with `/GL` objects whose code wasn't generated.)
+        let by = l.stand_ins.is_empty().then_some(g.referenced_by);
+        let (code, message) = match by.and_then(|by| referring_function(&l, by, i)) {
             Some(f) => (
                 2019,
                 format!("undefined symbol {symbol}, used by function {f}"),
@@ -3721,11 +3824,37 @@ pub fn resolve_with(
         leave_empty_image(&l.config);
         return None;
     }
+    // (Fatal: the link goes no further, as link.exe's.)
+    if let Some(error) = no_subsystem {
+        l.errors.push(error);
+        errors.append(&mut l.errors);
+        return None;
+    }
     if let Some(entry) = exported_entry {
         l.errors.push(LinkError::warning(
             4216,
             format!("the entry point is exported too: {entry}"),
         ));
+    }
+    // An x86 DLL's entry point that isn't `__stdcall` of three arguments
+    // (`_f@12`): LNK4086, about the image, before any unresolved symbol.
+    if l.config.target_machine().is_x86()
+        && l.config.is_entered_as_a_dll()
+        && let Some(g) = entry
+        && !ends_undefined(&l.globals, &l.globals[g as usize])
+    {
+        let name = l.globals[g as usize].name;
+        if !name.ends_with(b"@12") {
+            let mut w = LinkError::warning(
+                4086,
+                format!(
+                    "the entry point '{}' should be __stdcall and take three arguments, as a DLL's does; loading the image may fail",
+                    String::from_utf8_lossy(name)
+                ),
+            );
+            w.source = output.as_ref().map(|p| p.display().to_string());
+            l.errors.push(w);
+        }
     }
     // An ordinal given twice ends the link as the export table is built,
     // after link.exe's line about the import library (which it doesn't
@@ -3893,6 +4022,15 @@ pub fn resolve_with(
         }
         return None;
     }
+    if !l.stand_ins.is_empty() {
+        // (Skipped for an undefined symbol or another error, which ended the
+        // link above: never an image without that code.)
+        errors.push(LinkError::error(
+            1000,
+            "internal error: the /GL objects' code wasn't generated".to_owned(),
+        ));
+        return None;
+    }
     if no_code_generation {
         // (link.exe's note, on its output, once the symbols are resolved.)
         crate::say("LINK : /LTCG isn't needed: no object was compiled with /GL");
@@ -3924,6 +4062,7 @@ pub fn resolve_with(
         creating_library_at,
         files: l.files,
         globals: l.globals,
+        commons: l.commons,
         names: l.names,
         entry,
         config: l.config,
@@ -4005,19 +4144,27 @@ fn is_entry_match(symbol: &[u8], given: &[u8], x86: bool) -> bool {
 
 /// The entry point's name: `/ENTRY`, or what `link.exe` picks for the
 /// subsystem (and, without `/SUBSYSTEM`, the subsystem from which of
-/// `main`, `wmain`, `WinMain`, `wWinMain` the objects define), if the image
-/// has one. Its warnings join the link's; an image that needs `/ENTRY` is
+/// `main`, `wmain`, `WinMain`, `wWinMain` the objects name), if the image
+/// has one (or, without `/SUBSYSTEM`, none of those is named: the libraries
+/// may name one). Its warnings join the link's; an image that needs `/ENTRY` is
 /// LNK1561.
-fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
+fn entry_point(l: &mut Linker, mains: Mains) -> Result<Option<String>, LinkError> {
     use crate::config::Subsystem;
     let x86 = l.config.target_machine().is_x86();
+    let subsystem = l.config.subsystem;
+    let dll = l.config.dll;
+    // (Whether or not the entry point is given, or wanted.)
+    if subsystem.is_none() && mains.is_console() && mains.is_windows() {
+        l.errors.push(LinkError::warning(
+            4031,
+            "no /SUBSYSTEM given; using CONSOLE".to_owned(),
+        ));
+    }
     match &l.config.entry {
         Entry::None => return Ok(None),
         Entry::Named(name) => return Ok(Some(entry_symbol(name, x86))),
         Entry::Inferred => {}
     }
-    let subsystem = l.config.subsystem;
-    let dll = l.config.dll;
     match subsystem {
         // (A DLL of these has none unless it's given.)
         Some(Subsystem::Native | Subsystem::Posix | Subsystem::BootApplication) if dll => {
@@ -4030,26 +4177,9 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
             | Subsystem::EfiRom
             | Subsystem::EfiRuntimeDriver,
         ) => {
-            return Err(LinkError::error(
-                1561,
-                "no entry point: give /ENTRY".to_owned(),
-            ));
+            return Err(no_entry_point());
         }
         _ => {}
-    }
-    // (A weak external counts, as link.exe infers it.)
-    let defined = |n: &str| main_defined(l, n, |g| g.def != Def::Undefined || g.weak.is_some());
-    let console = (defined("main"), defined("wmain"));
-    let windows = (defined("WinMain"), defined("wWinMain"));
-    let is_windows = match subsystem {
-        Some(subsystem) => subsystem == Subsystem::Windows,
-        None => !console.0 && !console.1 && (windows.0 || windows.1),
-    };
-    if subsystem.is_none() && (console.0 || console.1) && (windows.0 || windows.1) {
-        l.errors.push(LinkError::warning(
-            4031,
-            "no /SUBSYSTEM given; using CONSOLE".to_owned(),
-        ));
     }
     if dll {
         // (x86's a `__stdcall` function of three arguments.)
@@ -4062,18 +4192,25 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
             .to_owned(),
         ));
     }
-    let (name, ambiguous) = match subsystem {
-        Some(Subsystem::Native) => ("NtProcessStartup", false),
-        Some(Subsystem::Posix) => ("__PosixProcessStartup", false),
-        _ => {
-            let ((narrow, wide), names) = if is_windows {
-                (windows, ["WinMainCRTStartup", "wWinMainCRTStartup"])
-            } else {
-                (console, ["mainCRTStartup", "wmainCRTStartup"])
-            };
-            (names[usize::from(wide && !narrow)], narrow && wide)
-        }
+    let Some(subsystem) = subsystem.or(mains.subsystem()) else {
+        return Ok(None);
     };
+    let (narrow, wide, names) = match subsystem {
+        Subsystem::Native => (true, false, ["NtProcessStartup"; 2]),
+        Subsystem::Posix => (true, false, ["__PosixProcessStartup"; 2]),
+        Subsystem::Windows => (
+            mains.win_main,
+            mains.w_win_main,
+            ["WinMainCRTStartup", "wWinMainCRTStartup"],
+        ),
+        _ => (
+            mains.main,
+            mains.wmain,
+            ["mainCRTStartup", "wmainCRTStartup"],
+        ),
+    };
+    let name = names[usize::from(wide && !narrow)];
+    let ambiguous = narrow && wide;
     if ambiguous {
         l.errors.push(LinkError::warning(
             4067,
@@ -4083,22 +4220,68 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
     Ok(Some(if x86 { format!("_{name}") } else { name.into() }))
 }
 
-/// Whether `main`, `wmain`, `WinMain` or `wWinMain` (`n`), as the target
-/// machine's symbol (x86's `_main`, `_WinMain@16`), is a global `is` holds
-/// for.
-fn main_defined(l: &Linker, n: &str, is: impl Fn(&Global) -> bool) -> bool {
-    let symbol = if l.config.target_machine().is_x86() {
-        // (WinMain and wWinMain are `__stdcall`, of four arguments.)
-        match n {
-            "WinMain" | "wWinMain" => format!("_{n}@16"),
-            _ => format!("_{n}"),
+/// LNK1561: nothing says where the program starts.
+fn no_entry_point() -> LinkError {
+    LinkError::error(1561, "no entry point: give /ENTRY".to_owned())
+}
+
+/// Which of the functions a C program starts in the link names, defined or
+/// not: link.exe tells the subsystem and the entry point by the names alone.
+#[derive(Clone, Copy)]
+struct Mains {
+    main: bool,
+    wmain: bool,
+    win_main: bool,
+    w_win_main: bool,
+}
+
+impl Mains {
+    /// Those the files name so far; `searched`, once the libraries were
+    /// searched, those the directives export too.
+    fn named(l: &Linker, searched: bool) -> Self {
+        let x86 = l.config.target_machine().is_x86();
+        let directives = l.config.def_exports + l.config.option_exports;
+        let is_named = |symbol: &str| {
+            l.names.get(symbol.as_bytes()).is_some()
+                || (searched
+                    && l.config.exports.iter().skip(directives).any(|e| {
+                        crate::exports::given(e) == symbol
+                            && crate::exports::forwarded_symbol(e).is_none()
+                    }))
+        };
+        // (x86's WinMain and wWinMain are `__stdcall`, of four arguments.)
+        let [main, wmain, win_main, w_win_main] = if x86 {
+            ["_main", "_wmain", "_WinMain@16", "_wWinMain@16"]
+        } else {
+            ["main", "wmain", "WinMain", "wWinMain"]
         }
-    } else {
-        n.to_owned()
-    };
-    l.names
-        .get(symbol.as_bytes())
-        .is_some_and(|g| is(&l.globals[g as usize]))
+        .map(is_named);
+        Self {
+            main,
+            wmain,
+            win_main,
+            w_win_main,
+        }
+    }
+
+    fn is_console(self) -> bool {
+        self.main || self.wmain
+    }
+
+    fn is_windows(self) -> bool {
+        self.win_main || self.w_win_main
+    }
+
+    /// The subsystem they say, if any is named.
+    fn subsystem(self) -> Option<crate::config::Subsystem> {
+        if self.is_console() {
+            Some(crate::config::Subsystem::Console)
+        } else if self.is_windows() {
+            Some(crate::config::Subsystem::Windows)
+        } else {
+            None
+        }
+    }
 }
 
 /// A symbol's undecorated name, as link.exe matches a name given without
@@ -4129,6 +4312,15 @@ fn globals_where(globals: &[Global], is: impl Fn(u32, &Global) -> bool + Sync) -
             .collect::<Vec<u32>>()
     })
     .concat()
+}
+
+/// Whether a symbol is undefined, or an alias that ends at one that is
+/// (once no alias leads back to itself).
+fn ends_undefined<'g>(globals: &'g [Global], mut g: &'g Global) -> bool {
+    while let Def::Alias(target) = g.def {
+        g = &globals[target as usize];
+    }
+    g.def == Def::Undefined
 }
 
 /// A symbol as link.exe's messages name it: a C++ (Microsoft-decorated)

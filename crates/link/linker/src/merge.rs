@@ -30,7 +30,9 @@
 //!   have the same attributes, `/SECTION`'s among them (and a driver's
 //!   `.edata` doesn't), `.bss` to `.data` only with the same access; the
 //!   imports only if where `.rdata` went is neither written nor executed:
-//!   they and `.00cfg` are else a `.idata` of their own.
+//!   they and `.00cfg` are else a `.idata` of their own. (`.00cfg` goes
+//!   where the imports do: with `/GUARD`'s tables and no import loaded, it
+//!   stays itself.)
 //! - A driver's import tables but the address table go to `INIT`.
 
 use crate::config::{Config, Merge};
@@ -100,13 +102,12 @@ const PLACED: &[(&str, &str)] = &[
 /// are the section's access, those alone (`.data,E`: execute only); the
 /// others are added.
 pub(crate) fn attributes_given(config: &Config, name: &[u8], characteristics: u32) -> u32 {
-    const ACCESS: u32 = scn::MEM_READ | scn::MEM_WRITE | scn::MEM_EXECUTE;
     let mut now = characteristics;
     for a in config.sections.iter().filter(|a| a.name.as_bytes() == name) {
-        let kept = if a.set & ACCESS == 0 {
-            now
+        let kept = if a.replaces_access {
+            now & !scn::ACCESS
         } else {
-            now & !ACCESS
+            now
         };
         now = (kept | a.set) & !a.clear;
         if a.not_paged {
@@ -501,7 +502,11 @@ pub fn plan(r: &Resolved) -> Plan {
         .chain([(".xdata", ".rdata")])
         .filter(|(a, _)| !apart.contains(a))
         .collect();
-    if imports_apart {
+    // (`.00cfg`, the guard pointers, goes where the imports do: in an image
+    // with `/GUARD`'s tables that loads none, it stays itself.)
+    if config.guard_tables() && !r.loads_imports(false) {
+        own.retain(|(a, _)| *a != ".00cfg");
+    } else if imports_apart {
         own.push((".00cfg", ".idata"));
     }
     if !bss_apart {

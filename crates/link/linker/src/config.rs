@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
+use crate::object::scn;
 
 /// The target machine (`/MACHINE`, or the first object's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +192,50 @@ impl Subsystem {
             Subsystem::BootApplication => 16,
         }
     }
+
+    /// `/SUBSYSTEM`'s name for it, as messages have it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Subsystem::Native => "NATIVE",
+            Subsystem::Windows => "WINDOWS",
+            Subsystem::Console => "CONSOLE",
+            Subsystem::Posix => "POSIX",
+            Subsystem::EfiApplication => "EFI_APPLICATION",
+            Subsystem::EfiBootServiceDriver => "EFI_BOOT_SERVICE_DRIVER",
+            Subsystem::EfiRuntimeDriver => "EFI_RUNTIME_DRIVER",
+            Subsystem::EfiRom => "EFI_ROM",
+            Subsystem::BootApplication => "BOOT_APPLICATION",
+        }
+    }
+
+    /// Whether UEFI firmware loads the image.
+    pub fn is_efi(self) -> bool {
+        matches!(
+            self,
+            Subsystem::EfiApplication
+                | Subsystem::EfiBootServiceDriver
+                | Subsystem::EfiRuntimeDriver
+                | Subsystem::EfiRom
+        )
+    }
+
+    /// Whether something other than Windows loads the image: firmware, or
+    /// the boot loader, which know nothing of `/DYNAMICBASE`, `/NXCOMPAT`,
+    /// `/HIGHENTROPYVA` and exports.
+    pub fn is_before_windows(self) -> bool {
+        self.is_efi() || self == Subsystem::BootApplication
+    }
 }
+
+/// What sections are aligned to in the file by default.
+const FILE_ALIGNMENT: u32 = 0x200;
+/// What an EFI ROM image's are.
+const EFI_ROM_FILE_ALIGNMENT: u32 = 0x10;
+/// What an x86 EFI ROM image's sections are aligned to in memory.
+const EFI_ROM_X86_SECTION_ALIGNMENT: u32 = 0x40;
+
+/// Windows 8's version: the first with ARM64 programs and app containers.
+pub const WINDOWS_8: (u16, u16) = (6, 2);
 
 /// `/DEBUG`'s kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,7 +286,8 @@ pub struct Export {
     /// The symbol it was found as, once the symbols are resolved, where
     /// that isn't the name given (x86's `_f` for `f`; an undecorated
     /// name's match, `_f@4`, `?f@@YAXXZ`: see
-    /// [`crate::exports::target`]).
+    /// [`crate::exports::target`]); a forwarder's, what its target was
+    /// found as, whose decoration its own name takes.
     pub symbol: Option<String>,
     /// Whether its names are symbols' (an x86 object's directive's, as the
     /// compiler writes them, `/EXPORT:_f`, `/EXPORT:_g@4`): looked up as
@@ -358,11 +403,14 @@ pub struct SectionAttributes {
     pub set: u32,
     /// Characteristics cleared (`!`).
     pub clear: u32,
-    /// An `ALIGN=n` after the attributes (link.exe 14.52's LNK4108, and
-    /// LNK1137 if the image has the section).
-    pub align_given: bool,
-    /// A letter link.exe doesn't take (or `ALIGN=`): LNK1137 if the
-    /// image has the section.
+    /// Whether read, write or execute was given, though cleared after: the
+    /// section's access is then what's given alone (`.data,E`: execute
+    /// only; `.data,W!W`: none).
+    pub replaces_access: bool,
+    /// `ALIGN=n` after the attributes: where the section may start.
+    pub align: Option<SectionAlign>,
+    /// A letter link.exe doesn't take: LNK1137 if the image has the
+    /// section.
     pub invalid: bool,
     /// `!P`: not paged (a `/DRIVER`'s `PAGE...` section too).
     pub not_paged: bool,
@@ -370,49 +418,74 @@ pub struct SectionAttributes {
     pub given: String,
 }
 
+/// `/SECTION`'s `ALIGN=`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionAlign {
+    /// A power of 2, [`SectionAlign::LARGEST`] or less.
+    To(u32),
+    /// Anything else: LNK1137 if the image has the section.
+    Invalid,
+}
+
+impl SectionAlign {
+    /// The most a section can be aligned to: what Windows bases images on.
+    const LARGEST: u32 = 0x1_0000;
+
+    /// Whether link.exe takes it in an image whose sections are aligned to
+    /// `section_align`.
+    pub fn is_valid(self, section_align: u32) -> bool {
+        matches!(self, SectionAlign::To(n) if n >= section_align)
+    }
+}
+
 impl SectionAttributes {
-    /// Parses `/SECTION`'s value.
+    /// Parses `/SECTION`'s value: a name, its attributes' letters, and
+    /// `ALIGN=n`. (Anything else in its place is ignored, as link.exe 14.52
+    /// does; an `ALIGN=` in the letters' isn't one.)
     pub fn parse(v: &str) -> Result<SectionAttributes, String> {
-        let mut parts = v.split(',');
+        let mut parts = v.splitn(3, ',');
         let name = parts.next().unwrap_or_default();
         let mut s = SectionAttributes {
             name: name.to_owned(),
             set: 0,
             clear: 0,
-            align_given: false,
+            replaces_access: false,
+            align: None,
             invalid: false,
             not_paged: false,
             given: v.to_owned(),
         };
-        // (The attributes' letters, then `ALIGN=n`: link.exe 14.52 takes
-        // neither an `ALIGN=` in the letters' place nor one after them,
-        // whatever its number.)
-        for (i, p) in parts.enumerate() {
-            if i > 0 && p.get(..6).is_some_and(|a| a.eq_ignore_ascii_case("align=")) {
-                s.align_given = true;
-                s.invalid = true;
-                continue;
-            }
+        if let Some(p) = parts.next() {
+            // (As link.exe 14.52: a `!` is for every letter after it, up to
+            // the next `!`, so `!ES` is neither and `!W!S` is S; and the
+            // last of a letter counts.)
             let mut not = false;
             for c in p.chars() {
                 let bit = match c.to_ascii_uppercase() {
                     '!' => {
-                        not = true;
+                        not = !not;
                         continue;
                     }
-                    'D' => 0x0200_0000, // discardable
-                    'E' => 0x2000_0000, // execute
+                    'D' => scn::MEM_DISCARDABLE,
+                    'E' => scn::MEM_EXECUTE,
                     // (Not paged, `!P`: a `/DRIVER`'s section kept in
-                    // memory, `PAGE...` too. Not cached, `P` and `N`:
-                    // taken, and nothing done, as link.exe 14.52 does.)
-                    'P' if not => {
-                        s.not_paged = true;
+                    // memory, `PAGE...` too.)
+                    'P' => {
+                        s.not_paged = not;
                         0
                     }
-                    'K' | 'P' | 'N' => 0,
-                    'R' => 0x4000_0000, // read
-                    'S' => 0x1000_0000, // shared
-                    'W' => 0x8000_0000, // write
+                    'K' => {
+                        s.set &= !scn::MEM_NOT_CACHED;
+                        if not {
+                            s.set |= scn::MEM_NOT_CACHED;
+                        }
+                        0
+                    }
+                    // (Taken, and nothing done.)
+                    'N' => 0,
+                    'R' => scn::MEM_READ,
+                    'S' => scn::MEM_SHARED,
+                    'W' => scn::MEM_WRITE,
                     // (Another: LNK1137 if the image has the section, said
                     // when its attributes are given it.)
                     _ => {
@@ -422,11 +495,22 @@ impl SectionAttributes {
                 };
                 if not {
                     s.clear |= bit;
+                    s.set &= !bit;
                 } else {
                     s.set |= bit;
+                    s.clear &= !bit;
+                    s.replaces_access |= bit & scn::ACCESS != 0;
                 }
-                not = false;
             }
+        }
+        if let Some((option, value)) = parts.next().and_then(|p| p.split_once('='))
+            && option.eq_ignore_ascii_case("align")
+        {
+            let n = parse_number(value).and_then(|n| u32::try_from(n).ok());
+            s.align = Some(
+                n.filter(|n| n.is_power_of_two() && *n <= SectionAlign::LARGEST)
+                    .map_or(SectionAlign::Invalid, SectionAlign::To),
+            );
         }
         Ok(s)
     }
@@ -638,10 +722,12 @@ pub struct Config {
     /// `/FIXED` (no relocations), as given; `None`: not given (see
     /// [`Config::fixed`]).
     pub fixed: Option<bool>,
-    /// `/DYNAMICBASE` (ASLR), as given; `None`: not given (on).
+    /// `/DYNAMICBASE` (ASLR), as given; `None`: not given (see
+    /// [`Config::dynamic_base`]).
     pub dynamic_base: Option<bool>,
-    /// `/NXCOMPAT`.
-    pub nx_compat: bool,
+    /// `/NXCOMPAT`, as given; `None`: not given (see
+    /// [`Config::nx_compat`]).
+    pub nx_compat: Option<bool>,
     /// `/HIGHENTROPYVA`; `None`: the default (on for 64-bit images, with
     /// `/DYNAMICBASE` or without).
     pub high_entropy_va: Option<bool>,
@@ -665,10 +751,10 @@ pub struct Config {
     pub guard_cf: bool,
     /// `/GUARD:EHCONT`.
     pub guard_ehcont: bool,
-    /// The long-jump table with `/GUARD:CF` (not with `/GUARD:NOLONGJMP`).
+    /// `/GUARD:LONGJMP`, the long-jump table, which `/GUARD:CF` gives too
+    /// (until `/GUARD:NOLONGJMP`).
     pub guard_longjmp: bool,
-    /// `/GUARD:MEMCPY`: guarded memcpy (with `/GUARD:CF`, `__guard_flags`'
-    /// 0x02000000).
+    /// `/GUARD:MEMCPY`: guarded memcpy (`__guard_flags`' 0x02000000).
     pub guard_memcpy: bool,
     /// `/GUARDSYM:name,S` (a directive: the CRT's `__C_specific_handler`):
     /// functions whose guard metadata says "suppressed" (flag 1).
@@ -789,9 +875,19 @@ pub struct Config {
     /// `/EXPORTPADMIN`: bytes before each exported function, if given (0:
     /// the machine's default).
     pub export_pad_min: Option<u32>,
-    /// `/EMITVOLATILEMETADATA` (the default; `:NO`): the load
-    /// configuration's volatile metadata, in a 64-bit image.
-    pub emit_volatile_metadata: bool,
+    /// `/EMITVOLATILEMETADATA`, or `:NO`: the load configuration's volatile
+    /// metadata ([`Config::emits_volatile_metadata`]).
+    pub emit_volatile_metadata: Option<bool>,
+    /// The debug directory's list of the COFF groups (a POGO entry):
+    /// without `/NOCOFFGRPINFO` and `/EMITPOGOPHASEINFO`.
+    pub coff_group_info: bool,
+    /// The debug directory's VC feature entry, with `/DEBUG`: without
+    /// `/NOVCFEATURE`.
+    pub vc_feature: bool,
+    /// `/CLRIMAGETYPE` of an image of managed code alone, as given.
+    pub managed_image: Option<String>,
+    /// `/EMITTOOLVERSIONINFO` (the default; `:NO`): the Rich header.
+    pub tool_version_info: bool,
     /// `/FASTFAIL` (link.exe changes nothing for it in an image of native
     /// code that we have found).
     pub fast_fail: bool,
@@ -837,6 +933,9 @@ pub struct Config {
     pub whole_archive: Vec<Option<String>>,
     /// `/FORCE:MULTIPLE`.
     pub force_multiple: bool,
+    /// `/FORCE:GUARDEHCONT`: an image though `/GUARD:EHCONT`'s table lacks
+    /// what an object should have listed.
+    pub force_guard_ehcont: bool,
     /// `/FORCE:UNRESOLVED`.
     pub force_unresolved: bool,
     /// `/MANIFEST`.
@@ -873,7 +972,12 @@ pub struct Config {
     pub ltcg: bool,
     /// `/INCREMENTAL`; turbonop-link links fully, always.
     pub incremental: Option<bool>,
-    /// `/DRIVER` or `/KERNEL`.
+    /// The switches `/CGTHREADS` and `/D2` give the compiler's back end for
+    /// `/GL` objects, in order.
+    pub back_end_switches: Vec<String>,
+    /// `/KERNEL`: no volatile metadata unless it's asked for, never
+    /// incremental, and LNK4257 for each object not compiled with
+    /// `/kernel`.
     pub kernel: bool,
     /// `/THROWINGNEW`.
     pub throwing_new: bool,
@@ -929,7 +1033,7 @@ impl Default for Config {
             dynamic_base: None,
             base_max: None,
             base_file: None,
-            nx_compat: true,
+            nx_compat: None,
             high_entropy_va: None,
             large_address_aware: None,
             ts_aware: None,
@@ -941,7 +1045,7 @@ impl Default for Config {
             cet_ip_validation_relaxed: false,
             guard_cf: false,
             guard_ehcont: false,
-            guard_longjmp: true,
+            guard_longjmp: false,
             guard_memcpy: false,
             guard_symbols: Vec::new(),
             allow_bind: true,
@@ -995,7 +1099,12 @@ impl Default for Config {
             dependent_load_flag: None,
             function_pad_min: None,
             export_pad_min: None,
-            emit_volatile_metadata: true,
+            emit_volatile_metadata: None,
+            back_end_switches: Vec::new(),
+            coff_group_info: true,
+            vc_feature: true,
+            managed_image: None,
+            tool_version_info: true,
             fast_fail: false,
             pdb_inject_map: false,
             safe_seh: None,
@@ -1013,6 +1122,7 @@ impl Default for Config {
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
+            force_guard_ehcont: false,
             force_unresolved: false,
             manifest: Manifest::No,
             manifest_given: false,
@@ -1077,16 +1187,70 @@ impl Config {
     }
 
     /// Whether the image may be loaded anywhere (`/DYNAMICBASE`, the
-    /// default), and has relocations to be.
+    /// default for what Windows loads), and has relocations to be.
     pub fn dynamic_base(&self) -> bool {
-        self.dynamic_base.unwrap_or(true) && !self.fixed()
+        self.dynamic_base.unwrap_or(!self.is_before_windows()) && !self.fixed()
+    }
+
+    /// Whether the image has `/GUARD`'s tables: the functions an indirect
+    /// call may reach, and with them what each of `/GUARD`'s kinds lists.
+    pub fn guard_tables(&self) -> bool {
+        self.guard_cf || self.guard_ehcont || self.guard_longjmp
+    }
+
+    /// Whether the image is marked guarded.
+    pub fn guarded(&self) -> bool {
+        self.guard_tables() || self.guard_memcpy
+    }
+
+    /// Whether the image's data may be made not executable (`/NXCOMPAT`, the
+    /// default for what Windows loads).
+    pub fn nx_compat(&self) -> bool {
+        self.nx_compat.unwrap_or(!self.is_before_windows())
+    }
+
+    /// Whether the image may be loaded at any 64-bit address
+    /// (`/HIGHENTROPYVA`, the default for a 64-bit image Windows loads, with
+    /// `/FIXED` or without `/DYNAMICBASE` too, as link.exe marks them); not
+    /// when it isn't large address aware.
+    pub fn high_entropy_va(&self) -> bool {
+        !self.target_machine().is_x86()
+            && self.high_entropy_va.unwrap_or(!self.is_before_windows())
+            && self.large_address_aware.unwrap_or(true)
+    }
+
+    /// Whether Remote Desktop needn't compensate for the program
+    /// (`/TSAWARE`, the default for an EXE that isn't a driver and that
+    /// Windows' subsystems run).
+    pub fn ts_aware(&self) -> bool {
+        self.ts_aware.unwrap_or(
+            !self.dll
+                && self.driver.is_none()
+                && self
+                    .subsystem
+                    .is_none_or(|s| matches!(s, Subsystem::Console | Subsystem::Windows)),
+        )
+    }
+
+    fn is_before_windows(&self) -> bool {
+        self.subsystem.is_some_and(Subsystem::is_before_windows)
+    }
+
+    /// Whether the image has volatile metadata: what
+    /// `/EMITVOLATILEMETADATA` says, else x64's without `/KERNEL`, and
+    /// x86's. ARM64's never does.
+    pub fn emits_volatile_metadata(&self) -> bool {
+        let machine = self.target_machine();
+        let by_default = !self.kernel || machine.is_x86();
+        !machine.is_arm64() && self.emit_volatile_metadata.unwrap_or(by_default)
     }
 
     /// Whether link.exe would link incrementally: `/INCREMENTAL`, or
     /// `/DEBUG`'s default, unless an option rules it out (LNK4075's).
     pub fn link_exe_incremental(&self) -> bool {
         self.incremental.unwrap_or(self.debug != Debug::None)
-            && !(self.ltcg
+            && !(self.kernel
+                || self.ltcg
                 || self.profile
                 || self.force_multiple
                 || self.force_unresolved
@@ -1126,10 +1290,61 @@ impl Config {
         self.command = stable_id(&[ids.as_flattened()]);
     }
 
-    /// Whether the image has a checksum: `/RELEASE`'s, or any native
-    /// image's (a driver's), as link.exe writes it.
+    /// Whether the image has a checksum: `/RELEASE`'s, which
+    /// `/SUBSYSTEM:NATIVE`, `BOOT_APPLICATION` and the EFI ones imply.
     pub fn needs_checksum(&self) -> bool {
-        self.release || self.subsystem == Some(Subsystem::Native)
+        self.release
+    }
+
+    /// What the image's sections are aligned to in memory: `/ALIGN`'s, or a
+    /// page; an EFI ROM image's 64 bytes on x86, and a page on the others,
+    /// whatever `/ALIGN`.
+    pub fn section_alignment(&self) -> u32 {
+        match (self.subsystem, self.target_machine()) {
+            (Some(Subsystem::EfiRom), Machine::X86) => EFI_ROM_X86_SECTION_ALIGNMENT,
+            (Some(Subsystem::EfiRom), _) => PAGE,
+            _ => self.align.unwrap_or(PAGE),
+        }
+    }
+
+    /// What its sections are aligned to in the file: `/FILEALIGN`'s, or 512
+    /// bytes (an EFI ROM image's 16).
+    pub fn file_alignment(&self) -> u32 {
+        if self.is_mapped_whole() {
+            return self.section_alignment();
+        }
+        self.file_align
+            .unwrap_or(if self.subsystem == Some(Subsystem::EfiRom) {
+                EFI_ROM_FILE_ALIGNMENT
+            } else {
+                FILE_ALIGNMENT
+            })
+    }
+
+    /// Whether the image's file is laid out as memory is, whatever
+    /// `/FILEALIGN`: `/ALIGN`'s sections of less than a page aren't mapped
+    /// one by one (an EFI ROM image's are placed as any other's).
+    pub fn is_mapped_whole(&self) -> bool {
+        self.subsystem != Some(Subsystem::EfiRom) && self.section_alignment() < PAGE
+    }
+
+    /// Whether the image's entry point is called as a DLL's is, with three
+    /// arguments (what x86's LNK4086 is about). link.exe 14.52 takes a boot
+    /// application's to be, unless it's a DLL, and no native, POSIX or EFI
+    /// image's.
+    pub fn is_entered_as_a_dll(&self) -> bool {
+        match self.subsystem {
+            Some(Subsystem::Native | Subsystem::Posix) => false,
+            Some(Subsystem::BootApplication) => !self.dll,
+            Some(s) if s.is_efi() => false,
+            _ => self.dll,
+        }
+    }
+
+    /// Whether Windows loads the image, and so reads its load
+    /// configuration (what LNK4266 is about).
+    pub fn is_for_windows(&self) -> bool {
+        !self.subsystem.is_some_and(Subsystem::is_before_windows)
     }
 
     /// The image's machine: `/MACHINE`'s, or the first file's (which
@@ -1138,22 +1353,28 @@ impl Config {
         self.machine.unwrap_or(Machine::X64)
     }
 
-    /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it on x64: for a
-    /// console, GUI or native image at least 5.02, for the others a major
-    /// version of at least 1. One below is dropped (the default assumed)
-    /// and LNK4010's message returned: the version as given, but a native
-    /// image's of major 1 or more, and any 5.x, as `major.minor` with two
-    /// digits (`4.00`, `5.01`). (x86's and ARM64's least: not probed.)
+    /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it: for a console,
+    /// GUI or native image at least 5.01 on x86, 5.02 on x64, 6.02 on ARM64
+    /// and with `/APPCONTAINER`, for the others at least 1.0.
+    /// One below is dropped (the default assumed) and LNK4010's message
+    /// returned: the version as given, but a native image's of major 1 or
+    /// more, and any 5.x, as `major.minor` with two digits (`4.00`, `5.01`).
     pub fn settle_subsystem_version(&mut self) -> Option<String> {
         let (major, minor) = self.subsystem_version?;
-        if self.target_machine() != Machine::X64 {
-            return None;
-        }
         let windows = matches!(
             self.subsystem,
             None | Some(Subsystem::Console | Subsystem::Windows | Subsystem::Native)
         );
-        if (windows && (major, minor) >= (5, 2)) || (!windows && major >= 1) {
+        let least = match self.machine {
+            _ if !windows => (1, 0),
+            _ if self.app_container => WINDOWS_8,
+            // (Not known yet: the least of any.)
+            None | Some(Machine::X86) => (5, 1),
+            Some(Machine::X64) => (5, 2),
+            Some(_) => WINDOWS_8,
+        };
+        // (A driver made for WDM: any.)
+        if (major, minor) >= least || self.driver.is_some_and(|d| d.wdm) {
             return None;
         }
         self.subsystem_version = None;
@@ -1258,6 +1479,44 @@ pub enum Diagnostic {
     /// a `/MACHINE` it doesn't know, LNK4043 an alignment not a power of
     /// 2, LNK4056 a value an option takes none of); the option ignored.
     Warning(u32, String),
+}
+
+/// The size of a page of memory, which sections are mapped by.
+pub const PAGE: u32 = 0x1000;
+
+/// LNK4226's message: `align`, `/ALIGN`'s or `/SECTION`'s, is more than
+/// Windows maps sections by.
+pub fn alignment_past_a_page(align: u32) -> String {
+    format!(
+        "an alignment of {align} is more than a page ({PAGE}): Windows may refuse to load the image"
+    )
+}
+
+/// Whether `/DELAYLOAD` refuses DLL `dll` (case aside; its extension
+/// included, as `/DELAYLOAD` names DLLs): the system's and the C run-time
+/// libraries a program is loaded with, as link.exe 14.52 has them. (Its list
+/// has no `msvcr100.dll`, nor `ucrtbase.dll` and `vcruntime140.dll`.)
+fn never_delay_loaded(dll: &str) -> bool {
+    const DLLS: [&str; 17] = [
+        "kernel32.dll",
+        "kernelbase.dll",
+        "ntdll.dll",
+        "msvcrt.dll",
+        "msvcrtd.dll",
+        "msvcr70.dll",
+        "msvcr70d.dll",
+        "msvcr71.dll",
+        "msvcr71d.dll",
+        "msvcr80.dll",
+        "msvcr80d.dll",
+        "msvcr90.dll",
+        "msvcr90d.dll",
+        "msvcr110.dll",
+        "msvcr110d.dll",
+        "msvcr120.dll",
+        "msvcr120d.dll",
+    ];
+    DLLS.iter().any(|d| d.eq_ignore_ascii_case(dll))
 }
 
 /// A number as link.exe 14.52 reads an option's: spaces and tabs first, a
@@ -1831,16 +2090,12 @@ const IGNORED: &[&str] = &[
     "assemblymodule",
     "assemblyresource",
     "cgthreads",
-    "clrimagetype",
     "clrloaderoptimization",
     "clrsupportlasterror",
     "clrthreadattribute",
     "clrunmanagedcodecheck",
-    "d2",
     "delaysign",
     "editandcontinue",
-    "emitpogophaseinfo",
-    "emittoolversioninfo",
     "errorreport",
     "experimental",
     "idlout",
@@ -1851,12 +2106,15 @@ const IGNORED: &[&str] = &[
     "lowmemory",
     "midl",
     "noassembly",
-    "novcfeature",
-    "nocoffgrpinfo",
     "pdbthreads",
     "tlbid",
     "tlbout",
 ];
+
+/// Whether a value is one of `words`, in any case.
+fn one_of(value: Option<&str>, words: &[&str]) -> bool {
+    value.is_some_and(|v| words.iter().any(|w| v.eq_ignore_ascii_case(w)))
+}
 
 /// A list of warning numbers, as `/IGNORE` and `/WX` take it: each a
 /// number ([`parse_number`]) from 4000 to 4999. `Err(true)` when the
@@ -1918,7 +2176,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // first four come before, is its LNK1295. (/DEBUG's implied
     // /INCREMENTAL goes without a word.)
     let mut incremental_lbr = false;
-    if c.incremental == Some(true) {
+    let incremental_kernel = c.kernel && c.incremental == Some(true);
+    if c.incremental == Some(true) && !c.kernel {
         const LBR: &str = "/OPT:LBR";
         let reason = [
             (c.ltcg, "/LTCG"),
@@ -1948,6 +2207,11 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             1295,
             "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'".to_owned(),
         ));
+    } else if incremental_kernel {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'".to_owned(),
+        ));
     } else if incremental_lbr {
         diags.push(Diagnostic::Fatal(
             1295,
@@ -1959,13 +2223,6 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             "'/FIXED' has no effect together with '/PROFILE'".to_owned(),
         ));
     }
-    // (`/GUARD:MEMCPY` without `/GUARD:CF`: link.exe's image of instrumented
-    // memcpy alone, no tables; not yet.)
-    if c.guard_memcpy && !c.guard_cf {
-        diags.push(Diagnostic::NotYet(
-            "/GUARD:MEMCPY without /GUARD:CF".to_owned(),
-        ));
-    }
     // (`/DEBUGTYPE:FIXUP` lists the relocations of an image whose code
     // doesn't move: as link.exe's, not incremental.)
     if c.debug_fixup {
@@ -1974,7 +2231,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // (`/ALIGN` and `/SECTION`'s `ALIGN=` are for drivers: link.exe's
     // warnings, after the options.)
     if c.driver.is_none() {
-        for _ in c.sections.iter().filter(|s| s.align_given) {
+        for _ in c.sections.iter().filter(|s| s.align.is_some()) {
             diags.push(Diagnostic::Warning(
                 4108,
                 "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into(),
@@ -1986,6 +2243,20 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             4108,
             "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".to_owned(),
         ));
+    }
+    if let Some(align) = c.align.filter(|&a| a > PAGE && c.driver.is_some()) {
+        diags.push(Diagnostic::Warning(4226, alignment_past_a_page(align)));
+    }
+    if c.align.is_some() && c.subsystem == Some(Subsystem::EfiRom) {
+        diags.push(Diagnostic::Warning(
+            4075,
+            "'/ALIGN' has no effect together with '/SUBSYSTEM:EFI_ROM'".to_owned(),
+        ));
+    }
+    // (A patch keeps neither an image mapped whole, its file laid out as
+    // memory is, nor sections aligned to their own.)
+    if c.align.is_some_and(|a| a < PAGE) || c.sections.iter().any(|s| s.align.is_some()) {
+        c.turbonop.incremental = false;
     }
     // Options a DLL ignores (LNK4075) or rules out (LNK1295, the link
     // ends), and `/DELAYSIGN` with no key (LNK1220): link.exe's, after the
@@ -2014,6 +2285,24 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             "'/MANIFEST' can't be combined with '/DRIVER'; remove '/MANIFEST'".to_owned(),
         ));
     }
+    // A DLL the delay-load helper itself needs stays an ordinary import:
+    // link.exe's LNK4194, once for each DLL.
+    let mut refused: Vec<String> = Vec::new();
+    c.delay_load.retain(|dll| {
+        if !never_delay_loaded(dll) {
+            return true;
+        }
+        if !refused.iter().any(|r| r.eq_ignore_ascii_case(dll)) {
+            refused.push(dll.clone());
+        }
+        false
+    });
+    for dll in refused {
+        diags.push(Diagnostic::Warning(
+            4194,
+            format!("{dll} can't be delay-loaded; it is loaded with the program"),
+        ));
+    }
     if !c.delay_load.is_empty()
         && let Some(reason) = match (c.driver, c.subsystem) {
             (Some(_), _) => Some("/DRIVER"),
@@ -2032,30 +2321,18 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.needs_checksum() {
         c.turbonop.incremental = false;
     }
-    if c.dll {
-        if c.ts_aware == Some(true) {
-            c.ts_aware = None;
-            diags.push(Diagnostic::Warning(
-                4075,
-                "'/TSAWARE' has no effect together with '/DLL'".to_owned(),
-            ));
-        }
-        if c.large_address_aware == Some(false) {
-            c.large_address_aware = None;
-            diags.push(Diagnostic::Warning(
-                4075,
-                "'/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'".to_owned(),
-            ));
-        }
-        if given_at_all("allowisolation") {
-            diags.push(Diagnostic::Fatal(
-                1295,
-                "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'"
-                    .to_owned(),
-            ));
-        }
+    if c.dll && given_at_all("allowisolation") {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'".to_owned(),
+        ));
     }
-    if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
+    if !c.dll && given_at_all("noassembly") {
+        diags.push(Diagnostic::Fatal(
+            1220,
+            "/NOASSEMBLY is for a DLL: give /DLL too".to_owned(),
+        ));
+    } else if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
         diags.push(Diagnostic::Fatal(
             1220,
             "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER".to_owned(),
@@ -2198,10 +2475,14 @@ pub(crate) fn apply(
                 Some((s, ver)) => (s, Some(ver)),
                 None => (v.as_str(), None),
             };
-            match Subsystem::parse(s) {
-                Some(s) => c.subsystem = Some(s),
-                None => return bad(d),
-            }
+            let Some(s) = Subsystem::parse(s) else {
+                return bad(d);
+            };
+            c.subsystem = Some(s);
+            // (A checksum, which the kernel and firmware check, and an EFI
+            // image a DLL: as link.exe, whatever `/SUBSYSTEM` follows.)
+            c.release |= s == Subsystem::Native || s.is_before_windows();
+            c.dll |= s.is_efi();
             if let Some(ver) = ver {
                 match parse_version(ver) {
                     Some(v) => {
@@ -2261,7 +2542,10 @@ pub(crate) fn apply(
         }
         "fixed" => flag!(c.fixed),
         "dynamicbase" => flag!(c.dynamic_base),
-        "nxcompat" => flag!(c.nx_compat),
+        "nxcompat" => match yes_no(value) {
+            Some(b) => c.nx_compat = Some(b),
+            None => bad(d),
+        },
         "highentropyva" => match yes_no(value) {
             Some(b) => c.high_entropy_va = Some(b),
             None => bad(d),
@@ -2286,13 +2570,17 @@ pub(crate) fn apply(
         "guard" => {
             for p in need(d).unwrap_or_default().split(',') {
                 match p.to_ascii_lowercase().as_str() {
-                    "cf" => c.guard_cf = true,
-                    "no" | "nocf" => c.guard_cf = false,
+                    "cf" => (c.guard_cf, c.guard_longjmp) = (true, true),
+                    "no" => {
+                        (c.guard_cf, c.guard_ehcont) = (false, false);
+                        (c.guard_longjmp, c.guard_memcpy) = (false, false);
+                    }
                     "ehcont" => c.guard_ehcont = true,
-                    "ehcont-" | "noehcont" => c.guard_ehcont = false,
+                    "noehcont" => c.guard_ehcont = false,
                     "longjmp" => c.guard_longjmp = true,
                     "nolongjmp" => c.guard_longjmp = false,
                     "memcpy" => c.guard_memcpy = true,
+                    "nomemcpy" => c.guard_memcpy = false,
                     // (Its image is /GUARD:CF's: link.exe 14.52 changes
                     // nothing for it, delay loading or not.)
                     "delayloadsignret" => {}
@@ -2423,7 +2711,11 @@ pub(crate) fn apply(
             }
         }
         "def" => c.def = need(d).map(PathBuf::from),
-        "implib" => c.implib = need(d).map(PathBuf::from),
+        // (After /NOIMPLIB, it asks for the library again.)
+        "implib" => {
+            c.implib = need(d).map(PathBuf::from);
+            c.no_implib = false;
+        }
         "noimplib" => c.no_implib = true,
         "noexp" => c.no_exp = true,
         "opt" => {
@@ -2541,6 +2833,9 @@ pub(crate) fn apply(
             }
         },
         "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
+        "emittoolversioninfo" => flag!(c.tool_version_info),
+        "emitpogophaseinfo" | "nocoffgrpinfo" => c.coff_group_info = false,
+        "novcfeature" => c.vc_feature = false,
         "fastfail" => flag!(c.fast_fail),
         // (Its one value: MAPFILE.)
         "pdbinject" => match value {
@@ -2579,6 +2874,8 @@ pub(crate) fn apply(
             }
             Some("multiple") => c.force_multiple = true,
             Some("unresolved") => c.force_unresolved = true,
+            // (Not a plain /FORCE's: link.exe 14.52's.)
+            Some("guardehcont") => c.force_guard_ehcont = true,
             Some("pgorepro") => d.push(Diagnostic::Ignored(arg.to_string())),
             Some(_) => bad(d),
         },
@@ -2719,18 +3016,19 @@ pub(crate) fn apply(
         }
         "kernel" => {
             c.kernel = true;
-            d.push(Diagnostic::NotYet(arg.to_string()));
         }
-        // (Ignored for a native image, but its value checked: LNK1117.)
-        "clrthreadattribute"
-            if !value.is_some_and(|v| {
-                ["mta", "sta", "none"]
-                    .iter()
-                    .any(|k| v.eq_ignore_ascii_case(k))
-            }) =>
-        {
-            bad(d);
-        }
+        // (Ignored for a native image, but their values checked: LNK1117.)
+        "clrthreadattribute" if !one_of(value, &["mta", "sta", "none"]) => bad(d),
+        "clrloaderoptimization" if !one_of(value, &["sd", "md", "mdh", "none"]) => bad(d),
+        "clrsupportlasterror" if value.is_some() && !one_of(value, &["no", "systemdll"]) => bad(d),
+        // (What a native image isn't, refused once the inputs are read.)
+        "clrimagetype" => match value {
+            Some(v) if one_of(value, &["pure", "safe", "safe32bitpreferred"]) => {
+                c.managed_image = Some(v.to_owned());
+            }
+            _ if one_of(value, &["ijw"]) => c.managed_image = None,
+            _ => bad(d),
+        },
         "throwingnew" => c.throwing_new = true,
         // (No value: an option link.exe doesn't know, LNK4044. An empty
         // one: `/LINKREPRO`'s LNK4046, the option ignored;
@@ -2825,6 +3123,7 @@ pub(crate) fn apply(
                     4271,
                     format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
                 )),
+                "cgthreads" => c.back_end_switches.push(format!("-cgthreads{n32}")),
                 "pdbpagesize" if ![4096, 8192, 16384, 32768].contains(&n32) => {
                     return d.push(Diagnostic::Fatal(
                         1399,
@@ -2842,6 +3141,12 @@ pub(crate) fn apply(
             }
             d.push(Diagnostic::Ignored(arg.to_string()));
         }
+        "d2" => (c.back_end_switches).extend(
+            value
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_owned),
+        ),
         _ if IGNORED.contains(&name) => d.push(Diagnostic::Ignored(arg.to_string())),
         // (A number link.exe can't read first: LNK1147.)
         _ if NUMBER_VALUED.contains(&name)

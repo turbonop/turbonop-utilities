@@ -1,4 +1,4 @@
-//! `/GUARD:CF`'s tables, as link.exe builds them: the control-flow guard
+//! `/GUARD`'s tables, as link.exe builds them: the control-flow guard
 //! function table (`.gfids`: every function whose address the program
 //! takes, as the objects' `.gfids$y` sections list them, and the entry
 //! point), the address-taken import table (`.giats`, from `.giats$y`), the
@@ -18,8 +18,16 @@
 //! targets, nor does a symbol typed a function where it's referred to but
 //! not where it's defined. ARM64's that make targets: `PAGEBASE_REL21`,
 //! `REL21`, `PAGEOFFSET_12A` and `ADDR64` (not branches, so not calls);
-//! x86's, `DIR32` (not `REL32`: calls aren't).
+//! x86's, `DIR32` (not `REL32`: calls aren't). Of a function in a COMDAT,
+//! the target is the COMDAT's start, wherever the function is in it (x86's
+//! C++ tables give funclets, several in one, by `DIR32`).
+//!
+//! `/GUARD:CF`, `/GUARD:EHCONT` and `/GUARD:LONGJMP` each give the function
+//! table, `__guard_flags` telling which were given; with the last alone,
+//! only what the objects list is in it.
 
+use crate::config::Subsystem;
+use crate::eh_continuation::{self, Continuations};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
 
@@ -36,7 +44,7 @@ pub enum Symbol {
 }
 
 impl Symbol {
-    /// The symbol a name is, with `/GUARD:CF`.
+    /// The symbol a name is, with `/GUARD`'s tables.
     pub fn of(name: &[u8]) -> Option<Symbol> {
         Some(match name {
             b"__guard_fids_table" => Symbol::Table(0),
@@ -87,6 +95,11 @@ pub struct Tables {
     pub long_jumps_listed: u32,
     /// The EH continuation targets (`.gehcont`), with `/GUARD:EHCONT`.
     pub eh_continuations: Vec<Place>,
+    /// The objects not compiled for `/GUARD:EHCONT` whose EH continuation
+    /// targets their unwind information gives, perhaps with more.
+    pub eh_perhaps: Vec<u32>,
+    /// Those whose targets can't be told.
+    pub eh_unknown: Vec<u32>,
 }
 
 impl Tables {
@@ -112,7 +125,7 @@ impl Tables {
     }
 }
 
-/// The tables' entries for `r` (with `/GUARD:CF`): `chunk_of(file,
+/// The tables' entries for `r`: `chunk_of(file,
 /// section)` is a section's chunk (`u32::MAX` if not in the image),
 /// `thunk_of(import)` an import's thunk's, `delay_thunks` the delay-loaded
 /// imports' `__imp_load_` thunks' chunks.
@@ -149,54 +162,87 @@ pub fn tables(
     };
     // (Each file's tables' places found on every core, in order; then
     // each place's first kept, in order.)
-    let found: Vec<Vec<(usize, Place)>> = turbonop_par::map_range(r.files.len(), 64, |f| {
-        let mut out = Vec::new();
-        let FileKind::Object {
-            object,
-            globals,
-            kept,
-        } = &r.files[f].kind
-        else {
-            return out;
-        };
-        for (s, sec) in object.sections.iter().enumerate() {
-            let which = match sec.name(object) {
-                b".gfids$y" => 0,
-                b".giats$y" => 1,
-                b".gljmp$y" if r.config.guard_longjmp => 2,
-                b".gehcont$y" if r.config.guard_ehcont => 3,
-                _ => continue,
+    let found: Vec<(Vec<(usize, Place)>, Continuations)> =
+        turbonop_par::map_range(r.files.len(), 64, |f| {
+            let mut out = Vec::new();
+            let mut continuations = Continuations::default();
+            let FileKind::Object {
+                object,
+                globals,
+                kept,
+            } = &r.files[f].kind
+            else {
+                return (out, continuations);
             };
-            // A table goes with what it describes: an associative one with
-            // its function (in the image, or folded into one that is), the
-            // rest with the object.
-            let wanted = match sec.comdat {
-                Some(Selection::Associative(parent)) => chunk_of(crate::n32(f), parent) != u32::MAX,
-                _ => kept.get(s).copied().unwrap_or(false),
+            // Where the object's symbol `k` is.
+            let place = |k: u32| match globals.get(k as usize) {
+                Some(&g) if g != NONE => global(g),
+                _ => match object.symbols.get(k as usize).map(|s| s.kind) {
+                    Some(SymbolKind::Local { section, value }) => {
+                        let c = chunk_of(crate::n32(f), section);
+                        (c != u32::MAX).then_some(Place::Chunk(c, value))
+                    }
+                    _ => None,
+                },
             };
-            if !wanted {
-                continue;
-            }
-            for &k in sec.data(object).as_chunks::<4>().0 {
-                let k = u32::from_le_bytes(k);
-                let place = match globals.get(k as usize) {
-                    Some(&g) if g != NONE => global(g),
-                    _ => match object.symbols.get(k as usize).map(|s| s.kind) {
-                        Some(SymbolKind::Local { section, value }) => {
-                            let c = chunk_of(crate::n32(f), section);
-                            (c != u32::MAX).then_some(Place::Chunk(c, value))
-                        }
-                        _ => None,
-                    },
+            for (s, sec) in object.sections.iter().enumerate() {
+                let which = match sec.name(object) {
+                    b".gfids$y" => 0,
+                    b".giats$y" => 1,
+                    b".gljmp$y" if r.config.guard_longjmp => 2,
+                    b".gehcont$y" if r.config.guard_ehcont => 3,
+                    _ => continue,
                 };
-                if let Some(p) = place {
-                    out.push((which, p));
+                // A table goes with what it describes: an associative one with
+                // its function (in the image, or folded into one that is), the
+                // rest with the object.
+                let wanted = match sec.comdat {
+                    Some(Selection::Associative(parent)) => {
+                        chunk_of(crate::n32(f), parent) != u32::MAX
+                    }
+                    _ => kept.get(s).copied().unwrap_or(false),
+                };
+                if !wanted {
+                    continue;
+                }
+                for &k in sec.data(object).as_chunks::<4>().0 {
+                    let k = u32::from_le_bytes(k);
+                    // (An import this image defines itself, LNK4217: the
+                    // pointer taken is the function's.)
+                    let local = match globals.get(k as usize) {
+                        Some(&g) if g != NONE => match r.globals[g as usize].def {
+                            Def::LocalImport(to) if which == 1 => global(to),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(p) = local {
+                        out.push((0, p));
+                    } else if let Some(p) = place(k) {
+                        out.push((which, p));
+                    }
                 }
             }
+            if r.config.guard_ehcont {
+                let in_image = |s: u32| chunk_of(crate::n32(f), s) != u32::MAX;
+                continuations = eh_continuation::of(object, &in_image);
+                for &(k, by) in &continuations.perhaps {
+                    if let Some(Place::Chunk(c, at)) = place(k) {
+                        out.push((3, Place::Chunk(c, at.wrapping_add(by))));
+                    }
+                }
+            }
+            (out, continuations)
+        });
+    for (f, (_, continuations)) in found.iter().enumerate() {
+        if !continuations.perhaps.is_empty() {
+            t.eh_perhaps.push(crate::n32(f));
         }
-        out
-    });
-    for (which, p) in found.into_iter().flatten() {
+        if continuations.unknown {
+            t.eh_unknown.push(crate::n32(f));
+        }
+    }
+    for (which, p) in found.into_iter().flat_map(|(places, _)| places) {
         if which == 2 {
             t.long_jumps_listed += 1;
         }
@@ -210,27 +256,35 @@ pub fn tables(
         }
     }
     // The functions objects not compiled with /guard:cf may take the
-    // address of.
-    for p in unguarded(r, chunk_of, &global) {
-        if seen[0].insert(p) {
-            t.functions.push(p);
+    // address of; and with delay loading, its helper (x64's tail merges call
+    // it; not ARM64's, whose `bl` it is). Not with /GUARD:LONGJMP alone.
+    let mut helper = None;
+    if r.config.guard_cf || r.config.guard_ehcont {
+        if !delay_thunks.is_empty() && !r.config.target_machine().is_arm64() {
+            helper = r.names.get(r.config.target_machine().delay_load_helper());
+        }
+        for p in unguarded(r, chunk_of, &global) {
+            if seen[0].insert(p) {
+                t.functions.push(p);
+            }
         }
     }
-    // The entry point is a valid target too; and with delay loading, its
-    // helper (x64's tail merges call it; not ARM64's, whose `bl` it is).
-    let helper = (!delay_thunks.is_empty() && !r.config.target_machine().is_arm64())
-        .then(|| r.names.get(r.config.target_machine().delay_load_helper()))
-        .flatten();
+    // The entry point is a valid target too.
     for p in r.entry.into_iter().chain(helper).filter_map(global) {
         if seen[0].insert(p) {
             t.functions.push(p);
         }
     }
     // An exported function is too, its export suppressed (flag 2) unless
-    // something else made it a target.
+    // something else made it a target; only with /GUARD:CF.
     // (A function by its symbol's type, as link.exe 14.52 goes: not a
     // label without one, nor data; whatever `DATA` says of it.)
-    for g in exported_functions(r) {
+    let exported = if r.config.guard_cf {
+        exported_functions(r)
+    } else {
+        Vec::new()
+    };
+    for g in exported {
         if let Some(p) = global(g)
             && seen[0].insert(p)
         {
@@ -362,6 +416,9 @@ fn unguarded(
         .files
         .iter()
         .enumerate()
+        // (Not the object generated for the /GL ones: it lists the functions
+        // whose address is taken, compiled with /guard:cf or not.)
+        .filter(|(_, f)| f.name != crate::resolve::LTCG_FILE)
         .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !guarded(object)))
         .map(|(i, _)| crate::n32(i))
         .collect();
@@ -415,6 +472,24 @@ fn unguarded(
         }
         g
     };
+    let is_comdat = |file: u32, section: u32| match &r.files[file as usize].kind {
+        FileKind::Object { object, .. } => object
+            .sections
+            .get(section as usize)
+            .is_some_and(|s| s.comdat.is_some()),
+        FileKind::Import { .. } => false,
+    };
+    // A function `value` into a section: a COMDAT's start. (Most are there
+    // already: only for the others is the section looked at.)
+    let function_at = |file: u32, section: u32, value: u32| {
+        let c = chunk_of(file, section);
+        let at = if value != 0 && is_comdat(file, section) {
+            0
+        } else {
+            value
+        };
+        (c != u32::MAX).then_some(Place::Chunk(c, at))
+    };
     let found: Vec<Vec<Place>> = turbonop_par::map(&files, 1, |&f| {
         let FileKind::Object {
             object, globals, ..
@@ -435,10 +510,14 @@ fn unguarded(
                 let place = match globals.get(k as usize) {
                     Some(&g) if g != NONE => {
                         let g = target(g);
-                        if function[g as usize] {
-                            global(g)
-                        } else {
-                            None
+                        match r.globals[g as usize].def {
+                            _ if !function[g as usize] => None,
+                            Def::Section {
+                                file,
+                                section,
+                                value,
+                            } => function_at(file, section, value),
+                            _ => global(g),
                         }
                     }
                     _ => match object.symbols.get(k as usize) {
@@ -446,8 +525,7 @@ fn unguarded(
                             SymbolKind::Local { section, value }
                                 if is_function(object, sym.ty, section) =>
                             {
-                                let c = chunk_of(f, section);
-                                (c != u32::MAX).then_some(Place::Chunk(c, value))
+                                function_at(f, section, value)
                             }
                             _ => None,
                         },
@@ -471,30 +549,38 @@ pub fn entry_size(t: &Tables) -> u32 {
     if t.function_flags.is_empty() { 4 } else { 5 }
 }
 
-/// The load configuration's `__guard_flags` with `/GUARD:CF`, as link.exe
-/// sets them: instrumented (if an object was compiled for it), the
-/// function table present, the delay-load IAT
-/// protected and in its own section, export suppression information
-/// present, the long-jump table present (and with `/GUARD:EHCONT` the EH
-/// continuation table).
-/// The function table's stride (its entries' metadata bytes) is the top
+/// The load configuration's `__guard_flags` with one of `/GUARD`'s kinds,
+/// as link.exe sets them: instrumented (if an object was compiled for it);
+/// with tables, the function table present and the delay-load IAT protected
+/// and in its own section; with `/GUARD:CF`, export suppression information
+/// present; and the long-jump and EH continuation tables and guarded memcpy,
+/// each with its kind.
+/// With tables, the function table's stride (its entries' metadata bytes) is the top
 /// nibble: link.exe's entry size less 4, also when it has no table (0 less
 /// 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
-    let mut f = 0x0001_7500;
-    // (Without the long-jump table with /GUARD:NOLONGJMP.)
-    if !r.config.guard_longjmp {
-        f &= !0x0001_0000;
+    let c = &r.config;
+    let has_delay_loading = matches!(
+        c.subsystem,
+        None | Some(Subsystem::Console | Subsystem::Windows)
+    );
+    let mut f = 0;
+    for (there, flag) in [
+        (instrumented(c, &r.files), 0x100),
+        (c.guard_tables(), 0x400),
+        // (Delay loading, which only these images have, is protected.)
+        (c.guard_tables() && has_delay_loading, 0x3000),
+        (c.guard_cf, 0x4000),
+        (c.guard_longjmp, 0x0001_0000),
+        (c.guard_ehcont, 0x0040_0000),
+        (c.guard_memcpy, 0x0200_0000),
+    ] {
+        if there {
+            f |= flag;
+        }
     }
-    if !instrumented(&r.config, &r.files) {
-        f &= !0x100;
-    }
-    if r.config.guard_ehcont {
-        f |= 0x0040_0000;
-    }
-    // (Guarded memcpy present.)
-    if r.config.guard_memcpy {
-        f |= 0x0200_0000;
+    if !c.guard_tables() {
+        return f;
     }
     let entry = if t.functions.is_empty() {
         0

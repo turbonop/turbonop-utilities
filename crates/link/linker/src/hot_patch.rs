@@ -22,9 +22,16 @@ pub(crate) fn padding(c: &Config) -> u32 {
 }
 
 /// LNK1367, if the image is to be hot patch compatible without the room a
-/// patch takes. (ARM64's patches take none.)
+/// patch takes. (ARM64's patches take none, and `/FUNCTIONPADMIN` there needs
+/// its number: LNK1146.)
 pub(crate) fn refused(c: &Config) -> Option<LinkError> {
     let machine = c.target_machine();
+    if machine.is_arm64() && c.function_pad_min == Some(0) {
+        return Some(LinkError::error(
+            1146,
+            "'/FUNCTIONPADMIN' needs a number of bytes for ARM64".to_owned(),
+        ));
+    }
     let least = if machine.is_x86() {
         X86_JUMP
     } else if machine == crate::config::Machine::X64 {
@@ -70,5 +77,10 @@ mod tests {
         ] {
             assert_eq!(refuses(machine, pad), want, "{machine:?} {pad:?}");
         }
+        // (ARM64 has no padding of its own: `/FUNCTIONPADMIN` without a number
+        // is refused.)
+        let mut c = Config::default();
+        (c.machine, c.function_pad_min) = (Some(Machine::Arm64), Some(0));
+        assert_eq!(refused(&c).map(|e| e.code), Some(1146));
     }
 }

@@ -294,7 +294,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 |---|---|---|---|
 | `map::map_body` | 795 | warm | groups, publics, statics, exports |
 | `ltcg::lists` | 428 | cold | roots, marking, imports, dead |
-| `resolve::resolve_with`, after the search | about 600 | cold | entry, exports, local imports, unresolved, summaries |
+| `resolve::resolve_with` (**done 2026-12-14**, all 987 lines: `Linker::run` is a page of its steps) | 987 | cold | entry, exports, local imports, unresolved, summaries |
 | `pdb::build_patch` (**done 2026-12-14**: `patch/pdb/`) | 820 | warm | with A4's contributions |
 | `pdb::types_of` | 604 | warm | headers, servers, sources |
 | `layout::layout` | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
@@ -304,8 +304,8 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 
 ### A12. Split the large files
 
-**Done so far (2026-12-14):** `patch`, `link`, `incremental`, `config`, and `pdb`,
-whose full build is left for A11.
+**Done so far (2026-12-14):** `patch`, `link`, `incremental`, `config`, `resolve`, and
+`pdb`, whose full build is left for A11.
 
 Nine files are over 2,000 lines. Each does hold several subjects, so each is
 worth splitting; none is split only for its length.

@@ -14141,3 +14141,89 @@ fn force_makes_no_image_without_the_entry_point() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A load configuration must have the fields the options are about, and a
+/// `Size` of data that is there (x86's only from Windows 8): else LNK1329
+/// and no image, as link.exe 14.52 has it. `/DEPENDENTLOADFLAG`'s flags are
+/// written whatever the `Size`.
+#[test]
+fn a_load_configuration_has_what_the_options_need() {
+    let dir = scratch("load-config-size");
+    let write = |x86: bool, data: usize, size: u32| {
+        let configuration = Section {
+            name: ".rdata",
+            characteristics: 0x4040_0040,
+            data: [&size.to_le_bytes()[..], &vec![0; data - 4]].concat(),
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        let (machine, main, name) = if x86 {
+            (0x14C, "_main", "__load_config_used")
+        } else {
+            (0x8664, "main", "_load_config_used")
+        };
+        let symbols = [Symbol(main, 0, 1, 0x20, 2), Symbol(name, 0, 2, 0, 2)];
+        let object = coff_for(
+            machine,
+            &[code(&[0xC3], &[], false), configuration],
+            &symbols,
+        );
+        // (A file of its own for each, written once: it stays mapped.)
+        let name = format!("{x86}-{data}-{size}.obj");
+        if !dir.join(&name).exists() {
+            std::fs::write(dir.join(&name), object).unwrap();
+        }
+        name
+    };
+    let link = |object: &str, options: &str| {
+        let words: Vec<&str> = ["/NODEFAULTLIB", "/ENTRY:main", "/OPT:NOREF"]
+            .into_iter()
+            .chain(options.split_whitespace())
+            .chain([object])
+            .collect();
+        run(&dir, &words)
+    };
+    const CONSOLE: &str = "/SUBSYSTEM:CONSOLE";
+    const WINDOWS_8: &str = "/SUBSYSTEM:CONSOLE,6.02";
+    // (The least data each option takes.)
+    for (x86, option, least) in [
+        (false, "/DEPENDENTLOADFLAG:0x800", 0x50),
+        (false, "/GUARD:MEMCPY", 0x94),
+        (false, "/GUARD:CF,NOLONGJMP", 0xB0),
+        (false, "/GUARD:CF", 0xC0),
+        (false, "/GUARD:EHCONT", 0x118),
+        (true, "/DEPENDENTLOADFLAG:0x800", 0x38),
+        (true, "/GUARD:CF,NOLONGJMP", 0x70),
+        (true, "/GUARD:CF", 0x78),
+    ] {
+        let options = format!("{CONSOLE} {option}");
+        let enough = link(&write(x86, least, 4), &options);
+        assert!(enough.is_ok(), "{x86} {option}: {enough:?}");
+        let short = link(&write(x86, least - 4, 4), &options);
+        assert_eq!(short.unwrap_err(), [1329], "{x86} {option}");
+    }
+    for (x86, options, size, taken) in [
+        (false, CONSOLE, 0, false),
+        (false, CONSOLE, 3, false),
+        (false, CONSOLE, 4, true),
+        (false, CONSOLE, 0x40, true),
+        (false, CONSOLE, 0x41, false),
+        (true, CONSOLE, 0, true),
+        (true, CONSOLE, 0x41, true),
+        (true, WINDOWS_8, 3, false),
+        (true, WINDOWS_8, 0x40, true),
+        (true, WINDOWS_8, 0x41, false),
+    ] {
+        let image = link(&write(x86, 0x40, size), options);
+        assert_eq!(
+            image.map(|_| ()),
+            if taken { Ok(()) } else { Err(vec![1329]) },
+            "{x86} {options} {size}"
+        );
+    }
+    let options = format!("{CONSOLE} /DEPENDENTLOADFLAG:0x800");
+    let image = link(&write(false, 0x60, 4), &options).unwrap();
+    let (configuration, _) = directory(&image, 10);
+    assert_eq!(at_rva(&image, configuration + 0x4E, 2), [0x00, 0x08]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

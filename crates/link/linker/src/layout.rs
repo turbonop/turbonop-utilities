@@ -308,7 +308,7 @@ pub struct Layout {
     /// order), if the image is a SafeSEH image ([`safe_seh`]).
     pub safe_seh: Option<Vec<(u32, u32)>>,
     /// The file whose load configuration keeps the image from being a
-    /// SafeSEH image ([`load_config_without_handlers`]).
+    /// SafeSEH image ([`crate::load_config`]).
     pub safe_seh_refused: Option<u32>,
     /// The places in each chunk that a base relocation patches and that
     /// could cross a page where the chunk is placed (each an offset and a
@@ -1911,7 +1911,7 @@ pub fn layout(
     let safe_seh_refused = safe_seh
         .as_ref()
         .filter(|handlers| !handlers.is_empty())
-        .and_then(|_| load_config_without_handlers(r));
+        .and_then(|_| crate::load_config::without_handlers(r));
     if safe_seh_refused.is_some() {
         safe_seh = None;
     }
@@ -3884,42 +3884,6 @@ fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>
         }
     }
     Some(handlers)
-}
-
-/// x86's load configuration's `SEHandlerTable` and `SEHandlerCount`: where
-/// each is in it, and the linker's symbol whose address it must have.
-const HANDLER_FIELDS: [(u32, &[u8]); 2] = [
-    (0x40, b"___safe_se_handler_table"),
-    (0x44, b"___safe_se_handler_count"),
-];
-
-/// The file that defines the load configuration, if its fields for the
-/// SafeSEH handlers aren't the addresses of the linker's table and count
-/// (whatever its `Size` says): link.exe makes no SafeSEH image with it.
-fn load_config_without_handlers(r: &Resolved) -> Option<u32> {
-    let g = r.names.get(&r.config.symbol(b"_load_config_used")[..])?;
-    let Def::Section {
-        file,
-        section,
-        value,
-    } = r.globals[g as usize].def
-    else {
-        return None;
-    };
-    let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
-        return None;
-    };
-    let relocations = object.sections[section as usize].relocations(object);
-    let refers = |&(field, name): &(u32, &[u8])| {
-        relocations.iter().any(|relocation| {
-            relocation.virtual_address.get() == value + field
-                && object
-                    .symbols
-                    .get(relocation.symbol_table_index.get() as usize)
-                    .is_some_and(|symbol| symbol.name(object) == name)
-        })
-    };
-    (!HANDLER_FIELDS.iter().all(refers)).then_some(file)
 }
 
 /// The order of the delay-loaded DLLs' name, address, and unload tables

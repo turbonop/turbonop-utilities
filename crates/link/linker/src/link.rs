@@ -536,6 +536,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             }
         }
     }
+    if let Some(e) = crate::load_config::refused(&resolved) {
+        out.diagnostics.push(e);
+        return out;
+    }
     lap("checks before the layout", &mut out);
     out.times.extend(resolved.times.iter().copied());
     for line in &resolved.log {

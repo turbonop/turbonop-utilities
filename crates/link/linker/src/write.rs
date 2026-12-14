@@ -2869,7 +2869,8 @@ impl<'a> Image<'a> {
             }
         }
         // `/DEPENDENTLOADFLAG`: the load configuration's
-        // DependentLoadFlags, if its Size takes them in.
+        // DependentLoadFlags, whatever its Size (its data has them:
+        // `load_config`).
         if let Some(flags) = self.r.config.dependent_load_flag
             && let Some(g) = defined(self.r, b"_load_config_used")
             && let Some(rva) = self.rva_of(g)
@@ -2877,12 +2878,7 @@ impl<'a> Image<'a> {
             let is64 = self.r.config.machine.is_none_or(Machine::is_64);
             let offset = if is64 { 0x4E } else { 0x36 };
             let start = self.file_offset(rva) as usize;
-            let size = out
-                .get(start..start + 4)
-                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            if size >= offset + 2
-                && let Some(f) = out.get_mut(start + offset as usize..start + offset as usize + 2)
-            {
+            if let Some(f) = out.get_mut(start + offset..start + offset + 2) {
                 f.copy_from_slice(&flags.to_le_bytes());
             }
         }

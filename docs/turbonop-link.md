@@ -711,7 +711,7 @@ lists every COFF group with its address and size) and by experiment:
     `TELEMETRY`, `UNUSEDDELAYLOAD` and `UNUSEDLIBS` (a list); `/TIME`
     only `:NO`. A `/WHOLEARCHIVE` library not found is LNK1356.
   - `/DEPENDENTLOADFLAG`: written to the load configuration's
-    DependentLoadFlags; with none, LNK4266.
+    DependentLoadFlags, whatever its `Size`; with none, LNK4266.
   - Checked against each other, after the options are read: a DLL
     ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each, after
     `/ALIGN`'s LNK4108; an x64 DLL stays large-address aware), and
@@ -1519,7 +1519,11 @@ turbonop-link's on x64 and ARM64 too):
   section as to any other (not zeros).
 - **The load configuration** (`_load_config_used`) is looked for only if
   `__security_cookie` is defined or with `/GUARD:CF`; `/GUARD:CF` without
-  one is LNK4266.
+  one is LNK4266. One whose `Size` is below 4 or past its data's end (the
+  section's) is LNK1329, as is one whose data ends before a field an
+  option is about: `DependentLoadFlags`, `GuardFlags`, and the counts of
+  the address-taken imports (`CF`), `longjmp` targets and continuations.
+  On x86 the `Size` doesn't matter before Windows 8.
 - **A `/DEF` makes the exports** (the directory, the import library and
   the export object) though it exports nothing: the directory's tables'
   addresses are then 0, and the export object has no `rgpv`, `rgszName`

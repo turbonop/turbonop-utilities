@@ -326,10 +326,7 @@ impl PartWriter {
     ) -> io::Result<()> {
         let count = which.map_or(self.len.div_ceil(self.part), <[usize]>::len);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let workers = std::thread::available_parallelism()
-            .map_or(8, std::num::NonZero::get)
-            .min(MOST_WRITERS)
-            .min(count);
+        let workers = turbonop_par::threads().min(MOST_WRITERS).min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
         turbonop_par::on_threads(workers, &|| {
             if let Err(e) = self.work(which, &next, count, fill) {
@@ -391,10 +388,7 @@ impl PartWriter {
         use std::os::windows::fs::FileExt;
         let count = self.len.div_ceil(self.part);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let workers = std::thread::available_parallelism()
-            .map_or(8, std::num::NonZero::get)
-            .min(MOST_WRITERS)
-            .min(count);
+        let workers = turbonop_par::threads().min(MOST_WRITERS).min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
         let work = || -> io::Result<()> {
             let handle = Self::open(&self.temp, false)?;

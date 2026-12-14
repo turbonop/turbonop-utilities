@@ -271,7 +271,8 @@ pub(super) fn apply_order(
     let chunks = &groups.chunks;
     for group in &mut groups.list {
         // A function's associative sections (its unwind data) follow it.
-        group.chunks.sort_by_key(|&c| match chunks[c].kind {
+        // (Found once for each, not for each comparison.)
+        group.chunks.sort_by_cached_key(|&c| match chunks[c].kind {
             ChunkKind::Input(f, mut s) => {
                 if let FileKind::Object { object, .. } = &r.files[f].kind {
                     for _ in 0..CHAIN {

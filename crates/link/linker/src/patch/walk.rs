@@ -5,6 +5,7 @@ use super::Declined;
 use crate::diagnostic::Diagnostic;
 use crate::identity::{NameHash, ObjectKey};
 use crate::incremental::Stamp;
+use turbonop_hash::Set;
 
 /// An import a patch adds to a DLL the image imports from (see
 /// [`walk_the_same`]): the DLL's place among the image's import
@@ -50,12 +51,14 @@ pub(super) fn walk_the_same(
     if now != objects {
         // (Which: members taken anew only, the others in their order; some
         // no longer taken; or the same in another order.)
-        let gone = objects.iter().any(|o| !now.contains(o));
-        let added = now.iter().any(|o| !objects.contains(o));
+        let before: Set<&ObjectKey> = objects.iter().collect();
+        let taken: Set<&ObjectKey> = now.iter().collect();
+        let gone = objects.iter().any(|o| !taken.contains(o));
+        let added = now.iter().any(|o| !before.contains(o));
         let kept_in_order = now
             .iter()
-            .filter(|o| objects.contains(o))
-            .eq(objects.iter().filter(|o| now.contains(o)));
+            .filter(|o| before.contains(o))
+            .eq(objects.iter().filter(|o| taken.contains(o)));
         if !(gone && !added && kept_in_order) {
             return Err(match (added, gone, kept_in_order) {
                 (true, false, true) => "the library walk takes members anew",
@@ -67,9 +70,10 @@ pub(super) fn walk_the_same(
     }
     // (Those no longer taken, the rest in their order: the caller's to
     // remove.)
+    let taken: Set<&ObjectKey> = now.iter().collect();
     let gone_members: Vec<ObjectKey> = objects
         .iter()
-        .filter(|o| !now.contains(o))
+        .filter(|o| !taken.contains(o))
         .copied()
         .collect();
     // (Each DLL's imports, in the order the link first takes one of each:

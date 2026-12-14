@@ -38,10 +38,9 @@ pub(super) fn kind_name(k: ChunkKind) -> String {
 
 /// How this link's objects' types compare with the last link's: the same,
 /// changed, new (see [`State::types`]).
-pub fn types_compared(r: &Resolved, last: &State) -> (u32, u32, u32) {
-    let now = object_types(r);
+fn types_compared(now: &[(ObjectKey, ContentHash)], last: &State) -> (u32, u32, u32) {
     let (mut same, mut changed, mut new) = (0, 0, 0);
-    for (name, types) in &now {
+    for (name, types) in now {
         match last.types.binary_search_by_key(name, |t| t.0) {
             Ok(i) if last.types[i].1 == *types => same += 1,
             Ok(_) => changed += 1,
@@ -338,6 +337,16 @@ fn pins(
     }
 }
 
+/// The objects' hashes that [`prepare`] worked out, for the state this link
+/// leaves (see [`state`](super::this_link::state)).
+#[derive(Default)]
+pub struct Hashes {
+    /// Their contents'.
+    pub contents: Option<Contents>,
+    /// Their types'.
+    pub types: Option<Vec<(ObjectKey, ContentHash)>>,
+}
+
 /// What [`prepare`] found: the chunks' identities; what it says; and, by
 /// file, whether its module is the same as the last link's (the object's
 /// contents the same, its contributions where they were, the relink
@@ -346,9 +355,7 @@ pub struct Prepared {
     pub ids: List<ChunkId, ContributionId>,
     pub message: Option<String>,
     pub unchanged: List<FileId, bool>,
-    /// The objects' contents' hashes, if it worked them out (for the
-    /// state: see [`state`](super::this_link::state)).
-    pub contents: Option<Contents>,
+    pub hashes: Hashes,
 }
 
 /// An incremental link's first step, once laid out: the chunks'
@@ -379,7 +386,7 @@ pub fn prepare(
             unchanged: r.files.filled(false),
             ids,
             message: None,
-            contents: None,
+            hashes: Hashes::default(),
         };
     };
     note("state read");
@@ -405,7 +412,8 @@ pub fn prepare(
     } else {
         false
     };
-    let (types_same, types_changed, types_new) = types_compared(r, &last);
+    let types = object_types(r);
+    let (types_same, types_changed, types_new) = types_compared(&types, &last);
     note("types compared");
     // The modules the same as the last link's.
     let mut unchanged = r.files.filled(false);
@@ -532,7 +540,10 @@ turbonop-link: incremental patch: {}",
         ids,
         message: Some(message),
         unchanged,
-        contents,
+        hashes: Hashes {
+            contents,
+            types: Some(types),
+        },
     }
 }
 

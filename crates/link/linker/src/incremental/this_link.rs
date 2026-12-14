@@ -4,7 +4,7 @@ use super::libraries::library_layouts;
 use super::objects::{
     identity_name, object_key, pch_signature, section_identities, sections_hash, shape, types_hash,
 };
-use super::pinned::kind_name;
+use super::pinned::{Hashes, kind_name};
 use super::places::{Place, Places};
 use super::stamps::{Stamp, library_stamp, stamp};
 use super::state::{Contents, ObjectStamp, PchObject, SectionState, State, Stubs};
@@ -63,13 +63,12 @@ pub fn identities(r: &Resolved, l: &Layout) -> List<ChunkId, ContributionId> {
 }
 
 /// The state this link leaves (`ids`: see [`identities`]).
-/// (`contents`: the objects' contents' hashes, if [`prepare`](super::pinned::prepare) worked them
-/// out already.)
+/// (`hashes`: those [`prepare`](super::pinned::prepare) worked out already.)
 pub fn state(
     r: &Resolved,
     l: &Layout,
     ids: &List<ChunkId, ContributionId>,
-    contents: Option<Contents>,
+    hashes: Hashes,
     started: std::time::SystemTime,
 ) -> State {
     // (Its steps timed, with /TIME+.)
@@ -112,7 +111,7 @@ pub fn state(
         .find(|c| c.kind == ChunkKind::Stubs)
         .map_or(0, |c| c.size / 5);
     lap("stubs");
-    let types = object_types(r);
+    let types = hashes.types.unwrap_or_else(|| object_types(r));
     lap("objects' types");
     let inputs = inputs_of(r, started);
     lap("inputs stamped");
@@ -130,7 +129,7 @@ pub fn state(
     let layouts = library_layouts(r);
     lap("libraries' layouts");
     let pch = pch_of(r);
-    let contents = contents.unwrap_or_else(|| object_contents(r, None, started));
+    let contents = (hashes.contents).unwrap_or_else(|| object_contents(r, None, started));
     lap("contents");
     let s = State {
         sections: l

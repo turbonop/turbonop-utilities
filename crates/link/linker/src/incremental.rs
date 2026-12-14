@@ -41,13 +41,13 @@ pub use objects::{
     pch_signature, references, section_forms, section_identities, section_layouts, sections_hash,
     shape, types_hash, weak_names,
 };
-pub use pinned::prepare;
+pub use pinned::{Hashes, prepare};
 pub use places::Place;
 pub use references::{ObjectReferences, References, intersect, load_references, save_references};
 pub use region::PdbKey;
 pub use stamps::{Stamp, library_stamp, stamp, stamp_of};
 pub use state::{
-    ChangedRecords, Contents, Offsets, PchObject, SectionState, State, encode, encode_overlay,
+    ChangedRecords, Offsets, PchObject, SectionState, State, encode, encode_overlay,
     load_for_patch, read_stubs, set_image_stamp, update_records,
 };
 pub use symbols::{

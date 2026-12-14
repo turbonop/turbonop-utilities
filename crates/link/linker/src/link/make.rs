@@ -7,7 +7,7 @@ use crate::diagnostic::Diagnostic;
 use crate::exports::ExportTable;
 use crate::identity::{ContributionId, LinkId};
 use crate::ilk::{Ilk, kind};
-use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
+use crate::incremental::{self, GsiState, Hashes, PdbKey, References, SymbolPlace};
 use crate::index::{ChunkId, FileId, GlobalId, List, Place};
 use crate::layout::Layout;
 use crate::output::Held;
@@ -98,7 +98,7 @@ pub(super) struct MadeState {
 }
 
 /// The chunks' identities, and the objects' hashes, if there are any.
-type Identities = (List<ChunkId, ContributionId>, Option<Contents>);
+type Identities = (List<ChunkId, ContributionId>, Hashes);
 
 /// The last link's GSI state, being read.
 type GsiAhead = turbonop_par::Aside<'static, Option<(PdbKey, GsiState)>>;
@@ -177,7 +177,7 @@ impl Making<'_> {
                         List::default()
                     }));
                 }
-                (prepared.ids, prepared.contents)
+                (prepared.ids, prepared.hashes)
             });
             laps.lap("layout", out);
             let blocks = Image::new(resolved, &layout).base_relocations();
@@ -255,12 +255,12 @@ impl Making<'_> {
     /// The state for the next link. (Two at once: the state, made and
     /// encoded; and the symbol table and the references, made and written.)
     fn state(&self, layout: &Layout, image: &Image<'_>, ids: Identities) -> MadeState {
-        let (ids, contents) = ids;
+        let (ids, hashes) = ids;
         let (encoded, saved) = turbonop_par::join(
             || {
                 let at = Instant::now();
                 let mut state =
-                    incremental::state(self.resolved, layout, &ids, contents, self.started);
+                    incremental::state(self.resolved, layout, &ids, hashes, self.started);
                 state.link = self.link;
                 self.timed("turbonop-link:   incremental, the state made", at);
                 let at = Instant::now();

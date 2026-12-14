@@ -221,7 +221,8 @@ pub(super) fn debug_entries_of(bytes: &[u8]) -> &[DebugDirectory] {
         .unwrap_or_default()
 }
 
-/// The last image's bytes, to find its imports in.
+/// The last image's bytes, to find its imports in (mapped: only the pages
+/// its import tables and names are on are read).
 struct Imports<'a> {
     bytes: turbonop_mmap::Mmap,
     sections: &'a [SectionState],

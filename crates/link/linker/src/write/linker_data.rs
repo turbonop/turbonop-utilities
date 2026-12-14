@@ -149,13 +149,11 @@ impl Image<'_> {
     /// after.
     pub(super) fn write_resources(&self, kind: ChunkKind, rva: Rva, out: &mut [u8]) {
         if let Some(r) = &self.l.resources {
-            let is_data = kind == ChunkKind::ResourceData;
-            let start = if is_data { rva - r.directory_size } else { rva };
-            let mut all = vec![0u8; r.size as usize];
-            r.write(&mut all, start);
-            let (directory, data) = all.split_at(r.directory_size as usize);
-            let part = if is_data { data } else { directory };
-            out[..part.len()].copy_from_slice(part);
+            if kind == ChunkKind::ResourceData {
+                r.write_data(out);
+            } else {
+                r.write_directory(out, rva);
+            }
         }
     }
 }

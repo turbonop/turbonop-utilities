@@ -277,8 +277,16 @@ impl Rsrc {
             .collect()
     }
 
-    /// Writes the section (at `rva`) into `out`.
-    pub fn write(&self, out: &mut [u8], rva: Rva) {
+    /// Writes the resources' data, which follow the directory, into `out`.
+    pub fn write_data(&self, out: &mut [u8]) {
+        for r in &self.resources {
+            let at = r.converted as usize;
+            out[at..at + r.data.len()].copy_from_slice(r.data);
+        }
+    }
+
+    /// Writes the directory (at `rva`, its data right after) into `out`.
+    pub fn write_directory(&self, out: &mut [u8], rva: Rva) {
         let t = Tree::of(&self.resources, &self.strings);
         let put32 = |out: &mut [u8], at: u32, v: u32| {
             out[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
@@ -343,7 +351,6 @@ impl Rsrc {
                     let data_at = self.directory_size + r.converted;
                     put32(out, e, (rva + data_at).raw());
                     put32(out, e + 4, crate::n32(r.data.len()));
-                    out[data_at as usize..data_at as usize + r.data.len()].copy_from_slice(r.data);
                 }
             }
         }
@@ -354,6 +361,13 @@ impl Rsrc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes the section (at `rva`) into `out`: the directory, then the data.
+    fn write(r: &Rsrc, out: &mut [u8], rva: Rva) {
+        let (directory, data) = out.split_at_mut(r.directory_size as usize);
+        r.write_directory(directory, rva);
+        r.write_data(data);
+    }
 
     /// A `.res` entry.
     fn entry(out: &mut Vec<u8>, ty: &Id, name: &Id, lang: u16, data: &[u8]) {
@@ -458,7 +472,7 @@ mod tests {
         ])
         .unwrap();
         let mut out = vec![0; r.size as usize];
-        r.write(&mut out, Rva::new(0x2000));
+        write(&r, &mut out, Rva::new(0x2000));
         let strings = [1u16, 0x54, 1, 0x5A, 1, 0x53, 1, 0x41].map(u16::to_le_bytes);
         let at = out.len() - 24 - 16;
         assert_eq!(out[at..at + 16], *strings.as_flattened());
@@ -521,7 +535,7 @@ mod tests {
         assert_eq!(parsed.len(), 5);
         let r = plan(parsed.clone()).unwrap();
         let mut out = vec![0u8; r.size as usize];
-        r.write(&mut out, Rva::new(0x9000));
+        write(&r, &mut out, Rva::new(0x9000));
         let u16_at = |o: u32| u16::from_le_bytes([out[o as usize], out[o as usize + 1]]);
         let u32_at =
             |o: u32| u32::from_le_bytes(out[o as usize..o as usize + 4].try_into().unwrap());

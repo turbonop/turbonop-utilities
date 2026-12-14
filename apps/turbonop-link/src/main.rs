@@ -79,7 +79,8 @@ fn main() -> ExitCode {
 fn end_with_parent() {
     static WATCH: std::sync::Once = std::sync::Once::new();
     WATCH.call_once(|| {
-        std::thread::spawn(|| {
+        // (Without a thread, the link goes on as if its parent did.)
+        let _ = std::thread::Builder::new().spawn(|| {
             let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
             std::process::exit(1);
         });
@@ -107,19 +108,6 @@ fn in_process(argv: &[String]) -> bool {
 /// `None` if the worker can't be started.
 fn in_worker() -> Option<i32> {
     use std::io::{BufRead, Read, Write};
-    let exe = std::env::current_exe().ok()?;
-    let mut child = std::process::Command::new(exe)
-        .arg(WORKER)
-        .args(std::env::args_os().skip(1))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    // (Held to the end: see [`end_with_parent`].)
-    let _alive = child.stdin.take();
-    let out = child.stdout.take()?;
-    let err = child.stderr.take()?;
     // Each stream's lines passed on until the worker's sign: its code.
     fn relay(from: impl Read, to: &mut dyn Write) -> Option<i32> {
         let mut from = std::io::BufReader::new(from);
@@ -137,11 +125,26 @@ fn in_worker() -> Option<i32> {
             let _ = to.flush();
         }
     }
-    let (a, b) = std::thread::scope(|scope| {
-        let e = scope.spawn(|| relay(err, &mut std::io::stderr()));
-        let o = relay(out, &mut std::io::stdout());
-        (o, e.join().ok().flatten())
-    });
+    // (The errors' thread before the worker: without one, there is none.)
+    let (errors_of, errors) = std::sync::mpsc::channel::<std::process::ChildStderr>();
+    let relayed = std::thread::Builder::new()
+        .spawn(move || relay(errors.recv().ok()?, &mut std::io::stderr()))
+        .ok()?;
+    let exe = std::env::current_exe().ok()?;
+    let mut child = std::process::Command::new(exe)
+        .arg(WORKER)
+        .args(std::env::args_os().skip(1))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    // (Held to the end: see [`end_with_parent`].)
+    let _alive = child.stdin.take();
+    let out = child.stdout.take()?;
+    errors_of.send(child.stderr.take()?).ok()?;
+    let a = relay(out, &mut std::io::stdout());
+    let b = relayed.join().ok().flatten();
     match (a, b) {
         (Some(code), Some(_)) => Some(code),
         // (It ended without saying it was done.)

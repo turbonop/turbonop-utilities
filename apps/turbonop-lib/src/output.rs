@@ -187,13 +187,16 @@ fn write_chunked(file: &File, chunks: &[Vec<&[u8]>]) -> io::Result<()> {
             buf.extend_from_slice(p);
         }
     };
-    if copiers < 2 {
+    let in_turn = || -> io::Result<()> {
         let mut buf = Vec::with_capacity(CHUNK);
         for parts in chunks {
             fill(&mut buf, parts);
             io::Write::write_all(&mut &*file, &buf)?;
         }
-        return Ok(());
+        Ok(())
+    };
+    if copiers < 2 {
+        return in_turn();
     }
     let state = Mutex::new(State {
         ready: std::collections::BTreeMap::new(),
@@ -208,32 +211,41 @@ fn write_chunked(file: &File, chunks: &[Vec<&[u8]>]) -> io::Result<()> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    std::thread::scope(|scope| {
-        for _ in 0..copiers {
-            scope.spawn(|| {
-                loop {
-                    // A chunk no further ahead of the writer than the
-                    // buffers allow.
-                    let (i, mut buf) = {
-                        let mut s = lock();
-                        while !s.failed && s.next < chunks.len() && s.next - s.written >= IN_FLIGHT
-                        {
-                            s = changed
-                                .wait(s)
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        }
-                        if s.failed || s.next >= chunks.len() {
-                            return;
-                        }
-                        let i = s.next;
-                        s.next += 1;
-                        (i, s.free.pop().unwrap_or_else(|| Vec::with_capacity(CHUNK)))
-                    };
-                    fill(&mut buf, &chunks[i]);
-                    lock().ready.insert(i, buf);
-                    changed.notify_all();
+    let copy = || {
+        loop {
+            // A chunk no further ahead of the writer than the
+            // buffers allow.
+            let (i, mut buf) = {
+                let mut s = lock();
+                while !s.failed && s.next < chunks.len() && s.next - s.written >= IN_FLIGHT {
+                    s = changed
+                        .wait(s)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
-            });
+                if s.failed || s.next >= chunks.len() {
+                    return;
+                }
+                let i = s.next;
+                s.next += 1;
+                (i, s.free.pop().unwrap_or_else(|| Vec::with_capacity(CHUNK)))
+            };
+            fill(&mut buf, &chunks[i]);
+            lock().ready.insert(i, buf);
+            changed.notify_all();
+        }
+    };
+    std::thread::scope(|scope| {
+        // (As many copiers as the system gives; without one, this thread
+        // does it all.)
+        let copying = (0..copiers)
+            .take_while(|_| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, copy)
+                    .is_ok()
+            })
+            .count();
+        if copying == 0 {
+            return in_turn();
         }
         let mut result = Ok(());
         for i in 0..chunks.len() {
@@ -345,33 +357,29 @@ fn write_mapped(
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let error: Mutex<Option<io::Error>> = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while !stop.load(Ordering::Relaxed) {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(slot) = views.get(i) else {
-                        return;
-                    };
-                    let view = slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    let Some(mut view) = view else {
-                        continue;
-                    };
-                    let result = fill(&mut view);
-                    // Unmapped now, on this thread.
-                    drop(view);
-                    if let Err(e) = result {
-                        stop.store(true, Ordering::Relaxed);
-                        error
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get_or_insert(e);
-                    }
-                }
-            });
+    turbonop_par::on_threads(threads, &|| {
+        while !stop.load(Ordering::Relaxed) {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(slot) = views.get(i) else {
+                return;
+            };
+            let view = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let Some(mut view) = view else {
+                continue;
+            };
+            let result = fill(&mut view);
+            // Unmapped now, on this thread.
+            drop(view);
+            if let Err(e) = result {
+                stop.store(true, Ordering::Relaxed);
+                error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert(e);
+            }
         }
     });
     match error

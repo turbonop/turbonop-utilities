@@ -123,30 +123,41 @@ pub const MODULE_BATCH: usize = 4096;
 /// Dropped, it waits for its thread too: a link that ends early then leaves
 /// nobody writing the file it removes.
 pub struct ModuleWriter {
-    /// (Until [`ModuleWriter::finish`] or the drop.)
-    send: Option<std::sync::mpsc::SyncSender<Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    out: turbonop_pdb_write::AheadHandle,
+    /// The thread, and what sends it batches (until
+    /// [`ModuleWriter::finish`] or the drop); none if the system gave none:
+    /// each batch is then written as it is sent.
+    thread: Option<(
+        std::sync::mpsc::SyncSender<PlacedStreams>,
+        std::thread::JoinHandle<()>,
+    )>,
+}
+
+/// Modules' streams, and where each goes in the PDB's file.
+type PlacedStreams = Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>;
+
+/// Writes a batch of streams into the PDB's file, on every core.
+fn write_batch(out: &turbonop_pdb_write::AheadHandle, batch: &PlacedStreams) {
+    let chunks: Vec<_> = batch.chunks(16).collect();
+    turbonop_par::map(&chunks, 1, |c| {
+        let pieces: Vec<_> = c.iter().map(|(p, s)| (*p, s.pieces())).collect();
+        let streams: Vec<_> = pieces.iter().map(|(p, b)| (*p, &b[..])).collect();
+        out.write_consecutive(&streams);
+    });
 }
 
 impl ModuleWriter {
     pub fn start(out: turbonop_pdb_write::AheadHandle) -> ModuleWriter {
-        let (send, take) = std::sync::mpsc::sync_channel::<
-            Vec<(turbonop_pdb_write::msf::Placed, ModuleStream)>,
-        >(1);
-        let thread = std::thread::spawn(move || {
+        let (send, take) = std::sync::mpsc::sync_channel::<PlacedStreams>(1);
+        let theirs = out.clone();
+        let thread = std::thread::Builder::new().spawn(move || {
             while let Ok(batch) = take.recv() {
-                let chunks: Vec<&[(turbonop_pdb_write::msf::Placed, ModuleStream)]> =
-                    batch.chunks(16).collect();
-                turbonop_par::map(&chunks, 1, |c| {
-                    let pieces: Vec<_> = c.iter().map(|(p, s)| (*p, s.pieces())).collect();
-                    let streams: Vec<_> = pieces.iter().map(|(p, b)| (*p, &b[..])).collect();
-                    out.write_consecutive(&streams);
-                });
+                write_batch(&theirs, &batch);
             }
         });
         ModuleWriter {
-            send: Some(send),
-            thread: Some(thread),
+            out,
+            thread: thread.ok().map(|thread| (send, thread)),
         }
     }
 
@@ -162,12 +173,14 @@ impl ModuleWriter {
                 batch.push((p, st));
             }
         }
-        if let Some(send) = &self.send
-            && !batch.is_empty()
-        {
+        match &self.thread {
+            _ if batch.is_empty() => {}
             // (The writer gone (it panicked): its panic is passed on by
             // `finish`.)
-            let _ = send.send(batch);
+            Some((send, _)) => {
+                let _ = send.send(batch);
+            }
+            None => write_batch(&self.out, &batch),
         }
     }
 
@@ -180,10 +193,10 @@ impl ModuleWriter {
 
     /// Sends no more, and waits for the thread.
     fn ended(&mut self) -> std::thread::Result<()> {
-        self.send = None;
-        self.thread
-            .take()
-            .map_or(Ok(()), std::thread::JoinHandle::join)
+        self.thread.take().map_or(Ok(()), |(send, thread)| {
+            drop(send);
+            thread.join()
+        })
     }
 }
 

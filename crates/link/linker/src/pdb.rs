@@ -187,7 +187,7 @@ pub fn build(
     };
     let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
     let (publics, publics_made) = if ilk.is_none() || last_pdb.is_none() {
-        let made = std::thread::spawn(move || turbonop_pdb_write::gsi::publics_made(publics));
+        let made = turbonop_par::aside(move || turbonop_pdb_write::gsi::publics_made(publics));
         (Vec::new(), Some(made))
     } else {
         (publics, None)
@@ -394,7 +394,7 @@ pub fn build(
     // back with it.)
     let gsi_thread = publics_made.map(|made| {
         let globals = std::mem::take(&mut globals);
-        std::thread::spawn(move || {
+        turbonop_par::aside(move || {
             let made = made.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
             let built = turbonop_pdb_write::gsi::build_with(made, &globals);
             (built, globals)

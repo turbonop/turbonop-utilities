@@ -19,11 +19,11 @@ use turbonop_hash::Map;
 
 /// State being saved on a thread of its own: waited for whatever becomes
 /// of the patch, not left writing into an `.ilk` the full link after it has.
-pub(super) struct Saving(Option<std::thread::JoinHandle<std::io::Result<()>>>);
+pub(super) struct Saving(Option<turbonop_par::Aside<'static, std::io::Result<()>>>);
 
 impl Saving {
     fn start(save: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> Saving {
-        Saving(Some(std::thread::spawn(save)))
+        Saving(Some(turbonop_par::aside(save)))
     }
 
     /// Saves the hashes and indices of `built`'s type servers, the PDB `key`'s,
@@ -50,7 +50,7 @@ impl Saving {
     }
 
     pub fn join(mut self) -> std::io::Result<()> {
-        let thread = self.0.take().map(std::thread::JoinHandle::join);
+        let thread = self.0.take().map(turbonop_par::Aside::join);
         thread.map_or(Ok(()), |ended| {
             ended.unwrap_or_else(|_| Err(std::io::Error::other("not saved")))
         })

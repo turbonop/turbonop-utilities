@@ -7,6 +7,9 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+mod aside;
+pub use aside::{Aside, aside, aside_in, on_threads};
+
 use std::num::NonZero;
 use std::sync::OnceLock;
 
@@ -37,16 +40,21 @@ pub fn with_inherited<R>(value: u64, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// The pool: [`configured`]'s threads, made the first time work is split.
+/// The pool: [`configured`]'s threads, made the first time work is split
+/// (fewer, if the system doesn't give as many).
 static POOL: OnceLock<rayon_core::ThreadPool> = OnceLock::new();
 
 fn pool() -> &'static rayon_core::ThreadPool {
     POOL.get_or_init(|| {
-        rayon_core::ThreadPoolBuilder::new()
-            .num_threads(configured())
-            .thread_name(|i| format!("turbonop-par {i}"))
-            .build()
-            .expect("a thread pool")
+        let pool = |threads| {
+            rayon_core::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|i| format!("turbonop-par {i}"))
+                .build()
+        };
+        std::iter::successors(Some(configured()), |&n| Some(n / 2).filter(|&n| n > 0))
+            .find_map(|threads| pool(threads).ok())
+            .expect("a thread, at least")
     })
 }
 

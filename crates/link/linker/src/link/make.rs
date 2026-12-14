@@ -98,7 +98,7 @@ pub(super) struct MadeState {
 type Identities = (Vec<Id>, Option<Contents>);
 
 /// The last link's GSI state, being read.
-type GsiAhead = std::thread::JoinHandle<Option<(PdbKey, GsiState)>>;
+type GsiAhead = turbonop_par::Aside<'static, Option<(PdbKey, GsiState)>>;
 
 impl Making<'_> {
     /// Lays the image out and makes the files. `Err`: what ends the link once
@@ -128,7 +128,7 @@ impl Making<'_> {
         // (The last GSI state, read while the image is laid out.)
         let gsi_ahead = ilk.filter(|_| debug && pdb_path.is_file()).map(|f| {
             let (p, side) = (pdb_path.to_owned(), f.side(kind::GSI));
-            std::thread::spawn(move || incremental::load_gsi_beside(&p, &side))
+            turbonop_par::aside(move || incremental::load_gsi_beside(&p, &side))
         });
         // The PDB's types begun at once, while the image is laid out (they
         // need only the inputs); then the image and the PDB, at once.
@@ -145,7 +145,9 @@ impl Making<'_> {
         let relink = last_pdb.is_some() && ilk.is_some_and(|f| f.has(kind::STATE));
         std::thread::scope(|scope| {
             let begin_types = |copied: Vec<bool>| {
-                scope.spawn(move || crate::pdb::types::types(resolved, last_pdb, &copied, ilk))
+                turbonop_par::aside_in(scope, move || {
+                    crate::pdb::types::types(resolved, last_pdb, &copied, ilk)
+                })
             };
             let mut types = (debug && !relink).then(|| begin_types(Vec::new()));
             let mut layout =

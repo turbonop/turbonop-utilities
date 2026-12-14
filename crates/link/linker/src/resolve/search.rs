@@ -81,7 +81,12 @@ impl Linker {
                     // 15.03.)
                     const MOST_HELPERS: usize = 3;
                     let n = turbonop_par::threads().saturating_sub(1).min(MOST_HELPERS);
-                    helpers.extend((0..n).map(|_| scope.spawn(move || prefetch.work())));
+                    // (As many as the system gives: none is needed.)
+                    helpers.extend((0..n).map_while(|_| {
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, move || prefetch.work())
+                            .ok()
+                    }));
                 }
             });
             prefetch.shut_down();

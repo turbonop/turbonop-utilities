@@ -331,15 +331,11 @@ impl PartWriter {
             .min(MOST_WRITERS)
             .min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    if let Err(e) = self.work(which, &next, count, fill) {
-                        *failed
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
-                    }
-                });
+        turbonop_par::on_threads(workers, &|| {
+            if let Err(e) = self.work(which, &next, count, fill) {
+                *failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
             }
         });
         match failed
@@ -431,15 +427,11 @@ impl PartWriter {
                 }
             }
         };
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    if let Err(e) = work() {
-                        *failed
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
-                    }
-                });
+        turbonop_par::on_threads(workers, &|| {
+            if let Err(e) = work() {
+                *failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
             }
         });
         failed

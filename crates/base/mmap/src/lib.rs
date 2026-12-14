@@ -212,7 +212,7 @@ impl Prefetch {
         for _ in 0..threads.max(1) {
             let state = std::sync::Arc::clone(&shared);
             let file = std::sync::Arc::clone(&file);
-            handles.push(std::thread::spawn(move || {
+            let thread = std::thread::Builder::new().spawn(move || {
                 let mut buf = vec![0u8; chunk];
                 loop {
                     if state.stop.load(Ordering::Relaxed) {
@@ -235,7 +235,13 @@ impl Prefetch {
                     }
                     state.read.fetch_add(want as u64, Ordering::Relaxed);
                 }
-            }));
+            });
+            // (Fewer threads than asked for read as much.)
+            match thread {
+                Ok(thread) => handles.push(thread),
+                Err(e) if handles.is_empty() => return Err(e),
+                Err(_) => break,
+            }
         }
         Ok(Self {
             state: shared,

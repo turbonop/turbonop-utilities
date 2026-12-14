@@ -9,10 +9,9 @@ use crate::output;
 use crate::pdb::{BuiltPdb, PdbOut};
 use std::path::Path;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 /// The GSI state being written, on its own: waited for at the link's end.
-pub(super) type GsiSaving = JoinHandle<Result<(), String>>;
+pub(super) type GsiSaving = turbonop_par::Aside<'static, Result<(), String>>;
 
 /// Writes `pdb`, and its GUID and age into the image, whose CodeView record
 /// has them at `guid_at`.
@@ -115,7 +114,7 @@ pub(super) fn write(
 
 fn save_gsi(ilk: &Arc<Ilk>, key: PdbKey, state: incremental::GsiState) -> GsiSaving {
     let side = ilk.side(kind::GSI);
-    std::thread::spawn(move || {
+    turbonop_par::aside(move || {
         incremental::save_gsi(&side, key, &state)
             .map_err(|e| format!("turbonop-link: the GSI's state: {e}"))
     })

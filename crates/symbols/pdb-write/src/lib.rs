@@ -158,7 +158,7 @@ struct TypesAhead {
     ipi: msf::Placed,
     tpi_hash: Vec<u8>,
     ipi_hash: Vec<u8>,
-    writing: Option<std::thread::JoinHandle<()>>,
+    writing: Option<turbonop_par::Aside<'static, ()>>,
 }
 
 /// Waits for the thread: a PDB given up then has nobody writing into it.
@@ -252,7 +252,7 @@ impl Ahead {
         let types = std::mem::take(&mut merged.types.records);
         let ids = std::mem::take(&mut merged.ids.records);
         let writer = std::sync::Arc::clone(&self.writer);
-        let writing = std::thread::spawn(move || {
+        let writing = turbonop_par::aside(move || {
             if written.is_none() {
                 writer.write_freeing(tpi, &tpi_head, types);
             }

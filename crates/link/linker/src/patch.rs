@@ -153,7 +153,7 @@ pub fn relink(
     // (The GSI's state read meanwhile: the PDB's step needs it.)
     let gsi_ahead = {
         let (pdb, side) = (pdb.to_path_buf(), ilk.side(kind::GSI));
-        std::thread::spawn(move || crate::incremental::load_gsi_beside(&pdb, &side))
+        turbonop_par::aside(move || crate::incremental::load_gsi_beside(&pdb, &side))
     };
     let last = LastLink::read(config, image, pdb, started, ilk)?;
     laps.lap("state read");

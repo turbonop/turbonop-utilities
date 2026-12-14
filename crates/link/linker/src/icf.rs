@@ -130,7 +130,7 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         list,
         scans,
     } = candidates;
-    std::thread::spawn(move || drop((edges, scans, referrers, classes)));
+    turbonop_par::aside(move || drop((edges, scans, referrers, classes)));
     Folds {
         base,
         index,

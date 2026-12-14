@@ -825,6 +825,34 @@ fn write_all_at(file: &std::fs::File, bytes: &[u8], at: u64) -> io::Result<()> {
     }
 }
 
+/// Whether a PDB may be written to `path`: not over a file that is
+/// something else, as link.exe refuses. (One whose start isn't written yet,
+/// as a link that was stopped leaves it, is written over.)
+pub(crate) fn may_write_over(path: &Path) -> bool {
+    use std::io::Read;
+    const MAGIC: &[u8] = b"Microsoft C/C++ ";
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut start = [0u8; MAGIC.len()];
+    match file.read_exact(&mut start) {
+        Ok(()) => start == MAGIC || start == [0; MAGIC.len()],
+        // (An empty file: nothing to lose.)
+        Err(_) => file.metadata().is_ok_and(|m| m.len() == 0),
+    }
+}
+
+/// link.exe's LNK1201, about the PDB (or stripped PDB) at `path`.
+pub(crate) fn cannot_write_pdb(path: &Path) -> crate::diagnostic::Diagnostic {
+    crate::diagnostic::Diagnostic::error(
+        crate::diagnostic::Code::CANNOT_WRITE_PDB,
+        format!(
+            "can't write the PDB '{}': is the disk full, the path wrong, or the file protected?",
+            crate::paths::full_path(path)
+        ),
+    )
+}
+
 #[cfg(test)]
 mod whole_tests {
     use super::*;
@@ -982,32 +1010,4 @@ mod tests {
         assert!(std::fs::read(&p).unwrap() == bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// Whether a PDB may be written to `path`: not over a file that is
-/// something else, as link.exe refuses. (One whose start isn't written yet,
-/// as a link that was stopped leaves it, is written over.)
-pub(crate) fn may_write_over(path: &Path) -> bool {
-    use std::io::Read;
-    const MAGIC: &[u8] = b"Microsoft C/C++ ";
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return true;
-    };
-    let mut start = [0u8; MAGIC.len()];
-    match file.read_exact(&mut start) {
-        Ok(()) => start == MAGIC || start == [0; MAGIC.len()],
-        // (An empty file: nothing to lose.)
-        Err(_) => file.metadata().is_ok_and(|m| m.len() == 0),
-    }
-}
-
-/// link.exe's LNK1201, about the PDB (or stripped PDB) at `path`.
-pub(crate) fn cannot_write_pdb(path: &Path) -> crate::diagnostic::Diagnostic {
-    crate::diagnostic::Diagnostic::error(
-        crate::diagnostic::Code::CANNOT_WRITE_PDB,
-        format!(
-            "can't write the PDB '{}': is the disk full, the path wrong, or the file protected?",
-            crate::paths::full_path(path)
-        ),
-    )
 }

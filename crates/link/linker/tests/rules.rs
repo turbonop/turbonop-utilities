@@ -3692,6 +3692,53 @@ fn continuations_of_objects_not_compiled_for_them() {
     }
 }
 
+/// `/GUARD:EHCONT` and an object not compiled for it whose only unwind
+/// addresses are the bounds of a function's parts, chained: link.exe 14.52
+/// lists them too (LNK4291).
+#[test]
+fn the_bounds_of_chained_parts_are_continuations() {
+    let dir = scratch("guard-chained");
+    // Sections 1 to 3; main is symbol 6, the function's own information 7.
+    let unwind = |data: &[u8], relocations: &[(u32, u32, u16)]| Section {
+        name: ".xdata",
+        characteristics: 0x4030_0040,
+        data: data.to_vec(),
+        relocations: relocations.to_vec(),
+        comdat: Some((5, 1)),
+    };
+    // One unwind code (and one to fill 4 bytes), then the part's bounds.
+    let chained = [
+        [0x21, 5, 1, 0, 5, 0x32, 0, 0],
+        [0x1A, 0, 0, 0, 0x24, 0, 0, 0],
+        [0; 8],
+    ]
+    .concat();
+    let object = coff(
+        &[
+            code(&[0xC3; 0x30], &[], true),
+            unwind(&[1, 4, 1, 0, 4, 0x42, 0, 0], &[]),
+            unwind(&chained, &[(8, 6, 3), (12, 6, 3), (16, 7, 3)]),
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2), Symbol("$unwind", 0, 2, 0, 3)],
+    );
+    std::fs::write(dir.join("main.obj"), object).unwrap();
+    std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/GUARD:EHCONT",
+        "main.obj",
+        "facts.obj",
+    ];
+    let (image, said) = run_with_warnings(&dir, &words);
+    let image = image.expect("links");
+    assert!(said.contains(&4291), "{said:?}");
+    let main = u32_at(&image, optional_header(&image) + 16);
+    assert_eq!(guard_facts(&image).2, [main + 0x1A, main + 0x24]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A section with guard targets is put where all of them are on 16 bytes, if
 /// one place does that and its alignment allows it, as link.exe 14.52 puts
 /// it; else it stays where its alignment has it.

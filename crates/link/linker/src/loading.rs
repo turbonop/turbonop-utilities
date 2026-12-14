@@ -14,6 +14,14 @@ pub(crate) fn check(c: &mut Config, out: &Path) -> Vec<LinkError> {
     if let Some(e) = refused_by_machine(c) {
         return vec![e];
     }
+    if let Some(kind) = &c.managed_image {
+        return vec![LinkError::error(
+            1309,
+            format!(
+                "/CLRIMAGETYPE:{kind} is for managed code alone, and the objects here are native"
+            ),
+        )];
+    }
     if c.driver.is_some_and(|d| d.wdm) && c.subsystem.is_some_and(|s| s != Subsystem::Native) {
         return vec![LinkError::error(
             1220,
@@ -296,6 +304,9 @@ mod tests {
         assert_eq!(code(Machine::X86, "/GUARD:EHCONT"), Some(1246));
         assert_eq!(code(Machine::X86, "/GUARD:CF,MEMCPY"), Some(1246));
         assert_eq!(code(Machine::Arm64, "/CETCOMPAT"), Some(1246));
+        // (And managed code alone is for no machine's native objects.)
+        assert_eq!(code(Machine::X64, "/CLRIMAGETYPE:PURE"), Some(1309));
+        assert_eq!(code(Machine::X64, "/CLRIMAGETYPE:IJW"), None);
         assert_eq!(code(Machine::Arm64, "/CETCOMPAT:NO"), None);
         assert_eq!(code(Machine::X86, "/CETCOMPAT"), None);
     }

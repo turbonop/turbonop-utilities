@@ -266,7 +266,6 @@ fn diagnostics() {
         d,
         [
             Diagnostic::Unknown("/BOGUS".into()),
-            Diagnostic::Ignored("/CLRIMAGETYPE:IJW".into()),
             Diagnostic::NotYet("/LTCG:INCREMENTAL".into()),
             Diagnostic::NotYet("/WINMD".into()),
             Diagnostic::Missing("/OUT".into()),
@@ -693,6 +692,23 @@ fn options_checked_as_link_exe_checks_them() {
             "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER"
         )
     );
+    // (A value .NET's options don't take, whatever the image.)
+    for (option, taken) in [
+        ("/CLRTHREADATTRIBUTE:MTA", true),
+        ("/CLRTHREADATTRIBUTE:x", false),
+        ("/CLRLOADEROPTIMIZATION:mdh", true),
+        ("/CLRLOADEROPTIMIZATION:1", false),
+        ("/CLRSUPPORTLASTERROR", true),
+        ("/CLRSUPPORTLASTERROR:SYSTEMDLL", true),
+        ("/CLRSUPPORTLASTERROR:x", false),
+        ("/CLRIMAGETYPE:IJW", true),
+        ("/CLRIMAGETYPE:PURE", true),
+        ("/CLRIMAGETYPE:x", false),
+        ("/NOASSEMBLY", false),
+        ("/NOASSEMBLY /DLL", true),
+    ] {
+        assert_eq!(one(option).is_empty(), taken, "{option}");
+    }
     assert!(one("/DELAYSIGN:NO").is_empty());
     assert!(one("/DELAYSIGN /KEYFILE:k.snk").is_empty());
     // /ENTRY and /NOENTRY: the last given counts.

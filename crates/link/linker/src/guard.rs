@@ -162,7 +162,7 @@ pub fn tables(
     let found: Vec<(Vec<(usize, Place)>, Continuations)> =
         turbonop_par::map_range(r.files.len(), 64, |f| {
             let mut out = Vec::new();
-            let mut continuations = Continuations::None;
+            let mut continuations = Continuations::default();
             let FileKind::Object {
                 object,
                 globals,
@@ -211,21 +211,20 @@ pub fn tables(
             if r.config.guard_ehcont {
                 let in_image = |s: u32| chunk_of(crate::n32(f), s) != u32::MAX;
                 continuations = eh_continuation::of(object, &in_image);
-                if let Continuations::Perhaps(them) = &continuations {
-                    for &(k, by) in them {
-                        if let Some(Place::Chunk(c, at)) = place(k) {
-                            out.push((3, Place::Chunk(c, at.wrapping_add(by))));
-                        }
+                for &(k, by) in &continuations.perhaps {
+                    if let Some(Place::Chunk(c, at)) = place(k) {
+                        out.push((3, Place::Chunk(c, at.wrapping_add(by))));
                     }
                 }
             }
             (out, continuations)
         });
     for (f, (_, continuations)) in found.iter().enumerate() {
-        match continuations {
-            Continuations::None => {}
-            Continuations::Perhaps(_) => t.eh_perhaps.push(crate::n32(f)),
-            Continuations::Unknown => t.eh_unknown.push(crate::n32(f)),
+        if !continuations.perhaps.is_empty() {
+            t.eh_perhaps.push(crate::n32(f));
+        }
+        if continuations.unknown {
+            t.eh_unknown.push(crate::n32(f));
         }
     }
     for (which, p) in found.into_iter().flat_map(|(places, _)| places) {

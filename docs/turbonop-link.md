@@ -628,10 +628,12 @@ lists every COFF group with its address and size) and by experiment:
     0x4000), by its unwind information in the image: a function's of its own
     section (`/Gy`) with `__except` blocks has every address its scope table
     gives in the object's code listed (LNK4291, once for the object), with
-    `__finally` alone none; C++ tables that give such addresses, and several
-    functions' unwind information in one section (unless their handlers are
-    only `__C_specific_handler` and `__GSHandlerCheck`, without tables), are
-    LNK2047, and there is no image (LNK1386). `/FORCE:GUARDEHCONT` (not
+    `__finally` alone none; so are the bounds of a function's chained
+    parts (shrink-wrapped code: no exception continues there); C++ tables
+    that give such addresses, and several functions' unwind information in
+    one section (unless their handlers are only `__C_specific_handler` and
+    `__GSHandlerCheck`, without tables), are LNK2047, and there is no
+    image (LNK1386). `/FORCE:GUARDEHCONT` (not
     `/FORCE`) makes one without those (LNK4088).
 - **x64's rarer relocations.** `SECREL7`: the byte, signed, plus the
   target's offset in its section, which must come to 0..127 (otherwise

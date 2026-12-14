@@ -6,7 +6,8 @@
 //! - A function of its own section (a COMDAT: `/Gy`) with `__except` blocks:
 //!   every address in the object's code its scope table gives is listed, the
 //!   blocks among them (LNK4291, once for the object). With `__finally`
-//!   alone, nothing is.
+//!   alone, nothing is. The bounds of a chained part of a function are listed
+//!   so too (though no exception continues there).
 //! - Anything else that might continue somewhere: C++ exception handling
 //!   whose tables give addresses in the object's code, and the unwind
 //!   information of several functions in one section, but for functions whose
@@ -25,43 +26,37 @@ const SCOPES: u32 = 8;
 const SCOPE_SIZE: u32 = 16;
 const SCOPE_TARGET: u32 = 12;
 
-/// What an object's unwind information comes to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Continuations {
-    /// Nothing to list: it was compiled for it, or no exception continues in
-    /// it.
-    None,
+/// Where an object's unwind information says exceptions may continue, of an
+/// object not compiled to list it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Continuations {
     /// These (a symbol's index and an offset from it), perhaps not all of
     /// them places an exception continues.
-    Perhaps(Vec<(u32, u32)>),
-    /// It can't be told.
-    Unknown,
+    pub(crate) perhaps: Vec<(u32, u32)>,
+    /// And elsewhere, which can't be told.
+    pub(crate) unknown: bool,
 }
 
 /// What `object`'s unwind information comes to, of its sections `in_image`.
 pub(crate) fn of(object: &Object, in_image: &dyn Fn(u32) -> bool) -> Continuations {
+    let mut found = Continuations::default();
     if object.feat_00.is_some_and(|f| f & COMPILED_FOR_IT != 0) {
-        return Continuations::None;
+        return found;
     }
-    let mut perhaps = Vec::new();
     for (s, section) in object.sections.iter().enumerate() {
         if section.name(object).starts_with(b".xdata") && in_image(crate::n32(s)) {
             match of_section(object, section) {
-                Continuations::None => {}
-                Continuations::Perhaps(more) => perhaps.extend(more),
-                Continuations::Unknown => return Continuations::Unknown,
+                Some(more) => found.perhaps.extend(more),
+                None => found.unknown = true,
             }
         }
     }
-    if perhaps.is_empty() {
-        Continuations::None
-    } else {
-        Continuations::Perhaps(perhaps)
-    }
+    found
 }
 
-/// What one section of unwind information comes to.
-fn of_section(object: &Object, section: &Section) -> Continuations {
+/// What one section of unwind information comes to: `None` if it can't be
+/// told.
+fn of_section(object: &Object, section: &Section) -> Option<Vec<(u32, u32)>> {
     let relocations = section.relocations(object);
     let scoped = relocations
         .iter()
@@ -73,11 +68,7 @@ fn of_section(object: &Object, section: &Section) -> Continuations {
             let name = name(object, r.symbol_table_index.get());
             name == b"__C_specific_handler" || name == b"__GSHandlerCheck"
         });
-        return if known {
-            Continuations::None
-        } else {
-            Continuations::Unknown
-        };
+        return known.then(Vec::new);
     }
     let in_code: Vec<(u32, u32)> = relocations
         .iter()
@@ -88,22 +79,32 @@ fn of_section(object: &Object, section: &Section) -> Continuations {
         })
         .collect();
     let Some(handler) = scoped.map(|r| r.virtual_address.get()) else {
-        return if in_code.is_empty() {
-            Continuations::None
-        } else {
-            Continuations::Unknown
-        };
+        return (in_code.is_empty() || is_chained(object, section)).then_some(in_code);
     };
     let excepts = relocations.iter().any(|r| {
         let at = r.virtual_address.get();
         at.checked_sub(handler + SCOPES)
             .is_some_and(|at| at % SCOPE_SIZE == SCOPE_TARGET)
     });
-    if excepts {
-        Continuations::Perhaps(in_code)
-    } else {
-        Continuations::None
-    }
+    Some(if excepts { in_code } else { Vec::new() })
+}
+
+/// Whether a section is the unwind information of a part of a function
+/// chained to the rest's: after its unwind codes, the address where the part
+/// begins, where it ends, and of the information it continues.
+fn is_chained(object: &Object, section: &Section) -> bool {
+    /// The flag, with the version (1 or 2) in the bits below it.
+    const CHAINED: u8 = 4 << 3;
+    let &[version_and_flags, _, codes, _, ..] = section.data(object) else {
+        return false;
+    };
+    let parts = 4 + 2 * u32::from(codes).next_multiple_of(2);
+    version_and_flags & CHAINED != 0
+        && section
+            .relocations(object)
+            .iter()
+            .map(|r| r.virtual_address.get())
+            .eq([parts, parts + 4, parts + 8])
 }
 
 /// Whether a handler has a table of scopes after it.

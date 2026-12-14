@@ -858,6 +858,8 @@ pub struct Config {
     /// The debug directory's VC feature entry, with `/DEBUG`: without
     /// `/NOVCFEATURE`.
     pub vc_feature: bool,
+    /// `/CLRIMAGETYPE` of an image of managed code alone, as given.
+    pub managed_image: Option<String>,
     /// `/EMITTOOLVERSIONINFO` (the default; `:NO`): the Rich header.
     pub tool_version_info: bool,
     /// `/FASTFAIL` (link.exe changes nothing for it in an image of native
@@ -1069,6 +1071,7 @@ impl Default for Config {
             emit_volatile_metadata: true,
             coff_group_info: true,
             vc_feature: true,
+            managed_image: None,
             tool_version_info: true,
             fast_fail: false,
             pdb_inject_map: false,
@@ -1993,7 +1996,6 @@ const IGNORED: &[&str] = &[
     "assemblymodule",
     "assemblyresource",
     "cgthreads",
-    "clrimagetype",
     "clrloaderoptimization",
     "clrsupportlasterror",
     "clrthreadattribute",
@@ -2015,6 +2017,11 @@ const IGNORED: &[&str] = &[
     "tlbid",
     "tlbout",
 ];
+
+/// Whether a value is one of `words`, in any case.
+fn one_of(value: Option<&str>, words: &[&str]) -> bool {
+    value.is_some_and(|v| words.iter().any(|w| v.eq_ignore_ascii_case(w)))
+}
 
 /// A list of warning numbers, as `/IGNORE` and `/WX` take it: each a
 /// number ([`parse_number`]) from 4000 to 4999. `Err(true)` when the
@@ -2215,7 +2222,12 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'".to_owned(),
         ));
     }
-    if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
+    if !c.dll && given_at_all("noassembly") {
+        diags.push(Diagnostic::Fatal(
+            1220,
+            "/NOASSEMBLY is for a DLL: give /DLL too".to_owned(),
+        ));
+    } else if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
         diags.push(Diagnostic::Fatal(
             1220,
             "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER".to_owned(),
@@ -2897,16 +2909,18 @@ pub(crate) fn apply(
             c.kernel = true;
             d.push(Diagnostic::NotYet(arg.to_string()));
         }
-        // (Ignored for a native image, but its value checked: LNK1117.)
-        "clrthreadattribute"
-            if !value.is_some_and(|v| {
-                ["mta", "sta", "none"]
-                    .iter()
-                    .any(|k| v.eq_ignore_ascii_case(k))
-            }) =>
-        {
-            bad(d);
-        }
+        // (Ignored for a native image, but their values checked: LNK1117.)
+        "clrthreadattribute" if !one_of(value, &["mta", "sta", "none"]) => bad(d),
+        "clrloaderoptimization" if !one_of(value, &["sd", "md", "mdh", "none"]) => bad(d),
+        "clrsupportlasterror" if value.is_some() && !one_of(value, &["no", "systemdll"]) => bad(d),
+        // (What a native image isn't, refused once the inputs are read.)
+        "clrimagetype" => match value {
+            Some(v) if one_of(value, &["pure", "safe", "safe32bitpreferred"]) => {
+                c.managed_image = Some(v.to_owned());
+            }
+            _ if one_of(value, &["ijw"]) => c.managed_image = None,
+            _ => bad(d),
+        },
         "throwingnew" => c.throwing_new = true,
         // (No value: an option link.exe doesn't know, LNK4044. An empty
         // one: `/LINKREPRO`'s LNK4046, the option ignored;

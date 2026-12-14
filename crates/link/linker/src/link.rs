@@ -165,6 +165,10 @@ pub fn link(mut config: Config) -> Outcome {
         // (A full link, which reads every input, not a patch.)
         config.turbonop.patch = Some(false);
     }
+    if let Some(image) = &path {
+        let pdb = (config.pdb.clone()).unwrap_or_else(|| image.with_extension("pdb"));
+        crate::output::remove_left_behind(vec![image.clone(), pdb]);
+    }
     let mut out = link_checked(config, path.as_deref());
     if let Some(plan) = &repro {
         let said = plan.finish(!out.written);

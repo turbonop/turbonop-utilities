@@ -32,6 +32,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # (The version ci.yml tests with.)
+  RUSTUP_TOOLCHAIN: "1.100.0"
 
 jobs:
   # A tag must name the version being built.
@@ -81,7 +83,7 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-      - run: rustup toolchain install stable --profile minimal
+      - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
       - run: rustup target add ${{ matrix.target }}
       - run: cargo test --release --locked -p turbonop-lib --target ${{ matrix.target }}
       - run: cargo build --release --locked -p turbonop-lib --target ${{ matrix.target }}
@@ -135,6 +137,7 @@ jobs:
           profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
       # Both signatures checked, by hexcavator (which fails unless both
       # verify).
+      - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
       - run: cargo run --release --locked -p hexcavator -- signature x64\bin\turbonop-lib.exe arm64\bin\turbonop-lib.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -2417,6 +2417,109 @@ fn the_map_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The map's publics of other kinds (common data, an absolute symbol, an
+/// alternate name's, an import's thunk and address and its DLL's tables'),
+/// and `/MAPINFO:EXPORTS`' exports, by ordinal, with the names they're
+/// exported by: link.exe 14.52's lines for these objects.
+#[test]
+fn the_map_lists_every_kind_of_symbol_and_the_exports() {
+    let dir = scratch("map-kinds");
+    // (`call f`; `call [__imp_g]`; `lea rax, other`; `lea rax, room`.)
+    let text = [
+        0xE8, 0, 0, 0, 0, 0xFF, 0x15, 0, 0, 0, 0, 0x48, 0x8D, 0x05, 0, 0, 0, 0, 0x48, 0x8D, 0x05,
+        0, 0, 0, 0, 0xC3,
+    ];
+    let main = coff(
+        &[code(
+            &text,
+            &[(1, 3, 4), (7, 4, 4), (14, 5, 4), (21, 6, 4)],
+            false,
+        )],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("f", 0, 0, 0x20, 2),
+            Symbol("__imp_g", 0, 0, 0, 2),
+            Symbol("other", 0, 0, 0x20, 2),
+            Symbol("room", 24, 0, 0, 2),
+            Symbol("fixed", 0x1234, -1, 0, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    // (The import library of a DLL of `f` and `g`, the linker's own: its
+    // descriptors too.)
+    let functions = [code(&[0xC3], &[], false), code(&[0x90, 0xC3], &[], false)];
+    let exported = [Symbol("f", 0, 1, 0x20, 2), Symbol("g", 0, 2, 0x20, 2)];
+    std::fs::write(dir.join("x.obj"), coff(&functions, &exported)).unwrap();
+    let library = format!("/IMPLIB:{}", input(&dir, "x.lib"));
+    let words = [
+        "/NODEFAULTLIB",
+        "/DLL",
+        "/NOENTRY",
+        "/EXPORT:f",
+        "/EXPORT:g",
+    ];
+    run(&dir, &[&words[..], &[&library, "x.obj"]].concat()).expect("links");
+    run(
+        &dir,
+        &[
+            "/NODEFAULTLIB",
+            "/DLL",
+            "/NOENTRY",
+            "/OPT:NOREF",
+            "/NOIMPLIB",
+            "/ALTERNATENAME:other=main",
+            "/EXPORT:main,@7",
+            "/EXPORT:public=main",
+            "/EXPORT:room,@3,NONAME,DATA",
+            "/MAPINFO:EXPORTS",
+            "/MAP",
+            "main.obj",
+            "x.lib",
+        ],
+    )
+    .expect("links");
+    let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+    let absolute = map.find(" 0000:00001234 ").expect("the absolute symbol");
+    let listed: Vec<&str> = map[absolute..].lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        listed,
+        [
+            " 0000:00001234       fixed                      0000000000001234     <absolute>",
+            " 0001:00000000       main                       0000000180001000 f   main.obj",
+            " 0001:00000000       other                      0000000180001000 f   main.obj",
+            " 0001:0000001a       f                          000000018000101a f   x:out.img",
+            " 0001:00000020       g                          0000000180001020 f   x:out.img",
+            " 0002:00000000       __imp_g                    0000000180002000     x:out.img",
+            " 0002:00000008       __imp_f                    0000000180002008     x:out.img",
+            " 0002:00000010       \\177out_NULL_THUNK_DATA    0000000180002010     x:out.img",
+            " 0002:0000009c       __volatile_metadata        000000018000209c     <linker-defined>",
+            " 0002:00000190       __IMPORT_DESCRIPTOR_out    0000000180002190     x:out.img",
+            " 0002:000001a4       __NULL_IMPORT_DESCRIPTOR   00000001800021a4     x:out.img",
+            " 0003:00000000       room                       0000000180003000     <common>",
+            " entry point at        0000:00000000",
+            " Static symbols",
+            " 0000:00000000       .debug$S                   0000000180000000     out.exp",
+            " 0000:00000000       .debug$S                   0000000180000000     x:out.img",
+            " 0000:00000000       .debug$S                   0000000180000000     x:out.img",
+            " 0002:00000040       .edata                     0000000180002040     out.exp",
+            " 0002:00000068       rgpv                       0000000180002068     out.exp",
+            " 0002:0000007c       rgszName                   000000018000207c     out.exp",
+            " 0002:00000084       rgwOrd                     0000000180002084     out.exp",
+            " 0002:00000088       szName                     0000000180002088     out.exp",
+            " 0002:00000090       $N00007                    0000000180002090     out.exp",
+            " 0002:00000095       $N00004                    0000000180002095     out.exp",
+            " 0002:000001d8       .idata$6                   00000001800021d8     x:out.img",
+            " Exports",
+            "  ordinal    name",
+            "        3    room",
+            "        4    main",
+            "               exported name: public",
+            "        7    main",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The map's statics: each import member loaded has a `.debug$S` static
 /// (link.exe makes one for the member it expands), listed at the image's
 /// base in section 0 (with /DEBUG at minus the image's size, else at 0);

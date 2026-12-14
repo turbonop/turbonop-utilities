@@ -47,12 +47,12 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 | A1 | One diagnostic type, at the bottom (**done 2026-12-14** but for the audit of panics) | cold | low | M | |
 | A2 | Untie the modules (**done 2026-12-14**) | cold | low | M | A1 |
 | A3 | Make modules private, remove what is then dead (**done 2026-12-14**) | none | low | S | A2 |
-| A4 | State each rule once | mixed | medium | L | A2 |
+| A4 | State each rule once (**done 2026-12-14**) | mixed | medium | L | A2 |
 | A5 | Typed indices | hot | medium | L | A2 |
 | A6 | Platform constants and structures | mostly cold | low | M | |
 | A7 | One option table | cold | low | M | A1 |
 | A8 | Options as given, apart from settings in force | cold | medium | M | A1, A7 |
-| A9 | Take `relink` apart | warm | medium | L | A4, A5 |
+| A9 | Take `relink` apart (**done 2026-12-14**) | warm | medium | L | A4, A5 |
 | A10 | Take the driver apart | mixed | medium | M | A1, A2, A8 |
 | A11 | Take the other long functions apart | mixed | medium | L | A5 |
 | A12 | Split the large files | mixed | low | M | A9 to A11 |
@@ -66,7 +66,7 @@ name for each number; `command.rs` has the command line from its words to the
 exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. An image past 2 GB
 or 65,534 sections is refused, where its addresses or numbers wrapped. A panic,
 if there is one after all, ends the link as LNK1000 and leaves no files. Left:
-the `Result<_, String>` of the relink (A9) and of the back end (A14). As it was:
+the `Result<_, String>` of the PDB's maker (A11) and of the back end (A14). As it was:
 
 There were three models: `config::Diagnostic` (seven variants, turned
 into text by hand in two places), `resolve::LinkError`, and
@@ -86,8 +86,8 @@ declined, a PDB is damaged, or a disk is full, and callers have to guess.
 **Done (2026-12-14):** new small modules at the bottom (`checksum`, `identity`,
 `paths`, `output_paths`, `reads`, `subsections`, `type_records`, `dos_stub`,
 `export_files`). Two cycles are left: `layout` and `write`, as the layout asks
-the writer where branches go (ARM64's islands), and `patch` and `pdb` (A9). As it
-was:
+the writer where branches go (ARM64's islands), and `patch` and `pdb`, as the
+patch's PDB is made by `pdb` (A11). As it was:
 
 25 of the 35 modules depend on each other in a cycle. Almost every edge is
 one small item in the wrong place. Moving these leaves two small cycles:
@@ -119,7 +119,7 @@ leftover `let _ =`.
 
 ### A4. State each rule once
 
-**Done (2026-12-14), but for the rules of relinks, with A9:** following an alias
+**Done (2026-12-14):** following an alias
 (`Resolved::definition`; each loop took a chain of more than 64 for an undefined
 symbol), what may fold (`icf::may_fold`), the order of modules
 (`Resolved::walk`), the branches out of a section, a COFF group's start
@@ -127,7 +127,12 @@ symbol), what may fold (`icf::may_fold`), the order of modules
 with A6 and A7 the machine's CodeView number, function symbols, and the PE
 header. Left apart on purpose: relocating a section whole and as patches (hot, and
 different in kind; the second falls back on the first), and the map's empty
-groups, which link.exe places otherwise than its PDB does.
+groups, which link.exe places otherwise than its PDB does. With A9, a patch's
+alignment is the layout's (`Section::alignment`), its three searches for room one
+(`room_for`), and an address's section and place in the file one each
+(`section_at`, `bytes_in_file`). The pinned relink keeps its own test of whether a
+contribution stays, as it has the new layout's chunks to go by and a patch has
+none. Left for A11: the section contributions of the full PDB and of a patch's.
 
 The largest gain in correctness. Marked * are those that had drifted apart
 and caused a bug. The bug is fixed, but the repetition remains. Marked † are
@@ -237,6 +242,19 @@ started, and two of the bugs fixed came from that. Proposed: `Options`
 the stage that owns it.
 
 ### A9. Take `relink` apart
+
+**Done (2026-12-14):** `patch::relink` is a page, and `patch/` has a module for
+each step: what the last link left (`last_link`), what changed (`changes`,
+`objects`, `reshaped`, `walk`, `removal`), where it goes (`place`), every byte to
+write (`plan`, with `base_relocations`, `counts`, and `function_table`), and the
+state after (`save`). Only `ImageWriter` writes, and only `LastImage::begin`, which
+the plan's end comes before, makes one. `Declined` and `Failed` are types.
+Compared with the linker before it over 216 relinks of 18 kinds of edit: the same
+images, messages, and exit codes. Doing it found three faults, all fixed:
+removing uninitialized data could write zeros over the next sections, or declined
+for nothing, and a patch's PDB had its publics in a random order.
+
+As it was:
 
 2,491 lines in one function, with a closure of 370 lines that changes three
 of its variables. It already has the right phases, marked by timing calls:

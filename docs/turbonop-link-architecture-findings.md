@@ -45,8 +45,8 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 | | Proposal | Heat | Risk | Size | Needs |
 |---|---|---|---|---|---|
 | A1 | One diagnostic type, at the bottom (**done 2026-12-14** but for the audit of panics) | cold | low | M | |
-| A2 | Untie the modules | cold | low | M | A1 |
-| A3 | Make modules private, remove what is then dead | none | low | S | A2 |
+| A2 | Untie the modules (**done 2026-12-14**) | cold | low | M | A1 |
+| A3 | Make modules private, remove what is then dead (**done 2026-12-14**) | none | low | S | A2 |
 | A4 | State each rule once | mixed | medium | L | A2 |
 | A5 | Typed indices | hot | medium | L | A2 |
 | A6 | Platform constants and structures | mostly cold | low | M | |
@@ -83,6 +83,12 @@ declined, a PDB is damaged, or a disk is full, and callers have to guess.
 
 ### A2. Untie the modules
 
+**Done (2026-12-14):** new small modules at the bottom (`checksum`, `identity`,
+`paths`, `output_paths`, `reads`, `subsections`, `type_records`, `dos_stub`,
+`export_files`). Two cycles are left: `layout` and `write`, as the layout asks
+the writer where branches go (ARM64's islands), and `patch` and `pdb` (A9). As it
+was:
+
 25 of the 35 modules depend on each other in a cycle. Almost every edge is
 one small item in the wrong place. Moving these leaves two small cycles:
 
@@ -101,6 +107,10 @@ Resolution also writes files today (an empty image, the import library of a
 link that fails). It should return what is to be done, and the driver do it.
 
 ### A3. Make modules private
+
+**Done (2026-12-14):** 12 modules are public, what the programs, the fuzzer and
+the tests use. The compiler found 19 unused functions, types, and fields. As it
+was:
 
 31 of 33 modules are `pub`, and outside users need about 15 items. With
 `pub(crate)` the compiler finds the dead code. Found by hand already: two

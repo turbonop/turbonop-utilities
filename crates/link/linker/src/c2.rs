@@ -851,7 +851,6 @@ mod imp {
                     Vec::new()
                 };
                 let default = if kind == 6 {
-                    let _ = get_u32(sym, 7, "SymType");
                     Some(take_bytes(get_obj(sym, 8, "SzNameDefaultSym")?)?)
                 } else {
                     None

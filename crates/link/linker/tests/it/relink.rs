@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use crate::common::{
-    Section, Sym, Symbol, archive, at_rva, code, coff, contribution_crcs, debug_link, defining,
-    directory, import, import_names, incremental_link, injected_sources, link_outcome, link_to,
-    linked_apart, main_returning, n32, object, optional_header, patched_apart, pointer_section,
-    procedures_with_types, publics_of, relocated, returned_types, run, scratch,
+    Section, Sym, Symbol, archive, at_rva, checksum, code, coff, contribution_crcs, debug_link,
+    defining, directory, import, import_names, incremental_link, injected_sources, link_outcome,
+    link_to, linked_apart, main_returning, n32, object, optional_header, patched_apart,
+    pointer_section, procedures_with_types, publics_of, relocated, returned_types, run, scratch,
     section_characteristics, sections, source_links, thin_archive, u16_at, u32_at, weak_alias,
     with_checksums, with_directives, write_aged,
 };
@@ -621,13 +621,9 @@ fn a_native_images_relink_has_its_checksum() {
         .unwrap();
         patched_apart(&dir, &words);
         let image = std::fs::read(dir.join("out.img")).unwrap();
-        let at = turbonop_linker::write::checksum_offset(&image);
+        let at = optional_header(&image) + 64;
         assert_eq!(u16_at(&image, at + 4), 1, "a native image");
-        assert_eq!(
-            u32_at(&image, at),
-            turbonop_linker::write::checksum(&image),
-            "link {fill}"
-        );
+        assert_eq!(u32_at(&image, at), checksum(&image, at), "link {fill}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

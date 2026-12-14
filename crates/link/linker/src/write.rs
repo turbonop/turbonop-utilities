@@ -6,6 +6,8 @@
 mod map;
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::dos_stub::stub;
+use crate::layout::Target;
 use turbonop_hash::Map;
 
 use crate::bad_fixup::{BadFixup, Fixup, type_name};
@@ -13,18 +15,6 @@ use crate::config::{Config, Debug, Machine, Subsystem};
 use crate::layout::{Chunk, ChunkKind, Layout, align_up};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic};
-
-/// Where a symbol is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// At this address (relative to the image base).
-    Rva(u32),
-    /// An absolute value.
-    Absolute(u64),
-    /// Nowhere (an undefined symbol under `/FORCE:UNRESOLVED`, a section
-    /// not in the image).
-    None,
-}
 
 use turbonop_coff::relocation::{Types, amd64, arm64, i386};
 
@@ -589,7 +579,7 @@ impl<'a> Image<'a> {
             .get(&ChunkKind::Stubs)
             .map(|&c| l.chunks[c as usize].rva);
         let relocator = Relocator {
-            base: image_base(&r.config),
+            base: r.config.image_base(),
             sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
             tls,
             types: r.config.target_machine().relocation_types(),
@@ -600,7 +590,7 @@ impl<'a> Image<'a> {
         Image {
             r,
             l,
-            base: image_base(&r.config),
+            base: r.config.image_base(),
             iat,
             tls,
             delay,
@@ -698,14 +688,14 @@ impl<'a> Image<'a> {
                         .map_or(0, |h| u64::try_from(h.len()).unwrap_or(0)),
                 ),
                 Def::Synthetic(Synthetic::Guard(s)) => match s {
-                    crate::guard::Symbol::Table(i) => self
+                    crate::resolve::GuardSymbol::Table(i) => self
                         .own_chunk(ChunkKind::GuardTable(i))
                         .filter(|c| c.size > 0)
                         .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
-                    crate::guard::Symbol::Count(i) => {
+                    crate::resolve::GuardSymbol::Count(i) => {
                         Target::Absolute(u64::from(self.l.guard.count(i)))
                     }
-                    crate::guard::Symbol::Flags => {
+                    crate::resolve::GuardSymbol::Flags => {
                         Target::Absolute(u64::from(crate::guard::flags(self.r, &self.l.guard)))
                     }
                 },
@@ -1856,7 +1846,7 @@ impl<'a> Image<'a> {
                 // as link.exe leaves it.)
                 let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
                 let through_stubs = !self.l.stubs.is_empty()
-                    && crate::incremental::refers_through_stubs(sec.name(object));
+                    && crate::layout::refers_through_stubs(sec.name(object));
                 for rel in sec.relocations(object) {
                     let at = rel.virtual_address.get() as usize;
                     let kind = rel.kind.get();
@@ -2543,16 +2533,10 @@ impl<'a> Image<'a> {
 
     /// What [`Image::relocated`] changes in input section `s` of file `f`,
     /// as patches (the section itself not copied): for each relocation,
-    /// the bytes of its field it changes. Applied to a copy of any part of
-    /// the section ([`Patches::apply`]), that part as `relocated` gives it.
-    pub fn relocation_patches(&self, f: u32, s: u32) -> Patches {
-        let mut patches = Vec::new();
-        self.relocation_patches_into(f, s, &mut patches);
-        Patches(patches)
-    }
-
-    /// [`Self::relocation_patches`], added to `patches` (a list of many
-    /// sections' patches, each section's a run of it).
+    /// the bytes of its field it changes, added to `patches` (a list of many
+    /// sections' patches, each section's a run of it). Applied to a copy of
+    /// any part of the section ([`PatchList::apply`]), that part as
+    /// `relocated` gives it.
     pub fn relocation_patches_into(&self, f: u32, s: u32, patches: &mut Vec<Patch>) {
         let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
             return;
@@ -3249,109 +3233,6 @@ impl<'a> Image<'a> {
     }
 }
 
-/// Where the image's CheckSum is (its optional header's, at 64).
-pub fn checksum_offset(image: &[u8]) -> usize {
-    let pe = u32::from_le_bytes([image[0x3C], image[0x3D], image[0x3E], image[0x3F]]);
-    pe as usize + 24 + 64
-}
-
-/// The image's checksum, as `CheckSumMappedFile` computes it: the
-/// one's-complement sum of its 16-bit words (the CheckSum field as zero;
-/// an odd last byte as a word), folded to 16 bits, plus its length. Summed
-/// a megabyte a thread.
-pub fn checksum(image: &[u8]) -> u32 {
-    checksum_folded(checksum_sum(image), image.len())
-}
-
-/// [`checksum`]'s sum of the image's words, not yet folded (the CheckSum
-/// field's taken out): so a word changed later is taken out and its new
-/// value added ([`checksum_words`]), the image not summed again.
-pub fn checksum_sum(image: &[u8]) -> u64 {
-    const BLOCK: usize = 1 << 20;
-    let field = checksum_offset(image);
-    let sums = turbonop_par::map_range(image.len().div_ceil(BLOCK), 1, |i| {
-        let start = i * BLOCK;
-        let part = &image[start..(start + BLOCK).min(image.len())];
-        let (words, rest) = part.as_chunks::<2>();
-        let sum: u64 = words
-            .iter()
-            .map(|&w| u64::from(u16::from_le_bytes(w)))
-            .sum();
-        sum + rest.first().map_or(0, |&b| u64::from(b))
-    });
-    let sum: u64 = sums.iter().sum();
-    // (The field's own words, taken out.)
-    sum - checksum_words(&image[field..field + 4])
-}
-
-/// The sum of `bytes`' 16-bit words (an odd last byte as a word), at an
-/// even offset in the image.
-pub fn checksum_words(bytes: &[u8]) -> u64 {
-    let (words, rest) = bytes.as_chunks::<2>();
-    words
-        .iter()
-        .map(|&w| u64::from(u16::from_le_bytes(w)))
-        .sum::<u64>()
-        + rest.first().map_or(0, |&b| u64::from(b))
-}
-
-/// [`checksum_sum`]'s sum folded to 16 bits, plus the image's length.
-pub fn checksum_folded(mut sum: u64, len: usize) -> u32 {
-    while sum >> 16 != 0 {
-        sum = (sum & 0xFFFF) + (sum >> 16);
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let sum = sum as u32;
-    sum.wrapping_add(crate::n32(len))
-}
-
-/// The image's DOS header and stub: `/STUB`'s, or link.exe's own
-/// ([`dos_header`]).
-pub fn stub(c: &Config) -> std::borrow::Cow<'_, [u8]> {
-    match &c.stub_image {
-        Some(b) => std::borrow::Cow::Borrowed(b),
-        None => std::borrow::Cow::Owned(dos_header().to_vec()),
-    }
-}
-
-/// The DOS header and stub link.exe writes ("This program cannot be run
-/// in DOS mode."), with e_lfanew zero (it is set once the Rich header's
-/// size is known; the Rich header's checksum covers these bytes so).
-pub fn dos_header() -> [u8; 0x80] {
-    let mut d = [0u8; 0x80];
-    let head: [u16; 14] = [0x5A4D, 0x90, 3, 0, 4, 0, 0xFFFF, 0, 0xB8, 0, 0, 0, 0x40, 0];
-    for (i, v) in head.iter().enumerate() {
-        d[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
-    }
-    const STUB: [u8; 64] = [
-        0x0E, 0x1F, 0xBA, 0x0E, 0x00, 0xB4, 0x09, 0xCD, 0x21, 0xB8, 0x01, 0x4C, 0xCD, 0x21, 0x54,
-        0x68, 0x69, 0x73, 0x20, 0x70, 0x72, 0x6F, 0x67, 0x72, 0x61, 0x6D, 0x20, 0x63, 0x61, 0x6E,
-        0x6E, 0x6F, 0x74, 0x20, 0x62, 0x65, 0x20, 0x72, 0x75, 0x6E, 0x20, 0x69, 0x6E, 0x20, 0x44,
-        0x4F, 0x53, 0x20, 0x6D, 0x6F, 0x64, 0x65, 0x2E, 0x0D, 0x0D, 0x0A, 0x24, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00,
-    ];
-    d[0x40..].copy_from_slice(&STUB);
-    d
-}
-
-/// The image's base: `/BASE`, or the default (0x140000000 for a 64-bit
-/// EXE, 0x180000000 for a 64-bit DLL; 0x400000 and 0x10000000 for 32-bit;
-/// an x64 EXE not large address aware 0x400000, as link.exe's).
-pub fn image_base(c: &Config) -> u64 {
-    if let Some(b) = c.base {
-        return b;
-    }
-    let is64 = c.machine.is_none_or(Machine::is_64);
-    let x64 = c.machine.is_none_or(|m| m == Machine::X64);
-    match (is64, c.dll) {
-        (true, false) if x64 && c.large_address_aware == Some(false) => 0x40_0000,
-        (true, false) => 0x1_4000_0000,
-        (true, true) => 0x1_8000_0000,
-        (false, false) => 0x40_0000,
-        (false, true) => 0x1000_0000,
-    }
-}
-
 /// The image's time stamp: now, or 0 for `/Brepro`.
 pub fn timestamp(c: &Config) -> u32 {
     if c.repro {
@@ -3414,9 +3295,6 @@ pub fn base_relocation_blocks(sites: &[(u32, u16)]) -> Vec<u8> {
     }
     out
 }
-
-/// Each name's first definition, for messages.
-pub type Names = Map<&'static [u8], u32>;
 
 /// What one object adds to the VC feature counts (pre-VC++ 11, C/C++,
 /// `/GS`, `/sdl`, `guardN`), by its `@comp.id` and `@feat.00`.
@@ -3634,17 +3512,16 @@ mod tests {
     /// copy alone (a patch across two copies, in both).
     #[test]
     fn patches_in_order_are_patches() {
-        let patches = Patches(
-            (0..40u32)
-                .map(|k| {
-                    (
-                        k * 7 + 3,
-                        if k % 3 == 0 { 8 } else { 4 },
-                        [u8::try_from(k).unwrap() + 1; 8],
-                    )
-                })
-                .collect(),
-        );
+        let patches: Vec<Patch> = (0..40u32)
+            .map(|k| {
+                (
+                    k * 7 + 3,
+                    if k % 3 == 0 { 8 } else { 4 },
+                    [u8::try_from(k).unwrap() + 1; 8],
+                )
+            })
+            .collect();
+        let patches = PatchList(&patches);
         let section: Vec<u8> = vec![0; 300];
         let pieces = [
             (0, 5),
@@ -3656,12 +3533,12 @@ mod tests {
             (260, 300),
         ];
         for start in [0usize, 5, 30] {
-            let next = std::cell::Cell::new(patches.view().first_after(start));
+            let next = std::cell::Cell::new(patches.first_after(start));
             for &(a, b) in pieces.iter().filter(|p| p.0 >= start) {
                 let mut alone = section[a..b].to_vec();
                 patches.apply(a, &mut alone);
                 let mut in_order = section[a..b].to_vec();
-                patches.view().apply_in_order(&next, a, &mut in_order);
+                patches.apply_in_order(&next, a, &mut in_order);
                 assert_eq!(alone, in_order, "{a}..{b} from {start}");
             }
         }
@@ -3674,28 +3551,11 @@ fn holds(ranges: &[std::ops::Range<usize>], at: usize) -> bool {
     ranges.get(i).is_some_and(|r| r.contains(&at))
 }
 
-/// An input section's relocations as patches ([`Image::relocation_patches`]):
-/// (offset, length, the bytes), by offset, not overlapping.
-#[derive(Clone, Debug, Default)]
-pub struct Patches(Vec<Patch>);
-
-/// A patch: (offset, length, the bytes).
+/// A patch, what a relocation changes: (offset, length, the bytes).
 pub type Patch = (u32, u8, [u8; 8]);
 
-impl Patches {
-    /// The patches, as a list of a section's.
-    pub fn view(&self) -> PatchList<'_> {
-        PatchList(&self.0)
-    }
-
-    /// See [`PatchList::apply`].
-    pub fn apply(&self, from: usize, dst: &mut [u8]) {
-        self.view().apply(from, dst);
-    }
-}
-
-/// A section's patches ([`Patches`], or its run of a list of many
-/// sections').
+/// A section's patches, by offset, not overlapping (its run of a list of
+/// many sections').
 #[derive(Clone, Copy, Debug)]
 pub struct PatchList<'a>(pub &'a [Patch]);
 

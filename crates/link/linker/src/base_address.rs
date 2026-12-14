@@ -14,41 +14,12 @@ const TWO_GB: u64 = 1 << 31;
 /// The end of those link.exe lets an x86 image have that is.
 const X86_LARGE_ADDRESSES: u64 = 3 << 30;
 
-/// The first option the machine rules out (LNK1246), of those link.exe
-/// refuses as soon as it knows the machine: before an input after that
-/// one that can't be opened, and without resolving anything.
-pub(crate) fn refused_option(c: &Config) -> Option<Diagnostic> {
-    let machine = c.target_machine();
-    if c.safe_seh == Some(true) && !machine.is_x86() {
-        return Some(not_for_machine("/SAFESEH", machine));
-    }
-    if !machine.is_arm64() {
-        return None;
-    }
-    // (Windows on ARM64 loads every image anywhere.)
-    if c.fixed == Some(true) {
-        Some(not_for_machine("/FIXED", machine))
-    } else if c.dynamic_base == Some(false) {
-        Some(not_for_machine("/DYNAMICBASE:NO", machine))
-    } else {
-        None
-    }
-}
-
-pub(crate) fn not_for_machine(option: &str, machine: Machine) -> Diagnostic {
-    let machine = crate::config::machine_name(machine.coff());
-    Diagnostic::error(
-        Code::OPTION_NOT_FOR_MACHINE,
-        format!("'{option}' can't be used with {machine}; remove '{option}'"),
-    )
-}
-
 /// The image's base, once the link is resolved: link.exe's messages about
 /// it, the last of them fatal if it can't be the base.
 pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
     let machine = c.target_machine();
     let mut said = Vec::new();
-    let base = crate::write::image_base(c);
+    let base = c.image_base();
     if machine.is_arm64() && base < FOUR_GB {
         said.push(Diagnostic::error(
             Code::IMAGE_BASE_TOO_LOW,
@@ -125,7 +96,7 @@ pub(crate) fn check_extent(c: &Config, size: u32) -> Option<Diagnostic> {
         (_, false) => TWO_GB,
         (false, true) => u64::MAX,
     };
-    let base = crate::write::image_base(c);
+    let base = c.image_base();
     let fits = base
         .checked_add(u64::from(size))
         .is_some_and(|last| last <= end);
@@ -190,9 +161,13 @@ mod tests {
     #[test]
     fn arm64_rules_out_a_fixed_image() {
         let mut c = config(Machine::Arm64, 0x1_4000_0000, None);
-        assert!(refused_option(&c).is_none());
+        assert!(crate::loading::refused_option(&c).is_none());
         c.dynamic_base = Some(false);
-        let said = |c: &Config| refused_option(c).map(|e| e.message).unwrap_or_default();
+        let said = |c: &Config| {
+            crate::loading::refused_option(c)
+                .map(|e| e.message)
+                .unwrap_or_default()
+        };
         assert!(said(&c).starts_with("'/DYNAMICBASE:NO' can't be used with ARM64"));
         c.fixed = Some(true);
         assert!(said(&c).starts_with("'/FIXED' can't be used with ARM64"));

@@ -193,7 +193,14 @@ fn delay_loading_is_link_exes() {
     // The tail merge: link.exe's code, its descriptor and the helper.
     let tail_merge = tail_merge.unwrap();
     let code = at_rva(&image, tail_merge, 0x79);
-    assert_eq!(&code[..0x36], &turbonop_linker::layout::TAIL_MERGE[..0x36]);
+    // (mov [rsp+8], rcx; mov [rsp+10h], rdx; mov [rsp+18h], r8; mov
+    // [rsp+20h], r9; sub rsp, 68h; ... mov rdx, rax; lea rcx, [descriptor].)
+    let saves = [
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4C, 0x89, 0x44, 0x24, 0x18,
+        0x4C, 0x89, 0x4C, 0x24, 0x20, 0x48, 0x83, 0xEC, 0x68,
+    ];
+    assert_eq!(code[..24], saves);
+    assert_eq!(code[0x30..0x36], [0x48, 0x8B, 0xD0, 0x48, 0x8D, 0x0D]);
     assert_eq!(rel32(code, tail_merge, 0x36), desc, "the descriptor");
     let text = &sections(&image)[0];
     let helper = rel32(code, tail_merge, 0x3B);

@@ -11,7 +11,9 @@
 //! chunk the linker makes, by its group and ordinal there. Not by file or
 //! section index, which an edit renumbers.
 
+use crate::identity::{Id, stable_id};
 use crate::ilk::Side;
+use crate::resolve::member_ordinals;
 use std::path::Path;
 
 use turbonop_hash::Map;
@@ -221,10 +223,6 @@ impl Places {
         None
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// Place `i`'s identity.
     fn id_at(&self, i: usize) -> Id {
         match &self.0 {
@@ -327,10 +325,6 @@ impl Places {
 
     pub fn get(&self, id: &Id) -> Option<Place> {
         self.index_of(*id).map(|i| self.entry(i).1)
-    }
-
-    pub fn contains_key(&self, id: &Id) -> bool {
-        self.index_of(*id).is_some()
     }
 
     /// Removes `id`'s place, if it has one (a read one's: in the overlay).
@@ -600,16 +594,6 @@ fn layouts_of(name: &str, object: &crate::object::Object, values: bool) -> (Id, 
     (stable_id(&[&rest]), sections)
 }
 
-/// Whether a section named `name` refers to each function through its stub
-/// in the incremental layout, as code and data do (a driver's discardable
-/// data too): a patch that moves a function rewrites its stub alone. Unwind
-/// data and DWARF are about the function itself, in its own object.
-pub fn refers_through_stubs(name: &[u8]) -> bool {
-    ![&b".pdata"[..], b".xdata", b".debug"]
-        .iter()
-        .any(|own| name.starts_with(own))
-}
-
 /// Whether a section named `name` (characteristics `characteristics`) is
 /// plain code or data, or debug information: not a piece of a table the
 /// image reads whole (initializers, TLS, the imports...), which a patch
@@ -788,22 +772,6 @@ pub fn key_of(name: &str, library: Option<u32>, ordinal: Option<u32>) -> Id {
     let library = library.unwrap_or(u32::MAX).to_le_bytes();
     let member = ordinal.map_or(u64::MAX, u64::from).to_le_bytes();
     stable_id(&[name.as_bytes(), &library, &member])
-}
-
-/// Each member of `archive` (by its header's offset): its place among its
-/// members of its name, in the archive's order (see
-/// [`crate::resolve::File::member_ordinal`]).
-pub fn member_ordinals(archive: &turbonop_archive::Archive<'_>) -> Map<u64, u32> {
-    let mut seen: Map<std::borrow::Cow<'_, [u8]>, u32> = Map::default();
-    archive
-        .files()
-        .map(|m| {
-            let n = seen.entry(m.name).or_insert(0);
-            let ordinal = *n;
-            *n += 1;
-            (m.header_offset, ordinal)
-        })
-        .collect()
 }
 
 /// A library's layout: what decides which members a link takes, and in
@@ -1056,31 +1024,9 @@ impl PartialEq for Stubs {
 impl Eq for Stubs {}
 
 impl Stubs {
-    /// The stubs of `map`, encoded (in names' order: the same state, the
-    /// same bytes).
-    pub fn from_map(map: Map<Vec<u8>, u32>) -> Stubs {
-        let mut list: Vec<(&Vec<u8>, &u32)> = map.iter().collect();
-        list.sort_unstable();
-        let mut raw = Vec::new();
-        for (name, n) in &list {
-            raw.extend_from_slice(&crate::n32(name.len()).to_le_bytes());
-            raw.extend_from_slice(name);
-            raw.extend_from_slice(&n.to_le_bytes());
-        }
-        let count = crate::n32(list.len());
-        let lock = std::sync::OnceLock::new();
-        let _ = lock.set(map);
-        Stubs {
-            count,
-            raw,
-            map: lock,
-            unread: false,
-        }
-    }
-
-    /// The stubs of `entries` (each name's stub), encoded as
-    /// [`Stubs::from_map`] encodes them: sorted on every core, and no map
-    /// made (decoded if asked for). A full link's, of a million stubs.
+    /// The stubs of `entries` (each name's stub), encoded (in
+    /// names' order: the same state, the same bytes). Sorted on every core,
+    /// and no map made (decoded if asked for): a full link's, of a million stubs.
     pub fn from_entries(mut entries: Vec<(&[u8], u32)>) -> Stubs {
         turbonop_par::sort_by(&mut entries, std::cmp::Ord::cmp);
         let mut raw = Vec::with_capacity(entries.iter().map(|e| 8 + e.0.len()).sum());
@@ -1117,16 +1063,7 @@ impl Stubs {
     pub fn len(&self) -> usize {
         self.count as usize
     }
-
-    /// Whether there are none.
-    pub fn is_empty(&self) -> bool {
-        self.count == 0
-    }
 }
-
-/// A contribution's identity (see the module's description): a stable
-/// 128-bit hash of what names it; 0 for none.
-pub type Id = u128;
 
 /// [`stable_id`]'s like, of many megabytes (a precompiled header's
 /// records): each megabyte's on its own core, then theirs (another hash
@@ -1141,37 +1078,6 @@ pub fn stable_id_parallel(parts: &[&[u8]]) -> Id {
         .flat_map(|p| (p.len() as u64).to_le_bytes())
         .collect();
     stable_id(&[&joined, &lens])
-}
-
-/// A stable hash of `parts` (the same in every process, unlike
-/// `turbonop_hash`'s, which is seeded for each): two lanes of
-/// multiply-and-rotate over each part's length and bytes. (Each lane by
-/// its own rotation: a word's top bits' change is otherwise the same in
-/// both, and one change of the next word undoes it.)
-pub fn stable_id(parts: &[&[u8]]) -> Id {
-    const K: [(u64, u32); 2] = [(0x9E37_79B9_7F4A_7C15, 29), (0xC2B2_AE3D_27D4_EB4F, 37)];
-    let mut h = [0x243F_6A88_85A3_08D3u64, 0x1319_8A2E_0370_7344u64];
-    let mut mix = |w: u64| {
-        for (lane, (k, by)) in h.iter_mut().zip(K) {
-            *lane = (*lane ^ w).wrapping_mul(k).rotate_left(by);
-        }
-    };
-    for part in parts {
-        mix(part.len() as u64);
-        let (words, tail) = part.as_chunks::<8>();
-        for w in words {
-            mix(u64::from_le_bytes(*w));
-        }
-        let mut last = [0u8; 8];
-        last[..tail.len()].copy_from_slice(tail);
-        mix(u64::from_le_bytes(last));
-    }
-    let fold = |x: u64| {
-        let x = (x ^ (x >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-        x ^ (x >> 33)
-    };
-    let id = (u128::from(fold(h[0])) << 64) | u128::from(fold(h[1]));
-    id.max(1)
 }
 
 /// The name `file`'s sections' identities are by: its own, but for a
@@ -2681,7 +2587,7 @@ pub struct SymbolTable {
 /// A global's place (see [`SymbolTable`]): where it is, and its stub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SymbolPlace {
-    pub target: crate::write::Target,
+    pub target: crate::layout::Target,
     pub stub: Option<u32>,
 }
 
@@ -2695,7 +2601,7 @@ pub fn save_syms(
     stubs: Option<u32>,
     globals: &[(&[u8], SymbolPlace)],
 ) -> std::io::Result<()> {
-    use crate::write::Target;
+    use crate::layout::Target;
     let mut entries: Vec<(Id, u64, u8, u32)> = turbonop_par::map(globals, 4096, |(name, p)| {
         let (value, kind) = match p.target {
             Target::None => (0, 0),
@@ -2898,12 +2804,7 @@ impl References {
     /// its name is first referred to: a first reference moved can reorder
     /// them, and the imports with them; one after another's moves none.
     /// Names it newly refers to are the caller's to find in the image.)
-    pub fn may_refer_to(&self, i: usize, names: &[Id]) -> bool {
-        self.may_refer_to_if(i, names)
-            .is_some_and(|(alone, imports)| alone.is_empty() && imports.is_empty())
-    }
-
-    /// [`References::may_refer_to`], or with names it newly refers to whose
+    /// If so, what it needs besides: the names it newly refers to whose
     /// member an earlier object's reference to another of its names pulls
     /// in: those returned, each to be listed by one library only (else a
     /// library searched first would give the name a member the image
@@ -3356,7 +3257,7 @@ impl SymbolTable {
 
     /// The place of the global named `name`, if the last image had it.
     pub fn place(&self, name: &[u8]) -> Option<SymbolPlace> {
-        use crate::write::Target;
+        use crate::layout::Target;
         let i = self.index_of(name)?;
         let e = &self.map[SYMS_HEAD + SYMS_ENTRY * i..SYMS_HEAD + SYMS_ENTRY * (i + 1)];
         let value = u64::from_le_bytes(e[16..24].try_into().expect("8"));
@@ -3884,14 +3785,6 @@ impl GsiModules {
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         out
     }
-
-    pub fn len(&self) -> usize {
-        self.keys().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 /// The records kept once of a [`GsiState`]: its base's, read where they
@@ -4256,11 +4149,6 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
         }
     }
     Some(g)
-}
-
-/// Writes `s` to `side`.
-pub fn save(side: &Side, s: &State) -> std::io::Result<()> {
-    side.write(&encode(s))
 }
 
 /// Reads the state in `side`; `None` if there is none, or it isn't one
@@ -4893,7 +4781,7 @@ mod tests {
                 room: 0xC,
             },
         )]);
-        s.stubs = Stubs::from_map([(b"f".to_vec(), 0)].into_iter().collect());
+        s.stubs = Stubs::from_entries(vec![(b"f", 0)]);
         s.objects = vec![(1, 2), (3, 4)];
         s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
         s.shapes = vec![(1, 15), (3, 16)];
@@ -4927,7 +4815,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("turbonop-ilk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("p.ilk");
-        save(&crate::ilk::write_side(&p), &s).unwrap();
+        crate::ilk::write_side(&p).write(&encode(&s)).unwrap();
         assert_eq!(load(&crate::ilk::read_side(&p)), Some(s));
         // Another linker's file, or a damaged one, isn't a state.
         std::fs::write(&p, b"Microsoft C/C++ MSF 7.00").unwrap();
@@ -5108,12 +4996,8 @@ mod tests {
         }];
         s.image = Some([4, 3, 2, 1]);
         s.kept = vec![(1, vec![1, 0]), (3, vec![1])];
-        s.stubs = Stubs::from_map(
-            [(b"f".to_vec(), 3), (b"g".to_vec(), 7)]
-                .into_iter()
-                .collect(),
-        );
-        save(&crate::ilk::write_side(&p), &s).unwrap();
+        s.stubs = Stubs::from_entries(vec![(b"g", 7), (b"f", 3)]);
+        crate::ilk::write_side(&p).write(&encode(&s)).unwrap();
         // (A patch's load: all but the stubs, which it doesn't read.)
         let (patch, patch_offsets) = load_for_patch(&crate::ilk::read_side(&p)).unwrap();
         assert!(patch.stubs.unread && patch.stubs.raw.is_empty());
@@ -5351,6 +5235,9 @@ mod tests {
                 member(20, vec![1, 2]),
             ],
         };
+        let the_same = |refs: &References, i: usize, names: &[Id]| {
+            refs.may_refer_to_if(i, names) == Some((vec![], vec![]))
+        };
         save_references(&crate::ilk::write_side(&path), &refs).unwrap();
         assert_eq!(
             load_references(&crate::ilk::read_side(&path), 77),
@@ -5388,14 +5275,14 @@ mod tests {
         // (Dropping or adding 3 or 4, no member's: the same members. Dropping
         // 2, though object 6 refers to it too, or 1, or adding a member's
         // name: members perhaps in another order.)
-        assert!(refs.may_refer_to(0, &[1, 2]));
-        assert!(refs.may_refer_to(0, &[1, 2, 3, 4]));
-        assert!(!refs.may_refer_to(0, &[1]));
-        assert!(!refs.may_refer_to(0, &[2, 3]));
+        assert!(the_same(&refs, 0, &[1, 2]));
+        assert!(the_same(&refs, 0, &[1, 2, 3, 4]));
+        assert!(!the_same(&refs, 0, &[1]));
+        assert!(!the_same(&refs, 0, &[2, 3]));
         // (Object 6 comes after 5, which refers to 1 and 2: its references
         // to them move no member.)
-        assert!(refs.may_refer_to(1, &[]));
-        assert!(refs.may_refer_to(1, &[1, 2]));
+        assert!(the_same(&refs, 1, &[]));
+        assert!(the_same(&refs, 1, &[1, 2]));
         // Another member (order 21) defines 1 and 7: object 6 refers anew to 7,
         // the member already pulled in by object 5's reference to 1; but
         // object 5 can't (nothing before it pulls the member in), nor can
@@ -5407,7 +5294,7 @@ mod tests {
             with_member.may_refer_to_if(1, &[2, 7]),
             Some((vec![7], vec![]))
         );
-        assert!(!with_member.may_refer_to(1, &[2, 7]));
+        assert!(!the_same(&with_member, 1, &[2, 7]));
         assert_eq!(with_member.may_refer_to_if(0, &[1, 2, 3, 7]), None);
         // (8, which no object defines, is an import's, if the image has it:
         // the caller's to check.)
@@ -5443,7 +5330,7 @@ mod tests {
     /// rewritten in place.
     #[test]
     fn a_symbol_table_takes_added_and_moved_globals() {
-        use crate::write::Target;
+        use crate::layout::Target;
         let dir = side_dir("syms");
         let path = dir.join("p.syms");
         let place = |rva, stub| SymbolPlace {

@@ -343,7 +343,7 @@ mod tests {
             directives.apply(&mut c, &args::directives(text), &mut said);
         }
         assert!(said.is_empty());
-        assert_eq!(crate::link::output_path(&c), Some("d/z.dll".into()));
+        assert_eq!(crate::output_paths::output_path(&c), Some("d/z.dll".into()));
         assert_eq!(c.pdb, Some("a.pdb".into()));
         // (And the import library, but one /IMPLIB names.)
         for (inferred, implib) in [(true, None), (false, Some("a.lib".into()))] {

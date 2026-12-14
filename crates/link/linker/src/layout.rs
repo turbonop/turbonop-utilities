@@ -4,7 +4,7 @@
 //! `$` suffixes sorted, `/MERGE`s applied, as `link.exe` orders them), and
 //! every section's address.
 
-use turbonop_coff_object::import_object::{ImportObject, ImportType};
+use turbonop_coff_object::import_object::ImportType;
 use turbonop_hash::Map;
 
 use crate::config::{Config, SectionAlign};
@@ -203,7 +203,7 @@ pub enum ChunkKind {
     /// A delay-loaded import's `__imp_load_x`: `lea rax, [__imp_x]`, then a
     /// jump to its DLL's tail merge (the import's file).
     DelayThunk(u32),
-    /// One of `/GUARD`'s tables (as `guard::Symbol::Table` numbers them).
+    /// One of `/GUARD`'s tables (as `crate::resolve::GuardSymbol::Table` numbers them).
     GuardTable(u8),
 }
 
@@ -351,7 +351,7 @@ pub struct Layout {
     /// anything): how many.
     pub header_room: u32,
     /// The incremental layout's room at the end of each section of plain
-    /// code and data, in percent of its size (see [`Layout::tail_of`]).
+    /// code and data, in percent of its size (see [`tail_of`]).
     pub tail_room: u32,
     /// A relink's pins (see [`Layout::pin`]), if it is one.
     pub pins: Option<Pins>,
@@ -2614,7 +2614,7 @@ pub fn layout(
     } else {
         Vec::new()
     };
-    let key = crate::rich::key(&crate::write::stub(config), &rich_entries);
+    let key = crate::rich::key(&crate::dos_stub::stub(config), &rich_entries);
     let header_sections = sections.len() + usize::from(!config.fixed());
     let page_crossers = page_crossers(r, &chunks);
     let mut l = Layout {
@@ -2677,7 +2677,7 @@ pub fn layout(
         exports,
         resources,
         rich: (rich_entries, key, 0),
-        stub_size: crate::n32(crate::write::stub(config).len()),
+        stub_size: crate::n32(crate::dos_stub::stub(config).len()),
         codeview_name: Vec::new(),
     };
     note("sections");
@@ -3011,11 +3011,6 @@ impl Room {
             self.0.resize(c as usize + 1, Room::NONE);
         }
         self.0[c as usize] = r;
-    }
-
-    /// Whether no chunk can have room.
-    pub fn is_empty(&self) -> bool {
-        !self.0.iter().any(|&r| r != Room::NONE)
     }
 }
 
@@ -3979,16 +3974,6 @@ impl Layout {
             .find(|s| rva >= s.rva && rva < s.rva + s.raw_size)?;
         Some(s.file_offset + (rva - s.rva))
     }
-
-    /// The import object's thunk's address, or its IAT entry's.
-    pub fn import_address(&self, f: u32) -> Option<u32> {
-        let &(d, k) = self.import_slots.get(&f)?;
-        let iat = self
-            .chunks
-            .iter()
-            .find(|c| c.kind == ChunkKind::ImportAddresses(d))?;
-        Some(iat.rva + self.pointer * k)
-    }
 }
 
 /// Whether an object is SafeSEH-compatible, as link.exe judges it: its
@@ -4194,11 +4179,6 @@ fn module_file_name(file: &crate::resolve::File) -> Vec<u16> {
     stem.encode_utf16().collect()
 }
 
-/// The name an import object is imported by, for its hint/name entry.
-pub fn import_name(import: &ImportObject<'static>) -> Option<&'static [u8]> {
-    import.import_name()
-}
-
 /// The section (file, section) that .pdata section `s` of file `f` is the
 /// unwind entry of: what its first relocation (the function's start) refers to.
 fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
@@ -4268,4 +4248,26 @@ pub fn debug_data(ty: u32) -> ChunkKind {
         20 => ChunkKind::ExDllCharacteristics,
         _ => ChunkKind::Repro,
     }
+}
+
+/// Where a symbol is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// At this address (relative to the image base).
+    Rva(u32),
+    /// An absolute value.
+    Absolute(u64),
+    /// Nowhere (an undefined symbol under `/FORCE:UNRESOLVED`, a section
+    /// not in the image).
+    None,
+}
+
+/// Whether a section named `name` refers to each function through its stub
+/// in the incremental layout, as code and data do (a driver's discardable
+/// data too): a patch that moves a function rewrites its stub alone. Unwind
+/// data and DWARF are about the function itself, in its own object.
+pub fn refers_through_stubs(name: &[u8]) -> bool {
+    ![&b".pdata"[..], b".xdata", b".debug"]
+        .iter()
+        .any(|own| name.starts_with(own))
 }

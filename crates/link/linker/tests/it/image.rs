@@ -1274,7 +1274,8 @@ fn a_driver_is_link_exes() {
     let d = c.driver.unwrap();
     assert!(d.wdm && d.up_only);
     assert_eq!(
-        link::output_path(&parsed("/DRIVER x.obj").0).map(|p| p.display().to_string()),
+        turbonop_linker::output_paths::output_path(&parsed("/DRIVER x.obj").0)
+            .map(|p| p.display().to_string()),
         Some("x.sys".to_owned())
     );
 }

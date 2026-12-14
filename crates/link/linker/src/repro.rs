@@ -8,43 +8,12 @@
 //! writes, measured, is described in `docs/link-exe/repro.md`.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::paths::full_path;
+use crate::reads::{Read, Reads, key};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::args::Arg;
 use crate::config::Config;
-
-/// A file the link read, as a repro case needs to know it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Read {
-    /// One of the command line's inputs (an object, a library, a `.res`),
-    /// where it was opened: as named, or found in a library directory.
-    Input {
-        /// Its path, as opened.
-        path: PathBuf,
-    },
-    /// The library a `/WHOLEARCHIVE:given` names that no input is (added
-    /// after the inputs).
-    WholeArchive {
-        /// As the option names it.
-        given: String,
-        /// Where it was found.
-        path: PathBuf,
-    },
-    /// A default library (`/DEFAULTLIB:given`, or an object's directive),
-    /// found where libraries are searched for.
-    DefaultLib {
-        /// As named.
-        given: String,
-        /// Where it was found.
-        path: PathBuf,
-    },
-    /// A type server (a `/Zi` object's PDB), where it was found.
-    TypeServer {
-        /// Its path, as opened.
-        path: PathBuf,
-    },
-}
 
 impl Read {
     fn path(&self) -> &Path {
@@ -55,100 +24,6 @@ impl Read {
             | Read::TypeServer { path } => path,
         }
     }
-}
-
-/// The files a link read, in order, noted as it reads them (shared by the
-/// link's threads; a configuration's clones note into the same list).
-#[derive(Clone, Debug, Default)]
-pub struct Reads(Arc<Mutex<Vec<Read>>>);
-
-impl Reads {
-    /// Notes `read`.
-    pub fn note(&self, read: Read) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(read);
-    }
-
-    /// What was noted, in order.
-    pub fn all(&self) -> Vec<Read> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-/// How type servers are looked for: `/PDBMAP`'s maps, and where to note
-/// those read (a repro case's).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ServerLookup<'a> {
-    /// `/PDBMAP:from=to`s.
-    pub maps: &'a [(String, PathBuf)],
-    /// Where to note each type server read, if anywhere.
-    pub reads: Option<&'a Reads>,
-    /// The PDB the link writes: a type server may be beside it.
-    pub pdb: Option<&'a Path>,
-}
-
-impl ServerLookup<'_> {
-    /// Where to read a type server that would be at `path`: the `to` of
-    /// the first `/PDBMAP` whose `from` is `path` (as named or made full;
-    /// letters' case and `/` or `\` aside), else `path`.
-    pub fn mapped(&self, path: PathBuf) -> PathBuf {
-        if self.maps.is_empty() {
-            return path;
-        }
-        let named = key(&path.to_string_lossy());
-        let full = key(&full_path(&path));
-        self.maps
-            .iter()
-            .find(|(from, _)| {
-                let from = key(from);
-                from == named || from == full
-            })
-            .map_or(path, |(_, to)| to.clone())
-    }
-}
-
-/// A path's text compared as Windows compares names: lower case, `\`.
-fn key(path: &str) -> String {
-    path.replace('/', "\\").to_lowercase()
-}
-
-/// `path` made full as link.exe makes it (`GetFullPathNameW`: `.` and `..`
-/// resolved, separators made `\`, repeated ones folded).
-#[cfg(windows)]
-fn full_path(path: &Path) -> String {
-    std::path::absolute(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// `path` made full as link.exe would (elsewhere than Windows: `\` and
-/// `/` both separators, `.` and `..` resolved by their names alone).
-#[cfg(not(windows))]
-fn full_path(path: &Path) -> String {
-    let given = path.to_string_lossy().replace('\\', "/");
-    let whole = if given.starts_with('/') {
-        given
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_default();
-        format!("{}/{given}", cwd.to_string_lossy())
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in whole.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    format!("/{}", parts.join("/"))
 }
 
 /// The file name at the end of `path`, after its last `\` or `/` (a
@@ -448,7 +323,7 @@ fn cannot_open(dir: &Path) -> Diagnostic {
         Code::CANNOT_OPEN_REPRO_DIRECTORY,
         format!(
             "LINK_REPRO names what can't be opened: '{}'",
-            full_path(&dir.join("link.rsp"))
+            full_path(dir.join("link.rsp"))
         ),
     )
 }
@@ -604,8 +479,7 @@ fn guid() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let id =
-        crate::incremental::stable_id(&[&now.to_le_bytes(), &std::process::id().to_le_bytes()]);
+    let id = crate::identity::stable_id(&[&now.to_le_bytes(), &std::process::id().to_le_bytes()]);
     let h = format!("{id:032X}");
     format!(
         "{{{}-{}-{}-{}-{}}}",
@@ -663,7 +537,7 @@ mod tests {
     #[test]
     fn a_pdbmap_sends_a_server_to_its_copy() {
         let maps = [(r"c:\x\VC140.pdb".to_owned(), PathBuf::from(r".\vc140.pdb"))];
-        let l = ServerLookup {
+        let l = crate::reads::ServerLookup {
             maps: &maps,
             reads: None,
             pdb: None,

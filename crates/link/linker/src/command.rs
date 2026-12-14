@@ -169,7 +169,8 @@ fn said_of_options(
             failed.get_or_insert(d.exit_code());
         } else if config.makes_an_error_of(&d) {
             // (`/WX`: the link goes no further.)
-            let stopped = link::warning_as_error(link::output_path(config).as_deref());
+            let stopped =
+                link::warning_as_error(crate::output_paths::output_path(config).as_deref());
             (host.say)(&stopped.line());
             return Some(d.exit_code());
         }

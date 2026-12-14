@@ -1,7 +1,7 @@
 //! Why a relocation can't be applied, as link.exe says it.
 
 use crate::diagnostic::Code;
-use crate::write::Target;
+use crate::layout::Target;
 use turbonop_coff::Machine;
 use turbonop_coff::relocation::{Types, amd64};
 

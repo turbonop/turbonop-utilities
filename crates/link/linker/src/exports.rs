@@ -1061,14 +1061,11 @@ impl Directory {
 }
 
 /// What the image's export directory needs: the directory, each
-/// export's forwarder string (if it is one) and global (if not), and the
-/// DLL's name.
+/// export's global, and the DLL's name.
 #[derive(Clone, Debug)]
 pub struct ExportTable {
     /// The directory.
     pub directory: Directory,
-    /// Per export: its forwarder.
-    pub forwarders: Vec<Option<String>>,
     /// Per export: its global (`u32::MAX` for a forwarder).
     pub targets: Vec<u32>,
     /// The DLL's name.

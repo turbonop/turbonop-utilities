@@ -49,6 +49,7 @@ use turbonop_hash::{Map, Set};
 use crate::config::{Config, Entry, NoDefaultLib, OptionProblem};
 use crate::diagnostic::{Code, Diagnostic, member_name, shown_name};
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
+use crate::paths::{InputKind, identify};
 
 /// A loaded file: an object (from the command line or a library) or an
 /// import object.
@@ -237,7 +238,7 @@ pub enum Synthetic {
     /// `__volatile_metadata`: the volatile metadata link.exe adds (x64).
     VolatileMetadata,
     /// One of `/GUARD:CF`'s tables, counts, or its flags.
-    Guard(crate::guard::Symbol),
+    Guard(GuardSymbol),
     /// x86's `___safe_se_handler_table`: the SafeSEH handlers' table
     /// (`.rdata$sxdata`), 0 without one.
     SafeSehTable,
@@ -567,38 +568,6 @@ pub(crate) fn find_input(path: &str, lib_paths: &[PathBuf], lib_env: &[PathBuf])
         .unwrap_or(named)
 }
 
-/// What a file holds, by its first bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InputKind {
-    /// A COFF object (or `/bigobj`).
-    Object,
-    /// An LTCG (`/GL`) object.
-    Ltcg,
-    /// A short import object.
-    Import,
-    /// A library.
-    Library,
-    /// A compiled resource file (`.res`).
-    Resources,
-    /// Something else.
-    Unknown,
-}
-
-/// What `data` is.
-pub fn identify(data: &[u8]) -> InputKind {
-    if Archive::is_archive(data) {
-        InputKind::Library
-    } else if ImportObject::is_import_object(data) {
-        InputKind::Import
-    } else if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
-        InputKind::Ltcg
-    } else if data.len() >= 32 && data[..8] == [0, 0, 0, 0, 0x20, 0, 0, 0] {
-        InputKind::Resources
-    } else {
-        InputKind::Object
-    }
-}
-
 /// Whether a file may join a `/KERNEL` image without a word: `@feat.00`
 /// doesn't say it was compiled without `/kernel` (an object of no compiler
 /// that knows the option says nothing).
@@ -644,8 +613,8 @@ struct Linker {
     next_library_order: u32,
     /// The default libraries that couldn't be opened.
     unopened: Vec<Unopened>,
-    /// Each `/WHOLEARCHIVE:lib`'s library, once an input is it (see
-    /// [`Loader::whole`]): its index in `libraries`.
+    /// Each `/WHOLEARCHIVE:lib`'s library, once an input is it:
+    /// its index in `libraries`.
     whole_taken: Vec<Option<usize>>,
     /// `/DEFAULTLIB`s seen so far (lower case), so that each is added once.
     default_libs_seen: Set<String>,
@@ -866,7 +835,7 @@ impl Linker {
                 let l = &mut self.libraries[lib as usize];
                 let archive = &l.archive;
                 l.ordinals
-                    .get_or_insert_with(|| crate::incremental::member_ordinals(archive))
+                    .get_or_insert_with(|| crate::resolve::member_ordinals(archive))
                     .get(&member)
                     .copied()
                     .unwrap_or(0)
@@ -2135,7 +2104,7 @@ impl Linker {
                     let library = &mut self.libraries[lib];
                     if let (Some(given), Some(reads)) = (library.unread.take(), &self.config.reads)
                     {
-                        reads.note(crate::repro::Read::DefaultLib {
+                        reads.note(crate::reads::Read::DefaultLib {
                             given,
                             path: library.path.clone(),
                         });
@@ -3119,7 +3088,7 @@ pub fn resolve_with(
         .iter()
         .find(|r| !matches!(r, Ok((_, Input::Library(_) | Input::Resources(_)))));
     if matches!(first_object, Some(Ok(_)))
-        && let Some(refused) = crate::base_address::refused_option(&l.config)
+        && let Some(refused) = crate::loading::refused_option(&l.config)
     {
         errors.append(&mut l.errors);
         errors.push(refused);
@@ -3161,7 +3130,7 @@ pub fn resolve_with(
         let r = r.map(|(opened, input)| {
             let found = opened.display().to_string();
             if let Some(reads) = &l.config.reads {
-                reads.note(crate::repro::Read::Input { path: opened });
+                reads.note(crate::reads::Read::Input { path: opened });
             }
             (found, input)
         });
@@ -3207,7 +3176,7 @@ pub fn resolve_with(
         match l.find_library(&w) {
             Some(p) => {
                 if let Some(reads) = &l.config.reads {
-                    reads.note(crate::repro::Read::WholeArchive {
+                    reads.note(crate::reads::Read::WholeArchive {
                         given: w.clone(),
                         path: p.clone(),
                     });
@@ -3324,9 +3293,8 @@ pub fn resolve_with(
         {
             // (With /GUARD's kinds, the flags, and the tables the layout
             // builds.)
-            let guard = crate::guard::Symbol::of(name).filter(|symbol| {
-                l.config.guard_tables()
-                    || (l.config.guarded() && *symbol == crate::guard::Symbol::Flags)
+            let guard = GuardSymbol::of(name).filter(|symbol| {
+                l.config.guard_tables() || (l.config.guarded() && *symbol == GuardSymbol::Flags)
             });
             l.globals[g as usize].def =
                 Def::Synthetic(guard.map_or(Synthetic::Zero, Synthetic::Guard));
@@ -3337,7 +3305,7 @@ pub fn resolve_with(
     if !l.config.guarded()
         && let Some(g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
-        && crate::guard::instrumented(&l.config, &l.files)
+        && crate::resolve::instrumented(&l.config, &l.files)
     {
         l.globals[g as usize].def = Def::Synthetic(Synthetic::Instrumented);
     }
@@ -3518,7 +3486,7 @@ pub fn resolve_with(
         Def,
         Directive,
     }
-    let output = crate::link::output_path(&l.config);
+    let output = crate::output_paths::output_path(&l.config);
     // (The .def file as given, as link.exe names it.)
     let def_name = l.config.def.as_ref().map(|d| d.display().to_string());
     // (The .def file's and the options' exports said first, one line for
@@ -3859,7 +3827,7 @@ pub fn resolve_with(
     // /FORCE:UNRESOLVED).
     // (The link's own summaries are about its output, as link.exe names
     // them: `a.exe : fatal error LNK1120: 2 undefined symbols`.)
-    let output = crate::link::output_path(&l.config).map(|p| p.display().to_string());
+    let output = crate::output_paths::output_path(&l.config).map(|p| p.display().to_string());
     // (As the command line names it: `out\x.exe`, its directory too.)
     let about_output = |mut e: Diagnostic| {
         e.source.clone_from(&output);
@@ -4262,4 +4230,61 @@ fn precompiled_not_linked(l: &Linker, name: &[u8]) -> Diagnostic {
         Some(f) => e.about(&f.name),
         None => e,
     }
+}
+
+/// What the `__guard_*` symbols link.exe defines are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardSymbol {
+    /// A table's address (0 functions, 1 imports, 2 long jumps, 3 EH
+    /// continuations; 0 if it is empty).
+    Table(u8),
+    /// A table's count of entries.
+    Count(u8),
+    /// `__guard_flags`.
+    Flags,
+}
+
+impl GuardSymbol {
+    /// The symbol a name is, with `/GUARD`'s tables.
+    pub fn of(name: &[u8]) -> Option<GuardSymbol> {
+        Some(match name {
+            b"__guard_fids_table" => GuardSymbol::Table(0),
+            b"__guard_fids_count" => GuardSymbol::Count(0),
+            b"__guard_iat_table" => GuardSymbol::Table(1),
+            b"__guard_iat_count" => GuardSymbol::Count(1),
+            b"__guard_longjmp_table" => GuardSymbol::Table(2),
+            b"__guard_longjmp_count" => GuardSymbol::Count(2),
+            b"__guard_eh_cont_table" => GuardSymbol::Table(3),
+            b"__guard_eh_cont_count" => GuardSymbol::Count(3),
+            b"__guard_flags" => GuardSymbol::Flags,
+            _ => return None,
+        })
+    }
+}
+
+/// Whether the image is "instrumented": an object was compiled with
+/// `/guard:cf`, or the image has exports (link.exe's own object of them,
+/// the `.exp`, says it was).
+pub fn instrumented(config: &crate::config::Config, files: &[crate::resolve::File]) -> bool {
+    !config.exports.is_empty()
+        || config.def.is_some()
+        || files
+            .iter()
+            .any(|f| matches!(&f.kind, FileKind::Object { object, .. } if object.is_guarded()))
+}
+
+/// Each member of `archive` (by its header's offset): its place among its
+/// members of its name, in the archive's order (see
+/// [`crate::resolve::File::member_ordinal`]).
+pub fn member_ordinals(archive: &turbonop_archive::Archive<'_>) -> Map<u64, u32> {
+    let mut seen: Map<std::borrow::Cow<'_, [u8]>, u32> = Map::default();
+    archive
+        .files()
+        .map(|m| {
+            let n = seen.entry(m.name).or_insert(0);
+            let ordinal = *n;
+            *n += 1;
+            (m.header_offset, ordinal)
+        })
+        .collect()
 }

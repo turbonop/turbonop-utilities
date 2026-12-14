@@ -73,8 +73,8 @@ impl Warm {
                             std::hint::black_box(sum);
                         }
                         Ok(Job::Header(section)) => {
-                            let recs = crate::pdb::type_records(section);
-                            let Some(sig) = crate::pdb::header_signature(&recs) else {
+                            let recs = crate::type_records::type_records(section);
+                            let Some(sig) = crate::type_records::header_signature(&recs) else {
                                 continue;
                             };
                             if let Ok(h) = turbonop_pdb_write::merge::hash_records(

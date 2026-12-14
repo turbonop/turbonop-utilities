@@ -344,3 +344,18 @@ pub fn publics_of(path: &Path) -> Vec<(String, u16, u32, u32)> {
     out.sort_unstable();
     out
 }
+
+/// The checksum of `image`, whose own is at `at`: its 16-bit words' sum, the
+/// carries added back in, and its length.
+pub fn checksum(image: &[u8], at: usize) -> u32 {
+    let words = image.chunks(2).enumerate().map(|(i, word)| {
+        let own = (at..at + 4).contains(&(2 * i));
+        let word = u32::from(word[0]) | u32::from(*word.get(1).unwrap_or(&0)) << 8;
+        if own { 0 } else { word }
+    });
+    let folded = words.fold(0, |sum, word| {
+        let sum: u32 = sum + word;
+        (sum & 0xFFFF) + (sum >> 16)
+    });
+    folded + n32(image.len())
+}

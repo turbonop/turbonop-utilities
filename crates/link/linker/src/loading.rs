@@ -6,7 +6,7 @@
 use crate::diagnostic::{Code, Diagnostic};
 use std::path::Path;
 
-use crate::config::{Config, Subsystem};
+use crate::config::{Config, Machine, Subsystem};
 
 /// What link.exe says of `c`'s options for the image at `out`, the last of it
 /// fatal if two can't be combined. An option that has no effect is taken back.
@@ -88,7 +88,7 @@ fn refused_by_machine(c: &Config) -> Option<Diagnostic> {
     } else {
         return None;
     };
-    Some(crate::base_address::not_for_machine(refused, machine))
+    Some(crate::loading::not_for_machine(refused, machine))
 }
 
 /// The first option given that another rules out, and that other, in the
@@ -169,6 +169,35 @@ fn rules_out_small_addresses(c: &Config) -> Option<&'static str> {
     } else {
         machine.is_arm64().then_some("/ARM64")
     }
+}
+
+/// The first option the machine rules out (LNK1246), of those link.exe
+/// refuses as soon as it knows the machine: before an input after that
+/// one that can't be opened, and without resolving anything.
+pub(crate) fn refused_option(c: &Config) -> Option<Diagnostic> {
+    let machine = c.target_machine();
+    if c.safe_seh == Some(true) && !machine.is_x86() {
+        return Some(not_for_machine("/SAFESEH", machine));
+    }
+    if !machine.is_arm64() {
+        return None;
+    }
+    // (Windows on ARM64 loads every image anywhere.)
+    if c.fixed == Some(true) {
+        Some(not_for_machine("/FIXED", machine))
+    } else if c.dynamic_base == Some(false) {
+        Some(not_for_machine("/DYNAMICBASE:NO", machine))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn not_for_machine(option: &str, machine: Machine) -> Diagnostic {
+    let machine = crate::config::machine_name(machine.coff());
+    Diagnostic::error(
+        Code::OPTION_NOT_FOR_MACHINE,
+        format!("'{option}' can't be used with {machine}; remove '{option}'"),
+    )
 }
 
 #[cfg(test)]

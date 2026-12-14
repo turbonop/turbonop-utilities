@@ -7,10 +7,14 @@
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::ilk::{Ilk, kind};
+use crate::paths::{full_path, module_key};
+use crate::subsections::Subsections;
+use crate::type_records::{header_signature, kind_of, type_records};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use turbonop_codeview::lines::subsection;
 use turbonop_codeview::types::leaf;
 use turbonop_pdb_write::dbi::ModuleFiles;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo, debug_stream};
@@ -33,34 +37,6 @@ pub fn pdb_path(r: &Resolved, out: &Path) -> PathBuf {
         .pdb
         .clone()
         .unwrap_or_else(|| out.with_extension("pdb"))
-}
-
-/// link.exe's LNK1201, about the PDB (or stripped PDB) at `path`.
-pub(crate) fn cannot_write(path: &Path) -> crate::diagnostic::Diagnostic {
-    crate::diagnostic::Diagnostic::error(
-        Code::CANNOT_WRITE_PDB,
-        format!(
-            "can't write the PDB '{}': is the disk full, the path wrong, or the file protected?",
-            full_path(&path.to_string_lossy())
-        ),
-    )
-}
-
-/// Whether a PDB may be written to `path`: not over a file that is
-/// something else, as link.exe refuses. (One whose start isn't written yet,
-/// as a link that was stopped leaves it, is written over.)
-pub(crate) fn may_write_over(path: &Path) -> bool {
-    use std::io::Read;
-    const MAGIC: &[u8] = b"Microsoft C/C++ ";
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return true;
-    };
-    let mut start = [0u8; MAGIC.len()];
-    match file.read_exact(&mut start) {
-        Ok(()) => start == MAGIC || start == [0; MAGIC.len()],
-        // (An empty file: nothing to lose.)
-        Err(_) => file.metadata().is_ok_and(|m| m.len() == 0),
-    }
 }
 
 /// The path the image names: `/PDBALTPATH` (with `%_PDB%` and `%_EXT%`
@@ -126,7 +102,7 @@ type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 /// subsections; and its kept `.debug$F` sections' FPO records (x86's),
 /// relocated.
 /// (With `later` (object `f`'s), its `.debug$S` sections' patches are
-/// made once its module is built ([`ObjectDebug::relocated`]), not held
+/// made once its module is built, not held
 /// for every object at once: chrome.dll's are 0.7 GB.)
 fn object_debug(
     object: &Object,
@@ -176,78 +152,6 @@ fn object_debug(
         subsections: subs,
         fpo,
         cut_off,
-    }
-}
-
-/// `DEBUG_S_*` subsection kinds.
-pub mod sub {
-    pub const SYMBOLS: u32 = 0xF1;
-    pub const LINES: u32 = 0xF2;
-    pub const STRINGS: u32 = 0xF3;
-    pub const CHECKSUMS: u32 = 0xF4;
-    pub const FRAMEDATA: u32 = 0xF5;
-    pub const INLINEE_LINES: u32 = 0xF6;
-    pub const CROSS_IMPORTS: u32 = 0xF7;
-    pub const CROSS_EXPORTS: u32 = 0xF8;
-    pub const IGNORE: u32 = 0x8000_0000;
-}
-
-/// The subsections of an object's debug section, in order: each one's kind,
-/// and where it is in the section.
-/// (A C7 or C11 section, signature 1 or 2, is its symbol records alone,
-/// as an import library's descriptor objects have them: taken as one
-/// symbols subsection.)
-struct Subsections<'a> {
-    data: &'a [u8],
-    /// Where the next one is.
-    at: usize,
-    /// Whether what is at `at` is all one symbols subsection.
-    symbols_alone: bool,
-    /// Once they have all been given: whether the section goes on after
-    /// them, with one that runs past its end or something that isn't one
-    /// (or the section is of no known signature, and has none).
-    cut_off: bool,
-}
-
-impl Subsections<'_> {
-    fn of(data: &[u8]) -> Subsections<'_> {
-        let signature = data.first_chunk().map(|b| u32::from_le_bytes(*b));
-        let known = matches!(signature, Some(1 | 2 | 4));
-        Subsections {
-            data,
-            at: if known { 4 } else { data.len() },
-            symbols_alone: matches!(signature, Some(1 | 2)),
-            cut_off: !known && !data.is_empty(),
-        }
-    }
-}
-
-impl Iterator for Subsections<'_> {
-    type Item = (u32, std::ops::Range<usize>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.symbols_alone {
-            self.symbols_alone = false;
-            let from = std::mem::replace(&mut self.at, self.data.len());
-            return Some((sub::SYMBOLS, from..self.data.len()));
-        }
-        while self.at < self.data.len() {
-            let u32_at = |at: usize| turbonop_core::u32_le_at(self.data, at);
-            let whole = u32_at(self.at)
-                .zip(u32_at(self.at + 4))
-                .map(|(kind, len)| (kind, self.at + 8..self.at + 8 + len as usize))
-                .filter(|(_, range)| range.end <= self.data.len());
-            let Some((kind, range)) = whole else {
-                self.cut_off = true;
-                self.at = self.data.len();
-                return None;
-            };
-            self.at = range.end.next_multiple_of(4);
-            if kind & sub::IGNORE == 0 {
-                return Some((kind, range));
-            }
-        }
-        None
     }
 }
 
@@ -361,25 +265,6 @@ enum ModuleStreamDone {
     Placed(turbonop_pdb_write::msf::Placed),
 }
 
-/// A precompiled header's signature: its `.debug$P` records'
-/// `LF_ENDPRECOMP`'s.
-pub(crate) fn header_signature(recs: &[&[u8]]) -> Option<u32> {
-    let end = recs.iter().find(|x| kind_of(x) == 0x0014)?;
-    (end.len() >= 8).then(|| u32::from_le_bytes([end[4], end[5], end[6], end[7]]))
-}
-
-/// The whole records of a `.debug$T` or `.debug$P` section.
-pub(crate) fn type_records(data: &'static [u8]) -> Vec<&'static [u8]> {
-    let records = merge::ObjectRecords::of_section(data);
-    let mut out = Vec::with_capacity(records.len());
-    out.extend(records.iter());
-    out
-}
-
-fn kind_of(rec: &[u8]) -> u16 {
-    u16::from_le_bytes([rec[2], rec[3]])
-}
-
 /// The name an object was compiled to, as it says itself (its
 /// `S_OBJNAME`'s: the first of its symbol records).
 fn compiled_as(object: &crate::object::Object) -> Option<&'static [u8]> {
@@ -391,7 +276,8 @@ fn compiled_as(object: &crate::object::Object) -> Option<&'static [u8]> {
         .filter(|s| s.name(object) == b".debug$S")
         .find_map(|s| {
             let data = s.data(object);
-            let (_, range) = Subsections::of(data).find(|(kind, _)| *kind == sub::SYMBOLS)?;
+            let (_, range) =
+                Subsections::of(data).find(|(kind, _)| *kind == subsection::DEBUG_S_SYMBOLS)?;
             let records = &data[range];
             let len = usize::from(u16::from_le_bytes(*records.first_chunk()?));
             let record = records.get(..2 + len).filter(|r| r.len() >= 8)?;
@@ -488,34 +374,6 @@ enum Types {
     Lost,
 }
 
-/// A file's path as link.exe names a module's object or library: absolute,
-/// its separators as the system writes them (`LIB`'s
-/// `...\Windows Kits\10\\lib\...`, as vcvars sets it, and a relative
-/// `libs/x.lib` become what `GetFullPathNameW` makes of them). Elsewhere
-/// its `.` and `..` are taken away as `GetFullPathNameW` takes them, by
-/// the words alone (`std::path::absolute` keeps them off Windows).
-pub fn full_path(path: &str) -> String {
-    let Ok(p) = std::path::absolute(path) else {
-        return path.to_owned();
-    };
-    #[cfg(not(windows))]
-    let p = {
-        use std::path::Component;
-        let mut r = std::path::PathBuf::new();
-        for c in p.components() {
-            match c {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    r.pop();
-                }
-                c => r.push(c),
-            }
-        }
-        r
-    };
-    p.to_string_lossy().into_owned()
-}
-
 /// The library a member's file name (`x.lib(member.obj)`) names: the
 /// longest prefix before a `(` that is a file (a library's path may hold
 /// parentheses, `C:\Program Files (x86)\...`, and so may a member's name).
@@ -610,7 +468,7 @@ fn read_server(
     server: &turbonop_codeview::types::TypeServer<'_>,
     object_path: &str,
     member: bool,
-    lookup: &crate::repro::ServerLookup<'_>,
+    lookup: &crate::reads::ServerLookup<'_>,
     unusable: &UnusableServers,
 ) -> Result<Server, Diagnostic> {
     let known = || {
@@ -660,7 +518,7 @@ fn read_server(
             Err(_) => problem = Some((Code::CANNOT_READ_PDB, "")),
         }
     }
-    let shown = full_path(&last.to_string_lossy());
+    let shown = full_path(last);
     Err(match problem {
         None => {
             let object = crate::diagnostic::shown_name(object_path);
@@ -711,9 +569,9 @@ fn server_hashes_now<'k>(
     // (Records `range`'s bytes' hash.)
     let bytes = |r: &merge::Records<'_>, range: std::ops::Range<usize>| {
         let parts: Vec<&[u8]> = range.filter_map(|i| r.get(i)).collect();
-        crate::incremental::stable_id(&parts)
+        crate::identity::stable_id(&parts)
     };
-    let chunks = |r: &merge::Records<'_>| -> Vec<crate::incremental::Id> {
+    let chunks = |r: &merge::Records<'_>| -> Vec<crate::identity::Id> {
         let n = r.len();
         let starts: Vec<usize> = (0..n).step_by(SERVER_CHUNK).collect();
         turbonop_par::map_balanced(&starts, 1, |&s| bytes(r, s..n.min(s + SERVER_CHUNK)))
@@ -984,7 +842,7 @@ fn finish_module(
             c[at..at + 4].copy_from_slice(&new.to_le_bytes());
             at = (at + 6 + len).next_multiple_of(4);
         }
-        b.stream.add_subsection(sub::CHECKSUMS, &c);
+        b.stream.add_subsection(subsection::DEBUG_S_FILECHKSMS, &c);
     }
     // (Each frame's program, from the object's string table to the PDB's.)
     for frame in b.frames.as_chunks_mut::<32>().0 {
@@ -1041,11 +899,14 @@ fn module_built_in(
     let (mut symbols, mut c13, mut checksums_len) = (0usize, 0usize, 0usize);
     for (kind, _, range) in &d.debug.subsections {
         match *kind {
-            sub::SYMBOLS => symbols += range.len(),
-            sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS | sub::INLINEE_LINES => {
+            subsection::DEBUG_S_SYMBOLS => symbols += range.len(),
+            subsection::DEBUG_S_LINES
+            | subsection::DEBUG_S_CROSSSCOPEIMPORTS
+            | subsection::DEBUG_S_CROSSSCOPEEXPORTS
+            | subsection::DEBUG_S_INLINEELINES => {
                 c13 += range.len() + 12;
             }
-            sub::CHECKSUMS if checksums_len == 0 => checksums_len = range.len(),
+            subsection::DEBUG_S_FILECHKSMS if checksums_len == 0 => checksums_len = range.len(),
             _ => {}
         }
     }
@@ -1071,7 +932,7 @@ fn module_built_in(
             }
         };
         match kind {
-            sub::SYMBOLS => {
+            subsection::DEBUG_S_SYMBOLS => {
                 let whole = stream.add_symbols_patched(
                     data,
                     // (The records in order: their patches found in turn.)
@@ -1090,38 +951,46 @@ fn module_built_in(
                     stopped.push(*s);
                 }
             }
-            sub::STRINGS if strings.is_empty() => strings = patched().into_owned(),
-            sub::CHECKSUMS if checksums.is_empty() => checksums = patched().into_owned(),
-            sub::LINES | sub::CROSS_IMPORTS | sub::CROSS_EXPORTS => {
+            subsection::DEBUG_S_STRINGTABLE if strings.is_empty() => {
+                strings = patched().into_owned();
+            }
+            subsection::DEBUG_S_FILECHKSMS if checksums.is_empty() => {
+                checksums = patched().into_owned();
+            }
+            subsection::DEBUG_S_LINES
+            | subsection::DEBUG_S_CROSSSCOPEIMPORTS
+            | subsection::DEBUG_S_CROSSSCOPEEXPORTS => {
                 stream.add_subsection_patched(kind, data, &mut |copy| {
                     if patches.any_in(range.clone()) {
                         patches.apply(range.start, copy);
                     }
                 });
             }
-            sub::INLINEE_LINES => stream.add_subsection_patched(kind, data, &mut |v| {
-                if patches.any_in(range.clone()) {
-                    patches.apply(range.start, v);
-                }
-                if v.len() >= 4 {
-                    let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
-                    let mut at = 4usize;
-                    while at + 12 <= v.len() {
-                        let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
-                        v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
-                        at += 12;
-                        if extra && at + 4 <= v.len() {
-                            let k =
-                                u32::from_le_bytes(v[at..at + 4].try_into().expect("4")) as usize;
-                            at += 4 + 4 * k;
+            subsection::DEBUG_S_INLINEELINES => {
+                stream.add_subsection_patched(kind, data, &mut |v| {
+                    if patches.any_in(range.clone()) {
+                        patches.apply(range.start, v);
+                    }
+                    if v.len() >= 4 {
+                        let extra = u32::from_le_bytes(v[0..4].try_into().expect("4")) == 1;
+                        let mut at = 4usize;
+                        while at + 12 <= v.len() {
+                            let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
+                            v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
+                            at += 12;
+                            if extra && at + 4 <= v.len() {
+                                let k = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"))
+                                    as usize;
+                                at += 4 + 4 * k;
+                            }
                         }
                     }
-                }
-            }),
+                });
+            }
             // Each subsection: a relocated base (its function's address),
             // then FRAMEDATA records (32 bytes) whose start is relative to
             // it; the records, at their addresses.
-            sub::FRAMEDATA if data.len() >= 4 => {
+            subsection::DEBUG_S_FRAMEDATA if data.len() >= 4 => {
                 let data = patched();
                 let base = u32::from_le_bytes(data[0..4].try_into().expect("4"));
                 for rec in data[4..].as_chunks::<32>().0 {
@@ -1284,9 +1153,9 @@ fn export_object_module(
     l: &Layout,
     names: &mut StringTable,
 ) -> (ModuleInfo, Option<ModuleStreamDone>) {
-    let path = crate::link::output_path(&r.config).unwrap_or_default();
+    let path = crate::output_paths::output_path(&r.config).unwrap_or_default();
     let name = full_path(
-        &crate::link::export_object_path(&r.config, &path)
+        crate::output_paths::export_object_path(&r.config, &path)
             .display()
             .to_string(),
     )
@@ -1299,7 +1168,7 @@ fn export_object_module(
     };
     let mut stream = ModuleStream::default();
     if let Some(t) = &l.exports {
-        let debug = crate::link::with_export_object(&r.config, t, &path, |x| {
+        let debug = crate::export_files::with_export_object(&r.config, t, &path, |x| {
             crate::exp::debug_information(&t.directory, x)
         });
         for (kind, body) in &debug.symbols {
@@ -1308,7 +1177,10 @@ fn export_object_module(
         if let Some((def, hash)) = &debug.def {
             let at = names.insert(def.as_bytes());
             info.files.push(def.as_bytes());
-            stream.add_subsection(sub::CHECKSUMS, &crate::exp::checksum(at, hash));
+            stream.add_subsection(
+                subsection::DEBUG_S_FILECHKSMS,
+                &crate::exp::checksum(at, hash),
+            );
         }
     }
     info.sym_bytes = stream.sym_bytes();
@@ -1458,8 +1330,8 @@ pub struct TypeWork {
     /// the sources (for its map), the header's key, and how many of its
     /// first records are the header's; and the headers' records' indices
     /// they were given, fixed (see [`crate::incremental::save_pch_indices`]).
-    pch_users: Vec<(usize, crate::incremental::Id, usize)>,
-    pch_fixed: turbonop_hash::Map<crate::incremental::Id, Vec<u32>>,
+    pch_users: Vec<(usize, crate::identity::Id, usize)>,
+    pch_fixed: turbonop_hash::Map<crate::identity::Id, Vec<u32>>,
     /// The `/NATVIS` and `/SOURCELINK` files, set by the caller (read
     /// first, so that one that can't be read stops the link).
     pub sources: Vec<crate::pdb_sources::SourceFile>,
@@ -1482,7 +1354,10 @@ pub fn types(
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
     let all = Units::of(r).list;
-    let pdb = pdb_path(r, &crate::link::output_path(&r.config).unwrap_or_default());
+    let pdb = pdb_path(
+        r,
+        &crate::output_paths::output_path(&r.config).unwrap_or_default(),
+    );
     let mut work = types_of(
         &all,
         r.config.time_detail,
@@ -1492,7 +1367,7 @@ pub fn types(
         r.config.turbonop.incremental,
         ilk,
         &r.header_hashes,
-        &crate::repro::ServerLookup {
+        &crate::reads::ServerLookup {
             maps: &r.config.pdb_maps,
             reads: r.config.reads.as_ref(),
             pdb: Some(&pdb),
@@ -1532,7 +1407,7 @@ pub fn types_of(
     hashes_kept: bool,
     ilk: Option<&Arc<Ilk>>,
     ahead: &crate::warm::HeaderHashes,
-    lookup: &crate::repro::ServerLookup<'_>,
+    lookup: &crate::reads::ServerLookup<'_>,
 ) -> TypeWork {
     let mut warnings = Vec::new();
     let n = all.len();
@@ -1664,13 +1539,13 @@ pub fn types_of(
     // (Their records' hashes, by which the incremental layout keeps them:
     // tens of megabytes each, hashed on every core. Without an `.ilk`,
     // which nothing then reads, their signatures.)
-    let keys: Vec<crate::incremental::Id> = if ilk.is_some() {
+    let keys: Vec<crate::identity::Id> = if ilk.is_some() {
         sigs.iter()
             .map(|sig| crate::incremental::stable_id_parallel(&pch[sig]))
             .collect()
     } else {
         sigs.iter()
-            .map(|&sig| crate::incremental::Id::from(sig))
+            .map(|&sig| crate::identity::Id::from(sig))
             .collect()
     };
     let made: Vec<Option<HeaderHashes>> =
@@ -1696,7 +1571,7 @@ pub fn types_of(
     if let Some(side) = &cache_side
         && made.iter().flatten().any(|m| m.1)
     {
-        let entries: Vec<(crate::incremental::Id, &[(u128, u8)])> = keys
+        let entries: Vec<(crate::identity::Id, &[(u128, u8)])> = keys
             .iter()
             .zip(&made)
             .filter_map(|(&k, m)| m.as_ref().map(|m| (k, m.0.as_slice())))
@@ -1719,7 +1594,7 @@ pub fn types_of(
     let mut with_prefix: Vec<(usize, u32, usize)> = Vec::new();
     // (Each precompiled header's records' indices as the last link gave
     // them, in the PDB this link updates in place: not looked up again.)
-    let key_of_sig: turbonop_hash::Map<u32, crate::incremental::Id> =
+    let key_of_sig: turbonop_hash::Map<u32, crate::identity::Id> =
         sigs.iter().copied().zip(keys.iter().copied()).collect();
     let pch_fixed = match (ilk, last_key) {
         (Some(i), Some(k)) => {
@@ -1896,7 +1771,7 @@ pub fn types_of(
                             // (Noted for a repro case: in the order of the
                             // objects that name them.)
                             if let Some(reads) = lookup.reads {
-                                reads.note(crate::repro::Read::TypeServer { path: path.clone() });
+                                reads.note(crate::reads::Read::TypeServer { path: path.clone() });
                             }
                             sources.push(src);
                             let place = sources.len() - 1;
@@ -1917,7 +1792,7 @@ pub fn types_of(
                 if server.age > *age {
                     let why = format!(
                         "'{}' has other types than the object that uses it",
-                        full_path(&path.to_string_lossy())
+                        full_path(path)
                     );
                     warnings.push(no_debug_info(Code::PDB_WITH_OTHER_TYPES, &why, unit.name()));
                     types.push(Types::Lost);
@@ -2009,7 +1884,7 @@ pub fn types_of(
         }
     }
     // (Hashed on from their headers', on every core.)
-    let pch_users: Vec<(usize, crate::incremental::Id, usize)> = with_prefix
+    let pch_users: Vec<(usize, crate::identity::Id, usize)> = with_prefix
         .iter()
         .filter_map(|&(i, sig, count)| Some((i, *key_of_sig.get(&sig)?, count)))
         .collect();
@@ -2220,7 +2095,7 @@ fn index_refs(
     found: &mut dyn FnMut(u32, bool),
 ) {
     match kind {
-        sub::SYMBOLS => {
+        subsection::DEBUG_S_SYMBOLS => {
             let mut at = 0usize;
             while at + 4 <= data.len() {
                 let len = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
@@ -2246,7 +2121,7 @@ fn index_refs(
                 at = end;
             }
         }
-        sub::INLINEE_LINES if data.len() >= 4 => {
+        subsection::DEBUG_S_INLINEELINES if data.len() >= 4 => {
             let extra = u32::from_le_bytes(data[0..4].try_into().expect("4")) == 1;
             let mut at = 4usize;
             while at + 12 <= data.len() {
@@ -2315,18 +2190,6 @@ fn has_x86(r: &Resolved) -> bool {
         })
 }
 
-/// A file's module's name and object name, as its PDB names them: a
-/// library member's, the member and the library; an object's, its path.
-pub(crate) fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
-    match crate::diagnostic::library_and_member(name) {
-        Some((library, member)) => (member.as_bytes().to_vec(), full_path(library).into_bytes()),
-        None => {
-            let abs = full_path(name).into_bytes();
-            (abs.clone(), abs)
-        }
-    }
-}
-
 /// A PDB built: the file, warnings, and its type and id records' hashes
 /// (for the next incremental link's merge; empty but in the incremental
 /// layout).
@@ -2353,7 +2216,7 @@ pub struct BuiltPdb {
     pub gsi: Option<crate::incremental::GsiState>,
     /// A patch's: the modules and the records kept once whose GSI state it
     /// changed (written as changes to the last).
-    pub gsi_changes: Option<(Vec<Vec<u8>>, Vec<crate::incremental::Id>)>,
+    pub gsi_changes: Option<(Vec<Vec<u8>>, Vec<crate::identity::Id>)>,
     /// A patch's type servers' hashes and indices, by path, to keep beside
     /// the PDB once it is written (`<pdb>.tsh`).
     pub servers: Vec<(String, crate::incremental::ServerHashes)>,
@@ -2609,9 +2472,9 @@ fn image_publics(
                 }
                 let g = crate::n32(g);
                 let (segment, offset) = match (image.global_place(g).0, &global.def) {
-                    (crate::write::Target::Rva(rva), _) => image.section_offset(rva),
+                    (crate::layout::Target::Rva(rva), _) => image.section_offset(rva),
                     // (Not an alias of one.)
-                    (crate::write::Target::Absolute(v), Def::Absolute(_) | Def::Synthetic(_)) => {
+                    (crate::layout::Target::Absolute(v), Def::Absolute(_) | Def::Synthetic(_)) => {
                         (absolute, u32::try_from(v).unwrap_or(u32::MAX))
                     }
                     _ => continue,
@@ -2882,9 +2745,11 @@ pub fn build(
             _ => false,
         };
         let symbols_alone = |f: usize| {
-            debug[f]
-                .as_ref()
-                .is_none_or(|d| d.subsections.iter().all(|s| s.0 == sub::SYMBOLS))
+            debug[f].as_ref().is_none_or(|d| {
+                d.subsections
+                    .iter()
+                    .all(|s| s.0 == subsection::DEBUG_S_SYMBOLS)
+            })
         };
         let mut first: turbonop_hash::Map<&(Vec<u8>, Vec<u8>), usize> =
             turbonop_hash::Map::default();
@@ -3224,8 +3089,10 @@ pub fn build(
             let mut checksums = Vec::new();
             for (kind, data) in ms.subsections() {
                 match kind {
-                    sub::CHECKSUMS if checksums.is_empty() => checksums = data.to_vec(),
-                    sub::CHECKSUMS => {}
+                    subsection::DEBUG_S_FILECHKSMS if checksums.is_empty() => {
+                        checksums = data.to_vec();
+                    }
+                    subsection::DEBUG_S_FILECHKSMS => {}
                     _ if kept_globals.is_some() => {}
                     _ => stream.add_subsection(kind, data),
                 }
@@ -3294,7 +3161,6 @@ pub fn build(
                 first: Contrib::NONE,
                 ..ModuleInfo::default()
             };
-            let _ = m;
             let Some(mut b) = b else {
                 modules.push((info, None));
                 continue;
@@ -3316,7 +3182,7 @@ pub fn build(
                     at = (at + 6 + len).next_multiple_of(4);
                 }
                 if !c.is_empty() {
-                    b.stream.add_subsection(sub::CHECKSUMS, c);
+                    b.stream.add_subsection(subsection::DEBUG_S_FILECHKSMS, c);
                 }
             }
             for _ in 0..b.cut_off {
@@ -4129,7 +3995,7 @@ pub fn build(
     // (After those of `/NATVIS` and `/SOURCELINK`.)
     let mut named_streams = named_streams;
     if r.config.pdb_inject_map {
-        let path = crate::link::output_path(&r.config).unwrap_or_default();
+        let path = crate::output_paths::output_path(&r.config).unwrap_or_default();
         let text = image.map_stamped(image.time_stamp(), &path);
         named_streams.push(("/CompressedMapFile".to_owned(), compressed_map(&text)));
     }
@@ -4327,7 +4193,7 @@ fn publics_moved(
     headers: &[u8],
     moved: &turbonop_hash::Map<Vec<u8>, u32>,
     added: &turbonop_hash::Map<Vec<u8>, u32>,
-    removed: &turbonop_hash::Set<crate::incremental::Id>,
+    removed: &turbonop_hash::Set<crate::identity::Id>,
 ) -> Result<Vec<Public>, String> {
     use turbonop_codeview::symbols::Symbol;
     let publics = last.publics().map_err(|e| e.to_string())?;
@@ -4377,7 +4243,7 @@ fn publics_moved(
         else {
             return Err("a public of the last PDB not read".to_owned());
         };
-        if !removed.is_empty() && removed.contains(&crate::incremental::stable_id(&[name])) {
+        if !removed.is_empty() && removed.contains(&crate::identity::stable_id(&[name])) {
             continue;
         }
         let (segment, offset) = match moved.get(name) {
@@ -4558,7 +4424,7 @@ fn update_gsi(
             let at = base + crate::n32(tail.len());
             let len = crate::n32(rec.len());
             if gsi::deduplicated(rec) {
-                let h = crate::incremental::stable_id(&[rec]);
+                let h = crate::identity::stable_id(&[rec]);
                 if let Some(e) = st.shared.get_mut(&h) {
                     e.count += 1;
                 } else {
@@ -4664,7 +4530,7 @@ fn gsi_state_of(
     publics_bytes: u32,
     buffers: &[Vec<u8>],
     modules: &[GsiModule],
-    publics: crate::incremental::Id,
+    publics: crate::identity::Id,
 ) -> crate::incremental::GsiState {
     use crate::incremental::{GsiState, ModuleGsi, SharedRecord};
     use turbonop_pdb_write::gsi;
@@ -4694,7 +4560,7 @@ fn gsi_state_of(
                 let len = crate::n32(rec.len());
                 end = end.max(at + len);
                 if gsi::deduplicated(rec) {
-                    let h = crate::incremental::stable_id(&[rec]);
+                    let h = crate::identity::stable_id(&[rec]);
                     st.shared.add_one(
                         h,
                         SharedRecord {
@@ -4758,7 +4624,7 @@ pub fn build_patch(
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
     ilk: &Arc<Ilk>,
     removed: Option<&str>,
-    removed_member: Option<crate::incremental::Id>,
+    removed_member: Option<crate::identity::Id>,
     pdb_maps: &[(String, PathBuf)],
     sources: &[crate::config::PdbSource],
 ) -> Result<BuiltPdb, String> {
@@ -4795,7 +4661,7 @@ pub fn build_patch(
         true,
         Some(ilk),
         &crate::warm::HeaderHashes::default(),
-        &crate::repro::ServerLookup {
+        &crate::reads::ServerLookup {
             maps: pdb_maps,
             reads: None,
             pdb: Some(pdb_path),
@@ -4809,7 +4675,7 @@ pub fn build_patch(
     }
     // (The precompiled headers' records' indices now, for the next patch:
     // kept if they're more than the last ones.)
-    let mut pch_now: turbonop_hash::Map<crate::incremental::Id, Vec<u32>> = pch_fixed.clone();
+    let mut pch_now: turbonop_hash::Map<crate::identity::Id, Vec<u32>> = pch_fixed.clone();
     let mut pch_new = false;
     for &(s, key, count) in &pch_users {
         let Some(map) = merged.maps.get(s) else {
@@ -4850,7 +4716,7 @@ pub fn build_patch(
     };
     // (Of the PDB updated in place: its GUID the same.)
     if pch_new {
-        let entries: Vec<(crate::incremental::Id, &[u32])> =
+        let entries: Vec<(crate::identity::Id, &[u32])> =
             pch_now.iter().map(|(k, v)| (*k, v.as_slice())).collect();
         if let Err(e) = crate::incremental::save_pch_indices(
             &ilk.side(kind::PCH_INDICES),
@@ -5495,7 +5361,7 @@ pub fn build_patch(
         .filter(|g| g.2.is_some())
         .map(|g| g.0.clone())
         .collect();
-    let mut shared: Vec<crate::incremental::Id> = touched
+    let mut shared: Vec<crate::identity::Id> = touched
         .iter()
         .filter_map(|k| st.modules.get(k))
         .flat_map(|m| m.shared)
@@ -5670,40 +5536,6 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A debug section's subsections, and whether they are all of it.
-    #[test]
-    fn subsections_end_where_one_is_damaged() {
-        let sub = |kind: u32, len: u32, data: &[u8]| {
-            [&kind.to_le_bytes()[..], &len.to_le_bytes()[..], data].concat()
-        };
-        let of = |signature: u32, rest: &[&[u8]]| {
-            let section = [&signature.to_le_bytes()[..], &rest.concat()].concat();
-            let mut subsections = Subsections::of(&section);
-            let found: Vec<_> = subsections.by_ref().collect();
-            (found, subsections.cut_off)
-        };
-        let (a, b) = (sub(0xF1, 4, &[1; 4]), sub(0xF2, 3, &[2; 3]));
-        // (The last one's padding may be missing.)
-        assert_eq!(
-            of(4, &[&a, &b]),
-            (vec![(0xF1, 12..16), (0xF2, 24..27)], false)
-        );
-        let past_the_end = sub(0xF2, 4, &[2; 3]);
-        assert_eq!(of(4, &[&a, &past_the_end]), (vec![(0xF1, 12..16)], true));
-        assert_eq!(of(4, &[&a, &[0xF2, 0, 0]]), (vec![(0xF1, 12..16)], true));
-        let ignored = sub(0x8000_00F1, 4, &[1; 4]);
-        assert_eq!(of(4, &[&ignored, &a]), (vec![(0xF1, 24..28)], false));
-        // (An old one, its symbols alone; none; of no known kind; too short.)
-        assert_eq!(of(2, &[&[7; 6]]), (vec![(sub::SYMBOLS, 4..10)], false));
-        assert_eq!(of(4, &[]), (vec![], false));
-        assert_eq!(of(5, &[&a]), (vec![], true));
-        for (section, cut_off) in [(&[][..], false), (&[4, 0][..], true)] {
-            let mut subsections = Subsections::of(section);
-            assert_eq!(subsections.next(), None);
-            assert_eq!(subsections.cut_off, cut_off);
-        }
     }
 
     #[test]

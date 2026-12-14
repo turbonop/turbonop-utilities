@@ -31,36 +31,6 @@ use crate::eh_continuation::{self, Continuations};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
 
-/// What the `__guard_*` symbols link.exe defines are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Symbol {
-    /// A table's address (0 functions, 1 imports, 2 long jumps, 3 EH
-    /// continuations; 0 if it is empty).
-    Table(u8),
-    /// A table's count of entries.
-    Count(u8),
-    /// `__guard_flags`.
-    Flags,
-}
-
-impl Symbol {
-    /// The symbol a name is, with `/GUARD`'s tables.
-    pub fn of(name: &[u8]) -> Option<Symbol> {
-        Some(match name {
-            b"__guard_fids_table" => Symbol::Table(0),
-            b"__guard_fids_count" => Symbol::Count(0),
-            b"__guard_iat_table" => Symbol::Table(1),
-            b"__guard_iat_count" => Symbol::Count(1),
-            b"__guard_longjmp_table" => Symbol::Table(2),
-            b"__guard_longjmp_count" => Symbol::Count(2),
-            b"__guard_eh_cont_table" => Symbol::Table(3),
-            b"__guard_eh_cont_count" => Symbol::Count(3),
-            b"__guard_flags" => Symbol::Flags,
-            _ => return None,
-        })
-    }
-}
-
 /// The group (input section name) each table is in, as link.exe names it.
 pub const GROUPS: [&[u8]; 4] = [b".gfids", b".giats", b".gljmp", b".gehcont"];
 
@@ -364,22 +334,6 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
         .collect()
 }
 
-/// Whether the image is "instrumented": an object was compiled with
-/// `/guard:cf`, or the image has exports (link.exe's own object of them,
-/// the `.exp`, says it was).
-pub fn instrumented(config: &crate::config::Config, files: &[crate::resolve::File]) -> bool {
-    !config.exports.is_empty()
-        || config.def.is_some()
-        || files
-            .iter()
-            .any(|f| matches!(&f.kind, FileKind::Object { object, .. } if guarded(object)))
-}
-
-/// Whether an object was compiled with `/guard:cf` (`@feat.00`'s 0x800).
-fn guarded(object: &crate::object::Object) -> bool {
-    object.feat_00.is_some_and(|x| x & 0x800 != 0)
-}
-
 /// Whether a symbol is defined as a function: typed one, in a code
 /// section.
 fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
@@ -423,7 +377,7 @@ fn unguarded(
         // (Not the object generated for the /GL ones: it lists the functions
         // whose address is taken, compiled with /guard:cf or not.)
         .filter(|(_, f)| f.name != crate::resolve::LTCG_FILE)
-        .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !guarded(object)))
+        .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !object.is_guarded()))
         .map(|(i, _)| crate::n32(i))
         .collect();
     if files.is_empty() {
@@ -571,7 +525,7 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     );
     let mut f = 0;
     for (there, flag) in [
-        (instrumented(c, &r.files), 0x100),
+        (crate::resolve::instrumented(c, &r.files), 0x100),
         (c.guard_tables(), 0x400),
         // (Delay loading, which only these images have, is protected.)
         (c.guard_tables() && has_delay_loading, 0x3000),

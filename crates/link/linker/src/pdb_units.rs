@@ -62,7 +62,7 @@ impl<'a> Unit<'a> {
         match (&self.part, &self.file.kind) {
             (_, FileKind::Import { .. }) => None,
             (Part::Shared(_), _) => Some((b"* CIL *".to_vec(), Vec::new())),
-            (Part::Whole | Part::Of(..), _) => Some(crate::pdb::module_key(self.name())),
+            (Part::Whole | Part::Of(..), _) => Some(crate::paths::module_key(self.name())),
         }
     }
 

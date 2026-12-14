@@ -33,19 +33,21 @@ pub fn write(config: &Config, pdb: &Path) -> Result<Option<PathBuf>, Diagnostic>
             Code::PDB_IN_USE,
             "can't open the PDB: another program has it open",
         )
-        .about_as_given(&crate::pdb::full_path(&pdb.to_string_lossy())));
+        .about_as_given(&crate::paths::full_path(pdb)));
     }
     // (Something else of that name isn't written over, as link.exe.)
-    if !crate::pdb::may_write_over(&stripped) {
-        return Err(crate::pdb::cannot_write(&stripped));
+    if !crate::output::may_write_over(&stripped) {
+        return Err(crate::output::cannot_write_pdb(&stripped));
     }
-    let map = turbonop_mmap::Mmap::open(pdb).map_err(|_| crate::pdb::cannot_write(&stripped))?;
-    let full = turbonop_pdb::Pdb::parse(&map).map_err(|_| crate::pdb::cannot_write(&stripped))?;
+    let map =
+        turbonop_mmap::Mmap::open(pdb).map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
+    let full =
+        turbonop_pdb::Pdb::parse(&map).map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
     let mut written = turbonop_pdb_write::strip::strip(&full, config.pdb_page_size)
-        .map_err(|_| crate::pdb::cannot_write(&stripped))?;
+        .map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
     let len = written.len();
     crate::output::write_by(&stripped, len, &mut |views| written.write_into(views))
-        .map_err(|_| crate::pdb::cannot_write(&stripped))?;
+        .map_err(|_| crate::output::cannot_write_pdb(&stripped))?;
     Ok(Some(stripped))
 }
 

@@ -154,3 +154,79 @@ fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, Diagnostic> {
     let _ = std::fs::remove_file(&merged);
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{args, config};
+
+    /// link.exe's manifest for `words`' options (an EXE's).
+    fn manifest_for(words: &[&str]) -> String {
+        let args = args::command_line(words.iter().map(|w| (*w).to_owned()), None, None, &|p| {
+            std::fs::read(p)
+        })
+        .unwrap();
+        let mut diags = Vec::new();
+        let config = config::parse(&args, &mut diags);
+        String::from_utf8(xml(&config)).unwrap()
+    }
+
+    /// The default manifest's lines, as link.exe writes them (CRLF).
+    const MANIFEST_HEAD: &str = "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\r\n\
+<assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>\r\n";
+
+    const MANIFEST_UAC: &str = "  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n\
+\x20   <security>\r\n\
+\x20     <requestedPrivileges>\r\n\
+\x20       <requestedExecutionLevel level='asInvoker' uiAccess='false' />\r\n\
+\x20     </requestedPrivileges>\r\n\
+\x20   </security>\r\n\
+\x20 </trustInfo>\r\n";
+
+    /// The manifest's XML, as link.exe writes it: the UAC section (the
+    /// default, `/MANIFESTUAC`'s fragment, or none), then each dependency once.
+    #[test]
+    fn the_manifest_is_link_exes_xml() {
+        let end = "</assembly>\r\n";
+        assert_eq!(
+            manifest_for(&["/MANIFEST"]),
+            format!("{MANIFEST_HEAD}{MANIFEST_UAC}{end}")
+        );
+        assert_eq!(
+            manifest_for(&["/MANIFEST", "/MANIFESTUAC"]),
+            format!("{MANIFEST_HEAD}{MANIFEST_UAC}{end}")
+        );
+        assert_eq!(
+            manifest_for(&["/MANIFEST", "/MANIFESTUAC:NO"]),
+            format!("{MANIFEST_HEAD}{end}")
+        );
+        let admin = manifest_for(&[
+            "/MANIFEST",
+            "/MANIFESTUAC:level='requireAdministrator' uiAccess='true'",
+        ]);
+        assert!(admin.contains(
+            "        <requestedExecutionLevel level='requireAdministrator' uiAccess='true' />\r\n"
+        ));
+        let dep = "/MANIFESTDEPENDENCY:type='win32' name='A.B' version='1.0.0.0'";
+        let deps = manifest_for(&[
+            "/MANIFEST",
+            dep,
+            "/MANIFESTDEPENDENCY:type='win32' name='C.D'",
+            dep,
+        ]);
+        let block = |id: &str| {
+            format!(
+                "  <dependency>\r\n    <dependentAssembly>\r\n      <assemblyIdentity {id} />\r\n    </dependentAssembly>\r\n  </dependency>\r\n"
+            )
+        };
+        assert_eq!(
+            deps,
+            format!(
+                "{MANIFEST_HEAD}{MANIFEST_UAC}{}{}{end}",
+                block("type='win32' name='A.B' version='1.0.0.0'"),
+                block("type='win32' name='C.D'")
+            ),
+            "each dependency once, in order"
+        );
+    }
+}

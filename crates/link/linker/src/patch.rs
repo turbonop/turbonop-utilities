@@ -5,10 +5,12 @@
 //! half".)
 
 use crate::diagnostic::Diagnostic;
+use crate::identity::stable_id;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{Place, State, SymbolTable};
+use crate::layout::Target;
 use crate::object::{Object, SymbolKind, scn};
-use crate::write::{Relocator, Target};
+use crate::write::Relocator;
 use std::sync::Arc;
 use turbonop_coff::relocation::amd64;
 
@@ -22,7 +24,7 @@ pub struct Patcher<'a> {
     last_starts: Vec<u32>,
     /// What this patch moved: each moved contribution's new place, by its
     /// identity; each external symbol it defines' new address, by name.
-    pub moved: turbonop_hash::Map<crate::incremental::Id, Place>,
+    pub moved: turbonop_hash::Map<crate::identity::Id, Place>,
     pub moved_symbols: turbonop_hash::Map<Vec<u8>, u32>,
     /// The sections that grew into their tails: each one's RVA and new
     /// virtual size.
@@ -33,7 +35,7 @@ pub struct Patcher<'a> {
     /// The places of the sections removed (RVA, size), and the names they
     /// defined (each one's identity).
     pub removed: Vec<(u32, u32)>,
-    pub removed_names: turbonop_hash::Set<crate::incremental::Id>,
+    pub removed_names: turbonop_hash::Set<crate::identity::Id>,
     /// The DLLs' import lookup and address tables a patch adds entries to:
     /// each one's RVA, and how many entries it had and has now.
     pub import_tables: Vec<GrownTable>,
@@ -231,7 +233,7 @@ impl<'a> Patcher<'a> {
             .copy_from_slice(sec.data(object));
         let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
         let through_stubs =
-            self.syms.stubs.is_some() && crate::incremental::refers_through_stubs(sec.name(object));
+            self.syms.stubs.is_some() && crate::layout::refers_through_stubs(sec.name(object));
         for rel in sec.relocations(object) {
             let kind = rel.kind.get();
             let stub = through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION);
@@ -303,34 +305,6 @@ impl Patcher<'_> {
             .find(|s| rva >= s.rva && rva < s.rva + s.virtual_size.max(1))
             .is_some_and(|s| s.characteristics & scn::CNT_CODE != 0)
     }
-
-    /// Writes into the last image (`image`) section `s` of `object` (its
-    /// sections at `places`): its bytes relocated, and what's left of its
-    /// place after them filled as the image writer fills gaps.
-    pub fn write_section(
-        &self,
-        image: &mut [u8],
-        object: &Object,
-        places: &[Option<Place>],
-        s: usize,
-    ) -> Result<(), String> {
-        let sec = &object.sections[s];
-        let place = places[s].ok_or("not in the last image")?;
-        if sec.data(object).is_empty() {
-            return Ok(());
-        }
-        let at = self
-            .file_offset(place.rva)
-            .ok_or("its place isn't in the last image's file")?;
-        let old = place.size.max(crate::n32(sec.data(object).len())) as usize;
-        let dst = image
-            .get_mut(at..at + old)
-            .ok_or("its place is past the last image's end")?;
-        self.section(object, places, s, &mut dst[..sec.data(object).len()])?;
-        let fill = self.gap_fill(place.rva);
-        dst[sec.data(object).len()..].fill(fill);
-        Ok(())
-    }
 }
 
 /// Writes into the last image's `.pdata` (`pdata`: its bytes, as large as
@@ -385,61 +359,6 @@ pub fn replace_pdata(
         *t = [0; 12];
     }
     Ok(now.len())
-}
-
-/// Sets the last image's time stamps (`image`: its file) to `stamp`, as a
-/// link writes them: the file header's and each debug directory entry's.
-pub fn set_time_stamps(image: &mut [u8], stamp: u32) -> Option<()> {
-    let u16_at = |b: &[u8], at: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
-    };
-    let u32_at = |b: &[u8], at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-    };
-    let pe = u32_at(image, 0x3C)? as usize;
-    let sections = usize::from(u16_at(image, pe + 6)?);
-    let optional = usize::from(u16_at(image, pe + 20)?);
-    let opt = pe + 24;
-    let is64 = u16_at(image, opt)? == 0x20B;
-    let dirs = opt + if is64 { 112 } else { 96 };
-    let table = opt + optional;
-    // (Each section's address, size, and file offset.)
-    let mut map = Vec::with_capacity(sections);
-    for i in 0..sections {
-        let h = table + 40 * i;
-        map.push((
-            u32_at(image, h + 12)?,
-            u32_at(image, h + 16)?,
-            u32_at(image, h + 20)?,
-        ));
-    }
-    let file_offset = |rva: u32| -> Option<usize> {
-        map.iter()
-            .find(|&&(at, raw, _)| rva >= at && rva < at + raw)
-            .map(|&(at, _, off)| (off + (rva - at)) as usize)
-    };
-    image
-        .get_mut(pe + 8..pe + 12)?
-        .copy_from_slice(&stamp.to_le_bytes());
-    // (The debug directory: entry 6. The export directory's stamp is
-    // link.exe's all ones, whatever the link's.)
-    let dir = |image: &[u8], k: usize| -> Option<(u32, u32)> {
-        Some((
-            u32_at(image, dirs + 8 * k)?,
-            u32_at(image, dirs + 8 * k + 4)?,
-        ))
-    };
-    if let Some((rva, size)) = dir(image, 6).filter(|d| d.1 >= 28)
-        && let Some(at) = file_offset(rva)
-    {
-        for k in 0..(size as usize / 28) {
-            let e = at + 28 * k;
-            image
-                .get_mut(e + 4..e + 8)?
-                .copy_from_slice(&stamp.to_le_bytes());
-        }
-    }
-    Some(())
 }
 
 impl Patcher<'_> {
@@ -497,7 +416,7 @@ struct Read {
     /// Its key in the state (see `incremental::object_key`); its library
     /// (by index) and its place among the library's members of its name,
     /// for a member.
-    key: crate::incremental::Id,
+    key: crate::identity::Id,
     library: Option<u32>,
     ordinal: Option<u32>,
     object: Object,
@@ -506,13 +425,13 @@ struct Read {
     added: Vec<usize>,
     kept: Option<Vec<u8>>,
     /// Its sections removed (by identity), and the names they defined.
-    removed: Vec<crate::incremental::Id>,
-    removed_names: Vec<crate::incremental::Id>,
+    removed: Vec<crate::identity::Id>,
+    removed_names: Vec<crate::identity::Id>,
     /// Of those, the pieces of initializer tables: each one's identity and
     /// its name's id (see `ObjectReferences::initializers`).
-    removed_initializers: Vec<(crate::incremental::Id, crate::incremental::Id)>,
+    removed_initializers: Vec<(crate::identity::Id, crate::identity::Id)>,
     /// Its sections whose symbols moved within them (by identity).
-    shifted: Vec<crate::incremental::Id>,
+    shifted: Vec<crate::identity::Id>,
 }
 
 /// How a changed object's sections changed (see [`Read`]).
@@ -520,13 +439,13 @@ struct Read {
 struct Changes {
     /// The names it defined before (when its shape changed: see
     /// `refers_anew`).
-    defined_before: Option<Vec<crate::incremental::Id>>,
+    defined_before: Option<Vec<crate::identity::Id>>,
     added: Vec<usize>,
     kept: Option<Vec<u8>>,
-    removed: Vec<crate::incremental::Id>,
-    removed_names: Vec<crate::incremental::Id>,
-    removed_initializers: Vec<(crate::incremental::Id, crate::incremental::Id)>,
-    shifted: Vec<crate::incremental::Id>,
+    removed: Vec<crate::identity::Id>,
+    removed_names: Vec<crate::identity::Id>,
+    removed_initializers: Vec<(crate::identity::Id, crate::identity::Id)>,
+    shifted: Vec<crate::identity::Id>,
 }
 
 /// Reads the object at `path` (kept for the process: the patch's objects
@@ -547,7 +466,7 @@ fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, String
         .map_err(|e| format!("{library}: {e}"))?;
     let archive =
         turbonop_archive::Archive::parse(data).map_err(|e| format!("{library}: {e:?}"))?;
-    let ordinals = crate::incremental::member_ordinals(&archive);
+    let ordinals = crate::resolve::member_ordinals(&archive);
     let m = archive
         .files()
         .find(|m| {
@@ -567,8 +486,8 @@ fn read_member(library: &str, name: &str, ordinal: u32) -> Result<Object, String
 fn import_dlls(
     out: &std::path::Path,
     last: &State,
-) -> Result<Vec<Vec<crate::incremental::Id>>, String> {
-    use crate::incremental::stable_id;
+) -> Result<Vec<Vec<crate::identity::Id>>, String> {
+    use crate::identity::stable_id;
     let b = std::fs::read(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let bad = || "the last image's imports aren't read".to_owned();
     let u16_at = |at: usize| b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
@@ -598,7 +517,7 @@ fn import_dlls(
     let is64 = u16_at(opt).ok_or_else(bad)? == 0x20B;
     let dirs = opt + if is64 { 112 } else { 96 };
     // (A lookup table's names, at `rva`.)
-    let names = |rva: u32| -> Option<Vec<crate::incremental::Id>> {
+    let names = |rva: u32| -> Option<Vec<crate::identity::Id>> {
         let mut out = Vec::new();
         let mut o = at(rva)?;
         loop {
@@ -655,17 +574,17 @@ fn import_dlls(
 /// members a link might take, or the DLLs' order.
 fn walk_the_same(
     config: &crate::config::Config,
-    objects: &[crate::incremental::Id],
-    dlls: &[Vec<crate::incremental::Id>],
+    objects: &[crate::identity::Id],
+    dlls: &[Vec<crate::identity::Id>],
 ) -> Result<
     (
         crate::resolve::Resolved,
         Vec<NewImport>,
-        Vec<crate::incremental::Id>,
+        Vec<crate::identity::Id>,
     ),
     String,
 > {
-    use crate::incremental::stable_id;
+    use crate::identity::stable_id;
     use crate::resolve::FileKind;
     let mut errors = Vec::new();
     let r = crate::resolve::resolve(config.clone(), &mut errors)
@@ -673,7 +592,7 @@ fn walk_the_same(
     if errors.iter().any(Diagnostic::is_error) {
         return Err("its inputs don't resolve as a link's".to_owned());
     }
-    let now: Vec<crate::incremental::Id> = r
+    let now: Vec<crate::identity::Id> = r
         .files
         .iter()
         .filter(|f| matches!(f.kind, FileKind::Object { .. }))
@@ -699,15 +618,15 @@ fn walk_the_same(
     }
     // (Those no longer taken, the rest in their order: the caller's to
     // remove.)
-    let gone_members: Vec<crate::incremental::Id> = objects
+    let gone_members: Vec<crate::identity::Id> = objects
         .iter()
         .filter(|o| !now.contains(o))
         .copied()
         .collect();
     // (Each DLL's imports, in the order the link first takes one of each:
     // the regular ones, then the delay-loaded ones.)
-    let mut regular: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
-    let mut delayed: Vec<(Vec<u8>, Vec<crate::incremental::Id>)> = Vec::new();
+    let mut regular: Vec<(Vec<u8>, Vec<crate::identity::Id>)> = Vec::new();
+    let mut delayed: Vec<(Vec<u8>, Vec<crate::identity::Id>)> = Vec::new();
     // (Each import, its DLL's place among the regular ones, its name, its
     // hint, its thunk's name (a function's), whether it's delay-loaded.)
     let mut imports: Vec<(NewImport, bool)> = Vec::new();
@@ -747,7 +666,7 @@ fn walk_the_same(
             ));
         }
     }
-    let now: Vec<Vec<crate::incremental::Id>> = regular
+    let now: Vec<Vec<crate::identity::Id>> = regular
         .into_iter()
         .chain(delayed)
         .map(|(_, mut names)| {
@@ -756,7 +675,7 @@ fn walk_the_same(
             names
         })
         .collect();
-    let mut was: Vec<Vec<crate::incremental::Id>> = dlls.to_vec();
+    let mut was: Vec<Vec<crate::identity::Id>> = dlls.to_vec();
     for d in &mut was {
         d.dedup();
     }
@@ -961,7 +880,7 @@ fn listed_by(
 
 /// An object on the command line's key in the state (see
 /// `incremental::object_key`): its path, no library, no member.
-fn key_of(path: &str) -> crate::incremental::Id {
+fn key_of(path: &str) -> crate::identity::Id {
     crate::incremental::key_of(path, None, None)
 }
 
@@ -1090,8 +1009,8 @@ fn added_object_counts(
 /// the name).
 struct Removal {
     gone: crate::incremental::ObjectReferences,
-    names_gone: Vec<crate::incremental::Id>,
-    takeovers: Vec<(crate::incremental::Id, crate::incremental::Id)>,
+    names_gone: Vec<crate::identity::Id>,
+    takeovers: Vec<(crate::identity::Id, crate::identity::Id)>,
 }
 
 /// Whether a patch may remove the object `key` (`label` in messages), the
@@ -1102,7 +1021,7 @@ struct Removal {
 /// out of `refs` (the later objects' orders one less).
 fn removal_analysis(
     refs: &mut crate::incremental::References,
-    key: crate::incremental::Id,
+    key: crate::identity::Id,
     label: &str,
     objects: u32,
 ) -> Result<Removal, String> {
@@ -1114,8 +1033,8 @@ fn removal_analysis(
     // (Each name it defined: its copy the image's if no object before it
     // defines it too (the first copy stands). Then nothing may refer to
     // it; another object's copy, if any, takes over; else the name goes.)
-    let mut names_gone: Vec<crate::incremental::Id> = Vec::new();
-    let mut takeovers: Vec<(crate::incremental::Id, crate::incremental::Id)> = Vec::new();
+    let mut names_gone: Vec<crate::identity::Id> = Vec::new();
+    let mut takeovers: Vec<(crate::identity::Id, crate::identity::Id)> = Vec::new();
     for n in &gone.defines {
         let earlier = refs
             .objects
@@ -1237,7 +1156,7 @@ fn recounted(
         return Err("its Rich header isn't the link's".to_owned());
     }
     // (A `/STUB`'s: a full link counts it.)
-    let dos = crate::write::dos_header();
+    let dos = crate::dos_stub::dos_header();
     if head[..0x3C] != dos[..0x3C] || head[0x40..0x80] != dos[0x40..] {
         return Err("its stub isn't link.exe's".to_owned());
     }
@@ -1265,7 +1184,7 @@ fn recounted(
     let linker = entries.pop().ok_or("no Rich header")?;
     edit(&mut entries, id)?;
     entries.push(linker);
-    let key_now = rich::key(&crate::write::dos_header(), &entries);
+    let key_now = rich::key(&crate::dos_stub::dos_header(), &entries);
     let opt = pe + 24;
     let is64 = u16_at(&head, opt) == 0x20B;
     let sections = usize::from(u16_at(&head, pe + 6));
@@ -1425,7 +1344,7 @@ fn losing_comdats(
         if !leader.is_external() {
             continue;
         }
-        let name = crate::incremental::stable_id(&[leader.name(object)]);
+        let name = crate::identity::stable_id(&[leader.name(object)]);
         // (The largest copy wins, the first of those that tie: this one if
         // it's larger than the image's.)
         if selection == Selection::Largest
@@ -1545,7 +1464,7 @@ pub fn relink(
 ) -> Result<Patched, String> {
     use crate::incremental::{
         object_key, save_globals, save_gsi, save_hashes, section_identities, sections_hash, shape,
-        stable_id, stamp, stamp_of, types_hash,
+        stamp, stamp_of, types_hash,
     };
     use std::io::{Read as _, Seek, SeekFrom, Write};
     if config.map.is_some() {
@@ -1644,7 +1563,7 @@ pub fn relink(
     // (The names the added object defines, its discarded COMDATs' aside:
     // the other changed objects may refer to them, as they do in a full
     // link. It's read first.)
-    let mut added_defines: Vec<crate::incremental::Id> = Vec::new();
+    let mut added_defines: Vec<crate::identity::Id> = Vec::new();
     #[allow(clippy::type_complexity)]
     let mut refers_anew = |object: &crate::object::Object,
                            key,
@@ -1686,7 +1605,7 @@ pub fn relink(
             // (The image's copy's size: its place's, the one its address is
             // in.)
             let image_size = |name: &[u8]| -> Option<u32> {
-                let crate::write::Target::Rva(at) = syms.place(name)?.target else {
+                let crate::layout::Target::Rva(at) = syms.place(name)?.target else {
                     return None;
                 };
                 last.places
@@ -1724,12 +1643,11 @@ pub fn relink(
         }
         // (Removed ones: plain code or data, whose names no other object
         // refers to or defines.)
-        let mut removed: Vec<crate::incremental::Id> = Vec::new();
-        let mut removed_initializers: Vec<(crate::incremental::Id, crate::incremental::Id)> =
-            Vec::new();
+        let mut removed: Vec<crate::identity::Id> = Vec::new();
+        let mut removed_initializers: Vec<(crate::identity::Id, crate::identity::Id)> = Vec::new();
         // (A section whose symbols only moved within it: shifted.)
         let forms = crate::incremental::section_forms(p, object);
-        let mut shifted: Vec<crate::incremental::Id> = Vec::new();
+        let mut shifted: Vec<crate::identity::Id> = Vec::new();
         for (j, &(id, layout)) in was.sections.iter().enumerate() {
             match sections.binary_search_by_key(&id, |x| x.0) {
                 Ok(k) if sections[k].1 == layout => {}
@@ -1791,7 +1709,7 @@ pub fn relink(
                 ));
             }
         }
-        let removed_names: Vec<crate::incremental::Id> = was
+        let removed_names: Vec<crate::identity::Id> = was
             .defines
             .iter()
             .filter(|n| defines.binary_search(n).is_err())
@@ -1899,7 +1817,7 @@ pub fn relink(
         if let Some((_, imports)) = allowed.as_ref().filter(|a| !a.1.is_empty()) {
             let dlls = import_dlls(out, &last)?;
             let me = refs.objects[i].order;
-            let earlier = |d: &Vec<crate::incremental::Id>| {
+            let earlier = |d: &Vec<crate::identity::Id>| {
                 refs.objects
                     .iter()
                     .any(|o| o.order < me && crate::incremental::intersect(&o.names, d))
@@ -1987,7 +1905,7 @@ pub fn relink(
                 })
             })
             .collect();
-        let initializers: Vec<crate::incremental::Id> = sections
+        let initializers: Vec<crate::identity::Id> = sections
             .iter()
             .map(|(id, _)| {
                 ids.iter()
@@ -2096,7 +2014,7 @@ pub fn relink(
     // alike, its members taken in the same order.
     let mut libraries_now: Vec<(usize, Option<crate::incremental::Stamp>)> = Vec::new();
     // (The members the same: their stamps, the library's now.)
-    let mut members_same: Vec<(crate::incremental::Id, Option<crate::incremental::Stamp>)> =
+    let mut members_same: Vec<(crate::identity::Id, Option<crate::incremental::Stamp>)> =
         Vec::new();
     // (Whether a changed library lost members: the walk checked.)
     let mut members_gone = false;
@@ -2142,10 +2060,9 @@ pub fn relink(
         // what it found.)
         let first = crate::incremental::first_names(&archive);
         let mut renamed: Vec<usize> = Vec::new();
-        let ordinals = crate::incremental::member_ordinals(&archive);
+        let ordinals = crate::resolve::member_ordinals(&archive);
         let lib = crate::n32(i);
-        let mut members: Vec<(String, crate::incremental::Id, u32, &'static [u8], usize)> =
-            Vec::new();
+        let mut members: Vec<(String, crate::identity::Id, u32, &'static [u8], usize)> = Vec::new();
         for (at, m) in archive.files().enumerate() {
             let name = format!("{p}({})", String::from_utf8_lossy(&m.name));
             let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
@@ -2254,14 +2171,14 @@ pub fn relink(
     // nothing it alone pulled in from a library loses its reason to be
     // there, and its sections are plain code or data, or pieces of
     // initializer tables (their slots made null). Its places given up below.
-    let mut removed_names_gone: Vec<crate::incremental::Id> = Vec::new();
+    let mut removed_names_gone: Vec<crate::identity::Id> = Vec::new();
     // (Names whose copy in the removed object was the image's, another
     // object having one too: that object's key, the name.)
-    let mut takeovers: Vec<(crate::incremental::Id, crate::incremental::Id)> = Vec::new();
+    let mut takeovers: Vec<(crate::identity::Id, crate::identity::Id)> = Vec::new();
     // (Whether the removal needs the walk checked: see below.)
     let mut removal_walk = false;
     // (Or a library member the walk no longer takes: its key; see below.)
-    let mut removed_member: Option<crate::incremental::Id> = None;
+    let mut removed_member: Option<crate::identity::Id> = None;
     let mut removed: Option<crate::incremental::ObjectReferences> = match &removed_object {
         None => None,
         Some(p) => {
@@ -2289,10 +2206,10 @@ pub fn relink(
             })
             .as_ref()
             .ok_or("no references of the last link")?;
-        let mut objects: Vec<(u32, crate::incremental::Id)> =
+        let mut objects: Vec<(u32, crate::identity::Id)> =
             refs.objects.iter().map(|o| (o.order, o.key)).collect();
         objects.sort_unstable();
-        let objects: Vec<crate::incremental::Id> = objects.into_iter().map(|o| o.1).collect();
+        let objects: Vec<crate::identity::Id> = objects.into_iter().map(|o| o.1).collect();
         let dlls = import_dlls(out, &last)?;
         let (walked, imports, gone_members) = walk_the_same(config, &objects, &dlls)?;
         new_imports = imports;
@@ -2337,11 +2254,11 @@ pub fn relink(
     // (The objects whose copies take over: each read again, those copies'
     // sections (and the associative ones with them) added, as a changed
     // object's are; its kept bits, and the references', theirs now.)
-    let mut successors: Vec<crate::incremental::Id> = takeovers.iter().map(|t| t.0).collect();
+    let mut successors: Vec<crate::identity::Id> = takeovers.iter().map(|t| t.0).collect();
     successors.sort_unstable();
     successors.dedup();
     for key in successors {
-        let names: Vec<crate::incremental::Id> = takeovers
+        let names: Vec<crate::identity::Id> = takeovers
             .iter()
             .filter(|t| t.0 == key)
             .map(|t| t.1)
@@ -2571,16 +2488,16 @@ pub fn relink(
     // `_tls_end`; and that variable, which gives its room up. A
     // thread-local variable grown or added goes there.)
     let tls_end = match syms.place(b"_tls_end").map(|p| p.target) {
-        Some(crate::write::Target::Rva(r)) => Some(r),
+        Some(crate::layout::Target::Rva(r)) => Some(r),
         _ => None,
     };
-    let mut tls_last: Option<(crate::incremental::Id, Place)> = None;
-    let mut rooms_taken: Vec<(crate::incremental::Id, Place)> = Vec::new();
+    let mut tls_last: Option<(crate::identity::Id, Place)> = None;
+    let mut rooms_taken: Vec<(crate::identity::Id, Place)> = Vec::new();
     // The place for a thread-local variable of `size` and `align` in the
     // template's room (`Err(())`: no room).
-    let tls_room = |tls_last: &mut Option<(crate::incremental::Id, Place)>,
-                    rooms_taken: &mut Vec<(crate::incremental::Id, Place)>,
-                    id: crate::incremental::Id,
+    let tls_room = |tls_last: &mut Option<(crate::identity::Id, Place)>,
+                    rooms_taken: &mut Vec<(crate::identity::Id, Place)>,
+                    id: crate::identity::Id,
                     size: u32,
                     align: u32|
      -> Result<Place, ()> {
@@ -2622,16 +2539,16 @@ pub fn relink(
     // marker, as the TLS template's; by the end marker's address, the
     // table's last place now. A piece a patch adds goes there; its
     // pointers' base relocations are there, of type 0, made the pointers'.)
-    let mut table_last: turbonop_hash::Map<u32, (crate::incremental::Id, Place)> =
+    let mut table_last: turbonop_hash::Map<u32, (crate::identity::Id, Place)> =
         turbonop_hash::Map::default();
-    let mut table_room = |rooms_taken: &mut Vec<(crate::incremental::Id, Place)>,
+    let mut table_room = |rooms_taken: &mut Vec<(crate::identity::Id, Place)>,
                           piece: &[u8],
-                          id: crate::incremental::Id,
+                          id: crate::identity::Id,
                           size: u32|
      -> Option<Place> {
         let (a, z) = initializer_markers(piece)?;
         let rva = |name: &[u8]| match syms.place(name).map(|p| p.target) {
-            Some(crate::write::Target::Rva(r)) => Some(r),
+            Some(crate::layout::Target::Rva(r)) => Some(r),
             _ => None,
         };
         let (lo, end) = (rva(&a)?, rva(&z)?);
@@ -2807,7 +2724,7 @@ pub fn relink(
             .clone()
             .unwrap_or_else(|| out.with_extension("lib"));
         if !config.no_implib && !library.is_file()
-            || !config.no_exp && !crate::link::export_object_path(config, out).is_file()
+            || !config.no_exp && !crate::output_paths::export_object_path(config, out).is_file()
         {
             return Err("the import library or export object isn't there".to_owned());
         }
@@ -2815,7 +2732,7 @@ pub fn relink(
     // Added: placed in the tail of the section their kind's in (where the
     // object's others of their name are; `.pdata`'s, at the end of its
     // table).
-    let mut added_places: Vec<(crate::incremental::Id, Place)> = Vec::new();
+    let mut added_places: Vec<(crate::identity::Id, Place)> = Vec::new();
     for r in changed.iter().filter(|r| !r.added.is_empty()) {
         let ids = section_identities(&r.path, &r.object);
         let places = patcher.places(&r.path, &r.object);
@@ -3059,7 +2976,7 @@ pub fn relink(
         }
     }
     if !patcher.moved_symbols.is_empty() {
-        let moved: turbonop_hash::Map<crate::incremental::Id, (Option<Target>, u32)> = patcher
+        let moved: turbonop_hash::Map<crate::identity::Id, (Option<Target>, u32)> = patcher
             .moved_symbols
             .iter()
             .map(|(name, &now)| {
@@ -3114,7 +3031,7 @@ pub fn relink(
         }
     }
     // Removed: their places given up, their names gone.
-    let mut removed_places: Vec<crate::incremental::Id> = Vec::new();
+    let mut removed_places: Vec<crate::identity::Id> = Vec::new();
     // (The object removed: all its places, and the names only it gave.)
     if let Some(g) = &removed {
         for (id, _) in &g.sections {
@@ -3248,7 +3165,7 @@ pub fn relink(
             added.contains_key(name)
                 || syms
                     .place(name)
-                    .is_none_or(|p| p.target != crate::write::Target::Rva(rva))
+                    .is_none_or(|p| p.target != crate::layout::Target::Rva(rva))
         });
     }
     // What other objects reach directly (a datum, or a function without a
@@ -3272,7 +3189,7 @@ pub fn relink(
             _ => crate::incremental::load_references(&ilk.side(kind::REFERENCES), last.link),
         }
         .ok_or("what moved is reached directly, by objects unknown")?;
-        let mine: Vec<crate::incremental::Id> = changed.iter().map(|r| r.key).collect();
+        let mine: Vec<crate::identity::Id> = changed.iter().map(|r| r.key).collect();
         for n in directly {
             let id = stable_id(&[n]);
             for o in refs
@@ -3620,7 +3537,7 @@ pub fn relink(
     let moved_places = std::mem::take(&mut patcher.moved);
     let grown = std::mem::take(&mut patcher.grown);
     let moved_names: Vec<(Vec<u8>, u32)> = patcher.moved_symbols.drain().collect();
-    let gone: Vec<crate::incremental::Id> = patcher.removed_names.iter().copied().collect();
+    let gone: Vec<crate::identity::Id> = patcher.removed_names.iter().copied().collect();
     // (Those new to the image: added to the symbol table.)
     let added_names: Vec<(Vec<u8>, u32)> = moved_names
         .iter()
@@ -3798,8 +3715,8 @@ pub fn relink(
         if added_key == Some(key) {
             fn insert<T>(
                 v: &mut Vec<T>,
-                key: crate::incremental::Id,
-                of: impl Fn(&T) -> crate::incremental::Id,
+                key: crate::identity::Id,
+                of: impl Fn(&T) -> crate::identity::Id,
                 x: T,
             ) {
                 let at = v.partition_point(|e| of(e) < key);
@@ -4036,8 +3953,9 @@ pub fn relink(
     })
 }
 
-/// Sets the image's (`image`: its file) time stamps to `stamp` (as
-/// [`set_time_stamps`]), and its CodeView record's PDB GUID and age.
+/// Sets the image's (`image`: its file) time stamps to `stamp` (the file
+/// header's and each debug directory entry's), and its CodeView record's PDB
+/// GUID and age.
 fn patch_headers(
     image: &mut std::fs::File,
     stamp: u32,

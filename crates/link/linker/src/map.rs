@@ -86,14 +86,6 @@ pub(crate) fn origin(name: &str, library: bool) -> String {
 }
 
 impl Image<'_> {
-    /// The map of the image written as `bytes`, named `path`: its header
-    /// ([`Image::map_header`]) and its body ([`Image::map_body`]).
-    pub fn map(&self, bytes: &[u8], path: &std::path::Path) -> Vec<u8> {
-        let mut out = self.map_header(bytes, path);
-        out.extend_from_slice(&self.map_body(path));
-        out
-    }
-
     /// The map of the image named `path`, its time stamp `stamp` (for one
     /// made before the image is written: `/PDBINJECT:MAPFILE`'s).
     pub fn map_stamped(&self, stamp: u32, path: &std::path::Path) -> Vec<u8> {
@@ -289,7 +281,7 @@ impl Image<'_> {
         for name in &absolutes {
             let name = &name[..];
             let target = r.names.get(name).map(|g| self.global(g));
-            if let Some(super::Target::Rva(rva)) = target {
+            if let Some(crate::layout::Target::Rva(rva)) = target {
                 // (A /GUARD table: where it is.)
                 publics.push(at(
                     rva,
@@ -301,7 +293,7 @@ impl Image<'_> {
                 continue;
             }
             let value = match target {
-                Some(super::Target::Absolute(v)) => v,
+                Some(crate::layout::Target::Absolute(v)) => v,
                 _ => 0,
             };
             publics.push(Entry {
@@ -366,7 +358,6 @@ impl Image<'_> {
                     .is_some_and(crate::object::Symbol::is_external)
         };
         let chunk_of = |f: u32, s: u32| self.chunk_of(f, s);
-        let names_rva = self.names_rva();
         // (Each global's place, on every core: its symbol in its defining
         // object found by an index made once, not by a search of the
         // object's symbols for each one.)
@@ -582,7 +573,6 @@ impl Image<'_> {
             publics
         });
         publics.extend(found);
-        let _ = names_rva;
         // The delay-load tables' symbols, as link.exe names what it builds
         // for each delay-loaded DLL (from its first import's library).
         for (d, dll) in l.delay_dlls.iter().enumerate() {

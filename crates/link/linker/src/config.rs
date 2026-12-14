@@ -665,7 +665,7 @@ pub struct Config {
     /// `/OUT`.
     pub out: Option<PathBuf>,
     /// The image's path, once the link knows it: `/OUT`'s, the `.def`
-    /// file's, or the first object's ([`crate::link::output_path`]).
+    /// file's, or the first object's ([`crate::output_paths::output_path`]).
     pub image: Option<PathBuf>,
     /// `/MACHINE`.
     pub machine: Option<Machine>,
@@ -986,8 +986,8 @@ pub struct Config {
     /// letters' case aside) read from `to` (a repro case's own copy).
     pub pdb_maps: Vec<(String, PathBuf)>,
     /// What the link reads, noted for a repro case (only when one is
-    /// asked for: see [`crate::repro::Reads`]).
-    pub reads: Option<crate::repro::Reads>,
+    /// asked for: see [`crate::reads::Reads`]).
+    pub reads: Option<crate::reads::Reads>,
 }
 
 impl Default for Config {
@@ -1134,6 +1134,25 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The image's base: `/BASE`, or the default (0x140000000 for a 64-bit
+    /// EXE, 0x180000000 for a 64-bit DLL; 0x400000 and 0x10000000 for 32-bit;
+    /// an x64 EXE not large address aware 0x400000, as link.exe's).
+    pub fn image_base(&self) -> u64 {
+        if let Some(base) = self.base {
+            return base;
+        }
+        let machine = self.machine.unwrap_or(Machine::X64);
+        match (machine.is_64(), self.dll) {
+            (true, false) if machine == Machine::X64 && self.large_address_aware == Some(false) => {
+                0x40_0000
+            }
+            (true, false) => 0x1_4000_0000,
+            (true, true) => 0x1_8000_0000,
+            (false, false) => 0x40_0000,
+            (false, true) => 0x1000_0000,
+        }
+    }
+
     /// Adds `/ALTERNATENAME:from=to`, unless it's given already.
     fn add_alternate_name(&mut self, from: &str, to: &str) {
         use std::collections::hash_map::Entry;
@@ -1246,7 +1265,7 @@ impl Config {
     /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that can't be read counts as none: the
     /// link says so when it needs it.
     pub fn count_files(&mut self) {
-        use crate::incremental::stable_id;
+        use crate::identity::stable_id;
         let id = |p: &Path| std::fs::read(p).map_or(0, |b| stable_id(&[&b]));
         self.order_contents = self.order.as_deref().map_or(0, id);
         // (`LIB`'s directories, which libraries are looked for in; and this
@@ -2185,7 +2204,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
     }
     // (Its options' words, as the command line has them: its inputs apart,
     // in `inputs`.)
-    c.command = crate::incremental::stable_id(&[args
+    c.command = crate::identity::stable_id(&[args
         .iter()
         .filter(|a| !matches!(a, Arg::Input(_)))
         .map(|a| {

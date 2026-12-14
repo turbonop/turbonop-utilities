@@ -8,10 +8,13 @@ use crate::ilk::{Ilk, kind};
 use std::time::Instant;
 
 use crate::config::{Config, PAGE, SectionAlign};
+use crate::export_files::{export_object_out_differs, write_export_files};
 use crate::object::scn;
+use crate::output_paths::output_path;
+use crate::paths::input_kind;
 use crate::resolve;
 use crate::write::Image;
-use crate::{exports, implib, layout};
+use crate::{exports, layout};
 
 /// What a link did.
 #[derive(Debug, Default)]
@@ -62,50 +65,6 @@ pub fn warning_as_error(out: Option<&std::path::Path>) -> Diagnostic {
         Code::WARNING_AS_ERROR,
         "stopped at a warning, since /WX makes warnings errors",
     )
-}
-
-/// What the command line's input `path` is, by its first bytes.
-fn input_kind(path: &str) -> resolve::InputKind {
-    let mut head = [0u8; 32];
-    let read = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head));
-    match read {
-        Ok(n) => resolve::identify(&head[..n]),
-        // (Not found as named: a library on `LIB`'s path, by its
-        // extension.)
-        Err(_)
-            if std::path::Path::new(path)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("lib")) =>
-        {
-            resolve::InputKind::Library
-        }
-        Err(_) => resolve::InputKind::Unknown,
-    }
-}
-
-/// The output's path: `/OUT`, or the name of the first input that isn't a
-/// library, with `.exe` (`.dll` for `/DLL`). None if every input is one.
-pub fn output_path(c: &Config) -> Option<PathBuf> {
-    if let Some(o) = c.image.as_ref().or(c.out.as_ref()) {
-        return Some(o.clone());
-    }
-    let first = c
-        .inputs
-        .iter()
-        .find(|p| input_kind(p) != resolve::InputKind::Library)?;
-    let mut p = PathBuf::from(first);
-    p.set_extension(
-        if c.subsystem.is_some_and(crate::config::Subsystem::is_efi) {
-            "efi"
-        } else if c.driver.is_some() {
-            "sys"
-        } else if c.dll {
-            "dll"
-        } else {
-            "exe"
-        },
-    );
-    p.file_name().map(PathBuf::from)
 }
 
 /// `/ORDER:@file`'s order: each named function's section (file, section)
@@ -333,7 +292,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     // stamp alone.)
     let started = std::time::SystemTime::now();
     // (This link's identity, for its side files.)
-    let link_id = crate::incremental::stable_id(&[
+    let link_id = crate::identity::stable_id(&[
         &started
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
@@ -386,7 +345,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     let no_objects = config
         .inputs
         .iter()
-        .all(|p| input_kind(p) == resolve::InputKind::Library);
+        .all(|p| input_kind(p) == crate::paths::InputKind::Library);
     if no_objects {
         // (One that can't be opened is all link.exe says.)
         let directories = resolve::library_directories();
@@ -411,7 +370,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
         && config.inputs.iter().all(|p| {
             matches!(
                 input_kind(p),
-                resolve::InputKind::Library | resolve::InputKind::Resources
+                crate::paths::InputKind::Library | crate::paths::InputKind::Resources
             )
         })
     {
@@ -551,9 +510,11 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     }
     // (A file of the PDB's name that is something else isn't written over.)
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
-    if resolved.config.debug != crate::config::Debug::None && !crate::pdb::may_write_over(&pdb_path)
+    if resolved.config.debug != crate::config::Debug::None
+        && !crate::output::may_write_over(&pdb_path)
     {
-        out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
+        out.diagnostics
+            .push(crate::output::cannot_write_pdb(&pdb_path));
         return;
     }
     // A directive's `/SUBSYSTEM` version too low: LNK4010, the default
@@ -791,7 +752,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
         reason = "the identities, and the objects' hashes"
     )]
     let mut incremental_ids: Option<(
-        Vec<crate::incremental::Id>,
+        Vec<crate::identity::Id>,
         Option<crate::incremental::Contents>,
     )> = None;
     // The PDB's types begun at once, while the image is laid out (they
@@ -1303,7 +1264,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
                 };
                 lap("PDB written: the file", out);
                 if result.is_err() {
-                    out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
+                    out.diagnostics
+                        .push(crate::output::cannot_write_pdb(&pdb_path));
                 } else {
                     match crate::stripped::write(&resolved.config, &pdb_path) {
                         Ok(stripped) => out.files.extend(stripped),
@@ -1402,8 +1364,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mu
     // The checksum, last (link.exe's `CheckSumMappedFile`).
     // (A held image's, updated as its words were.)
     if resolved.config.needs_checksum() && held.is_none() {
-        let at = crate::write::checksum_offset(&bytes);
-        let sum = crate::write::checksum(&bytes);
+        let at = crate::checksum::checksum_offset(&bytes);
+        let sum = crate::checksum::checksum(&bytes);
         bytes[at..at + 4].copy_from_slice(&sum.to_le_bytes());
     }
     // (In the incremental layout, the pages that changed alone.)
@@ -1504,7 +1466,7 @@ fn codeview_guid_at(layout: &layout::Layout) -> Option<usize> {
 /// bytes freed: chrome.dll's 473 MB otherwise waited, held, for the PDB.
 /// Its headers' start kept (the map's header reads its time stamp); and, to
 /// be changed once the PDB is written, its PDB's GUID and age (see
-/// [`output::Held`]). If it can't be written so, its bytes as they were.
+/// [`crate::output::Held`]). If it can't be written so, its bytes as they were.
 fn hold_image(
     resolved: &resolve::Resolved,
     layout: &layout::Layout,
@@ -1518,7 +1480,7 @@ fn hold_image(
     match crate::output::Held::write(path, &bytes, keep, resolved.config.needs_checksum()) {
         Ok(held) => {
             // (To the PE header's checksum, past its time stamp.)
-            let headers = crate::write::checksum_offset(&bytes) + 4;
+            let headers = crate::checksum::checksum_offset(&bytes) + 4;
             (bytes[..headers].to_vec(), Some(held))
         }
         Err(_) => (bytes, None),
@@ -1577,164 +1539,9 @@ pub(crate) fn export_table(
     let directory = exports::plan(list, &dll_name, &forwarders, &config.def_dropped_ordinals);
     Ok(Some(exports::ExportTable {
         directory,
-        forwarders,
         targets,
         dll_name,
     }))
-}
-
-/// link.exe's line about the import library and export object of the
-/// image at `path` ("   Creating library ..."), if it makes either.
-pub(crate) fn creating_library(
-    c: &crate::config::Config,
-    path: &std::path::Path,
-) -> Option<String> {
-    let lib_path = c
-        .implib
-        .clone()
-        .unwrap_or_else(|| path.with_extension("lib"));
-    match (!c.no_implib, !c.no_exp) {
-        (true, true) => Some(format!(
-            "   Creating library {} and object {}",
-            lib_path.display(),
-            lib_path.with_extension("exp").display()
-        )),
-        (true, false) => Some(format!("   Creating library {}", lib_path.display())),
-        (false, true) => Some(format!(
-            "   Creating object {}",
-            lib_path.with_extension("exp").display()
-        )),
-        (false, false) => None,
-    }
-}
-
-/// link.exe's LNK4070, said after its line about the import library: the
-/// export object it makes names the .def file's `LIBRARY` or `NAME` (its
-/// extension added) as its `/OUT:`, which, when it isn't the image's file
-/// name (in any case), it ignores.
-pub(crate) fn export_object_out_differs(
-    c: &crate::config::Config,
-    path: &std::path::Path,
-) -> Option<Diagnostic> {
-    let name = c.library_name.as_ref()?;
-    let file = path.file_name()?.to_string_lossy();
-    if name.eq_ignore_ascii_case(&file) {
-        return None;
-    }
-    let exp = export_object_path(c, path);
-    Some(
-        Diagnostic::warning(Code::OTHER_OUTPUT_NAME,
-            format!(
-                "the export file was made for {name}, but the output is '{}'; its /OUT is not followed",
-                path.display()
-            ),
-        )
-        .about(&exp.display().to_string()),
-    )
-}
-
-/// Where the export object of the image at `path` goes: beside its import
-/// library.
-pub(crate) fn export_object_path(
-    c: &crate::config::Config,
-    path: &std::path::Path,
-) -> std::path::PathBuf {
-    c.implib.as_deref().unwrap_or(path).with_extension("exp")
-}
-
-/// What `with` makes of what the export object of table `t`, for the image
-/// at `path`, says besides the exports.
-pub(crate) fn with_export_object<R>(
-    c: &crate::config::Config,
-    t: &exports::ExportTable,
-    path: &std::path::Path,
-    with: impl FnOnce(&crate::exp::Inputs<'_>) -> R,
-) -> R {
-    let directory = std::env::current_dir()
-        .map(|d| d.display().to_string())
-        .unwrap_or_default();
-    let exe = std::env::current_exe()
-        .map(|d| d.display().to_string())
-        .unwrap_or_default();
-    let def_path = c
-        .def
-        .as_ref()
-        .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()));
-    with(&crate::exp::Inputs {
-        path: &export_object_path(c, path),
-        dll_name: &t.dll_name,
-        directives: c.def_directives.as_deref(),
-        machine: c.machine.unwrap_or(crate::config::Machine::X64).coff(),
-        def: def_path.as_deref().zip(c.def_contents.as_deref()),
-        cwd: &directory,
-        exe: &exe,
-        ordinals_given: &ordinals_given(c),
-    })
-}
-
-/// The exports given an ordinal (`@n`), by exported name: imported by it,
-/// and so marked in the export object.
-fn ordinals_given(c: &crate::config::Config) -> turbonop_hash::Set<&str> {
-    c.exports
-        .iter()
-        .filter(|e| e.ordinal.is_some())
-        .map(crate::exports::exported_name)
-        .collect()
-}
-
-/// Writes the import library (unless /NOIMPLIB) and the export object
-/// (unless /NOEXP) of export table `t`, for the image at `path`: link.exe's
-/// line about them ("   Creating library ..."), or LNK1104. Each file
-/// written is added to `files`.
-pub(crate) fn write_export_files(
-    c: &crate::config::Config,
-    t: &exports::ExportTable,
-    path: &std::path::Path,
-    files: &mut Vec<PathBuf>,
-) -> Result<Option<String>, Diagnostic> {
-    let lib_path = c
-        .implib
-        .clone()
-        .unwrap_or_else(|| path.with_extension("lib"));
-    let machine = c.machine.unwrap_or(crate::config::Machine::X64);
-    let mut hints = vec![0u16; t.directory.exports.len()];
-    for (k, (_, i)) in t.directory.names.iter().enumerate() {
-        hints[*i] = u16::try_from(k).unwrap_or(0);
-    }
-    // (Not with /NOIMPLIB; the export object still, as link.exe.)
-    let lib = (!c.no_implib).then(|| {
-        implib::write(
-            &t.dll_name,
-            machine.coff(),
-            machine.is_64(),
-            &t.directory.exports,
-            &hints,
-            &ordinals_given(c),
-        )
-    });
-    if let Some(lib) = lib.transpose()? {
-        if let Err(e) = crate::output::write_whole(&lib_path, &lib) {
-            return Err(Diagnostic::error(
-                Code::CANNOT_OPEN_FILE,
-                format!("cannot open file '{}': {e}", lib_path.display()),
-            ));
-        }
-        files.push(lib_path);
-    }
-    let note = creating_library(c, path);
-    // The export object beside it (link.exe's .exp), unless /NOEXP.
-    if !c.no_exp {
-        let exp_path = export_object_path(c, path);
-        let exp = with_export_object(c, t, path, |x| crate::exp::write(&t.directory, x));
-        if let Err(e) = crate::output::write_whole(&exp_path, &exp) {
-            return Err(Diagnostic::error(
-                Code::CANNOT_OPEN_FILE,
-                format!("cannot open file '{}': {e}", exp_path.display()),
-            ));
-        }
-        files.push(exp_path);
-    }
-    Ok(note)
 }
 
 /// The base a file of bases (`/BASE:@file,key`) gives `key`: its first

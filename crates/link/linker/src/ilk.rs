@@ -604,7 +604,7 @@ fn read_current(data: &[u8]) -> Option<(Map<u32, Region>, u64)> {
 
 /// A superblock's checksum, of its other bytes and its directory's.
 fn check(bytes: &[u8], directory: &[u8]) -> u64 {
-    let id = crate::incremental::stable_id(&[bytes, directory]);
+    let id = crate::identity::stable_id(&[bytes, directory]);
     u64::try_from(id & u128::from(u64::MAX)).expect("masked")
 }
 

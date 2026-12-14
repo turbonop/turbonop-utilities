@@ -391,6 +391,11 @@ impl BadObject {
 }
 
 impl Object {
+    /// Whether it was compiled with `/guard:cf` (`@feat.00`'s 0x800).
+    pub fn is_guarded(&self) -> bool {
+        self.feat_00.is_some_and(|x| x & 0x800 != 0)
+    }
+
     /// Its symbol table's bytes and its string table's, as they are in the
     /// file.
     pub fn symbol_table_bytes(&self) -> [&'static [u8]; 2] {

@@ -36,6 +36,7 @@ pub mod output;
 pub mod patch;
 pub mod pdb;
 pub mod pdb_sources;
+mod pdb_units;
 pub mod repro;
 pub mod resolve;
 pub mod resources;
@@ -98,6 +99,18 @@ pub fn say(text: &str) {
 /// names none). Run on every thread before the PDB's merge makes its
 /// records (what its numbering freed given back first).
 pub static GIVE_BACK_FREED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// What the program does once its link is known to take a while: set by its
+/// `main` (what would cost a short link too much: a thread is 1% of a small
+/// program's).
+pub static LINK_IS_LONG: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// The link takes a while (see [`LINK_IS_LONG`]).
+pub(crate) fn link_is_long() {
+    if let Some(told) = LINK_IS_LONG.get() {
+        told();
+    }
+}
 
 /// Writes a line to the error output (`/TIME`, `/VERBOSE`).
 pub fn tell(line: &str) {

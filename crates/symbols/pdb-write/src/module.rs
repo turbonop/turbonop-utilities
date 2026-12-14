@@ -57,6 +57,12 @@ pub fn fitting(body: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// field for the scope's end.
 const NO_PLACE: u32 = u32::MAX;
 
+/// Kinds `symbol_refs` gives no layout for, but known to hold no type or id
+/// index: where a parameter is known on entry to its function (the
+/// compiler's back end writes them for `/O2 /GL`), its value, and a global's
+/// address (its offset and section).
+const WITHOUT_INDICES: [u16; 2] = [S_DEFRANGE_CONSTVAL_ON_ENTRY, S_DEFRANGE_GLOBALSYM_ON_ENTRY];
+
 /// Whether a scope of `kind` has a `pNext` field (after `pEnd`).
 fn has_next(kind: u16) -> bool {
     matches!(
@@ -171,6 +177,7 @@ impl ModuleStream {
             refs.clear();
             // (A kind whose layout isn't known is kept as it was.)
             if symbol_refs::refs(kind, &self.symbols[start + 4..], &mut refs).is_err()
+                && !WITHOUT_INDICES.contains(&kind)
                 && !self.unknown_kinds.contains(&kind)
             {
                 self.unknown_kinds.push(kind);
@@ -494,6 +501,20 @@ mod tests {
     fn record(kind: u16, body: &[u8]) -> Vec<u8> {
         let length = u16::try_from(2 + body.len()).unwrap();
         [&length.to_le_bytes()[..], &kind.to_le_bytes()[..], body].concat()
+    }
+
+    /// What a parameter is on entry is kept as it was, as records with no
+    /// index are; a kind nothing is known of is noted.
+    #[test]
+    fn a_parameters_value_on_entry_is_no_unknown_kind() {
+        let value = record(0x117F, &77u32.to_le_bytes());
+        let global = record(0x1180, &[0x98, 0x85, 0, 0, 2, 0, 0, 0]);
+        let unknown = record(0x1200, &[0; 4]);
+        let mut module = ModuleStream::default();
+        let symbols = [&value[..], &global, &unknown].concat();
+        module.add_symbols(&symbols, &|_, _| panic!("no index"), &|t| t, 1);
+        assert_eq!(module.unknown_kinds, [0x1200]);
+        assert!(module.symbols.ends_with(&symbols));
     }
 
     /// A function's record, `S_GPROC32`.

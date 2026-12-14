@@ -451,3 +451,305 @@ fn a_gl_object_of_another_machine_is_refused() {
     data[6..8].copy_from_slice(&0x014Cu16.to_le_bytes());
     assert_eq!(resolve_one("ltcg-x86", data), (vec![1257], None));
 }
+
+/// A section of [`coff`]: its name, characteristics and contents.
+struct Part(&'static str, u32, Vec<u8>);
+
+/// An x64 object of `parts`, each with its section symbol (two records, the
+/// first of them `2 * k`), then an external function for each `(name,
+/// section)`. A part of a COMDAT's characteristics is one of any.
+fn coff(parts: &[Part], functions: &[(&str, i16)]) -> Vec<u8> {
+    let mut o = Vec::new();
+    let contents: usize = parts.iter().map(|p| p.2.len()).sum();
+    let count = 2 * parts.len() + functions.len();
+    let mut at = 20 + 40 * parts.len();
+    o.extend_from_slice(&0x8664u16.to_le_bytes());
+    o.extend_from_slice(&u16::try_from(parts.len()).unwrap().to_le_bytes());
+    for v in [0, n32(at + contents), n32(count), 0] {
+        o.extend_from_slice(&v.to_le_bytes());
+    }
+    let short = |name: &str| {
+        let mut n = [0u8; 8];
+        n[..name.len()].copy_from_slice(name.as_bytes());
+        n
+    };
+    for Part(name, characteristics, data) in parts {
+        o.extend_from_slice(&short(name));
+        for v in [0, 0, n32(data.len()), n32(at), 0, 0, 0, *characteristics] {
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        at += data.len();
+    }
+    for part in parts {
+        o.extend_from_slice(&part.2);
+    }
+    for (k, Part(name, characteristics, data)) in parts.iter().enumerate() {
+        let section = i16::try_from(k + 1).unwrap();
+        o.extend_from_slice(&short(name));
+        o.extend_from_slice(&0u32.to_le_bytes());
+        o.extend_from_slice(&section.to_le_bytes());
+        o.extend_from_slice(&[0, 0, 3, 1]);
+        o.extend_from_slice(&n32(data.len()).to_le_bytes());
+        o.extend_from_slice(&[0; 10]);
+        o.push(if characteristics & COMDAT == 0 { 0 } else { 2 });
+        o.extend_from_slice(&[0; 3]);
+    }
+    for (name, section) in functions {
+        o.extend_from_slice(&short(name));
+        o.extend_from_slice(&0u32.to_le_bytes());
+        o.extend_from_slice(&section.to_le_bytes());
+        o.extend_from_slice(&[0x20, 0, 2, 0]);
+    }
+    o.extend_from_slice(&4u32.to_le_bytes());
+    o
+}
+
+/// `IMAGE_SCN_LNK_COMDAT`.
+const COMDAT: u32 = 0x1000;
+/// Code's characteristics.
+const CODE: u32 = 0x6010_0020;
+/// Debug information's.
+const DEBUG: u32 = 0x4210_0040;
+
+/// A `.debug$S` that names its object `name` and says its function `f` is
+/// of type 0x1000.
+fn debug_symbols(name: &str, f: &str) -> Vec<u8> {
+    let mut symbols = Vec::new();
+    let mut record = |kind: u16, body: &[u8]| {
+        let body = [body, &vec![0; (2 + 4 - body.len() % 4) % 4]].concat();
+        symbols.extend_from_slice(&u16::try_from(body.len() + 2).unwrap().to_le_bytes());
+        symbols.extend_from_slice(&kind.to_le_bytes());
+        symbols.extend_from_slice(&body);
+    };
+    // S_OBJNAME; S_GPROC32 (its type after six words) and S_END.
+    record(0x1101, &[&[0; 4], name.as_bytes(), &[0]].concat());
+    let mut function = vec![0u8; 24];
+    function.extend_from_slice(&0x1000u32.to_le_bytes());
+    function.extend_from_slice(&[0; 7]);
+    function.extend_from_slice(f.as_bytes());
+    function.push(0);
+    record(0x1110, &function);
+    record(0x0006, &[]);
+    let mut data = 4u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&0xF1u32.to_le_bytes());
+    data.extend_from_slice(&n32(symbols.len()).to_le_bytes());
+    data.extend_from_slice(&symbols);
+    data
+}
+
+/// A `.debug$T` of one type, 0x1000: a pointer to the type `to`.
+fn debug_types(to: u32) -> Vec<u8> {
+    let mut data = 4u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[10, 0, 2, 0x10]);
+    data.extend_from_slice(&to.to_le_bytes());
+    data.extend_from_slice(&0x1_000Cu32.to_le_bytes());
+    data
+}
+
+/// A back end for `/GL` objects that each define what `defines` says; the
+/// code generated is `coff`, its symbol records `origins`' (by object, in
+/// the link's order).
+struct Generated {
+    defines: fn(u8) -> Vec<&'static str>,
+    coff: Vec<u8>,
+    origins: Vec<Option<usize>>,
+    places: Vec<u32>,
+}
+
+impl Ltcg for Generated {
+    fn open(
+        &mut self,
+        _: &config::Config,
+        place: u32,
+        _: &Path,
+        _: u64,
+        data: &'static [u8],
+    ) -> Result<&'static [u8], String> {
+        self.places.push(place);
+        let publics = (self.defines)(data[32]);
+        let il = IlObject {
+            publics: publics.iter().map(|n| public(n, 2, None)).collect(),
+            directives: Vec::new(),
+            token: 0,
+        };
+        Ok(Box::leak(
+            turbonop_linker::ltcg::stand_in(&il)
+                .unwrap()
+                .into_boxed_slice(),
+        ))
+    }
+
+    fn generate(
+        &mut self,
+        _: &LtcgView<'_>,
+    ) -> Result<GeneratedCode, Vec<turbonop_linker::resolve::LinkError>> {
+        let place = |o: &Option<usize>| o.map_or(resolve::NONE, |o| self.places[o]);
+        Ok(GeneratedCode {
+            coff: Box::leak(self.coff.clone().into_boxed_slice()),
+            places: self.origins.iter().map(place).collect(),
+            ..GeneratedCode::default()
+        })
+    }
+}
+
+/// Links `inputs` (written to a directory of its own; the rest of the
+/// command line `more`) with `backend`: the directory, with `out.exe` in it.
+fn link_generated(
+    name: &str,
+    inputs: &[(&str, Vec<u8>)],
+    more: &[&str],
+    backend: Generated,
+) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("turbonop-link-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut words: Vec<String> = [
+        "/LTCG",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/NODEFAULTLIB",
+        "/OPT:NOREF",
+        "/FIXED",
+    ]
+    .iter()
+    .chain(more)
+    .map(|w| (*w).to_owned())
+    .collect();
+    words.push(format!("/OUT:{}", dir.join("out.exe").display()));
+    let words = args::command_line(words, None, None, &|f| std::fs::read(f)).unwrap();
+    let mut diags = Vec::new();
+    let mut config = config::parse(&words, &mut diags);
+    assert!(diags.is_empty(), "{diags:?}");
+    for (name, data) in inputs {
+        std::fs::write(dir.join(name), data).unwrap();
+        config.inputs.push(dir.join(name).display().to_string());
+    }
+    let outcome = turbonop_linker::link::link_with(config, Box::new(backend));
+    assert!(outcome.written, "{:?}", outcome.diagnostics);
+    dir
+}
+
+/// Generated functions in COMDATs (`/O2`'s) are laid out before the native
+/// objects' code; those in none (`/Od`'s), where the generated code joined
+/// the link. (As link.exe 14.52 lays both out.)
+#[test]
+fn generated_code_is_placed_as_its_comdats_are() {
+    for (comdat, first) in [(COMDAT, 0xF4), (0, 0xC3)] {
+        let name = format!("ltcg-order-{comdat}");
+        let native = coff(&[Part(".text$mn", CODE, vec![0xC3])], &[("native", 1)]);
+        let backend = Generated {
+            defines: |_| vec!["main"],
+            coff: coff(
+                &[Part(".text$mn", CODE | comdat, vec![0xF4])],
+                &[("main", 1)],
+            ),
+            origins: Vec::new(),
+            places: Vec::new(),
+        };
+        let inputs = [("native.obj", native), ("main.obj", il(1))];
+        let dir = link_generated(&name, &inputs, &[], backend);
+        let image = std::fs::read(dir.join("out.exe")).unwrap();
+        // (The code's first byte: its section's contents, in the file.)
+        let text = image.windows(8).position(|w| w == b".text\0\0\0").unwrap();
+        let at = u32::from_le_bytes(image[text + 20..text + 24].try_into().unwrap());
+        assert_eq!(image[at as usize], first, "{comdat:#x}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Each `/GL` object is a module of the PDB, named for it, with its own
+/// functions and debug information (its types as its functions name them),
+/// after the objects loaded before code generation; what no one object gave,
+/// the data, is the module `* CIL *`'s. (As link.exe 14.52 writes them; an
+/// object with no code has a module too.)
+#[test]
+fn each_gl_object_is_a_module_of_the_pdb() {
+    const INT: u32 = 0x74;
+    const CHAR: u32 = 0x70;
+    let parts = [
+        Part(".debug$S", DEBUG, debug_symbols("one", "main")),
+        Part(".debug$T", DEBUG, debug_types(INT)),
+        Part(".debug$S", DEBUG, debug_symbols("two", "other")),
+        Part(".debug$T", DEBUG, debug_types(CHAR)),
+        Part(".text$mn", CODE | COMDAT, vec![0xC3]),
+        Part(".text$mn", CODE | COMDAT, vec![0xF4, 0xC3]),
+        Part(".data", 0xC010_0040, vec![1, 2, 3]),
+    ];
+    let of_section = [Some(0), Some(0), Some(1), Some(1), Some(0), Some(1), None];
+    let backend = Generated {
+        defines: |id| match id {
+            1 => vec!["main"],
+            2 => vec!["other"],
+            _ => vec![],
+        },
+        coff: coff(&parts, &[("main", 5), ("other", 6)]),
+        // (A section symbol's second record has no origin.)
+        origins: of_section
+            .iter()
+            .flat_map(|&o| [o, None])
+            .chain([Some(0), Some(1)])
+            .collect(),
+        places: Vec::new(),
+    };
+    let native = object(&[0xC3, 0xC3, 0xC3, 0xC3], &[], &[("native", 1)]);
+    let inputs = [
+        ("one.obj", il(1)),
+        ("native.obj", native),
+        ("two.obj", il(2)),
+        ("three.obj", il(3)),
+    ];
+    let dir = link_generated("ltcg-modules", &inputs, &["/DEBUG"], backend);
+    let data = std::fs::read(dir.join("out.pdb")).unwrap();
+    let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+    let dbi = pdb.dbi().unwrap();
+    let path = |name: &str| {
+        let path = std::path::absolute(dir.join(name)).unwrap();
+        path.display().to_string().into_bytes()
+    };
+    let modules: Vec<(Vec<u8>, Vec<u8>)> = dbi
+        .modules()
+        .iter()
+        .map(|m| (m.name.to_vec(), m.object_name.to_vec()))
+        .collect();
+    let object = |name: &str| (path(name), path(name));
+    assert_eq!(
+        modules,
+        [
+            object("native.obj"),
+            object("one.obj"),
+            object("two.obj"),
+            object("three.obj"),
+            (b"* CIL *".to_vec(), Vec::new()),
+            (b"* Linker *".to_vec(), Vec::new()),
+        ]
+    );
+    // Each module's piece of the image, by its size.
+    let module_of = |size: i32| {
+        let contributions = dbi.section_contribs().unwrap();
+        let mut found = contributions.iter().filter(|c| c.size.get() == size);
+        let module = found.next().expect("its contribution").module_index.get();
+        assert!(found.next().is_none());
+        module
+    };
+    assert_eq!([4, 1, 2, 3].map(module_of), [0, 1, 2, 4]);
+    // Each one's function, its type its own object's.
+    let types = pdb.types().unwrap();
+    for (module, name, to) in [(1, "main", INT), (2, "other", CHAR)] {
+        let stream = pdb.module_stream(&dbi.modules()[module]).unwrap().unwrap();
+        let b = stream.symbol_bytes();
+        let functions: Vec<usize> = b
+            .windows(4)
+            .enumerate()
+            .filter(|(at, w)| at % 4 == 0 && w[2..] == [0x10, 0x11])
+            .map(|(at, _)| at)
+            .collect();
+        let [at] = functions[..] else {
+            panic!("{module}: {functions:?}");
+        };
+        assert!(b[at + 39..].starts_with(name.as_bytes()));
+        let ty = u32::from_le_bytes(b[at + 28..at + 32].try_into().unwrap());
+        let record = types.record(turbonop_codeview::TypeIndex(ty)).unwrap();
+        assert_eq!(record.data[..4], to.to_le_bytes(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

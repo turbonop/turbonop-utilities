@@ -244,7 +244,7 @@ fn main() -> ExitCode {
     };
     if argv.first().is_some_and(|a| a == WORKER) {
         argv.remove(0);
-        end_with_parent();
+        let _ = turbonop_linker::LINK_IS_LONG.set(end_with_parent);
         let code = run(argv);
         // (The sign to the parent, last on each: its output is all written.)
         let mark = [DONE, code.to_string().as_bytes(), b"\n"].concat();
@@ -260,11 +260,16 @@ fn main() -> ExitCode {
 
 /// Ends this worker when its parent ends before it does (a build stopped):
 /// the link would go on, and write over the next one's files. The parent
-/// holds the other end of the worker's input, and writes nothing to it.
+/// holds the other end of the worker's input, and writes nothing to it. (Not
+/// from a link's beginning, but once it's known to take a while: a short one
+/// is over before the next begins.)
 fn end_with_parent() {
-    std::thread::spawn(|| {
-        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-        std::process::exit(1);
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| {
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            std::process::exit(1);
+        });
     });
 }
 

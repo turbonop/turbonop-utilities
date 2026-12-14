@@ -21,6 +21,7 @@ use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 
 use crate::layout::{ChunkKind, Layout};
 use crate::object::{Object, Selection, SymbolKind, scn};
+use crate::pdb_units::{Unit, Units};
 use crate::resolve::{Def, FileKind, IdataPiece, LinkError, Resolved};
 use crate::write::{Image, Patch, PatchList};
 use std::borrow::Cow;
@@ -95,12 +96,11 @@ fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool
 
 /// Whether an object has type records in a form none of Visual C++'s
 /// signatures names.
-fn unknown_types(kind: &FileKind) -> bool {
-    let FileKind::Object { object, .. } = kind else {
+fn unknown_types(unit: &Unit<'_>) -> bool {
+    let FileKind::Object { object, .. } = &unit.file.kind else {
         return false;
     };
-    let section = |s: &&crate::object::Section| s.name(object) == b".debug$T";
-    object.sections.iter().find(section).is_some_and(|s| {
+    unit.section_named(object, b".debug$T").is_some_and(|s| {
         let data = s.data(object);
         !data.is_empty()
             && !matches!(
@@ -119,7 +119,7 @@ fn damaged_debug_info(name: &str) -> LinkError {
 /// Section `s` of an object: its bytes, its patches added to a list.
 type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 
-/// An object's debug information: its `.debug$S` sections the link keeps
+/// An object's debug information (its sections `of`): its `.debug$S` sections the link keeps
 /// (`placed`: whether a section is in the image), each relocated
 /// (`relocated`: its bytes, and patches that relocate them), and their
 /// subsections; and its kept `.debug$F` sections' FPO records (x86's),
@@ -129,6 +129,7 @@ type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 /// for every object at once: chrome.dll's are 0.7 GB.)
 fn object_debug(
     object: &Object,
+    of: impl Iterator<Item = usize>,
     placed: &dyn Fn(usize) -> bool,
     relocated: &Relocated<'_>,
     later: Option<u32>,
@@ -138,7 +139,8 @@ fn object_debug(
     let mut patches = Vec::new();
     let mut fpo = Vec::new();
     let mut cut_off = Vec::new();
-    for (s, sec) in object.sections.iter().enumerate() {
+    for s in of {
+        let sec = &object.sections[s];
         if sec.name(object) == b".debug$F" && kept_debug(object, placed, s) {
             // (Its whole records, relocated where they're put: not copied
             // first.)
@@ -1472,7 +1474,7 @@ pub fn types(
     unchanged: &[bool],
     ilk: Option<&Arc<Ilk>>,
 ) -> TypeWork {
-    let all: Vec<&crate::resolve::File> = r.files.iter().collect();
+    let all = Units::of(r).list;
     let pdb = pdb_path(r, &crate::link::output_path(&r.config).unwrap_or_default());
     let mut work = types_of(
         &all,
@@ -1508,14 +1510,14 @@ pub fn types(
 /// made in this link (else kept from the last).
 type HeaderHashes = (Vec<(u128, u8)>, bool);
 
-/// [`types`], of the files `all` (a link's, or a patch's changed objects
+/// [`types`], of the objects `all` (a link's, or a patch's changed objects
 /// and their precompiled headers' objects); `timing`: `/TIME+`; type
 /// servers looked for as `lookup` says; `copied`: the files whose records are
 /// the last PDB's (given its bytes) already; `hashes_kept`: whether the merge's
 /// records' hashes are wanted (an incremental link's, for the next).
 #[allow(clippy::too_many_arguments)]
 pub fn types_of(
-    all: &[&crate::resolve::File],
+    all: &[Unit<'_>],
     timing: bool,
     last_pdb: Option<&Path>,
     copied: &dyn Fn(&[u8]) -> Vec<bool>,
@@ -1582,10 +1584,10 @@ pub fn types_of(
     // few, as slices.)
     let records: Vec<(merge::ObjectRecords<'static>, Header)> =
         turbonop_par::map_balanced(&files, 1, |&f| {
-            let FileKind::Object { object, .. } = &all[f].kind else {
+            let FileKind::Object { object, .. } = &all[f].file.kind else {
                 return Default::default();
             };
-            let find = |name: &[u8]| object.sections.iter().find(|s| s.name(object) == name);
+            let find = |name: &[u8]| all[f].section_named(object, name);
             let header: Header = find(b".debug$P")
                 .map(|s| type_records(s.data(object)))
                 .filter(|h| !h.is_empty())
@@ -1595,7 +1597,7 @@ pub fn types_of(
                 });
             // (A copied module's object takes no part: its types aren't
             // read, but its precompiled header's, which others may need.)
-            if copied.get(f).copied().unwrap_or(false) {
+            if copied.get(all[f].index).copied().unwrap_or(false) {
                 return (merge::ObjectRecords::default(), header);
             }
             // (With clang's hashes of them, if it has them: not hashed
@@ -1633,7 +1635,7 @@ pub fn types_of(
         files
             .iter()
             .zip(&records)
-            .filter_map(|(&f, (_, p))| match (p, &all[f].kind) {
+            .filter_map(|(&f, (_, p))| match (p, &all[f].file.kind) {
                 (Some((recs, Some(sig))), FileKind::Object { object, .. }) => {
                     Some((*sig, compiled_as(object).unwrap_or_default(), recs.clone()))
                 }
@@ -1777,16 +1779,8 @@ pub fn types_of(
         Result<(PathBuf, u32, SourceOrPrehashed<'static>), LinkError>,
         Option<(String, crate::incremental::ServerHashes)>,
     )> = turbonop_par::map_balanced(&first_named, 1, |(server, f)| {
-        let file = &all[*f];
-        let read_now = || {
-            read_server(
-                server,
-                &file.name,
-                file.library.is_some(),
-                lookup,
-                &unusable,
-            )
-        };
+        let unit = &all[*f];
+        let read_now = || read_server(server, unit.name(), unit.is_member(), lookup, &unusable);
         if kept_path.is_none() {
             let read = read_now().map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)));
             return (read, None);
@@ -1837,7 +1831,7 @@ pub fn types_of(
                     ),
                     None => {
                         let why = format!("can't read the PDB '{key}'");
-                        (Err(no_debug_info(4203, &why, &file.name)), None)
+                        (Err(no_debug_info(4203, &why, unit.name())), None)
                     }
                 }
             }
@@ -1862,12 +1856,12 @@ pub fn types_of(
         turbonop_hash::Map::default();
     // (Each server kept, with its place among the sources, for its map.)
     let mut servers_now: Vec<(usize, String, crate::incremental::ServerHashes)> = Vec::new();
-    for (f, (file, (t, p))) in all.iter().zip(records).enumerate() {
-        let FileKind::Object { .. } = &file.kind else {
+    for (unit, (t, p)) in all.iter().zip(records) {
+        let FileKind::Object { .. } = &unit.file.kind else {
             types.push(Types::None);
             continue;
         };
-        if copied.get(f).copied().unwrap_or(false) {
+        if copied.get(unit.index).copied().unwrap_or(false) {
             types.push(Types::None);
             continue;
         }
@@ -1884,14 +1878,8 @@ pub fn types_of(
                     // (Read again, from this object's directory, when the
                     // first object naming it couldn't find it.)
                     let found = read.remove(&key).unwrap_or_else(|| {
-                        read_server(
-                            &server,
-                            &file.name,
-                            file.library.is_some(),
-                            lookup,
-                            &unusable,
-                        )
-                        .map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)))
+                        read_server(&server, unit.name(), unit.is_member(), lookup, &unusable)
+                            .map(|s| (s.path, s.age, SourceOrPrehashed::Source(s.source)))
                     });
                     match found {
                         Ok((path, age, src)) => {
@@ -1921,7 +1909,7 @@ pub fn types_of(
                         "'{}' has other types than the object that uses it",
                         full_path(&path.to_string_lossy())
                     );
-                    warnings.push(no_debug_info(4205, &why, &file.name));
+                    warnings.push(no_debug_info(4205, &why, unit.name()));
                     types.push(Types::Lost);
                 } else {
                     types.push(Types::Server(*place));
@@ -1980,7 +1968,7 @@ pub fn types_of(
                             "its precompiled header's types can't be found: '{}' isn't in the link, or has changed",
                             String::from_utf8_lossy(name)
                         );
-                        warnings.push(no_debug_info(4206, &why, &file.name));
+                        warnings.push(no_debug_info(4206, &why, unit.name()));
                         types.push(Types::Lost);
                     }
                 }
@@ -1999,8 +1987,8 @@ pub fn types_of(
                 sources.push(SourceOrPrehashed::Source(Source::Object(recs)));
                 types.push(Types::Source(sources.len() - 1));
             }
-            _ if unknown_types(&file.kind) => {
-                warnings.push(damaged_debug_info(&file.name));
+            _ if unknown_types(unit) => {
+                warnings.push(damaged_debug_info(unit.name()));
                 types.push(Types::Lost);
             }
             _ => types.push(Types::None),
@@ -2315,7 +2303,7 @@ fn has_x86(r: &Resolved) -> bool {
 
 /// A file's module's name and object name, as its PDB names them: a
 /// library member's, the member and the library; an object's, its path.
-fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
     match crate::resolve::library_and_member(name) {
         Some((library, member)) => (member.as_bytes().to_vec(), full_path(library).into_bytes()),
         None => {
@@ -2467,14 +2455,12 @@ const LONG_NAME: usize = 0xF000;
 /// How much of such a name is shown.
 const LONG_NAME_SHOWN: usize = 64;
 
-/// The publics: every external definition in the image (`files`: every
-/// file's number), the thunks, and the import address table's entries.
+/// The publics: every external definition in the image, the thunks, and the import address table's entries.
 /// `None` if a name is too long for a PDB (which `warnings` then say).
 fn image_publics(
     r: &Resolved,
     l: &Layout,
     image: &Image<'_>,
-    files: &[usize],
     warnings: &mut Vec<LinkError>,
 ) -> Option<Vec<Public>> {
     // 7. Publics: every external definition in the image, the thunks,
@@ -2494,7 +2480,8 @@ fn image_publics(
                 .push((f, name.to_vec()));
         }
     };
-    let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(files, 16, |&f| {
+    let files: Vec<usize> = (0..r.files.len()).collect();
+    let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(&files, 16, |&f| {
         let file = &r.files[f];
         let mut publics = Vec::new();
         match &file.kind {
@@ -2760,13 +2747,21 @@ pub fn build(
     });
     let file = file.filter(|_| ahead.is_some());
     let source_count = prepared.source_count();
-    let n = r.files.len();
-    // Files by index, for work split by size as threads finish theirs.
+    // What each object's module is made of, in their order: a file each, but
+    // for the object generated for /GL objects. (By index, for work split by
+    // size as threads finish theirs. What follows is each unit's, but for
+    // `module_of`, each file's.)
+    let Units {
+        list: units,
+        before_exports,
+        of_generated,
+    } = Units::of(r);
+    let n = units.len();
     let files: Vec<usize> = (0..n).collect();
     // The publics, and (but for an update of the last PDB's GSI) their
     // part of the GSI, made on a thread of their own while the rest is.
     let incremental = r.config.turbonop.incremental;
-    let Some(publics) = image_publics(r, l, image, &files, &mut warnings) else {
+    let Some(publics) = image_publics(r, l, image, &mut warnings) else {
         return Err(warnings);
     };
     let publics_hash = incremental.then(|| crate::incremental::publics_hash(&publics));
@@ -2783,17 +2778,14 @@ pub fn build(
     // one key are one module, as link.exe makes them: an import library's
     // descriptor objects, say.)
     let mut keys: Vec<Option<(Vec<u8>, Vec<u8>)>> =
-        turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
-            FileKind::Object { .. } => Some(module_key(&r.files[f].name)),
-            FileKind::Import { .. } => None,
-        });
+        turbonop_par::map_balanced(&units, 64, Unit::module_key);
     let mut module_keys = ModuleKeys::of(
         keys.iter()
             .flatten()
             .map(|(name, obj)| (name.as_slice(), obj.as_slice())),
     );
     let copy_from = turbonop_par::map_balanced(&files, 16, |&f| {
-        if !copied.get(f).copied().unwrap_or(false) {
+        if !copied.get(units[f].index).copied().unwrap_or(false) {
             return None;
         }
         let p = last_parsed.as_ref()?;
@@ -2829,10 +2821,12 @@ pub fn build(
     // 1. Each object's debug sections (their patches made as each module
     // is built), in parallel.
     let debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let FileKind::Object { object, .. } = &r.files[f].kind else {
+        let unit = &units[f];
+        let FileKind::Object { object, .. } = &unit.file.kind else {
             return None;
         };
-        let chunks = &l.section_chunks[f];
+        let file = crate::n32(unit.index);
+        let chunks = &l.section_chunks[unit.index];
         if copy_from[f].is_some() {
             return None;
         }
@@ -2841,12 +2835,13 @@ pub fn build(
         }
         Some(object_debug(
             object,
+            unit.sections(object),
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
             &|s, patches| {
-                patches_into(crate::n32(f), crate::n32(s), patches);
+                patches_into(file, crate::n32(s), patches);
                 Cow::Borrowed(object.sections[s].data(object))
             },
-            Some(crate::n32(f)),
+            Some(file),
         ))
     });
 
@@ -2898,7 +2893,7 @@ pub fn build(
     // (The export object's module too, where link.exe loads the object: if
     // the image exports anything.)
     let mut export_module = None;
-    let module_of: Vec<Option<u16>> = {
+    let module_of_unit: Vec<Option<u16>> = {
         // (The objects', the export object's, and the DLLs' and the
         // linker's: two for each DLL at most, and one.)
         let objects = (0..n).filter(|&f| keys[f].is_some() && lead[f] == f);
@@ -2912,9 +2907,8 @@ pub fn build(
             && l.chunks
                 .iter()
                 .any(|c| c.kind == ChunkKind::Exports && c.size != 0);
-        let export_object_at = (r.export_object_at as usize).min(n);
         for f in 0..=n {
-            if f == export_object_at && exports {
+            if f == before_exports && exports {
                 export_module = Some(next);
                 next = next.saturating_add(1);
             }
@@ -2933,6 +2927,18 @@ pub fn build(
             };
         }
         ids
+    };
+    // (Each file's: the generated object's, what no one /GL object gave's;
+    // each of its sections' own, below.)
+    let mut module_of: Vec<Option<u16>> = vec![None; r.files.len()];
+    for (unit, &module) in units.iter().zip(&module_of_unit) {
+        module_of[unit.index] = module;
+    }
+    let module_of_section = |f: u32, s: u32| -> Option<u16> {
+        if !of_generated.is_empty() && r.files[f as usize].name == crate::resolve::LTCG_FILE {
+            return module_of_unit[*of_generated.get(s as usize)? as usize];
+        }
+        module_of[f as usize]
     };
     // (Each merged module's lead's debug information: its own, then its
     // other objects', in order.)
@@ -2992,10 +2998,12 @@ pub fn build(
                 for (kind, data) in d.subs() {
                     index_refs(kind, data, map, &mut refs, &mut found);
                 }
-                if let FileKind::Object { object, kept, .. } = &r.files[f].kind {
-                    let chunks = &l.section_chunks[f];
+                let unit = &units[f];
+                if let FileKind::Object { object, kept, .. } = &unit.file.kind {
+                    let chunks = &l.section_chunks[unit.index];
                     let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
-                    for (s, sec) in object.sections.iter().enumerate() {
+                    for s in unit.sections(object) {
+                        let sec = &object.sections[s];
                         if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
                             continue;
                         }
@@ -3052,7 +3060,7 @@ pub fn build(
                 .iter()
                 .position(|t| matches!(t, Types::Source(s) | Types::Server(s) if *s == i));
             warnings.push(match object {
-                Some(f) => warning.about(&r.files[f].name),
+                Some(f) => warning.about(units[f].name()),
                 None => warning,
             });
         }
@@ -3076,7 +3084,7 @@ pub fn build(
     {
         let mut source_module = vec![u16::MAX; source_count];
         for (f, t) in types.iter().enumerate() {
-            if let (Types::Source(s) | Types::Server(s), Some(m)) = (t, module_of[f])
+            if let (Types::Source(s) | Types::Server(s), Some(m)) = (t, module_of_unit[f])
                 && source_module[*s] == u16::MAX
             {
                 source_module[*s] = m;
@@ -3166,7 +3174,7 @@ pub fn build(
         .filter(crate::incremental::GsiState::worth_updating);
     lap("the last GSI's state read");
     let build = |&f: &usize| -> Option<Built> {
-        let m = module_of[f]?;
+        let m = module_of_unit[f]?;
         // (A module the same as the last link's: its stream kept, its
         // globals the last link's, its module's number now; if they aren't
         // kept, its symbols run through again for them.)
@@ -3175,7 +3183,7 @@ pub fn build(
             let old = om
                 .stream()
                 .map(|s| (s, h.sym_byte_size.get(), h.c13_byte_size.get()));
-            let (name, obj) = module_key(&r.files[f].name);
+            let (name, obj) = units[f].module_key()?;
             let key = globals_key(&name, &obj);
             // (Its globals where they are in the last PDB, with its number
             // as it was: not needed here.)
@@ -3249,7 +3257,9 @@ pub fn build(
         let built = turbonop_par::map_balanced(batch, 1, build);
         let first_new = modules.len();
         for (b, &f) in built.into_iter().zip(batch) {
-            let Some(m) = module_of[f] else { continue };
+            let Some(m) = module_of_unit[f] else {
+                continue;
+            };
             // (A merged module's other objects: in its lead's.)
             if lead[f] != f {
                 continue;
@@ -3260,9 +3270,7 @@ pub fn build(
             }
             // (Its names: made at the start, but for an import's; taken, as
             // they're wanted no more.)
-            let (module_name, obj_name) = keys[f]
-                .take()
-                .unwrap_or_else(|| module_key(&r.files[f].name));
+            let (module_name, obj_name) = keys[f].take().unwrap_or_default();
             let mut info = ModuleInfo {
                 name: module_name,
                 obj: obj_name,
@@ -3295,11 +3303,11 @@ pub fn build(
                 }
             }
             for _ in 0..b.cut_off {
-                warnings.push(damaged_debug_info(&r.files[f].name));
+                warnings.push(damaged_debug_info(units[f].name()));
             }
             if !b.copied && b.stream.is_malformed() {
                 let message = "debug information makes no sense: a function's or block's symbols don't begin and end in turn, or one is too long";
-                warnings.push(LinkError::error(1103, message.to_owned()).about(&r.files[f].name));
+                warnings.push(LinkError::error(1103, message.to_owned()).about(units[f].name()));
                 return Err(warnings);
             }
             finish_module(
@@ -3432,7 +3440,7 @@ pub fn build(
     let mut pieces_of: turbonop_hash::Map<Vec<u8>, [Option<usize>; 2]> =
         turbonop_hash::Map::default();
     let mut null_descriptor = None;
-    for f in 0..n {
+    for f in 0..r.files.len() {
         if module_of[f].is_none() {
             continue;
         }
@@ -3679,7 +3687,7 @@ pub fn build(
                     pieces.push((
                         0,
                         chunk.size,
-                        module_of[f as usize].unwrap_or(0xFFFF),
+                        module_of_section(f, s).unwrap_or(0xFFFF),
                         aligned(object.sections[s as usize].characteristics, chunk.align),
                     ));
                 }
@@ -4615,7 +4623,11 @@ pub fn build_patch(
         pch_fixed,
         ..
     } = types_of(
-        files,
+        &files
+            .iter()
+            .enumerate()
+            .map(|(f, file)| Unit::whole(f, file))
+            .collect::<Vec<_>>(),
         timing,
         Some(pdb_path),
         &|_| (0..files.len()).map(|f| f >= changed).collect(),
@@ -4840,6 +4852,7 @@ pub fn build_patch(
         } else {
             object_debug(
                 object,
+                0..object.sections.len(),
                 &|s| places.get(s).is_some_and(Option::is_some),
                 &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
                 None,

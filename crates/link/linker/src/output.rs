@@ -7,113 +7,86 @@ use std::path::Path;
 #[cfg(windows)]
 const MAPPED_MIN: usize = 8 << 20;
 
-/// What a temporary's name has after its output's, before and after the
-/// number of the process that writes it.
-const TEMPORARY: (&str, &str) = (".turbonop-link-", ".tmp");
+/// What a temporary's name has after its output's.
+const TEMPORARY: &str = ".turbonop-link";
 
-/// The file beside `path` that what is to be there is written to first.
-pub fn temporary(path: &Path) -> std::path::PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        "{}{}{}",
-        TEMPORARY.0,
-        std::process::id(),
-        TEMPORARY.1
-    ));
-    path.with_file_name(name)
-}
-
-/// How long ago a temporary was last written for it to be one left behind.
-const LEFT_BEHIND: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Removes the temporaries of `outputs` that links stopped before their end
-/// left beside them (chrome.dll's PDB's is gigabytes). One that another link
-/// is writing stays: on Windows it is held open, and can't be removed; and
-/// it was written less than `age` ago.
-fn remove_older(outputs: &[std::path::PathBuf], age: std::time::Duration) {
-    let own = std::process::id().to_string();
-    for output in outputs {
-        let Some(name) = output.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let dir = match output.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => Path::new("."),
-        };
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let file = entry.file_name();
-            let process = file
-                .to_str()
-                .and_then(|f| f.strip_prefix(name)?.strip_prefix(TEMPORARY.0))
-                .and_then(|f| f.strip_suffix(TEMPORARY.1));
-            let left = process.is_some_and(|p| {
-                p != own && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
-            }) && std::fs::metadata(entry.path())
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age));
-            if left {
-                let _ = std::fs::remove_file(entry.path());
-            }
+/// The file beside `path` that what is to be there is written to first, its
+/// name free.
+///
+/// On Windows each output's has one name, so that what a link stopped before
+/// its end left there (chrome.dll's PDB's is gigabytes) is removed by the
+/// next link of it, with no directory searched. One that another link is
+/// writing, held open so that it can't be removed, stays, and this link's is
+/// named for its process. (Elsewhere an open file can be removed: each is
+/// named for its process, and one left behind stays.)
+fn temporary(path: &Path) -> std::path::PathBuf {
+    let named = |more: &str| {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!("{TEMPORARY}{more}.tmp"));
+        path.with_file_name(name)
+    };
+    let free = |temp: &Path| match std::fs::remove_file(temp) {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    };
+    if cfg!(windows) {
+        let temp = named("");
+        if free(&temp) {
+            return temp;
         }
     }
+    // (A file of this name is one left by an earlier process of this id.)
+    let temp = named(&format!("-{}", std::process::id()));
+    free(&temp);
+    temp
 }
 
-/// Removes what links stopped before their end left beside `outputs`, while
-/// this link goes on.
-pub fn remove_left_behind(outputs: Vec<std::path::PathBuf>) {
-    // (If no thread can be started, the next link removes them.)
-    let _ = std::thread::Builder::new().spawn(move || remove_older(&outputs, LEFT_BEHIND));
-}
-
-/// Writes the file `path`, `bytes`: beside its place, and renamed into it,
-/// so that a link stopped at any time leaves the old file or the new one,
-/// whole. If it can't all be written (a full disk), the old one stays.
+/// Writes the file `path`, `bytes`: over the old one, its beginning last, so
+/// that what a link stopped meanwhile leaves is no image, library or map, and
+/// isn't taken for a whole one. If they can't all be written (a full disk),
+/// nothing is left there.
 ///
-/// What isn't a file of its own (a device, `NUL`; a link to a file) is
-/// written to in place, and so is a file where none can be made beside it,
-/// or be renamed (another process has the old one open).
+/// Where it can't be written over (a program just run, whose image the system
+/// still has mapped), it is written beside it and renamed into its place. (Not
+/// always: that takes longer than all else done to write a small file. One
+/// that is read-only is refused: on some systems a rename would replace it.)
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if !m.is_file() => return write_in_place(path, bytes),
-        // (A rename would replace it on some systems.)
-        Ok(m) if m.permissions().readonly() => {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    let refused = match std::fs::File::create(path) {
+        Ok(file) => {
+            let written = write_beginning_last(&file, bytes);
+            drop(file);
+            if written.is_err() && path.is_file() {
+                let _ = std::fs::remove_file(path);
+            }
+            return written;
         }
-        _ => {}
+        Err(e) => e,
+    };
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.permissions().readonly()) {
+        return Err(refused);
     }
     let temp = temporary(path);
-    let Ok(mut file) = std::fs::File::create(&temp) else {
-        return write_in_place(path, bytes);
-    };
-    let written = io::Write::write_all(&mut file, bytes);
-    drop(file);
-    let replaced = written
-        .as_ref()
-        .is_ok_and(|()| std::fs::rename(&temp, path).is_ok());
-    if !replaced {
+    let replaced = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    if replaced.is_err() {
         let _ = std::fs::remove_file(&temp);
+        return Err(refused);
     }
-    match written {
-        Ok(()) if !replaced => write_in_place(path, bytes),
-        written => written,
-    }
+    Ok(())
 }
 
-/// Writes `bytes` over the file `path`. If they can't all be written,
-/// nothing is left there: a part of it, newer than the inputs, would pass
-/// for a whole one. (One that can't be opened stays as it was.)
-fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write as _;
-    let mut file = std::fs::File::create(path)?;
-    let written = file.write_all(bytes);
-    drop(file);
-    if written.is_err() && path.is_file() {
-        let _ = std::fs::remove_file(path);
+/// Writes `bytes` to `file`, empty, its first page after the rest. (To what
+/// is no file, a device or a pipe, in order.)
+fn write_beginning_last(mut file: &std::fs::File, bytes: &[u8]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    const BEGINNING: usize = 4096;
+    if bytes.len() <= BEGINNING || !file.metadata().is_ok_and(|m| m.is_file()) {
+        return file.write_all(bytes);
     }
-    written
+    let (beginning, rest) = bytes.split_at(BEGINNING);
+    file.seek(SeekFrom::Start(BEGINNING as u64))?;
+    file.write_all(rest)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(beginning)
 }
 
 /// Why the image at `path` couldn't be replaced, if it couldn't: on Windows,
@@ -227,8 +200,6 @@ pub fn write_by(path: &Path, len: usize, fill: &mut Fill<'_>) -> io::Result<()> 
             return Ok(());
         }
         let temp = temporary(path);
-        // (A file of this name left by an earlier process of this id.)
-        let _ = std::fs::remove_file(&temp);
         // (Where a file can't be mapped, a compressed directory or a file
         // system that can't, it is written as below.)
         if let Ok(out) = turbonop_mmap::Output::create_new(&temp, len as u64) {
@@ -308,7 +279,6 @@ impl PartWriter {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         let temp = temporary(path);
-        let _ = std::fs::remove_file(&temp);
         let first = Self::open(&temp, true)?;
         let writer = PartWriter {
             temp,
@@ -332,7 +302,7 @@ impl PartWriter {
         /// `FILE_FLAG_NO_BUFFERING`.
         const NO_BUFFERING: u32 = 0x2000_0000;
         /// `FILE_SHARE_READ` and `FILE_SHARE_WRITE`: not to be removed by
-        /// another link while it's open (see [`remove_older`]).
+        /// another link while it's open (see [`temporary`]).
         const SHARE: u32 = 1 | 2;
         let mut o = std::fs::File::options();
         o.write(true).custom_flags(NO_BUFFERING).share_mode(SHARE);
@@ -705,7 +675,6 @@ impl GrowingWriter {
     /// A new, empty file for `path`.
     pub fn create(path: &Path) -> io::Result<GrowingWriter> {
         let temp = temporary(path);
-        let _ = std::fs::remove_file(&temp);
         let first = Self::open(&temp, true)?;
         Ok(GrowingWriter {
             temp,
@@ -884,22 +853,21 @@ mod whole_tests {
         names
     }
 
-    /// A small output is put in its place whole: another name of the old
-    /// file (a hard link) still has the old bytes, so they were never
-    /// written over. Nothing is left beside it.
+    /// A small output replaces what was there, shorter or longer, whole;
+    /// nothing is left beside it.
     #[test]
-    fn a_small_output_is_never_written_over() {
+    fn a_small_output_is_written_whole() {
         let dir = directory("whole");
         let p = dir.join("a.lib");
-        std::fs::write(&p, b"the last link's").unwrap();
-        std::fs::hard_link(&p, dir.join("old")).unwrap();
-        write_whole(&p, b"new").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"new");
-        assert_eq!(std::fs::read(dir.join("old")).unwrap(), b"the last link's");
-        // (An image's way, too.)
-        write(&p, b"newer").unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"newer");
-        assert_eq!(names(&dir), ["a.lib", "old"]);
+        for len in [0, 1, 4096, 4097, 20_000, 5000, 3] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            write_whole(&p, &bytes).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), bytes);
+            // (An image's way, too.)
+            write(&p, &bytes).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        }
+        assert_eq!(names(&dir), ["a.lib"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -930,46 +898,30 @@ mod whole_tests {
         }
     }
 
-    /// What a stopped link left beside an output goes, if it's old; what
-    /// this process writes, another output's, and files whose names only
-    /// look alike stay.
-    #[test]
-    fn what_a_stopped_link_left_is_removed() {
-        let dir = directory("left");
-        let own = format!("a.pdb.turbonop-link-{}.tmp", std::process::id());
-        let stay = [
-            &own[..],
-            "a.pdb",
-            "a.pdb.turbonop-link-.tmp",
-            "a.pdb.turbonop-link-12x.tmp",
-            "b.pdb.turbonop-link-0.tmp",
-        ];
-        for name in stay.iter().chain(&["a.pdb.turbonop-link-0.tmp"]) {
-            std::fs::write(dir.join(name), b"bytes").unwrap();
-        }
-        let outputs = [dir.join("a.pdb"), dir.join("none").join("a.dll")];
-        remove_older(&outputs, std::time::Duration::from_secs(3600));
-        assert_eq!(names(&dir).len(), stay.len() + 1);
-        remove_older(&outputs, std::time::Duration::ZERO);
-        let mut stay: Vec<String> = stay.iter().map(|&n| n.to_owned()).collect();
-        stay.sort();
-        assert_eq!(names(&dir), stay);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A temporary being written isn't removed by another link.
+    /// What a stopped link left beside an output is replaced by the next
+    /// link of it; but what another link is writing isn't.
     #[test]
     #[cfg(windows)]
-    fn a_temporary_being_written_stays() {
-        let dir = directory("busy");
+    fn what_a_stopped_link_left_is_replaced() {
+        let dir = directory("left");
         let p = dir.join("a.pdb");
-        let busy = dir.join("a.pdb.turbonop-link-0.tmp");
-        let file = PartWriter::open(&busy, true).unwrap();
-        remove_older(std::slice::from_ref(&p), std::time::Duration::ZERO);
-        assert!(busy.is_file());
-        drop(file);
-        remove_older(&[p], std::time::Duration::ZERO);
-        assert!(!busy.is_file());
+        let first = PartWriter::create(&p, UNBUFFERED_ALIGN, UNBUFFERED_ALIGN).unwrap();
+        let temp = first.temp.clone();
+        let name = |p: &Path| p.file_name().unwrap().to_str().unwrap().to_owned();
+        // Being written: another name.
+        let second = PartWriter::create(&p, UNBUFFERED_ALIGN, UNBUFFERED_ALIGN).unwrap();
+        assert_ne!(second.temp, temp);
+        let mut both = vec![name(&temp), name(&second.temp)];
+        both.sort();
+        assert_eq!(names(&dir), both);
+        second.abandon();
+        // Stopped: its file stays, and is the next link's.
+        drop(first);
+        assert_eq!(names(&dir), [name(&temp)]);
+        let next = PartWriter::create(&p, UNBUFFERED_ALIGN, UNBUFFERED_ALIGN).unwrap();
+        assert_eq!(next.temp, temp);
+        next.finish().unwrap();
+        assert_eq!(names(&dir), ["a.pdb"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

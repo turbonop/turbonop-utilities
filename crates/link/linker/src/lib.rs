@@ -14,6 +14,7 @@ mod bad_fixup;
 mod base_address;
 pub mod c2;
 mod checksum;
+mod coff_records;
 pub mod command;
 pub mod config;
 pub mod diagnostic;

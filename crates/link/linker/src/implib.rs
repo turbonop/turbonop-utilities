@@ -17,6 +17,7 @@
 //!   sorted;
 //! - an export given an ordinal (`@n`) is imported by it, as `NONAME`'s.
 
+use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};
 use crate::config::Export;
 use crate::link_exe;
 use crate::object::scn;
@@ -78,79 +79,45 @@ impl CoffBuilder {
     }
 
     fn build(self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let n = self.sections.len();
-        let headers = 20 + 40 * n;
-        let mut at = headers;
-        let mut placed = Vec::new();
+        let mut at = FILE_HEADER + SECTION_HEADER * self.sections.len();
+        let mut headers = Vec::new();
         // A section without relocations has as its pointer to them the
         // last relocations' before it (0 if none), as link.exe's.
-        let mut last_relocations = 0;
-        for (_, _, data, relocs) in &self.sections {
-            let raw = at;
+        let mut relocations_at = 0;
+        for (name, characteristics, data, relocations) in &self.sections {
+            let data_at = at;
             at += data.len();
-            if !relocs.is_empty() {
-                last_relocations = at;
+            if !relocations.is_empty() {
+                relocations_at = at;
             }
-            at += relocs.len() * 10;
-            placed.push((raw, last_relocations));
+            at += relocations.len() * RELOCATION;
+            let mut name8 = [0u8; 8];
+            name8[..name.len()].copy_from_slice(name);
+            coff_records::Section {
+                name: name8,
+                size: crate::n32(data.len()),
+                at: crate::n32(data_at),
+                relocations_at: crate::n32(relocations_at),
+                relocations: relocations.len(),
+                characteristics: *characteristics,
+            }
+            .write(&mut headers);
         }
-        let symtab = at;
-        out.extend_from_slice(&self.machine.0.to_le_bytes());
-        out.extend_from_slice(&(crate::n16(n)).to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(crate::n32(symtab)).to_le_bytes());
-        out.extend_from_slice(&(crate::n32(self.symbols.len())).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
-        let characteristics: u16 = if self.machine == Machine::I386 {
-            turbonop_coff::file_characteristics::MACHINE_32BIT
-        } else {
-            0
-        };
-        out.extend_from_slice(&characteristics.to_le_bytes());
-        for ((name, chars, data, relocs), (raw, rel)) in self.sections.iter().zip(&placed) {
-            let mut h = [0u8; 8];
-            h[..name.len()].copy_from_slice(name);
-            out.extend_from_slice(&h);
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(crate::n32(data.len())).to_le_bytes());
-            out.extend_from_slice(&(crate::n32(*raw)).to_le_bytes());
-            out.extend_from_slice(&(crate::n32(*rel)).to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(crate::n16(relocs.len())).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&chars.to_le_bytes());
-        }
-        for (_, _, data, relocs) in &self.sections {
+        let mut out = Vec::new();
+        let symbols = (at, self.symbols.len());
+        coff_records::file_header(&mut out, self.machine, self.sections.len(), 0, symbols);
+        out.extend_from_slice(&headers);
+        for (_, _, data, relocations) in &self.sections {
             out.extend_from_slice(data);
-            for &(va, sym, ty) in relocs {
-                out.extend_from_slice(&va.to_le_bytes());
-                out.extend_from_slice(&sym.to_le_bytes());
-                out.extend_from_slice(&ty.to_le_bytes());
+            for &(at, symbol, kind) in relocations {
+                coff_records::relocation(&mut out, at, symbol, kind);
             }
         }
-        let mut strings: Vec<u8> = Vec::new();
+        let mut strings = Strings::new();
         for (name, value, section, class) in &self.symbols {
-            if name.len() <= 8 {
-                let mut n = [0u8; 8];
-                n[..name.len()].copy_from_slice(name);
-                out.extend_from_slice(&n);
-            } else {
-                out.extend_from_slice(&0u32.to_le_bytes());
-                out.extend_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
-                strings.extend_from_slice(name);
-                strings.push(0);
-            }
-            out.extend_from_slice(&value.to_le_bytes());
-            out.extend_from_slice(&section.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.push(class.0);
-            out.push(0);
+            coff_records::symbol(&mut out, strings.name(name), *value, *section, *class);
         }
-        out.extend_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
-        out.extend_from_slice(&strings);
+        out.extend(strings.finish().unwrap_or_default());
         out
     }
 }

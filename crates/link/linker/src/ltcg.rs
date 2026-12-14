@@ -18,10 +18,14 @@
 //! Still a first version: the back end's code-generation switches are
 //! `-GA` or `-GD`, and `-ThrowingNew`; no incremental LTCG, no PGO.
 
+use crate::coff_records::{SECTION_HEADER, Section, Strings};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::object::scn;
 use std::path::{Path, PathBuf};
 
+use turbonop_coff::StorageClass;
+use turbonop_coff::raw::{BigObjHeader, SymbolEx};
+use turbonop_core::as_bytes;
 use turbonop_hash::{Map, Set};
 
 use crate::c2::{Backend, IlObject, Lists};
@@ -801,42 +805,32 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
         .collect();
     let refs: Vec<&crate::c2::Public> = object.publics.iter().filter(|p| p.kind == 1).collect();
     let nsec = 1 + defs.len();
-    let mut strings: Vec<u8> = vec![0; 4];
-    let name8 = |n: &[u8], strings: &mut Vec<u8>| -> [u8; 8] {
-        let mut r = [0u8; 8];
-        if n.len() <= 8 {
-            r[..n.len()].copy_from_slice(n);
-        } else {
-            // (Past 4 GB: refused at the end.)
-            let off = u32::try_from(strings.len()).unwrap_or(u32::MAX);
-            r[4..].copy_from_slice(&off.to_le_bytes());
-            strings.extend_from_slice(n);
-            strings.push(0);
-        }
-        r
-    };
-    const SYMBOL: usize = 20;
-    let mut symbols = Vec::new();
-    let put = |name: [u8; 8], section: u32, class: u8, aux: u8, symbols: &mut Vec<u8>| {
-        symbols.extend_from_slice(&name);
-        symbols.extend_from_slice(&0u32.to_le_bytes());
-        symbols.extend_from_slice(&section.to_le_bytes());
-        symbols.extend_from_slice(&0u16.to_le_bytes());
-        symbols.push(class);
-        symbols.push(aux);
+    let mut strings = Strings::new();
+    let mut symbols: Vec<u8> = Vec::new();
+    let put = |name: [u8; 8], section: usize, class: StorageClass, aux: u8, out: &mut Vec<u8>| {
+        out.extend_from_slice(as_bytes(&SymbolEx {
+            name,
+            value: 0.into(),
+            section_number: i32::try_from(section).unwrap_or(i32::MAX).into(),
+            kind: 0.into(),
+            storage_class: class.0,
+            number_of_aux_symbols: aux,
+        }));
     };
     // The directives' section, then one per definition (its section symbol
     // and its definition).
     let mut headers = Vec::new();
-    const HEADER: usize = 56;
-    let headers_size = HEADER + 40 * nsec;
-    let header = |name: &[u8; 8], size: u32, at: u32, chars: u32, headers: &mut Vec<u8>| {
-        headers.extend_from_slice(name);
-        for v in [0, 0, size, at, 0, 0] {
-            headers.extend_from_slice(&u32::to_le_bytes(v));
+    let headers_size = size_of::<BigObjHeader>() + SECTION_HEADER * nsec;
+    let header = |name: &[u8; 8], size: u32, at: u32, characteristics: u32, out: &mut Vec<u8>| {
+        Section {
+            name: *name,
+            size,
+            at,
+            relocations_at: 0,
+            relocations: 0,
+            characteristics,
         }
-        headers.extend_from_slice(&[0; 4]);
-        headers.extend_from_slice(&chars.to_le_bytes());
+        .write(out);
     };
     header(
         b".drectve",
@@ -846,7 +840,7 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
         &mut headers,
     );
     for (k, d) in defs.iter().enumerate() {
-        let section = crate::n32(k + 2);
+        let section = k + 2;
         let chars = if d.comdat.is_some() {
             scn::CODE | scn::LNK_COMDAT | scn::aligned(16)
         } else {
@@ -855,13 +849,13 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
         header(b".text$mn", 0, 0, chars, &mut headers);
         if let Some(selection) = d.comdat {
             put(
-                name8(b".text$mn", &mut strings),
+                strings.name(b".text$mn"),
                 section,
-                3,
+                StorageClass::STATIC,
                 1,
                 &mut symbols,
             );
-            let mut aux = [0u8; SYMBOL];
+            let mut aux = [0u8; size_of::<SymbolEx>()];
             // (No selection, or an associative section's, which names
             // another section that the stand-in hasn't: any copy.)
             aux[14] = if matches!(selection, 0 | 5) {
@@ -871,29 +865,43 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
             };
             symbols.extend_from_slice(&aux);
         }
-        put(name8(&d.name, &mut strings), section, 2, 0, &mut symbols);
+        put(
+            strings.name(&d.name),
+            section,
+            StorageClass::EXTERNAL,
+            0,
+            &mut symbols,
+        );
     }
     for r in &refs {
-        put(name8(&r.name, &mut strings), 0, 2, 0, &mut symbols);
+        put(
+            strings.name(&r.name),
+            0,
+            StorageClass::EXTERNAL,
+            0,
+            &mut symbols,
+        );
     }
-    let total = u32::try_from(strings.len()).ok()?;
-    strings[..4].copy_from_slice(&total.to_le_bytes());
-    // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2, Machine,
-    // TimeDateStamp, ClassID, SizeOfData, Flags, MetaDataSize,
-    // MetaDataOffset, NumberOfSections, PointerToSymbolTable,
-    // NumberOfSymbols.
+    let strings = strings.finish()?;
     let symbols_at = headers_size + object.directives.len();
     let mut o = Vec::with_capacity(symbols_at + symbols.len() + strings.len());
-    for v in [0, 0xFFFF, 2, turbonop_coff::Machine::AMD64.0] {
-        o.extend_from_slice(&u16::to_le_bytes(v));
-    }
-    o.extend_from_slice(&0u32.to_le_bytes());
-    o.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
-    o.extend_from_slice(&[0u8; 16]);
-    for v in [nsec, symbols_at, symbols.len() / SYMBOL] {
-        o.extend_from_slice(&u32::try_from(v).ok()?.to_le_bytes());
-    }
-    debug_assert_eq!(o.len(), HEADER);
+    o.extend_from_slice(as_bytes(&BigObjHeader {
+        sig1: 0.into(),
+        sig2: 0xFFFF.into(),
+        version: 2.into(),
+        machine: turbonop_coff::Machine::AMD64.0.into(),
+        time_date_stamp: 0.into(),
+        class_id: turbonop_coff::BIGOBJ_CLASS_ID,
+        size_of_data: 0.into(),
+        flags: 0.into(),
+        meta_data_size: 0.into(),
+        meta_data_offset: 0.into(),
+        number_of_sections: u32::try_from(nsec).ok()?.into(),
+        pointer_to_symbol_table: u32::try_from(symbols_at).ok()?.into(),
+        number_of_symbols: u32::try_from(symbols.len() / size_of::<SymbolEx>())
+            .ok()?
+            .into(),
+    }));
     o.extend_from_slice(&headers);
     o.extend_from_slice(&object.directives);
     o.extend_from_slice(&symbols);

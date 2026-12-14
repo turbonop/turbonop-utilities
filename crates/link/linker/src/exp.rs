@@ -17,13 +17,14 @@
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
 //! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
 
+use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};
 use crate::config::Export;
 use crate::exports::Directory;
 use crate::link_exe;
 use crate::object::scn;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{COMPILE3_EXPORT_OBJECT, LANGUAGE_LINK, kind};
-use turbonop_coff::{file_characteristics, object_features};
+use turbonop_coff::{StorageClass, object_features};
 
 /// Its `@feat.00`: control flow guard's, and a bit every compiler's object
 /// has.
@@ -155,123 +156,74 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let drectve = x
         .directives
         .map(|d| [&[0xEF, 0xBB, 0xBF][..], d.as_bytes()].concat());
-    let sections: u16 = if drectve.is_some() { 3 } else { 2 };
+    let sections: usize = if drectve.is_some() { 3 } else { 2 };
 
     // The file: header, three section headers, .edata and its relocations
     // (on 2 bytes), .debug$S, .drectve, the symbols (on 4 bytes), the strings.
-    let edata_at = 20 + 40 * usize::from(sections);
+    let edata_at = FILE_HEADER + SECTION_HEADER * sections;
     let relocations_at = (edata_at + edata.len()).next_multiple_of(2);
-    let debug_at = relocations_at + 10 * relocation_count;
+    let debug_at = relocations_at + RELOCATION * relocation_count;
     let drectve_at = debug_at + debug.len();
     // (To an even length, the NUL after .drectve not counted in its size.)
     let symbols_at = drectve
         .as_ref()
         .map_or(drectve_at, |d| drectve_at + d.len().next_multiple_of(2));
-    let mut strings: Vec<u8> = Vec::new();
-    let mut name8 = |n: &str| -> [u8; 8] {
-        let mut r = [0u8; 8];
-        if n.len() <= 8 {
-            r[..n.len()].copy_from_slice(n.as_bytes());
-        } else {
-            r[4..].copy_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
-            strings.extend_from_slice(n.as_bytes());
-            strings.push(0);
-        }
-        r
-    };
+    const STATIC: StorageClass = StorageClass::STATIC;
+    let mut strings = Strings::new();
     let mut symbols: Vec<u8> = Vec::new();
-    let symbol = |symbols: &mut Vec<u8>, n: [u8; 8], value: u32, section: i16, class: u8| {
-        symbols.extend_from_slice(&n);
-        symbols.extend_from_slice(&value.to_le_bytes());
-        symbols.extend_from_slice(&section.to_le_bytes());
-        symbols.extend_from_slice(&0u16.to_le_bytes());
-        symbols.push(class);
-        symbols.push(0);
+    let mut symbol = |name: &str, value: u32, section: i16, class: StorageClass| {
+        let name = strings.name(name.as_bytes());
+        coff_records::symbol(&mut symbols, name, value, section, class);
     };
-    symbol(
-        &mut symbols,
-        name8("@comp.id"),
-        link_exe::EXPORT_COMP_ID,
-        -1,
-        3,
-    );
-    symbol(&mut symbols, name8("@feat.00"), FEATURES, -1, 3);
-    symbol(&mut symbols, name8(".edata"), 0, 1, 3);
-    symbol(&mut symbols, name8(".debug$S"), 0, 2, 3);
+    symbol("@comp.id", link_exe::EXPORT_COMP_ID, -1, STATIC);
+    symbol("@feat.00", FEATURES, -1, STATIC);
+    symbol(".edata", 0, 1, STATIC);
+    symbol(".debug$S", 0, 2, STATIC);
     for &n in &local_names {
         let offset = statics.iter().find(|(s, _)| s == n).map_or(0, |&(_, o)| o);
-        symbol(&mut symbols, name8(n), offset, 1, 3);
+        symbol(n, offset, 1, STATIC);
     }
     for (n, offset) in names {
-        symbol(&mut symbols, name8(n), *offset, 1, 3);
+        symbol(n, *offset, 1, STATIC);
     }
     for (n, forwarder) in &externals {
         match forwarder {
-            Some(at) => symbol(&mut symbols, name8(n), *at, 1, 3),
-            None => symbol(&mut symbols, name8(n), 0, 0, 2),
+            Some(at) => symbol(n, *at, 1, STATIC),
+            None => symbol(n, 0, 0, StorageClass::EXTERNAL),
         }
     }
-    let count = crate::n32(symbols.len() / 18);
 
     let mut out = Vec::new();
-    out.extend_from_slice(&x.machine.0.to_le_bytes());
-    out.extend_from_slice(&sections.to_le_bytes());
-    out.extend_from_slice(&u32::MAX.to_le_bytes());
-    out.extend_from_slice(&crate::n32(symbols_at).to_le_bytes());
-    out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&[0; 2]);
-    // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
-    let characteristics: u16 = if x.machine == turbonop_coff::Machine::I386 {
-        file_characteristics::MACHINE_32BIT
-    } else {
-        0
+    let count = symbols.len() / coff_records::SYMBOL;
+    coff_records::file_header(&mut out, x.machine, sections, u32::MAX, (symbols_at, count));
+    coff_records::Section {
+        name: *b".edata\0\0",
+        size: crate::n32(edata.len()),
+        at: crate::n32(edata_at),
+        relocations_at: crate::n32(relocations_at),
+        relocations: relocation_count,
+        characteristics: scn::READ_ONLY_DATA | if overflow { scn::LNK_NRELOC_OVFL } else { 0 },
+    }
+    .write(&mut out);
+    let mut section = |name: &[u8; 8], size: usize, at: usize, characteristics: u32| {
+        coff_records::Section {
+            name: *name,
+            size: crate::n32(size),
+            at: crate::n32(at),
+            relocations_at: 0,
+            relocations: 0,
+            characteristics,
+        }
+        .write(&mut out);
     };
-    out.extend_from_slice(&characteristics.to_le_bytes());
-    let header = |out: &mut Vec<u8>,
-                  name: &[u8; 8],
-                  size: usize,
-                  at: usize,
-                  rel: usize,
-                  nrel: usize,
-                  chars: u32| {
-        out.extend_from_slice(name);
-        out.extend_from_slice(&[0; 8]);
-        out.extend_from_slice(&crate::n32(size).to_le_bytes());
-        out.extend_from_slice(&crate::n32(at).to_le_bytes());
-        out.extend_from_slice(&crate::n32(rel).to_le_bytes());
-        out.extend_from_slice(&[0; 4]);
-        out.extend_from_slice(&u16::try_from(nrel).unwrap_or(u16::MAX).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&chars.to_le_bytes());
-    };
-    header(
-        &mut out,
-        b".edata\0\0",
-        edata.len(),
-        edata_at,
-        relocations_at,
-        relocation_count,
-        scn::READ_ONLY_DATA | if overflow { scn::LNK_NRELOC_OVFL } else { 0 },
-    );
-    header(
-        &mut out,
+    section(
         b".debug$S",
         debug.len(),
         debug_at,
-        0,
-        0,
         scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE | scn::aligned(1),
     );
     if let Some(d) = &drectve {
-        header(
-            &mut out,
-            b".drectve",
-            d.len(),
-            drectve_at,
-            0,
-            0,
-            scn::LNK_INFO,
-        );
+        section(b".drectve", d.len(), drectve_at, scn::LNK_INFO);
     }
     out.extend_from_slice(&edata);
     out.resize(relocations_at, 0);
@@ -286,13 +238,10 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         }
     };
     if overflow {
-        out.extend_from_slice(&crate::n32(relocation_count).to_le_bytes());
-        out.extend_from_slice(&[0; 6]);
+        coff_records::relocation(&mut out, crate::n32(relocation_count), 0, 0);
     }
-    for (at, sym) in relocations {
-        out.extend_from_slice(&at.to_le_bytes());
-        out.extend_from_slice(&sym.to_le_bytes());
-        out.extend_from_slice(&addr32nb.to_le_bytes());
+    for (at, symbol) in relocations {
+        coff_records::relocation(&mut out, at, symbol, addr32nb);
     }
     out.extend_from_slice(&debug);
     if let Some(d) = &drectve {
@@ -300,8 +249,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     }
     out.resize(symbols_at, 0);
     out.extend_from_slice(&symbols);
-    out.extend_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
-    out.extend_from_slice(&strings);
+    out.extend(strings.finish().unwrap_or_default());
     out
 }
 

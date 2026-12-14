@@ -71,15 +71,20 @@ const DEDUP_SHARDS: usize = 64;
 /// `caseInsensitiveComparePchPchCchCch`: by length, then (for ASCII)
 /// case-insensitively, else by bytes.
 fn gsi_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    if a.len() == b.len() && !(a.is_ascii() && b.is_ascii()) {
+        a.cmp(b)
+    } else {
+        ascii_cmp(a, b)
+    }
+}
+
+/// [`gsi_cmp`] of two names known to be ASCII.
+fn ascii_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| {
-        if a.is_ascii() && b.is_ascii() {
-            // (Byte by byte, lowered as compared: no copies.)
-            a.iter()
-                .map(u8::to_ascii_lowercase)
-                .cmp(b.iter().map(u8::to_ascii_lowercase))
-        } else {
-            a.cmp(b)
-        }
+        // (Byte by byte, lowered as compared: no copies.)
+        a.iter()
+            .map(u8::to_ascii_lowercase)
+            .cmp(b.iter().map(u8::to_ascii_lowercase))
     })
 }
 
@@ -530,38 +535,45 @@ pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a 
 /// A hash table over `names` (the records' names), whose records start at
 /// `offsets` in the symbol record stream.
 pub fn hash_table(names: &[&[u8]], offsets: &[u32]) -> Vec<u8> {
-    let buckets: Vec<u32> = turbonop_par::map(names, 4096, |n| hash_v1(n) % crate::n32(BUCKETS));
+    // (Each name's bucket, and whether it's ASCII: told while its bytes are
+    // at hand, as reading them all again for it takes long.)
+    let buckets: Vec<(u32, bool)> = turbonop_par::map(names, 4096, |n| {
+        (hash_v1(n) % crate::n32(BUCKETS), n.is_ascii())
+    });
+    let mut all_ascii = vec![true; BUCKETS];
     let mut starts = vec![0u32; BUCKETS + 1];
-    for &b in &buckets {
+    for &(b, ascii) in &buckets {
         starts[b as usize + 1] += 1;
+        all_ascii[b as usize] &= ascii;
     }
     for i in 0..BUCKETS {
         starts[i + 1] += starts[i];
     }
     let mut cursor = starts.clone();
     let mut slots = vec![0u32; names.len()];
-    for (i, &b) in buckets.iter().enumerate() {
+    for (i, &(b, _)) in buckets.iter().enumerate() {
         slots[cursor[b as usize] as usize] = u32::try_from(i).expect("fewer than 4 billion");
         cursor[b as usize] += 1;
     }
     // Each bucket sorted (and two of one name by their offsets).
-    let mut ranges: Vec<&mut [u32]> = Vec::with_capacity(BUCKETS);
+    let mut ranges: Vec<(&mut [u32], bool)> = Vec::with_capacity(BUCKETS);
     let mut rest: &mut [u32] = &mut slots;
     for b in 0..BUCKETS {
         let (mine, tail) = rest.split_at_mut((starts[b + 1] - starts[b]) as usize);
-        ranges.push(mine);
+        ranges.push((mine, all_ascii[b]));
         rest = tail;
     }
     turbonop_par::for_each_chunk_mut(&mut ranges, 64, |part| {
-        for r in part.iter_mut() {
-            let order = |x: u32, y: u32| {
-                gsi_cmp(names[x as usize], names[y as usize])
-                    .then(offsets[x as usize].cmp(&offsets[y as usize]))
-            };
-            if r.iter().all(|&x| names[x as usize].is_ascii()) {
-                r.sort_by(|&x, &y| order(x, y));
+        for (r, all_ascii) in part.iter_mut() {
+            let by_offset = |x: u32, y: u32| offsets[x as usize].cmp(&offsets[y as usize]);
+            if *all_ascii {
+                r.sort_by(|&x, &y| {
+                    ascii_cmp(names[x as usize], names[y as usize]).then_with(|| by_offset(x, y))
+                });
             } else {
-                insertion_sort(r, &order);
+                insertion_sort(r, &|x, y| {
+                    gsi_cmp(names[x as usize], names[y as usize]).then_with(|| by_offset(x, y))
+                });
             }
         }
     });

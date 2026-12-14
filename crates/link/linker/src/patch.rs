@@ -26,7 +26,7 @@ mod reshaped;
 mod save;
 mod walk;
 
-use crate::config::{Config, Machine};
+use crate::config::Config;
 use crate::diagnostic::Diagnostic;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::PdbKey;
@@ -38,8 +38,6 @@ use save::{Moved, ObjectRecords, Saving};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
-
-pub(crate) use patcher::{Patcher, span_to_next};
 
 /// What a patch relink did (see [`relink`]).
 pub struct Patched {
@@ -177,23 +175,16 @@ pub fn relink(
     let stamp = crate::write::timestamp(config);
     let gsi = gsi_ahead.join().ok().flatten();
     laps.lap("the GSI's state waited for");
-    let mut built = pdb::build_patch(
-        &files.iter().collect::<Vec<_>>(),
+    let making = pdb::Making {
+        last: &last,
+        patcher: &plan.patcher,
+        files: &files,
         changed,
-        &plan.patcher,
-        pdb,
-        config.machine.unwrap_or(Machine::X64).coff().0,
-        stamp,
-        config.time_detail,
-        gsi,
-        &last.ilk,
-        last.inputs.removed().map(String::as_str),
-        found.removed.as_ref().and_then(|removed| removed.member),
-        &config.pdb_maps,
-        &config.pdb_sources,
-    )
-    .map_err(Declined)?;
-    laps.lap("PDB made");
+        path: pdb,
+        time_stamp: stamp,
+        removed_member: found.removed.as_ref().and_then(|removed| removed.member),
+    };
+    let mut built = pdb::make(&making, gsi, &mut laps)?;
     let PdbOut::Updated(update) = &built.written else {
         return Err(Declined::from("the PDB isn't an update").into());
     };

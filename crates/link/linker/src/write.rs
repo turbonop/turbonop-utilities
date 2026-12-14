@@ -699,6 +699,7 @@ impl<'a> Image<'a> {
                 Def::Synthetic(Synthetic::Guard(s)) => match s {
                     crate::guard::Symbol::Table(i) => self
                         .own_chunk(ChunkKind::GuardTable(i))
+                        .filter(|c| c.size > 0)
                         .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
                     crate::guard::Symbol::Count(i) => {
                         Target::Absolute(u64::from(self.l.guard.count(i)))

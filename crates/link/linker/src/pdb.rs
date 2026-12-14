@@ -1378,20 +1378,23 @@ fn thunk_name(symbol: &[u8], x86: bool) -> Cow<'_, [u8]> {
     Cow::Borrowed(crate::resolve::undecorated(symbol, x86))
 }
 
-/// An import thunk's records in its DLL's `Import:` module (`module`):
-/// the DLL's name as an object's, the compiler's, the thunk (`S_THUNK32`,
-/// at `(segment, offset)`, `size` bytes, named `name`) and its end.
+/// An import's records in its `Import:` module: the DLL's name as an
+/// object's, and the compiler's; its thunk's follow, if it has one.
+fn import_symbols(s: &mut ModuleStream, cpu: u16, dll: &[u8]) {
+    objname(s, dll);
+    compile3(s, cpu);
+}
+
+/// A thunk of an import's in its `Import:` module (`module`), after
+/// [`import_symbols`]: `S_THUNK32` (at `(segment, offset)`, `size` bytes,
+/// named `name`) and its end.
 fn thunk_symbols(
     s: &mut ModuleStream,
-    cpu: u16,
-    dll: &[u8],
     (segment, offset): (u16, u32),
     size: u16,
     name: &[u8],
     module: u16,
 ) {
-    objname(s, dll);
-    compile3(s, cpu);
     let mut b = Vec::new();
     for _ in 0..3 {
         b.extend_from_slice(&0u32.to_le_bytes()); // parent, end, next
@@ -3431,8 +3434,8 @@ pub fn build(
     lap("  names: modules' files");
     // 5. Each imported DLL's modules, as link.exe makes them: one named
     // for the DLL (the module of its import library's descriptor objects,
-    // above, if they were loaded; else one made here), and `Import:` with
-    // a thunk for each function imported by name.
+    // above, if they were loaded; else one made here), and an `Import:` for
+    // each library its imports are from, with their records.
     let objects = modules.len();
     let dlls = l.dlls.len();
     // (Each DLL's descriptor and null thunk objects, by its name's stem,
@@ -3494,19 +3497,56 @@ pub fn build(
             }
         };
     }
-    // (The `Import:` modules in the import directory's order: each DLL's
-    // first import's.)
-    // (A thunk that is no DLL's: `* Linker *`'s.)
-    let mut import_place = vec![0usize; dlls];
-    for (k, &d) in order.iter().enumerate() {
-        import_place[d] = k;
+    // (The `Import:` modules: each library's, in the libraries' order, its
+    // imports from its last member to its first, a DLL's (its name in any
+    // case) together where its first is. Each one's imports, delay-loaded
+    // or not, in the image or not.)
+    let library_places: turbonop_hash::Map<u32, usize> = r
+        .library_order
+        .iter()
+        .enumerate()
+        .map(|(place, &library)| (library, place))
+        .collect();
+    let place_of = |f: &u32| {
+        let file = &r.files[*f as usize];
+        let place = file.library.and_then(|x| library_places.get(&x).copied());
+        (
+            place.unwrap_or(usize::MAX),
+            file.library,
+            std::cmp::Reverse(file.member),
+            *f,
+        )
+    };
+    let dll_of = |f: u32| match &r.files[f as usize].kind {
+        FileKind::Import { import, .. } => import.dll,
+        FileKind::Object { .. } => b"",
+    };
+    let mut imports: Vec<u32> = (0..crate::n32(r.files.len()))
+        .filter(|&f| matches!(r.files[f as usize].kind, FileKind::Import { .. }))
+        .collect();
+    imports.sort_unstable_by_key(place_of);
+    let mut import_groups: Vec<Vec<u32>> = Vec::with_capacity(dlls);
+    let mut import_group: turbonop_hash::Map<u32, usize> = turbonop_hash::Map::default();
+    let mut group_of: turbonop_hash::Map<(Option<u32>, Vec<u8>), usize> =
+        turbonop_hash::Map::default();
+    for f in imports {
+        let library = r.files[f as usize].library;
+        let g = *group_of
+            .entry((library, dll_of(f).to_ascii_lowercase()))
+            .or_insert_with(|| {
+                import_groups.push(Vec::new());
+                import_groups.len() - 1
+            });
+        import_groups[g].push(f);
+        import_group.insert(f, g);
     }
-    let linker_module = objects + made + dlls;
-    let import_module = |d: usize| {
+    let linker_module = objects + made + import_groups.len();
+    // (A thunk that is no DLL's: `* Linker *`'s.)
+    let import_module = |f: u32| {
         crate::n16(
-            import_place
-                .get(d)
-                .map_or(linker_module, |&k| objects + made + k),
+            import_group
+                .get(&f)
+                .map_or(linker_module, |&g| objects + made + g),
         )
     };
     // The CodeView CPU (CV_CFL_*), not the image's machine.
@@ -3517,25 +3557,18 @@ pub fn build(
         _ => 0xF6,
     };
     let compile3 = |link: &mut ModuleStream| compile3(link, cpu);
-    let library_of = |f: u32| -> Vec<u8> {
-        let n = &r.files[f as usize].name;
+    let library_path = |f: &u32| {
+        let n = &r.files[*f as usize].name;
         let library = crate::resolve::library_and_member(n).map_or(n.as_str(), |(l, _)| l);
         full_path(library).into_bytes()
     };
-    let mut import_modules = Vec::with_capacity(2 * dlls);
-    // (Each `Import:` module's first thunk's section and offset, by the
-    // module: where its first contribution is.)
-    let mut first_thunks: Vec<(usize, (u16, u32))> = Vec::new();
+    let mut import_modules = Vec::with_capacity(made + import_groups.len());
     for &d in &order {
         let dll = &l.dlls[d];
         if piece(d, 0).and_then(|f| module_of[f]).is_some() {
             continue;
         }
-        let lib = dll
-            .imports
-            .first()
-            .map(|&f| library_of(f))
-            .unwrap_or_default();
+        let lib = dll.imports.first().map(library_path).unwrap_or_default();
         let mut s = ModuleStream::default();
         objname(&mut s, dll.name);
         compile3(&mut s);
@@ -3548,45 +3581,51 @@ pub fn build(
         };
         import_modules.push((info, Some(s.finish())));
     }
-    for &d in &order {
-        let dll = &l.dlls[d];
-        let lib = dll
-            .imports
-            .first()
-            .map(|&f| library_of(f))
-            .unwrap_or_default();
+    let import_module_of = |g: usize| {
+        let imports = &import_groups[g];
+        let lib = imports.first().map(library_path).unwrap_or_default();
+        let module = crate::n16(objects + made + g);
         let mut s = ModuleStream::default();
-        // (By their symbols' names, the last first, as link.exe has them.)
-        let mut thunks: Vec<(&[u8], u32)> = dll
-            .imports
-            .iter()
-            .filter_map(|f| match r.files[*f as usize].kind {
-                FileKind::Import { thunk: Some(g), .. } => {
-                    Some((r.globals[g as usize].name, *l.thunk_chunks.get(f)?))
-                }
-                _ => None,
-            })
-            .collect();
-        thunks.sort_by(|a, b| b.0.cmp(a.0));
-        let module = import_module(d);
-        for (k, &(symbol, c)) in thunks.iter().enumerate() {
-            let chunk = &l.chunks[c as usize];
-            let place = image.section_offset(chunk.rva);
-            if k == 0 {
-                first_thunks.push((usize::from(module), place));
+        let mut first_thunk = None;
+        for f in imports {
+            let FileKind::Import { import, .. } = &r.files[*f as usize].kind else {
+                continue;
+            };
+            import_symbols(&mut s, cpu, import.dll);
+            let mut thunk = |c: Option<&u32>, name: &[u8]| {
+                let Some(&c) = c else { return };
+                let chunk = &l.chunks[c as usize];
+                let place = image.section_offset(chunk.rva);
+                first_thunk.get_or_insert((usize::from(module), place));
+                let size = u16::try_from(chunk.size).unwrap_or(0);
+                thunk_symbols(&mut s, place, size, name, module);
+            };
+            let name = thunk_name(import.symbol, cpu == 0x03);
+            let own = l.thunk_chunks.get(f);
+            // (A delay-loaded one's: its way to its DLL's tail merge too,
+            // and that, if it's the DLL's first. x86's in another order.)
+            let mut firsts = l.delay_first_loaded.iter();
+            let tail_of = firsts.position(|first| first == f);
+            let tail = tail_of.and_then(|d| l.delay_code.get(&ChunkKind::TailMerge(crate::n32(d))));
+            let load = l.delay_code.get(&ChunkKind::DelayThunk(*f));
+            if load.is_none() && tail.is_none() {
+                thunk(own, &name);
+                continue;
             }
-            thunk_symbols(
-                &mut s,
-                cpu,
-                dll.name,
-                place,
-                u16::try_from(chunk.size).unwrap_or(0),
-                &thunk_name(symbol, cpu == 0x03),
-                module,
-            );
+            let load_name = [b"__imp_load_", &name[..]].concat();
+            let tail_name = crate::layout::tail_merge_name(import.dll);
+            if cpu == 0x03 {
+                thunk(load, &load_name);
+                thunk(own, &name);
+                thunk(tail, &tail_name);
+            } else {
+                thunk(own, &name);
+                thunk(tail, &tail_name);
+                thunk(load, &load_name);
+            }
         }
         let mut name = b"Import:".to_vec();
-        name.extend_from_slice(dll.name);
+        name.extend_from_slice(imports.first().map_or(b"", |&f| dll_of(f)));
         let info = ModuleInfo {
             name,
             obj: lib,
@@ -3599,7 +3638,14 @@ pub fn build(
         if stream.is_none() {
             info.sym_bytes = 0;
         }
-        import_modules.push((info, stream));
+        ((info, stream), first_thunk)
+    };
+    // (Each `Import:` module's first thunk's section and offset, by the
+    // module: where its first contribution is.)
+    let mut first_thunks: Vec<(usize, (u16, u32))> = Vec::new();
+    for (module, first_thunk) in turbonop_par::map_range(import_groups.len(), 1, import_module_of) {
+        import_modules.push(module);
+        first_thunks.extend(first_thunk);
     }
     modules.extend(
         import_modules
@@ -3616,16 +3662,16 @@ pub fn build(
     // directory entry (the null import descriptor's).
     // (A piece of an import library object's: that section's
     // characteristics, or as it has them.)
-    let object_chars = |f: Option<usize>, name: &[u8], or: u32| {
+    let object_section = |f: Option<usize>, name: &[u8]| {
         f.and_then(|f| match &r.files[f].kind {
-            FileKind::Object { object, .. } => object
-                .sections
-                .iter()
-                .find(|s| s.name(object) == name)
-                .map(|s| s.characteristics),
+            FileKind::Object { object, .. } => {
+                object.sections.iter().find(|s| s.name(object) == name)
+            }
             FileKind::Import { .. } => None,
         })
-        .unwrap_or(or)
+    };
+    let object_chars = |f: Option<usize>, name: &[u8], or: u32| {
+        object_section(f, name).map_or(or, |s| s.characteristics)
     };
     // (A table of pointers': initialized data, read and written, aligned to
     // one.)
@@ -3635,10 +3681,18 @@ pub fn build(
         0xC030_0040
     };
     let module_or = |f: Option<usize>, or: u16| f.and_then(|f| module_of[f]).unwrap_or(or);
+    // (A delay-loaded DLL's pieces: its first import loaded's module's.)
+    let delay_module = |d: u32| {
+        l.delay_first_loaded
+            .get(d as usize)
+            .map_or(crate::n16(linker_module), |&f| import_module(f))
+    };
     // (Not the base relocations, nor the function table's, which the linker
-    // sorts: link.exe lists neither.)
+    // sorts, nor the room after the delay-loaded DLLs' bound tables:
+    // link.exe lists none of them.)
     let is_contribution = |chunk: &crate::layout::Chunk| match chunk.kind {
-        ChunkKind::BaseRelocations => false,
+        ChunkKind::BaseRelocations | ChunkKind::DelayBoundRoom => false,
+        ChunkKind::TailMergeFunction(_) => incremental,
         ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
             FileKind::Object { object, .. } => {
                 l.pointer == 4
@@ -3712,20 +3766,25 @@ pub fn build(
                     ),
                 )),
                 ChunkKind::Thunk(f) => {
-                    let d = l.import_slots.get(&f).map_or(0, |s| s.0 as usize);
-                    pieces.push((0, chunk.size, import_module(d), THUNK_CHARACTERISTICS));
+                    pieces.push((
+                        0,
+                        chunk.size,
+                        import_module(f),
+                        aligned(THUNK_CHARACTERISTICS, chunk.align),
+                    ));
                 }
                 // (Its entries and their terminator, not the null slots the
                 // incremental layout leaves after them for the imports a
                 // patch adds.)
                 ChunkKind::ImportLookup(d) | ChunkKind::ImportAddresses(d) => {
                     let d = d as usize;
-                    let count = l.dlls.get(d).map_or(0, |dll| dll.imports.len());
-                    for k in 0..count {
+                    let imports = l.dlls.get(d).map_or(&[][..], |dll| &dll.imports);
+                    let count = imports.len();
+                    for (k, &f) in imports.iter().enumerate() {
                         pieces.push((
                             l.pointer * crate::n32(k),
                             l.pointer,
-                            import_module(d),
+                            import_module(f),
                             pointers | 0x1000,
                         ));
                     }
@@ -3772,18 +3831,100 @@ pub fn build(
                                 pieces.push((
                                     at,
                                     size,
-                                    import_module(d),
+                                    import_module(f),
                                     IMPORT_NAME_CHARACTERISTICS,
                                 ));
                             }
                         }
                         if let Some(&at) = l.dll_name_offsets.get(d) {
+                            // (As its object has it: lib.exe's is padded to an
+                            // even size, rustc's isn't.)
+                            let padded = crate::n32((dll.name.len() + 1 + 1) & !1);
+                            let name = object_section(piece(d, 0), b".idata$6");
                             pieces.push((
                                 at,
-                                crate::n32((dll.name.len() + 1 + 1) & !1),
+                                name.map_or(padded, |s| s.size.min(padded)),
                                 dll_module[d],
                                 object_chars(piece(d, 0), b".idata$6", 0xC020_0040),
                             ));
+                        }
+                    }
+                    pieces.sort_unstable_by_key(|p| p.0);
+                }
+                ChunkKind::DelayThunk(f) => {
+                    let characteristics = aligned(THUNK_CHARACTERISTICS, chunk.align);
+                    pieces.push((0, chunk.size, import_module(f), characteristics));
+                }
+                ChunkKind::TailMerge(d) => {
+                    let characteristics = aligned(THUNK_CHARACTERISTICS, chunk.align);
+                    pieces.push((0, chunk.size, delay_module(d), characteristics));
+                }
+                ChunkKind::DelayDllName(d) => {
+                    pieces.push((0, chunk.size, delay_module(d), DELAY_NAME_CHARACTERISTICS));
+                }
+                ChunkKind::TailMergeUnwind(d) => {
+                    let characteristics = aligned(DELAY_NAME_CHARACTERISTICS, 4);
+                    pieces.push((0, chunk.size, delay_module(d), characteristics));
+                }
+                ChunkKind::DelayHandle(d) => pieces.push((
+                    0,
+                    chunk.size,
+                    delay_module(d),
+                    aligned(
+                        scn::CNT_UNINITIALIZED_DATA
+                            | scn::LNK_COMDAT
+                            | scn::MEM_READ
+                            | scn::MEM_WRITE,
+                        chunk.align,
+                    ),
+                )),
+                ChunkKind::DelayDirectory => {
+                    for d in 0..crate::n32(l.delay_dlls.len()) {
+                        let characteristics = aligned(pointers, 4) | scn::LNK_COMDAT;
+                        pieces.push((32 * d, 32, delay_module(d), characteristics));
+                    }
+                }
+                ChunkKind::DelayNullDescriptor => {
+                    pieces.push((0, chunk.size, delay_module(0), aligned(pointers, 4)));
+                }
+                // (Its entries, then their terminator.)
+                ChunkKind::DelayNames(d)
+                | ChunkKind::DelayUnload(d)
+                | ChunkKind::DelayAddresses(d) => {
+                    let imports = l.delay_tables.get(d as usize).map_or(&[][..], |t| t);
+                    let entries = imports.iter().map(|&f| (import_module(f), scn::LNK_COMDAT));
+                    let entries = entries.chain([(delay_module(d), 0)]);
+                    for (k, (module, comdat)) in entries.enumerate() {
+                        let at = l.pointer * crate::n32(k);
+                        pieces.push((at, l.pointer, module, pointers | comdat));
+                    }
+                }
+                // (The bound table's entries stay as they loaded, its null
+                // entry right after the first of them.)
+                ChunkKind::DelayBound(d) => {
+                    let dll = l.delay_dlls.get(d as usize);
+                    let imports = dll.map_or(&[][..], |dll| &dll.imports);
+                    let mark = l.delay_bound_mark.get(d as usize).copied().unwrap_or(1);
+                    let (before, after) = imports.split_at(imports.len().min(mark as usize));
+                    let entry = |&f: &u32| (import_module(f), scn::LNK_COMDAT);
+                    let entries = before.iter().map(entry);
+                    let entries = entries.chain([(delay_module(d), 0)]);
+                    let entries = entries.chain(after.iter().map(entry));
+                    for (k, (module, comdat)) in entries.enumerate() {
+                        let at = l.pointer * crate::n32(k);
+                        pieces.push((at, l.pointer, module, pointers | comdat));
+                    }
+                }
+                ChunkKind::DelayHintNames => {
+                    for &f in l.delay_dlls.iter().flat_map(|dll| &dll.imports) {
+                        let FileKind::Import { import, .. } = &r.files[f as usize].kind else {
+                            continue;
+                        };
+                        if let (Some(&at), Some(n)) =
+                            (l.delay_name_offsets.get(&f), import.import_name())
+                        {
+                            let size = crate::n32((2 + n.len() + 1 + 1) & !1);
+                            pieces.push((at, size, import_module(f), IMPORT_NAME_CHARACTERISTICS));
                         }
                     }
                     pieces.sort_unstable_by_key(|p| p.0);
@@ -4573,6 +4714,9 @@ const THUNK_CHARACTERISTICS: u32 = 0x6010_1020;
 /// An import's hint/name entry's: a COMDAT of data, on 2 bytes.
 const IMPORT_NAME_CHARACTERISTICS: u32 = 0xC020_1040;
 
+/// A delay-loaded DLL's name's characteristics in its contribution.
+const DELAY_NAME_CHARACTERISTICS: u32 = 0x4000_1040;
+
 /// `characteristics` with the alignment a piece was placed at: a guarded
 /// function's is raised to 16.
 fn aligned(characteristics: u32, align: u32) -> u32 {
@@ -4778,8 +4922,8 @@ pub fn build_patch(
     // modules, its info, its stream, its globals).
     let mut new_fpo = Vec::new();
     let mut unknown = Vec::new();
-    let mut fresh: turbonop_hash::Map<usize, (ModuleInfo, Vec<u8>, Vec<u8>)> =
-        turbonop_hash::Map::default();
+    type Fresh = (ModuleInfo, Option<Vec<u8>>, Vec<u8>);
+    let mut fresh: turbonop_hash::Map<usize, Fresh> = turbonop_hash::Map::default();
     // (Each changed section's, by where it was: where it is, its size and
     // characteristics now.)
     // (And each one's contents' CRC: see `data_crcs`; an incremental link
@@ -4881,22 +5025,36 @@ pub fn build_patch(
             &mut unknown,
         );
         let globals = std::mem::take(&mut b.stream.globals);
-        info.sym_bytes = b.stream.sym_bytes();
-        info.c13_bytes = b.stream.c13_bytes();
-        fresh.insert(i, (info, b.stream.finish(), globals));
+        // (Nothing for a stream: none, as in a full link.)
+        let stream = if b.stream.is_empty() {
+            None
+        } else {
+            info.sym_bytes = b.stream.sym_bytes();
+            info.c13_bytes = b.stream.c13_bytes();
+            Some(b.stream.finish())
+        };
+        fresh.insert(i, (info, stream, globals));
     }
-    // (The thunks of the imports added: each one's records after its DLL's
-    // `Import:` module's others, and a contribution of that module's.)
-    let mut thunk_dlls: Vec<&[u8]> = patcher.added_thunks.iter().map(|t| &t.0[..]).collect();
-    thunk_dlls.sort_unstable();
-    thunk_dlls.dedup();
-    for dll in thunk_dlls {
-        let name = [&b"Import:"[..], dll].concat();
-        let i = dbi
-            .modules()
-            .iter()
-            .position(|m| m.name == name.as_slice())
-            .ok_or("an import added to a DLL the PDB has no module of")?;
+    // (The imports added: each one's records after the others of its
+    // `Import:` module, its DLL's and library's, and its contributions that
+    // module's.)
+    let import_modules: Vec<usize> = patcher
+        .added_imports
+        .iter()
+        .map(|import| {
+            let name = [&b"Import:"[..], &import.dll].concat();
+            let library = full_path(&import.library).into_bytes();
+            dbi.modules()
+                .iter()
+                .position(|m| m.name == &name[..] && m.object_name == &library[..])
+                .ok_or("an import added to a DLL and library the PDB has no module of")
+        })
+        .collect::<Result<_, _>>()?;
+    let mut grown: Vec<usize> = import_modules.clone();
+    grown.sort_unstable();
+    grown.dedup();
+    let cpu = codeview_cpu(machine);
+    for i in grown {
         let om = &dbi.modules()[i];
         let m = crate::n16(i);
         let mut s = ModuleStream::default();
@@ -4904,7 +5062,14 @@ pub fn build_patch(
             let end = (om.header.sym_byte_size.get() as usize).min(old.len());
             s.add_symbols(old.get(4..end).unwrap_or(&[]), &|t, _| t, &|t| t, m);
         }
-        for (_, thunk, rva) in patcher.added_thunks.iter().filter(|t| t.0 == dll) {
+        let of_module = patcher.added_imports.iter().zip(&import_modules);
+        for (import, _) in of_module.filter(|x| *x.1 == i) {
+            let (rva, size) = import.name;
+            added_contribs.push((rva, size, IMPORT_NAME_CHARACTERISTICS, m, 0));
+            let Some((thunk, rva)) = &import.thunk else {
+                import_symbols(&mut s, cpu, &import.dll);
+                continue;
+            };
             let (k, sec) = patcher
                 .last
                 .sections
@@ -4913,16 +5078,17 @@ pub fn build_patch(
                 .find(|(_, x)| *rva >= x.rva && *rva < x.rva + x.raw_size)
                 .ok_or("an added thunk outside every section")?;
             let at = (crate::n16(k + 1), rva - sec.rva);
-            thunk_symbols(&mut s, codeview_cpu(machine), dll, at, 6, thunk, m);
+            import_symbols(&mut s, cpu, &import.dll);
+            thunk_symbols(&mut s, at, 6, thunk, m);
             added_contribs.push((*rva, 6, THUNK_CHARACTERISTICS, m, 0));
         }
         let info = ModuleInfo {
-            name,
+            name: om.name.to_vec(),
             obj: om.object_name.to_vec(),
             sym_bytes: s.sym_bytes(),
             ..ModuleInfo::default()
         };
-        fresh.insert(i, (info, s.finish(), Vec::new()));
+        fresh.insert(i, (info, Some(s.finish()), Vec::new()));
     }
     for k in unknown {
         warnings.push(LinkError::warning(4099, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
@@ -5002,7 +5168,7 @@ pub fn build_patch(
         })
         .collect();
     // (The import tables a patch adds entries to: each entry's, as its
-    // DLL's first one's, the terminators' after them; and their names'.)
+    // DLL's first one's but its own module's, the terminators' after them.)
     if !patcher.import_tables.is_empty() {
         // (Pointers: a patch adds imports to 64-bit images alone.)
         let entry = 8;
@@ -5018,20 +5184,16 @@ pub fn build_patch(
             let end = at(t.rva + entry * t.was).ok_or("an import table without an end")?;
             ends.push((end, entry * (t.now - t.was)));
             let first = contribs[first];
-            added.extend((t.was..t.now).map(|k| Contrib {
-                offset: first.offset + entry * k,
-                ..first
-            }));
-        }
-        for &(table, rva, size) in &patcher.added_import_names {
-            let first = at(table).ok_or("an import table without a contribution")?;
-            added_contribs.push((
-                rva,
-                size,
-                IMPORT_NAME_CHARACTERISTICS,
-                contribs[first].module,
-                0,
-            ));
+            let of_module = patcher.added_imports.iter().zip(&import_modules);
+            added.extend(
+                of_module
+                    .filter(|(import, _)| import.table == t.addresses)
+                    .map(|(import, &m)| Contrib {
+                        offset: first.offset + entry * import.entry,
+                        module: crate::n16(m),
+                        ..first
+                    }),
+            );
         }
         for (end, by) in ends {
             contribs[end].offset += by;
@@ -5085,8 +5247,10 @@ pub fn build_patch(
                 fresh_globals.insert(i, globals.len());
                 globals.push(g);
             }
-            kept.push(None);
-            modules.push((info, Some(stream)));
+            if stream.is_some() {
+                kept.push(None);
+            }
+            modules.push((info, stream));
             continue;
         }
         let h = om.header;
@@ -5126,8 +5290,10 @@ pub fn build_patch(
             fresh_globals.insert(i, globals.len());
             globals.push(g);
         }
-        kept.push(None);
-        modules.push((info, Some(stream)));
+        if stream.is_some() {
+            kept.push(None);
+        }
+        modules.push((info, stream));
     }
     if let Some(gone) = removed_module {
         let lower = |m: u16| {

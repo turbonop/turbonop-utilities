@@ -378,6 +378,37 @@ fn references() {
     );
 }
 
+/// A branch's target given as a number is its distance; decoded, it is the
+/// address that reaches, which encodes to the same bytes.
+#[test]
+fn a_distance_decodes_as_the_address_it_reaches() {
+    let isa = rv(true);
+    let cases: [(_, &[M]); 4] = [
+        (opcodes::BEQ, &[r(10), r(11), M::Immediate(36)]),
+        (opcodes::JAL, &[r(1), M::Immediate(-36)]),
+        (opcodes::C_BNEZ, &[r(10), M::Immediate(36)]),
+        (opcodes::C_J, &[M::Immediate(-36)]),
+    ];
+    for (opcode, ops) in cases {
+        let (last, rest) = ops.split_last().unwrap();
+        let &M::Immediate(distance) = last else {
+            unreachable!()
+        };
+        let mut out = [0u8; 4];
+        let e = isa
+            .encode(&(), &m(opcode, ops), AT, &Numeric, &mut out, |_| {})
+            .unwrap();
+        let back = isa.machine_instruction(&(), &e, AT, &Numeric);
+        let mut want = rest.to_vec();
+        want.push(M::Reference(image(AT.wrapping_add_signed(distance))));
+        assert_eq!(back, m(opcode, &want));
+        let mut again = [0u8; 4];
+        isa.encode(&(), &back, AT, &Numeric, &mut again, |_| {})
+            .unwrap();
+        assert_eq!(again, out, "{back:?}");
+    }
+}
+
 /// What can't be built or encoded, said so.
 #[test]
 fn errors() {

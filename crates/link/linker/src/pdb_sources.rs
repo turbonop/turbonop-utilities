@@ -108,14 +108,20 @@ fn source_link_stream(i: usize) -> String {
     format!("sourcelink${}", i + 1)
 }
 
+/// The virtual name of the injected source given as `given`: in lower
+/// case, each `/` a `\`.
+fn virtual_name(given: &str) -> String {
+    given.to_lowercase().replace('/', "\\")
+}
+
 /// The stream's name of the injected source given as `given`.
 fn injected_stream(given: &str) -> String {
-    format!("/src/files/{}", given.to_lowercase())
+    format!("/src/files/{}", virtual_name(given))
 }
 
 /// The streams of the injected sources `natvis`: `/src/headerblock`, with
-/// an entry for each (its name as given, no object, its virtual name the
-/// name in lower case), then each one's contents, the last one given of a
+/// an entry for each (its name as given, no object, its
+/// [`virtual_name`]), then each one's contents, the last one given of a
 /// virtual name kept. The header's time is the image's time stamp's.
 fn injected(
     natvis: &[&SourceFile],
@@ -131,7 +137,7 @@ fn injected(
         entries.push(turbonop_pdb_write::streams::SourceFile {
             file: names.insert(n.given.as_bytes()),
             object: names.insert(b""),
-            virtual_name: names.insert(n.given.to_lowercase().as_bytes()),
+            virtual_name: names.insert(virtual_name(&n.given).as_bytes()),
             sig: turbonop_core::crc32::update(0, &n.bytes),
             size: crate::n32(n.bytes.len()),
         });

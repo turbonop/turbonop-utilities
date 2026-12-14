@@ -170,9 +170,15 @@ chrome.dll, 12 pairs gave standard errors of about:
 ### The coverage report
 
 A coverage run over the unit tests, `rules.rs`, lld's tests, and the
-equivalence fuzzer, each separately and together. It needs
-`cargo-llvm-cov`, which isn't installed here. Coverage says what is never
-run. It isn't a target to reach.
+equivalence fuzzer, each separately and together
+(`tools/turbonop-link/coverage.py`, which runs `cargo test`'s). Coverage
+says what is never run. It isn't a target to reach.
+
+On 2026-12-14 the tests ran 81% of the linker's lines, and with the tests
+the report led to, 86% (`relinks.rs`, programs edited and relinked, and the
+map's). What's left is mostly `/GL`'s (`c2.rs`, `ltcg.rs`: 1,246 of 4,712
+lines missed), which needs Microsoft's back end and which the gates run,
+then `patch.rs` (74% run). lld's tests and the fuzzer aren't counted yet.
 
 ### A map of the hot code
 
@@ -400,7 +406,7 @@ Made by the user on 2026-12-13:
 
 | Phase | State |
 |---|---|
-| 0. Safety net | both gates run. Left: the `/Zi`, Rust, and unpatchable-relink workloads; the coverage report; the map of the hot code |
+| 0. Safety net | both gates run. Left: the `/Zi`, Rust, and unpatchable-relink workloads; lld's tests and the fuzzer in the coverage report; the map of the hot code |
 | 1. Audit | done 2026-12-13; its findings await review |
 | 2. Tests and cleanup | |
 | 3. Architecture | |

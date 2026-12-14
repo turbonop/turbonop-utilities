@@ -31,8 +31,10 @@
 //!   `.edata` doesn't), `.bss` to `.data` only with the same access; the
 //!   imports only if where `.rdata` went is neither written nor executed:
 //!   they and `.00cfg` are else a `.idata` of their own. (`.00cfg` goes
-//!   where the imports do: with `/GUARD`'s tables and no import loaded, it
-//!   stays itself.)
+//!   where the imports do: with no import loaded, it goes to `.rdata` all
+//!   the same, or with `/GUARD`'s tables stays itself.)
+//! - `.rdata` merged into another by way of `.edata` is LNK1145, about
+//!   `.rdata`.
 //! - A driver's import tables but the address table go to `INIT`.
 
 use crate::config::{Config, Merge};
@@ -191,8 +193,9 @@ fn warning(code: u32, message: String) -> LinkError {
 /// read-only data's, writable or not, as link.exe 14.52 takes them (one
 /// `.CRT`, read-only, with no LNK4078 for a writable `.CRT$XLB` among
 /// the CRT's read-only ones; x64 keeps them apart).
+/// One that says nothing of its contents has initialized data.
 pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: bool) -> u32 {
-    let c = characteristics & scn::OUTPUT_MASK;
+    let c = crate::object::with_contents(characteristics & scn::OUTPUT_MASK);
     if x86 && (name == b".CRT" || name.starts_with(b".CRT$")) {
         c & !scn::MEM_WRITE
     } else {
@@ -274,6 +277,30 @@ fn terminal(sections: &[Section], mut at: usize) -> usize {
         }
     }
     at
+}
+
+/// Whether section `from` was merged into `to`, perhaps by way of others.
+fn leads_to(sections: &[Section], from: usize, to: usize) -> bool {
+    let mut at = from;
+    for _ in 0..=sections.len() {
+        match sections[at].into {
+            Some(next) if next == to => return true,
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    false
+}
+
+/// LNK1145, about section `name`.
+fn circle(name: &[u8]) -> LinkError {
+    fatal(
+        1145,
+        format!(
+            "the /MERGE options go round in a circle at section '{}'",
+            String::from_utf8_lossy(name)
+        ),
+    )
 }
 
 /// The link's `/MERGE`s, carried out as link.exe does.
@@ -388,13 +415,7 @@ pub fn plan(r: &Resolved) -> Plan {
         let mut at = to;
         for _ in 0..=sections.len() {
             if at == from {
-                plan.diagnostics.push(fatal(
-                    1145,
-                    format!(
-                        "the /MERGE options go round in a circle at section '{}'",
-                        String::from_utf8_lossy(&a)
-                    ),
-                ));
+                plan.diagnostics.push(circle(&a));
                 plan.fatal = true;
                 return plan;
             }
@@ -412,6 +433,16 @@ pub fn plan(r: &Resolved) -> Plan {
     // configuration's guard pointers, and the TLS template.)
     if config.turbonop.incremental {
         apart.extend(APART_INCREMENTAL);
+    }
+    if let (Some(&data), Some(&exports)) = (
+        names.get(b".rdata".as_slice()),
+        names.get(b".edata".as_slice()),
+    ) && sections[exports].into.is_some()
+        && leads_to(&sections, data, exports)
+    {
+        plan.diagnostics.push(circle(b".rdata"));
+        plan.fatal = true;
+        return plan;
     }
     let driver = config.driver.is_some();
     // (Nor with `.rdata` merged into it.)
@@ -436,7 +467,10 @@ pub fn plan(r: &Resolved) -> Plan {
     });
     let imports_apart = changeable && !config.turbonop.incremental;
     if imports_apart {
-        apart.extend([".idata", ".00cfg"]);
+        apart.push(".idata");
+        if r.loads_imports(false) {
+            apart.push(".00cfg");
+        }
     } else if driver {
         plan.import_directory = Some(b"INIT".to_vec());
     }
@@ -473,13 +507,7 @@ pub fn plan(r: &Resolved) -> Plan {
                 from
             };
             if terminal(&sections, to) == from {
-                plan.diagnostics.push(fatal(
-                    1145,
-                    format!(
-                        "the /MERGE options go round in a circle at section '{}'",
-                        String::from_utf8_lossy(&name_of(&names, from))
-                    ),
-                ));
+                plan.diagnostics.push(circle(&name_of(&names, from)));
                 plan.fatal = true;
                 return plan;
             }
@@ -527,7 +555,7 @@ pub fn plan(r: &Resolved) -> Plan {
         .chain([(".xdata", ".rdata")])
         .filter(|(a, _)| !apart.contains(a))
         .collect();
-    if imports_apart && !guard_pointers_stay {
+    if imports_apart && r.loads_imports(false) {
         own.push((".00cfg", ".idata"));
     }
     if !bss_apart {

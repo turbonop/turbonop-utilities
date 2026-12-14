@@ -36,12 +36,8 @@ pub struct Patcher<'a> {
     /// The DLLs' import lookup and address tables a patch adds entries to:
     /// each one's RVA, and how many entries it had and has now.
     pub import_tables: Vec<GrownTable>,
-    /// The hint/name entries of the imports a patch adds: each one's
-    /// DLL's address table's RVA, its own, its size.
-    pub added_import_names: Vec<(u32, u32, u32)>,
-    /// The thunks of the imports a patch adds: each one's DLL's name (as
-    /// its import descriptor has it), its name, its RVA.
-    pub added_thunks: Vec<(Vec<u8>, Vec<u8>, u32)>,
+    /// The imports a patch adds.
+    pub added_imports: Vec<AddedImport>,
     /// The Rich header's padding now, if a recount changed it (its key
     /// did): the PE header moved after it (see [`move_pe_header`]).
     pub rich_padding: std::cell::Cell<Option<u32>>,
@@ -72,6 +68,9 @@ impl<T> Drop for Saving<T> {
 /// A DLL's import lookup or address table that a patch adds entries to.
 pub struct GrownTable {
     pub rva: u32,
+    /// The DLL's address table's RVA (its own, or its lookup table's
+    /// pair's).
+    pub addresses: u32,
     /// Its entries before, and now (its terminator not among them).
     pub was: u32,
     pub now: u32,
@@ -137,8 +136,7 @@ impl<'a> Patcher<'a> {
             removed: Vec::new(),
             removed_names: turbonop_hash::Set::default(),
             import_tables: Vec::new(),
-            added_import_names: Vec::new(),
-            added_thunks: Vec::new(),
+            added_imports: Vec::new(),
             rich_padding: std::cell::Cell::new(None),
         }
     }
@@ -815,6 +813,9 @@ fn walk_the_same(
             imports.push((
                 NewImport {
                     dll: at,
+                    library: crate::resolve::library_and_member(&f.name)
+                        .map_or(&f.name[..], |(library, _)| library)
+                        .to_owned(),
                     name: n.to_vec(),
                     hint: import.ordinal_or_hint,
                     thunk: thunk.map(|g| r.globals[g as usize].name.to_vec()),
@@ -985,14 +986,31 @@ fn import_room(
     Ok((tables, (names_end, s.rva + s.raw_size)))
 }
 
+/// An import a patch added, where it put it.
+pub struct AddedImport {
+    /// Its DLL's name, as its import descriptor has it.
+    pub dll: Vec<u8>,
+    /// The path of the library it's from.
+    pub library: String,
+    /// Its DLL's import address table's RVA, and its entry's index there
+    /// (and in the lookup table).
+    pub table: u32,
+    pub entry: u32,
+    /// Its hint/name entry: RVA and size.
+    pub name: (u32, u32),
+    /// Its thunk's name and RVA, if it has one.
+    pub thunk: Option<(Vec<u8>, u32)>,
+}
+
 /// An import a patch adds to a DLL the image imports from (see
 /// [`walk_the_same`]): the DLL's place among the image's import
-/// descriptors, the name it's imported by, its hint, and its thunk's name
-/// (a function's: link.exe keeps a thunk for each one an incremental link
+/// descriptors, its library's path, the name it's imported by, its hint,
+/// and its thunk's name (a function's: link.exe keeps a thunk for each one an incremental link
 /// loads, called or not).
 #[derive(Clone)]
 struct NewImport {
     dll: usize,
+    library: String,
     name: Vec<u8>,
     hint: u16,
     thunk: Option<Vec<u8>>,
@@ -2497,9 +2515,9 @@ pub fn relink(
     // its DLL's next null slots, its hint/name entry after the names;
     // `__imp_` its address entry, a public. Written with the rest.)
     let mut import_writes: Vec<(usize, Vec<u8>)> = Vec::new();
-    // (Their thunks, placed with the added sections: each one's DLL's
-    // name, its name, its address entry.)
-    let mut new_thunks: Vec<(Vec<u8>, Vec<u8>, u32)> = Vec::new();
+    // (Their thunks, placed with the added sections: each one's place among
+    // the added imports, its name, its address entry.)
+    let mut new_thunks: Vec<(usize, Vec<u8>, u32)> = Vec::new();
     if !new_imports.is_empty() {
         let (tables, (mut names_at, names_end)) = import_room(out, &last)?;
         let mut used: Vec<u32> = tables.iter().map(|t| t.entries).collect();
@@ -2538,11 +2556,17 @@ pub fn relink(
                 .insert(symbol.clone(), t.addresses + 8 * k);
             patcher.added_symbols.insert(symbol, 0);
             if let Some(thunk) = &imp.thunk {
-                new_thunks.push((t.name.clone(), thunk.clone(), t.addresses + 8 * k));
+                let import = patcher.added_imports.len();
+                new_thunks.push((import, thunk.clone(), t.addresses + 8 * k));
             }
-            patcher
-                .added_import_names
-                .push((t.addresses, names_at, len));
+            patcher.added_imports.push(AddedImport {
+                dll: t.name.clone(),
+                library: imp.library.clone(),
+                table: t.addresses,
+                entry: k,
+                name: (names_at, len),
+                thunk: None,
+            });
             names_at += len;
             used[imp.dll] += 1;
         }
@@ -2551,6 +2575,7 @@ pub fn relink(
                 for table in [t.lookup, t.addresses] {
                     patcher.import_tables.push(GrownTable {
                         rva: table,
+                        addresses: t.addresses,
                         was: t.entries,
                         now: n,
                     });
@@ -3149,7 +3174,7 @@ pub fn relink(
             .sections
             .get(i + 1)
             .map_or(x.rva + x.raw_size, |n| n.rva.min(x.rva + x.raw_size));
-        for (dll, thunk, slot) in new_thunks {
+        for (import, thunk, slot) in new_thunks {
             let at = tails[i];
             if at + 6 > end {
                 return Err(no_room());
@@ -3162,7 +3187,7 @@ pub fn relink(
             import_writes.push((o, code));
             patcher.moved_symbols.insert(thunk.clone(), at);
             patcher.added_symbols.insert(thunk.clone(), 2);
-            patcher.added_thunks.push((dll, thunk, at));
+            patcher.added_imports[import].thunk = Some((thunk, at));
         }
     }
     // Removed: their places given up, their names gone.

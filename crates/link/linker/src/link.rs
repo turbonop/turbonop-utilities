@@ -552,15 +552,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     let own = [
         machine.symbol(b"_load_config_used"),
         machine.symbol(b"_tls_used"),
-        machine.delay_load_helper().to_vec(),
     ];
     for name in resolved
         .config
         .includes
         .iter()
         .map(String::as_bytes)
-        // (The delay-load helper: only the tail merges turbonop-link writes
-        // call it.)
         .chain(own.iter().map(Vec::as_slice))
     {
         if let Some(g) = resolved.names.get(name) {

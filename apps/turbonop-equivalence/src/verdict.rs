@@ -31,7 +31,9 @@ pub enum Omissions {
     /// nothing refers to kept (so that each keeps its index from one link
     /// to the next), and the strings they name in `/names`, only in the
     /// incremental PDB; its source lines (`LF_UDT_MOD_SRC_LINE`) left out
-    /// for now, and so the strings only they name; and a DLL's imports in
+    /// for now, and so the strings only they name; its function table's
+    /// pieces among the contributions (a full link, as link.exe, lists
+    /// none: the table is sorted); and a DLL's imports in
     /// another order (its import address table's slots: their publics
     /// elsewhere in the same DLL's table). (A reference to such a record
     /// instead of the right one is still a difference: in the symbols or
@@ -67,6 +69,10 @@ impl Omissions {
             }
             Omissions::TurbonopLink | Omissions::TurbonopLinkKept => {
                 return (matches!(key, "types" | "ids") && line.starts_with("only in b: "))
+                    || (key == "ids"
+                        && line.starts_with("only in a: ")
+                        && line.contains(" LF_UDT_MOD_SRC_LINE "))
+                    || (key == "contributions" && function_table_piece_only_in_b(line))
                     || (key == "publics" && c.slots_moved.iter().any(|l| l == line))
                     // (`/names` strings matter through what refers to them,
                     // compared by name: checksums, file statics. Source
@@ -173,6 +179,20 @@ impl Omissions {
             _ => false,
         }
     }
+}
+
+/// Whether a contributions' line is of one only in b that can be an
+/// object's `.pdata`: read-only data aligned to 4, of whole 12-byte entries.
+fn function_table_piece_only_in_b(l: &str) -> bool {
+    let only = l.starts_with("contribution only in b: ") || l.contains(" more times in b: ");
+    let field = |name: &str| {
+        let (_, rest) = l.rsplit_once(name)?;
+        let digits = rest.split(' ').next()?.strip_prefix("0x")?;
+        u32::from_str_radix(digits, 16).ok()
+    };
+    // (A COMDAT or not.)
+    let data = matches!(field(" chars "), Some(0x4030_0040 | 0x4030_1040));
+    only && data && field(" size ").is_some_and(|n| n != 0 && n % 12 == 0)
 }
 
 /// `N relocations in P pages | N-1 in Q`.
@@ -370,4 +390,34 @@ pub fn compare(a: &Path, b: &Path, omit: Omissions) -> Result<Verdict, String> {
         text.push_str(&r.text(o));
     }
     Ok(Verdict { equivalent, text })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What only a full link's PDB has (types' source lines), and only an
+    /// incremental one's (the function table's pieces): allowed, and no
+    /// more than that.
+    #[test]
+    fn turbonop_links_omissions_are_allowed() {
+        let allowed =
+            |key: &str, line: &str| Omissions::TurbonopLink.allows(key, line, &Context::default());
+        let line = "LF_UDT_MOD_SRC_LINE LF_STRUCTURE S at a.h:1 (module 1)";
+        assert!(allowed("ids", &format!("only in a: 0x10e9 {line}")));
+        assert!(!allowed("ids", "only in a: 0x10e9 LF_FUNC_ID f"));
+        let piece = |how: &str, size: u32, chars: &str| {
+            format!("contribution {how}: [a.obj]+0x0 size {size:#x} chars {chars} data crc 0x1")
+        };
+        for (how, size, chars, is_allowed) in [
+            ("only in b", 12, "0x40301040", true),
+            ("2 more times in b", 36, "0x40300040", true),
+            ("only in a", 12, "0x40301040", false),
+            ("only in b", 16, "0x40301040", false),
+            ("only in b", 12, "0x60501020", false),
+        ] {
+            let line = piece(how, size, chars);
+            assert_eq!(allowed("contributions", &line), is_allowed, "{line}");
+        }
+    }
 }

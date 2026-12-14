@@ -29,7 +29,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -506,9 +506,14 @@ fn child(t: &Target, seed: u64, batch: u64, count: u64, current: &Path) -> ExitC
 }
 
 fn scratch_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("turbonop-fuzz-{}", std::process::id()));
+    let dir = scratch_dir_of(std::process::id());
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// The scratch directory of the child `process`.
+fn scratch_dir_of(process: u32) -> PathBuf {
+    std::env::temp_dir().join(format!("turbonop-fuzz-{process}"))
 }
 
 /// Runs one input, under its allocation cap.
@@ -559,9 +564,18 @@ enum Outcome {
     Finding(String),
 }
 
-/// Runs a child with `args`, watching it: done, or why it died.
+/// Runs a child with `args`, watching it: done, or why it died. Its
+/// scratch directory is gone after (what it had mapped, or died on, it
+/// couldn't remove).
 fn supervise(exe: &Path, args: &[String], timeout: Duration) -> Outcome {
-    let mut c = Command::new(exe)
+    let mut c = start(exe, args);
+    let outcome = watch(&mut c, timeout);
+    let _ = std::fs::remove_dir_all(scratch_dir_of(c.id()));
+    outcome
+}
+
+fn start(exe: &Path, args: &[String]) -> Child {
+    Command::new(exe)
         .args(args)
         // (The profiling runtime's file, where it writes its counters at
         // exit: none.)
@@ -573,21 +587,30 @@ fn supervise(exe: &Path, args: &[String], timeout: Duration) -> Outcome {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("starting the child");
+        .expect("starting the child")
+}
+
+/// Watches the child `c` until it ends, or ends it.
+fn watch(c: &mut Child, timeout: Duration) -> Outcome {
     let stderr = c.stderr.take().expect("the child's stderr");
     // Read progress on a thread; the supervisor watches the clock.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Some(m) = line.strip_prefix('\x01')
-                && tx.send(m.to_string()).is_err()
-            {
+            let message = match line.strip_prefix('\x01') {
+                Some(m) => m.to_string(),
+                // (Where it panicked.)
+                None if line.contains("panicked at ") => line,
+                None => continue,
+            };
+            if tx.send(message).is_err() {
                 break;
             }
         }
     });
     let mut running = false;
     let mut over_cap = false;
+    let mut panicked_at = None;
     let mut new = 0;
     let mut since = Instant::now();
     loop {
@@ -600,6 +623,8 @@ fn supervise(exe: &Path, args: &[String], timeout: Duration) -> Outcome {
                     new += 1;
                 } else if m == "over-cap" {
                     over_cap = true;
+                } else if let Some((_, at)) = m.split_once("panicked at ") {
+                    panicked_at = Some(at.trim_end_matches(':').to_string());
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -612,7 +637,10 @@ fn supervise(exe: &Path, args: &[String], timeout: Duration) -> Outcome {
                     "allocated more than its cap".to_string()
                 } else {
                     match status.code() {
-                        Some(101) => "panicked".to_string(),
+                        Some(101) => match panicked_at {
+                            Some(at) => format!("panicked at {at}"),
+                            None => "panicked".to_string(),
+                        },
                         Some(c) if c as u32 == 0xC000_00FD => "overflowed its stack".to_string(),
                         Some(c) => format!("exited with {c:#x}"),
                         None => "was killed by a signal (a stack overflow, likely)".to_string(),

@@ -2985,6 +2985,15 @@ fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool {
     true
 }
 
+/// Which of `object`'s sections are in the link, given `kept`, which of them
+/// resolution kept: that says nothing of those associated with a COMDAT
+/// another object's copy won over, which went with it.
+pub fn sections_kept(object: &Object, kept: &[bool]) -> Vec<bool> {
+    (0..crate::n32(kept.len()))
+        .map(|s| parents_kept(object, kept, s))
+        .collect()
+}
+
 /// How many of an object's names [`GlobalNames::warm`] touches at a time
 /// (in the cache, still, when they're looked up).
 ///

@@ -1028,7 +1028,17 @@ fn write_and_compile(
             .args(extra)
             .arg(format!("/Fo{}\\", obj.display()))
             .args(files);
-        let o = c.output().map_err(|e| format!("cl: {e}"))?;
+        // (Again if it fails: with hundreds of sequences at once, cl now and
+        // then can't open its output or start its children. A source that
+        // doesn't compile fails each time.)
+        const TRIES: usize = 3;
+        let mut o = c.output().map_err(|e| format!("cl: {e}"))?;
+        for _ in 1..TRIES {
+            if o.status.success() {
+                break;
+            }
+            o = c.output().map_err(|e| format!("cl: {e}"))?;
+        }
         if !o.status.success() {
             return Err(format!(
                 "cl failed ({}): {}{}",

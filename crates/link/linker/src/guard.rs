@@ -256,11 +256,15 @@ pub fn tables(
         }
     }
     // The functions objects not compiled with /guard:cf may take the
-    // address of; and with delay loading, its helper (x64's tail merges call
-    // it; not ARM64's, whose `bl` it is). Not with /GUARD:LONGJMP alone.
+    // address of; and with delay loading, its helper in x64's (not in x86's
+    // or ARM64's, though their tail merges call it too). Not with
+    // /GUARD:LONGJMP alone.
     let mut helper = None;
     if r.config.guard_cf || r.config.guard_ehcont {
-        if !delay_thunks.is_empty() && !r.config.target_machine().is_arm64() {
+        if !delay_thunks.is_empty()
+            && !r.config.target_machine().is_arm64()
+            && !r.config.target_machine().is_x86()
+        {
             helper = r.names.get(r.config.target_machine().delay_load_helper());
         }
         for p in unguarded(r, chunk_of, &global) {
@@ -556,8 +560,8 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// present; and the long-jump and EH continuation tables and guarded memcpy,
 /// each with its kind.
 /// With tables, the function table's stride (its entries' metadata bytes) is the top
-/// nibble: link.exe's entry size less 4, also when it has no table (0 less
-/// 4).
+/// nibble: link.exe's entry size less 4, also when it has no entries nor
+/// metadata (0 less 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     let c = &r.config;
     let has_delay_loading = matches!(
@@ -582,7 +586,7 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     if !c.guard_tables() {
         return f;
     }
-    let entry = if t.functions.is_empty() {
+    let entry = if t.functions.is_empty() && t.function_flags.is_empty() {
         0
     } else {
         entry_size(t)

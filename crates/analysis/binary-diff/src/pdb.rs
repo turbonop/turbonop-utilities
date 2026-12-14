@@ -421,6 +421,16 @@ fn other_symbol(
             hex(&data[6..8]),
             u32_at(8).map_or_else(String::new, |t| index_text(t, types))
         ),
+        // S_STATICLOCAL (the static's offset, its function's, the static's
+        // section, the function's)
+        0x1176 if data.len() >= 12 => format!(
+            "{name} at {}:{:#x} function at {}:{:#x}{}",
+            u16::from_le_bytes([data[8], data[9]]),
+            u32_at(0).unwrap_or(0),
+            u16::from_le_bytes([data[10], data[11]]),
+            u32_at(4).unwrap_or(0),
+            hex(&data[12..])
+        ),
         // The S_DEFRANGE kinds: what precedes the range (its length by
         // kind), the range (offset, section, length), and its gaps.
         0x113F..=0x1143 | 0x1145 => {
@@ -1006,6 +1016,40 @@ fn section_map(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
     p
 }
 
+/// Where a procedure lies.
+#[derive(Clone, Copy)]
+struct Extent {
+    segment: u16,
+    offset: u32,
+    len: u32,
+}
+
+impl Extent {
+    /// How far into the procedure an address is, its end included (a label
+    /// after its last instruction).
+    fn offset_of(self, segment: u16, offset: u32) -> Option<u32> {
+        let at = offset.checked_sub(self.offset)?;
+        (segment == self.segment && at <= self.len).then_some(at)
+    }
+}
+
+/// A label's place: in the procedure it's listed in, `own`, or else the
+/// last of those before it that holds it.
+fn label_place(
+    own: Option<Extent>,
+    before: &[(Extent, String)],
+    segment: u16,
+    offset: u32,
+) -> Option<String> {
+    if let Some(at) = own.and_then(|e| e.offset_of(segment, offset)) {
+        return Some(format!("[procedure]+{at:#x}"));
+    }
+    before.iter().rev().find_map(|(e, name)| {
+        let at = e.offset_of(segment, offset)?;
+        Some(format!("[procedure {name}]+{at:#x}"))
+    })
+}
+
 /// One module's symbols, lines, checksums, and inlinee lines, canonical.
 #[derive(Default, PartialEq, Eq)]
 struct ModuleText {
@@ -1028,15 +1072,29 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
     // (Comparing for equivalence, a label as its procedure's start plus an
     // offset: a label at a function's end is where the next contribution
     // starts in a full link, and in padding in an incremental one. The
-    // scopes open, each with its procedure's start.)
-    let mut scopes: Vec<Option<(u16, u32)>> = Vec::new();
+    // scopes open, each with its procedure, and every procedure so far: an
+    // exception handler's or filter's has its parent's labels too.)
+    let mut scopes: Vec<Option<Extent>> = Vec::new();
+    let mut procedures: Vec<(Extent, String)> = Vec::new();
     for rec in stream.symbols() {
         let mut text = symbol_text(&rec, s.types.as_ref(), s.ids.as_ref(), names.as_ref());
         if s.labels.is_some() {
             match rec.parse() {
                 Ok(Symbol::Procedure {
-                    segment, offset, ..
-                }) => scopes.push(Some((segment, offset))),
+                    segment,
+                    offset,
+                    len,
+                    name,
+                    ..
+                }) => {
+                    let extent = Extent {
+                        segment,
+                        offset,
+                        len,
+                    };
+                    scopes.push(Some(extent));
+                    procedures.push((extent, String::from_utf8_lossy(name).into_owned()));
+                }
                 // S_THUNK32, S_BLOCK32, S_SEPCODE: within the procedure.
                 _ if matches!(rec.kind, 0x1102 | 0x1103 | 0x1132) => {
                     scopes.push(scopes.last().copied().flatten());
@@ -1060,15 +1118,12 @@ fn module_text(s: &Side<'_>, index: usize) -> ModuleText {
                     flags,
                     name,
                 }) => {
-                    if let Some(Some((sec, start))) = scopes.last()
-                        && *sec == segment
-                        && offset >= *start
-                    {
+                    let own = scopes.last().copied().flatten();
+                    if let Some(place) = label_place(own, &procedures, segment, offset) {
                         text = format!(
-                            "{} {} at [procedure]+{:#x} flags={flags:#x}",
+                            "{} {} at {place} flags={flags:#x}",
                             turbonop_codeview::symbols::kind::name(rec.kind),
                             String::from_utf8_lossy(name),
-                            offset - start
                         );
                     }
                 }
@@ -1747,5 +1802,44 @@ pub(super) mod tests_api {
             false,
         )
         .hashes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A label listed in an exception filter is its parent's: named by the
+    /// parent, its end included, whatever starts there.
+    #[test]
+    fn a_funclets_label_is_placed_in_its_parent() {
+        let extent = |offset, len| Extent {
+            segment: 1,
+            offset,
+            len,
+        };
+        let parent = (extent(0x100, 0x20), "parent".to_owned());
+        let filter = extent(0x900, 0x10);
+        let before = [parent, (filter, "filter".to_owned())];
+        let place = |segment, offset| label_place(Some(filter), &before, segment, offset);
+        assert_eq!(place(1, 0x904).as_deref(), Some("[procedure]+0x4"));
+        assert_eq!(place(1, 0x120).as_deref(), Some("[procedure parent]+0x20"));
+        assert_eq!(place(1, 0x121), None);
+        assert_eq!(place(2, 0x110), None);
+        assert_eq!(place(1, 0x911), None);
+    }
+
+    /// S_STATICLOCAL's two addresses are given as addresses, so that each
+    /// is compared by what it is in.
+    #[test]
+    fn a_static_locals_addresses_are_addresses() {
+        let data = [
+            0x30, 0x17, 0, 0, 0x54, 0xEA, 1, 0, // the offsets
+            3, 0, 1, 0, // the sections
+        ];
+        assert_eq!(
+            other_symbol(0x1176, &data, None, None, None),
+            "S_STATICLOCAL at 3:0x1730 function at 1:0x1ea54"
+        );
     }
 }

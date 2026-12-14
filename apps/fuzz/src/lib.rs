@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
+mod link;
 mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
@@ -1579,6 +1580,7 @@ fn tablegen_encode(data: &[u8], _: &Scratch) {
     }
     // Machine instructions from the bytes: 2 for the opcode, then 9 per
     // operand (a kind, and 8 for its value).
+    use turbonop_riscv::MachineOperand;
     let isa = turbonop_riscv::RiscV {
         features: turbonop_riscv::Features::standard(true),
     };
@@ -1617,10 +1619,26 @@ fn tablegen_encode(data: &[u8], _: &Scratch) {
         let mut out = [0u8; 4];
         if let Ok(e) = isa.encode(&(), &m, 0x1000_0000, &Numeric, &mut out, |_| {}) {
             let back = isa.machine_instruction(&(), &e, 0x1000_0000, &Numeric);
-            assert_eq!(
-                back.canonical(),
-                m.canonical(),
+            // (A distance given as a number comes back as what it reaches.)
+            let same = |(b, o): (&MachineOperand, &MachineOperand)| {
+                b == o
+                    || matches!(
+                        (b, o),
+                        (MachineOperand::Reference(_), MachineOperand::Immediate(_))
+                    )
+            };
+            let (b, o) = (back.operands(), m.operands());
+            assert!(
+                back.opcode() == m.opcode()
+                    && b.len() == o.len()
+                    && b.iter().zip(o.iter()).all(same),
                 "{m:?} decodes back as {back:?}"
+            );
+            let mut again = [0u8; 4];
+            let e = isa.encode(&(), &back, 0x1000_0000, &Numeric, &mut again, |_| {});
+            assert!(
+                e.is_ok() && again == out,
+                "{m:?}, {out:02x?}, decodes back as {back:?}, which encodes to {e:?}, {again:02x?}"
             );
         }
         let _ = m.with_operand(
@@ -2451,6 +2469,18 @@ pub const TARGETS: &[Target] = &[
         about: ".def files (lib.exe's and llvm-lib's grammars), their import libraries read back, export files",
         seeds: is_def,
         run: models::moduledef,
+    },
+    Target {
+        name: "link",
+        about: "turbonop-link: a COFF object or library linked, with and without its debug information and /GUARD's tables",
+        seeds: is_coff_or_archive,
+        run: link::link,
+    },
+    Target {
+        name: "link-options",
+        about: "turbonop-link's command line and objects' directives: read, not linked",
+        seeds: is_text,
+        run: link::options,
     },
     Target {
         name: "xz",

@@ -605,7 +605,11 @@ impl Image<'_> {
                     publics.push(at(rva + plus, name, false, false, from.clone()));
                 }
             };
-            put(ChunkKind::TailMerge(d), 0, named(b"__tailMerge_", &lower));
+            put(
+                ChunkKind::TailMerge(d),
+                0,
+                crate::layout::tail_merge_name(dll.name),
+            );
             put(ChunkKind::DelayDllName(d), 0, named(b"__sz_", &underscored));
             put(
                 ChunkKind::DelayHandle(d),

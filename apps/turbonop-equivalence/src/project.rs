@@ -1,7 +1,8 @@
 //! A generated C++ program, and the edits a developer makes to one between
 //! links: functions grown, shrunk, changed, added and removed; globals,
 //! thread-locals, imports, a class's virtual function, a shared struct's
-//! layout; translation units added and removed.
+//! layout; inline functions of which each unit that calls one has a copy;
+//! translation units added and removed.
 //!
 //! Each unit is a source file of its own; what an edit leaves alone emits
 //! the same text, so only what changed is compiled again.
@@ -50,6 +51,44 @@ const IMPORTS: &[&str] = &[
     "GetCurrentProcessorNumber",
 ];
 
+/// The shared header's inline functions: each unit that calls one has a copy
+/// of it (and of its static, its string, its unwind information), the link
+/// one. Never changed: an edit changes who has them.
+const INLINES: &[(&str, &str)] = &[
+    (
+        "shared_inline",
+        "__declspec(noinline) inline int shared_inline(int x) {
+    int r = seed(x) + g_shared.last;
+    for (int i = 0; i < (x & 7); ++i) r += seed(r + i);
+    return r + \"inline\"[r & 3];
+}
+",
+    ),
+    (
+        "shared_static",
+        "__declspec(noinline) inline int shared_static(int x) {
+    static int once = seed(5);
+    return x + once++ + seed(x);
+}
+",
+    ),
+    (
+        "shared_template<3>",
+        "template <int N> __declspec(noinline) int shared_template(int x) {
+    switch (x & 7) {
+    case 0: return seed(x) + N;
+    case 1: return seed(N) - x;
+    case 2: return x * N;
+    case 3: return seed(x * N);
+    case 4: return x ^ N;
+    case 5: return seed(x - N) * 3;
+    default: return N;
+    }
+}
+",
+    ),
+];
+
 #[derive(Clone, Debug)]
 pub struct Function {
     /// Its name's number, never reused in the unit.
@@ -87,6 +126,8 @@ pub struct Unit {
     pub initializers: Vec<u32>,
     /// Which of [`IMPORTS`] it calls, if any.
     pub import: Option<usize>,
+    /// Which of [`INLINES`] it calls (a bit each), and so has a copy of.
+    pub inlines: u32,
     /// Its class's virtual function's body.
     pub class_variant: u32,
     /// Its string literals' text.
@@ -105,6 +146,8 @@ pub struct Project {
     /// The shared struct's extra fields (its layout, which every unit
     /// reads).
     pub layout: u32,
+    /// Declarations in the shared header nothing uses.
+    declarations: u32,
     next_unit: u32,
 }
 
@@ -126,9 +169,13 @@ pub enum Edit {
     AddInitializer,
     RemoveInitializer,
     ToggleImport,
+    ToggleInline,
     ChangeClass,
     ChangeString,
     ChangeLayout,
+    /// A declaration more in the shared header: every source compiled
+    /// again, to the same code.
+    ChangeHeader,
     AddUnit,
     RemoveUnit,
 }
@@ -148,9 +195,11 @@ impl Edit {
         Edit::AddThreadLocal,
         Edit::RemoveThreadLocal,
         Edit::ToggleImport,
+        Edit::ToggleInline,
         Edit::ChangeClass,
         Edit::ChangeString,
         Edit::ChangeLayout,
+        Edit::ChangeHeader,
         Edit::AddUnit,
         Edit::RemoveUnit,
         Edit::AddInitializer,
@@ -165,7 +214,7 @@ impl Edit {
             Edit::GrowFunction | Edit::ShrinkFunction => 6,
             Edit::AddFunction | Edit::RemoveFunction => 3,
             Edit::ChangeGlobal | Edit::ChangeString | Edit::ChangeClass => 3,
-            Edit::ChangeLayout | Edit::AddUnit | Edit::RemoveUnit => 1,
+            Edit::ChangeLayout => 1,
             _ => 2,
         }
     }
@@ -187,10 +236,12 @@ impl Edit {
             Edit::AddInitializer => "add-initializer",
             Edit::RemoveInitializer => "remove-initializer",
             Edit::ToggleImport => "toggle-import",
+            Edit::ToggleInline => "toggle-inline",
             Edit::ChangeClass => "change-class",
             Edit::ChangeString => "change-string",
             Edit::ChangeLayout => "change-layout",
             Edit::AddUnit => "add-unit",
+            Edit::ChangeHeader => "change-header",
             Edit::RemoveUnit => "remove-unit",
         }
     }
@@ -223,6 +274,7 @@ impl Unit {
             thread_locals: Vec::new(),
             initializers: Vec::new(),
             import: r.one_in(3).then(|| r.below(IMPORTS.len())),
+            inlines: r.number(1 << INLINES.len()),
             class_variant: r.number(1000),
             strings: r.number(1000),
             library: None,
@@ -340,6 +392,11 @@ impl Unit {
         for d in &self.initializers {
             let _ = writeln!(s, "    r += u{k}_d{d};");
         }
+        for (i, (name, _)) in INLINES.iter().enumerate() {
+            if self.inlines & 1 << i != 0 {
+                let _ = writeln!(s, "    r += {name}(r & 0xff);");
+            }
+        }
         s.push_str("    return r;\n}\n");
         s
     }
@@ -390,6 +447,7 @@ impl Project {
         let mut p = Project {
             units: Vec::new(),
             layout: r.number(4),
+            declarations: 0,
             next_unit: 0,
         };
         for _ in 0..units.max(1) {
@@ -441,6 +499,10 @@ impl Project {
     pub fn apply(&mut self, e: Edit, r: &mut Random) -> Edit {
         if e == Edit::ChangeLayout {
             self.layout = (self.layout + 1 + r.number(3)) % 6;
+            return e;
+        }
+        if e == Edit::ChangeHeader {
+            self.declarations += 1;
             return e;
         }
         if e == Edit::AddUnit || (e == Edit::RemoveUnit && self.units.len() <= 1) {
@@ -520,9 +582,12 @@ impl Project {
                     None => Some(r.below(IMPORTS.len())),
                 }
             }
+            Edit::ToggleInline => u.inlines ^= 1 << r.below(INLINES.len()),
             Edit::ChangeClass => u.class_variant += 1,
             Edit::ChangeString => u.strings += 1,
-            Edit::ChangeLayout | Edit::AddUnit | Edit::RemoveUnit => unreachable!(),
+            Edit::ChangeLayout | Edit::ChangeHeader | Edit::AddUnit | Edit::RemoveUnit => {
+                unreachable!()
+            }
         }
         e
     }
@@ -539,16 +604,22 @@ impl Project {
         h.push_str(
             "struct Base {\n    virtual ~Base() {}\n    virtual int run(int x) = 0;\n};\n\n",
         );
-        h.push_str("int seed(int x);\n");
-        for u in &self.units {
-            let _ = writeln!(h, "int u{}_anchor(int x);", u.id);
-            for f in &u.functions {
-                let _ = writeln!(h, "int u{}_f{}(int x);", u.id, f.id);
-            }
+        h.push_str("int seed(int x);\n\n");
+        for (_, text) in INLINES {
+            h.push_str(text);
+        }
+        for d in 0..self.declarations {
+            let _ = writeln!(h, "int unused{d}(int x);");
         }
         out.push(("shared.h".to_owned(), h));
         let mut m = String::new();
         m.push_str("#include \"shared.h\"\n\nShared g_shared = {1};\n\n");
+        // (Here and not in the header: a unit added or removed leaves the
+        // others' objects as they were, as a patch that gives a removed
+        // unit's inline functions to another needs.)
+        for u in &self.units {
+            let _ = writeln!(m, "int u{}_anchor(int x);", u.id);
+        }
         m.push_str("int seed(int x) { return x * 7 + g_shared.first; }\n\n");
         m.push_str("int main(int argc, char**) {\n    int r = argc;\n");
         for u in &self.units {
@@ -585,6 +656,22 @@ mod tests {
         let mut p = Project::new(&mut Random::new(1), 3);
         p.put_in_libraries(&mut Random::new(1), 9);
         assert_eq!(p.libraries().iter().map(Vec::len).sum::<usize>(), 3);
+    }
+
+    /// A unit removed changes only main: the others' sources, and the
+    /// header they include, stay as they were.
+    #[test]
+    fn a_unit_removed_leaves_the_others() {
+        let mut r = Random::new(7);
+        let mut p = Project::new(&mut r, 5);
+        let before = p.sources();
+        assert_eq!(p.apply(Edit::RemoveUnit, &mut r), Edit::RemoveUnit);
+        let after = p.sources();
+        assert_eq!(after.len(), before.len() - 1);
+        for (name, text) in &after {
+            let (_, was) = before.iter().find(|(n, _)| n == name).unwrap();
+            assert_eq!(text != was, name == "main.cpp", "{name}");
+        }
     }
 
     #[test]

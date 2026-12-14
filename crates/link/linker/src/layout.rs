@@ -271,6 +271,9 @@ pub struct Layout {
     pub import_slots: Map<u32, (u32, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
     pub thunk_chunks: Map<u32, u32>,
+    /// The chunks of the delay-loaded imports' and DLLs' code (the
+    /// [`ChunkKind::DelayThunk`]s and [`ChunkKind::TailMerge`]s).
+    pub delay_code: Map<ChunkKind, u32>,
     /// The incremental layout's stub of each global defined in code (the
     /// stub's number in the [`ChunkKind::Stubs`] chunk).
     pub stubs: Map<u32, u32>,
@@ -289,6 +292,9 @@ pub struct Layout {
     /// Each delay-loaded DLL's imports in its name, address, and unload
     /// tables' order (link.exe's sort of them: [`delay_tables`]).
     pub delay_tables: Vec<Vec<u32>>,
+    /// Each delay-loaded DLL's first import loaded, in the image or not:
+    /// the DLL's pieces are that import's, as link.exe has it.
+    pub delay_first_loaded: Vec<u32>,
     /// Each delay-loaded DLL's bound address table's entry that the map
     /// names `\x7fx_NULL_THUNK_DATA_DLB`. (link.exe makes that table's
     /// null entry right after the DLL's first import as loaded, then drops
@@ -617,6 +623,19 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     };
     // What global `g` keeps: a section (pushed to `next` if newly
     // claimed), a common, an import.
+    // (A delay-loaded import keeps the helper that its DLL's tail merge
+    // calls.)
+    let helper = (!r.config.delay_load.is_empty())
+        .then(|| r.names.get(r.config.target_machine().delay_load_helper()))
+        .flatten();
+    let helper_of = |f: u32| {
+        helper.filter(|_| {
+            matches!(
+                r.files[f as usize].kind,
+                FileKind::Import { delay: true, .. }
+            )
+        })
+    };
     let global = |g: u32, next: &mut Vec<u32>, commons: &mut Vec<u32>| {
         let mut g = g;
         for _ in 0..64 {
@@ -637,12 +656,18 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
                 }
                 Def::ImportAddress(f) => {
                     set(&imports[f as usize]);
-                    return;
+                    match helper_of(f) {
+                        Some(h) => g = h,
+                        None => return,
+                    }
                 }
                 Def::ImportThunk(f) => {
                     set(&imports[f as usize]);
                     set(&thunks[f as usize]);
-                    return;
+                    match helper_of(f) {
+                        Some(h) => g = h,
+                        None => return,
+                    }
                 }
                 _ => return,
             }
@@ -954,12 +979,13 @@ pub fn layout(
     let mut dlls: Vec<Dll> = Vec::new();
     let mut import_slots = Map::default();
     let mut thunk_chunks = Map::default();
+    let mut delay_code = Map::default();
     let mut delay_index: Map<&'static [u8], u32> = Map::default();
     let mut delay_dlls: Vec<Dll> = Vec::new();
     let mut delay_slots: Map<u32, (u32, u32)> = Map::default();
     // Whether each delay-loaded DLL's first import (as loaded, live or not)
     // is live: see `Layout::delay_bound_mark`.
-    let mut delay_first_live: Map<&'static [u8], bool> = Map::default();
+    let mut delay_first_loaded: Map<&'static [u8], u32> = Map::default();
     // What becomes of each object's sections, worked out file by file in
     // parallel; then, in order, the chunks are made.
     let fates: Vec<Vec<Fate>> = turbonop_par::map_range(r.files.len(), 64, |f| {
@@ -1174,9 +1200,9 @@ pub fn layout(
             FileKind::Import { import, delay, .. } => {
                 section_chunks.push(Vec::new());
                 if *delay {
-                    delay_first_live
+                    delay_first_loaded
                         .entry(import.dll)
-                        .or_insert(live.imports[f]);
+                        .or_insert(crate::n32(f));
                 }
                 if !live.imports[f] {
                     continue;
@@ -1184,15 +1210,16 @@ pub fn layout(
                 let code = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
                 if *delay {
                     // A call to the import itself (not through __imp_) goes
-                    // through an ordinary thunk to its delay-load slot. It
-                    // comes before the DLL's tail merge when this is the
-                    // DLL's first import; after it when the DLL's first
-                    // import loaded isn't kept (the tail merge is where the
-                    // first one kept is, then its thunk: LLVM's clang, whose
-                    // shell32 thunk follows __tailMerge_shell32_dll), as
-                    // link.exe has them.
-                    let thunk_first = delay_index.contains_key(import.dll)
-                        || delay_first_live.get(import.dll) != Some(&false);
+                    // through an ordinary thunk to its delay-load slot: before
+                    // its `__imp_load_` (x86's after it). The DLL's tail merge
+                    // is with the first import kept: between those two, or
+                    // after x86's; or before both when the DLL's first import
+                    // loaded isn't kept (LLVM's clang, whose shell32 thunk
+                    // follows __tailMerge_shell32_dll).
+                    let own_first = delay_index.contains_key(import.dll)
+                        || delay_first_loaded
+                            .get(import.dll)
+                            .is_none_or(|&first| live.imports[first as usize]);
                     macro_rules! thunk {
                         () => {
                             if live.thunks[f] {
@@ -1212,17 +1239,13 @@ pub fn layout(
                             }
                         };
                     }
-                    if thunk_first {
-                        thunk!();
-                    }
-                    // (x86's `__imp_load_` before its DLL's tail merge, as
-                    // link.exe places the first one.)
+                    let own_load = ChunkKind::DelayThunk(crate::n32(f));
                     let delay_thunk = |chunks: &mut Vec<Chunk>, add: &mut AddChunk<'_>| {
                         add(
                             b".text$mn",
                             code,
                             Chunk {
-                                kind: ChunkKind::DelayThunk(crate::n32(f)),
+                                kind: own_load,
                                 align: thunk_align,
                                 // (x86's `mov eax, slot; jmp tail merge`: 10.)
                                 size: if x86 { 10 } else { 12 },
@@ -1230,10 +1253,14 @@ pub fn layout(
                                 rva: 0,
                             },
                             chunks,
-                        );
+                        )
                     };
-                    if x86 {
-                        delay_thunk(&mut chunks, &mut add);
+                    if own_first {
+                        if x86 {
+                            let c = delay_thunk(&mut chunks, &mut add);
+                            delay_code.insert(own_load, c);
+                        }
+                        thunk!();
                     }
                     // A delay-loaded DLL's pieces, where its first import
                     // loads (as link.exe places them): the tail merge (code),
@@ -1299,7 +1326,7 @@ pub fn layout(
                                 } else {
                                     size
                                 };
-                                add(
+                                let c = add(
                                     name,
                                     chars,
                                     Chunk {
@@ -1311,6 +1338,9 @@ pub fn layout(
                                     },
                                     &mut chunks,
                                 );
+                                if kind == ChunkKind::TailMerge(d) {
+                                    delay_code.insert(kind, c);
+                                }
                             }
                             // (With /GUARD's the address tables are a
                             // section of their own, .didat, which link.exe
@@ -1335,14 +1365,19 @@ pub fn layout(
                             d
                         }
                     };
-                    if !thunk_first {
+                    if !own_first && x86 {
+                        let c = delay_thunk(&mut chunks, &mut add);
+                        delay_code.insert(own_load, c);
+                    }
+                    if !own_first {
                         thunk!();
                     }
                     let slot = &mut delay_dlls[d as usize].imports;
                     delay_slots.insert(crate::n32(f), (d, crate::n32(slot.len())));
                     slot.push(crate::n32(f));
                     if !x86 {
-                        delay_thunk(&mut chunks, &mut add);
+                        let c = delay_thunk(&mut chunks, &mut add);
+                        delay_code.insert(own_load, c);
                     }
                     continue;
                 }
@@ -1732,7 +1767,7 @@ pub fn layout(
     }
 
     // /GUARD's tables, in link.exe's groups (merged into .rdata).
-    let guard = if config.guard_tables() {
+    let mut guard = if config.guard_tables() {
         let chunk_of = |f: u32, s: u32| {
             section_chunks
                 .get(f as usize)
@@ -1741,17 +1776,16 @@ pub fn layout(
                 .unwrap_or(u32::MAX)
         };
         let thunk_of = |f: u32| thunk_chunks.get(&f).copied();
-        let delay_thunks: Vec<u32> = chunks
+        let mut delay_thunks: Vec<u32> = delay_code
             .iter()
-            .enumerate()
-            .filter(|(_, c)| matches!(c.kind, ChunkKind::DelayThunk(_)))
-            .map(|(i, _)| crate::n32(i))
+            .filter(|(kind, _)| matches!(kind, ChunkKind::DelayThunk(_)))
+            .map(|(_, &c)| c)
             .collect();
+        delay_thunks.sort_unstable();
         crate::guard::tables(r, &chunk_of, &thunk_of, &delay_thunks)
     } else {
         crate::guard::Tables::default()
     };
-    let target_offsets = align_guard_targets(&guard, &mut chunks);
     for (i, group) in crate::guard::GROUPS.into_iter().enumerate() {
         let n = guard.count(u8::try_from(i).unwrap_or(0));
         let entry = crate::guard::entry_size(&guard);
@@ -2320,6 +2354,29 @@ pub fn layout(
     for (o, c) in out_names.iter_mut().zip(contents) {
         o.2 = (o.2 & !crate::merge::CONTENTS) | c;
     }
+    // (`/GUARD`'s function table lists only what the image can execute,
+    // and only that is aligned for it.)
+    if !guard.functions.is_empty() {
+        let executed = |p: &Partial| {
+            section_index(p, &out_names).is_some_and(|i| {
+                let (name, _, chars) = &out_names[i];
+                crate::merge::attributes_given(config, name, *chars) & scn::MEM_EXECUTE != 0
+            })
+        };
+        keep_executed(r, &mut guard, &chunks, &partials, &executed);
+        let functions = guard.count(0);
+        let table = |c: &u32| matches!(chunks[*c as usize].kind, ChunkKind::GuardTable(0));
+        let has_table = |p: &Partial| p.0.1 == crate::guard::GROUPS[0] && p.1.iter().any(table);
+        if let Some(p) = partials.iter().position(has_table) {
+            for &c in &partials[p].1 {
+                chunks[c as usize].size = functions * crate::guard::entry_size(&guard);
+            }
+            if functions == 0 {
+                partials.remove(p);
+            }
+        }
+    }
+    let target_offsets = align_guard_targets(&guard, &mut chunks);
     let made_rank: Map<&[u8], usize> = plan
         .made
         .iter()
@@ -2569,13 +2626,21 @@ pub fn layout(
         common_chunks,
         import_slots,
         thunk_chunks,
+        delay_code,
         stubs,
         local_imports,
         dlls,
         directory_order,
+        delay_first_loaded: delay_dlls
+            .iter()
+            .filter_map(|dll| delay_first_loaded.get(dll.name).copied())
+            .collect(),
         delay_bound_mark: delay_dlls
             .iter()
-            .map(|dll| u32::from(delay_first_live.get(dll.name).copied().unwrap_or(true)))
+            .map(|dll| {
+                let first = delay_first_loaded.get(dll.name);
+                u32::from(first.is_none_or(|&f| live.imports[f as usize]))
+            })
             .collect(),
         delay_dlls,
         delay_slots,
@@ -3224,6 +3289,61 @@ const TLS_ROOM: u32 = 64;
 /// What control-flow guard's targets are aligned to: it checks a call's
 /// target by the 16 bytes it starts.
 const GUARD_TARGET_ALIGN: u32 = 16;
+
+/// Leaves in `guard`'s function table those in sections the image can
+/// execute: `executed` says whether a partial section's output section is
+/// (its attributes the inputs', a merge's or `/SECTION`'s).
+///
+/// On every core: a large program has many targets, each in an object's
+/// section, whose characteristics are all that's looked at unless code
+/// went where nothing is executed.
+fn keep_executed(
+    r: &Resolved,
+    guard: &mut crate::guard::Tables,
+    chunks: &[Chunk],
+    partials: &[Partial],
+    executed: &dyn Fn(&Partial) -> bool,
+) {
+    let x86 = r.config.target_machine().is_x86();
+    let functions = &guard.functions;
+    let not: turbonop_hash::Set<(&[u8], u32)> = partials
+        .iter()
+        .filter(|p| !executed(p))
+        .map(|p| (p.0.1.as_slice(), p.0.2))
+        .collect();
+    // (What the linker makes that a table lists, its thunks, is in .text.)
+    const CODE: u32 = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
+    let is_code_kept = !not.iter().any(|(_, c)| c & scn::MEM_EXECUTE != 0);
+    let is_executed = |p: &crate::guard::Place| {
+        let crate::guard::Place::Chunk(c, _) = *p else {
+            return true;
+        };
+        let key = match chunks[c as usize].kind {
+            ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+                FileKind::Object { object, .. } => {
+                    let section = &object.sections[s as usize];
+                    let c = section.characteristics;
+                    if is_code_kept && c & scn::MEM_EXECUTE != 0 {
+                        return true;
+                    }
+                    let name = section.name(object);
+                    (name, crate::merge::output_characteristics(name, c, x86))
+                }
+                _ => return true,
+            },
+            _ => (b".text".as_slice(), CODE),
+        };
+        !not.contains(&key)
+    };
+    const STRETCH: usize = 1 << 12;
+    let stretch = |i: usize| &functions[i * STRETCH..functions.len().min((i + 1) * STRETCH)];
+    let all = turbonop_par::map_range(functions.len().div_ceil(STRETCH), 1, |i| {
+        stretch(i).iter().all(is_executed)
+    });
+    if all.contains(&false) {
+        guard.functions = turbonop_par::kept(functions, |i| is_executed(&functions[i]));
+    }
+}
 
 /// Aligns the sections (and import thunks) with guard targets in them, as
 /// link.exe does: for all of one's targets to be on [`GUARD_TARGET_ALIGN`],
@@ -4024,6 +4144,16 @@ fn delay_tables(
     (order, tables, room)
 }
 
+/// A delay-loaded DLL's tail merge's name: `__tailMerge_kernel32_dll`.
+pub fn tail_merge_name(dll: &[u8]) -> Vec<u8> {
+    let mut name = b"__tailMerge_".to_vec();
+    name.extend(dll.iter().map(|&b| match b {
+        b'.' => b'_',
+        b => b.to_ascii_lowercase(),
+    }));
+    name
+}
+
 /// The name link.exe sorts a module's pieces by: its file name, without
 /// directory or extension (as `_wsplitpath` splits it), of the archive
 /// member for a library's (`x.lib(KERNEL32.dll)`: `KERNEL32`), of the
@@ -4044,7 +4174,6 @@ pub fn import_name(import: &ImportObject<'static>) -> Option<&'static [u8]> {
     import.import_name()
 }
 
-/// Whether file `f`'s section `s` stayed (a COMDAT copy that lost didn't).
 /// The section (file, section) that .pdata section `s` of file `f` is the
 /// unwind entry of: what its first relocation (the function's start) refers to.
 fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
@@ -4071,6 +4200,8 @@ fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether file `f`'s section `s` stayed (a COMDAT copy that lost didn't; what is
+/// associated with it may still say it did).
 fn kept_section(r: &Resolved, f: usize, s: usize) -> bool {
     match &r.files[f].kind {
         FileKind::Object { kept, .. } => kept[s],

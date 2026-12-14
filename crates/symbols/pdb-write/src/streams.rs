@@ -5,7 +5,13 @@
 //! Hash table sizes follow the reference implementation's (as LLVM's
 //! writer does), so that a reader probing by hash finds every entry.
 
+use turbonop_codeview::types::{TypeIndex, leaf};
+use turbonop_core::{U32Le, as_bytes, pod, read_at};
 use turbonop_pdb::hash::{hash_record, hash_v1};
+use turbonop_pdb::info::{InfoHeader, VERSION_VC70, feature};
+use turbonop_pdb::msf::SN_NIL;
+use turbonop_pdb::names;
+use turbonop_pdb::tpi::{EmbeddedBuf, TpiHeader, TypeIndexOffset, VERSION_V80};
 
 /// A string table (`/names`): strings by offset, the first (offset 0)
 /// empty.
@@ -91,8 +97,8 @@ impl StringTable {
             }
         }
         let mut out = Vec::with_capacity(12 + self.buffer.len() + 4 * table.len() + 8);
-        out.extend_from_slice(&0xEFFE_EFFEu32.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&names::MAGIC.to_le_bytes());
+        out.extend_from_slice(&names::VERSION_1.to_le_bytes());
         out.extend_from_slice(
             &u32::try_from(self.buffer.len())
                 .expect("small")
@@ -112,10 +118,12 @@ impl StringTable {
 /// map, and the feature codes (VC140).
 pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u32)]) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&20_000_404u32.to_le_bytes()); // VC70
-    out.extend_from_slice(&signature.to_le_bytes());
-    out.extend_from_slice(&age.to_le_bytes());
-    out.extend_from_slice(guid);
+    out.extend_from_slice(as_bytes(&InfoHeader {
+        version: VERSION_VC70.into(),
+        signature: signature.into(),
+        age: age.into(),
+        guid: *guid,
+    }));
     // The names, then a hash table of (name offset, stream) by the
     // names' 16-bit hashes, probing linearly; it grows as LLVM's (to
     // twice its maximum load, when that is reached).
@@ -171,7 +179,7 @@ pub fn info_stream(signature: u32, age: u32, guid: &[u8; 16], named: &[(&str, u3
         out.extend_from_slice(&stream.to_le_bytes());
     }
     out.extend_from_slice(&0u32.to_le_bytes()); // niMac
-    out.extend_from_slice(&20_140_508u32.to_le_bytes()); // VC140
+    out.extend_from_slice(&feature::VC140.to_le_bytes());
     out
 }
 
@@ -191,6 +199,33 @@ pub struct SourceFile {
     pub sig: u32,
     /// Its size.
     pub size: u32,
+}
+
+pod! {
+    /// `/src/headerblock`'s header (`SrcHeaderBlock`).
+    struct SourceHeader {
+        version: U32Le,
+        /// The stream's length.
+        size: U32Le,
+        filetime: [u8; 8],
+        age: U32Le,
+        padding: [u8; 44],
+    }
+
+    /// An injected source file, as the map in `/src/headerblock` has it
+    /// (`SrcHeaderOut`).
+    struct SourceRecord {
+        /// This record's length.
+        size: U32Le,
+        version: U32Le,
+        crc: U32Le,
+        file_size: U32Le,
+        file: U32Le,
+        object: U32Le,
+        virtual_name: U32Le,
+        /// How it is compressed (never), its flags, and what is reserved.
+        rest: [u8; 12],
+    }
 }
 
 /// `/src/headerblock`, as link.exe 14.52 writes it: a `SrcHeaderBlock`
@@ -255,26 +290,26 @@ pub fn source_header_block(age: u32, filetime: u64, files: &[SourceFile]) -> Vec
     map.extend_from_slice(&0u32.to_le_bytes()); // no deleted bits
     for f in buckets.iter().flatten() {
         map.extend_from_slice(&f.virtual_name.to_le_bytes());
-        for v in [
-            40,
-            SOURCE_VERSION,
-            f.sig,
-            f.size,
-            f.file,
-            f.object,
-            f.virtual_name,
-        ] {
-            map.extend_from_slice(&v.to_le_bytes());
-        }
-        // (Compression none, flags none, padding, a reserved pointer.)
-        map.extend_from_slice(&[0; 12]);
+        map.extend_from_slice(as_bytes(&SourceRecord {
+            size: crate::n32(size_of::<SourceRecord>()).into(),
+            version: SOURCE_VERSION.into(),
+            crc: f.sig.into(),
+            file_size: f.size.into(),
+            file: f.file.into(),
+            object: f.object.into(),
+            virtual_name: f.virtual_name.into(),
+            rest: [0; 12],
+        }));
     }
-    let mut out = Vec::with_capacity(64 + map.len());
-    out.extend_from_slice(&SOURCE_VERSION.to_le_bytes());
-    out.extend_from_slice(&u32::try_from(64 + map.len()).expect("small").to_le_bytes());
-    out.extend_from_slice(&filetime.to_le_bytes());
-    out.extend_from_slice(&age.to_le_bytes());
-    out.extend_from_slice(&[0; 44]);
+    let size = size_of::<SourceHeader>() + map.len();
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(as_bytes(&SourceHeader {
+        version: SOURCE_VERSION.into(),
+        size: crate::n32(size).into(),
+        filetime: filetime.to_le_bytes(),
+        age: age.into(),
+        padding: [0; 44],
+    }));
     out.extend(map);
     out
 }
@@ -357,7 +392,6 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
 /// A tag record's properties and its bytes from its name on (its name,
 /// NUL-terminated, then its unique name, if it has one).
 pub fn tag_props_and_rest(record: &[u8]) -> Option<(u16, &[u8])> {
-    use turbonop_codeview::types::leaf;
     let kind = u16::from_le_bytes([*record.get(2)?, *record.get(3)?]);
     let body = &record[4..];
     let fixed = match kind {
@@ -387,7 +421,6 @@ fn tag_parts(record: &[u8]) -> Option<(u16, &[u8], &[u8])> {
 /// other record by the CRC of its bytes. `record` is the whole record
 /// (length and kind first).
 pub fn type_hash(record: &[u8]) -> u32 {
-    use turbonop_codeview::types::leaf;
     if record.len() < 4 {
         return hash_record(record);
     }
@@ -414,8 +447,25 @@ pub fn type_hash(record: &[u8]) -> u32 {
     hash_record(record)
 }
 
+/// How many bytes of records the hash stream has an index offset for.
+const INDEX_EVERY: usize = 8192;
+
+/// A hash value's length in a hash stream.
+const HASH_VALUE: u32 = 4;
+
+/// Where a hash stream's parts are: `values` bytes of hash values, `index`
+/// of index offsets after them, and no hash adjustments (said to be between
+/// the two).
+fn buffers(values: u32, index: u32) -> [EmbeddedBuf; 3] {
+    let buffer = |offset: u32, length: u32| EmbeddedBuf {
+        offset: offset.into(),
+        length: length.into(),
+    };
+    [buffer(0, values), buffer(values, index), buffer(values, 0)]
+}
+
 /// A TPI or IPI stream's header and hash stream as the last PDB's
-/// (`old_head`: its stream's first 56 bytes; `old_index`: its hash stream's
+/// (`old_head`: its stream's header; `old_index`: its hash stream's
 /// index offsets) with `records` appended (their offsets in them, and
 /// their hashes): the new header; the new hash stream's bytes after the
 /// old values (the new values, then the index offsets: the old, and one
@@ -430,24 +480,21 @@ pub fn tpi_streams_appended(
     offsets: &[u32],
     hashes: &[u32],
 ) -> Option<(Vec<u8>, Vec<u8>, usize)> {
-    let u32_at = |o: usize| -> Option<u32> {
-        old_head
-            .get(o..o + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    if u32_at(0)? != 20_040_203
-        || u32_at(4)? != 56
-        || u32_at(24)? != 4
-        || u32_at(28)? != TPI_BUCKETS
-        || u32_at(32)? != 0
-        || u32_at(40)? != u32_at(36)?
-        || u32_at(44)? as usize != old_index.len()
-        || u32_at(52)? != 0
+    let mut head: TpiHeader = *read_at(old_head, 0).ok()?;
+    let values_len = head.hash_value_buffer.length.get();
+    if head.version.get() != VERSION_V80
+        || head.header_size.get() as usize != size_of::<TpiHeader>()
+        || head.hash_key_size.get() != HASH_VALUE
+        || head.num_hash_buckets.get() != TPI_BUCKETS
+        || head.hash_value_buffer.offset.get() != 0
+        || head.index_offset_buffer.offset.get() != values_len
+        || head.index_offset_buffer.length.get() as usize != old_index.len()
+        || head.hash_adj_buffer.length.get() != 0
     {
         return None;
     }
-    let (end, bytes) = (u32_at(12)?, u32_at(16)?);
-    let values_len = u32_at(36)? as usize;
+    let (end, bytes) = (head.type_index_end.get(), head.type_record_bytes.get());
+    let values_len = values_len as usize;
     // The values after the old: each new record's bucket.
     let mut tail = Vec::with_capacity(4 * hashes.len() + old_index.len() + 64);
     for &h in hashes {
@@ -459,26 +506,24 @@ pub fn tpi_streams_appended(
     for (i, &o) in offsets.iter().enumerate() {
         let next = offsets.get(i + 1).map_or(records.len(), |&n| n as usize);
         let len = next - o as usize;
-        if (size + len) / 8192 > size / 8192 {
-            index_offsets.extend_from_slice(&(end + u32::try_from(i).ok()?).to_le_bytes());
-            index_offsets.extend_from_slice(&(bytes + o).to_le_bytes());
+        if (size + len) / INDEX_EVERY > size / INDEX_EVERY {
+            index_offsets.extend_from_slice(as_bytes(&TypeIndexOffset {
+                type_index: (end + u32::try_from(i).ok()?).into(),
+                offset: (bytes + o).into(),
+            }));
         }
         size += len;
     }
     tail.extend_from_slice(&index_offsets);
-    let mut out = old_head[..56].to_vec();
-    let new_end = end + u32::try_from(offsets.len()).ok()?;
-    let new_bytes = bytes + u32::try_from(records.len()).ok()?;
-    out[12..16].copy_from_slice(&new_end.to_le_bytes());
-    out[16..20].copy_from_slice(&new_bytes.to_le_bytes());
+    head.type_index_end = (end + u32::try_from(offsets.len()).ok()?).into();
+    head.type_record_bytes = (bytes + u32::try_from(records.len()).ok()?).into();
     let index_len = u32::try_from(index_offsets.len()).ok()?;
-    for (k, v) in [0, values, values, index_len, values, 0]
-        .into_iter()
-        .enumerate()
-    {
-        out[32 + 4 * k..36 + 4 * k].copy_from_slice(&v.to_le_bytes());
-    }
-    Some((out, tail, values_len))
+    [
+        head.hash_value_buffer,
+        head.index_offset_buffer,
+        head.hash_adj_buffer,
+    ] = buffers(values, index_len);
+    Some((as_bytes(&head).to_vec(), tail, values_len))
 }
 
 /// A TPI's (or IPI's) stream and its hash stream: the stream's header
@@ -527,10 +572,11 @@ fn tpi_index_offsets(records_len: usize, offsets: &[u32]) -> Vec<u8> {
     for (i, &o) in offsets.iter().enumerate() {
         let next = offsets.get(i + 1).map_or(records_len, |&n| n as usize);
         let len = next - o as usize;
-        if (size + len) / 8192 > size / 8192 || i == 0 {
-            index_offsets
-                .extend_from_slice(&(0x1000 + u32::try_from(i).expect("small")).to_le_bytes());
-            index_offsets.extend_from_slice(&o.to_le_bytes());
+        if (size + len) / INDEX_EVERY > size / INDEX_EVERY || i == 0 {
+            index_offsets.extend_from_slice(as_bytes(&TypeIndexOffset {
+                type_index: (TypeIndex::FIRST_NON_SIMPLE + crate::n32(i)).into(),
+                offset: o.into(),
+            }));
         }
         size += len;
     }
@@ -547,28 +593,23 @@ fn tpi_head_of(
     hash_stream: u16,
 ) -> Vec<u8> {
     let values = u32::try_from(values_len).expect("small");
-    let mut out = Vec::with_capacity(56);
-    let end = 0x1000 + u32::try_from(count).expect("small");
-    for v in [
-        20_040_203u32,
-        56,
-        0x1000,
-        end,
-        u32::try_from(records_len).expect("under 4 GB"),
-    ] {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out.extend_from_slice(&hash_stream.to_le_bytes());
-    out.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    out.extend_from_slice(&4u32.to_le_bytes());
-    out.extend_from_slice(&TPI_BUCKETS.to_le_bytes());
-    // The buffers' (offset, length): hash values, index offsets, hash
-    // adjustments (none; written after the values, before the offsets).
-    let index_len = u32::try_from(index_len).expect("small");
-    for v in [0, values, values, index_len, values, 0] {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
+    let [hash_value_buffer, index_offset_buffer, hash_adj_buffer] =
+        buffers(values, crate::n32(index_len));
+    as_bytes(&TpiHeader {
+        version: VERSION_V80.into(),
+        header_size: crate::n32(size_of::<TpiHeader>()).into(),
+        type_index_begin: TypeIndex::FIRST_NON_SIMPLE.into(),
+        type_index_end: (TypeIndex::FIRST_NON_SIMPLE + crate::n32(count)).into(),
+        type_record_bytes: u32::try_from(records_len).expect("under 4 GB").into(),
+        hash_stream_index: hash_stream.into(),
+        hash_aux_stream_index: SN_NIL.into(),
+        hash_key_size: HASH_VALUE.into(),
+        num_hash_buckets: TPI_BUCKETS.into(),
+        hash_value_buffer,
+        index_offset_buffer,
+        hash_adj_buffer,
+    })
+    .to_vec()
 }
 
 #[cfg(test)]

@@ -74,9 +74,28 @@ pod! {
     }
 }
 
+/// The header's signature: a DBI stream of a version that says which.
+pub const SIGNATURE: i32 = -1;
+
+/// The header's version, since Visual C++ 7.0.
+pub const VERSION_V70: u32 = 19_990_903;
+
+/// The header's flag of a PDB without private symbols.
+pub const FLAG_STRIPPED: u16 = 2;
+
 /// Section contribution substream versions.
-const SC_VER60: u32 = 0xEFFE_0000 + 19970605;
-const SC_V2: u32 = 0xEFFE_0000 + 20140516;
+pub const SC_VER60: u32 = 0xEFFE_0000 + 19_970_605;
+pub const SC_V2: u32 = 0xEFFE_0000 + 20_140_516;
+
+/// A section map entry's flags.
+pub mod section_map_flags {
+    pub const READ: u16 = 0x0001;
+    pub const WRITE: u16 = 0x0002;
+    pub const EXECUTE: u16 = 0x0004;
+    pub const ADDRESS_IS_32_BIT: u16 = 0x0008;
+    pub const IS_SELECTOR: u16 = 0x0100;
+    pub const IS_ABSOLUTE_ADDRESS: u16 = 0x0200;
+}
 
 /// Indexes of the optional debug header's streams.
 pub mod dbg_stream {
@@ -91,6 +110,8 @@ pub mod dbg_stream {
     pub const PDATA: usize = 8;
     pub const NEW_FPO: usize = 9;
     pub const SECTION_HEADERS_ORIG: usize = 10;
+    /// How many there are.
+    pub const COUNT: usize = 11;
 }
 
 /// The section contribution substream: an array of [`SectionContrib`]s,
@@ -203,7 +224,7 @@ pub struct DbiStream<'s> {
 impl<'s> DbiStream<'s> {
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         let header: &DbiHeader = read_at(data, 0)?;
-        if header.version_signature.get() != -1 {
+        if header.version_signature.get() != SIGNATURE {
             return Err(Error::new(ErrorKind::Unsupported, 0, "DBI version"));
         }
         let mut r = Reader::with_base(data, 0);

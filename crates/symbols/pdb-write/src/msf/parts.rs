@@ -1,10 +1,12 @@
 //! What every MSF file has beside its streams: the superblock, the
 //! directory and its block map, the free block maps.
 
-use super::{MAGIC, TooLarge};
+use super::TooLarge;
+use turbonop_core::as_bytes;
+use turbonop_pdb::msf::{MAGIC, SuperBlock};
 
 /// How long the superblock is.
-pub const SUPERBLOCK_LEN: usize = 56;
+pub const SUPERBLOCK_LEN: usize = size_of::<SuperBlock>();
 
 /// A directory's length of a nil stream: one that isn't there.
 pub const NIL: u32 = u32::MAX;
@@ -24,18 +26,15 @@ pub struct Superblock {
 impl Superblock {
     pub fn bytes(&self) -> [u8; SUPERBLOCK_LEN] {
         let mut out = [0u8; SUPERBLOCK_LEN];
-        out[..MAGIC.len()].copy_from_slice(MAGIC);
-        let fields = [
-            self.block_size,
-            self.free_map,
-            self.num_blocks,
-            crate::n32(self.directory_len),
-            0,
-            self.map_block,
-        ];
-        for (dst, v) in out[MAGIC.len()..].chunks_mut(4).zip(fields) {
-            dst.copy_from_slice(&v.to_le_bytes());
-        }
+        out.copy_from_slice(as_bytes(&SuperBlock {
+            magic: *MAGIC,
+            block_size: self.block_size.into(),
+            free_block_map_block: self.free_map.into(),
+            num_blocks: self.num_blocks.into(),
+            num_directory_bytes: crate::n32(self.directory_len).into(),
+            unknown: 0.into(),
+            block_map_addr: self.map_block.into(),
+        }));
         out
     }
 }

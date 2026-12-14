@@ -1708,6 +1708,7 @@ dependencies = [
  "hashbrown",
  "memchr",
  "turbonop-codeview",
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-hash",

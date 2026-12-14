@@ -6,9 +6,15 @@
 //! LLVM-exception), which follows the reference implementation's `gsi.cpp`.
 
 use turbonop_codeview::SymbolRecord;
+use turbonop_codeview::symbols::kind::{S_CONSTANT, S_GDATA32, S_GTHREAD32, S_PUB32, S_UDT};
+use turbonop_core::as_bytes;
+use turbonop_pdb::gsi::{
+    BUCKETS, COUNTED_RECORD, GSI_SIGNATURE, GSI_V70, GsiHeader, HashRecord, PsiHeader,
+};
 use turbonop_pdb::hash::hash_v1;
 
-const BUCKETS: usize = 4096;
+/// The publics stream's header's length.
+const PUBLICS_HEADER: usize = size_of::<PsiHeader>();
 
 /// A public symbol (`S_PUB32`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +62,7 @@ fn put_public_into<'d>(p: &Public, dst: &'d mut [u8]) -> &'d mut [u8] {
     let (r, rest) = dst.split_at_mut(len);
     let length = u16::try_from(len - 2).expect("a name of at most LONGEST_NAME bytes");
     r[0..2].copy_from_slice(&length.to_le_bytes());
-    r[2..4].copy_from_slice(&0x110Eu16.to_le_bytes());
+    r[2..4].copy_from_slice(&S_PUB32.to_le_bytes());
     r[4..8].copy_from_slice(&p.flags.to_le_bytes());
     r[8..12].copy_from_slice(&p.offset.to_le_bytes());
     r[12..14].copy_from_slice(&p.segment.to_le_bytes());
@@ -365,10 +371,10 @@ pub fn publics_changed(
     };
     let table_len = u32_at(stream, 0)? as usize;
     let map_len = u32_at(stream, 4)? as usize;
-    let header = stream.get(8..28)?;
-    let mut buckets = read_buckets(stream.get(28..28 + table_len)?)?;
+    let header = stream.get(8..PUBLICS_HEADER)?;
+    let mut buckets = read_buckets(stream.get(PUBLICS_HEADER..PUBLICS_HEADER + table_len)?)?;
     let mut map: Vec<u32> = stream
-        .get(28 + table_len..28 + table_len + map_len)?
+        .get(PUBLICS_HEADER + table_len..PUBLICS_HEADER + table_len + map_len)?
         .as_chunks::<4>()
         .0
         .iter()
@@ -384,7 +390,7 @@ pub fn publics_changed(
     // (An S_PUB32: flags, offset, section, name.)
     let public_at = |o: u32| -> Option<Public<'static>> {
         let r = record_at(o)?;
-        if r.len() < 14 || u16::from_le_bytes([r[2], r[3]]) != 0x110E {
+        if r.len() < 14 || u16::from_le_bytes([r[2], r[3]]) != S_PUB32 {
             return None;
         }
         Some(Public {
@@ -490,7 +496,7 @@ pub fn publics_changed(
         map.insert(at, o);
     }
     let table = hash_stream(&buckets);
-    let mut out = Vec::with_capacity(28 + table.len() + 4 * map.len());
+    let mut out = Vec::with_capacity(PUBLICS_HEADER + table.len() + 4 * map.len());
     out.extend_from_slice(&u32::try_from(table.len()).ok()?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(map.len() * 4).ok()?.to_le_bytes());
     out.extend_from_slice(header);
@@ -522,7 +528,7 @@ pub fn publics_of<'a>(stream: &[u8], records: &'a [u8]) -> Option<Vec<(u32, &'a 
     };
     let table = u32_at(stream, 0)? as usize;
     let map = u32_at(stream, 4)? as usize;
-    let at = 28 + table;
+    let at = PUBLICS_HEADER + table;
     let offsets = stream.get(at..at + map)?;
     let offsets: Vec<u32> = offsets
         .as_chunks::<4>()
@@ -608,27 +614,27 @@ pub type Buckets = Vec<Vec<u32>>;
 /// The hash stream of `buckets` (4096 of them).
 pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
     let n: usize = buckets.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(16 + n * 8 + 600);
+    let mut out = Vec::with_capacity(size_of::<GsiHeader>() + n * size_of::<HashRecord>() + 600);
     let words = (BUCKETS + 32) / 32;
     let present: Vec<usize> = (0..BUCKETS)
         .filter(|&b| buckets.get(b).is_some_and(|v| !v.is_empty()))
         .collect();
-    out.extend_from_slice(&u32::MAX.to_le_bytes());
-    out.extend_from_slice(&(0xEFFE_0000u32 + 19_990_810).to_le_bytes());
-    out.extend_from_slice(&u32::try_from(n * 8).expect("small").to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(words * 4 + present.len() * 4)
-            .expect("small")
-            .to_le_bytes(),
-    );
+    out.extend_from_slice(as_bytes(&GsiHeader {
+        signature: GSI_SIGNATURE.into(),
+        version: GSI_V70.into(),
+        records_size: crate::n32(n * size_of::<HashRecord>()).into(),
+        buckets_size: crate::n32(words * 4 + present.len() * 4).into(),
+    }));
     let mut starts = Vec::with_capacity(BUCKETS);
     let mut at = 0u32;
     for b in buckets.iter().take(BUCKETS) {
         starts.push(at);
         for &offset in b {
             // The record's offset plus one, and a reference count of one.
-            out.extend_from_slice(&(offset + 1).to_le_bytes());
-            out.extend_from_slice(&1u32.to_le_bytes());
+            out.extend_from_slice(as_bytes(&HashRecord {
+                offset: (offset + 1).cast_signed().into(),
+                cref: 1.into(),
+            }));
         }
         at += crate::n32(b.len());
     }
@@ -640,8 +646,7 @@ pub fn hash_stream(buckets: &Buckets) -> Vec<u8> {
         out.extend_from_slice(&w.to_le_bytes());
     }
     for &b in &present {
-        // As if each record were 12 bytes (`HROffsetCalc`).
-        out.extend_from_slice(&(starts[b] * 12).to_le_bytes());
+        out.extend_from_slice(&(starts[b] * COUNTED_RECORD).to_le_bytes());
     }
     out
 }
@@ -721,7 +726,7 @@ pub fn deduplicated(record: &[u8]) -> bool {
     record.len() >= 4
         && matches!(
             u16::from_le_bytes([record[2], record[3]]),
-            0x1108 | 0x1107 | 0x110D | 0x1113
+            S_UDT | S_CONSTANT | S_GDATA32 | S_GTHREAD32
         )
 }
 

@@ -5,7 +5,11 @@ use turbonop_core::{Error, ErrorKind, Reader, Result, U32Le, cstr_at};
 
 use crate::hash::{hash_v1, hash_v2};
 
-const MAGIC: u32 = 0xEFFE_EFFE;
+/// The table's signature.
+pub const MAGIC: u32 = 0xEFFE_EFFE;
+
+/// The version whose hash is [`hash_v1`].
+pub const VERSION_1: u32 = 1;
 
 #[derive(Debug)]
 pub struct StringTable<'s> {
@@ -18,7 +22,7 @@ impl<'s> StringTable<'s> {
     pub fn parse(data: &'s [u8]) -> Result<Self> {
         if data.is_empty() {
             return Ok(Self {
-                version: 1,
+                version: VERSION_1,
                 strings: &[],
                 buckets: &[],
             });

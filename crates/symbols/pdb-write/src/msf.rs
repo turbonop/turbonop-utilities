@@ -15,9 +15,6 @@ pub use compact::compact;
 pub use plan::{Plan, write};
 pub use update::{NewStream, Update, UpdateError, Write};
 
-/// The superblock's magic.
-pub const MAGIC: &[u8; 32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
-
 /// Why the streams don't fit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TooLarge(pub String);

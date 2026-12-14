@@ -45,6 +45,9 @@ pod! {
     }
 }
 
+/// The stream's version, since Visual C++ 8.0.
+pub const VERSION_V80: u32 = 20_040_203;
+
 /// The most records `TypeStream::record` walks from an index entry before
 /// finding every record's offset instead (MSVC indexes every 8 KB).
 const MAX_WALK: u32 = 4096;
@@ -889,7 +892,7 @@ mod tests {
         let bytes: Vec<u8> = records.concat();
         let mut header = Vec::new();
         for v in [
-            20040203u32,
+            VERSION_V80,
             56,
             0x1000,
             0x1000 + records.len() as u32,
@@ -914,7 +917,7 @@ mod tests {
         let bytes: Vec<u8> = records.concat();
         let mut header = Vec::new();
         for v in [
-            20040203u32,
+            VERSION_V80,
             56,
             0x1000,
             0x1000 + records.len() as u32,

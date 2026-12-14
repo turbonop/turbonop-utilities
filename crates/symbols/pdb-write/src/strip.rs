@@ -8,6 +8,7 @@ use crate::merge::MergedIndex;
 use crate::module::ModuleStream;
 use crate::{Input, StringTable, Written};
 use turbonop_codeview::symbols::{Symbol, kind::S_LPROC32};
+use turbonop_coff::raw::SectionHeader;
 use turbonop_core::U32Le;
 use turbonop_pdb::Pdb;
 
@@ -95,10 +96,11 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
     let u32_at =
         |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
     let sections = section_headers
-        .as_chunks::<40>()
+        .as_chunks::<{ size_of::<SectionHeader>() }>()
         .0
         .iter()
-        .map(|h| (u32_at(h, 36), u32_at(h, 8)))
+        .filter_map(|h| turbonop_core::from_bytes::<SectionHeader>(h))
+        .map(|h| (h.characteristics.get(), h.virtual_size.get()))
         .collect();
     let mut names = StringTable::default();
     let mut new_fpo = debug_stream(NEW_FPO)?;

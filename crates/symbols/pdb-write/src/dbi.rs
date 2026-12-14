@@ -3,6 +3,14 @@
 //! the optional debug streams' numbers.
 
 use crate::streams::StringTable;
+use turbonop_coff::section_characteristics as scn;
+use turbonop_core::as_bytes;
+pub use turbonop_pdb::dbi::dbg_stream as debug_stream;
+use turbonop_pdb::dbi::{
+    DbiHeader, FLAG_STRIPPED, ModInfoHeader, SC_VER60, SIGNATURE, SectionContrib, SectionMapEntry,
+    VERSION_V70, section_map_flags as map_flags,
+};
+use turbonop_pdb::msf::SN_NIL;
 
 /// A module, by its place among the PDB's.
 ///
@@ -83,22 +91,24 @@ impl Contrib {
         reloc_crc: 0,
     };
 
-    /// Its bytes in the section contributions substream.
-    fn bytes(&self) -> [u8; CONTRIB_BYTES] {
-        let mut b = [0u8; CONTRIB_BYTES];
-        b[0..2].copy_from_slice(&self.section.to_le_bytes());
-        b[4..8].copy_from_slice(&self.offset.to_le_bytes());
-        b[8..12].copy_from_slice(&self.size.to_le_bytes());
-        b[12..16].copy_from_slice(&self.characteristics.to_le_bytes());
-        b[16..18].copy_from_slice(&self.module.raw().to_le_bytes());
-        b[20..24].copy_from_slice(&self.data_crc.to_le_bytes());
-        b[24..28].copy_from_slice(&self.reloc_crc.to_le_bytes());
-        b
+    /// It as the stream has it.
+    fn record(&self) -> SectionContrib {
+        SectionContrib {
+            section: self.section.into(),
+            padding1: 0.into(),
+            offset: self.offset.cast_signed().into(),
+            size: self.size.cast_signed().into(),
+            characteristics: self.characteristics.into(),
+            module_index: self.module.raw().into(),
+            padding2: 0.into(),
+            data_crc: self.data_crc.into(),
+            reloc_crc: self.reloc_crc.into(),
+        }
     }
 }
 
-impl From<&turbonop_pdb::dbi::SectionContrib> for Contrib {
-    fn from(c: &turbonop_pdb::dbi::SectionContrib) -> Contrib {
+impl From<&SectionContrib> for Contrib {
+    fn from(c: &SectionContrib) -> Contrib {
         Contrib {
             section: c.section.get(),
             offset: c.offset.get().cast_unsigned(),
@@ -111,11 +121,12 @@ impl From<&turbonop_pdb::dbi::SectionContrib> for Contrib {
     }
 }
 
-/// The header's flag of a PDB without private symbols.
-const FLAG_STRIPPED: u16 = 2;
-
 /// A section contribution's size (V60).
-const CONTRIB_BYTES: usize = 28;
+const CONTRIB_BYTES: usize = size_of::<SectionContrib>();
+
+/// The version of the linker whose format the stream has, 14.52, as the
+/// header says it.
+const BUILD_NUMBER: u16 = 0x8000 | (14 << 8) | 52;
 
 /// The modules' source files' names, each once (in order of first
 /// naming), and each module's files' offsets among them, in order. (Split
@@ -201,24 +212,6 @@ pub struct ModuleInfo {
     pub pdb_path_ni: u32,
 }
 
-/// The optional debug header's stream slots.
-pub mod debug_stream {
-    /// FPO data.
-    pub const FPO: usize = 0;
-    /// The image's relocations (`/DEBUGTYPE:FIXUP`'s).
-    pub const FIXUP: usize = 2;
-    /// The section headers.
-    pub const SECTION_HEADERS: usize = 5;
-    /// A copy of the image's unwind information (`/DEBUGTYPE:PDATA`'s).
-    pub const XDATA: usize = 7;
-    /// A copy of the image's function table (`/DEBUGTYPE:PDATA`'s).
-    pub const PDATA: usize = 8;
-    /// New FPO data (`FRAMEDATA`).
-    pub const NEW_FPO: usize = 9;
-    /// How many slots there are.
-    pub const COUNT: usize = 11;
-}
-
 /// What the DBI stream's header names.
 #[derive(Clone, Copy, Debug)]
 pub struct Header {
@@ -253,22 +246,24 @@ pub fn dbi_stream(
 ) -> Vec<u8> {
     let mut modi = Vec::new();
     for (i, m) in modules.iter().enumerate() {
-        modi.extend_from_slice(&0u32.to_le_bytes());
-        modi.extend_from_slice(&m.first.bytes());
-        modi.extend_from_slice(&0u16.to_le_bytes()); // flags
-        modi.extend_from_slice(&m.stream.unwrap_or(0xFFFF).to_le_bytes());
-        modi.extend_from_slice(&m.sym_bytes.to_le_bytes());
-        modi.extend_from_slice(&0u32.to_le_bytes()); // C11
-        modi.extend_from_slice(&m.c13_bytes.to_le_bytes());
         let files = match kept_files {
             Some(k) => k.counts.get(i).copied().unwrap_or(0),
             None => u16::try_from(m.files.len()).unwrap_or(u16::MAX),
         };
-        modi.extend_from_slice(&files.to_le_bytes());
-        modi.extend_from_slice(&0u16.to_le_bytes());
-        modi.extend_from_slice(&0u32.to_le_bytes());
-        modi.extend_from_slice(&0u32.to_le_bytes()); // source file name index
-        modi.extend_from_slice(&m.pdb_path_ni.to_le_bytes());
+        modi.extend_from_slice(as_bytes(&ModInfoHeader {
+            unused: 0.into(),
+            section_contrib: m.first.record(),
+            flags: 0.into(),
+            module_sym_stream: m.stream.unwrap_or(SN_NIL).into(),
+            sym_byte_size: m.sym_bytes.into(),
+            c11_byte_size: 0.into(),
+            c13_byte_size: m.c13_bytes.into(),
+            source_file_count: files.into(),
+            padding: 0.into(),
+            unused2: 0.into(),
+            source_file_name_index: 0.into(),
+            pdb_file_path_name_index: m.pdb_path_ni.into(),
+        }));
         modi.extend_from_slice(&m.name);
         modi.push(0);
         modi.extend_from_slice(&m.obj);
@@ -286,29 +281,31 @@ pub fn dbi_stream(
     map.extend_from_slice(&n.to_le_bytes());
     map.extend_from_slice(&n.to_le_bytes());
     let mut entry = |flags: u16, frame: u16, len: u32| {
-        map.extend_from_slice(&flags.to_le_bytes());
-        map.extend_from_slice(&0u16.to_le_bytes()); // ovl
-        map.extend_from_slice(&0u16.to_le_bytes()); // group
-        map.extend_from_slice(&frame.to_le_bytes());
-        map.extend_from_slice(&u16::MAX.to_le_bytes()); // section name
-        map.extend_from_slice(&u16::MAX.to_le_bytes()); // class name
-        map.extend_from_slice(&0u32.to_le_bytes());
-        map.extend_from_slice(&len.to_le_bytes());
+        map.extend_from_slice(as_bytes(&SectionMapEntry {
+            flags: (flags | map_flags::ADDRESS_IS_32_BIT).into(),
+            ovl: 0.into(),
+            group: 0.into(),
+            frame: frame.into(),
+            section_name: u16::MAX.into(),
+            class_name: u16::MAX.into(),
+            offset: 0.into(),
+            section_length: len.into(),
+        }));
     };
     for (i, &(chars, size)) in sections.iter().enumerate() {
-        let mut f = 0x0008 | 0x0100; // 32-bit address, selector
-        if chars & 0x4000_0000 != 0 {
-            f |= 1;
+        let mut flags = map_flags::IS_SELECTOR;
+        for (has, flag) in [
+            (scn::MEM_READ, map_flags::READ),
+            (scn::MEM_WRITE, map_flags::WRITE),
+            (scn::MEM_EXECUTE, map_flags::EXECUTE),
+        ] {
+            if chars & has != 0 {
+                flags |= flag;
+            }
         }
-        if chars & 0x8000_0000 != 0 {
-            f |= 2;
-        }
-        if chars & 0x2000_0000 != 0 {
-            f |= 4;
-        }
-        entry(f, u16::try_from(i + 1).unwrap_or(u16::MAX), size);
+        entry(flags, u16::try_from(i + 1).unwrap_or(u16::MAX), size);
     }
-    entry(0x0208, 0, u32::MAX);
+    entry(map_flags::IS_ABSOLUTE_ADDRESS, 0, u32::MAX);
     // Source files: kept, or per module, offsets of its files' names.
     let made;
     let fi: &[u8] = match kept_files {
@@ -321,29 +318,34 @@ pub fn dbi_stream(
     let ec = ec_names.serialize();
     let dbg: Vec<u8> = debug_streams.iter().flat_map(|s| s.to_le_bytes()).collect();
 
-    let mut out =
-        Vec::with_capacity(64 + modi.len() + sc_len + map.len() + fi.len() + ec.len() + dbg.len());
-    out.extend_from_slice(&(-1i32).to_le_bytes());
-    out.extend_from_slice(&19_990_903u32.to_le_bytes()); // V70
-    out.extend_from_slice(&h.age.to_le_bytes());
-    out.extend_from_slice(&h.globals.to_le_bytes());
-    out.extend_from_slice(&(0x8000u16 | (14 << 8) | 52).to_le_bytes()); // link 14.52's format
-    out.extend_from_slice(&h.publics.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // PDB DLL version
-    out.extend_from_slice(&h.records.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // PDB DLL rebuild
-    for v in [modi.len(), sc_len, map.len(), fi.len(), 0] {
-        out.extend_from_slice(&u32_of(v).to_le_bytes());
-    }
-    out.extend_from_slice(&0u32.to_le_bytes()); // MFC type server
-    out.extend_from_slice(&u32_of(dbg.len()).to_le_bytes());
-    out.extend_from_slice(&u32_of(ec.len()).to_le_bytes());
-    let flags = if h.stripped { FLAG_STRIPPED } else { 0 };
-    out.extend_from_slice(&flags.to_le_bytes());
-    out.extend_from_slice(&h.machine.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
+    let mut out = Vec::with_capacity(
+        size_of::<DbiHeader>() + modi.len() + sc_len + map.len() + fi.len() + ec.len() + dbg.len(),
+    );
+    let size = |n: usize| u32_of(n).cast_signed().into();
+    out.extend_from_slice(as_bytes(&DbiHeader {
+        version_signature: SIGNATURE.into(),
+        version_header: VERSION_V70.into(),
+        age: h.age.into(),
+        global_stream_index: h.globals.into(),
+        build_number: BUILD_NUMBER.into(),
+        public_stream_index: h.publics.into(),
+        pdb_dll_version: 0.into(),
+        sym_record_stream: h.records.into(),
+        pdb_dll_rbld: 0.into(),
+        mod_info_size: size(modi.len()),
+        section_contribution_size: size(sc_len),
+        section_map_size: size(map.len()),
+        source_info_size: size(fi.len()),
+        type_server_map_size: 0.into(),
+        mfc_type_server_index: 0.into(),
+        optional_dbg_header_size: size(dbg.len()),
+        ec_substream_size: size(ec.len()),
+        flags: if h.stripped { FLAG_STRIPPED } else { 0 }.into(),
+        machine: h.machine.into(),
+        padding: 0.into(),
+    }));
     out.extend_from_slice(&modi);
-    out.extend_from_slice(&(0xEFFE_0000u32 + 19_970_605).to_le_bytes()); // V60
+    out.extend_from_slice(&SC_VER60.to_le_bytes());
     let start = out.len();
     out.resize(start + CONTRIB_BYTES * contribs.len(), 0);
     let mut slots: Vec<(&Contrib, &mut [u8; CONTRIB_BYTES])> = contribs
@@ -352,7 +354,7 @@ pub fn dbi_stream(
         .collect();
     turbonop_par::for_each_chunk_mut(&mut slots, 1 << 14, |part| {
         for (c, b) in part {
-            **b = c.bytes();
+            b.copy_from_slice(as_bytes(&c.record()));
         }
     });
     drop(slots);

@@ -12,6 +12,8 @@
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
+use turbonop_pdb::msf::SN_NIL;
+use turbonop_pdb::tpi::TpiHeader;
 
 pub mod dbi;
 pub mod ghash;
@@ -929,7 +931,7 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     // (Of the type streams, only their headers: the records stay where
     // they are.)
     let head = |i: u32| -> Result<Vec<u8>, String> {
-        msf.read(i, 0, 56)
+        msf.read(i, 0, size_of::<TpiHeader>() as u64)
             .map(|d| d.to_vec())
             .map_err(|e| e.to_string())
     };
@@ -938,15 +940,13 @@ pub fn update(old: &[u8], mut input: Input, kept: &[Option<u32>]) -> Result<Upda
     // (Of the hash streams, only their index offsets: their values stay
     // where they are, the new ones written after them.)
     let index_of = |head: &[u8]| -> Result<(u32, Vec<u8>), String> {
-        let u = |at: usize| -> Result<u32, String> {
-            head.get(at..at + 4)
-                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .ok_or_else(|| "a TPI header too short".to_owned())
-        };
-        let h = head.get(20..22).ok_or("a TPI header too short")?;
-        let s = u32::from(u16::from_le_bytes([h[0], h[1]]));
+        let head: &TpiHeader =
+            turbonop_core::read_at(head, 0).map_err(|_| "a TPI header too short")?;
+        let s = u32::from(head.hash_stream_index.get());
+        let index = &head.index_offset_buffer;
+        let (at, len) = (index.offset.get(), index.length.get());
         let index = msf
-            .read(s, u64::from(u(40)?), u64::from(u(44)?))
+            .read(s, u64::from(at), u64::from(len))
             .map(|d| d.to_vec())
             .map_err(|e| e.to_string())?;
         Ok((s, index))
@@ -1141,7 +1141,7 @@ fn parts_of(input: Input, guid: &[u8; 16], gsi: bool, types: TypesPlaced) -> Par
         }
         infos.push(info);
     }
-    let mut debug = [0xFFFFu16; dbi::debug_stream::COUNT];
+    let mut debug = [SN_NIL; dbi::debug_stream::COUNT];
     debug[dbi::debug_stream::SECTION_HEADERS] = n16(stream::SECTION_HEADERS);
     if !new_fpo.is_empty() {
         debug[dbi::debug_stream::NEW_FPO] = n16(stream::NEW_FPO);

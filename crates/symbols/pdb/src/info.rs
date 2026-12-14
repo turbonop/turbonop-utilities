@@ -13,6 +13,9 @@ pod! {
     }
 }
 
+/// The stream's version, since Visual C++ 7.0.
+pub const VERSION_VC70: u32 = 20_000_404;
+
 /// Feature codes that may follow the named stream map.
 pub mod feature {
     pub const VC110: u32 = 20_091_201;

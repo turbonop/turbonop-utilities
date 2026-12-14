@@ -48,7 +48,7 @@ use turbonop_codeview::rebuild::{
 };
 use turbonop_codeview::symbol_refs::{self, Field};
 use turbonop_codeview::symbols::{SymbolIter, kind};
-use turbonop_pdb::dbi::dbg_stream;
+use turbonop_pdb::dbi::{SC_V2, SC_VER60, SectionContrib, dbg_stream};
 use turbonop_pdb::fixup::Fixup;
 use turbonop_pdb::msf::SN_NIL;
 
@@ -992,15 +992,18 @@ fn truncated() -> turbonop_core::Error {
 
 /// The DBI header's fields' places.
 mod dbi_header {
-    pub const AGE: usize = 8;
-    pub const MODULE_INFO_SIZE: usize = 24;
-    pub const CONTRIBUTIONS_SIZE: usize = 28;
-    pub const SECTION_MAP_SIZE: usize = 32;
-    pub const SOURCE_INFO_SIZE: usize = 36;
-    pub const TYPE_SERVER_MAP_SIZE: usize = 40;
-    pub const DEBUG_HEADER_SIZE: usize = 48;
-    pub const EC_SIZE: usize = 52;
-    pub const SIZE: usize = 64;
+    use std::mem::offset_of;
+    use turbonop_pdb::dbi::DbiHeader;
+
+    pub const AGE: usize = offset_of!(DbiHeader, age);
+    pub const MODULE_INFO_SIZE: usize = offset_of!(DbiHeader, mod_info_size);
+    pub const CONTRIBUTIONS_SIZE: usize = offset_of!(DbiHeader, section_contribution_size);
+    pub const SECTION_MAP_SIZE: usize = offset_of!(DbiHeader, section_map_size);
+    pub const SOURCE_INFO_SIZE: usize = offset_of!(DbiHeader, source_info_size);
+    pub const TYPE_SERVER_MAP_SIZE: usize = offset_of!(DbiHeader, type_server_map_size);
+    pub const DEBUG_HEADER_SIZE: usize = offset_of!(DbiHeader, optional_dbg_header_size);
+    pub const EC_SIZE: usize = offset_of!(DbiHeader, ec_substream_size);
+    pub const SIZE: usize = size_of::<DbiHeader>();
 }
 
 /// A section contribution (its first 28 bytes) moved in place.
@@ -1097,8 +1100,8 @@ fn dbi_stream(
     let mut new_contributions: Option<(usize, Vec<u8>)> = None;
     if contributions >= 4 {
         let stride = match u32_at(old, contributions_start) {
-            Some(v) if v == 0xEFFE_0000 + 19_970_605 => 28,
-            Some(v) if v == 0xEFFE_0000 + 20_140_516 => 32,
+            Some(SC_VER60) => size_of::<SectionContrib>(),
+            Some(SC_V2) => size_of::<SectionContrib>() + 4,
             _ => 0,
         };
         if stride == 0 {

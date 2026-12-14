@@ -9,9 +9,14 @@ use turbonop_core::{Error, ErrorKind, I32Le, Reader, Result, U32Le, pod, read_at
 use crate::hash::hash_v1;
 use turbonop_codeview::symbols::{Symbol, SymbolRecord};
 
-const BUCKETS: usize = 4096;
-const GSI_SIGNATURE: u32 = 0xFFFF_FFFF;
-const GSI_V70: u32 = 0xEFFE_0000 + 19_990_810;
+/// How many buckets a table has.
+pub const BUCKETS: usize = 4096;
+/// A table's signature and version, in its header.
+pub const GSI_SIGNATURE: u32 = 0xFFFF_FFFF;
+pub const GSI_V70: u32 = 0xEFFE_0000 + 19_990_810;
+/// The size of a record as the buckets' offsets count them: as in the
+/// memory of a 32-bit program.
+pub const COUNTED_RECORD: u32 = 12;
 
 pod! {
     #[derive(Debug)]
@@ -87,7 +92,7 @@ impl<'s> SymbolHash<'s> {
             }
         }
         for &b in &present {
-            starts[b] = br.u32_le()? / 12;
+            starts[b] = br.u32_le()? / COUNTED_RECORD;
         }
         // Empty buckets start where the next non-empty one does.
         for b in (0..BUCKETS).rev() {

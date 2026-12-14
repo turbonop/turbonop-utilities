@@ -597,7 +597,8 @@ lists every COFF group with its address and size) and by experiment:
   typed (0x20, in a code section: a reference's type doesn't count), and
   not for `ADDR32NB` (unwind data's), `REL32_1` to `_5`, `SECREL`,
   `SECTION` or `SREL32` (link.exe rejects `ADDR32` with `/GUARD`, and
-  crashes on `TOKEN`). Each is its targets' RVAs, ascending, each once; the
+  crashes on `TOKEN`); of one in a COMDAT, the COMDAT's start, wherever the
+  function is in it. Each is its targets' RVAs, ascending, each once; the
   function table's entries take a metadata byte (5 bytes, stride 1 in
   `__guard_flags`' top nibble) once any function has metadata, in the
   table or not. The CRT's riscchandler.obj, which every CRT link pulls in,

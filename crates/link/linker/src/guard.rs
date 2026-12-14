@@ -18,7 +18,9 @@
 //! targets, nor does a symbol typed a function where it's referred to but
 //! not where it's defined. ARM64's that make targets: `PAGEBASE_REL21`,
 //! `REL21`, `PAGEOFFSET_12A` and `ADDR64` (not branches, so not calls);
-//! x86's, `DIR32` (not `REL32`: calls aren't).
+//! x86's, `DIR32` (not `REL32`: calls aren't). Of a function in a COMDAT,
+//! the target is the COMDAT's start, wherever the function is in it (x86's
+//! C++ tables give funclets, several in one, by `DIR32`).
 //!
 //! `/GUARD:CF`, `/GUARD:EHCONT` and `/GUARD:LONGJMP` each give the function
 //! table, `__guard_flags` telling which were given; with the last alone,
@@ -454,6 +456,14 @@ fn unguarded(
         }
         g
     };
+    let is_comdat = |file: u32, section: u32| match &r.files[file as usize].kind {
+        FileKind::Object { object, .. } => object
+            .sections
+            .get(section as usize)
+            .is_some_and(|s| s.comdat.is_some()),
+        FileKind::Import { .. } => false,
+    };
+    let at_start = |chunk: u32| (chunk != u32::MAX).then_some(Place::Chunk(chunk, 0));
     let found: Vec<Vec<Place>> = turbonop_par::map(&files, 1, |&f| {
         let FileKind::Object {
             object, globals, ..
@@ -474,10 +484,12 @@ fn unguarded(
                 let place = match globals.get(k as usize) {
                     Some(&g) if g != NONE => {
                         let g = target(g);
-                        if function[g as usize] {
-                            global(g)
-                        } else {
-                            None
+                        match r.globals[g as usize].def {
+                            _ if !function[g as usize] => None,
+                            Def::Section { file, section, .. } if is_comdat(file, section) => {
+                                at_start(chunk_of(file, section))
+                            }
+                            _ => global(g),
                         }
                     }
                     _ => match object.symbols.get(k as usize) {
@@ -486,7 +498,11 @@ fn unguarded(
                                 if is_function(object, sym.ty, section) =>
                             {
                                 let c = chunk_of(f, section);
-                                (c != u32::MAX).then_some(Place::Chunk(c, value))
+                                if is_comdat(f, section) {
+                                    at_start(c)
+                                } else {
+                                    (c != u32::MAX).then_some(Place::Chunk(c, value))
+                                }
                             }
                             _ => None,
                         },

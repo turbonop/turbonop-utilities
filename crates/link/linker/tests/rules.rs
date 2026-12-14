@@ -3739,6 +3739,50 @@ fn the_bounds_of_chained_parts_are_continuations() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The target a reference to a function in a COMDAT makes is the COMDAT's
+/// start, wherever the function is in it, as link.exe 14.52 has it (x86's
+/// C++ funclets, several in one COMDAT); in another section, the function.
+#[test]
+fn a_guard_target_in_a_comdat_is_its_start() {
+    for comdat in [true, false] {
+        let dir = scratch(&format!("guard-comdat-{comdat}"));
+        // `first` and, 0x20 after it, `inner`, whose address `.data` takes.
+        let object = coff(
+            &[
+                code(&[0xC3; 0x10], &[], false),
+                code(&[0xC3; 0x30], &[], comdat),
+                Section {
+                    name: ".data",
+                    characteristics: 0xC040_0040,
+                    data: vec![0; 8],
+                    relocations: vec![(0, 8, 1)],
+                    comdat: None,
+                },
+            ],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol("first", 0, 2, 0x20, 2),
+                Symbol("inner", 0x20, 2, 0x20, 3),
+            ],
+        );
+        std::fs::write(dir.join("main.obj"), object).unwrap();
+        std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "main.obj",
+            "facts.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let main = u32_at(&image, optional_header(&image) + 16);
+        let target = main + if comdat { 0x10 } else { 0x30 };
+        assert_eq!(guard_facts(&image).1, [main, target], "{comdat}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// A section with guard targets is put where all of them are on 16 bytes, if
 /// one place does that and its alignment allows it, as link.exe 14.52 puts
 /// it; else it stays where its alignment has it.

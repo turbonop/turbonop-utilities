@@ -332,6 +332,8 @@ impl Code {
     pub const ASSOCIATED_WITH_LATER_SECTION: Code = Code(1243);
     /// An option isn't for the machine.
     pub const OPTION_NOT_FOR_MACHINE: Code = Code(1246);
+    /// The image is larger than one can be.
+    pub const IMAGE_TOO_LARGE: Code = Code(1248);
     /// The image goes past the end of the address space.
     pub const IMAGE_PAST_ADDRESS_SPACE: Code = Code(1249);
     /// The back end made no code.
@@ -452,6 +454,8 @@ impl Code {
     pub const OTHER_OUTPUT_NAME: Code = Code(4070);
     /// An option has no effect, for another.
     pub const OPTION_WITHOUT_EFFECT: Code = Code(4075);
+    /// The image has more sections than Windows may load.
+    pub const MANY_SECTIONS: Code = Code(4072);
     /// Sections of one name have other attributes.
     pub const SECTION_ATTRIBUTES_DIFFER: Code = Code(4078);
     /// The entry point's decoration isn't what is called.

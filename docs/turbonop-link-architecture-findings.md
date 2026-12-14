@@ -63,9 +63,10 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 
 **Done (2026-12-14):** `diagnostic.rs` has the one type, its severities, and a
 name for each number; `command.rs` has the command line from its words to the
-exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. Left: the
-`Result<_, String>` of the relink (A9) and of the back end (A14), and the panics
-on damaged input. As it was:
+exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. An image past 2 GB
+or 65,534 sections is refused, where its addresses or numbers wrapped. A panic,
+if there is one after all, ends the link as LNK1000 and leaves no files. Left:
+the `Result<_, String>` of the relink (A9) and of the back end (A14). As it was:
 
 There were three models: `config::Diagnostic` (seven variants, turned
 into text by hand in two places), `resolve::LinkError`, and
@@ -330,7 +331,8 @@ Differences from link.exe, all rare:
 
 Robustness, to be done with A1 (Q6):
 
-- PDB streams and type records over 4 GB panic.
+- A PDB stream (the types', say) over 4 GB is LNK1000, a panic caught, where it
+  should be an error of its own.
 - An output under 8 MB is written over the old file, its first page last. A
   link killed at that moment leaves a file that is plainly no image or
   library, not the old one. Keeping the old one was tried: the rename costs

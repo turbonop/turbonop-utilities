@@ -662,10 +662,23 @@ impl Object {
             .collect();
         let mut section_kinds: Vec<(&'static [u8], u32, u32)> = Vec::new();
         let mut section_names: Vec<(&'static [u8], u32)> = Vec::new();
+        // (Nearly every object has a few, found soonest by looking at each;
+        // one of thousands has them hashed.)
+        const FEW: usize = 32;
+        let mut many_kinds = turbonop_hash::Set::default();
+        let mut many_names = turbonop_hash::Set::default();
         let mut note_name = |base, characteristics| {
-            if !section_names.iter().any(|&(b, _)| b == base) {
-                section_names.push((base, characteristics));
+            if section_names.len() >= FEW {
+                if many_names.is_empty() {
+                    many_names.extend(section_names.iter().map(|n| n.0));
+                }
+                if !many_names.insert(base) {
+                    return;
+                }
+            } else if section_names.iter().any(|&(b, _)| b == base) {
+                return;
             }
+            section_names.push((base, characteristics));
         };
         for s in &sections {
             let name = s.name.get(data);
@@ -676,10 +689,17 @@ impl Object {
             }
             let attributes = with_contents(s.characteristics & !SECTION_ATTRIBUTES_IGNORED);
             // (The attributes compared first: they differ more cheaply.)
-            if !section_kinds
-                .iter()
-                .any(|&(b, a, _)| a == attributes && b == base)
-            {
+            let met = if section_kinds.len() >= FEW {
+                if many_kinds.is_empty() {
+                    many_kinds.extend(section_kinds.iter().map(|k| (k.0, k.1)));
+                }
+                !many_kinds.insert((base, attributes))
+            } else {
+                section_kinds
+                    .iter()
+                    .any(|&(b, a, _)| a == attributes && b == base)
+            };
+            if !met {
                 section_kinds.push((base, attributes, s.characteristics));
                 // (A section of a kind met has a name met.)
                 note_name(base, s.characteristics);

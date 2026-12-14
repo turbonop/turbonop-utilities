@@ -28,6 +28,12 @@ What can't be the image (`base_address`):
   where x64 is only warned (LNK4281).
 - LNK1249 if the image, laid out, ends past 2 GB when it isn't large address
   aware, 3 GB on x86 when it is, or 64 bits.
+- LNK1248 if the image is larger than 2 GB (0x80000000, its size rounded to its
+  sections' alignment; that size itself is allowed), on every machine.
+- LNK4072, about the image, if it has more than 96 sections, on every machine
+  and for drivers too: after LNK4281. Past 65,535 link.exe counts them from 0
+  again, and writes an image that says it has those few; ours is refused from
+  65,535 on (the number after the last section's is an absolute symbol's).
 - LNK1201 if the PDB can't be written or the file there isn't a PDB: after the
   unresolved symbols, before anything is written.
 

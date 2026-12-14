@@ -3,6 +3,7 @@
 
 use crate::config::{Config, Machine};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::layout::{LARGEST_IMAGE, Layout};
 
 /// A base address is on a 64 KB boundary (the system's allocation
 /// granularity).
@@ -75,6 +76,42 @@ pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
         ));
     }
     said
+}
+
+/// Why there can be no image laid out as `layout` is, if there can't:
+/// LNK1248, or it has more sections than there are numbers for (where
+/// link.exe numbers them from 0 again).
+pub(crate) fn impossible(layout: &Layout) -> Option<Diagnostic> {
+    // (The number after the last section's is an absolute symbol's.)
+    const MOST_SECTIONS: usize = 65_534;
+    let sections = layout.sections.len();
+    if sections > MOST_SECTIONS {
+        return Some(Diagnostic::error(
+            None,
+            format!("the image would have {sections} sections: {MOST_SECTIONS} is the most"),
+        ));
+    }
+    layout.is_too_large().then(|| {
+        let size = match layout.image_size {
+            u32::MAX => "be larger than 4 GB".to_owned(),
+            size => format!("take 0x{size:X} bytes"),
+        };
+        Diagnostic::error(
+            Code::IMAGE_TOO_LARGE,
+            format!("the image would {size}: 2 GB (0x{LARGEST_IMAGE:X}) is the most"),
+        )
+    })
+}
+
+/// LNK4072, if the image has more `sections` than Windows may load.
+pub(crate) fn many_sections(sections: usize) -> Option<Diagnostic> {
+    const MOST_LOADED: usize = 96;
+    (sections > MOST_LOADED).then(|| {
+        Diagnostic::warning(
+            Code::MANY_SECTIONS,
+            format!("the image has {sections} sections, and Windows may refuse to load one of more than {MOST_LOADED}"),
+        )
+    })
 }
 
 /// LNK1249, if an image of `size` bytes doesn't fit at its base: an x86

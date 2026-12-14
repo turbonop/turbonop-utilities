@@ -77,6 +77,17 @@ fn library_manager(rest: &[String], host: &mut Host<'_>) -> i32 {
 /// code: 0, or as link.exe's, the number of what ended it (1120, 1169,
 /// 1181...), or 1.
 pub fn run(argv: Vec<String>, host: &mut Host<'_>) -> i32 {
+    // (A panic before there is a link: in one, the link ends as an error
+    // ends it.)
+    let running = std::panic::AssertUnwindSafe(|| run_checked(argv, host));
+    match std::panic::catch_unwind(running) {
+        Ok(code) => code,
+        Err(_) => host.refuse(&link::internal_error()),
+    }
+}
+
+/// [`run`], if nothing panics.
+fn run_checked(argv: Vec<String>, host: &mut Host<'_>) -> i32 {
     let option = |a: &str, name: &str| {
         a.strip_prefix(['/', '-'])
             .is_some_and(|o| o.eq_ignore_ascii_case(name))
@@ -218,6 +229,18 @@ mod tests {
             let ran = ran(&format!("{line} {FILES}"), None);
             assert_eq!(ran, (code, said.to_vec()), "{line}");
         }
+    }
+
+    /// (Here the environment panics, where a bug would.)
+    #[test]
+    fn a_panic_ends_a_command_as_an_internal_error() {
+        let mut said = Vec::new();
+        let mut host = Host {
+            variable: &|_| panic!("a bug"),
+            say: &mut |text| said.push(text.to_owned()),
+        };
+        assert_eq!(run(vec!["a.obj".to_owned()], &mut host), 1000);
+        assert!(said[0].contains("LNK1000") && said.len() == 1, "{said:?}");
     }
 
     #[test]

@@ -809,6 +809,24 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
 /// and its chunks.
 type Partial = ((Vec<u8>, Vec<u8>, u32), Vec<u32>);
 
+/// Where the output sections are, by name: those of one name each with its
+/// own groups' attributes, or none if it has merged groups only.
+#[derive(Default)]
+struct SectionPlaces(Map<Vec<u8>, Vec<(Option<u32>, usize)>>);
+
+impl SectionPlaces {
+    /// `name`'s section of the attributes `own` is at `at`.
+    fn add(&mut self, name: &[u8], own: Option<u32>, at: usize) {
+        self.0.entry(name.to_vec()).or_default().push((own, at));
+    }
+
+    /// Where `name`'s section of the attributes `own` is, or its first.
+    fn find(&self, name: &[u8], own: Option<u32>) -> Option<usize> {
+        let same = |of: &&(Option<u32>, usize)| own.is_none() || of.0 == own;
+        Some(self.0.get(name)?.iter().find(same)?.1)
+    }
+}
+
 /// Which of a file's sections the layout takes at a visit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -2279,13 +2297,11 @@ pub fn layout(
     // writable one); a merged group goes to its name's first section.
     let own = own_group;
     let mut out_names: Vec<(Vec<u8>, Option<u32>, u32)> = Vec::new();
+    let mut places = SectionPlaces::default();
     for p in &partials {
         let ((out, _, chars), _) = p;
-        if own(p)
-            && !out_names
-                .iter()
-                .any(|(n, c, _)| n == out && *c == Some(*chars))
-        {
+        if own(p) && places.find(out, Some(*chars)).is_none() {
+            places.add(out, Some(*chars), out_names.len());
             out_names.push((out.clone(), Some(*chars), *chars));
         }
     }
@@ -2295,7 +2311,7 @@ pub fn layout(
     for p in &partials {
         let ((out, _, chars), _) = p;
         if !own(p) {
-            match out_names.iter_mut().find(|(n, _, _)| n == out) {
+            match places.find(out, None).map(|i| &mut out_names[i]) {
                 Some((n, None, c)) if !settled.contains(n) => *c |= *chars,
                 Some(_) => {}
                 None => {
@@ -2308,6 +2324,7 @@ pub fn layout(
                     if made.is_some() {
                         settled.insert(out.clone());
                     }
+                    places.add(out, None, out_names.len());
                     out_names.push((out.clone(), None, made.unwrap_or(*chars)));
                 }
             }
@@ -2316,12 +2333,9 @@ pub fn layout(
     // Which output section each partial section goes to: one of its
     // name whose own groups' attributes are the partial's, or (a group
     // merged into it) the first of its name.
-    let section_index = |p: &Partial, names: &[(Vec<u8>, Option<u32>, u32)]| {
+    let section_index = |p: &Partial, places: &SectionPlaces| {
         let ((out, _, chars), _) = p;
-        let wanted = if own(p) { Some(*chars) } else { None };
-        names
-            .iter()
-            .position(|(n, k, _)| n == out && (*k == wanted || wanted.is_none()))
+        places.find(out, own(p).then_some(*chars))
     };
     // Each section's contents: the strongest of everything in it (its
     // groups', discarded ones' too), as link.exe's merges make them: code
@@ -2347,7 +2361,7 @@ pub fn layout(
     };
     let mut contents: Vec<u32> = out_names.iter().map(|o| o.2).collect();
     for p in partials.iter().filter(|p| !unchanged(p)) {
-        if let Some(i) = section_index(p, &out_names) {
+        if let Some(i) = section_index(p, &places) {
             contents[i] = crate::merge::stronger_contents(contents[i], p.0.2);
         }
     }
@@ -2358,7 +2372,7 @@ pub fn layout(
     // and only that is aligned for it.)
     if !guard.functions.is_empty() {
         let executed = |p: &Partial| {
-            section_index(p, &out_names).is_some_and(|i| {
+            section_index(p, &places).is_some_and(|i| {
                 let (name, _, chars) = &out_names[i];
                 crate::merge::attributes_given(config, name, *chars) & scn::MEM_EXECUTE != 0
             })
@@ -2432,8 +2446,10 @@ pub fn layout(
         (order, kind, fixed, first, first_own)
     };
     out_names.sort_by_key(|(n, k, c)| rank(n, *k, *c));
-    let sections_keys: Vec<(Vec<u8>, Option<u32>)> =
-        out_names.iter().map(|(n, k, _)| (n.clone(), *k)).collect();
+    let mut places = SectionPlaces::default();
+    for (i, (name, own, _)) in out_names.iter().enumerate() {
+        places.add(name, *own, i);
+    }
     let mut sections: Vec<OutputSection> = out_names
         .into_iter()
         .map(|(name, _, characteristics)| OutputSection {
@@ -2451,18 +2467,11 @@ pub fn layout(
             groups: Vec::new(),
         })
         .collect();
-    // Each partial section's output section.
-    let section_of: Vec<usize> = partials
-        .iter()
-        .map(|p| {
-            let ((out, _, chars), _) = p;
-            let wanted = if own(p) { Some(*chars) } else { None };
-            sections_keys
-                .iter()
-                .position(|(n, k)| n == out && (*k == wanted || wanted.is_none()))
-                .unwrap_or(0)
-        })
-        .collect();
+    // Each output section's partial sections.
+    let mut partials_of: Vec<Vec<&Partial>> = vec![Vec::new(); sections.len()];
+    for p in &partials {
+        partials_of[section_index(p, &places).unwrap_or(0)].push(p);
+    }
     // The groups that went by link.exe's own merge of uninitialized data
     // to where .data goes (by their input names): after the rest.
     let tail_groups: turbonop_hash::Set<&[u8]> = match plan.bss_follows {
@@ -2481,13 +2490,7 @@ pub fn layout(
         }
         None => turbonop_hash::Set::default(),
     };
-    for (i, s) in sections.iter_mut().enumerate() {
-        let mut mine: Vec<&Partial> = partials
-            .iter()
-            .zip(&section_of)
-            .filter(|&(_, &o)| o == i)
-            .map(|(p, _)| p)
-            .collect();
+    for (s, mut mine) in sections.iter_mut().zip(partials_of) {
         // link.exe's order (as its COFF groups record it): every group
         // (input section name) by its name, the merged ones among the
         // section's own; except the imports': the address table
@@ -2757,6 +2760,9 @@ pub fn layout(
     note("slack");
     l.size_headers(header_sections);
     l.assign_addresses();
+    if l.is_too_large() {
+        return l;
+    }
     // ARM64 with /OPT:NOLBR (/DEBUG's default): once the code is 32 KB or more (the reach of a
     // test-and-branch), link.exe leaves room after each piece of code for
     // a thunk (12 bytes) to each place outside it that it branches to,
@@ -2766,8 +2772,7 @@ pub fn layout(
             .sections
             .iter()
             .filter(|s| s.characteristics & scn::CNT_CODE != 0)
-            .map(|s| s.virtual_size)
-            .sum();
+            .fold(0, |sum: u32, s| sum.saturating_add(s.virtual_size));
         if code >= ISLANDS_FROM {
             l.islands = crate::write::Image::new(r, &l).branch_islands();
             if !l.islands.is_empty() {
@@ -3290,6 +3295,9 @@ const TLS_ROOM: u32 = 64;
 /// target by the 16 bytes it starts.
 const GUARD_TARGET_ALIGN: u32 = 16;
 
+/// The largest image: 2 GB.
+pub const LARGEST_IMAGE: u32 = 1 << 31;
+
 /// Leaves in `guard`'s function table those in sections the image can
 /// execute: `executed` says whether a partial section's output section is
 /// (its attributes the inputs', a merge's or `/SECTION`'s).
@@ -3493,7 +3501,7 @@ fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
         if !crosses(at) {
             return at;
         }
-        at = align_up(at + 1, align.max(1));
+        at = align_up(at.saturating_add(1), align.max(1));
     }
     at
 }
@@ -3508,7 +3516,7 @@ pub(crate) fn group_is_there(chunks: &[Chunk], group: &[u32]) -> bool {
 }
 
 pub(crate) fn align_up(v: u32, a: u32) -> u32 {
-    v.div_ceil(a.max(1)) * a.max(1)
+    v.div_ceil(a.max(1)).saturating_mul(a.max(1))
 }
 
 /// Whether section `name` (of characteristics `chars`, as its inputs
@@ -3705,11 +3713,13 @@ impl Layout {
                         if let Some(places) = self.page_crossers.get(&c) {
                             at = uncrossed(s.rva, at, chunk.align, places);
                         }
-                        chunk.rva = s.rva + at;
-                        at += chunk.size + room;
+                        chunk.rva = s.rva.saturating_add(at);
+                        at = at.saturating_add(chunk.size).saturating_add(room);
                     }
                 }
-                let to = chunk.rva - s.rva + chunk.size + room;
+                let to = (chunk.rva - s.rva)
+                    .saturating_add(chunk.size)
+                    .saturating_add(room);
                 end = end.max(to);
                 if !chunk.uninitialized {
                     init_end = init_end.max(to);
@@ -3724,7 +3734,7 @@ impl Layout {
             } else {
                 0
             };
-            let mut raw = align_up(init_end + in_file, self.section_align);
+            let mut raw = align_up(init_end.saturating_add(in_file), self.section_align);
             if let Some(next) = pins
                 .sections
                 .get(i + 1)
@@ -3738,8 +3748,12 @@ impl Layout {
             if s.raw_size == 0 {
                 s.file_offset = 0;
             }
-            file += s.raw_size;
-            rva = align_up(s.rva + (s.virtual_size + room).max(1), self.section_align);
+            file = file.saturating_add(s.raw_size);
+            rva = align_up(
+                s.rva
+                    .saturating_add(s.virtual_size.saturating_add(room).max(1)),
+                self.section_align,
+            );
         }
         self.image_size = rva;
         self.file_size = file;
@@ -3753,7 +3767,15 @@ impl Layout {
         self.section_align.max(self.file_align)
     }
 
-    /// Gives every section and chunk its address and file offset.
+    /// Whether the image is larger than one can be (link.exe's limit, on
+    /// every machine).
+    pub fn is_too_large(&self) -> bool {
+        self.image_size > LARGEST_IMAGE
+    }
+
+    /// Gives every section and chunk its address and file offset. (What
+    /// has no room in 32 bits is at the last address there is: the image is
+    /// then too large.)
     pub fn assign_addresses(&mut self) {
         if self.pins.is_some() {
             self.assign_pinned();
@@ -3825,29 +3847,29 @@ impl Layout {
                     // aligned only as it asks.)
                     let start = align_up(at, group_align);
                     if group_start.contains_key(&c) {
-                        self.group_starts.insert(c, rva + start);
+                        self.group_starts.insert(c, rva.saturating_add(start));
                     }
-                    at = start.max(at + pad);
+                    at = start.max(at.saturating_add(pad));
                     align = chunk.align;
                 }
                 at = align_up(at, align);
                 if let Some(&past) = self.target_offsets.get(&c) {
                     // (A group starts before that.)
                     if group_start.contains_key(&c) {
-                        self.group_starts.entry(c).or_insert(rva + at);
+                        self.group_starts.entry(c).or_insert(rva.saturating_add(at));
                     }
-                    at = align_up(at + past, GUARD_TARGET_ALIGN) - past;
+                    at = align_up(at.saturating_add(past), GUARD_TARGET_ALIGN).saturating_sub(past);
                 }
                 if let Some(places) = self.page_crossers.get(&c) {
                     at = uncrossed(rva, at, align, places);
                 }
-                chunk.rva = rva + at;
-                at += chunk.size;
+                chunk.rva = rva.saturating_add(at);
+                at = at.saturating_add(chunk.size);
                 // (The incremental layout's room after it; ARM64's room for
                 // thunks.)
-                at += self.slack.of(c);
+                at = at.saturating_add(self.slack.of(c));
                 if let Some(&room) = self.islands.get(&c) {
-                    at += room;
+                    at = at.saturating_add(room);
                 }
                 if !chunk.uninitialized {
                     init_end = at;
@@ -3875,12 +3897,15 @@ impl Layout {
             } else {
                 0
             };
-            s.raw_size = align_up(init_end + in_file, raw_align);
+            s.raw_size = align_up(init_end.saturating_add(in_file), raw_align);
             if s.raw_size == 0 {
                 s.file_offset = 0;
             }
-            file += s.raw_size;
-            rva = align_up(rva + (at + room).max(1), address_align);
+            file = file.saturating_add(s.raw_size);
+            rva = align_up(
+                rva.saturating_add(at.saturating_add(room).max(1)),
+                address_align,
+            );
         }
         self.image_size = rva;
         self.file_size = file;

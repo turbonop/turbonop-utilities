@@ -6,10 +6,10 @@ use turbonop_linker::{args, config, link};
 
 use crate::common::{
     Section, Sym, Symbol, Typed, archive, arm64_code, at_rva, code, coff, coff_for, coff_groups,
-    debug_link, debug_stream, defining, directory, feat, input, link_outcome, main_returning, n32,
-    object, object_typed, optional_header, output_lines, run, run_warning, run_with_warnings, said,
-    scratch, sections, sections_object, started, u16_at, u32_at, with_directives, write_all,
-    x86_data,
+    debug_link, debug_stream, defining, directory, feat, input, link_outcome, link_to,
+    main_returning, n32, object, object_typed, optional_header, output_lines, run, run_warning,
+    run_with_warnings, said, scratch, sections, sections_object, started, u16_at, u32_at,
+    with_directives, write_all, x86_data,
 };
 
 /// `main` calls `y_$fo$` (and names `x_$fo$` and `plain`, unreferenced).
@@ -1732,5 +1732,96 @@ fn a_load_configuration_has_what_the_options_need() {
     let image = link(&write(false, 0x60, 4), &options).unwrap();
     let (configuration, _) = directory(&image, 10);
     assert_eq!(at_rva(&image, configuration + 0x4E, 2), [0x00, 0x08]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An image is 2 GB at most, on every machine (LNK1248; the size rounded to
+/// its sections' alignment): one past that has no addresses for its end, and
+/// past 4 GB they would begin again at its start.
+#[test]
+fn images_are_2_gb_at_most() {
+    let dir = scratch("largest");
+    let uninitialized = |size: u32| {
+        let characteristics = 0xC030_0080;
+        let bss = Section {
+            name: ".bss",
+            characteristics,
+            data: Vec::new(),
+            relocations: Vec::new(),
+            comdat: None,
+        };
+        let mut object = coff(&[bss], &[]);
+        // (Its size, in its header, after the file's and its name and two
+        // addresses.)
+        object[20 + 16..20 + 20].copy_from_slice(&size.to_le_bytes());
+        object
+    };
+    let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/FIXED"];
+    let made = std::cell::Cell::new(0);
+    let link = |sizes: &[u32], more: &[&str]| {
+        // (Names of their own: the last link's inputs are still mapped.)
+        let first = made.get();
+        made.set(first + sizes.len());
+        let names: Vec<String> = (first..made.get()).map(|i| format!("{i}.obj")).collect();
+        for (name, &size) in names.iter().zip(sizes) {
+            std::fs::write(dir.join(name), uninitialized(size)).unwrap();
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        run(&dir, &[&base, &names[..], more].concat())
+    };
+    // (The headers' page, the volatile metadata's, and the section.)
+    let image = link(&[0x7FFF_E000], &[]).unwrap();
+    assert_eq!(u32_at(&image, optional_header(&image) + 56), 0x8000_0000);
+    for sizes in [&[0x7FFF_E001][..], &[0xFFFF_FFFF], &[0xC000_0000; 3]] {
+        for more in [&[][..], &["/DEBUG", "/MAP"], &["/DRIVER"]] {
+            let refused = link(sizes, more).map(|image| image.len());
+            assert_eq!(refused, Err(vec![1248]), "{sizes:x?} {more:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// LNK4072, about the image, for more than 96 sections; more than have a
+/// number are refused.
+#[test]
+fn sections_are_65534_at_most() {
+    let dir = scratch("many-sections");
+    // (The volatile metadata's section too, and the test's `.text`.)
+    let name = |i: usize| -> &'static str { format!("s{i}").leak() };
+    let section = |i| Section {
+        name: name(i),
+        characteristics: 0x4010_0040,
+        data: vec![1],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let object = |from: usize, count: usize| {
+        let sections: Vec<Section> = (from..from + count).map(section).collect();
+        coff(&sections, &[])
+    };
+    let link = |inputs: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "/FIXED"];
+        link_to(&dir, &[&base, inputs].concat(), "out.img")
+    };
+    std::fs::write(dir.join("few.obj"), object(0, 94)).unwrap();
+    std::fs::write(dir.join("one.obj"), object(94, 1)).unwrap();
+    std::fs::write(dir.join("two.obj"), object(95, 1)).unwrap();
+    let count = |image: &[u8]| u16_at(image, u32_at(image, 0x3C) as usize + 6);
+    let few = link(&["few.obj", "one.obj"]);
+    assert_eq!((few.codes(true), count(&few.image.unwrap())), (vec![], 96));
+    let more = link(&["few.obj", "one.obj", "two.obj"]);
+    assert_eq!(
+        more.messages[0].line().split(": the").next(),
+        Some("out.img : warning LNK4072")
+    );
+    assert_eq!(count(&more.image.unwrap()), 97);
+    // (Three objects, as these have no numbers for so many.)
+    for (i, name) in ["a.obj", "b.obj", "c.obj"].iter().enumerate() {
+        std::fs::write(dir.join(name), object(i * 22_000, 22_000)).unwrap();
+    }
+    let most = link(&["a.obj", "b.obj", "c.obj", "/DEBUG", "/MAP"]);
+    assert!(most.image.is_none());
+    let said = most.messages[0].line();
+    assert!(said.contains("sections: 65534 is the most"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }

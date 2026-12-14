@@ -205,11 +205,7 @@ pub fn link_with(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outcome {
         config.turbonop.patch = Some(false);
     }
     let mut out = link_checked(config, path.as_deref(), ltcg);
-    if !out.written {
-        for file in out.files.drain(..) {
-            let _ = std::fs::remove_file(file);
-        }
-    }
+    remove_if_failed(&mut out);
     if let Some(plan) = &repro {
         let said = plan.finish(!out.written);
         before.extend(said.before);
@@ -218,6 +214,15 @@ pub fn link_with(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outcome {
         out.diagnostics.extend(said.diagnostics);
     }
     out
+}
+
+/// Removes what a link that failed had written.
+fn remove_if_failed(out: &mut Outcome) {
+    if !out.written {
+        for file in out.files.drain(..) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 /// [`link`] without a repro case: `/IGNORE` and `/WX` applied (`path`: the
@@ -229,7 +234,8 @@ fn link_checked(
 ) -> Outcome {
     // (`/IGNORE` and `/WX`: kept to apply after.)
     let options = config.clone();
-    let mut out = link_reporting_all(config, ltcg);
+    let made = files_made(&config, path);
+    let mut out = ended_cleanly(made, |out| link_reporting_all(config, ltcg, out));
     out.diagnostics.retain(|d| !options.ignores(d));
     // (A warning `/WX` makes an error: LNK1218, no image, and the warning's
     // number the exit code.)
@@ -245,6 +251,50 @@ fn link_checked(
         out.made_error = Some(code);
     }
     out
+}
+
+/// The files a link of `config` writes over, its incremental state too
+/// (`path`: the image's), but the import library.
+fn files_made(config: &Config, path: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let named = |given: &Option<PathBuf>, extension| {
+        given
+            .clone()
+            .unwrap_or_else(|| path.with_extension(extension))
+    };
+    let mut files = vec![path.to_owned()];
+    if config.debug != crate::config::Debug::None {
+        files.push(named(&config.pdb, "pdb"));
+    }
+    files.extend(config.map.as_ref().map(|map| named(map, "map")));
+    if config.turbonop.incremental {
+        files.push(config.ilk_path(path));
+    }
+    files
+}
+
+/// What `link` does, but that a panic in it (a bug in the linker) is an
+/// error that ends the link (LNK1000), with none of its files left: not those
+/// it has written, nor `made`, which it may have begun to.
+fn ended_cleanly(made: Vec<PathBuf>, link: impl FnOnce(&mut Outcome)) -> Outcome {
+    let mut out = Outcome::default();
+    let linking = std::panic::AssertUnwindSafe(|| link(&mut out));
+    if std::panic::catch_unwind(linking).is_err() {
+        out.written = false;
+        out.files.extend(made);
+        out.diagnostics.push(internal_error());
+    }
+    out
+}
+
+/// LNK1000, for a panic (which says where it was itself).
+pub(crate) fn internal_error() -> Diagnostic {
+    Diagnostic::error(
+        Code::INTERNAL_ERROR,
+        "internal error: this is a bug in turbonop-link, not in what it was given to link",
+    )
 }
 
 /// `/BASE:@file,key`: the base (and the largest size) the file gives the
@@ -278,7 +328,7 @@ fn read_base_file(config: &mut Config, diagnostics: &mut Vec<Diagnostic>) -> boo
 const MANY_FILES: usize = 2000;
 
 /// [`link`], every warning reported (`/IGNORE` not applied).
-fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outcome {
+fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mut Outcome) {
     // (When the link began: an input written since can't be trusted by its
     // stamp alone.)
     let started = std::time::SystemTime::now();
@@ -290,7 +340,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             .to_le_bytes(),
         &std::process::id().to_le_bytes(),
     ]);
-    let mut out = Outcome::default();
     // The `.def` file (named in messages as given): read now (it sets
     // options), its messages said in the exports pass, first, as link.exe
     // reads it there: LNK1104 if it can't be read; its own (see
@@ -348,7 +397,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 Code::CANNOT_OPEN_INPUT,
                 format!("cannot open input file '{path}'"),
             ));
-            return out;
+            return;
         }
         if !takes_whole {
             out.diagnostics.push(Diagnostic::warning(
@@ -393,7 +442,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 Code::NO_OUTPUT_NAME,
                 "the output file has no name: give /OUT",
             ));
-            return out;
+            return;
         }
     };
     config.image = Some(path.clone());
@@ -403,7 +452,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Code::NO_ENTRY_POINT,
             "no entry point: give /ENTRY",
         ));
-        return out;
+        return;
     }
     if config.turbonop.incremental {
         config.count_files();
@@ -432,8 +481,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 ));
                 out.diagnostics.extend(p.warnings);
                 out.written = true;
-                lap("patch", &mut out);
-                return out;
+                lap("patch", out);
+                return;
             }
             Err(why) => crate::tell(&format!(
                 "turbonop-link: incremental patch: not done: {why}"
@@ -442,7 +491,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     }
     let options_base_file = config.base_file.is_some();
     if !read_base_file(&mut config, &mut out.diagnostics) {
-        return out;
+        return;
     }
     // `/STUB`: an MS-DOS program of at least a DOS header's 64 bytes, "MZ"
     // first (LNK1132); a header whose relocations start before 0x40 isn't
@@ -458,7 +507,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     )
                     .about_as_given(&shown),
                 );
-                return out;
+                return;
             }
             Ok(b) if b.len() < 0x40 || !b.starts_with(b"MZ") => {
                 out.diagnostics.push(
@@ -468,7 +517,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     )
                     .about_as_given(&shown),
                 );
-                return out;
+                return;
             }
             Ok(mut b) => {
                 if u16::from_le_bytes([b[0x18], b[0x19]]) < 0x40 {
@@ -489,23 +538,23 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // symbols are resolved (docs/turbonop-link-c2.md).
     let resolved = resolve::resolve_with(config, Some(ltcg), &mut out.diagnostics);
     let Some(mut resolved) = resolved else {
-        return out;
+        return;
     };
-    lap("resolve", &mut out);
+    lap("resolve", out);
     if resolved.files.len() >= MANY_FILES {
         crate::link_is_long();
     }
     // (What the objects' directives gave: the image's name, its base.)
     let path = output_path(&resolved.config).unwrap_or(path);
     if !options_base_file && !read_base_file(&mut resolved.config, &mut out.diagnostics) {
-        return out;
+        return;
     }
     // (A file of the PDB's name that is something else isn't written over.)
     let pdb_path = crate::pdb::pdb_path(&resolved, &path);
     if resolved.config.debug != crate::config::Debug::None && !crate::pdb::may_write_over(&pdb_path)
     {
         out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
-        return out;
+        return;
     }
     // A directive's `/SUBSYSTEM` version too low: LNK4010, the default
     // assumed (the command line's was said as the inputs were read).
@@ -522,12 +571,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     let merges = crate::merge::plan(&resolved);
     out.diagnostics.extend(merges.diagnostics.iter().cloned());
     if merges.fatal {
-        return out;
+        return;
     }
     // (A library's member may ask for it, read since it was first checked.)
     if let Some(e) = crate::hot_patch::refused(&resolved.config) {
         out.diagnostics.push(e);
-        return out;
+        return;
     }
     // The options that say how the image is loaded, and its base, as
     // link.exe checks them.
@@ -538,7 +587,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     let refused = said.last().is_some_and(Diagnostic::is_error);
     out.diagnostics.extend(said);
     if refused {
-        return out;
+        return;
     }
     // `/ALIGN` below a section's alignment: link.exe's LNK1164 about the
     // first such section in the image, by the inputs' order (its number in
@@ -569,15 +618,15 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     )
                     .about(&file.name),
                 );
-                return out;
+                return;
             }
         }
     }
     if let Some(e) = crate::load_config::refused(&resolved) {
         out.diagnostics.push(e);
-        return out;
+        return;
     }
-    lap("checks before the layout", &mut out);
+    lap("checks before the layout", out);
     out.times.extend(resolved.times.iter().copied());
     for line in &resolved.log {
         crate::tell(line);
@@ -616,7 +665,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         Ok(t) => t,
         Err(e) => {
             out.diagnostics.push(e);
-            return out;
+            return;
         }
     };
     // /SAFESEH (x86): an object not compatible with it, LNK2026 each (in
@@ -646,7 +695,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             );
             let about = output_path(&resolved.config).map(|p| p.display().to_string());
             out.diagnostics.push(e.about_maybe(about));
-            return out;
+            return;
         }
     }
     let mut all = Vec::new();
@@ -661,7 +710,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     Code::CANNOT_CONVERT_TO_OBJECT,
                     format!("can't turn this into an object, as it is damaged: {name}: {m}"),
                 ));
-                return out;
+                return;
             }
         }
     }
@@ -679,7 +728,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         Ok(None) => {}
         Err(e) => {
             out.diagnostics.push(e);
-            return out;
+            return;
         }
     }
     let resources = if res_files == 0 {
@@ -693,7 +742,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Err(m) => {
                 out.diagnostics
                     .push(Diagnostic::error(Code::CANNOT_CONVERT_TO_OBJECT, m));
-                return out;
+                return;
             }
         }
     };
@@ -703,7 +752,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Err(m) => {
                 out.diagnostics
                     .push(Diagnostic::error(Code::CANNOT_OPEN_FILE, m));
-                return out;
+                return;
             }
         },
         None => turbonop_hash::Map::default(),
@@ -715,7 +764,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Ok(read) => read,
             Err(e) => {
                 out.diagnostics.push(e);
-                return out;
+                return;
             }
         }
     } else {
@@ -760,7 +809,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
     let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
     let resolved_ref = &resolved;
-    let (layout, (bytes, problems, held), pdb, ilk, map_body) = std::thread::scope(|scope| {
+    let made = std::thread::scope(|scope| {
         let mut types = (debug && !relink).then(|| {
             scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[], state_ref))
         });
@@ -768,6 +817,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             layout::layout(&resolved, &roots, export_table, resources, &order, &merges);
         if debug {
             layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
+        }
+        if let Some(why) = crate::base_address::impossible(&layout) {
+            return Err(why);
         }
         // (The incremental layout: pinned to the last link's, if it can be.)
         if let Some(f) = state_ref {
@@ -792,10 +844,13 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             }
             incremental_ids = Some((prepared.ids, prepared.contents));
         }
-        lap("layout", &mut out);
+        lap("layout", out);
         let blocks = Image::new(&resolved, &layout).base_relocations();
         layout.add_base_relocations(blocks);
-        lap("base relocations", &mut out);
+        if let Some(why) = crate::base_address::impossible(&layout) {
+            return Err(why);
+        }
+        lap("base relocations", out);
         let image = Image::new(&resolved, &layout);
         // (The incremental layout's state for the next link, encoded at
         // once with the image and the PDB; written last, once they are.)
@@ -963,12 +1018,22 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             },
         );
         drop(image);
-        (layout, written, pdb, ilk, map_body)
+        Ok((layout, written, pdb, ilk, map_body))
     });
+    let (layout, (bytes, problems, held), pdb, ilk, map_body) = match made {
+        Ok(made) => made,
+        Err(why) => {
+            out.diagnostics.push(why);
+            return;
+        }
+    };
     if let Some(e) = crate::base_address::check_extent(&resolved.config, layout.image_size) {
         out.diagnostics.push(e);
-        return out;
+        return;
     }
+    let many_sections = crate::base_address::many_sections(layout.sections.len());
+    out.diagnostics
+        .extend(many_sections.map(|d| d.about(&path.to_string_lossy())));
     // A .CRT section in the image (not merged into .rdata, as the CRT's
     // directives merge it): LNK4210, about each object in it, in the
     // order of its contributions (its groups by name), as link.exe's.
@@ -1031,7 +1096,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     Code::BAD_SECTION_ATTRIBUTE,
                     format!("/SECTION doesn't take '{}'", attributes.given),
                 ));
-                return out;
+                return;
             }
             if let Some(SectionAlign::To(align)) = align
                 && align > PAGE
@@ -1134,7 +1199,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             .safe_seh_refused
             .map(|file| no_handlers_diagnostic(&resolved, file)),
     );
-    lap("write (and PDB)", &mut out);
+    lap("write (and PDB)", out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     // What ends the link without an image: known before the PDB is put in
     // its place, so that the last link's two stay together.
@@ -1236,7 +1301,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                         )
                     }
                 };
-                lap("PDB written: the file", &mut out);
+                lap("PDB written: the file", out);
                 if result.is_err() {
                     out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
                 } else {
@@ -1256,7 +1321,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                         &record_hashes,
                         last,
                     );
-                    lap("PDB written: records' hashes kept", &mut out);
+                    lap("PDB written: records' hashes kept", out);
                     let saved = saved.and_then(|()| {
                         crate::incremental::save_globals(
                             &f.side(kind::GLOBALS),
@@ -1279,7 +1344,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                         crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
                     }
                 }
-                lap("PDB written: hashes and globals kept", &mut out);
+                lap("PDB written: hashes and globals kept", out);
             }
             Err(wrong) => out.diagnostics.extend(wrong),
         }
@@ -1305,7 +1370,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         } else {
             out.files.push(map_path);
         }
-        lap("map", &mut out);
+        lap("map", out);
     }
     // (link.exe stops at the first fatal one.)
     if let Some(fatal) = problems.iter().find(|p| p.is_fatal()) {
@@ -1332,7 +1397,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         out.diagnostics.push(exports::too_many());
     }
     if out.diagnostics.iter().any(stops) {
-        return out;
+        return;
     }
     // The checksum, last (link.exe's `CheckSumMappedFile`).
     // (A held image's, updated as its words were.)
@@ -1356,10 +1421,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Code::CANNOT_OPEN_FILE,
             format!("cannot open file '{}': {e}", path.display()),
         ));
-        return out;
+        return;
     }
     out.files.push(path.clone());
-    lap("output", &mut out);
+    lap("output", out);
     // The import library, for a DLL (or anything exporting), and link.exe's
     // line about it, where its exports pass ended.
     if let Some(t) = &layout.exports {
@@ -1371,11 +1436,11 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     at..at,
                     note.map(Diagnostic::note).into_iter().chain(differs),
                 );
-                lap("import library and export object", &mut out);
+                lap("import library and export object", out);
             }
             Err(e) => {
                 out.diagnostics.push(e);
-                return out;
+                return;
             }
         }
     }
@@ -1394,13 +1459,13 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         if let Err(m) = saved {
             crate::tell(&m);
         }
-        lap("incremental state", &mut out);
+        lap("incremental state", out);
     }
     if let Some(h) = gsi_saving.take() {
         if let Ok(Err(m)) = h.join() {
             crate::tell(&m);
         }
-        lap("GSI state written", &mut out);
+        lap("GSI state written", out);
     }
     // (All of the state the `.ilk`'s at once: its new directory, then its
     // superblock. Not if the image wasn't written: it's the last link's. Nor
@@ -1417,10 +1482,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 resolved.config.ilk_path(&path).display()
             ));
         }
-        lap(".ilk committed", &mut out);
+        lap(".ilk committed", out);
     }
     out.written = true;
-    out
 }
 
 /// Where the image's CodeView record's GUID is (its age after it), if it
@@ -1806,4 +1870,53 @@ fn continuation_diagnostics(
     last.source = output_path(&resolved.config).map(|p| p.display().to_string());
     out.push(last);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// None of its files are left, those it was writing too; what it said
+    /// before is still said.
+    #[test]
+    fn a_panic_ends_a_link_as_an_internal_error() {
+        let dir = std::env::temp_dir().join(format!("link-panics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [written, begun, other] = ["a.pdb", "a.exe", "a.obj"].map(|n| dir.join(n));
+        for file in [&written, &begun, &other] {
+            std::fs::write(file, b"MZ").unwrap();
+        }
+        let mut out = ended_cleanly(vec![begun, dir.join("a.map")], |out| {
+            out.files.push(written.clone());
+            out.diagnostics.push(Diagnostic::warning(None, "a warning"));
+            out.written = true;
+            panic!("a bug");
+        });
+        remove_if_failed(&mut out);
+        assert_eq!((out.exit_code(), out.diagnostics.len()), (1000, 2));
+        let left = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        assert_eq!(left.collect::<Vec<_>>(), [other]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_links_files_are_named_for_its_image() {
+        let made = |line: &str| {
+            let words: Vec<_> = crate::args::split_words(line)
+                .iter()
+                .map(|w| crate::args::Arg::parse(w))
+                .collect();
+            let config = crate::config::parse(&words, &mut Vec::new());
+            let files = files_made(&config, output_path(&config).as_deref());
+            let names = files.iter().map(|f| f.to_string_lossy().into_owned());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(made("/OUT:x.dll a.obj"), ["x.dll"]);
+        assert_eq!(made("/DEBUG /MAP a.obj"), ["a.exe", "a.pdb", "a.map"]);
+        assert_eq!(
+            made("/DEBUG /PDB:p.pdb /MAP:m.map /OUT:x.exe"),
+            ["x.exe", "p.pdb", "m.map"]
+        );
+        assert!(made("a.lib").is_empty());
+    }
 }

@@ -17,8 +17,8 @@ ARM64's first), not 6.0.
 ## Hybrid libraries
 
 The toolset's ARM64 libraries are ARM64X ones, their first members ARM64EC's.
-An ARM64 image searches a library led by ARM64EC members (or of them only)
-without LNK4272, as link.exe does.
+An ARM64 image's link says no LNK4272 about a library led by ARM64EC members
+(or of them only), as link.exe's.
 
 ## No volatile metadata
 

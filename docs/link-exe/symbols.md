@@ -26,6 +26,19 @@ after them. The exports join the list, by the names they are exported by, only
 when the walks find nothing more (those a member's directive gives too), and
 then the weak externals' defaults and the alternate names.
 
+## Libraries for another machine
+
+Every library is searched, whatever its members are for: a member of another
+machine than the image's is passed over without a word. LNK4272 is said only
+once symbols are undefined, after them, about each library that gave the link
+nothing and whose first symbol, by name (the second linker member's order), is
+in a member of another machine; a machine link.exe doesn't know (32-bit ARM's
+too) is LNK1113, and ends the link. What the archive's first member is doesn't
+matter, nor what isn't in the index: a stray file, or the table of type hashes
+(`/<XFGHASHMAP>/`) that the import libraries of the Windows SDKs 10.0.22000
+and 10.0.22621 have after their linker members. Measured on altered copies of
+user32.lib.
+
 ## Inputs
 
 An object named twice is taken once (LNK4042); NULs separate directives as

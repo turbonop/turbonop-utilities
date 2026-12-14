@@ -258,6 +258,8 @@ impl Code {
     pub const BAD_BASE: Code = Code(1111);
     /// An object is for another machine than the link.
     pub const OTHER_MACHINE: Code = Code(1112);
+    /// A library is for a machine that isn't known.
+    pub const BAD_MACHINE: Code = Code(1113);
     /// An option's value can't be read.
     pub const OPTION_SYNTAX: Code = Code(1117);
     /// A `.def` statement can't be read.

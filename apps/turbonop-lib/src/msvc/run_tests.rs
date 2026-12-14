@@ -1911,3 +1911,71 @@ fn a_thin_librarys_missing_member() {
     );
     assert!(!dir.join("x.lib").exists());
 }
+
+/// `library` with a table of type hashes after its linker members, as some
+/// Windows SDKs' import libraries have.
+fn with_hash_map(library: &[u8]) -> Vec<u8> {
+    let archive = turbonop_archive::Archive::parse(library).unwrap();
+    let tables: Vec<_> = archive.members().take(2).collect();
+    let at = usize::try_from(tables[1].end()).unwrap();
+    let mut member = format!(
+        "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        "/<XFGHASHMAP>/", -1, "", "", 0, 12
+    )
+    .into_bytes();
+    member.extend([0x1A, 3, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let moved = u32::try_from(member.len()).unwrap();
+    let mut out = library.to_vec();
+    let mut offsets = |table: usize, read: fn([u8; 4]) -> u32, write: fn(u32) -> [u8; 4]| {
+        let start = usize::try_from(tables[table].data_offset).unwrap();
+        let word = |out: &[u8], at: usize| read(out[at..at + 4].try_into().unwrap());
+        for i in 1..=word(&out, start) as usize {
+            let at = start + 4 * i;
+            let offset = write(word(&out, at) + moved);
+            out[at..at + 4].copy_from_slice(&offset);
+        }
+    };
+    offsets(0, u32::from_be_bytes, u32::to_be_bytes);
+    offsets(1, u32::from_le_bytes, u32::to_le_bytes);
+    out.splice(at..at, member);
+    out
+}
+
+/// A library's table of type hashes (`/<XFGHASHMAP>/`) isn't one of its
+/// objects: not listed, and left out of a library made from it, as lib.exe
+/// 14.52 does; kept in one that's only copied.
+#[test]
+fn a_hash_map_is_left_out() {
+    let dir = scratch("hash-map");
+    for (from, to) in [
+        ("coff/loose/msvc-od-a.obj", "a.obj"),
+        ("coff/loose/msvc-od-b.obj", "b.obj"),
+        ("coff/loose/msvc-od-c.obj", "c.obj"),
+    ] {
+        std::fs::copy(testdata(from), dir.join(to)).unwrap();
+    }
+    let lib = |words: &[&str]| {
+        let words: Vec<&str> = ["/nologo", "/brepro"]
+            .iter()
+            .chain(words)
+            .copied()
+            .collect();
+        let o = run(Flavor::Lib, &w(&words), &env_in(&dir));
+        assert_eq!(o.exit, 0, "{o:?}");
+        o
+    };
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    lib(&["/out:plain.lib", "a.obj", "b.obj"]);
+    let mapped = with_hash_map(&read("plain.lib"));
+    std::fs::write(dir.join("mapped.lib"), &mapped).unwrap();
+    assert_eq!(
+        lib(&["/list", "mapped.lib"]).stdout,
+        lib(&["/list", "plain.lib"]).stdout
+    );
+    lib(&["/out:from-plain.lib", "plain.lib", "c.obj"]);
+    lib(&["/out:from-mapped.lib", "mapped.lib", "c.obj"]);
+    assert!(read("from-mapped.lib") == read("from-plain.lib"));
+    lib(&["/out:copied.lib", "mapped.lib"]);
+    assert!(read("copied.lib") == mapped);
+    let _ = std::fs::remove_dir_all(&dir);
+}

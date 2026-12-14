@@ -748,7 +748,7 @@ pub fn maps_with_debug(
             ar_ranges.push((m.header_offset, m.data_offset - m.header_offset, AR_HEADERS));
             ar_ranges.push((end, m.end().saturating_sub(end), AR_HEADERS));
             match m.kind {
-                MemberKind::SymbolTable | MemberKind::EcSymbolTable => {
+                MemberKind::SymbolTable | MemberKind::EcSymbolTable | MemberKind::XfgHashMap => {
                     ar_ranges.push((m.data_offset, m.data.len() as u64, AR_SYMBOLS));
                 }
                 MemberKind::LongNames => {

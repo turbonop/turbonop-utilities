@@ -308,3 +308,33 @@ fn damaged_archives() {
         }
     }
 }
+
+/// An SDK import library's table of type hashes is one of the archive's
+/// tables, not a file, before the long names or after them.
+#[test]
+fn the_xfg_hash_map_is_a_table() {
+    let hashes = || {
+        (
+            "/<XFGHASHMAP>/",
+            vec![0x1A, 3, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8],
+        )
+    };
+    let names = || ("//", b"a_very_long_object_name.o\0".to_vec());
+    for tables in [[hashes(), names()], [names(), hashes()]] {
+        let mut members = tables.to_vec();
+        members.push(("/0", b"AAAA".to_vec()));
+        let data = archive(MAGIC, &members);
+        let ar = Archive::parse(&data).unwrap();
+        let mut kinds: Vec<MemberKind> = ar.members().take(2).map(|m| m.kind).collect();
+        if kinds[0] == MemberKind::LongNames {
+            kinds.reverse();
+        }
+        assert_eq!(kinds, [MemberKind::XfgHashMap, MemberKind::LongNames]);
+        let files: Vec<Member<'_>> = ar.files().collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(&*files[0].name, b"a_very_long_object_name.o");
+        // (Its long name found by its offset alone, past both tables.)
+        let at = ar.member_at_offset(files[0].header_offset).unwrap();
+        assert_eq!(at, files[0]);
+    }
+}

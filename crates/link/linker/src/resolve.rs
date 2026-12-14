@@ -577,6 +577,13 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// Whether any import was loaded from a library, in the image or not:
+    /// any that's delay-loaded, or any that isn't.
+    pub fn loads_imports(&self, delayed: bool) -> bool {
+        (self.files.iter())
+            .any(|f| matches!(f.kind, FileKind::Import { delay, .. } if delay == delayed))
+    }
+
     /// The `/GL` object that defines the generated object's symbol record
     /// `k`, if one does.
     pub fn gl_object(&self, k: usize) -> Option<&GlObject> {

@@ -388,6 +388,10 @@ lists every COFF group with its address and size) and by experiment:
   - `.idata` (with `.00cfg`) is a section of its own when `.rdata` was
     merged into a writable or executable one: that one alone counts, not
     where a later `/MERGE` took it.
+  - `.00cfg`, with `/GUARD`'s tables and no import loaded (in the image or
+    not; delay-loaded ones don't count), is a section of its own.
+  - Imports loaded, none of which is in the image, leave their `.idata`
+    groups, empty.
   - The delay-load address tables (`.didat$5`) go where `.data` goes, or
     with `/GUARD:CF` to a `.didat` of their own, after `.pdata`.
   - `.bss` follows `.data` only if both have the same access.

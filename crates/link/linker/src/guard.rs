@@ -26,6 +26,7 @@
 //! table, `__guard_flags` telling which were given; with the last alone,
 //! only what the objects list is in it.
 
+use crate::config::Subsystem;
 use crate::eh_continuation::{self, Continuations};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
@@ -552,10 +553,16 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     let c = &r.config;
+    let has_delay_loading = matches!(
+        c.subsystem,
+        None | Some(Subsystem::Console | Subsystem::Windows)
+    );
     let mut f = 0;
     for (there, flag) in [
         (instrumented(c, &r.files), 0x100),
-        (c.guard_tables(), 0x3400),
+        (c.guard_tables(), 0x400),
+        // (Delay loading, which only these images have, is protected.)
+        (c.guard_tables() && has_delay_loading, 0x3000),
         (c.guard_cf, 0x4000),
         (c.guard_longjmp, 0x0001_0000),
         (c.guard_ehcont, 0x0040_0000),

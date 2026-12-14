@@ -2274,20 +2274,9 @@ same but for the PDB's GUID, age, and name.
     in local time.
   - Rust: `aarch64-pc-windows-msvc` links of this repository's crates,
     replayed through both linkers.
-  - The `.exp`'s relocation table isn't on 2 bytes after an odd-sized
-    `.edata` (x64 too: link.exe's is).
 - **x86, the rest** (docs/turbonop-link.md, "x86"; x86 links byte for
   byte: C, C++, SEH, TLS, DLLs, `/DEBUG`, delay loading, `/GUARD:CF`,
   exports, Rust). Left:
-  - LNK4210 (a `.CRT` section of its own): link.exe warns for each object
-    with one in the first such section; turbonop-link names the first
-    object only (x64 too).
-  - An export DLL whose exports are all `NONAME` differs (x64 too).
-  - An unresolved decorated or directive export: link.exe writes the
-    import library and export object ("Creating library") before LNK1120;
-    turbonop-link writes neither.
-  - x64's `/LARGEADDRESSAWARE:NO` with `/DLL` (link.exe: LNK4075, the
-    option ignored) and with `/HIGHENTROPYVA` (LNK1295) aren't checked.
   - `TOKEN` relocations (CLR's): not supported.
   - A `.def`'s syntax error's wording: link.exe's `k.def(3) : fatal error
     LNK1118: syntax error in '1.0' statement`, turbonop-link's names the
@@ -2344,9 +2333,10 @@ same but for the PDB's GUID, age, and name.
     against 16,649): link.exe's pruning doesn't follow what /OPT:REF
     drops. rustc passes `/OPT:REF` even at opt-level 0, with `/DEBUG`.
 - **`/OPT:REF,NOICF` followed by `/OPT:NOREF`**: procupine's opt-level 0
-  link with `/OPT:NOREF` appended is 2,839,040 bytes from link.exe and
-  2,207,744 from turbonop-link (found 2026-12-09, not looked into; rustc
-  never passes it).
+  link with `/OPT:NOREF` appended was 2,839,040 bytes from link.exe and
+  2,207,744 from turbonop-link (found 2026-12-09; rustc never passes it).
+  A small C program is the same from both (2026-12-13): try the Rust link
+  again.
 - **`/MAP`'s speed**: 0.94 s of turbonop-link's 1.9 s for hexcavator's
   release link (link.exe's whole link: 2.8 s with the map).
 - **Speed and working set, what's left** (2026-12-05; see
@@ -2427,16 +2417,20 @@ same but for the PDB's GUID, age, and name.
   PDB's copies of the function table and unwind data (a relink now links
   in full). Also `/DEBUGTYPE:FIXUP`'s order of objects, if anything
   needs link.exe's.
-- **`/GUARD:CF` without the CRT's directives and imports** (an entry of
-  one's own, `/NODEFAULTLIB`, libcmt's guard_support and loadcfg only):
-  link.exe keeps `.00cfg` as its own section after `.pdata`, not at
-  `.rdata`'s start. Its `.data` is 8 bytes larger, and it defines
-  `__guard_memcpy_fptr` as an absolute 0. turbonop-link merges `.00cfg`
-  into `.rdata`. CRT links are byte-identical.
-- **A function whose address is taken through `__imp_`** (a local import,
-  LNK4217): link.exe makes it a CF guard target, and aligns it to 16.
-  turbonop-link does neither. (Found while measuring link.exe,
-  2026-12-12.)
+- **Odd images, the rest** (measured 2026-12-13, x64):
+  - Every import of a `/DELAYLOAD` DLL discarded by `/OPT:REF`: link.exe
+    keeps its empty `.didat` groups, makes a `.reloc` section, and drops
+    the helper; turbonop-link keeps the helper and none of the groups.
+  - `/DELAYLOAD` of two DLLs whose names differ only in case (`foo.dll`,
+    `FOO.dll`): one descriptor in link.exe's, two in turbonop-link's.
+  - `/WHOLEARCHIVE` of an import library nothing refers to: link.exe keeps
+    the DLL's descriptor, with no imports; turbonop-link drops it.
+  - `/MERGE:.rdata=.00cfg` and `/MERGE:.rdata=.edata`, where the image has
+    none of the source's own placing: turbonop-link says LNK1145.
+  - `/GUARD:CF` with `/SECTION:.text,R` (no code to execute): link.exe's
+    function table leaves out what isn't in an executable section.
+  - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
+    a provisional size in some layouts (`/FILEALIGN:8192`).
 - **SafeSEH and `.sxdata`:** turbonop-link's SafeSEH table also takes
   `.sxdata` sections with ordinary data characteristics. link.exe ignores
   those, and takes only the `.sxdata` with the linker-info
@@ -2504,18 +2498,6 @@ same but for the PDB's GUID, age, and name.
     (a page of thunks after the code), `_RDATA` and the override records in
     the dynamic relocations. turbonop-link keeps `f_$fo$` the image's base.
     (Nothing in the drivers tried has such names.)
-  - `/DRIVER /DEBUG` and `/DRIVER /SECTION:.text,D` differ in the time
-    stamp, the checksum and a few header bytes; find which.
-  - EFI images (`EFI_APPLICATION`, `EFI_ROM`, `EFI_RUNTIME_DRIVER`,
-    `EFI_BOOT_SERVICE_DRIVER`) are DLLs to link.exe: `IMAGE_FILE_DLL`,
-    base 0x180000000, a checksum, DllCharacteristics 0 (`/GUARD:CF`'s
-    0x4000 alone, no LNK4266), `/LARGEADDRESSAWARE:NO` LNK4075 "due to
-    '/DLL'"; `/DYNAMICBASE`, `/NXCOMPAT` and `/HIGHENTROPYVA` LNK1295.
-    `BOOT_APPLICATION`: a checksum, DllCharacteristics 0, the same
-    LNK1295s, not a DLL. `POSIX`: no `TSAWARE`. turbonop-link writes them
-    as console images but for the versions.
-  - `/SUBSYSTEM`'s least versions on x86 and ARM64 (x64's are 5.02 and
-    1.0), and `/SUBSYSTEM:WINDOWSCE` (LNK1117 with a version).
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
   - When the exports pass ends the link, link.exe leaves the image empty

@@ -2576,6 +2576,9 @@ EXPORTS
     link(&["/EXPORT:func"]);
     let exp = std::fs::read(dir.join("out.exp")).expect("the export object");
     assert_eq!(u16_at(&exp, 2), 2, "two sections");
+    // (Its relocations on 2 bytes, after an `.edata` of an odd size.)
+    let (size, at, relocations) = (u32_at(&exp, 36), u32_at(&exp, 40), u32_at(&exp, 44));
+    assert_eq!((size % 2, relocations), (1, at + size + 1));
     // With /NOIMPLIB, the export object alone; with /NOEXP, none.
     for f in ["out.exp", "out.lib"] {
         std::fs::remove_file(dir.join(f)).unwrap();
@@ -12570,6 +12573,133 @@ fn warnings_about_the_kind_of_image() {
     ] {
         assert_eq!(said(words), codes, "{words}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Imports loaded but not in the image (link.exe 14.52): their tables'
+/// groups stay, empty, at their alignments.
+#[test]
+fn discarded_imports_leave_their_groups() {
+    let dir = scratch("imports-discarded");
+    let constant = Section {
+        name: ".rdata",
+        characteristics: 0x4030_0040,
+        data: vec![1; 4],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // (A function nothing refers to calls the import.)
+    let mut dead = code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 7, 4)], true);
+    dead.characteristics |= 0x1000;
+    let main = coff(
+        &[code(&[0xC3], &[], false), dead, constant],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("__imp_g", 0, 0, 0, 2),
+            Symbol("dead", 0, 2, 0x20, 2),
+        ],
+    );
+    let g = archive(&[(
+        "x.dll",
+        import_for(0x8664, "x.dll", "g", 0),
+        &["g", "__imp_g"],
+    )]);
+    write_all(&dir, &[("main.obj", main), ("x.lib", g)]);
+    let groups = |more: &[&str]| -> Vec<(String, u32)> {
+        let map = dir.join("out.map");
+        let option = format!("/MAP:{}", map.display());
+        let mut words = vec![
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            &option,
+            "main.obj",
+            "x.lib",
+        ];
+        words.extend_from_slice(more);
+        run(&dir, &words).expect("links");
+        let map = std::fs::read_to_string(map).unwrap();
+        map.lines()
+            .filter_map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let [_, size, name, "DATA"] = words[..] else {
+                    return None;
+                };
+                let size = u32::from_str_radix(size.trim_end_matches('H'), 16).ok()?;
+                name.starts_with(".idata").then(|| (name.to_owned(), size))
+            })
+            .collect()
+    };
+    let names = |names: &[&str]| -> Vec<(String, u32)> {
+        names.iter().map(|&name| (name.to_owned(), 0)).collect()
+    };
+    assert_eq!(
+        groups(&[]),
+        names(&[".idata$5", ".idata$2", ".idata$3", ".idata$4", ".idata$6"])
+    );
+    assert_eq!(groups(&["/DRIVER"]), names(&[".idata$5"]));
+    assert!(groups(&["/OPT:NOREF"]).iter().any(|g| g.1 > 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The load configuration's guard pointers (`.00cfg`) go to `.rdata` with
+/// the imports (link.exe 14.52): with `/GUARD`'s tables, only if an import
+/// is loaded, in the image or not. And `__guard_flags` says delay loading
+/// is protected (0x3000) only of a console or GUI image.
+#[test]
+fn guard_pointers_go_where_the_imports_do() {
+    let dir = scratch("guard-pointers");
+    let pointers = Section {
+        name: ".00cfg",
+        characteristics: 0x4040_0040,
+        data: vec![0; 8],
+        relocations: vec![(0, 4, 1)],
+        comdat: None,
+    };
+    let main = coff(
+        &[code(&[0xC3], &[], false), pointers],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    let calls = coff(
+        &[code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 2, 4)], false)],
+        &[Symbol("__imp_g", 0, 0, 0, 2)],
+    );
+    let g = archive(&[(
+        "x.dll",
+        import_for(0x8664, "x.dll", "g", 0),
+        &["g", "__imp_g"],
+    )]);
+    write_all(
+        &dir,
+        &[
+            ("main.obj", main),
+            ("calls.obj", calls),
+            ("x.lib", g),
+            ("facts.obj", asks_for_guard_facts()),
+        ],
+    );
+    let link = |words: &[&str]| {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj", "facts.obj"];
+        let image = run(&dir, &[&options[..], words].concat()).expect("links");
+        let apart = sections(&image).iter().any(|s| s.0 == ".00cfg");
+        (apart, guard_facts(&image).0)
+    };
+    let console = "/SUBSYSTEM:CONSOLE";
+    assert!(!link(&[console]).0);
+    assert_eq!(link(&[console, "/GUARD:CF"]), (true, 0x1_7500 & !0x100));
+    let imports = ["calls.obj", "x.lib", "/OPT:NOREF", console];
+    assert!(!link(&[&imports[..], &["/GUARD:CF"]].concat()).0);
+    // (LNK4274: the import addresses writable.)
+    for (words, codes) in [
+        (&["/GUARD:CF"][..], &[4266][..]),
+        (&["/GUARD:CF", "/SECTION:.rdata,RW"], &[4266, 4274]),
+        (&["/SECTION:.rdata,RW"], &[]),
+    ] {
+        let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj"];
+        let words = [&options[..], &imports, words].concat();
+        assert_eq!(run_with_warnings(&dir, &words).1, codes, "{words:?}");
+    }
+    assert_eq!(link(&["/SUBSYSTEM:NATIVE", "/GUARD:CF"]), (true, 0x1_4400));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

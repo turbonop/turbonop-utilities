@@ -1059,6 +1059,27 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     if lacks_load_config && resolved.config.guard_tables() && !layout.guard.functions.is_empty() {
         out.diagnostics.push(no_load_config("/GUARD"));
     }
+    // Guarded, with the import addresses in a `.rdata` that is more than
+    // read (`/SECTION:.rdata,RW`): LNK4274, as link.exe 14.52 says it, of no
+    // other section.
+    if resolved.config.guard_tables()
+        && layout.sections.iter().any(|s| {
+            s.name == b".rdata"
+                && s.characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
+                && s.chunks.iter().any(|&c| {
+                    matches!(
+                        layout.chunks[c as usize].kind,
+                        crate::layout::ChunkKind::ImportAddresses(_)
+                    )
+                })
+        })
+    {
+        out.diagnostics.push(LinkError::warning(
+            4274,
+            "section '.rdata' holds the import addresses and isn't read-only, which weakens /GUARD"
+                .to_owned(),
+        ));
+    }
     // A shared, writable section with base relocations (each process would
     // relocate the one copy): LNK4092.
     for section in &layout.sections {

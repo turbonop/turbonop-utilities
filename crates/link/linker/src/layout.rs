@@ -2037,6 +2037,24 @@ pub fn layout(
     // discarded section aligned more than what stays: such a group still
     // starts at that alignment, as link.exe places it (LIBCMTD's .rdata on
     // 32 bytes though nothing kept in it wants more than 16).
+    // (And the tables of imports, if /OPT:REF discarded them all.)
+    if dlls.is_empty() && r.loads_imports(false) {
+        let others = [
+            (&b".idata$2"[..], 4),
+            (b".idata$3", 4),
+            (b".idata$4", pointer),
+            (b".idata$6", 2),
+        ];
+        // (A driver's others go to `INIT`, which the image then hasn't.)
+        let others = others
+            .iter()
+            .filter(|_| plan.import_directory.is_none())
+            .copied();
+        for (name, align) in others.chain([(&b".idata$5"[..], pointer)]) {
+            let a = discarded.entry((name, IMPORTS)).or_insert(1);
+            *a = (*a).max(align);
+        }
+    }
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();
     for ((name, chars), align) in discarded {

@@ -1,6 +1,7 @@
 //! Where a map's symbols are, and where they came from.
 
 use super::entry::Entry;
+use crate::address::Rva;
 use crate::image_headers::IMPORT_DESCRIPTOR;
 use crate::index::{ChunkId, DllId, FileId, List, SectionId, SymbolId};
 use crate::layout::{ChunkKind, Layout};
@@ -18,7 +19,7 @@ pub(super) struct Map<'a> {
     pub r: &'a Resolved,
     pub l: &'a Layout,
     /// Each listed section's RVA, and its end's.
-    sections: Vec<(u32, u32)>,
+    sections: Vec<(Rva, Rva)>,
     /// Each object's associative sections, for those asked about.
     children: List<FileId, Children>,
 }
@@ -56,18 +57,18 @@ impl<'a> Map<'a> {
     }
 
     /// Where an RVA is: its section's number, and its offset there.
-    pub fn place(&self, rva: u32) -> (u16, u32) {
+    pub fn place(&self, rva: Rva) -> (u16, u32) {
         self.sections
             .iter()
             .enumerate()
             .find(|&(_, &(lo, hi))| rva >= lo && rva < hi.max(lo + 1))
-            .map_or((0, rva), |(i, &(lo, _))| {
+            .map_or((0, rva.raw()), |(i, &(lo, _))| {
                 (u16::try_from(i + 1).unwrap_or(0), rva - lo)
             })
     }
 
     /// The line of the symbol `name`, from `origin`, at `rva`.
-    pub fn at(&self, rva: u32, name: Vec<u8>, origin: String) -> Entry {
+    pub fn at(&self, rva: Rva, name: Vec<u8>, origin: String) -> Entry {
         let (section, offset) = self.place(rva);
         Entry {
             va: self.image.base + u64::from(rva),
@@ -83,11 +84,11 @@ impl<'a> Map<'a> {
     /// The line of a symbol whose section isn't in the image: at its `value`
     /// as an RVA, by the section that `group` is in, or section 0.
     pub fn at_value(&self, value: u32, group: &[u8], name: &[u8], origin: String) -> Entry {
-        let (section, start) = self.section_of_group(group).unwrap_or((0, 0));
+        let (section, start) = self.section_of_group(group).unwrap_or_default();
         Entry {
             va: self.image.base + u64::from(value),
             section,
-            offset: value.wrapping_sub(start),
+            offset: value.wrapping_sub(start.raw()),
             name: name.to_vec(),
             function: false,
             inline: false,
@@ -96,7 +97,7 @@ impl<'a> Map<'a> {
     }
 
     /// The section that the group `name` is in: its number and its RVA.
-    pub fn section_of_group(&self, name: &[u8]) -> Option<(u16, u32)> {
+    pub fn section_of_group(&self, name: &[u8]) -> Option<(u16, Rva)> {
         let has = |s: &crate::layout::OutputSection| s.groups.iter().any(|(g, _)| g == name);
         let i = self.l.sections.iter().position(has)?;
         Some((u16::try_from(i + 1).unwrap_or(0), self.l.sections[i].rva))
@@ -212,7 +213,7 @@ impl<'a> Map<'a> {
     /// Where an import library's piece's symbol `name` is in the tables
     /// turbonop-link builds: a DLL's import descriptor (its directory entry),
     /// the null import descriptor, a DLL's null thunk (after its IAT).
-    pub fn piece_rva(&self, piece: &IdataPiece, name: &[u8]) -> Option<u32> {
+    pub fn piece_rva(&self, piece: &IdataPiece, name: &[u8]) -> Option<Rva> {
         let chunk = |k: ChunkKind| self.image.own_chunk(k);
         match piece {
             IdataPiece::Descriptor(stem) if name.starts_with(b"__IMPORT_DESCRIPTOR_") => {
@@ -231,7 +232,7 @@ impl<'a> Map<'a> {
     }
 
     /// Where a DLL's name is (its import descriptor's `.idata$6`).
-    pub fn dll_name_rva(&self, piece: &IdataPiece) -> Option<u32> {
+    pub fn dll_name_rva(&self, piece: &IdataPiece) -> Option<Rva> {
         let IdataPiece::Descriptor(stem) = piece else {
             return None;
         };

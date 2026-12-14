@@ -76,7 +76,7 @@ pub struct Plan {
 /// room there to grow into (`roomy`), and as aligned as it needs.
 fn stays(chunk: &crate::layout::Chunk, was: &Place, roomy: bool) -> bool {
     (chunk.size == was.size || roomy && chunk.size <= was.size.saturating_add(was.room))
-        && was.rva.is_multiple_of(chunk.align.max(1))
+        && was.rva.is_aligned(chunk.align.max(1))
 }
 
 /// The overflow sections an image may have: past them a relink that would

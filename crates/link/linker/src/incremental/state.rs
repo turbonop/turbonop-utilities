@@ -5,6 +5,7 @@ use super::libraries::LibraryLayout;
 use super::places::{PLACE_BYTES, Place, Places};
 use super::region::Reader;
 use super::stamps::Stamp;
+use crate::address::Rva;
 use crate::identity::Id;
 use crate::ilk::Side;
 use turbonop_hash::Map;
@@ -29,7 +30,7 @@ pub struct PchObject {
 pub struct SectionState {
     pub name: Vec<u8>,
     pub characteristics: u32,
-    pub rva: u32,
+    pub rva: Rva,
     pub virtual_size: u32,
     pub file_offset: u32,
     pub raw_size: u32,
@@ -204,7 +205,7 @@ pub fn encode(s: &State) -> Vec<u8> {
             &mut out,
             &[
                 x.characteristics,
-                x.rva,
+                x.rva.raw(),
                 x.virtual_size,
                 x.file_offset,
                 x.raw_size,
@@ -215,7 +216,7 @@ pub fn encode(s: &State) -> Vec<u8> {
     u32s(&mut out, &[crate::n32(s.places.len())]);
     for (id, p) in s.places.iter() {
         out.extend_from_slice(&id.to_le_bytes());
-        u32s(&mut out, &[p.rva, p.size, p.room]);
+        u32s(&mut out, &[p.rva.raw(), p.size, p.room]);
     }
     // (The stubs as encoded: their count, room, bytes' length, bytes.)
     assert!(!s.stubs.unread, "a patch's state: its stubs weren't read");
@@ -383,7 +384,7 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     };
     for _ in 0..r.u32()? {
         let name = r.bytes()?.to_vec();
-        let (characteristics, rva) = (r.u32()?, r.u32()?);
+        let (characteristics, rva) = (r.u32()?, Rva::new(r.u32()?));
         o.sections.push(at(&r));
         s.sections.push(SectionState {
             name,
@@ -519,7 +520,7 @@ pub fn encode_overlay(s: &State) -> Vec<u8> {
     out.extend_from_slice(&crate::n32(extra.len()).to_le_bytes());
     for (id, p) in &extra {
         out.extend_from_slice(&id.to_le_bytes());
-        for v in [p.rva, p.size, p.room] {
+        for v in [p.rva.raw(), p.size, p.room] {
             out.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -562,7 +563,7 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
         extra.push((
             id,
             Place {
-                rva: r.u32()?,
+                rva: Rva::new(r.u32()?),
                 size: r.u32()?,
                 room: r.u32()?,
             },
@@ -635,7 +636,7 @@ pub fn update_records(
         }
         let (id, p) = s.places.entry(i);
         let mut b = id.to_le_bytes().to_vec();
-        for v in [p.rva, p.size, p.room] {
+        for v in [p.rva.raw(), p.size, p.room] {
             b.extend_from_slice(&v.to_le_bytes());
         }
         put(&mut f, o.places + 28 * i, &b)?;
@@ -701,7 +702,7 @@ mod tests {
             sections: vec![SectionState {
                 name: b".text".to_vec(),
                 characteristics: 0x6000_0020,
-                rva: 0x1000,
+                rva: Rva::new(0x1000),
                 virtual_size: 0x2345,
                 file_offset: 0x400,
                 raw_size: 0x2400,
@@ -712,7 +713,7 @@ mod tests {
         s.places = Places::new(vec![(
             stable_id(&[b"a.obj", b".text$mn", b"f", &0u32.to_le_bytes()]),
             Place {
-                rva: 0x1010,
+                rva: Rva::new(0x1010),
                 size: 0x40,
                 room: 0xC,
             },
@@ -773,7 +774,7 @@ mod tests {
                     (
                         i * 7 + 1,
                         Place {
-                            rva: 0x1000 * u32::try_from(i).unwrap(),
+                            rva: Rva::new(0x1000 * u32::try_from(i).unwrap()),
                             size: 16,
                             room: 4,
                         },
@@ -791,7 +792,7 @@ mod tests {
             .map(|(i, n)| SectionState {
                 name: n.to_vec(),
                 characteristics: 0x6000_0020,
-                rva: 0x1000 * (u32::try_from(i).unwrap() + 1),
+                rva: Rva::new(0x1000 * (u32::try_from(i).unwrap() + 1)),
                 virtual_size: 0x800,
                 file_offset: 0x400,
                 raw_size: 0x1000,
@@ -835,7 +836,7 @@ mod tests {
         t.places.set(
             15,
             Place {
-                rva: 0x2000,
+                rva: Rva::new(0x2000),
                 size: 18,
                 room: 2,
             },
@@ -865,7 +866,7 @@ mod tests {
         // Read back as changed.)
         let (mut u, uo) = load_with_offsets(&crate::ilk::read_side(&p)).unwrap();
         let added = Place {
-            rva: 0x9000,
+            rva: Rva::new(0x9000),
             size: 8,
             room: 0,
         };
@@ -874,7 +875,7 @@ mod tests {
         u.places.set(
             22,
             Place {
-                rva: 0x7000,
+                rva: Rva::new(0x7000),
                 size: 16,
                 room: 4,
             },
@@ -897,7 +898,7 @@ mod tests {
         assert_eq!(back.places, u.places);
         assert_eq!(back.places.get(&100), Some(added));
         assert_eq!(back.places.get(&8), None);
-        assert_eq!(back.places.get(&22).map(|p| p.rva), Some(0x7000));
+        assert_eq!(back.places.get(&22).map(|p| p.rva), Some(Rva::new(0x7000)));
         assert_eq!(back.places.len(), 5);
         assert_eq!((&back.kept, &back.kept_overlay), (&u.kept, &vec![1]));
         // (One removed added back: where it was in the file.)

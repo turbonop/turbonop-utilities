@@ -2,6 +2,7 @@
 //! entries.
 
 use super::Declined;
+use crate::address::Rva;
 
 /// Writes into the last image's `.pdata` (`pdata`: its bytes, as large as
 /// the section may be, sorted by function) the changed objects' entries
@@ -12,28 +13,32 @@ use super::Declined;
 pub(super) fn replace_entries(
     pdata: &mut [u8],
     entries: &[[u8; 12]],
-    owned: &[(u32, u32)],
+    owned: &[(Rva, u32)],
 ) -> Result<usize, Declined> {
-    let begin = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+    let begin = |e: &[u8]| Rva::from_le_bytes([e[0], e[1], e[2], e[3]]);
     let table = pdata.as_chunks_mut::<12>().0;
     // (The table's entries: up to its first empty one.)
     let n = table
         .iter()
-        .position(|t| begin(t) == 0)
+        .position(|t| begin(t) == Rva::ZERO)
         .unwrap_or(table.len());
     // (The places sorted, each entry found among them by search: a
     // changed object can have thousands, the table hundreds of thousands
     // of entries.)
-    let mut places: Vec<(u32, u32)> = owned.to_vec();
+    let mut places: Vec<(Rva, u32)> = owned.to_vec();
     places.sort_unstable();
-    let mine = |b: u32| {
+    let mine = |b: Rva| {
         let i = places.partition_point(|&(at, _)| at <= b);
         i.checked_sub(1)
             .is_some_and(|i| b < places[i].0 + places[i].1.max(1))
     };
     // (The others' entries are in order already: the changed objects'
     // sorted and merged in, not the whole table sorted again.)
-    let mut theirs: Vec<[u8; 12]> = entries.iter().filter(|e| begin(*e) != 0).copied().collect();
+    let mut theirs: Vec<[u8; 12]> = entries
+        .iter()
+        .filter(|e| begin(*e) != Rva::ZERO)
+        .copied()
+        .collect();
     theirs.sort_unstable_by_key(|e| begin(e));
     let mut now: Vec<[u8; 12]> = Vec::with_capacity(n + theirs.len());
     let mut next = theirs.iter().peekable();

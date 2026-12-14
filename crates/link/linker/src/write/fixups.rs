@@ -3,6 +3,7 @@
 mod delay_load;
 
 use super::Image;
+use crate::address::Rva;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
 use crate::index::{DelayDllId, DllId, FileId, GlobalId, List, SymbolId};
 use crate::layout::{ChunkKind, Target};
@@ -45,7 +46,7 @@ impl<'a> Image<'a> {
                 lister.file(f, &mut list);
             }
             for fixup in &mut list {
-                fixup.site = moved(fixup.site);
+                fixup.site = moved(Rva::new(fixup.site)).raw();
             }
             list
         });
@@ -53,7 +54,8 @@ impl<'a> Image<'a> {
         let table = self.l.function_table();
         let (mut list, mut of_table): (Vec<Fixup>, Vec<Fixup>) =
             of_files.into_iter().partition(|fixup| {
-                table.is_none_or(|(_, rva, size)| !(rva..rva + size).contains(&fixup.site))
+                table
+                    .is_none_or(|(_, rva, size)| !(rva..rva + size).contains(&Rva::new(fixup.site)))
             });
         of_table.sort_by_key(|fixup| fixup.site);
         list.extend(of_table);
@@ -65,17 +67,17 @@ impl<'a> Image<'a> {
 }
 
 /// A fixup of type `kind` at `site`, to `target`.
-fn fixup(kind: u16, site: u32, target: u32) -> Fixup {
+fn fixup(kind: u16, site: Rva, target: Rva) -> Fixup {
     Fixup {
         kind,
         flags: 0,
-        site,
-        target,
+        site: site.raw(),
+        target: target.raw(),
     }
 }
 
 /// The same, to a function.
-fn to_function(kind: u16, site: u32, target: u32) -> Fixup {
+fn to_function(kind: u16, site: Rva, target: Rva) -> Fixup {
     Fixup {
         flags: flags::FUNCTION,
         ..fixup(kind, site, target)
@@ -93,11 +95,11 @@ struct Lister<'i, 'a> {
     /// Whether each global symbol is a function.
     functions: List<GlobalId, bool>,
     /// The address of each import's thunk, by its file.
-    thunks: Map<FileId, u32>,
+    thunks: Map<FileId, Rva>,
     /// The address of the imports' names.
-    names: u32,
+    names: Rva,
     /// The address of each DLL's import lookup table.
-    lookups: List<DllId, Option<u32>>,
+    lookups: List<DllId, Option<Rva>>,
     /// Each delay-loaded DLL's first import, as loaded: with it go the
     /// DLL's descriptor's and tail merge's fixups.
     first_delayed: List<DelayDllId, Option<FileId>>,
@@ -158,7 +160,7 @@ impl<'i, 'a> Lister<'i, 'a> {
     }
 
     /// The thunk of import `f`, if it has one, which jumps through `slot`.
-    fn thunk(&self, f: FileId, slot: Option<u32>, list: &mut Vec<Fixup>) {
+    fn thunk(&self, f: FileId, slot: Option<Rva>, list: &mut Vec<Fixup>) {
         let (Some(&thunk), Some(slot)) = (self.thunks.get(&f), slot) else {
             return;
         };
@@ -225,7 +227,7 @@ impl<'i, 'a> Lister<'i, 'a> {
         object: &Object,
         globals: &List<SymbolId, Option<GlobalId>>,
         section: &Section,
-        rva: u32,
+        rva: Rva,
         list: &mut Vec<Fixup>,
     ) {
         for relocation in section.relocations(object) {
@@ -253,8 +255,8 @@ impl<'i, 'a> Lister<'i, 'a> {
                 } else {
                     0
                 },
-                site: rva + relocation.virtual_address.get(),
-                target,
+                site: (rva + relocation.virtual_address.get()).raw(),
+                target: target.raw(),
             });
         }
     }
@@ -345,11 +347,11 @@ impl Image<'_> {
     /// table's, then the guard tables' (the functions', the address-taken
     /// imports', the long jumps', the EH continuations'), each table's by
     /// address. A long-jump table's room after its targets has none.
-    fn table_fixups(&self) -> Vec<(u32, u32)> {
+    fn table_fixups(&self) -> Vec<(Rva, Rva)> {
         let chunk = |k: ChunkKind| self.own_chunk(k);
         let mut out = Vec::new();
         if let Some(table) = chunk(ChunkKind::SafeSehTable) {
-            let mut handlers: Vec<u32> = self
+            let mut handlers: Vec<Rva> = self
                 .l
                 .safe_seh
                 .iter()
@@ -358,15 +360,15 @@ impl Image<'_> {
                 .collect();
             handlers.sort_unstable();
             handlers.dedup();
-            out.extend((table.rva..).step_by(4).zip(handlers));
+            out.extend((0..).map(|k| table.rva + 4 * k).zip(handlers));
         }
         let g = &self.l.guard;
-        let size = crate::guard::entry_size(g) as usize;
+        let size = crate::guard::entry_size(g);
         for i in 0..4 {
             let Some(table) = chunk(ChunkKind::GuardTable(i)) else {
                 continue;
             };
-            let mut targets: Vec<u32> = g
+            let mut targets: Vec<Rva> = g
                 .table(i)
                 .iter()
                 .filter_map(|p| match *p {
@@ -375,7 +377,7 @@ impl Image<'_> {
                 })
                 .collect();
             targets.sort_unstable();
-            out.extend((table.rva..).step_by(size).zip(targets));
+            out.extend((0..).map(|k| table.rva + size * k).zip(targets));
         }
         out
     }

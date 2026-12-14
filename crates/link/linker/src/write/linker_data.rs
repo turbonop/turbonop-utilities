@@ -2,6 +2,7 @@
 
 use super::Image;
 use super::chunks::put_entry;
+use crate::address::Rva;
 use crate::guard::Place;
 use crate::index::GlobalId;
 use crate::layout::{ChunkKind, Target, debug_data, debug_entries};
@@ -17,11 +18,15 @@ fn coff_group_size(name: &[u8]) -> usize {
 
 impl Image<'_> {
     /// Writes the export directory (at `rva`).
-    pub(super) fn write_exports(&self, rva: u32, out: &mut [u8]) {
+    pub(super) fn write_exports(&self, rva: Rva, out: &mut [u8]) {
         /// link.exe's export directory's time stamp.
         const STAMP: u32 = u32::MAX;
         if let Some(t) = &self.l.exports {
-            let target = |i: usize| t.targets[i].and_then(|g| self.rva_of(g)).unwrap_or(0);
+            let target = |i: usize| {
+                t.targets[i]
+                    .and_then(|g| self.rva_of(g))
+                    .unwrap_or_default()
+            };
             t.directory.write(out, rva, &t.dll_name, STAMP, target);
         }
     }
@@ -31,7 +36,7 @@ impl Image<'_> {
     /// table's room after them zeros).
     pub(super) fn write_guard_table(&self, i: u8, out: &mut [u8]) {
         let guard = &self.l.guard;
-        let mut targets: Vec<(u32, u8)> = guard
+        let mut targets: Vec<(Rva, u8)> = guard
             .table(i)
             .iter()
             .filter_map(|p| {
@@ -53,7 +58,7 @@ impl Image<'_> {
     /// Writes x86's SafeSEH table: the handlers' RVAs, ascending.
     pub(super) fn write_safe_seh(&self, out: &mut [u8]) {
         let handlers = self.l.safe_seh.iter().flatten();
-        let mut rvas: Vec<u32> = handlers
+        let mut rvas: Vec<Rva> = handlers
             .map(|&(c, offset)| self.l.chunks[c].rva + offset)
             .collect();
         rvas.sort_unstable();
@@ -142,7 +147,7 @@ impl Image<'_> {
     /// Writes the resources' directory or, if `kind` is it, their data, at
     /// `rva`: of the section's bytes, the directory first and the data right
     /// after.
-    pub(super) fn write_resources(&self, kind: ChunkKind, rva: u32, out: &mut [u8]) {
+    pub(super) fn write_resources(&self, kind: ChunkKind, rva: Rva, out: &mut [u8]) {
         if let Some(r) = &self.l.resources {
             let is_data = kind == ChunkKind::ResourceData;
             let start = if is_data { rva - r.directory_size } else { rva };

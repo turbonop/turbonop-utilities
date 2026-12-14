@@ -2,6 +2,7 @@
 
 use super::addresses::align_up;
 use super::chunk::{Chunk, ChunkKind};
+use crate::address::Rva;
 use crate::config::PAGE;
 use crate::index::{ChunkId, List};
 use crate::resolve::{FileKind, Resolved};
@@ -139,11 +140,11 @@ pub(super) fn page_crossers(
 
 /// The first offset from `at`, on `align`, at which none of `places` (in a
 /// chunk at `base + offset`) crosses a page: see [`page_crossers`].
-pub(super) fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
+pub(super) fn uncrossed(base: Rva, mut at: u32, align: u32, places: &[(u32, u32)]) -> u32 {
     let crosses = |at: u32| {
         places
             .iter()
-            .any(|&(o, w)| (base.wrapping_add(at).wrapping_add(o) % PAGE) > PAGE - w)
+            .any(|&(o, w)| (base.wrapping_add(at).wrapping_add(o).raw() % PAGE) > PAGE - w)
     };
     // (At most a page's worth of tries: past that, the same pages again.)
     for _ in 0..=PAGE / align.max(1) {

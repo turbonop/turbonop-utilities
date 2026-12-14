@@ -1,6 +1,7 @@
 //! The function table (`.pdata`), in order of address.
 
 use super::Image;
+use crate::address::Rva;
 use crate::index::{FileId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::FileKind;
@@ -68,7 +69,7 @@ impl<'a> Image<'a> {
     pub fn unordered_function_table(&self) -> Option<FileId> {
         let entry = self.function_entry();
         // (One list's room, section to section.)
-        let mut begins: Vec<(u32, u32)> = Vec::new();
+        let mut begins: Vec<(u32, Rva)> = Vec::new();
         for sec in &self.l.sections {
             for &c in &sec.chunks {
                 let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
@@ -119,14 +120,14 @@ impl<'a> Image<'a> {
     /// Where an address in the function table (`.pdata`) ends up once the
     /// table is sorted (its entries are, once relocated): the address in
     /// the same entry, wherever the entry goes. Others are as they are.
-    pub(crate) fn function_table_moves(&self) -> impl Fn(u32) -> u32 + Sync + '_ {
+    pub(crate) fn function_table_moves(&self) -> impl Fn(Rva) -> Rva + Sync + '_ {
         let table = self.l.function_table();
         let entry = self.function_entry();
         let moved: Vec<u32> = table.map_or_else(Vec::new, |(i, rva, size)| {
             let bytes = self.section_bytes(&self.l.sections[i], rva, rva + size);
             function_table_order(&bytes, entry as usize)
         });
-        move |at: u32| -> u32 {
+        move |at: Rva| -> Rva {
             match table {
                 Some((_, rva, size)) if (rva..rva + size).contains(&at) => {
                     let (e, within) = ((at - rva) / entry, (at - rva) % entry);
@@ -158,7 +159,7 @@ impl<'a> Image<'a> {
             let to = after.filter(|&rva| rva >= last).min().unwrap_or(last);
             Some(self.debug_copy(from, &self.section_bytes(sec, from, to)))
         });
-        let nothing = || self.debug_copy(0, &[]);
+        let nothing = || self.debug_copy(Rva::ZERO, &[]);
         (pdata.unwrap_or_else(nothing), xdata.unwrap_or_else(nothing))
     }
 }

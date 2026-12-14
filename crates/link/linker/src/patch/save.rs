@@ -7,6 +7,7 @@ use super::last_link::{InputsNow, LastLink, LastReferences};
 use super::objects::{ChangedObject, Member, key_of};
 use super::patcher::{Grown, Patcher};
 use super::{Failed, Laps};
+use crate::address::Rva;
 use crate::identity::{Id, stable_id};
 use crate::ilk::{Side, kind};
 use crate::incremental::{
@@ -76,8 +77,8 @@ pub(super) struct Moved {
     grown: Vec<Grown>,
     /// The symbol table's entries of the globals moved: where each is in it,
     /// and its RVA now; those added, by name; and where those gone are.
-    entries: Vec<(usize, u32)>,
-    added: Vec<(Vec<u8>, u32)>,
+    entries: Vec<(usize, Rva)>,
+    added: Vec<(Vec<u8>, Rva)>,
     gone: Vec<usize>,
     /// See [`super::place::Placing`].
     pub rooms_taken: Vec<(Id, Place)>,
@@ -90,7 +91,7 @@ impl Moved {
         rooms_taken: Vec<(Id, Place)>,
         aliases: Vec<(Vec<u8>, Vec<u8>)>,
     ) -> Moved {
-        let mut names: Vec<(&[u8], u32)> = patcher
+        let mut names: Vec<(&[u8], Rva)> = patcher
             .moved_symbols
             .iter()
             .map(|(name, &rva)| (&name[..], rva))
@@ -187,7 +188,7 @@ pub(super) fn save(
     let symbols = last.ilk.side(kind::SYMBOLS);
     crate::incremental::write_gone(&symbols, &moved.gone)?;
     crate::incremental::write_moved(&symbols, &moved.entries)?;
-    let added: Vec<(&[u8], u32)> = moved.added.iter().map(|(n, r)| (&n[..], *r)).collect();
+    let added: Vec<(&[u8], Rva)> = moved.added.iter().map(|(n, r)| (&n[..], *r)).collect();
     crate::incremental::add_syms(&symbols, &added)?;
     let aliases: Vec<(&[u8], &[u8])> = moved
         .aliases

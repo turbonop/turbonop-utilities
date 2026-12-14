@@ -3,6 +3,7 @@
 
 use super::contributions::{Contributed, section_and_offset};
 use super::{LastPdb, Making};
+use crate::address::Rva;
 use crate::link_exe;
 use crate::object::Object;
 use crate::patch::Declined;
@@ -42,7 +43,7 @@ pub(super) struct FreshModules {
     pub modules: Map<usize, FreshModule>,
     added: usize,
     /// The changed sections' contributions now, by where each was.
-    pub changed: Map<u32, Contributed>,
+    pub changed: Map<Rva, Contributed>,
     /// The added ones'.
     pub new: Vec<Contributed>,
     /// Each added import's module.

@@ -1,6 +1,8 @@
 //! Branches: where they are, and the thunks of those that can't reach.
 
 use super::Image;
+use crate::address::Rva;
+use crate::config::PAGE;
 use crate::index::{ChunkId, FileId, GlobalId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::scn;
@@ -10,7 +12,7 @@ use turbonop_hash::Map;
 
 /// An ARM64 branch's offset in its piece of code, relocation type and
 /// target's address.
-pub type BranchSite = (u32, u16, u32);
+pub type BranchSite = (u32, u16, Rva);
 
 impl<'a> Image<'a> {
     /// Each input section of code with branches (`BRANCH26`, `BRANCH19`,
@@ -60,7 +62,7 @@ impl<'a> Image<'a> {
     /// Where branch `kind` at `place` from chunk `c` to `target` goes: to
     /// its range-extension thunk if it can't reach the target and one is
     /// laid out for it, else to the target.
-    pub fn through_thunk(&self, c: ChunkId, kind: u16, place: u32, target: u32) -> u32 {
+    pub fn through_thunk(&self, c: ChunkId, kind: u16, place: Rva, target: Rva) -> Rva {
         let reach = match kind {
             arm64::BRANCH26 => 0x0800_0000,
             arm64::BRANCH19 => 0x0010_0000,
@@ -87,17 +89,17 @@ impl<'a> Image<'a> {
 
     /// The range-extension thunks' bytes (`adrp x16`; `add x16`; `br
     /// x16`), each with its address.
-    pub fn range_thunk_words(&self) -> Vec<(u32, [u32; 3])> {
+    pub fn range_thunk_words(&self) -> Vec<(Rva, [u32; 3])> {
         let mut out = Vec::new();
         for (&island, targets) in &self.l.thunks {
             let room = &self.l.chunks[island];
             for (i, &(tc, off)) in targets.iter().enumerate() {
                 let at = room.rva + room.size + 12 * crate::n32(i);
                 let to = self.l.chunks[tc].rva + off;
-                let pages = i64::from(to >> 12) - i64::from(at >> 12);
+                let pages = i64::from(to.raw() / PAGE) - i64::from(at.raw() / PAGE);
                 let imm = crate::low32(pages.cast_unsigned()) & 0x1F_FFFF;
                 let adrp = 0x9000_0010 | ((imm & 3) << 29) | ((imm >> 2) << 5);
-                let add = 0x9100_0210 | ((to & 0xFFF) << 10);
+                let add = 0x9100_0210 | ((to % PAGE) << 10);
                 out.push((at, [adrp, add, 0xD61F_0200]));
             }
         }

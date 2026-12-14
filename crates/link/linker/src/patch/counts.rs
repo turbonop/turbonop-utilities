@@ -7,6 +7,7 @@ use super::last_link::LastLink;
 use super::objects::key_of;
 use super::patcher::file_offset;
 use super::{Declined, Write};
+use crate::address::Rva;
 use crate::image_headers::{PE_OFFSET_AT, headers_size, u32_at};
 use crate::incremental::SectionState;
 use crate::link_exe::{
@@ -165,7 +166,8 @@ fn recount(
         let rva = u32_at(&head, headers.directory(directory::DEBUG)).ok_or(UNREAD)?;
         let size = u32_at(&head, headers.directory_size(directory::DEBUG)).ok_or(UNREAD)?;
         if size > 0 {
-            let at = file_offset(sections, rva).ok_or("the debug directory outside the file")?;
+            let at = file_offset(sections, Rva::new(rva))
+                .ok_or("the debug directory outside the file")?;
             writes.extend(feature_counts(image, (at, size), object)?);
         }
     }

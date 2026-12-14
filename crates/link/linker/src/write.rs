@@ -18,6 +18,7 @@ mod places;
 mod relocator;
 mod thunks;
 
+use crate::address::Rva;
 use crate::config::{Config, Machine};
 use crate::diagnostic::Diagnostic;
 use crate::image_headers::ImageHeaders;
@@ -55,14 +56,14 @@ pub struct Image<'a> {
     /// Each DLL's import address table chunk.
     iat: List<DllId, Option<ChunkId>>,
     /// The TLS template's range (the .tls groups' chunks), if any.
-    tls: Option<(u32, u32)>,
+    tls: Option<(Rva, Rva)>,
     /// The delay-load chunks' addresses, by kind.
-    delay: turbonop_hash::Map<ChunkKind, u32>,
+    delay: turbonop_hash::Map<ChunkKind, Rva>,
     /// The linker's own chunks (not inputs', commons', thunks'), the
     /// first of each kind, by kind: not each found among millions.
     own: turbonop_hash::Map<ChunkKind, ChunkId>,
     /// The incremental layout's stubs' address, if it has them.
-    stubs: Option<u32>,
+    stubs: Option<Rva>,
     relocator: Relocator,
     /// The link's time stamp: taken once, for every place that holds it.
     stamp: u32,
@@ -95,7 +96,7 @@ impl<'a> Image<'a> {
                 }
             }
         }
-        let mut tls: Option<(u32, u32)> = None;
+        let mut tls: Option<(Rva, Rva)> = None;
         // (Only an image with a TLS directory has a template: without one,
         // link.exe's SECREL to a .tls variable is from its section's start
         // as any.)
@@ -106,7 +107,7 @@ impl<'a> Image<'a> {
                 && let FileKind::Object { object, .. } = &r.files[f].kind
                 && object.sections[s].name(object).starts_with(b".tls")
             {
-                let (lo, hi) = tls.unwrap_or((u32::MAX, 0));
+                let (lo, hi) = tls.unwrap_or((Rva::new(u32::MAX), Rva::ZERO));
                 tls = Some((lo.min(c.rva), hi.max(c.rva + c.size.max(1))));
             }
         };
@@ -155,7 +156,7 @@ impl<'a> Image<'a> {
 
     /// The relocations' arithmetic (see [`Relocator`]), and the stubs'
     /// address.
-    pub fn relocator(&self) -> (&Relocator, Option<u32>) {
+    pub fn relocator(&self) -> (&Relocator, Option<Rva>) {
         (&self.relocator, self.stubs)
     }
 
@@ -317,7 +318,7 @@ impl<'a> Image<'a> {
         // `.pdata`, sorted by function (the loader searches it).
         if let Some((i, rva, size)) = self.l.function_table() {
             let p = &self.l.sections[i];
-            let start = (p.file_offset + rva - p.rva) as usize;
+            let start = (p.file_offset + (rva - p.rva)) as usize;
             let entry = self.function_entry() as usize;
             sort_function_table(&mut out[start..start + size as usize], entry);
         }

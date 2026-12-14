@@ -269,7 +269,7 @@ pub fn section_headers(l: &Layout) -> (Vec<u8>, Vec<(u32, u32)>) {
         name[..k].copy_from_slice(&s.name[..k]);
         headers.extend_from_slice(&name);
         let header_size = l.header_virtual_size(i);
-        for v in [header_size, s.rva, s.raw_size, s.file_offset, 0, 0] {
+        for v in [header_size, s.rva.raw(), s.raw_size, s.file_offset, 0, 0] {
             headers.extend_from_slice(&v.to_le_bytes());
         }
         headers.extend_from_slice(&[0; 4]);

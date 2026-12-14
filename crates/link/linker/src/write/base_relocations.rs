@@ -1,24 +1,25 @@
 //! Base relocations: the addresses the loader changes when the image moves.
 
 use super::Image;
+use crate::address::Rva;
 use crate::index::{ChunkId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind};
 use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
 
 /// The `.reloc` section's contents for `sites` (sorted): a block per page.
-pub fn base_relocation_blocks(sites: &[(u32, u16)]) -> Vec<u8> {
+pub fn base_relocation_blocks(sites: &[(Rva, u16)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < sites.len() {
-        let page = sites[i].0 & !0xFFF;
+        let page = sites[i].0.page();
         let start = out.len();
         out.extend_from_slice(&page.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
         let mut n = 0;
-        while i < sites.len() && sites[i].0 & !0xFFF == page {
+        while i < sites.len() && sites[i].0.page() == page {
             let (rva, ty) = sites[i];
-            out.extend_from_slice(&((ty << 12) | (rva & 0xFFF) as u16).to_le_bytes());
+            out.extend_from_slice(&((ty << 12) | crate::n16((rva - page) as usize)).to_le_bytes());
             n += 1;
             i += 1;
         }
@@ -70,7 +71,7 @@ impl<'a> Image<'a> {
 
     /// Each address in the image that moves with it, and its base
     /// relocation's type, in order.
-    fn base_relocation_sites(&self) -> Vec<(u32, u16)> {
+    fn base_relocation_sites(&self) -> Vec<(Rva, u16)> {
         // (The input chunks' sites found on every core, a run of chunks
         // each, the runs in the image's order.)
         let chunks: Vec<ChunkId> = self

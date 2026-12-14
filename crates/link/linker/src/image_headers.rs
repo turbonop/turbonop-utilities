@@ -2,6 +2,7 @@
 //! changes them in place, finds each field here. (They are written by
 //! `write::headers`.)
 
+use crate::address::Rva;
 use std::mem::{offset_of, size_of};
 use turbonop_coff::raw::{FileHeader, SectionHeader};
 use turbonop_pe_image::imports::{DelayLoadDescriptor, ImportDescriptor};
@@ -165,13 +166,13 @@ impl ImageHeaders {
     }
 
     /// Section `index`'s RVA, of the image `bytes` start with.
-    pub fn section_rva(&self, bytes: &[u8], index: usize) -> Option<u32> {
+    pub fn section_rva(&self, bytes: &[u8], index: usize) -> Option<Rva> {
         let at = self.section(index) + offset_of!(SectionHeader, virtual_address);
-        u32_at(bytes, at)
+        u32_at(bytes, at).map(Rva::new)
     }
 
     /// Where in the file the image `bytes` start with has `rva`.
-    pub fn file_offset(&self, bytes: &[u8], rva: u32) -> Option<u64> {
+    pub fn file_offset(&self, bytes: &[u8], rva: Rva) -> Option<u64> {
         (0..self.sections).find_map(|i| {
             let field = |offset: usize| u32_at(bytes, self.section(i) + offset);
             let into = rva.checked_sub(self.section_rva(bytes, i)?)?;
@@ -225,9 +226,12 @@ mod tests {
         for (k, v) in [(12, 0x2000u32), (16, 0x10), (20, 0x300)] {
             image[second + k..][..4].copy_from_slice(&v.to_le_bytes());
         }
-        assert_eq!(headers.file_offset(&image, 0x200F), Some(0x30F));
-        assert_eq!(headers.file_offset(&image, 0x2010), None);
-        assert_eq!(headers.file_offset(&image[..second], 0x2000), None);
+        assert_eq!(headers.file_offset(&image, Rva::new(0x200F)), Some(0x30F));
+        assert_eq!(headers.file_offset(&image, Rva::new(0x2010)), None);
+        assert_eq!(
+            headers.file_offset(&image[..second], Rva::new(0x2000)),
+            None
+        );
         for len in [0, 0x3C, 0x40, 0x80, 0x99] {
             assert_eq!(ImageHeaders::of(&image[..len]), None, "{len}");
         }

@@ -2,6 +2,7 @@
 //! PE header, and the sections'.
 
 use super::{Image, defined};
+use crate::address::Rva;
 use crate::config::{Config, Machine, PAGE, Subsystem, WINDOWS_8};
 use crate::dos_stub::stub;
 use crate::image_headers::{DIRECTORIES, PE_OFFSET_AT, PE_SIGNATURE, optional_header_size};
@@ -229,7 +230,7 @@ impl Image<'_> {
                 .iter()
                 .find(|s| s.characteristics & scn::CNT_CODE == 0);
             // (A page, with no data: link.exe's.)
-            w.put(&narrowed(&header, data.map_or(PAGE, |s| s.rva)));
+            w.put(&narrowed(&header, data.map_or(PAGE, |s| s.rva.raw())));
         }
         for (rva, size) in self.directories(machine, subsystem_version) {
             w.put(&DataDirectory {
@@ -270,9 +271,12 @@ impl Image<'_> {
             size_of_code: size_of(scn::CNT_CODE).into(),
             size_of_initialized_data: size_of(scn::CNT_INITIALIZED_DATA).into(),
             size_of_uninitialized_data: size_of(scn::CNT_UNINITIALIZED_DATA).into(),
-            address_of_entry_point: entry.and_then(|g| self.rva_of(g)).unwrap_or(0).into(),
+            address_of_entry_point: entry
+                .and_then(|g| self.rva_of(g))
+                .unwrap_or_default()
+                .into(),
             // (The first section's, whatever it holds, as link.exe's.)
-            base_of_code: sections.first().map_or(PAGE, |s| s.rva).into(),
+            base_of_code: sections.first().map_or(Rva::new(PAGE), |s| s.rva).into(),
             image_base: self.base.into(),
             section_alignment: self.l.section_align.into(),
             file_alignment: self.l.file_align.into(),
@@ -302,11 +306,11 @@ impl Image<'_> {
         &self,
         machine: Machine,
         subsystem_version: (u16, u16),
-    ) -> [(u32, u32); DIRECTORIES] {
+    ) -> [(Rva, u32); DIRECTORIES] {
         let sections = &self.l.sections;
         let named = |name: &[u8]| sections.iter().find(|s| s.name == name);
         let symbol = |name: &[u8]| defined(self.r, name).and_then(|g| self.rva_of(g));
-        let mut all = [(0u32, 0u32); DIRECTORIES];
+        let mut all = [(Rva::ZERO, 0u32); DIRECTORIES];
         // Its size up to what follows it in its section, as link.exe gives
         // it; its own if nothing does.
         let exports = |c: &crate::layout::Chunk| c.kind == ChunkKind::Exports;
@@ -328,7 +332,8 @@ impl Image<'_> {
                 self.iat.iter().flatten().map(rva).min(),
                 self.iat.iter().flatten().max_by_key(|&c| rva(c)),
             ) {
-                all[directory::IAT] = (first, rva(last) + self.size_with_padding(*last) - first);
+                let end = rva(last) + self.size_with_padding(*last);
+                all[directory::IAT] = (first, end - first);
             }
         }
         // The delay-load directory: the descriptors and the null one.

@@ -1,6 +1,7 @@
 //! Where sections, symbols and imports are in the image.
 
 use super::Image;
+use crate::address::Rva;
 use crate::index::{ChunkId, FileId, GlobalId, SectionId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::SymbolKind;
@@ -14,11 +15,11 @@ impl<'a> Image<'a> {
     }
 
     /// The address of the (delay-load) chunk of kind `k`.
-    pub fn delay_rva(&self, k: ChunkKind) -> Option<u32> {
+    pub fn delay_rva(&self, k: ChunkKind) -> Option<Rva> {
         self.delay.get(&k).copied()
     }
 
-    pub fn import_slot(&self, f: FileId) -> Option<u32> {
+    pub fn import_slot(&self, f: FileId) -> Option<Rva> {
         if let Some(&(d, k)) = self.l.delay_slots.get(&f) {
             return Some(self.delay_rva(ChunkKind::DelayAddresses(d))? + self.l.pointer * k);
         }
@@ -27,7 +28,7 @@ impl<'a> Image<'a> {
         Some(chunk.rva + self.l.pointer * k)
     }
 
-    fn section_rva(&self, file: FileId, section: SectionId) -> Option<u32> {
+    fn section_rva(&self, file: FileId, section: SectionId) -> Option<Rva> {
         let c = (*self.l.section_chunks.get(file)?.get(section)?)?;
         Some(self.l.chunks[c].rva)
     }
@@ -43,7 +44,7 @@ impl<'a> Image<'a> {
             } => match self.section_rva(file, section) {
                 Some(s) => Target::Rva(s.wrapping_add(value)),
                 // (In a copy of a COMDAT that isn't the one kept.)
-                None if !self.r.keeps(file, section) => Target::Rva(0),
+                None if !self.r.keeps(file, section) => Target::Rva(Rva::ZERO),
                 None => Target::None,
             },
             Def::Common { .. } => self
@@ -52,7 +53,7 @@ impl<'a> Image<'a> {
                 .get(&g)
                 .map_or(Target::None, |&c| Target::Rva(self.l.chunks[c].rva)),
             Def::Absolute(v) => Target::Absolute(v),
-            Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
+            Def::Synthetic(Synthetic::ImageBase) => Target::Rva(Rva::ZERO),
             Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
             Def::Synthetic(Synthetic::Instrumented) => Target::Absolute(0x100),
             Def::Synthetic(Synthetic::SafeSehTable) => self
@@ -91,7 +92,7 @@ impl<'a> Image<'a> {
                 .get(&f)
                 .map_or(Target::None, |&c| Target::Rva(self.l.chunks[c].rva)),
             // (With /FORCE, as link.exe resolves it: the image base.)
-            Def::Undefined if self.r.config.force_unresolved => Target::Rva(0),
+            Def::Undefined if self.r.config.force_unresolved => Target::Rva(Rva::ZERO),
             // (No alias is left: one of a cycle is undefined.)
             Def::Undefined | Def::Dropped | Def::Alias(_) => Target::None,
         }
@@ -99,7 +100,7 @@ impl<'a> Image<'a> {
 
     /// Where global `g` is, and where code and data reach it: its stub's
     /// address, if it has one (for a patch's state).
-    pub fn global_place(&self, g: GlobalId) -> (Target, Option<u32>) {
+    pub fn global_place(&self, g: GlobalId) -> (Target, Option<Rva>) {
         let stub = self
             .l
             .stubs
@@ -146,7 +147,7 @@ impl<'a> Image<'a> {
     }
 
     /// Where `rva` is in the file.
-    pub fn file_offset(&self, rva: u32) -> u32 {
+    pub fn file_offset(&self, rva: Rva) -> u32 {
         self.l
             .sections
             .iter()
@@ -154,21 +155,21 @@ impl<'a> Image<'a> {
             .map_or(0, |s| s.file_offset + (rva - s.rva))
     }
 
-    fn section_number(&self, rva: u32) -> u16 {
+    fn section_number(&self, rva: Rva) -> u16 {
         self.relocator.section_number(rva)
     }
 
     /// The section (1-based) and offset of `rva`.
-    pub fn section_offset(&self, rva: u32) -> (u16, u32) {
+    pub fn section_offset(&self, rva: Rva) -> (u16, u32) {
         match self.section_number(rva) {
-            0 => (0, rva),
+            0 => (0, rva.raw()),
             n => (n, rva - self.l.sections[usize::from(n) - 1].rva),
         }
     }
 
     /// Where global `g` is, relative to the image base (`None` if
     /// nowhere or absolute).
-    pub fn rva_of(&self, g: GlobalId) -> Option<u32> {
+    pub fn rva_of(&self, g: GlobalId) -> Option<Rva> {
         match self.global(g) {
             Target::Rva(r) => Some(r),
             _ => None,
@@ -190,7 +191,7 @@ impl<'a> Image<'a> {
 
     /// The `u32` at `rva` in the contents of the input sections (for
     /// `_load_config_used`'s `Size`).
-    pub fn read_u32(&self, rva: u32) -> Option<u32> {
+    pub fn read_u32(&self, rva: Rva) -> Option<u32> {
         for (f, chunks) in self.l.section_chunks.enumerate() {
             for (s, &c) in chunks.enumerate() {
                 let Some(c) = c else {

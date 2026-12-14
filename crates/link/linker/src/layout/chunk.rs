@@ -1,5 +1,6 @@
 //! The pieces an image's sections are made of.
 
+use crate::address::Rva;
 use crate::config::Machine;
 use crate::index::{DelayDllId, DllId, FileId, GlobalId, SectionId};
 use crate::own_code::{Code, OwnCode};
@@ -120,7 +121,7 @@ pub struct Chunk {
     /// Whether it has no contents in the file (uninitialized data).
     pub uninitialized: bool,
     /// Its address (relative to the image base), once laid out.
-    pub rva: u32,
+    pub rva: Rva,
 }
 
 impl Chunk {
@@ -131,7 +132,7 @@ impl Chunk {
             align,
             size,
             uninitialized: false,
-            rva: 0,
+            rva: Rva::ZERO,
         }
     }
 

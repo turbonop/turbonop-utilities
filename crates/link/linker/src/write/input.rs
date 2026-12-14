@@ -2,6 +2,7 @@
 
 use super::Image;
 use super::relocator::{Problem, refusal};
+use crate::address::Rva;
 use crate::bad_fixup::{BadFixup, Fixup};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::index::{ChunkId, FileId, SectionId, SymbolId};
@@ -19,7 +20,7 @@ struct Place<'a> {
     section: SectionId,
     object: &'a Object,
     /// Its section's address in the image.
-    rva: u32,
+    rva: Rva,
 }
 
 impl Image<'_> {

@@ -3,6 +3,7 @@
 use super::addresses::align_up;
 use super::chunk::ChunkKind;
 use super::{Layout, OutputSection};
+use crate::address::Rva;
 use crate::index::{ChunkId, List};
 use crate::object::scn;
 
@@ -213,7 +214,7 @@ impl Layout {
     /// A patch puts the pieces it adds there; each pointer's base
     /// relocation is there already, of type 0 (which the loader skips), for
     /// the patch to make the pointer's.
-    pub fn initializer_rooms(&self) -> Vec<(u32, u32)> {
+    pub fn initializer_rooms(&self) -> Vec<(Rva, u32)> {
         let mut out = Vec::new();
         for s in &self.sections {
             for (table, end) in INITIALIZER_TABLES {
@@ -238,8 +239,9 @@ impl Layout {
                     continue;
                 }
                 let chunk = &self.chunks[c];
-                let from = align_up(chunk.rva + chunk.size, 8);
-                let to = (chunk.rva + chunk.size + room) & !7;
+                let end = chunk.rva + chunk.size;
+                let from = end.align_up(8);
+                let to = Rva::new((end + room).raw() & !7);
                 if to > from {
                     out.push((from, to - from));
                 }

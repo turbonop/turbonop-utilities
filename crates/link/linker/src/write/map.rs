@@ -14,6 +14,7 @@ mod publics;
 mod statics;
 
 use super::Image;
+use crate::address::Rva;
 use crate::image_headers::{ImageHeaders, u32_at};
 use crate::object::scn;
 use entry::{sort, write_entries};
@@ -148,12 +149,12 @@ impl Map<'_> {
             // table /GUARD's sections leave empty) where what's before it
             // ends. A group with contents runs to the next group with a
             // chunk (its padding with it); an empty one has no length.
-            let starts: Vec<Option<u32>> = s
+            let starts: Vec<Option<Rva>> = s
                 .groups
                 .iter()
                 .map(|(_, chunks)| l.group_start(chunks))
                 .collect();
-            let ends: Vec<Option<u32>> = s
+            let ends: Vec<Option<Rva>> = s
                 .groups
                 .iter()
                 .map(|(_, chunks)| {
@@ -179,7 +180,7 @@ impl Map<'_> {
                 let start = starts[g].unwrap_or_else(|| {
                     let after = ends[..g].iter().flatten().max().copied().unwrap_or(s.rva);
                     if GUARD_INPUTS.contains(&name.as_slice()) {
-                        after.next_multiple_of(4)
+                        after.align_up(4)
                     } else {
                         after
                     }

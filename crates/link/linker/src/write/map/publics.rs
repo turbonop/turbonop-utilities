@@ -2,6 +2,7 @@
 
 use super::entry::{Entry, LINKER_DEFINED};
 use super::places::Map;
+use crate::address::Rva;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
 use crate::index::{FileId, GlobalId, List, Place, SymbolId};
 use crate::layout::{ChunkKind, Target};
@@ -114,7 +115,7 @@ impl Map<'_> {
     ) {
         let (r, image) = (self.r, self.image);
         let name = r.globals[g].name;
-        let linker_defined = |rva: u32| self.at(rva, name.to_vec(), LINKER_DEFINED.into());
+        let linker_defined = |rva: Rva| self.at(rva, name.to_vec(), LINKER_DEFINED.into());
         match r.globals[g].def {
             Def::Section { file, .. } => {
                 // An import library's own pieces: where turbonop-link's tables

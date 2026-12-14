@@ -1,13 +1,14 @@
 //! Where the last link placed each contribution, by identity: read from the
 //! state where it is in the file, with what patches changed since beside it.
 
+use crate::address::Rva;
 use crate::identity::Id;
 use turbonop_hash::Map;
 
 /// One contribution's place in the last link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
-    pub rva: u32,
+    pub rva: Rva,
     pub size: u32,
     /// The room after it (see [`Layout::slack`](crate::layout::Layout::slack)).
     pub room: u32,
@@ -206,7 +207,7 @@ impl Places {
                 (
                     id,
                     Place {
-                        rva: u(16),
+                        rva: Rva::new(u(16)),
                         size: u(20),
                         room: u(24),
                     },

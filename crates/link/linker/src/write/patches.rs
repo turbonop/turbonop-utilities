@@ -2,6 +2,7 @@
 //! symbol records.
 
 use super::Image;
+use crate::address::Rva;
 use crate::index::{FileId, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::resolve::FileKind;
@@ -114,7 +115,7 @@ impl<'a> Image<'a> {
                 field.copy_from_slice(&v.to_le_bytes());
                 continue;
             }
-            let _ = self.relocate(&mut out, at, rel.kind.get(), target, 0);
+            let _ = self.relocate(&mut out, at, rel.kind.get(), target, Rva::ZERO);
         }
         out
     }
@@ -203,7 +204,13 @@ impl<'a> Image<'a> {
                 // (At 0 of the field's copy, its place the same: `rva` is
                 // the field's offset in the section, where `relocated`
                 // gives 0 and `at`.)
-                let _ = self.relocate(&mut field[..w], 0, rel.kind.get(), target, crate::n32(at));
+                let _ = self.relocate(
+                    &mut field[..w],
+                    0,
+                    rel.kind.get(),
+                    target,
+                    Rva::new(crate::n32(at)),
+                );
             }
             for k in 0..w {
                 if field[k] != before[k] {

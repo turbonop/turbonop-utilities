@@ -2,6 +2,7 @@
 
 use super::Image;
 use super::relocator::Problem;
+use crate::address::Rva;
 use crate::bad_fixup::{BadFixup, Fixup};
 use crate::index::ChunkId;
 use crate::layout::{ChunkKind, Target};
@@ -18,7 +19,7 @@ impl Image<'_> {
     /// The bytes of the image's section `sec` from `from` to `to` (RVAs),
     /// as its chunks fill them (made apart from the image, on every core);
     /// the gaps between them zeros.
-    pub fn section_bytes(&self, sec: &crate::layout::OutputSection, from: u32, to: u32) -> Vec<u8> {
+    pub fn section_bytes(&self, sec: &crate::layout::OutputSection, from: Rva, to: Rva) -> Vec<u8> {
         let mut out = vec![0u8; (to - from) as usize];
         let mut parts: Vec<(ChunkId, &mut [u8])> = Vec::new();
         let mut rest = &mut out[..];
@@ -50,7 +51,7 @@ impl Image<'_> {
     /// A copy of the image's bytes `bytes` at `rva`, with the header
     /// `/DEBUGTYPE:PDATA`'s streams give it: its version (1), the header's
     /// size (32), the bytes' size and address, the image's base.
-    pub fn debug_copy(&self, rva: u32, bytes: &[u8]) -> Vec<u8> {
+    pub fn debug_copy(&self, rva: Rva, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(32 + bytes.len());
         out.extend_from_slice(&1u32.to_le_bytes());
         out.extend_from_slice(&32u32.to_le_bytes());
@@ -128,8 +129,9 @@ impl Image<'_> {
         problems
     }
 
-    pub fn names_rva(&self) -> u32 {
-        self.own_chunk(ChunkKind::ImportNames).map_or(0, |c| c.rva)
+    pub fn names_rva(&self) -> Rva {
+        self.own_chunk(ChunkKind::ImportNames)
+            .map_or(Rva::ZERO, |c| c.rva)
     }
 
     pub fn relocate(
@@ -138,7 +140,7 @@ impl Image<'_> {
         at: usize,
         kind: u16,
         target: Target,
-        rva: u32,
+        rva: Rva,
     ) -> Result<(), BadFixup> {
         self.relocator.relocate(out, at, kind, target, rva)
     }
@@ -150,7 +152,7 @@ impl Image<'_> {
         at: usize,
         kind: u16,
         target: Target,
-        rva: u32,
+        rva: Rva,
     ) -> Problem {
         let (_, message) = bad.message(&Fixup {
             types: self.relocator.types,

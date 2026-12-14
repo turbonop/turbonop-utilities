@@ -10,6 +10,7 @@ mod modules;
 use super::last_link::LastLink;
 use super::patcher::{Patcher, span_to_next};
 use super::{Declined, Laps};
+use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::identity::Id;
 use crate::ilk::kind;
@@ -374,7 +375,7 @@ fn section_headers(patcher: &Patcher<'_>, last: &LastPdb<'_>) -> Vec<u8> {
     let headers = stream.and_then(|s| last.pdb.msf().stream(s).ok());
     let mut headers = headers.map(|h| h.to_vec()).unwrap_or_default();
     for h in headers.as_chunks_mut::<{ size_of::<SectionHeader>() }>().0 {
-        let rva = word(h, offset_of!(SectionHeader, virtual_address));
+        let rva = Rva::new(word(h, offset_of!(SectionHeader, virtual_address)));
         if let Some(&(_, size)) = patcher.grown.iter().find(|g| g.0 == rva) {
             let size = size.max(span_to_next(&patcher.last.sections, rva));
             let at = offset_of!(SectionHeader, virtual_size);

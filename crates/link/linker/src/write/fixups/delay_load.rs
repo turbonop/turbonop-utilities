@@ -2,6 +2,7 @@
 //! their DLLs.
 
 use super::{Lister, fixup, to_function};
+use crate::address::Rva;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
 use crate::index::{DelayDllId, FileId};
 use crate::layout::{ChunkKind, Target};
@@ -67,17 +68,17 @@ struct Delayed<'l, 'i, 'a> {
     /// Its place among its DLL's imports.
     k: u32,
     /// Its address table entry.
-    slot: Option<u32>,
+    slot: Option<Rva>,
     /// Its `__imp_load_` thunk.
-    load: Option<u32>,
+    load: Option<Rva>,
     /// Its DLL's tail merge.
-    tail_merge: Option<u32>,
+    tail_merge: Option<Rva>,
     /// Its DLL's descriptor.
-    descriptor: Option<u32>,
+    descriptor: Option<Rva>,
 }
 
 impl Delayed<'_, '_, '_> {
-    fn rva(&self, kind: ChunkKind) -> Option<u32> {
+    fn rva(&self, kind: ChunkKind) -> Option<Rva> {
         self.lister.image.delay_rva(kind)
     }
 
@@ -116,7 +117,7 @@ impl Delayed<'_, '_, '_> {
     }
 
     /// Those of `code`, at `rva`.
-    fn code(&self, code: &Code, rva: u32, list: &mut Vec<Fixup>) {
+    fn code(&self, code: &Code, rva: Rva, list: &mut Vec<Fixup>) {
         for r in code.references {
             let site = rva + r.at;
             list.extend(match r.to {

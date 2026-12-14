@@ -1,6 +1,7 @@
 //! ARM64's branches that can't reach their targets, and the thunks they go by.
 
 use super::Layout;
+use crate::address::Rva;
 use crate::index::{ChunkId, List};
 use crate::object::scn;
 use crate::resolve::Resolved;
@@ -46,14 +47,14 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
         return;
     }
     // Where each target is: its chunk and its offset in it.
-    let mut starts: Vec<(u32, ChunkId)> = l
+    let mut starts: Vec<(Rva, ChunkId)> = l
         .chunks
         .enumerate()
         .filter(|(_, c)| c.size > 0)
         .map(|(i, c)| (c.rva, i))
         .collect();
     starts.sort_unstable();
-    let place = |rva: u32| -> Option<(ChunkId, u32)> {
+    let place = |rva: Rva| -> Option<(ChunkId, u32)> {
         let i = starts.partition_point(|&(s, _)| s <= rva).checked_sub(1)?;
         let (s, c) = starts[i];
         Some((c, rva - s))
@@ -76,7 +77,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
             branches.insert(c, mine);
         }
     }
-    let reaches = |from: u32, to: u32, b: &Branch| {
+    let reaches = |from: Rva, to: Rva, b: &Branch| {
         if to >= from {
             to - from <= b.forward
         } else {
@@ -86,9 +87,9 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
     // (Each piece's branches out of reach: their targets, distinct, in
     // order, and the farthest forward their island may end.)
     let out_of_reach =
-        |l: &Layout, c: ChunkId, rva_of: &dyn Fn(ChunkId) -> u32| -> (Vec<(ChunkId, u32)>, u32) {
+        |l: &Layout, c: ChunkId, rva_of: &dyn Fn(ChunkId) -> Rva| -> (Vec<(ChunkId, u32)>, Rva) {
             let mut targets: Vec<(ChunkId, u32)> = Vec::new();
-            let mut deadline = u32::MAX;
+            let mut deadline = Rva::new(u32::MAX);
             let start = l.chunks[c].rva;
             for b in branches.get(&c).map_or(&[][..], Vec::as_slice) {
                 let from = start + b.at;
@@ -104,7 +105,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
         };
     // With /OPT:NOLBR's room: each piece's own thunks there.
     if !l.islands.is_empty() {
-        let rvas: List<ChunkId, u32> = l.chunks.map(|c| c.rva);
+        let rvas: List<ChunkId, Rva> = l.chunks.map(|c| c.rva);
         let rva_of = |c: ChunkId| rvas[c];
         let callers: Vec<ChunkId> = branches.keys().copied().collect();
         for c in callers {
@@ -119,7 +120,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
     let code_sections: Vec<usize> = (0..l.sections.len())
         .filter(|&i| l.sections[i].characteristics & scn::CNT_CODE != 0)
         .collect();
-    let mut previous: List<ChunkId, u32> = l.chunks.map(|c| c.rva);
+    let mut previous: List<ChunkId, Rva> = l.chunks.map(|c| c.rva);
     for _ in 0..8 {
         l.islands.clear();
         l.thunks.clear();
@@ -130,7 +131,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
             let index: Map<ChunkId, usize> =
                 chunks.iter().enumerate().map(|(i, &c)| (c, i)).collect();
             let mut pending: Vec<(ChunkId, Vec<(ChunkId, u32)>)> = Vec::new();
-            let mut deadline = u32::MAX;
+            let mut deadline = Rva::new(u32::MAX);
             let mut i = 0;
             while i < chunks.len() {
                 let c = chunks[i];
@@ -154,7 +155,7 @@ pub(super) fn range_thunks(r: &Resolved, l: &mut Layout) {
                     let end = chunk.rva + chunk.size + 12 * crate::n32(all.len());
                     if end > deadline {
                         island(l, chunks[i - 1], &mut pending);
-                        deadline = u32::MAX;
+                        deadline = Rva::new(u32::MAX);
                         l.assign_addresses();
                         continue;
                     }

@@ -21,6 +21,7 @@ mod room;
 mod safe_seh;
 mod section_names;
 
+use crate::address::Rva;
 use crate::config::Config;
 use crate::index::{ChunkId, DelayDllId, DllId, FileId, GlobalId, List, SectionId};
 use crate::object::scn;
@@ -60,7 +61,7 @@ pub struct OutputSection {
     /// Its chunks, in order.
     pub chunks: Vec<ChunkId>,
     /// Its address.
-    pub rva: u32,
+    pub rva: Rva,
     /// Its size in memory.
     pub virtual_size: u32,
     /// Its size in the file (initialized data, aligned to the file
@@ -192,7 +193,7 @@ pub struct Layout {
     pub export_pads: Map<ChunkId, u32>,
     /// Each group's start (by its first chunk), where it isn't its first
     /// chunk's: padding before that chunk is the group's.
-    pub group_starts: Map<ChunkId, u32>,
+    pub group_starts: Map<ChunkId, Rva>,
     /// The image's size in memory.
     pub image_size: u32,
     /// The file's size.
@@ -451,7 +452,7 @@ impl Layout {
 
     /// The function table (`.pdata`): its section (by index), its RVA and
     /// its size. Its own section, or where `/MERGE` put its group.
-    pub fn function_table(&self) -> Option<(usize, u32, u32)> {
+    pub fn function_table(&self) -> Option<(usize, Rva, u32)> {
         if let Some(i) = self.sections.iter().position(|s| s.name == b".pdata") {
             let s = &self.sections[i];
             return Some((i, s.rva, s.virtual_size));
@@ -463,7 +464,7 @@ impl Layout {
             let end = chunks
                 .map(|c| c.rva + c.size)
                 .max()
-                .unwrap_or(0)
+                .unwrap_or_default()
                 .max(first.rva + first.size);
             Some((i, first.rva, end - first.rva))
         })

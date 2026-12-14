@@ -2,6 +2,7 @@
 
 use super::Image;
 use super::chunks::put_entry;
+use crate::address::Rva;
 use crate::index::{DelayDllId, DllId, FileId, Place};
 use crate::layout::{ChunkKind, Dll};
 use crate::resolve::FileKind;
@@ -41,11 +42,11 @@ impl<'a> Image<'a> {
             let lookup = self.own_chunk(ChunkKind::ImportLookup(d));
             let addresses = self.iat[d].map(|c| &self.l.chunks[c]);
             let descriptor = ImportDescriptor {
-                import_name_table: lookup.map_or(0, |c| c.rva).into(),
+                import_name_table: lookup.map_or(Rva::ZERO, |c| c.rva).into(),
                 time_date_stamp: 0.into(),
                 forwarder_chain: 0.into(),
                 name: (names + self.l.dll_name_offsets[d]).into(),
-                import_address_table: addresses.map_or(0, |c| c.rva).into(),
+                import_address_table: addresses.map_or(Rva::ZERO, |c| c.rva).into(),
             };
             put_entry(out, slot, &descriptor);
         }
@@ -57,7 +58,7 @@ impl<'a> Image<'a> {
     fn write_lookup(
         &self,
         imports: &[FileId],
-        names: u32,
+        names: Rva,
         offsets: &Map<FileId, u32>,
         out: &mut [u8],
     ) {
@@ -112,17 +113,17 @@ impl<'a> Image<'a> {
     /// Writes the delay-load directory: each DLL's descriptor.
     pub(super) fn write_delay_directory(&self, out: &mut [u8]) {
         let config = &self.r.config;
-        let rva = |kind| self.delay_rva(kind).unwrap_or(0);
+        let rva = |kind| self.delay_rva(kind).unwrap_or_default();
         for d in self.l.delay_dlls.places() {
             let bound = if config.delay_nobind {
-                0
+                Rva::ZERO
             } else {
                 rva(ChunkKind::DelayBound(d))
             };
             let unload = if config.delay_unload {
                 rva(ChunkKind::DelayUnload(d))
             } else {
-                0
+                Rva::ZERO
             };
             let descriptor = DelayLoadDescriptor {
                 attributes: 1.into(), // its addresses are RVAs
@@ -141,7 +142,9 @@ impl<'a> Image<'a> {
     /// Writes delay-loaded DLL `d`'s name table.
     pub(super) fn write_delay_names(&self, d: DelayDllId, out: &mut [u8]) {
         let l = self.l;
-        let names = self.delay_rva(ChunkKind::DelayHintNames).unwrap_or(0);
+        let names = self
+            .delay_rva(ChunkKind::DelayHintNames)
+            .unwrap_or_default();
         let imports = &l.delay_tables[d];
         self.write_lookup(imports, names, &l.delay_name_offsets, out);
     }
@@ -156,7 +159,7 @@ impl<'a> Image<'a> {
     /// unloading: each slot starts at its import's `__imp_load_` thunk.
     pub(super) fn write_delay_addresses(&self, d: DelayDllId, out: &mut [u8]) {
         for (k, &f) in self.l.delay_tables[d].iter().enumerate() {
-            let thunk = self.delay_rva(ChunkKind::DelayThunk(f)).unwrap_or(0);
+            let thunk = self.delay_rva(ChunkKind::DelayThunk(f)).unwrap_or_default();
             self.put_pointer(out, k, self.base + u64::from(thunk));
         }
     }

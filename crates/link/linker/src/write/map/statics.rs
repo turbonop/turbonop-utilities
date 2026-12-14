@@ -3,6 +3,7 @@
 
 use super::entry::Entry;
 use super::places::{Map, origin};
+use crate::address::Rva;
 use crate::config::Debug;
 use crate::index::{FileId, SectionId, SymbolId};
 use crate::layout::ChunkKind;
@@ -34,7 +35,7 @@ impl Map<'_> {
             .config
             .map_pdata
             .then(|| self.image.function_table_moves());
-        let moved = |rva: u32| moves.as_ref().map_or(rva, |m| m(rva));
+        let moved = |rva: Rva| moves.as_ref().map_or(rva, |m| m(rva));
         let files: Vec<FileId> = r.files.places().collect();
         let found = turbonop_par::map(&files, 16, |&f| self.object_statics(f, &moved));
         let mut statics: Vec<Static> = found.into_iter().flatten().collect();
@@ -77,7 +78,7 @@ impl Map<'_> {
 
     /// Object `f`'s static symbols (not its sections' or labels), where they
     /// are in the image (`moved`: where a function table's entry went).
-    fn object_statics(&self, f: FileId, moved: &(dyn Fn(u32) -> u32 + Sync)) -> Vec<Static> {
+    fn object_statics(&self, f: FileId, moved: &(dyn Fn(Rva) -> Rva + Sync)) -> Vec<Static> {
         /// The names of the DLLs: an import descriptor's static.
         const NAMES: &[u8] = b".idata$6";
         let r = self.r;

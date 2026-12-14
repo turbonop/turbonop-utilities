@@ -8,6 +8,7 @@ use super::guard_targets::group_is_there;
 use super::live::keep_executed;
 use super::room::IMPORTS;
 use super::section_names::{base_name, discardable_section, kept_in_memory, output_name};
+use crate::address::Rva;
 use crate::config::Config;
 use crate::index::{ChunkId, FileId, List, SectionId};
 use crate::merge::{CONTENTS, Plan, attributes_given, made_by_link, stronger_contents};
@@ -363,7 +364,7 @@ pub(super) fn output_sections(
                 // (In the groups' order: uninitialized data among the rest
                 // takes room in the file too, as link.exe lays it out.)
                 chunks: mine.iter().flat_map(|g| g.chunks.iter().copied()).collect(),
-                rva: 0,
+                rva: Rva::ZERO,
                 virtual_size: 0,
                 raw_size: 0,
                 file_offset: 0,

@@ -2,6 +2,7 @@
 
 use super::counts::rich_header;
 use super::{Declined, Failed, Write};
+use crate::address::Rva;
 use crate::identity::{Id, stable_id};
 use crate::ilk::Ilk;
 use crate::image_headers::{ImageHeaders, PE_OFFSET_AT, u16_at, u32_at, u64_at};
@@ -25,14 +26,14 @@ pub(super) struct ImageWriter(LastImage);
 /// What a patch needs of the last image's headers.
 pub(super) struct ImageHead {
     /// Its entry point's RVA.
-    pub entry: u32,
+    pub entry: Rva,
     /// Its export directory's RVA and size (0s if it has none), and whether
     /// it has control flow guard's tables: lists of functions' addresses,
     /// not through stubs.
-    pub exports: (u32, u32),
+    pub exports: (Rva, u32),
     pub guarded: bool,
     /// Each section header's offset in the file, and its section's RVA.
-    pub section_headers: Vec<(usize, u32)>,
+    pub section_headers: Vec<(usize, Rva)>,
     /// The exception directory's size's offset in the file, and its size.
     pub exceptions: (usize, u32),
     /// The base relocation directory's, likewise.
@@ -87,13 +88,14 @@ impl LastImage {
         let (head, headers) = self.headers()?;
         let read = || {
             let number = |at: usize| u32_at(&head, at);
+            let address = |at: usize| number(at).map(Rva::new);
             let size_of = |index: usize| number(headers.directory_size(index));
             let flags = u16_at(&head, headers.dll_characteristics())?;
             Some(ImageHead {
-                entry: number(headers.entry_point())?,
+                entry: address(headers.entry_point())?,
                 exports: match size_of(directory::EXPORT)? {
-                    0 => (0, 0),
-                    size => (number(headers.directory(directory::EXPORT))?, size),
+                    0 => (Rva::ZERO, 0),
+                    size => (address(headers.directory(directory::EXPORT))?, size),
                 },
                 guarded: flags & dll_characteristics::GUARD_CF != 0,
                 exceptions: (
@@ -140,7 +142,7 @@ impl ImageWriter {
         let (head, headers) = self.0.headers()?;
         self.write(headers.time_stamp() as u64, &stamp.to_le_bytes())?;
         let number = |at: usize| u32_at(&head, at).unwrap_or(0);
-        let rva = number(headers.directory(directory::DEBUG));
+        let rva = Rva::new(number(headers.directory(directory::DEBUG)));
         let size = number(headers.directory_size(directory::DEBUG));
         let Some(at) = headers.file_offset(&head, rva) else {
             return Ok(());
@@ -196,9 +198,9 @@ pub(super) fn exported_addresses(
     image: &mut LastImage,
     last: &State,
     head: &ImageHead,
-) -> Result<Set<u32>, Declined> {
+) -> Result<Set<Rva>, Declined> {
     const UNREAD: &str = "the last image's exports aren't read";
-    let mut read = |rva: u32, size: usize| -> Result<Vec<u8>, Declined> {
+    let mut read = |rva: Rva, size: usize| -> Result<Vec<u8>, Declined> {
         let at = super::patcher::file_offset(&last.sections, rva).ok_or(UNREAD)?;
         Ok(image.read(at as u64, size)?)
     };
@@ -208,9 +210,9 @@ pub(super) fn exported_addresses(
     if count > 0xFFFF {
         return Err(UNREAD.into());
     }
-    let addresses = read(directory.address_of_functions.get(), 4 * count)?;
+    let addresses = read(Rva::new(directory.address_of_functions.get()), 4 * count)?;
     let addresses = addresses.as_chunks::<4>().0.iter();
-    Ok(addresses.map(|&a| u32::from_le_bytes(a)).collect())
+    Ok(addresses.map(|&a| Rva::from_le_bytes(a)).collect())
 }
 
 /// The debug directory `bytes`' entries.
@@ -241,31 +243,31 @@ impl<'a> Imports<'a> {
         })
     }
 
-    fn section_of(&self, rva: u32) -> Option<&SectionState> {
+    fn section_of(&self, rva: Rva) -> Option<&SectionState> {
         let has = |s: &&SectionState| rva >= s.rva && rva - s.rva < s.raw_size.max(1);
         self.sections.iter().find(has)
     }
 
     /// Where in the file `rva` is.
-    fn at(&self, rva: u32) -> Option<usize> {
+    fn at(&self, rva: Rva) -> Option<usize> {
         let s = self.section_of(rva)?;
         usize::try_from(rva - s.rva + s.file_offset).ok()
     }
 
-    fn string(&self, rva: u32) -> Option<&[u8]> {
+    fn string(&self, rva: Rva) -> Option<&[u8]> {
         let rest = self.bytes.get(self.at(rva)?..)?;
         Some(&rest[..rest.iter().position(|&c| c == 0)?])
     }
 
     /// A string's end, its terminator and the even padding after it.
-    fn string_end(&self, rva: u32) -> Option<u32> {
+    fn string_end(&self, rva: Rva) -> Option<Rva> {
         let len = crate::n32(self.string(rva)?.len());
-        Some(rva.checked_add(len)?.checked_add(2)? & !1)
+        Some(Rva::new(rva.checked_add(len)?.checked_add(2)?.raw() & !1))
     }
 
     /// The entries of the lookup table at `rva`, up to its terminator: each
     /// one's hint/name entry's RVA, or none for an import by ordinal.
-    fn entries(&self, rva: u32) -> Option<Vec<Option<u32>>> {
+    fn entries(&self, rva: Rva) -> Option<Vec<Option<Rva>>> {
         let mut entries = Vec::new();
         let mut at = self.at(rva)?;
         loop {
@@ -281,7 +283,7 @@ impl<'a> Imports<'a> {
             }
             entries.push(match by_ordinal {
                 true => None,
-                false => Some(u32::try_from(entry).ok()?),
+                false => Some(Rva::new(u32::try_from(entry).ok()?)),
             });
             at += if self.headers.is_64 { 8 } else { 4 };
         }
@@ -296,19 +298,17 @@ impl<'a> Imports<'a> {
         size: usize,
         lookup: usize,
         name: usize,
-    ) -> Option<Vec<(u32, u32, usize)>> {
+    ) -> Option<Vec<(Rva, Rva, usize)>> {
         let mut descriptors = Vec::new();
-        let rva = u32_at(&self.bytes, self.headers.directory(index))?;
-        if rva == 0 {
+        let address = |at: usize| u32_at(&self.bytes, at).map(Rva::new);
+        let rva = address(self.headers.directory(index))?;
+        if rva == Rva::ZERO {
             return Some(descriptors);
         }
         let mut at = self.at(rva)?;
         loop {
-            let found = (
-                u32_at(&self.bytes, at + lookup)?,
-                u32_at(&self.bytes, at + name)?,
-            );
-            if found == (0, 0) {
+            let found = (address(at + lookup)?, address(at + name)?);
+            if found == (Rva::ZERO, Rva::ZERO) {
                 return Some(descriptors);
             }
             descriptors.push((found.0, found.1, at));
@@ -317,7 +317,7 @@ impl<'a> Imports<'a> {
     }
 
     /// The import directory's (see [`Self::descriptors`]).
-    fn regular(&self) -> Option<Vec<(u32, u32, usize)>> {
+    fn regular(&self) -> Option<Vec<(Rva, Rva, usize)>> {
         self.descriptors(
             directory::IMPORT,
             size_of::<ImportDescriptor>(),
@@ -327,7 +327,7 @@ impl<'a> Imports<'a> {
     }
 
     /// The delay-load directory's.
-    fn delayed(&self) -> Option<Vec<(u32, u32, usize)>> {
+    fn delayed(&self) -> Option<Vec<(Rva, Rva, usize)>> {
         self.descriptors(
             directory::DELAY_IMPORT,
             size_of::<DelayLoadDescriptor>(),
@@ -337,7 +337,7 @@ impl<'a> Imports<'a> {
     }
 
     /// The ids of the names in the lookup table at `rva`, sorted.
-    fn names(&self, rva: u32) -> Option<Vec<Id>> {
+    fn names(&self, rva: Rva) -> Option<Vec<Id>> {
         let mut names = Vec::new();
         for entry in self.entries(rva)?.into_iter().flatten() {
             // (After the hint.)
@@ -373,8 +373,8 @@ pub(super) fn import_dlls(image: &Path, last: &State) -> Result<Vec<Vec<Id>>, De
 pub(super) struct ImportTables {
     /// The DLL's name, as the descriptor names it.
     pub name: Vec<u8>,
-    pub lookup: u32,
-    pub addresses: u32,
+    pub lookup: Rva,
+    pub addresses: Rva,
     pub entries: u32,
     pub slots: u32,
 }
@@ -387,14 +387,14 @@ pub(super) struct ImportTables {
 pub(super) fn import_room(
     image: &Path,
     last: &State,
-) -> Result<(Vec<ImportTables>, (u32, u32)), Declined> {
+) -> Result<(Vec<ImportTables>, (Rva, Rva)), Declined> {
     let imports = Imports::open(image, last)?;
     if !imports.headers.is_64 {
         return Err("imports added to a 32-bit image".into());
     }
     let read = || {
         let mut tables: Vec<ImportTables> = Vec::new();
-        let (mut names_start, mut names_end) = (u32::MAX, 0);
+        let (mut names_start, mut names_end) = (Rva::new(u32::MAX), Rva::ZERO);
         for (lookup, name, at) in imports.regular()? {
             let addresses = at + offset_of!(ImportDescriptor, import_address_table);
             let entries = imports.entries(lookup)?;
@@ -407,18 +407,18 @@ pub(super) fn import_room(
             tables.push(ImportTables {
                 name: imports.string(name)?.to_vec(),
                 lookup,
-                addresses: u32_at(&imports.bytes, addresses)?,
+                addresses: Rva::new(u32_at(&imports.bytes, addresses)?),
                 entries: crate::n32(entries.len()),
                 slots: 0,
             });
         }
         // (Each table's slots: as far as the next table, or the names.)
         let starts = tables.iter().flat_map(|t| [t.lookup, t.addresses]);
-        let mut starts: Vec<u32> = starts.chain([names_start]).collect();
+        let mut starts: Vec<Rva> = starts.chain([names_start]).collect();
         starts.sort_unstable();
         for t in &mut tables {
-            let next = |x: u32| starts.iter().copied().find(|&s| s > x).unwrap_or(x);
-            let slots = |x: u32| (next(x) - x) / 8;
+            let next = |x: Rva| starts.iter().copied().find(|&s| s > x).unwrap_or(x);
+            let slots = |x: Rva| (next(x) - x) / 8;
             t.slots = slots(t.lookup).min(slots(t.addresses));
         }
         let names = imports.section_of(names_start)?;

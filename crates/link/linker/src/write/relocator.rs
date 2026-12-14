@@ -1,5 +1,6 @@
 //! A relocation applied, or why it can't be.
 
+use crate::address::Rva;
 use crate::bad_fixup::{BadFixup, type_name};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::index::{FileId, SectionId};
@@ -11,8 +12,8 @@ use turbonop_coff::relocation::{Types, amd64, arm64, i386};
 /// size) and its TLS template's range. The image writer's, and a patch's.
 pub struct Relocator {
     pub base: u64,
-    pub sections: Vec<(u32, u32)>,
-    pub tls: Option<(u32, u32)>,
+    pub sections: Vec<(Rva, u32)>,
+    pub tls: Option<(Rva, Rva)>,
     /// The relocation types the image's objects have (x64's or ARM64's).
     pub types: Types,
     /// Whether the image is always at `base` (`/FIXED`).
@@ -127,7 +128,7 @@ impl Relocator {
         at: usize,
         kind: u16,
         target: Target,
-        rva: u32,
+        rva: Rva,
     ) -> Result<(), BadFixup> {
         if self.types == Types::Arm64 {
             return self.relocate_arm64(out, at, kind, target, rva);
@@ -234,7 +235,7 @@ impl Relocator {
         at: usize,
         kind: u16,
         target: Target,
-        rva: u32,
+        rva: Rva,
     ) -> Result<(), BadFixup> {
         let place = rva.wrapping_add(crate::n32(at));
         let size = match kind {
@@ -374,14 +375,14 @@ impl Relocator {
     pub fn section_relative(&self, s: Target) -> u64 {
         match s {
             Target::Rva(r) if self.tls.is_some_and(|(lo, hi)| r >= lo && r < hi) => {
-                u64::from(r - self.tls.map_or(0, |t| t.0))
+                u64::from(r - self.tls.map_or(Rva::ZERO, |t| t.0))
             }
             Target::Rva(r) => {
                 let n = self.section_number(r);
                 let start = n
                     .checked_sub(1)
                     .and_then(|i| self.sections.get(i as usize))
-                    .map_or(0, |&(start, _)| start);
+                    .map_or(Rva::ZERO, |&(start, _)| start);
                 u64::from(r - start)
             }
             Target::Absolute(v) => v,
@@ -391,7 +392,7 @@ impl Relocator {
 
     /// The number (from 1) of the section `rva` is in, or past whose end it
     /// is (a label after the last of its data); 0 in the headers.
-    pub fn section_number(&self, rva: u32) -> u16 {
+    pub fn section_number(&self, rva: Rva) -> u16 {
         // (The sections are in the order of their addresses.)
         self.sections
             .iter()
@@ -416,7 +417,7 @@ mod tests {
             fixed,
             large_addresses,
         };
-        let data = Target::Rva(0x3000);
+        let data = Target::Rva(Rva::new(0x3000));
         let absolute = Target::Absolute(0x1234);
         let refused = |r: &Relocator, kinds: &[u16], target, why| {
             for &kind in kinds {

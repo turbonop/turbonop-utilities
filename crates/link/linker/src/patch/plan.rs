@@ -10,6 +10,7 @@ use super::objects::{ChangedObject, read_object};
 use super::patcher::{Patcher, span_to_next};
 use super::place::Placing;
 use super::{Declined, Laps, Write};
+use crate::address::Rva;
 use crate::identity::{Id, stable_id};
 use crate::incremental::{Place, SectionState, is_initializer_piece, section_identities};
 use crate::index::{List, SectionId, SymbolId};
@@ -45,7 +46,7 @@ pub(super) fn plan<'a>(
     let mut relocations = BaseRelocations::read(&last.state.sections, image)?;
     // (An import library or export object no longer there: a full link's to
     // write.)
-    if head.exports.0 != 0 && !export_files_there(last) {
+    if head.exports.0 != Rva::ZERO && !export_files_there(last) {
         return Err("the import library or export object isn't there".into());
     }
     let placing = Placing::all(last, found, patcher, &head, image)?;
@@ -90,7 +91,7 @@ pub(super) fn plan<'a>(
     // `.pdata`: the table is written again, without gaps.
     let table = last.state.sections.iter().find(|x| x.name == b".pdata");
     let in_table =
-        |rva: u32| table.is_some_and(|x| rva >= x.rva && rva < x.rva.saturating_add(x.raw_size));
+        |rva: Rva| table.is_some_and(|x| rva >= x.rva && rva < x.rva.saturating_add(x.raw_size));
     for (_, place) in &patcher.removed {
         if !in_table(place.rva) && !reused.contains(&place.rva) {
             relocations.gone((place.rva, place.rva + place.size));
@@ -221,7 +222,7 @@ fn sites(
     sec: &Section,
     place: Place,
     patcher: &Patcher<'_>,
-) -> Result<Vec<(u32, u16)>, Declined> {
+) -> Result<Vec<(Rva, u16)>, Declined> {
     let object = &changed.object;
     let discardable = sec.characteristics & scn::MEM_DISCARDABLE != 0;
     let relocated = !patcher.is_discardable(place.rva);
@@ -394,7 +395,7 @@ fn function_table(
     table: &SectionState,
     patcher: &Patcher<'_>,
     entries: &[[u8; 12]],
-    owned: &[(u32, u32)],
+    owned: &[(Rva, u32)],
     directory: (usize, u32),
 ) -> Result<Vec<Write>, Declined> {
     let grown = patcher.grown.iter().find(|g| g.0 == table.rva);
@@ -411,9 +412,9 @@ fn function_table(
 
 /// The places (RVA and size) whose functions' `.pdata` entries are left out:
 /// the changed objects' code as it was, and what was removed.
-fn owned_code(last: &LastLink<'_>, found: &Found, patcher: &Patcher<'_>) -> Vec<(u32, u32)> {
+fn owned_code(last: &LastLink<'_>, found: &Found, patcher: &Patcher<'_>) -> Vec<(Rva, u32)> {
     let removed = patcher.removed.iter().map(|(_, p)| (p.rva, p.size));
-    let mut owned: Vec<(u32, u32)> = removed.collect();
+    let mut owned: Vec<(Rva, u32)> = removed.collect();
     for ChangedObject { path, object, .. } in &found.objects {
         let ids = section_identities(path, object);
         for (sec, id) in object.sections.iter().zip(&ids) {

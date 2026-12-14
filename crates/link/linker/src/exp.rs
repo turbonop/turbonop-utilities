@@ -17,6 +17,7 @@
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
 //! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
 
+use crate::address::Rva;
 use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};
 use crate::config::Export;
 use crate::exports::Directory;
@@ -59,7 +60,7 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
 
     // .edata: the directory, at 0, with no addresses yet.
     let mut edata = vec![0u8; dir.size as usize];
-    dir.write(&mut edata, 0, x.dll_name, u32::MAX, |_| 0);
+    dir.write(&mut edata, Rva::ZERO, x.dll_name, u32::MAX, |_| Rva::ZERO);
     // The addresses the relocations fill are 0 in the object.
     let functions_at = 40u32;
     let names_at = functions_at + dir.functions * 4;

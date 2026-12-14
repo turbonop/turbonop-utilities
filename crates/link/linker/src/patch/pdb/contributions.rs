@@ -3,6 +3,7 @@
 
 use super::LastPdb;
 use super::modules::FreshModules;
+use crate::address::Rva;
 use crate::patch::Declined;
 use crate::patch::patcher::Patcher;
 use turbonop_hash::Set;
@@ -11,7 +12,7 @@ use turbonop_pdb_write::dbi::Contrib;
 /// What a section of a module gives the image.
 #[derive(Clone, Copy)]
 pub(super) struct Contributed {
-    pub rva: u32,
+    pub rva: Rva,
     pub size: u32,
     pub characteristics: u32,
     pub module: u16,
@@ -22,7 +23,7 @@ pub(super) struct Contributed {
 
 /// The section of `rva`, counted from 1, and its offset there: a grown
 /// section's tail is its own.
-pub(super) fn section_and_offset(patcher: &Patcher<'_>, rva: u32) -> Option<(u16, u32)> {
+pub(super) fn section_and_offset(patcher: &Patcher<'_>, rva: Rva) -> Option<(u16, u32)> {
     let sections = &patcher.last.sections;
     let i = sections.iter().position(|s| {
         let grown = patcher.grown.iter().find(|g| g.0 == s.rva);
@@ -33,10 +34,10 @@ pub(super) fn section_and_offset(patcher: &Patcher<'_>, rva: u32) -> Option<(u16
 }
 
 /// Where `contrib` is.
-fn rva_of(patcher: &Patcher<'_>, contrib: &Contrib) -> u32 {
+fn rva_of(patcher: &Patcher<'_>, contrib: &Contrib) -> Rva {
     let section = usize::from(contrib.section).wrapping_sub(1);
     let section = patcher.last.sections.get(section);
-    section.map_or(0, |s| s.rva) + contrib.offset
+    section.map_or(Rva::ZERO, |s| s.rva) + contrib.offset
 }
 
 /// The contributions now, by section and offset: the last PDB's, with what
@@ -65,7 +66,7 @@ pub(super) fn now(
     let mut contribs: Vec<Contrib> = changed.collect();
     add_import_entries(patcher, &fresh.import_modules, &mut contribs)?;
     if !patcher.removed.is_empty() {
-        let removed: Set<u32> = patcher.removed.iter().map(|(_, place)| place.rva).collect();
+        let removed: Set<Rva> = patcher.removed.iter().map(|(_, place)| place.rva).collect();
         contribs.retain(|c| !(is_fresh(c) && removed.contains(&rva_of(patcher, c))));
     }
     for new in &fresh.new {
@@ -98,7 +99,7 @@ fn add_import_entries(
     let mut added = Vec::new();
     let mut ends = Vec::new();
     for table in &patcher.import_tables {
-        let at = |rva: u32| contribs.iter().position(|c| rva_of(patcher, c) == rva);
+        let at = |rva: Rva| contribs.iter().position(|c| rva_of(patcher, c) == rva);
         let first = at(table.rva).ok_or("an import table without a contribution")?;
         let end = at(table.rva + ENTRY * table.was).ok_or("an import table without an end")?;
         ends.push((end, ENTRY * (table.now - table.was)));

@@ -5,6 +5,7 @@ use super::guard_targets::{GUARD_TARGET_ALIGN, uncrossed};
 use super::room::tail_of;
 use super::section_names::overflow_name;
 use super::{Layout, OutputSection};
+use crate::address::Rva;
 use crate::index::ChunkId;
 use crate::object::scn;
 use turbonop_hash::Map;
@@ -14,10 +15,10 @@ use turbonop_hash::Map;
 #[derive(Clone, Debug, Default)]
 pub struct Pins {
     /// Each pinned chunk's RVA.
-    pub at: Map<ChunkId, u32>,
+    pub at: Map<ChunkId, Rva>,
     /// The last link's sections (but `.reloc`), in order: name,
     /// characteristics, RVA, virtual size, file offset.
-    pub sections: Vec<(Vec<u8>, u32, u32, u32, u32)>,
+    pub sections: Vec<(Vec<u8>, u32, Rva, u32, u32)>,
 }
 
 /// The largest image: 2 GB.
@@ -31,7 +32,7 @@ pub fn align_up(v: u32, a: u32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     /// At this address (relative to the image base).
-    Rva(u32),
+    Rva(Rva),
     /// An absolute value.
     Absolute(u64),
     /// Nowhere (an undefined symbol under `/FORCE:UNRESOLVED`, a section
@@ -91,7 +92,7 @@ impl Layout {
     pub fn pin(&mut self, pins: Pins) -> Result<(), String> {
         // The last link's sections, in order, matched by name (base, then
         // overflow): each section's chunks that stay, and what moves.
-        let in_section = |rva: u32| {
+        let in_section = |rva: Rva| {
             pins.sections
                 .iter()
                 .position(|s| rva >= s.2 && rva < s.2.saturating_add(s.3.max(1)))
@@ -135,7 +136,7 @@ impl Layout {
                     name: name.clone(),
                     characteristics: base.map_or(*chars, |b| b.characteristics),
                     chunks,
-                    rva: 0,
+                    rva: Rva::ZERO,
                     virtual_size: 0,
                     raw_size: 0,
                     file_offset: 0,
@@ -147,7 +148,7 @@ impl Layout {
         for s in &mut sections {
             if s.name != b".pdata" {
                 s.chunks
-                    .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(u32::MAX));
+                    .sort_by_key(|c| pins.at.get(c).copied().unwrap_or(Rva::new(u32::MAX)));
             }
         }
         let first_new = sections.len();
@@ -159,7 +160,7 @@ impl Layout {
                     name: name.to_vec(),
                     characteristics: chars,
                     chunks: vec![c],
-                    rva: 0,
+                    rva: Rva::ZERO,
                     virtual_size: 0,
                     raw_size: 0,
                     file_offset: 0,
@@ -181,7 +182,7 @@ impl Layout {
         let Some(pins) = self.pins.take() else {
             return;
         };
-        let mut rva = align_up(self.headers_size, self.section_align);
+        let mut rva = Rva::new(self.headers_size).align_up(self.section_align);
         let mut file = self.headers_size;
         for (i, s) in self.sections.iter_mut().enumerate() {
             let last = pins.sections.get(i).filter(|p| p.0 == s.name);
@@ -242,13 +243,11 @@ impl Layout {
                 s.file_offset = 0;
             }
             file = file.saturating_add(s.raw_size);
-            rva = align_up(
-                s.rva
-                    .saturating_add(s.virtual_size.saturating_add(room).max(1)),
-                self.section_align,
-            );
+            rva = (s.rva)
+                .saturating_add(s.virtual_size.saturating_add(room).max(1))
+                .align_up(self.section_align);
         }
-        self.image_size = rva;
+        self.image_size = rva.raw();
         self.file_size = file;
         self.pins = Some(pins);
     }
@@ -275,14 +274,14 @@ impl Layout {
             return;
         }
         let address_align = self.address_align();
-        let mut rva = align_up(self.headers_size, address_align);
+        let mut rva = Rva::new(self.headers_size).align_up(address_align);
         let mut file = self.headers_size;
         let (incremental, percent) = (self.header_room > 0, self.tail_room);
         for s in &mut self.sections {
             // (The last given counts.)
             let mut own = self.aligned_sections.iter().rev();
             if let Some((_, align)) = own.find(|(name, _)| *name == s.name) {
-                rva = align_up(rva, *align);
+                rva = rva.align_up(*align);
             }
             s.rva = rva;
             s.file_offset = file;
@@ -395,12 +394,11 @@ impl Layout {
                 s.file_offset = 0;
             }
             file = file.saturating_add(s.raw_size);
-            rva = align_up(
-                rva.saturating_add(at.saturating_add(room).max(1)),
-                address_align,
-            );
+            rva = rva
+                .saturating_add(at.saturating_add(room).max(1))
+                .align_up(address_align);
         }
-        self.image_size = rva;
+        self.image_size = rva.raw();
         self.file_size = file;
     }
 
@@ -410,7 +408,7 @@ impl Layout {
         let pages = section.rva..section.rva + section.virtual_size;
         let mut rest = &self.base_relocations[..];
         while let Some((&[a, b, c, d, e, f, g, h], _)) = rest.split_first_chunk() {
-            if pages.contains(&u32::from_le_bytes([a, b, c, d])) {
+            if pages.contains(&Rva::new(u32::from_le_bytes([a, b, c, d]))) {
                 return true;
             }
             let size = u32::from_le_bytes([e, f, g, h]).max(8) as usize;
@@ -433,13 +431,13 @@ impl Layout {
             align: 4,
             size: u32::try_from(data.len()).unwrap_or(u32::MAX),
             uninitialized: false,
-            rva: 0,
+            rva: Rva::ZERO,
         });
         self.sections.push(OutputSection {
             name: b".reloc".to_vec(),
             characteristics: scn::CNT_INITIALIZED_DATA | scn::MEM_DISCARDABLE | scn::MEM_READ,
             chunks: vec![c],
-            rva: 0,
+            rva: Rva::ZERO,
             virtual_size: 0,
             raw_size: 0,
             file_offset: 0,
@@ -451,14 +449,14 @@ impl Layout {
 
     /// Where a COFF group of `chunks` starts: at its first chunk, the padding
     /// before that included. `None` if it has none.
-    pub(crate) fn group_start(&self, chunks: &[ChunkId]) -> Option<u32> {
+    pub(crate) fn group_start(&self, chunks: &[ChunkId]) -> Option<Rva> {
         let first = chunks.first().and_then(|c| self.group_starts.get(c));
         let lowest = || chunks.iter().map(|&c| self.chunks[c].rva).min();
         first.copied().or_else(lowest)
     }
 
     /// The file offset of `rva` (in a section's initialized data).
-    pub fn file_offset_of(&self, rva: u32) -> Option<u32> {
+    pub fn file_offset_of(&self, rva: Rva) -> Option<u32> {
         let s = self
             .sections
             .iter()

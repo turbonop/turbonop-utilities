@@ -172,7 +172,10 @@ request, each measured:
 2. chunk, output section, DLL (**done 2026-12-14**: chunks, DLLs, and
    delay-loaded DLLs; an output section's number is nowhere but in a loop over
    them, or a PE file's own, from 1, in 16 bits);
-3. address (RVA) and file offset;
+3. address (RVA) and file offset (**done 2026-12-14**: `Rva`, in
+   `address.rs`. An address less another is a size, and two can't be added. A
+   file offset stays a number: with addresses a type of their own, nothing
+   mistakes one for the other);
 4. the type merge's: an object's own index, the merged index, and the
    winner's number. This is the easiest place to mix two up today;
 5. PDB streams, modules, and blocks;

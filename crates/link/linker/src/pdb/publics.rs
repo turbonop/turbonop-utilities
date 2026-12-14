@@ -1,5 +1,6 @@
 //! The publics, and where the globals and publics are, for the next link.
 
+use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::index::{FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Layout};
@@ -203,7 +204,7 @@ pub fn image_publics(
         .iter()
         .find(|c| c.kind == ChunkKind::ImportDirectory)
     {
-        let mut push = |name: Vec<u8>, rva: u32| {
+        let mut push = |name: Vec<u8>, rva: Rva| {
             let (segment, offset) = image.section_offset(rva);
             note_length(None, &name);
             publics.push(Public {

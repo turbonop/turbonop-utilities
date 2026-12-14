@@ -2,6 +2,7 @@
 //! was removed.
 
 use super::publics::{GsiModule, LONG_NAME, Public, is_override};
+use crate::address::Rva;
 
 /// How a relink's publics change from the last PDB's.
 pub enum PublicsChange {
@@ -22,7 +23,7 @@ pub enum PublicsChange {
 /// none were removed.
 pub fn publics_delta(
     headers: &[u8],
-    moved: &turbonop_hash::Map<Vec<u8>, u32>,
+    moved: &turbonop_hash::Map<Vec<u8>, Rva>,
     added: &turbonop_hash::Map<Vec<u8>, u32>,
 ) -> Result<PublicsChange, String> {
     let mut m = Vec::new();
@@ -53,7 +54,7 @@ pub fn publics_delta(
 
 /// The names and what they map to, sorted: a map's own order is another in
 /// each process, and the same link is to write the same PDB.
-fn by_name(names: &turbonop_hash::Map<Vec<u8>, u32>) -> Vec<(&Vec<u8>, &u32)> {
+fn by_name<T: Ord>(names: &turbonop_hash::Map<Vec<u8>, T>) -> Vec<(&Vec<u8>, &T)> {
     let mut sorted: Vec<_> = names.iter().collect();
     sorted.sort_unstable();
     sorted
@@ -61,14 +62,14 @@ fn by_name(names: &turbonop_hash::Map<Vec<u8>, u32>) -> Vec<(&Vec<u8>, &u32)> {
 
 /// The section (1-based) and offset of `rva`, by `headers` (the image's
 /// section headers).
-fn place_in(headers: &[u8], rva: u32) -> Result<(u16, u32), String> {
+fn place_in(headers: &[u8], rva: Rva) -> Result<(u16, u32), String> {
     headers
         .as_chunks::<40>()
         .0
         .iter()
         .enumerate()
         .find_map(|(i, h)| {
-            let at = u32::from_le_bytes(h[12..16].try_into().expect("4"));
+            let at = Rva::from_le_bytes(h[12..16].try_into().expect("4"));
             let size = u32::from_le_bytes(h[8..12].try_into().expect("4"));
             (rva >= at && rva < at + size.max(1)).then(|| (crate::n16(i + 1), rva - at))
         })
@@ -82,25 +83,25 @@ fn place_in(headers: &[u8], rva: u32) -> Result<(u16, u32), String> {
 pub fn publics_moved(
     last: &turbonop_pdb::Pdb<'_>,
     headers: &[u8],
-    moved: &turbonop_hash::Map<Vec<u8>, u32>,
+    moved: &turbonop_hash::Map<Vec<u8>, Rva>,
     added: &turbonop_hash::Map<Vec<u8>, u32>,
     removed: &turbonop_hash::Set<crate::identity::Id>,
 ) -> Result<Vec<Public>, String> {
     use turbonop_codeview::symbols::Symbol;
     let publics = last.publics().map_err(|e| e.to_string())?;
     let records = last.symbol_records();
-    let sections: Vec<(u32, u32)> = headers
+    let sections: Vec<(Rva, u32)> = headers
         .as_chunks::<40>()
         .0
         .iter()
         .map(|h| {
             (
-                u32::from_le_bytes(h[12..16].try_into().expect("4")),
+                Rva::from_le_bytes(h[12..16].try_into().expect("4")),
                 u32::from_le_bytes(h[8..12].try_into().expect("4")),
             )
         })
         .collect();
-    let place_of = |rva: u32| -> Result<(u16, u32), String> {
+    let place_of = |rva: Rva| -> Result<(u16, u32), String> {
         let i = sections
             .iter()
             .position(|&(at, size)| rva >= at && rva < at + size.max(1))

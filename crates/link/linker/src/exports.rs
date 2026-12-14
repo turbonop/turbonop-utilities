@@ -2,6 +2,7 @@
 //! `.def` file's `EXPORTS` ask for; their ordinals; and the export
 //! directory (`.edata`) that lists them.
 
+use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::index::GlobalId;
 use std::fmt::Write as _;
@@ -1017,10 +1018,10 @@ impl Directory {
     pub fn write(
         &self,
         out: &mut [u8],
-        rva: u32,
+        rva: Rva,
         dll_name: &str,
         timestamp: u32,
-        address: impl Fn(usize) -> u32,
+        address: impl Fn(usize) -> Rva,
     ) {
         let functions_at = 40u32;
         let names_at = functions_at + self.functions * 4;
@@ -1029,29 +1030,31 @@ impl Directory {
         let put32 = |out: &mut [u8], at: u32, v: u32| {
             out[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
         };
+        // (Where what is at `place` in the directory is.)
+        let put_address = |out: &mut [u8], at: u32, place: u32| put32(out, at, (rva + place).raw());
         let put_string = |out: &mut [u8], at: u32, s: &str| {
             out[at as usize..at as usize + s.len()].copy_from_slice(s.as_bytes());
         };
         put_string(out, strings_at, dll_name);
         put32(out, 4, timestamp);
-        put32(out, 12, rva + strings_at);
+        put_address(out, 12, strings_at);
         put32(out, 16, u32::from(self.base));
         put32(out, 20, self.functions);
         put32(out, 24, crate::n32(self.names.len()));
         // (No exports at all, no function table; no export by name, no
         // name tables: their addresses 0, as link.exe's.)
         if self.functions > 0 {
-            put32(out, 28, rva + functions_at);
+            put_address(out, 28, functions_at);
         }
         if !self.names.is_empty() {
-            put32(out, 32, rva + names_at);
-            put32(out, 36, rva + ordinals_at);
+            put_address(out, 32, names_at);
+            put_address(out, 36, ordinals_at);
         }
         let (name_at, forwarder_at) = self.strings(dll_name);
         for (k, (name, i)) in self.names.iter().enumerate() {
             let at = name_at[*i].unwrap_or(0);
             put_string(out, at, name);
-            put32(out, names_at + crate::n32(k) * 4, rva + at);
+            put_address(out, names_at + crate::n32(k) * 4, at);
             let ord = self.exports[*i].ordinal.unwrap_or(self.base) - self.base;
             let o = (ordinals_at + crate::n32(k) * 2) as usize;
             out[o..o + 2].copy_from_slice(&ord.to_le_bytes());
@@ -1065,7 +1068,7 @@ impl Directory {
                 }
                 _ => address(i),
             };
-            put32(out, functions_at + slot * 4, target);
+            put32(out, functions_at + slot * 4, target.raw());
         }
     }
 }

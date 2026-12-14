@@ -1,5 +1,6 @@
 //! Why a relocation can't be applied, as link.exe says it.
 
+use crate::address::Rva;
 use crate::diagnostic::Code;
 use crate::layout::Target;
 use turbonop_coff::Machine;
@@ -43,7 +44,7 @@ pub struct Fixup<'a> {
     /// Where in that section it is.
     pub offset: u32,
     /// The address (RVA) it is at.
-    pub rva: u32,
+    pub rva: Rva,
 }
 
 /// A relocation type's name, as link.exe's messages have it.
@@ -75,7 +76,7 @@ impl BadFixup {
         } = *fixup;
         let name = type_name(types, kind);
         let target = match fixup.target {
-            Target::Rva(rva) => rva,
+            Target::Rva(rva) => rva.raw(),
             Target::Absolute(value) => crate::low32(value),
             Target::None => 0,
         };

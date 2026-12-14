@@ -6,6 +6,7 @@
 use super::image::LastImage;
 use super::patcher::Grown;
 use super::{Declined, Write};
+use crate::address::Rva;
 use crate::incremental::SectionState;
 use turbonop_hash::Set;
 
@@ -17,25 +18,25 @@ pub(super) struct BaseRelocations<'a> {
     bytes: Vec<u8>,
     /// Each one's address and type, sorted, to be searched by range: an
     /// object's hundreds of sections each looked a million sites through.
-    sites: Vec<(u32, u16)>,
+    sites: Vec<(Rva, u16)>,
     /// The addresses of those no longer at anything: in what was removed, or
     /// in an initializer table's piece's freed slots.
-    dead: Vec<u32>,
+    dead: Vec<Rva>,
     /// Those of pieces put in their initializer table's room: the room's
     /// entries, skipped until now, made theirs.
-    in_rooms: Vec<(u32, u16)>,
+    in_rooms: Vec<(Rva, u16)>,
     /// The added sections': new entries.
-    added: Vec<(u32, u16)>,
+    added: Vec<(Rva, u16)>,
 }
 
 /// A section a patch writes, as its base relocations are concerned.
 pub(super) struct Written<'a> {
     /// Its addresses' in the image now, sorted: what they had.
-    pub sites: &'a [(u32, u16)],
+    pub sites: &'a [(Rva, u16)],
     /// Where it is now: from its address, to the end of its place.
-    pub place: (u32, u32),
+    pub place: (Rva, Rva),
     /// Where it was, if it moved.
-    pub moved_from: Option<(u32, u32)>,
+    pub moved_from: Option<(Rva, Rva)>,
     /// Whether the patch added it.
     pub added: bool,
     /// Whether it's a piece of an initializer table, and whether it's in its
@@ -75,15 +76,15 @@ impl<'a> BaseRelocations<'a> {
     }
 
     /// The last image's in a range of addresses.
-    fn between(&self, (from, to): (u32, u32)) -> &[(u32, u16)] {
+    fn between(&self, (from, to): (Rva, Rva)) -> &[(Rva, u16)] {
         let start = self.sites.partition_point(|&(at, _)| at < from);
         let end = self.sites.partition_point(|&(at, _)| at < to);
         &self.sites[start..end.max(start)]
     }
 
     /// What was in a range of addresses is gone.
-    pub fn gone(&mut self, range: (u32, u32)) {
-        let sites: Vec<u32> = self.between(range).iter().map(|x| x.0).collect();
+    pub fn gone(&mut self, range: (Rva, Rva)) {
+        let sites: Vec<Rva> = self.between(range).iter().map(|x| x.0).collect();
         self.dead.extend(sites);
     }
 
@@ -120,7 +121,7 @@ impl<'a> BaseRelocations<'a> {
                 return true;
             }
             if let Some(fewer) = before.strip_prefix(sites) {
-                let fewer: Vec<u32> = fewer.iter().map(|x| x.0).collect();
+                let fewer: Vec<Rva> = fewer.iter().map(|x| x.0).collect();
                 self.dead.extend(fewer);
                 return true;
             }
@@ -146,7 +147,7 @@ impl<'a> BaseRelocations<'a> {
         let section = self.section.ok_or("base relocations without a .reloc")?;
         let start = section.file_offset as usize;
         let entry =
-            |at: usize, site: u32, ty: u16| (start + at, entry(site, ty).to_le_bytes().to_vec());
+            |at: usize, site: Rva, ty: u16| (start + at, entry(site, ty).to_le_bytes().to_vec());
         if !self.in_rooms.is_empty() {
             self.in_rooms.sort_unstable();
             let mut free = Vec::new();
@@ -190,7 +191,7 @@ impl<'a> BaseRelocations<'a> {
         // in an initializer table's room, the entry a later patch's piece
         // there makes its pointer's.)
         if !self.dead.is_empty() {
-            let dead: Set<u32> = self.dead.iter().copied().collect();
+            let dead: Set<Rva> = self.dead.iter().copied().collect();
             for_each(&self.bytes, |site, ty, at| {
                 if ty != SKIPPED && dead.contains(&site) {
                     writes.push(entry(at, site, SKIPPED));
@@ -202,15 +203,15 @@ impl<'a> BaseRelocations<'a> {
 }
 
 /// An entry of `.reloc`, for the address `site`.
-fn entry(site: u32, ty: u16) -> u16 {
-    (ty << 12) | (site & 0xFFF) as u16
+fn entry(site: Rva, ty: u16) -> u16 {
+    (ty << 12) | (site.raw() & 0xFFF) as u16
 }
 
 /// Calls `f` with each entry of `reloc` (a `.reloc`'s bytes): the address
 /// it's for, its type, and where it is in `reloc`. In the incremental
 /// layout's initializer tables' room, each pointer has one that's skipped,
 /// for a patch to make the pointer's (see `Layout::initializer_rooms`).
-fn for_each(reloc: &[u8], mut f: impl FnMut(u32, u16, usize)) {
+fn for_each(reloc: &[u8], mut f: impl FnMut(Rva, u16, usize)) {
     const HEADER: usize = 8;
     let u32_at = |at: usize| crate::image_headers::u32_at(reloc, at);
     let mut at = 0;
@@ -224,7 +225,7 @@ fn for_each(reloc: &[u8], mut f: impl FnMut(u32, u16, usize)) {
         for (i, e) in entries.iter().enumerate() {
             let e = u16::from_le_bytes(*e);
             f(
-                page.wrapping_add(u32::from(e & 0xFFF)),
+                Rva::new(page).wrapping_add(u32::from(e & 0xFFF)),
                 e >> 12,
                 at + HEADER + 2 * i,
             );
@@ -239,11 +240,19 @@ mod tests {
 
     const DIR64: u16 = 10;
 
+    fn site(at: u32, ty: u16) -> (Rva, u16) {
+        (Rva::new(at), ty)
+    }
+
+    fn range(from: u32, to: u32) -> (Rva, Rva) {
+        (Rva::new(from), Rva::new(to))
+    }
+
     fn section(size: u32, raw_size: u32) -> SectionState {
         SectionState {
             name: b".reloc".to_vec(),
             characteristics: 0,
-            rva: 0x9000,
+            rva: Rva::new(0x9000),
             virtual_size: size,
             file_offset: 0x400,
             raw_size,
@@ -251,7 +260,7 @@ mod tests {
     }
 
     /// `sites` made a `.reloc` with `raw_size` bytes in the file.
-    fn relocations<'a>(sites: &[(u32, u16)], section: &'a mut SectionState) -> BaseRelocations<'a> {
+    fn relocations<'a>(sites: &[(Rva, u16)], section: &'a mut SectionState) -> BaseRelocations<'a> {
         let bytes = crate::write::base_relocation_blocks(sites);
         section.virtual_size = crate::n32(bytes.len());
         let sites = sites.iter().filter(|s| s.1 != SKIPPED);
@@ -265,7 +274,7 @@ mod tests {
         }
     }
 
-    fn written(sites: &[(u32, u16)], place: (u32, u32)) -> Written<'_> {
+    fn written(sites: &[(Rva, u16)], place: (Rva, Rva)) -> Written<'_> {
         Written {
             sites,
             place,
@@ -278,12 +287,16 @@ mod tests {
 
     #[test]
     fn entries_are_found_where_they_are() {
-        let sites = [(0x1008, DIR64), (0x1010, SKIPPED), (0x2FF8, DIR64)];
+        let sites = [
+            site(0x1008, DIR64),
+            site(0x1010, SKIPPED),
+            site(0x2FF8, DIR64),
+        ];
         let mut found = Vec::new();
         for_each(
             &crate::write::base_relocation_blocks(&sites),
             |site, ty, at| {
-                found.push((site, ty, at));
+                found.push((site.raw(), ty, at));
             },
         );
         // (Each block's an even number of entries.)
@@ -305,10 +318,10 @@ mod tests {
     #[test]
     fn a_section_in_its_place_keeps_its_relocations() {
         let mut s = section(0, 0x200);
-        let mut r = relocations(&[(0x1008, DIR64), (0x1020, DIR64)], &mut s);
-        assert!(r.follow(&written(&[(0x1008, DIR64)], (0x1000, 0x1010))));
-        assert!(!r.follow(&written(&[(0x1000, DIR64)], (0x1000, 0x1010))));
-        assert!(!r.follow(&written(&[], (0x1000, 0x1010))));
+        let mut r = relocations(&[site(0x1008, DIR64), site(0x1020, DIR64)], &mut s);
+        assert!(r.follow(&written(&[site(0x1008, DIR64)], range(0x1000, 0x1010))));
+        assert!(!r.follow(&written(&[site(0x1000, DIR64)], range(0x1000, 0x1010))));
+        assert!(!r.follow(&written(&[], range(0x1000, 0x1010))));
         let (writes, grown) = r.writes((0x180, 0)).unwrap();
         assert!(writes.is_empty() && grown.is_none());
     }
@@ -316,28 +329,28 @@ mod tests {
     #[test]
     fn a_moved_section_with_relocations_declines() {
         let mut s = section(0, 0x200);
-        let mut r = relocations(&[(0x1008, DIR64)], &mut s);
+        let mut r = relocations(&[site(0x1008, DIR64)], &mut s);
         let moved = |from| Written {
             moved_from: Some(from),
-            ..written(&[], (0x1800, 0x1810))
+            ..written(&[], range(0x1800, 0x1810))
         };
-        assert!(!r.follow(&moved((0x1000, 0x1010))));
-        assert!(r.follow(&moved((0x1010, 0x1020))));
+        assert!(!r.follow(&moved(range(0x1000, 0x1010))));
+        assert!(r.follow(&moved(range(0x1010, 0x1020))));
     }
 
     #[test]
     fn an_added_sections_relocations_follow_the_others() {
         let mut s = section(0, 0x200);
-        let mut r = relocations(&[(0x1008, DIR64)], &mut s);
+        let mut r = relocations(&[site(0x1008, DIR64)], &mut s);
         let size = r.section.unwrap().virtual_size;
         assert!(r.follow(&Written {
             added: true,
-            ..written(&[(0x1800, DIR64)], (0x1800, 0x1810))
+            ..written(&[site(0x1800, DIR64)], range(0x1800, 0x1810))
         }));
         let (writes, grown) = r.writes((0x180, size)).unwrap();
-        let blocks = crate::write::base_relocation_blocks(&[(0x1800, DIR64)]);
+        let blocks = crate::write::base_relocation_blocks(&[site(0x1800, DIR64)]);
         let now = size + crate::n32(blocks.len());
-        assert_eq!(grown, Some((0x9000, now)));
+        assert_eq!(grown, Some((Rva::new(0x9000), now)));
         assert_eq!(
             writes,
             [
@@ -350,11 +363,11 @@ mod tests {
     #[test]
     fn relocations_added_past_the_sections_end_decline() {
         let mut s = section(0, 12);
-        let mut r = relocations(&[(0x1008, DIR64)], &mut s);
+        let mut r = relocations(&[site(0x1008, DIR64)], &mut s);
         let size = r.section.unwrap().virtual_size;
         assert!(r.follow(&Written {
             added: true,
-            ..written(&[(0x1800, DIR64)], (0x1800, 0x1810))
+            ..written(&[site(0x1800, DIR64)], range(0x1800, 0x1810))
         }));
         assert!(r.writes((0x180, size)).is_err());
     }
@@ -363,7 +376,11 @@ mod tests {
     /// there; one given up is skipped again.
     #[test]
     fn an_initializers_relocation_is_its_rooms() {
-        let room = [(0x1000, DIR64), (0x1008, DIR64), (0x1010, SKIPPED)];
+        let room = [
+            site(0x1000, DIR64),
+            site(0x1008, DIR64),
+            site(0x1010, SKIPPED),
+        ];
         let piece = |sites, place| Written {
             initializer: true,
             ..written(sites, place)
@@ -371,14 +388,15 @@ mod tests {
         // (Grown into the room.)
         let mut s = section(0, 0x200);
         let mut r = relocations(&room, &mut s);
-        let grown = [(0x1008, DIR64), (0x1010, DIR64)];
-        assert!(r.follow(&piece(&grown, (0x1008, 0x1018))));
+        let grown = [site(0x1008, DIR64), site(0x1010, DIR64)];
+        assert!(r.follow(&piece(&grown, range(0x1008, 0x1018))));
         let (writes, _) = r.writes((0x180, 0)).unwrap();
         assert_eq!(writes, [(0x400 + 12, vec![0x10, 0xA0])]);
         // (Shrunk.)
         let mut s = section(0, 0x200);
         let mut r = relocations(&room, &mut s);
-        assert!(r.follow(&piece(&[(0x1000, DIR64)], (0x1000, 0x1010))));
+        let shrunk = [site(0x1000, DIR64)];
+        assert!(r.follow(&piece(&shrunk, range(0x1000, 0x1010))));
         let (writes, _) = r.writes((0x180, 0)).unwrap();
         assert_eq!(writes, [(0x400 + 10, vec![0x08, 0x00])]);
         // (Where there is no entry for it.)
@@ -386,7 +404,7 @@ mod tests {
         let mut r = relocations(&room, &mut s);
         assert!(r.follow(&Written {
             in_room: true,
-            ..piece(&[(0x1018, DIR64)], (0x1018, 0x1020))
+            ..piece(&[site(0x1018, DIR64)], range(0x1018, 0x1020))
         }));
         assert!(r.writes((0x180, 0)).is_err());
     }

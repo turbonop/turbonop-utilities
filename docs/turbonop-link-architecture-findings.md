@@ -194,15 +194,17 @@ asserted.
 
 ### A6. Platform constants and structures
 
-**Done (2026-12-14), but for what is said below:** the headers, the import and
+**Done (2026-12-14):** the headers, the import and
 delay-load descriptors and the debug directory are written from the format
 crates' structures (`write/headers.rs`), and what reads or patches a finished
 image's headers finds every field through `image_headers.rs`. `link_exe.rs` has
 link.exe's version, its tools' `@comp.id`s, and the CPU a compiler record names.
 Symbol and leaf kinds, section and file characteristics, directory numbers,
 debug entry types, guard flags, the load configuration's fields, `@feat.00`'s
-bits, and the first type index are the format crates' constants. Left: machine
-code (below), and the PDB's own headers in `pdb-write`.
+bits, and the first type index are the format crates' constants. `pdb-write`
+writes the PDB's headers from the structures `turbonop-pdb` reads them with. The
+linker's own code (A13) has each instruction beside its bytes, and a test that
+our disassembler reads them so.
 
 As the plan says, one home for each family. What the audit adds:
 

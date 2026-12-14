@@ -1485,6 +1485,7 @@ dependencies = [
  "ruzstd",
  "sha2",
  "turbonop-archive",
+ "turbonop-arm64",
  "turbonop-c2",
  "turbonop-codeview",
  "turbonop-coff",
@@ -1493,6 +1494,7 @@ dependencies = [
  "turbonop-demangle",
  "turbonop-global-alloc",
  "turbonop-hash",
+ "turbonop-isa",
  "turbonop-linkmap",
  "turbonop-mmap",
  "turbonop-par",
@@ -1500,6 +1502,7 @@ dependencies = [
  "turbonop-pdb-write",
  "turbonop-pe-image",
  "turbonop-process",
+ "turbonop-x86",
 ]
 
 [[package]]

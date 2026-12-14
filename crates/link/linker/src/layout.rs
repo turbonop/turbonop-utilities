@@ -1938,11 +1938,9 @@ pub fn layout(
     // .rdata$zzzdbg.
     let data_ro = scn::CNT_INITIALIZED_DATA | scn::MEM_READ;
     // (In every x64 image, load configuration or not: link.exe writes it
-    // for an object with no CRT and /NODEFAULTLIB too. Not ARM64's. Not
-    // with /EMITVOLATILEMETADATA:NO: the load configuration's pointer
-    // then 0.)
-    // (x86's too.)
-    if config.emit_volatile_metadata && !config.target_machine().is_arm64() {
+    // for an object with no CRT and /NODEFAULTLIB too, and in x86's. Without
+    // it, the load configuration's pointer is 0.)
+    if config.emits_volatile_metadata() {
         add(
             b".rdata$voltmd",
             data_ro,

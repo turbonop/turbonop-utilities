@@ -597,6 +597,23 @@ fn option_numbers_as_link_exe_checks_them() {
     );
 }
 
+/// `/KERNEL` rules `/INCREMENTAL` out before anything else does, and
+/// `/DEBUG` doesn't imply it.
+#[test]
+fn kernel_is_not_incremental() {
+    let fatal = [Diagnostic::Fatal(
+        1295,
+        "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'".to_owned(),
+    )];
+    for options in ["", "/OPT:LBR", "/LTCG"] {
+        let (_, d) = config(&format!("/KERNEL /INCREMENTAL {options}"));
+        assert_eq!(d, fatal, "{options}");
+    }
+    assert!(config("/DEBUG").0.link_exe_incremental());
+    let (c, d) = config("/DEBUG /KERNEL");
+    assert!(d.is_empty() && !c.link_exe_incremental());
+}
+
 /// `/INCREMENTAL` given with an option that rules it out is link.exe's
 /// LNK4075 (/OPT:LBR's, which is LNK1295, aside), naming one (/LTCG, /PROFILE, /FORCE, /OPT:ICF, /OPT:REF,
 /// /ORDER, /RELEASE, in that order); /DEBUG's implied one says nothing.

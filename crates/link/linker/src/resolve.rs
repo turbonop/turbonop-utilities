@@ -709,6 +709,24 @@ pub fn identify(data: &[u8]) -> InputKind {
     }
 }
 
+/// Whether a file may join a `/KERNEL` image without a word: `@feat.00`
+/// doesn't say it was compiled without `/kernel` (an object of no compiler
+/// that knows the option says nothing).
+fn is_for_kernel(kind: &LoadedKind) -> bool {
+    /// `@feat.00`: the compiler knows of `/kernel`...
+    const KNOWS_KERNEL: u32 = 0x8000_0000;
+    /// ...and was given it.
+    const KERNEL: u32 = 0x4000_0000;
+    let feat_00 = match kind {
+        LoadedKind::Object(object) => object.feat_00,
+        LoadedKind::Import(_) => None,
+        LoadedKind::Il { data, .. } => turbonop_coff_object::ltcg::LtcgObject::parse(data)
+            .ok()
+            .and_then(|object| object.feat_00()),
+    };
+    feat_00.is_none_or(|f| f & (KNOWS_KERNEL | KERNEL) != KNOWS_KERNEL)
+}
+
 struct Linker {
     config: Config,
     /// The exports' names, as objects' directives add exports.
@@ -914,6 +932,17 @@ impl Linker {
                 }
                 Some(_) => {}
             }
+        }
+        // (Its /GL objects were checked: not what was generated for them.)
+        if self.config.kernel && name != LTCG_FILE && !is_for_kernel(&kind) {
+            self.errors.push(
+                LinkError::warning(
+                    4257,
+                    "not compiled with /kernel, so the image may not work in kernel mode"
+                        .to_owned(),
+                )
+                .about(&name),
+            );
         }
         let start = std::time::Instant::now();
         if let (Some(w), LoadedKind::Object(o)) = (&self.warm, &kind) {

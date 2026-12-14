@@ -9514,6 +9514,46 @@ fn feat(flags: u32) -> Symbol {
     Symbol("@feat.00", flags, -1, 0, 3)
 }
 
+/// `/KERNEL` as link.exe 14.52 has it: LNK4257 of each object whose
+/// `@feat.00` says it was compiled without `/kernel` (not of one that says
+/// nothing), and no volatile metadata unless `/EMITVOLATILEMETADATA` asks.
+#[test]
+fn a_kernel_image() {
+    let dir = scratch("kernel");
+    let with = |name, flags: &[u32]| {
+        let symbols: Vec<Symbol> = [Symbol(name, 0, 1, 0x20, 2)]
+            .into_iter()
+            .chain(flags.iter().map(|&f| feat(f)))
+            .collect();
+        coff(&[code(&[0xC3], &[], false)], &symbols)
+    };
+    write_all(
+        &dir,
+        &[
+            ("user.obj", with("start", &[0x8001_0090])),
+            ("kernel.obj", with("start", &[0xC001_0090])),
+            ("old.obj", with("start", &[0x1])),
+            ("none.obj", with("start", &[])),
+        ],
+    );
+    let links = |words: &[&str]| {
+        let (codes, image) = started(&dir, words);
+        let groups = coff_groups(&image.expect("links"));
+        let metadata = groups.iter().any(|g| g.2 == ".rdata$voltmd");
+        (codes, metadata)
+    };
+    assert_eq!(links(&["user.obj"]), (vec![], true));
+    assert_eq!(links(&["user.obj", "/KERNEL"]), (vec![4257], false));
+    for quiet in ["kernel.obj", "old.obj", "none.obj"] {
+        assert_eq!(links(&[quiet, "/KERNEL"]), (vec![], false), "{quiet}");
+    }
+    assert_eq!(
+        links(&["kernel.obj", "/EMITVOLATILEMETADATA", "/KERNEL"]),
+        (vec![], true)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An x86 image (its first object's machine, I386) as link.exe 14.52
 /// writes it: PE32 (magic 0x10B, a 0xE0-byte optional header with
 /// `BaseOfData`, the RVA of the section after the code), image base

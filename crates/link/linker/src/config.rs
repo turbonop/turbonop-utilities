@@ -850,9 +850,9 @@ pub struct Config {
     /// `/EXPORTPADMIN`: bytes before each exported function, if given (0:
     /// the machine's default).
     pub export_pad_min: Option<u32>,
-    /// `/EMITVOLATILEMETADATA` (the default; `:NO`): the load
-    /// configuration's volatile metadata, in a 64-bit image.
-    pub emit_volatile_metadata: bool,
+    /// `/EMITVOLATILEMETADATA`, or `:NO`: the load configuration's volatile
+    /// metadata ([`Config::emits_volatile_metadata`]).
+    pub emit_volatile_metadata: Option<bool>,
     /// The debug directory's list of the COFF groups (a POGO entry):
     /// without `/NOCOFFGRPINFO` and `/EMITPOGOPHASEINFO`.
     pub coff_group_info: bool,
@@ -947,7 +947,9 @@ pub struct Config {
     pub ltcg: bool,
     /// `/INCREMENTAL`; turbonop-link links fully, always.
     pub incremental: Option<bool>,
-    /// `/DRIVER` or `/KERNEL`.
+    /// `/KERNEL`: no volatile metadata unless it's asked for, never
+    /// incremental, and LNK4257 for each object not compiled with
+    /// `/kernel`.
     pub kernel: bool,
     /// `/THROWINGNEW`.
     pub throwing_new: bool,
@@ -1069,7 +1071,7 @@ impl Default for Config {
             dependent_load_flag: None,
             function_pad_min: None,
             export_pad_min: None,
-            emit_volatile_metadata: true,
+            emit_volatile_metadata: None,
             coff_group_info: true,
             vc_feature: true,
             managed_image: None,
@@ -1205,11 +1207,21 @@ impl Config {
         self.subsystem.is_some_and(Subsystem::is_before_windows)
     }
 
+    /// Whether the image has volatile metadata: what
+    /// `/EMITVOLATILEMETADATA` says, else x64's without `/KERNEL`, and
+    /// x86's. ARM64's never does.
+    pub fn emits_volatile_metadata(&self) -> bool {
+        let machine = self.target_machine();
+        let by_default = !self.kernel || machine.is_x86();
+        !machine.is_arm64() && self.emit_volatile_metadata.unwrap_or(by_default)
+    }
+
     /// Whether link.exe would link incrementally: `/INCREMENTAL`, or
     /// `/DEBUG`'s default, unless an option rules it out (LNK4075's).
     pub fn link_exe_incremental(&self) -> bool {
         self.incremental.unwrap_or(self.debug != Debug::None)
-            && !(self.ltcg
+            && !(self.kernel
+                || self.ltcg
                 || self.profile
                 || self.force_multiple
                 || self.force_unresolved
@@ -2084,7 +2096,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // first four come before, is its LNK1295. (/DEBUG's implied
     // /INCREMENTAL goes without a word.)
     let mut incremental_lbr = false;
-    if c.incremental == Some(true) {
+    let incremental_kernel = c.kernel && c.incremental == Some(true);
+    if c.incremental == Some(true) && !c.kernel {
         const LBR: &str = "/OPT:LBR";
         let reason = [
             (c.ltcg, "/LTCG"),
@@ -2113,6 +2126,11 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         diags.push(Diagnostic::Fatal(
             1295,
             "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'".to_owned(),
+        ));
+    } else if incremental_kernel {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'".to_owned(),
         ));
     } else if incremental_lbr {
         diags.push(Diagnostic::Fatal(
@@ -2912,7 +2930,6 @@ pub(crate) fn apply(
         }
         "kernel" => {
             c.kernel = true;
-            d.push(Diagnostic::NotYet(arg.to_string()));
         }
         // (Ignored for a native image, but their values checked: LNK1117.)
         "clrthreadattribute" if !one_of(value, &["mta", "sta", "none"]) => bad(d),

@@ -2498,6 +2498,12 @@ same but for the PDB's GUID, age, and name.
   "`/DRIVER`"; the probes are the session's scratch `drv\drv2.py`,
   `sec.py`, `sec2.py`, `rsrc.py`, `ssv.py`, `ssv2.py`, `efi.py`; all
   else in them matches link.exe's bytes):
+  - `/DRIVER` and `/KERNEL` turn function overrides on in link.exe 14.52
+    (no option of its own does: `/FUNCTIONOVERRIDE` is LNK4044): a program
+    with the CRT's `memcpy` gets `overrides.amd64.obj`, a `fothk` section
+    (a page of thunks after the code), `_RDATA` and the override records in
+    the dynamic relocations. turbonop-link keeps `f_$fo$` the image's base.
+    (Nothing in the drivers tried has such names.)
   - `/DRIVER /DEBUG` and `/DRIVER /SECTION:.text,D` differ in the time
     stamp, the checksum and a few header bytes; find which.
   - EFI images (`EFI_APPLICATION`, `EFI_ROM`, `EFI_RUNTIME_DRIVER`,
@@ -2510,7 +2516,6 @@ same but for the PDB's GUID, age, and name.
     as console images but for the versions.
   - `/SUBSYSTEM`'s least versions on x86 and ARM64 (x64's are 5.02 and
     1.0), and `/SUBSYSTEM:WINDOWSCE` (LNK1117 with a version).
-  - `/KERNEL` (not yet).
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
   - When the exports pass ends the link, link.exe leaves the image empty

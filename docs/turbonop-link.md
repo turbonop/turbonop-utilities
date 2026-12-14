@@ -744,6 +744,12 @@ lists every COFF group with its address and size) and by experiment:
     `/ALIGN` gives no LNK4108. A driver isn't
     linked incrementally (LNK4075, as `/RELEASE`).
   - `/NOENTRY` without `/DLL` is LNK1325, driver or not.
+- **`/KERNEL`** (a value is LNK4056): LNK4257 for each object, as it
+  loads, whose `@feat.00` has 0x80000000 without 0x40000000 (a compiler
+  that knows `/kernel`, not given it; a `/GL` object's too); no volatile
+  metadata in an x64 image unless `/EMITVOLATILEMETADATA` is given; never
+  linked incrementally (`/INCREMENTAL` is LNK1295, before any other
+  option's conflict with it but `/FIXED`'s).
 - **The checksum** (CheckSumMappedFile's: 16-bit words summed with their
   carries, then the file's length) is written for `/RELEASE` and for a
   native, EFI or boot application's image, not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:

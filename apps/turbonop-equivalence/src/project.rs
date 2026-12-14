@@ -146,6 +146,8 @@ pub struct Project {
     /// The shared struct's extra fields (its layout, which every unit
     /// reads).
     pub layout: u32,
+    /// Declarations in the shared header nothing uses.
+    declarations: u32,
     next_unit: u32,
 }
 
@@ -171,6 +173,9 @@ pub enum Edit {
     ChangeClass,
     ChangeString,
     ChangeLayout,
+    /// A declaration more in the shared header: every source compiled
+    /// again, to the same code.
+    ChangeHeader,
     AddUnit,
     RemoveUnit,
 }
@@ -194,6 +199,7 @@ impl Edit {
         Edit::ChangeClass,
         Edit::ChangeString,
         Edit::ChangeLayout,
+        Edit::ChangeHeader,
         Edit::AddUnit,
         Edit::RemoveUnit,
         Edit::AddInitializer,
@@ -208,7 +214,7 @@ impl Edit {
             Edit::GrowFunction | Edit::ShrinkFunction => 6,
             Edit::AddFunction | Edit::RemoveFunction => 3,
             Edit::ChangeGlobal | Edit::ChangeString | Edit::ChangeClass => 3,
-            Edit::ChangeLayout | Edit::AddUnit | Edit::RemoveUnit => 1,
+            Edit::ChangeLayout => 1,
             _ => 2,
         }
     }
@@ -235,6 +241,7 @@ impl Edit {
             Edit::ChangeString => "change-string",
             Edit::ChangeLayout => "change-layout",
             Edit::AddUnit => "add-unit",
+            Edit::ChangeHeader => "change-header",
             Edit::RemoveUnit => "remove-unit",
         }
     }
@@ -440,6 +447,7 @@ impl Project {
         let mut p = Project {
             units: Vec::new(),
             layout: r.number(4),
+            declarations: 0,
             next_unit: 0,
         };
         for _ in 0..units.max(1) {
@@ -491,6 +499,10 @@ impl Project {
     pub fn apply(&mut self, e: Edit, r: &mut Random) -> Edit {
         if e == Edit::ChangeLayout {
             self.layout = (self.layout + 1 + r.number(3)) % 6;
+            return e;
+        }
+        if e == Edit::ChangeHeader {
+            self.declarations += 1;
             return e;
         }
         if e == Edit::AddUnit || (e == Edit::RemoveUnit && self.units.len() <= 1) {
@@ -573,7 +585,9 @@ impl Project {
             Edit::ToggleInline => u.inlines ^= 1 << r.below(INLINES.len()),
             Edit::ChangeClass => u.class_variant += 1,
             Edit::ChangeString => u.strings += 1,
-            Edit::ChangeLayout | Edit::AddUnit | Edit::RemoveUnit => unreachable!(),
+            Edit::ChangeLayout | Edit::ChangeHeader | Edit::AddUnit | Edit::RemoveUnit => {
+                unreachable!()
+            }
         }
         e
     }
@@ -594,15 +608,18 @@ impl Project {
         for (_, text) in INLINES {
             h.push_str(text);
         }
-        for u in &self.units {
-            let _ = writeln!(h, "int u{}_anchor(int x);", u.id);
-            for f in &u.functions {
-                let _ = writeln!(h, "int u{}_f{}(int x);", u.id, f.id);
-            }
+        for d in 0..self.declarations {
+            let _ = writeln!(h, "int unused{d}(int x);");
         }
         out.push(("shared.h".to_owned(), h));
         let mut m = String::new();
         m.push_str("#include \"shared.h\"\n\nShared g_shared = {1};\n\n");
+        // (Here and not in the header: a unit added or removed leaves the
+        // others' objects as they were, as a patch that gives a removed
+        // unit's inline functions to another needs.)
+        for u in &self.units {
+            let _ = writeln!(m, "int u{}_anchor(int x);", u.id);
+        }
         m.push_str("int seed(int x) { return x * 7 + g_shared.first; }\n\n");
         m.push_str("int main(int argc, char**) {\n    int r = argc;\n");
         for u in &self.units {
@@ -639,6 +656,22 @@ mod tests {
         let mut p = Project::new(&mut Random::new(1), 3);
         p.put_in_libraries(&mut Random::new(1), 9);
         assert_eq!(p.libraries().iter().map(Vec::len).sum::<usize>(), 3);
+    }
+
+    /// A unit removed changes only main: the others' sources, and the
+    /// header they include, stay as they were.
+    #[test]
+    fn a_unit_removed_leaves_the_others() {
+        let mut r = Random::new(7);
+        let mut p = Project::new(&mut r, 5);
+        let before = p.sources();
+        assert_eq!(p.apply(Edit::RemoveUnit, &mut r), Edit::RemoveUnit);
+        let after = p.sources();
+        assert_eq!(after.len(), before.len() - 1);
+        for (name, text) in &after {
+            let (_, was) = before.iter().find(|(n, _)| n == name).unwrap();
+            assert_eq!(text != was, name == "main.cpp", "{name}");
+        }
     }
 
     #[test]

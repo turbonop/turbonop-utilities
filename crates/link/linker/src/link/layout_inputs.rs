@@ -157,16 +157,11 @@ fn function_order(
             }
             _ => name.to_owned(),
         };
-        let place = r.names.get(name.as_bytes()).and_then(|g| {
-            let mut g = g;
-            for _ in 0..64 {
-                match r.globals[g as usize].def {
-                    resolve::Def::Alias(t) => g = t,
-                    resolve::Def::Section { file, section, .. } => return Some((file, section)),
-                    _ => return None,
-                }
+        let place = (r.names.get(name.as_bytes())).and_then(|g| {
+            match r.globals[r.definition(g) as usize].def {
+                resolve::Def::Section { file, section, .. } => Some((file, section)),
+                _ => None,
             }
-            None
         });
         match place {
             Some(p) if is_comdat(p) => {

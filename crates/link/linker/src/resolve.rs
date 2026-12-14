@@ -447,7 +447,34 @@ pub struct Resolved {
     pub header_hashes: crate::warm::HeaderHashes,
 }
 
+/// The global that defines `g`: `g`, or where its aliases lead. An alias only
+/// if it is one of a cycle, which nothing defines; there are none once the
+/// symbols are resolved ([`Linker::end_alias_cycles`]).
+pub(crate) fn definition(globals: &[Global], g: u32) -> u32 {
+    // (`behind` goes one alias for every two: they meet only in a cycle.)
+    let (mut at, mut behind) = (g, g);
+    loop {
+        for _ in 0..2 {
+            match globals[at as usize].def {
+                Def::Alias(to) => at = to,
+                _ => return at,
+            }
+        }
+        if let Def::Alias(to) = globals[behind as usize].def {
+            behind = to;
+        }
+        if at == behind {
+            return at;
+        }
+    }
+}
+
 impl Resolved {
+    /// The global that defines `g`, its aliases followed.
+    pub fn definition(&self, g: u32) -> u32 {
+        definition(&self.globals, g)
+    }
+
     /// Whether any import was loaded from a library, in the image or not:
     /// any that's delay-loaded, or any that isn't.
     pub fn loads_imports(&self, delayed: bool) -> bool {
@@ -3364,13 +3391,7 @@ pub fn resolve_with(
             continue;
         };
         // (Through aliases, to what defines it.)
-        let mut d = t;
-        for _ in 0..64 {
-            match l.globals[d as usize].def {
-                Def::Alias(next) => d = next,
-                _ => break,
-            }
-        }
+        let d = definition(&l.globals, t);
         if matches!(l.globals[d as usize].def, Def::Undefined | Def::Alias(_)) {
             continue;
         }
@@ -4181,11 +4202,11 @@ fn globals_where(globals: &[Global], is: impl Fn(u32, &Global) -> bool + Sync) -
 
 /// Whether a symbol is undefined, or an alias that ends at one that is
 /// (once no alias leads back to itself).
-fn ends_undefined<'g>(globals: &'g [Global], mut g: &'g Global) -> bool {
-    while let Def::Alias(target) = g.def {
-        g = &globals[target as usize];
+fn ends_undefined(globals: &[Global], g: &Global) -> bool {
+    match g.def {
+        Def::Alias(to) => globals[definition(globals, to) as usize].def == Def::Undefined,
+        def => def == Def::Undefined,
     }
-    g.def == Def::Undefined
 }
 
 /// A symbol as link.exe's messages name it: a C++ (Microsoft-decorated)
@@ -4293,4 +4314,43 @@ pub fn member_ordinals(archive: &turbonop_archive::Archive<'_>) -> Map<u64, u32>
             (m.header_offset, ordinal)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_definition_is_where_aliases_lead() {
+        let globals = |defs: &[Def]| -> Vec<Global> {
+            let of = |&def| Global {
+                name: b"f",
+                def,
+                weak: None,
+                referenced_by: NONE,
+                optional: false,
+                alternate: false,
+                alias_only: false,
+                follows_leader: false,
+            };
+            defs.iter().map(of).collect()
+        };
+        for length in [0, 1, 2, 3, 64, 65, 1000] {
+            let mut defs: Vec<Def> = (1..=length).map(Def::Alias).collect();
+            defs.push(Def::Absolute(1));
+            let globals = globals(&defs);
+            for g in [0, length / 2, length] {
+                assert_eq!(definition(&globals, g), length);
+            }
+        }
+        // (Aliases of each other, and one that leads to them: one of them.)
+        for cycle in 1..6 {
+            let mut defs: Vec<Def> = (0..cycle).map(|g| Def::Alias((g + 1) % cycle)).collect();
+            defs.push(Def::Alias(0));
+            let globals = globals(&defs);
+            for g in 0..=cycle {
+                assert!(definition(&globals, g) < cycle);
+            }
+        }
+    }
 }

@@ -639,12 +639,13 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
         })
     };
     let global = |g: u32, next: &mut Vec<u32>, commons: &mut Vec<u32>| {
-        let mut g = g;
-        for _ in 0..64 {
+        let (mut g, mut helped) = (g, false);
+        loop {
+            g = r.definition(g);
             match r.globals[g as usize].def {
                 // (A locally imported symbol's pointer keeps what it
-                // points to.)
-                Def::Alias(t) | Def::LocalImport(t) => g = t,
+                // points to, whose name is shorter: they end.)
+                Def::LocalImport(t) => g = t,
                 Def::Section { file, section, .. } => {
                     let i = redirect(base[file as usize] + section as usize);
                     if claim(i) {
@@ -658,16 +659,16 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
                 }
                 Def::ImportAddress(f) => {
                     set(&imports[f as usize]);
-                    match helper_of(f) {
-                        Some(h) => g = h,
+                    match helper_of(f).filter(|_| !helped) {
+                        Some(h) => (g, helped) = (h, true),
                         None => return,
                     }
                 }
                 Def::ImportThunk(f) => {
                     set(&imports[f as usize]);
                     set(&thunks[f as usize]);
-                    match helper_of(f) {
-                        Some(h) => g = h,
+                    match helper_of(f).filter(|_| !helped) {
+                        Some(h) => (g, helped) = (h, true),
                         None => return,
                     }
                 }
@@ -4037,23 +4038,18 @@ fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>
                         | SymbolKind::Defined { section, value },
                     ) => chunk_of(f, section).map(|c| (c, value)),
                     Some(SymbolKind::Undefined | SymbolKind::Weak { .. }) => {
-                        let mut g = globals.get(i).copied().unwrap_or(u32::MAX);
-                        let mut found = None;
-                        for _ in 0..64 {
-                            match r.globals.get(g as usize).map(|g| g.def) {
-                                Some(Def::Alias(t)) => g = t,
-                                Some(Def::Section {
-                                    file,
-                                    section,
-                                    value,
-                                }) => {
-                                    found = chunk_of(file as usize, section).map(|c| (c, value));
-                                    break;
-                                }
-                                _ => break,
-                            }
+                        let g = globals
+                            .get(i)
+                            .copied()
+                            .filter(|&g| g != crate::resolve::NONE);
+                        match g.map(|g| r.globals[r.definition(g) as usize].def) {
+                            Some(Def::Section {
+                                file,
+                                section,
+                                value,
+                            }) => chunk_of(file as usize, section).map(|c| (c, value)),
+                            _ => None,
                         }
-                        found
                     }
                     _ => None,
                 };

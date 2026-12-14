@@ -58,6 +58,13 @@ whatever their order; neither a weak external's default nor an `/ALTERNATENAME`
 target may be an anti-dependency's alias (the name stays undefined). A weak
 `main` or `WinMain` counts for the subsystem and the entry point.
 
+An `/ALTERNATENAME` whose target has an alternate name of its own: link.exe
+looks for the second only if something but the first refers to that name, or if
+another round of searching the libraries comes after (for some other name's
+sake); else the first name is unresolved (LNK2019). turbonop-link follows
+alternate names to the end, however many: where link.exe makes an image, it is
+the same.
+
 ## Locally imported symbols
 
 `__imp_x` that nothing defines while `x` is defined is a pointer to `x` the

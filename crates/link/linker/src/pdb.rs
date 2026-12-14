@@ -2449,7 +2449,7 @@ fn image_publics(
     }
     // (An alias is a function if what it names is.)
     let is_function = |g: u32| {
-        let g = image.unaliased(g);
+        let g = r.definition(g);
         functions[g as usize].load(Ordering::Relaxed)
             || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
     };

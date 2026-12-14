@@ -387,19 +387,14 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
         .collect();
     // A global's definition, aliases followed: which object's which public,
     // if it is the IL's.
-    let winner = |mut g: u32| -> Option<(usize, usize)> {
-        for _ in 0..64 {
-            match link.globals.get(g as usize)?.def {
-                Def::Alias(t) => g = t,
-                Def::Section { file, section, .. } => {
-                    let &k = by_place.get(&file)?;
-                    let i = usize::try_from(section).ok()?.checked_sub(1)?;
-                    return opened[k].defs.get(i).map(|&j| (k, j));
-                }
-                _ => return None,
-            }
-        }
-        None
+    let winner = |g: u32| -> Option<(usize, usize)> {
+        let g = crate::resolve::definition(link.globals, g);
+        let Def::Section { file, section, .. } = link.globals[g as usize].def else {
+            return None;
+        };
+        let &k = by_place.get(&file)?;
+        let i = usize::try_from(section).ok()?.checked_sub(1)?;
+        opened[k].defs.get(i).map(|&j| (k, j))
     };
     let global = |name: &[u8]| link.names.get(name);
     let handle = |(k, j): (usize, usize)| opened[k].object.publics[j].handle;
@@ -750,16 +745,11 @@ fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64
     let mut imports = Vec::new();
     for o in opened {
         for p in o.object.publics.iter().filter(|p| p.kind == 1) {
-            let mut g = global(&p.name);
-            for _ in 0..64 {
-                match g.and_then(|g| link.globals.get(g as usize)).map(|g| g.def) {
-                    Some(Def::Alias(t)) => g = Some(t),
-                    Some(Def::ImportThunk(_)) => {
-                        imports.push(p.handle);
-                        break;
-                    }
-                    _ => break,
-                }
+            if let Some(g) = global(&p.name)
+                && let g = crate::resolve::definition(link.globals, g)
+                && matches!(link.globals[g as usize].def, Def::ImportThunk(_))
+            {
+                imports.push(p.handle);
             }
         }
     }

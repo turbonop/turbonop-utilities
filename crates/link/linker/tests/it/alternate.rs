@@ -83,3 +83,49 @@ fn alternate_targets_load_in_the_order_of_the_names_they_stand_for() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A name that a hundred alternate names lead to is found for the code, the
+/// map, and `/ORDER` alike: there is no most. (link.exe finds it where each
+/// name between is referred to, as here by `/INCLUDE`.)
+#[test]
+fn alternate_names_lead_as_far_as_they_go() {
+    let dir = std::env::temp_dir().join(format!("turbonop-link-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3, 0xCC, 0xCC, 0xC3],
+        &[(1, 1)],
+        &[
+            Sym("main", 1, 0, 2),
+            Sym("n0", 0, 0, 2),
+            Sym("n100", 1, 8, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), a).unwrap();
+    let p = |f: &str| dir.join(f).display().to_string();
+    let mut argv = vec![
+        "/ENTRY:main".to_owned(),
+        "/SUBSYSTEM:CONSOLE".to_owned(),
+        "/NODEFAULTLIB".to_owned(),
+        format!("/MAP:{}", p("a.map")),
+        format!("/OUT:{}", p("a.exe")),
+        p("a.obj"),
+    ];
+    for n in 0..100 {
+        argv.push(format!("/ALTERNATENAME:n{n}=n{}", n + 1));
+        argv.push(format!("/INCLUDE:n{n}"));
+    }
+    let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
+    let outcome = turbonop_linker::link::link(config::parse(&words, &mut Vec::new()));
+    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    let map = std::fs::read_to_string(dir.join("a.map")).unwrap();
+    let address = |name: &str| {
+        let line = map
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name));
+        line.map(|l| l.split_whitespace().next().unwrap().to_owned())
+    };
+    assert!(address("n0").is_some());
+    assert_eq!(address("n0"), address("n100"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

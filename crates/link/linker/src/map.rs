@@ -416,13 +416,7 @@ impl Image<'_> {
                     }
                     Def::Alias(_) => {
                         // An alternate name: listed at what it names, as that.
-                        let mut t = g;
-                        for _ in 0..64 {
-                            match r.globals[t as usize].def {
-                                Def::Alias(to) => t = to,
-                                _ => break,
-                            }
-                        }
+                        let t = r.definition(g);
                         if let Def::Section {
                             file,
                             section,

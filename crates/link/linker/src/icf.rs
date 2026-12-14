@@ -438,19 +438,15 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
         };
         match globals.get(k as usize) {
             Some(&g) if g != NONE => {
-                let mut g = g;
-                for _ in 0..64 {
-                    match r.globals[g as usize].def {
-                        Def::Alias(t) => g = t,
-                        Def::Section {
-                            file,
-                            section,
-                            value,
-                        } => return at(file, section, value),
-                        _ => return Target::Global(g),
-                    }
+                let g = r.definition(g);
+                match r.globals[g as usize].def {
+                    Def::Section {
+                        file,
+                        section,
+                        value,
+                    } => at(file, section, value),
+                    _ => Target::Global(g),
                 }
-                Target::Global(g)
             }
             _ => match object.symbols.get(k as usize).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => at(f, section, value),

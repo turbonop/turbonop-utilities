@@ -664,84 +664,71 @@ impl<'a> Image<'a> {
     }
 
     /// Where global `g` is.
-    fn global(&self, mut g: u32) -> Target {
-        for _ in 0..64 {
-            let global = &self.r.globals[g as usize];
-            return match global.def {
-                Def::Alias(t) => {
-                    g = t;
-                    continue;
+    fn global(&self, g: u32) -> Target {
+        let g = self.r.definition(g);
+        match self.r.globals[g as usize].def {
+            Def::Section {
+                file,
+                section,
+                value,
+            } => match self.section_rva(file, section) {
+                Some(s) => Target::Rva(s.wrapping_add(value)),
+                // (In a copy of a COMDAT that isn't the one kept.)
+                None if !self.r.keeps(file, section) => Target::Rva(0),
+                None => Target::None,
+            },
+            Def::Common { .. } => self.l.common_chunks.get(&g).map_or(Target::None, |&c| {
+                Target::Rva(self.l.chunks[c as usize].rva)
+            }),
+            Def::Absolute(v) => Target::Absolute(v),
+            Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
+            Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
+            Def::Synthetic(Synthetic::Instrumented) => Target::Absolute(0x100),
+            Def::Synthetic(Synthetic::SafeSehTable) => self
+                .own_chunk(ChunkKind::SafeSehTable)
+                .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
+            Def::Synthetic(Synthetic::SafeSehCount) => Target::Absolute(
+                self.l
+                    .safe_seh
+                    .as_ref()
+                    .map_or(0, |h| u64::try_from(h.len()).unwrap_or(0)),
+            ),
+            Def::Synthetic(Synthetic::Guard(s)) => match s {
+                crate::resolve::GuardSymbol::Table(i) => self
+                    .own_chunk(ChunkKind::GuardTable(i))
+                    .filter(|c| c.size > 0)
+                    .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
+                crate::resolve::GuardSymbol::Count(i) => {
+                    Target::Absolute(u64::from(self.l.guard.count(i)))
                 }
-                Def::Section {
-                    file,
-                    section,
-                    value,
-                } => match self.section_rva(file, section) {
-                    Some(s) => Target::Rva(s.wrapping_add(value)),
-                    // (In a copy of a COMDAT that isn't the one kept.)
-                    None if !self.r.keeps(file, section) => Target::Rva(0),
-                    None => Target::None,
-                },
-                Def::Common { .. } => self.l.common_chunks.get(&g).map_or(Target::None, |&c| {
-                    Target::Rva(self.l.chunks[c as usize].rva)
-                }),
-                Def::Absolute(v) => Target::Absolute(v),
-                Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
-                Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
-                Def::Synthetic(Synthetic::Instrumented) => Target::Absolute(0x100),
-                Def::Synthetic(Synthetic::SafeSehTable) => self
-                    .own_chunk(ChunkKind::SafeSehTable)
-                    .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
-                Def::Synthetic(Synthetic::SafeSehCount) => Target::Absolute(
-                    self.l
-                        .safe_seh
-                        .as_ref()
-                        .map_or(0, |h| u64::try_from(h.len()).unwrap_or(0)),
-                ),
-                Def::Synthetic(Synthetic::Guard(s)) => match s {
-                    crate::resolve::GuardSymbol::Table(i) => self
-                        .own_chunk(ChunkKind::GuardTable(i))
-                        .filter(|c| c.size > 0)
-                        .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
-                    crate::resolve::GuardSymbol::Count(i) => {
-                        Target::Absolute(u64::from(self.l.guard.count(i)))
-                    }
-                    crate::resolve::GuardSymbol::Flags => {
-                        Target::Absolute(u64::from(crate::guard::flags(self.r, &self.l.guard)))
-                    }
-                },
-                Def::Synthetic(Synthetic::VolatileMetadata) => self
-                    .own_chunk(ChunkKind::VolatileMetadata)
-                    .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
-                Def::ImportAddress(f) => self.import_slot(f).map_or(Target::None, Target::Rva),
-                Def::LocalImport(_) => self.l.local_imports.get(&g).map_or(Target::None, |&c| {
-                    Target::Rva(self.l.chunks[c as usize].rva)
-                }),
-                Def::ImportThunk(f) => self.l.thunk_chunks.get(&f).map_or(Target::None, |&c| {
-                    Target::Rva(self.l.chunks[c as usize].rva)
-                }),
-                // (With /FORCE, as link.exe resolves it: the image base.)
-                Def::Undefined if self.r.config.force_unresolved => Target::Rva(0),
-                Def::Undefined | Def::Dropped => Target::None,
-            };
+                crate::resolve::GuardSymbol::Flags => {
+                    Target::Absolute(u64::from(crate::guard::flags(self.r, &self.l.guard)))
+                }
+            },
+            Def::Synthetic(Synthetic::VolatileMetadata) => self
+                .own_chunk(ChunkKind::VolatileMetadata)
+                .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
+            Def::ImportAddress(f) => self.import_slot(f).map_or(Target::None, Target::Rva),
+            Def::LocalImport(_) => self.l.local_imports.get(&g).map_or(Target::None, |&c| {
+                Target::Rva(self.l.chunks[c as usize].rva)
+            }),
+            Def::ImportThunk(f) => self.l.thunk_chunks.get(&f).map_or(Target::None, |&c| {
+                Target::Rva(self.l.chunks[c as usize].rva)
+            }),
+            // (With /FORCE, as link.exe resolves it: the image base.)
+            Def::Undefined if self.r.config.force_unresolved => Target::Rva(0),
+            // (No alias is left: one of a cycle is undefined.)
+            Def::Undefined | Def::Dropped | Def::Alias(_) => Target::None,
         }
-        Target::None
     }
 
     /// Where global `g` is, and where code and data reach it: its stub's
     /// address, if it has one (for a patch's state).
     pub fn global_place(&self, g: u32) -> (Target, Option<u32>) {
-        let mut d = g;
-        for _ in 0..64 {
-            match self.r.globals[d as usize].def {
-                Def::Alias(t) => d = t,
-                _ => break,
-            }
-        }
         let stub = self
             .l
             .stubs
-            .get(&d)
+            .get(&self.r.definition(g))
             .and_then(|&n| self.stubs.map(|s| s + 5 * n));
         (self.global(g), stub)
     }
@@ -766,13 +753,7 @@ impl<'a> Image<'a> {
             && g != NONE
         {
             // (Through aliases, to the global defined.)
-            let mut g = g;
-            for _ in 0..64 {
-                match self.r.globals[g as usize].def {
-                    Def::Alias(t) => g = t,
-                    _ => break,
-                }
-            }
+            let g = self.r.definition(g);
             if let Some(&n) = self.l.stubs.get(&g)
                 && let Some(stubs) = self.stubs
             {
@@ -962,7 +943,9 @@ impl<'a> Image<'a> {
                                     continue;
                                 }
                                 let function = match globals.get(i as usize) {
-                                    Some(&g) if g != NONE => functions[self.unaliased(g) as usize],
+                                    Some(&g) if g != NONE => {
+                                        functions[self.r.definition(g) as usize]
+                                    }
                                     _ => object.symbols.get(i as usize).is_some_and(|sym| {
                                         turbonop_coff::symbol_type::is_function(sym.ty)
                                     }),
@@ -1016,7 +999,7 @@ impl<'a> Image<'a> {
                 Some((
                     self.l.chunks[c as usize].rva,
                     to,
-                    functions[self.unaliased(t) as usize],
+                    functions[self.r.definition(t) as usize],
                 ))
             })
             .collect();
@@ -1566,18 +1549,6 @@ impl<'a> Image<'a> {
         if self.arm64() { 8 } else { 12 }
     }
 
-    /// Global `g`, through aliases, to the global defined.
-    pub(crate) fn unaliased(&self, g: u32) -> u32 {
-        let mut g = g;
-        for _ in 0..64 {
-            match self.r.globals[g as usize].def {
-                Def::Alias(t) => g = t,
-                _ => break,
-            }
-        }
-        g
-    }
-
     /// The globals that are another's names: that one's, and their own.
     pub(crate) fn aliases(&self) -> Vec<(&'static [u8], &'static [u8])> {
         self.r
@@ -1585,7 +1556,7 @@ impl<'a> Image<'a> {
             .iter()
             .filter_map(|g| match g.def {
                 Def::Alias(t) => {
-                    let target = self.unaliased(t);
+                    let target = self.r.definition(t);
                     Some((self.r.globals[target as usize].name, g.name))
                 }
                 _ => None,

@@ -75,25 +75,19 @@ impl Ends {
 /// The section `_load_config_used` is in: its file, the section, and where
 /// in it. `None` if no object's section has it.
 fn place(r: &Resolved) -> Option<(u32, &Section, u32)> {
-    let mut g = r.names.get(&r.config.symbol(b"_load_config_used")[..])?;
-    // (Through aliases, to what defines it.)
-    for _ in 0..64 {
-        match r.globals[g as usize].def {
-            Def::Alias(next) => g = next,
-            Def::Section {
-                file,
-                section,
-                value,
-            } => {
-                let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
-                    return None;
-                };
-                return Some((file, &object.sections[section as usize], value));
-            }
-            _ => return None,
-        }
-    }
-    None
+    let g = r.names.get(&r.config.symbol(b"_load_config_used")[..])?;
+    let Def::Section {
+        file,
+        section,
+        value,
+    } = r.globals[r.definition(g) as usize].def
+    else {
+        return None;
+    };
+    let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
+        return None;
+    };
+    Some((file, &object.sections[section as usize], value))
 }
 
 /// LNK1329, about the object, if its load configuration can't be one: its

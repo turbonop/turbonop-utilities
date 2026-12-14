@@ -108,27 +108,18 @@ pub fn tables(
     let mut t = Tables::default();
     let mut seen: [turbonop_hash::Set<Place>; 4] = Default::default();
     // Where global `g` is.
-    let global = |mut g: u32| -> Option<Place> {
-        for _ in 0..64 {
-            return match r.globals[g as usize].def {
-                Def::Alias(to) => {
-                    g = to;
-                    continue;
-                }
-                Def::Section {
-                    file,
-                    section,
-                    value,
-                } => {
-                    let c = chunk_of(file, section);
-                    (c != u32::MAX).then_some(Place::Chunk(c, value))
-                }
-                Def::ImportThunk(f) => thunk_of(f).map(|c| Place::Chunk(c, 0)),
-                Def::ImportAddress(f) => Some(Place::Slot(f)),
-                _ => None,
-            };
+    let global = |g: u32| match r.globals[r.definition(g) as usize].def {
+        Def::Section {
+            file,
+            section,
+            value,
+        } => {
+            let c = chunk_of(file, section);
+            (c != u32::MAX).then_some(Place::Chunk(c, value))
         }
-        None
+        Def::ImportThunk(f) => thunk_of(f).map(|c| Place::Chunk(c, 0)),
+        Def::ImportAddress(f) => Some(Place::Slot(f)),
+        _ => None,
     };
     // (Each file's tables' places found on every core, in order; then
     // each place's first kept, in order.)
@@ -292,17 +283,8 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
     // file's symbols read once, however many it exports.
     let mut wanted: turbonop_hash::Map<u32, turbonop_hash::Set<u32>> =
         turbonop_hash::Map::default();
-    let definition = |mut g: u32| {
-        for _ in 0..64 {
-            match r.globals[g as usize].def {
-                Def::Alias(to) => g = to,
-                _ => break,
-            }
-        }
-        g
-    };
     for &g in &exported {
-        let g = definition(g);
+        let g = r.definition(g);
         if let Def::Section { file, .. } = r.globals[g as usize].def {
             wanted.entry(file).or_default().insert(g);
         }
@@ -328,7 +310,7 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
     exported
         .into_iter()
         .filter(|&g| {
-            let g = definition(g);
+            let g = r.definition(g);
             functions.contains(&g) || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
         })
         .collect()
@@ -420,16 +402,6 @@ fn unguarded(
             function[g] = true;
         }
     }
-    // A global, its aliases followed.
-    let target = |mut g: u32| -> u32 {
-        for _ in 0..64 {
-            match r.globals[g as usize].def {
-                Def::Alias(to) => g = to,
-                _ => break,
-            }
-        }
-        g
-    };
     let is_comdat = |file: u32, section: u32| match &r.files[file as usize].kind {
         FileKind::Object { object, .. } => object
             .sections
@@ -467,7 +439,7 @@ fn unguarded(
                 let k = rel.symbol_table_index.get();
                 let place = match globals.get(k as usize) {
                     Some(&g) if g != NONE => {
-                        let g = target(g);
+                        let g = r.definition(g);
                         match r.globals[g as usize].def {
                             _ if !function[g as usize] => None,
                             Def::Section {

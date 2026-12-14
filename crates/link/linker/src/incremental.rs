@@ -2760,19 +2760,13 @@ impl References {
         .flatten()
         .collect();
         objects.sort_unstable_by_key(|o| o.key);
-        // (A global's file, through its aliases: a few at most.)
-        let file_of = |mut g: u32| -> Option<u32> {
-            for _ in 0..16 {
-                match r.globals.get(g as usize)?.def {
-                    Def::Section { file, .. }
-                    | Def::Common { file, .. }
-                    | Def::ImportAddress(file)
-                    | Def::ImportThunk(file) => return Some(file),
-                    Def::Alias(to) => g = to,
-                    _ => return None,
-                }
-            }
-            None
+        // (A global's file, through its aliases.)
+        let file_of = |g: u32| match r.globals[r.definition(g) as usize].def {
+            Def::Section { file, .. }
+            | Def::Common { file, .. }
+            | Def::ImportAddress(file)
+            | Def::ImportThunk(file) => Some(file),
+            _ => None,
         };
         let mut members: Vec<Id> = turbonop_par::map_range(r.globals.len(), 4096, |g| {
             let f = file_of(crate::n32(g))?;

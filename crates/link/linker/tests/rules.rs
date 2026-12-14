@@ -6489,6 +6489,63 @@ fn merges_from_tls_are_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `.rdata` merged into a section link.exe would place in `.rdata` itself:
+/// no cycle where it doesn't place it (`.edata` then takes the exports
+/// too; `.00cfg` with `/GUARD`'s tables and no import loaded), LNK1145
+/// where it does.
+#[test]
+fn read_only_data_merged_into_the_linkers_sections() {
+    let dir = scratch("merges-placed");
+    let object = coff(
+        &[
+            code(&[0xC3], &[], false),
+            Section {
+                name: ".rdata",
+                characteristics: 0x4040_0040,
+                data: vec![1; 8],
+                relocations: Vec::new(),
+                comdat: None,
+            },
+        ],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let link = |more: &[&str]| {
+        let options = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "a.obj",
+        ];
+        run(&dir, &[&options[..], more].concat()).map(|image| {
+            let names = sections(&image).into_iter().map(|s| s.0);
+            names.collect::<Vec<_>>()
+        })
+    };
+    let edata = "/MERGE:.rdata=.edata";
+    for more in [
+        &[edata][..],
+        &[edata, "/EXPORT:main"],
+        &["/MERGE:.rdata=.x", "/MERGE:.x=.edata"],
+    ] {
+        assert_eq!(link(more).expect("links"), [".text", ".edata"], "{more:?}");
+    }
+    let guard_pointers = "/MERGE:.rdata=.00cfg";
+    assert_eq!(
+        link(&[guard_pointers, "/GUARD:CF"]).expect("links"),
+        [".text", ".00cfg"]
+    );
+    for more in [
+        &[guard_pointers][..],
+        &["/MERGE:.rdata=.gfids", "/GUARD:CF"],
+        &["/MERGE:.rdata=.xdata"],
+        &[edata, "/MERGE:.edata=.rdata"],
+    ] {
+        assert!(link(more).is_err(), "{more:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Uninitialized data (.bss) goes where .data goes, after the inputs'
 /// groups, as link.exe lays it out; merged by name (`/MERGE:.bss=.data`),
 /// it is a group as any, by name: before .data's, its zeros in the file.

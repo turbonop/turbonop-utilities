@@ -406,7 +406,18 @@ pub fn plan(r: &Resolved) -> Plan {
         apart.extend(APART_INCREMENTAL);
     }
     let driver = config.driver.is_some();
-    if driver || given_to(&names, &sections, b".edata") != given_to(&names, &sections, b".rdata") {
+    // (Nor with `.rdata` merged into it.)
+    let has_read_only_data = match (
+        names.get(b".rdata".as_slice()),
+        names.get(b".edata".as_slice()),
+    ) {
+        (Some(&data), Some(&exports)) => terminal(&sections, data) == exports,
+        _ => false,
+    };
+    if driver
+        || has_read_only_data
+        || given_to(&names, &sections, b".edata") != given_to(&names, &sections, b".rdata")
+    {
         apart.push(".edata");
     }
     // (The section `.rdata` was merged into, as it is without `/SECTION`;
@@ -420,6 +431,12 @@ pub fn plan(r: &Resolved) -> Plan {
         apart.extend([".idata", ".00cfg"]);
     } else if driver {
         plan.import_directory = Some(b"INIT".to_vec());
+    }
+    // (`.00cfg`, the guard pointers, goes where the imports do: in an image
+    // with `/GUARD`'s tables that loads none, it stays itself.)
+    let guard_pointers_stay = config.guard_tables() && !r.loads_imports(false);
+    if guard_pointers_stay {
+        apart.push(".00cfg");
     }
     // link.exe's own placings, after the command line's merges, each
     // silent and changing no attributes: a section the command line merged
@@ -502,11 +519,7 @@ pub fn plan(r: &Resolved) -> Plan {
         .chain([(".xdata", ".rdata")])
         .filter(|(a, _)| !apart.contains(a))
         .collect();
-    // (`.00cfg`, the guard pointers, goes where the imports do: in an image
-    // with `/GUARD`'s tables that loads none, it stays itself.)
-    if config.guard_tables() && !r.loads_imports(false) {
-        own.retain(|(a, _)| *a != ".00cfg");
-    } else if imports_apart {
+    if imports_apart && !guard_pointers_stay {
         own.push((".00cfg", ".idata"));
     }
     if !bss_apart {

@@ -2421,12 +2421,15 @@ same but for the PDB's GUID, age, and name.
   - Every import of a `/DELAYLOAD` DLL discarded by `/OPT:REF`: link.exe
     keeps its empty `.didat` groups, makes a `.reloc` section, and drops
     the helper; turbonop-link keeps the helper and none of the groups.
-  - `/DELAYLOAD` of two DLLs whose names differ only in case (`foo.dll`,
-    `FOO.dll`): one descriptor in link.exe's, two in turbonop-link's.
+  - On purpose: `/DELAYLOAD` of two DLLs whose names differ only in case
+    (`foo.dll`, `FOO.dll`) is one descriptor in link.exe's, whose name
+    table has only the first one's imports; two, with all of them, in
+    turbonop-link's.
   - `/WHOLEARCHIVE` of an import library nothing refers to: link.exe keeps
-    the DLL's descriptor, with no imports; turbonop-link drops it.
-  - `/MERGE:.rdata=.00cfg` and `/MERGE:.rdata=.edata`, where the image has
-    none of the source's own placing: turbonop-link says LNK1145.
+    the DLL's descriptor, with no imports (so Windows loads it), and no
+    null descriptor's group (`.idata$3`) after it; turbonop-link drops it.
+  - `/MERGE:.rdata=.edata /MERGE:.edata=.foo`: LNK1145 about `.rdata` in
+    link.exe; turbonop-link makes the image.
   - `/GUARD:CF` with `/SECTION:.text,R` (no code to execute): link.exe's
     function table leaves out what isn't in an executable section.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to

@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
+use crate::object::scn;
 
 /// The target machine (`/MACHINE`, or the first object's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +227,13 @@ impl Subsystem {
     }
 }
 
+/// What sections are aligned to in the file by default.
+const FILE_ALIGNMENT: u32 = 0x200;
+/// What an EFI ROM image's are.
+const EFI_ROM_FILE_ALIGNMENT: u32 = 0x10;
+/// What an x86 EFI ROM image's sections are aligned to in memory.
+const EFI_ROM_X86_SECTION_ALIGNMENT: u32 = 0x40;
+
 /// Windows 8's version: the first with ARM64 programs and app containers.
 pub const WINDOWS_8: (u16, u16) = (6, 2);
 
@@ -395,6 +403,10 @@ pub struct SectionAttributes {
     pub set: u32,
     /// Characteristics cleared (`!`).
     pub clear: u32,
+    /// Whether read, write or execute was given, though cleared after: the
+    /// section's access is then what's given alone (`.data,E`: execute
+    /// only; `.data,W!W`: none).
+    pub replaces_access: bool,
     /// `ALIGN=n` after the attributes: where the section may start.
     pub align: Option<SectionAlign>,
     /// A letter link.exe doesn't take: LNK1137 if the image has the
@@ -437,32 +449,43 @@ impl SectionAttributes {
             name: name.to_owned(),
             set: 0,
             clear: 0,
+            replaces_access: false,
             align: None,
             invalid: false,
             not_paged: false,
             given: v.to_owned(),
         };
         if let Some(p) = parts.next() {
+            // (As link.exe 14.52: a `!` is for every letter after it, up to
+            // the next `!`, so `!ES` is neither and `!W!S` is S; and the
+            // last of a letter counts.)
             let mut not = false;
             for c in p.chars() {
                 let bit = match c.to_ascii_uppercase() {
                     '!' => {
-                        not = true;
+                        not = !not;
                         continue;
                     }
-                    'D' => 0x0200_0000, // discardable
-                    'E' => 0x2000_0000, // execute
+                    'D' => scn::MEM_DISCARDABLE,
+                    'E' => scn::MEM_EXECUTE,
                     // (Not paged, `!P`: a `/DRIVER`'s section kept in
-                    // memory, `PAGE...` too. Not cached, `P` and `N`:
-                    // taken, and nothing done, as link.exe 14.52 does.)
-                    'P' if not => {
-                        s.not_paged = true;
+                    // memory, `PAGE...` too.)
+                    'P' => {
+                        s.not_paged = not;
                         0
                     }
-                    'K' | 'P' | 'N' => 0,
-                    'R' => 0x4000_0000, // read
-                    'S' => 0x1000_0000, // shared
-                    'W' => 0x8000_0000, // write
+                    'K' => {
+                        s.set &= !scn::MEM_NOT_CACHED;
+                        if not {
+                            s.set |= scn::MEM_NOT_CACHED;
+                        }
+                        0
+                    }
+                    // (Taken, and nothing done.)
+                    'N' => 0,
+                    'R' => scn::MEM_READ,
+                    'S' => scn::MEM_SHARED,
+                    'W' => scn::MEM_WRITE,
                     // (Another: LNK1137 if the image has the section, said
                     // when its attributes are given it.)
                     _ => {
@@ -472,10 +495,12 @@ impl SectionAttributes {
                 };
                 if not {
                     s.clear |= bit;
+                    s.set &= !bit;
                 } else {
                     s.set |= bit;
+                    s.clear &= !bit;
+                    s.replaces_access |= bit & scn::ACCESS != 0;
                 }
-                not = false;
             }
         }
         if let Some((option, value)) = parts.next().and_then(|p| p.split_once('='))
@@ -1271,6 +1296,57 @@ impl Config {
         self.release
     }
 
+    /// What the image's sections are aligned to in memory: `/ALIGN`'s, or a
+    /// page; an EFI ROM image's 64 bytes on x86, and a page on the others,
+    /// whatever `/ALIGN`.
+    pub fn section_alignment(&self) -> u32 {
+        match (self.subsystem, self.target_machine()) {
+            (Some(Subsystem::EfiRom), Machine::X86) => EFI_ROM_X86_SECTION_ALIGNMENT,
+            (Some(Subsystem::EfiRom), _) => PAGE,
+            _ => self.align.unwrap_or(PAGE),
+        }
+    }
+
+    /// What its sections are aligned to in the file: `/FILEALIGN`'s, or 512
+    /// bytes (an EFI ROM image's 16).
+    pub fn file_alignment(&self) -> u32 {
+        if self.is_mapped_whole() {
+            return self.section_alignment();
+        }
+        self.file_align
+            .unwrap_or(if self.subsystem == Some(Subsystem::EfiRom) {
+                EFI_ROM_FILE_ALIGNMENT
+            } else {
+                FILE_ALIGNMENT
+            })
+    }
+
+    /// Whether the image's file is laid out as memory is, whatever
+    /// `/FILEALIGN`: `/ALIGN`'s sections of less than a page aren't mapped
+    /// one by one (an EFI ROM image's are placed as any other's).
+    pub fn is_mapped_whole(&self) -> bool {
+        self.subsystem != Some(Subsystem::EfiRom) && self.section_alignment() < PAGE
+    }
+
+    /// Whether the image's entry point is called as a DLL's is, with three
+    /// arguments (what x86's LNK4086 is about). link.exe 14.52 takes a boot
+    /// application's to be, unless it's a DLL, and no native, POSIX or EFI
+    /// image's.
+    pub fn is_entered_as_a_dll(&self) -> bool {
+        match self.subsystem {
+            Some(Subsystem::Native | Subsystem::Posix) => false,
+            Some(Subsystem::BootApplication) => !self.dll,
+            Some(s) if s.is_efi() => false,
+            _ => self.dll,
+        }
+    }
+
+    /// Whether Windows loads the image, and so reads its load
+    /// configuration (what LNK4266 is about).
+    pub fn is_for_windows(&self) -> bool {
+        !self.subsystem.is_some_and(Subsystem::is_before_windows)
+    }
+
     /// The image's machine: `/MACHINE`'s, or the first file's (which
     /// resolution sets), else x64.
     pub fn target_machine(&self) -> Machine {
@@ -1289,12 +1365,13 @@ impl Config {
             self.subsystem,
             None | Some(Subsystem::Console | Subsystem::Windows | Subsystem::Native)
         );
-        let least = match self.target_machine() {
+        let least = match self.machine {
             _ if !windows => (1, 0),
             _ if self.app_container => WINDOWS_8,
-            Machine::X86 => (5, 1),
-            Machine::X64 => (5, 2),
-            _ => WINDOWS_8,
+            // (Not known yet: the least of any.)
+            None | Some(Machine::X86) => (5, 1),
+            Some(Machine::X64) => (5, 2),
+            Some(_) => WINDOWS_8,
         };
         // (A driver made for WDM: any.)
         if (major, minor) >= least || self.driver.is_some_and(|d| d.wdm) {
@@ -2169,6 +2246,12 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     }
     if let Some(align) = c.align.filter(|&a| a > PAGE && c.driver.is_some()) {
         diags.push(Diagnostic::Warning(4226, alignment_past_a_page(align)));
+    }
+    if c.align.is_some() && c.subsystem == Some(Subsystem::EfiRom) {
+        diags.push(Diagnostic::Warning(
+            4075,
+            "'/ALIGN' has no effect together with '/SUBSYSTEM:EFI_ROM'".to_owned(),
+        ));
     }
     // (A patch keeps neither an image mapped whole, its file laid out as
     // memory is, nor sections aligned to their own.)

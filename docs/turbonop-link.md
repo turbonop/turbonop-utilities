@@ -429,7 +429,8 @@ lists every COFF group with its address and size) and by experiment:
   in a group that keeps others too: LIBCMTD's `.rdata` starts on 32
   bytes though nothing kept in it wants more than 16.
 - **Commons** go at the end of `.bss`, module by module: the command
-  line's objects in order, then each library's, the last loaded first. Each
+  line's objects, then each library's, the last loaded first in each, and
+  last those of the code generated for `/GL` objects. Each
   is the first object's that declares it, though a later one's is larger,
   and an object's go from its last symbol to its first.
 - **What link.exe adds to `.rdata`:** the volatile metadata

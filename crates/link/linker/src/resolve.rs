@@ -526,6 +526,9 @@ pub struct Resolved {
     pub files: Vec<File>,
     /// The globals.
     pub globals: Vec<Global>,
+    /// The globals that were commons when first defined, in that order
+    /// (some may be defined otherwise since, or be here twice).
+    pub commons: Vec<u32>,
     /// Each name's global.
     pub names: crate::global_names::GlobalNames,
     /// The entry point's global, if there is one.
@@ -729,6 +732,8 @@ fn is_for_kernel(kind: &LoadedKind) -> bool {
 
 struct Linker {
     config: Config,
+    /// [`Resolved::commons`].
+    commons: Vec<u32>,
     /// The exports' names, as objects' directives add exports.
     directives: crate::directives::Directives,
     /// What the command line wants: the `/INCLUDE`s, in order, then the
@@ -1042,6 +1047,11 @@ impl Linker {
                 let merges_before = self.config.merges.len();
                 self.directives
                     .apply(&mut self.config, &object.directives, &mut diags);
+                // (Its `/SUBSYSTEM`'s version too low: LNK4010, the default
+                // assumed, whatever else is wrong.)
+                if let Some(m) = self.config.settle_subsystem_version() {
+                    self.errors.push(LinkError::warning(4010, m));
+                }
                 for merge in &mut self.config.merges[merges_before..] {
                     merge.by = Some(name.clone());
                 }
@@ -1301,7 +1311,8 @@ impl Linker {
             }
             SymbolKind::Common(size) => match global.def {
                 Def::Undefined | Def::Dropped | Def::Synthetic(_) => {
-                    global.def = Def::Common { file: place, size }
+                    global.def = Def::Common { file: place, size };
+                    self.commons.push(g);
                 }
                 // (The first file's still, its place in .bss that file's.)
                 Def::Common { file, size: old } if size > old => {
@@ -3066,6 +3077,7 @@ pub fn resolve_with(
         section_attributes: Map::default(),
         files: Vec::new(),
         globals: Vec::new(),
+        commons: Vec::new(),
         names: crate::global_names::GlobalNames::default(),
         hashes: Vec::new(),
         libraries: Vec::new(),
@@ -3176,6 +3188,11 @@ pub fn resolve_with(
                 m != turbonop_coff::Machine::UNKNOWN && m != turbonop_coff::Machine::ARM64EC
             })
             .and_then(crate::config::Machine::of_coff);
+    }
+    // `/SUBSYSTEM`'s version too low for that machine: LNK4010, the default
+    // assumed, whatever else is wrong.
+    if let Some(m) = l.config.settle_subsystem_version() {
+        l.errors.push(LinkError::warning(4010, m));
     }
     // (Where link.exe refuses an option the machine rules out: once the
     // first object says the machine, before the inputs after it.)
@@ -3812,6 +3829,26 @@ pub fn resolve_with(
             format!("the entry point is exported too: {entry}"),
         ));
     }
+    // An x86 DLL's entry point that isn't `__stdcall` of three arguments
+    // (`_f@12`): LNK4086, about the image, before any unresolved symbol.
+    if l.config.target_machine().is_x86()
+        && l.config.is_entered_as_a_dll()
+        && let Some(g) = entry
+        && !ends_undefined(&l.globals, &l.globals[g as usize])
+    {
+        let name = l.globals[g as usize].name;
+        if !name.ends_with(b"@12") {
+            let mut w = LinkError::warning(
+                4086,
+                format!(
+                    "the entry point '{}' should be __stdcall and take three arguments, as a DLL's does; loading the image may fail",
+                    String::from_utf8_lossy(name)
+                ),
+            );
+            w.source = output.as_ref().map(|p| p.display().to_string());
+            l.errors.push(w);
+        }
+    }
     // An ordinal given twice ends the link as the export table is built,
     // after link.exe's line about the import library (which it doesn't
     // leave): LNK1121 about the .def file if there is one, else the link's.
@@ -4018,6 +4055,7 @@ pub fn resolve_with(
         creating_library_at,
         files: l.files,
         globals: l.globals,
+        commons: l.commons,
         names: l.names,
         entry,
         config: l.config,

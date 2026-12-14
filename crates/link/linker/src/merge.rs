@@ -100,13 +100,12 @@ const PLACED: &[(&str, &str)] = &[
 /// are the section's access, those alone (`.data,E`: execute only); the
 /// others are added.
 pub(crate) fn attributes_given(config: &Config, name: &[u8], characteristics: u32) -> u32 {
-    const ACCESS: u32 = scn::MEM_READ | scn::MEM_WRITE | scn::MEM_EXECUTE;
     let mut now = characteristics;
     for a in config.sections.iter().filter(|a| a.name.as_bytes() == name) {
-        let kept = if a.set & ACCESS == 0 {
-            now
+        let kept = if a.replaces_access {
+            now & !scn::ACCESS
         } else {
-            now & !ACCESS
+            now
         };
         now = (kept | a.set) & !a.clear;
         if a.not_paged {

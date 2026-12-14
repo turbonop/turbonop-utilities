@@ -7,7 +7,7 @@
 use turbonop_coff_object::import_object::ImportObject;
 use turbonop_hash::Map;
 
-use crate::config::{Config, PAGE, SectionAlign};
+use crate::config::{Config, SectionAlign};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -365,6 +365,9 @@ pub struct Layout {
     pub file_size: u32,
     /// Section alignment.
     pub section_align: u32,
+    /// Whether the file is laid out as memory is, its sections aligned to
+    /// less than a page and so not mapped one by one.
+    mapped_whole: bool,
     /// The sections aligned to more (`/SECTION`'s `ALIGN=`).
     pub aligned_sections: Vec<(Vec<u8>, u32)>,
     /// File alignment.
@@ -439,6 +442,14 @@ fn dropped(config: &Config, name: &[u8]) -> bool {
     matches!(name, b".chks64" | b".debug")
         || name.starts_with(b".debug$")
         || (is_guard_table(name) && !guard_tables_left_in(config))
+}
+
+/// The characteristics of `.bss`, which commons go in.
+const COMMON_DATA: u32 = scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE;
+
+/// What a common of `size` bytes is aligned to: its size, up to 32 bytes.
+fn common_alignment(size: u32) -> u32 {
+    size.min(32).next_power_of_two()
 }
 
 /// What is live: input sections, commons, imports, thunks.
@@ -691,8 +702,8 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
         );
     }
     // Commons go at the end of .bss, by the first file that defines each
-    // (link.exe allocates them module by module): the command line's
-    // in order, then each library's, the last loaded first (LIBCMT's
+    // (link.exe allocates them module by module): the command line's, then
+    // each library's, the last loaded first in each (LIBCMT's
     // ucrt_detection.obj's __scrt_ucrt_dll_is_in_use before
     // dyn_tls_dtor.obj's __dyn_tls_dtor_callback before dyn_tls_init.obj's
     // __dyn_tls_init_callback); one file's from its last symbol to its
@@ -706,7 +717,7 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
             return (u32::MAX, 0);
         }
         match r.files[file as usize].library {
-            None => (0, file),
+            None => (0, u32::MAX - file),
             Some(lib) => (lib + 1, u32::MAX - file),
         }
     };
@@ -714,11 +725,8 @@ fn mark(r: &Resolved, graph: &MarkGraph, roots: &[u32], folded: &crate::icf::Fol
     // keeps them.)
     if !gc {
         commons.extend(
-            r.globals
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| matches!(g.def, Def::Common { .. }))
-                .map(|(g, _)| crate::n32(g)),
+            (r.commons.iter().copied())
+                .filter(|&g| matches!(r.globals[g as usize].def, Def::Common { .. })),
         );
     }
     // (Each one's place among its file's symbols.)
@@ -1052,6 +1060,14 @@ pub fn layout(
         for (key, align) in m {
             let a = discarded.entry(key).or_insert(1);
             *a = (*a).max(align);
+        }
+    }
+    // (A common /OPT:REF discarded is one too: .bss still starts at its
+    // alignment.)
+    for &g in &r.commons {
+        if let Def::Common { size, .. } = r.globals[g as usize].def {
+            let a = discarded.entry((b".bss", COMMON_DATA)).or_insert(1);
+            *a = (*a).max(common_alignment(size));
         }
     }
     // The files in order, but the code generated for /GL objects in two
@@ -1525,13 +1541,12 @@ pub fn layout(
     let mut common_chunks = Map::default();
     for &g in &live.commons {
         if let Def::Common { size, .. } = r.globals[g as usize].def {
-            let align = size.next_power_of_two().clamp(1, 32);
             let c = add(
                 b".bss",
-                scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE,
+                COMMON_DATA,
                 Chunk {
                     kind: ChunkKind::Common(g),
-                    align,
+                    align: common_alignment(size),
                     size,
                     uninitialized: true,
                     rva: 0,
@@ -2496,14 +2511,8 @@ pub fn layout(
         }
     }
 
-    // (Sections aligned to less than a page aren't mapped one by one: the
-    // file is laid out as memory is, whatever `/FILEALIGN`.)
-    let section_align = config.align.unwrap_or(PAGE);
-    let file_align = if section_align < PAGE {
-        section_align
-    } else {
-        config.file_align.unwrap_or(0x200)
-    };
+    let section_align = config.section_alignment();
+    let file_align = config.file_alignment();
     // DOS header and stub, PE signature, file header, optional header,
     // section headers (one more for `.reloc`).
     let optional = if config.machine.is_none_or(crate::config::Machine::is_64) {
@@ -2564,6 +2573,7 @@ pub fn layout(
         image_size: 0,
         file_size: 0,
         section_align,
+        mapped_whole: config.is_mapped_whole(),
         aligned_sections: aligned_sections(config, section_align),
         file_align,
         name_offsets,
@@ -3583,13 +3593,21 @@ impl Layout {
         self.pins = Some(pins);
     }
 
+    /// What sections' addresses are multiples of: the larger of their two
+    /// alignments, so `/FILEALIGN:8192` puts them 8192 bytes apart in
+    /// memory too.
+    fn address_align(&self) -> u32 {
+        self.section_align.max(self.file_align)
+    }
+
     /// Gives every section and chunk its address and file offset.
     pub fn assign_addresses(&mut self) {
         if self.pins.is_some() {
             self.assign_pinned();
             return;
         }
-        let mut rva = align_up(self.headers_size, self.section_align);
+        let address_align = self.address_align();
+        let mut rva = align_up(self.headers_size, address_align);
         let mut file = self.headers_size;
         let (incremental, percent) = (self.header_room > 0, self.tail_room);
         for s in &mut self.sections {
@@ -3685,7 +3703,7 @@ impl Layout {
             // (Uninitialized data takes none of the file, but where sections
             // aren't mapped one by one: there, in a section that has any
             // other contents, or had.)
-            if self.section_align < PAGE && s.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+            if self.mapped_whole && s.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
                 init_end = at;
             }
             s.virtual_size = at;
@@ -3709,7 +3727,7 @@ impl Layout {
                 s.file_offset = 0;
             }
             file += s.raw_size;
-            rva = align_up(rva + (at + room).max(1), self.section_align);
+            rva = align_up(rva + (at + room).max(1), address_align);
         }
         self.image_size = rva;
         self.file_size = file;

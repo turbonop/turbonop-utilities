@@ -211,9 +211,31 @@ fn section_attributes() {
     assert_eq!(s.name, ".shared");
     assert_eq!(s.set, 0x4000_0000 | 0x8000_0000 | 0x1000_0000);
     assert_eq!(s.clear, 0);
-    // (Not cached, not paged, `N`: taken, nothing set.)
-    let s = SectionAttributes::parse(".x,!WKPN").unwrap();
-    assert_eq!((s.set, s.clear, s.invalid), (0, 0x8000_0000, false));
+    // (A `!` is for every letter up to the next `!`; the last of a letter
+    // counts; `N` does nothing.)
+    let (read, write, execute) = (0x4000_0000, 0x8000_0000, 0x2000_0000);
+    let (shared, discardable, not_cached) = (0x1000_0000, 0x0200_0000, 0x0400_0000);
+    for (letters, set, clear, replaces_access, not_paged) in [
+        ("!WKPN", not_cached, write, false, true),
+        ("!ES", 0, execute | shared, false, false),
+        ("!W!S", shared, write, false, false),
+        ("!!W", write, 0, true, false),
+        ("!W!W", write, 0, true, false),
+        ("W!W", 0, write, true, false),
+        ("S!R!W", shared | write, read, true, false),
+        ("!D!E", execute, discardable, true, false),
+        ("!K!P", not_cached, 0, false, false),
+        ("!K!K", 0, 0, false, false),
+        ("!P!P", 0, 0, false, false),
+        ("K!P", 0, 0, false, true),
+    ] {
+        let s = SectionAttributes::parse(&format!(".x,{letters}")).unwrap();
+        assert_eq!(
+            (s.set, s.clear, s.replaces_access, s.not_paged, s.invalid),
+            (set, clear, replaces_access, not_paged, false),
+            "{letters}"
+        );
+    }
     // (Another letter, or `ALIGN=` in the letters' place: taken here,
     // LNK1137 if the image has the section.)
     for v in [".x,Q", ".x,ALIGN=16"] {

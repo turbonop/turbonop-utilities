@@ -472,7 +472,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
         return out;
     }
-    // `/SUBSYSTEM`'s version too low: LNK4010, the default assumed.
+    // A directive's `/SUBSYSTEM` version too low: LNK4010, the default
+    // assumed (the command line's was said as the inputs were read).
     if let Some(m) = resolved.config.settle_subsystem_version() {
         out.diagnostics.push(LinkError::warning(4010, m));
     }
@@ -611,42 +612,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             e.source = output_path(&resolved.config).map(|p| p.display().to_string());
             out.diagnostics.push(e);
             return out;
-        }
-    }
-    // An x86 DLL's entry point that isn't `__stdcall` of three arguments
-    // (`_f@12`): LNK4086, about the image, as link.exe warns.
-    if resolved.config.dll
-        && resolved.config.target_machine().is_x86()
-        && let Some(g) = resolved.entry
-    {
-        let name = resolved.globals[g as usize].name;
-        if !name.ends_with(b"@12") {
-            let mut w = LinkError::warning(
-                4086,
-                format!(
-                    "the DLL's entry point '{}' should be __stdcall and take three arguments; loading the DLL may fail",
-                    String::from_utf8_lossy(name)
-                ),
-            );
-            w.source = output_path(&resolved.config).map(|p| p.display().to_string());
-            out.diagnostics.push(w);
-        }
-    }
-    // `/GUARD` without a load configuration: LNK4266, as link.exe
-    // warns (the image is made, its tables unreachable), but of an image
-    // without an entry point.
-    if resolved.config.guard_tables() && resolved.entry.is_some() {
-        let name = resolved.config.symbol(b"_load_config_used");
-        let defined = resolved
-            .names
-            .get(&name[..])
-            .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
-        if !defined {
-            out.diagnostics.push(LinkError::warning(
-                4266,
-                "no _load_config_used is defined, so Windows won't see the effect of /GUARD"
-                    .to_owned(),
-            ));
         }
     }
     let mut all = Vec::new();
@@ -1001,6 +966,23 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             }
         }
     }
+    // `/DEPENDENTLOADFLAG`, or `/GUARD`'s tables (below), with no load
+    // configuration to hold them: LNK4266 (the image is made, its tables
+    // unreachable), but of an image Windows doesn't load.
+    let has_load_config = resolved
+        .names
+        .get(&resolved.config.symbol(b"_load_config_used")[..])
+        .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+    let lacks_load_config = !has_load_config && resolved.config.is_for_windows();
+    let no_load_config = |option: &str| {
+        LinkError::warning(
+            4266,
+            format!("no _load_config_used is defined, so Windows won't see the effect of {option}"),
+        )
+    };
+    if lacks_load_config && resolved.config.dependent_load_flag.is_some_and(|f| f != 0) {
+        out.diagnostics.push(no_load_config("/DEPENDENTLOADFLAG"));
+    }
     // `/SECTION` naming a section the image hasn't: LNK4039. One the
     // image has, given a letter or an alignment link.exe doesn't take:
     // LNK1137, the link ends; aligned to more than a page: LNK4226; SHARED
@@ -1019,7 +1001,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             });
         if let Some(characteristics) = section {
             let align = attributes.align;
-            if attributes.invalid || align.is_some_and(|a| !a.is_valid(layout.section_align)) {
+            // (Against `/ALIGN`'s, though an EFI ROM image's isn't that.)
+            let least = resolved.config.align.unwrap_or(PAGE);
+            if attributes.invalid || align.is_some_and(|a| !a.is_valid(least)) {
                 out.diagnostics.push(LinkError {
                     code: 1137,
                     message: format!("/SECTION doesn't take '{}'", attributes.given),
@@ -1071,6 +1055,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 .to_owned(),
         ));
     }
+    // (Said only if there is a function for the table.)
+    if lacks_load_config && resolved.config.guard_tables() && !layout.guard.functions.is_empty() {
+        out.diagnostics.push(no_load_config("/GUARD"));
+    }
     // A shared, writable section with base relocations (each process would
     // relocate the one copy): LNK4092.
     for section in &layout.sections {
@@ -1086,21 +1074,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 ),
             ));
         }
-    }
-    // `/DEPENDENTLOADFLAG` with no load configuration to hold it:
-    // LNK4266.
-    if resolved.config.dependent_load_flag.is_some_and(|f| f != 0)
-        && !resolved
-            .names
-            .get(&resolved.config.symbol(b"_load_config_used")[..])
-            .is_some_and(|g| resolved.globals[g as usize].def != crate::resolve::Def::Undefined)
-    {
-        out.diagnostics.push(LinkError {
-            code: 4266,
-            message: "no _load_config_used is defined, so Windows won't see the effect of /DEPENDENTLOADFLAG".into(),
-            warning: true,
-            source: None,
-        });
     }
     // `/BASE`'s size: the image larger is link.exe's LNK4013.
     if let Some(max) = resolved.config.base_max

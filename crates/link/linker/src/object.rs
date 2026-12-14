@@ -19,6 +19,9 @@ use crate::args::Arg;
 pub mod scn {
     pub use turbonop_coff::section_characteristics::*;
 
+    /// What a section's memory may be used for.
+    pub const ACCESS: u32 = MEM_READ | MEM_WRITE | MEM_EXECUTE;
+
     /// What an image's section header keeps of a section's characteristics.
     pub const OUTPUT_MASK: u32 = CNT_CODE
         | CNT_INITIALIZED_DATA

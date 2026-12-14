@@ -205,7 +205,19 @@ pub fn tables(
                     continue;
                 }
                 for &k in sec.data(object).as_chunks::<4>().0 {
-                    if let Some(p) = place(u32::from_le_bytes(k)) {
+                    let k = u32::from_le_bytes(k);
+                    // (An import this image defines itself, LNK4217: the
+                    // pointer taken is the function's.)
+                    let local = match globals.get(k as usize) {
+                        Some(&g) if g != NONE => match r.globals[g as usize].def {
+                            Def::LocalImport(to) if which == 1 => global(to),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(p) = local {
+                        out.push((0, p));
+                    } else if let Some(p) = place(k) {
                         out.push((which, p));
                     }
                 }

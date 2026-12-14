@@ -614,6 +614,14 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, Diagn
     Ok(out)
 }
 
+/// Whether the import library would have more objects than it can, three and
+/// one for each export: past 65,535 link.exe fails (LNK1189), even with
+/// /NOIMPLIB, and writes no image.
+pub(crate) fn are_too_many(table: &ExportTable) -> bool {
+    let exports = &table.directory.exports;
+    3 + exports.iter().filter(|e| !e.private).count() > 0xFFFF
+}
+
 /// More exports than there are ordinals, or than an import library has room
 /// for (LNK1189).
 pub(crate) fn too_many() -> Diagnostic {

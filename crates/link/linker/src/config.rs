@@ -543,7 +543,7 @@ pub struct Turbonop {
     /// docs/turbonop-link-incremental.md): the sections link.exe keeps apart
     /// in an incremental image (.idata, .didat, .00cfg, .tls) not merged,
     /// and room after each contribution of code and data. No folding.
-    pub incremental: bool,
+    incremental: bool,
     /// `slack=N`: with `incremental`, the room after each contribution, in
     /// percent of its size (an option to measure, not a decision).
     pub slack: Option<u32>,

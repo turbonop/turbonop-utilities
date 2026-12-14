@@ -1,20 +1,21 @@
-//! A link, from its configuration to the image written.
+//! A link, from its configuration to the image written: its stages in order
+//! ([`link_reporting_all`]), each in a module of its own.
 
+mod checks;
+mod finish;
+mod layout_inputs;
+mod make;
+mod pdb_file;
+mod start;
+
+use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use crate::ilk::{Ilk, kind};
-use std::time::Instant;
-
-use crate::config::{Config, PAGE, SectionAlign};
-use crate::export_files::{export_object_out_differs, write_export_files};
-use crate::object::scn;
+use crate::ilk::Ilk;
 use crate::output_paths::output_path;
-use crate::paths::input_kind;
-use crate::resolve;
-use crate::write::Image;
-use crate::{exports, layout};
+use crate::{exports, layout, resolve};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 /// What a link did.
 #[derive(Debug, Default)]
@@ -66,77 +67,6 @@ pub fn warning_as_error(out: Option<&std::path::Path>) -> Diagnostic {
         "stopped at a warning, since /WX makes warnings errors",
     )
 }
-
-/// `/ORDER:@file`'s order: each named function's section (file, section)
-/// and its place in the file. A line is a name, a `;` starts a comment. A name nothing defines is LNK4037, one
-/// whose section isn't a COMDAT LNK4065, as link.exe warns (and ignores
-/// them).
-fn function_order(
-    r: &resolve::Resolved,
-    file: &std::path::Path,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<turbonop_hash::Map<(u32, u32), u32>, String> {
-    let text =
-        std::fs::read(file).map_err(|e| format!("cannot open file '{}': {e}", file.display()))?;
-    let text = crate::args::decode_text(&text);
-    let mut order = turbonop_hash::Map::default();
-    // (About the order file, as the command line names it.)
-    let mut warn = |code: Code, message| {
-        let warning = Diagnostic::warning(code, message);
-        diagnostics.push(warning.about_as_given(&file.display().to_string()));
-    };
-    let is_comdat = |(file, section): (u32, u32)| match &r.files[file as usize].kind {
-        resolve::FileKind::Object { object, .. } => {
-            object.sections[section as usize].comdat.is_some()
-        }
-        resolve::FileKind::Import { .. } => false,
-    };
-    // (A `;` starts a comment, wherever in its line it is.)
-    let names = text
-        .lines()
-        .map(|l| l.split(';').next().unwrap_or(l).trim())
-        .filter(|l| !l.is_empty());
-    for name in names {
-        // (x86's C names without their underscore; C++'s and fastcall's as
-        // they are.)
-        let name = match r.config.machine {
-            Some(crate::config::Machine::X86) if !name.starts_with(['?', '@']) => {
-                format!("_{name}")
-            }
-            _ => name.to_owned(),
-        };
-        let place = r.names.get(name.as_bytes()).and_then(|g| {
-            let mut g = g;
-            for _ in 0..64 {
-                match r.globals[g as usize].def {
-                    resolve::Def::Alias(t) => g = t,
-                    resolve::Def::Section { file, section, .. } => return Some((file, section)),
-                    _ => return None,
-                }
-            }
-            None
-        });
-        match place {
-            Some(p) if is_comdat(p) => {
-                let n = crate::n32(order.len());
-                order.entry(p).or_insert(n);
-            }
-            Some(_) => warn(
-                Code::ORDERED_NAME_CANNOT_MOVE,
-                format!("'{name}' is listed in the order file, but can't be moved"),
-            ),
-            None => warn(
-                Code::ORDERED_NAME_NOT_FOUND,
-                format!("'{name}' is listed in the order file, but isn't in the link"),
-            ),
-        }
-    }
-    Ok(order)
-}
-
-/// Whether a relink copies its unchanged modules' streams (and globals)
-/// from the last PDB (see `crate::pdb::types`).
-const COPY_MODULES: bool = true;
 
 /// Links. The warnings `/IGNORE` names aren't reported. A repro case
 /// asked for is made, whatever the link's outcome ([`crate::repro`]).
@@ -194,7 +124,10 @@ fn link_checked(
     // (`/IGNORE` and `/WX`: kept to apply after.)
     let options = config.clone();
     let made = files_made(&config, path);
-    let mut out = ended_cleanly(made, |out| link_reporting_all(config, ltcg, out));
+    let mut out = ended_cleanly(made, |out| {
+        // (Why it stopped, if it did, is in `out`.)
+        let _: Stage = link_reporting_all(config, ltcg, out);
+    });
     out.diagnostics.retain(|d| !options.ignores(d));
     // (A warning `/WX` makes an error: LNK1218, no image, and the warning's
     // number the exit code.)
@@ -259,1152 +192,165 @@ pub(crate) fn internal_error() -> Diagnostic {
 /// How many files a link has for it to take a while: a tenth of a second.
 const MANY_FILES: usize = 2000;
 
-/// [`link`], every warning reported (`/IGNORE` not applied).
-fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>, out: &mut Outcome) {
-    // (When the link began: an input written since can't be trusted by its
-    // stamp alone.)
-    let started = std::time::SystemTime::now();
-    // (This link's identity, for its side files.)
-    let link_id = crate::identity::stable_id(&[
-        &started
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-            .to_le_bytes(),
-        &std::process::id().to_le_bytes(),
-    ]);
-    // The `.def` file (named in messages as given): read now (it sets
-    // options), its messages said in the exports pass, first, as link.exe
-    // reads it there: LNK1104 if it can't be read; its own (see
-    // [`exports::parse_def`]), a fatal one ending the link there, after
-    // the objects' own messages.
-    let beside = output_path(&config);
-    let mut def_messages = Vec::new();
-    let def_name = config.def.as_ref().map(|d| d.display().to_string());
-    if let (Some(def), Some(shown)) = (config.def.clone(), &def_name) {
-        match std::fs::read(&def) {
-            Err(_) => def_messages.push(Diagnostic::error(
-                Code::CANNOT_OPEN_FILE,
-                format!("cannot open file '{shown}'"),
-            )),
-            Ok(b) => {
-                let (d, messages) = exports::parse_def(&crate::args::decode_text(&b), shown);
-                if messages.iter().all(|m| !m.is_error()) {
-                    exports::apply_def(&mut config, &d);
-                }
-                def_messages.extend(messages);
-                config.def_file.contents = Some(b);
-            }
+/// What ends a link before its image is written: why is in the outcome's
+/// diagnostics already.
+struct Stopped;
+
+/// What a stage of a link makes, if the link goes on after it.
+type Stage<T = ()> = Result<T, Stopped>;
+
+/// Ends the link if `why` says something.
+fn stop_at(why: Option<Diagnostic>, out: &mut Outcome) -> Stage {
+    match why {
+        Some(why) => {
+            out.diagnostics.push(why);
+            Err(Stopped)
         }
+        None => Ok(()),
     }
-    // (Said in the exports pass: the .def file's, then the command line's
-    // /EXPORTs' own, then theirs given again.)
-    let (def_repeated, options_repeated) = exports::settle(&mut config, def_name.as_deref());
-    def_messages.extend(def_repeated);
-    def_messages.append(&mut config.unsaid.exports);
-    def_messages.extend(options_repeated);
-    config.unsaid.exports = def_messages;
-    let mut phase = Instant::now();
-    let mut lap = |name: &'static str, out: &mut Outcome| {
+}
+
+/// The phases' times.
+struct Laps {
+    /// When the phase now running began.
+    phase: Instant,
+}
+
+impl Laps {
+    /// Ends a phase, `name`.
+    fn lap(&mut self, name: &'static str, out: &mut Outcome) {
         let now = Instant::now();
-        out.times.push((name, now - phase));
-        phase = now;
+        out.times.push((name, now - self.phase));
+        self.phase = now;
+    }
+}
+
+/// [`link`], every warning reported (`/IGNORE` not applied): its stages, in
+/// order.
+fn link_reporting_all(
+    mut config: Config,
+    ltcg: Box<dyn resolve::Ltcg>,
+    out: &mut Outcome,
+) -> Stage {
+    let started = std::time::SystemTime::now();
+    let mut laps = Laps {
+        phase: Instant::now(),
     };
-    // No object to link (none given, or only libraries): link.exe's LNK4001,
-    // and without /MACHINE, LNK4068 (x64, as no object says otherwise; with
-    // resources alone too); the link goes on. (Not where /WHOLEARCHIVE takes
-    // a library's objects.)
-    let takes_whole =
-        (config.whole_archive.iter()).any(|library| library.is_some() || !config.inputs.is_empty());
-    let no_objects = config
-        .inputs
-        .iter()
-        .all(|p| input_kind(p) == crate::paths::InputKind::Library);
-    if no_objects {
-        // (One that can't be opened is all link.exe says.)
-        let directories = resolve::library_directories();
-        let missing =
-            |path: &&String| !resolve::find_input(path, &config.lib_paths, &directories).is_file();
-        if let Some(path) = config.inputs.iter().find(missing) {
-            out.diagnostics.push(Diagnostic::error(
-                Code::CANNOT_OPEN_INPUT,
-                format!("cannot open input file '{path}'"),
-            ));
-            return;
-        }
-        if !takes_whole {
-            out.diagnostics.push(Diagnostic::warning(
-                Code::ONLY_LIBRARIES,
-                "only libraries given, no objects",
-            ));
-        }
-    }
-    if config.machine.is_none()
-        && !takes_whole
-        && config.inputs.iter().all(|p| {
-            matches!(
-                input_kind(p),
-                crate::paths::InputKind::Library | crate::paths::InputKind::Resources
-            )
-        })
-    {
-        out.diagnostics.push(Diagnostic::warning(
-            Code::MACHINE_ASSUMED,
-            "no /MACHINE given, and nothing to tell it from: X64 assumed",
-        ));
-    }
-    // The output's name: `/OUT`'s, the `.def` file's, or the first object's;
-    // the files beside it are named for the object, whatever the `.def` file
-    // says.
-    let path = match (beside, output_path(&config)) {
-        (Some(beside), Some(path)) => {
-            if path.file_stem() != beside.file_stem() {
-                config.found.implib_inferred = config.implib.is_none();
-                for (file, extension) in [
-                    (&mut config.implib, "lib"),
-                    (&mut config.pdb, "pdb"),
-                    (&mut config.ilk, "ilk"),
-                ] {
-                    file.get_or_insert_with(|| beside.with_extension(extension));
-                }
-            }
-            path
-        }
-        _ => {
-            out.diagnostics.push(Diagnostic::error(
-                Code::NO_OUTPUT_NAME,
-                "the output file has no name: give /OUT",
-            ));
-            return;
-        }
-    };
-    config.found.image = Some(path.clone());
-    // (An EXE of no objects has no entry point: LNK1561, as link.exe.)
-    if no_objects && !config.dll && config.entry == crate::config::Entry::Inferred {
-        out.diagnostics.push(Diagnostic::error(
-            Code::NO_ENTRY_POINT,
-            "no entry point: give /ENTRY",
-        ));
-        return;
-    }
+    let path = start::begin(&mut config, out)?;
     if config.incremental_layout() {
         config.count_files();
-    }
-    // (A patch relink, if it can: the changed objects alone linked into the
-    // last image and PDB, in place.)
-    // (Not with `/DEBUGTYPE:PDATA`: a patch doesn't make the PDB's copies
-    // of the function table and unwind information again; nor with
-    // `/PDBINJECT:MAPFILE`, whose map is the whole link's.)
-    if config.incremental_layout()
-        && config.turbonop.patches()
-        && config.debug != crate::config::Debug::None
-        && !config.debug_pdata
-        && !config.pdb_inject_map
-    {
-        let pdb = config
-            .pdb
-            .clone()
-            .unwrap_or_else(|| path.with_extension("pdb"));
-        crate::link_is_long();
-        match crate::patch::relink(&config, &path, &pdb, started) {
-            Ok(p) => {
-                crate::tell(&format!(
-                    "turbonop-link: incremental patch: done, {} objects",
-                    p.changed
-                ));
-                out.diagnostics.extend(p.warnings);
-                out.written = true;
-                lap("patch", out);
-                return;
-            }
-            Err(why) => crate::tell(&format!(
-                "turbonop-link: incremental patch: not done: {why}"
-            )),
+        if patched(&config, &path, started, out) {
+            laps.lap("patch", out);
+            return Ok(());
         }
     }
-    if !crate::base_address::read_file(&mut config, &mut out.diagnostics) {
-        return;
-    }
-    // `/STUB`: an MS-DOS program of at least a DOS header's 64 bytes, "MZ"
-    // first (LNK1132); a header whose relocations start before 0x40 isn't
-    // a full one (LNK4060). Each about the file, as given.
-    if let Some(path) = config.stub.clone() {
-        let shown = path.display().to_string();
-        match std::fs::read(&path) {
-            Err(_) => {
-                out.diagnostics.push(
-                    Diagnostic::error(
-                        Code::CANNOT_OPEN_FILE,
-                        format!("cannot open file '{shown}'"),
-                    )
-                    .about_as_given(&shown),
-                );
-                return;
-            }
-            Ok(b) if b.len() < 0x40 || !b.starts_with(b"MZ") => {
-                out.diagnostics.push(
-                    Diagnostic::error(
-                        Code::BAD_STUB,
-                        format!("not an MS-DOS program that can be the stub: '{shown}'"),
-                    )
-                    .about_as_given(&shown),
-                );
-                return;
-            }
-            Ok(mut b) => {
-                if u16::from_le_bytes([b[0x18], b[0x19]]) < 0x40 {
-                    out.diagnostics.push(
-                        Diagnostic::warning(
-                            Code::SHORT_STUB,
-                            "the stub program's MS-DOS header is shorter than 64 bytes",
-                        )
-                        .about_as_given(&shown),
-                    );
-                }
-                b.resize(b.len().next_multiple_of(8), 0);
-                config.found.stub_image = Some(b);
-            }
-        }
-    }
+    start::read_option_files(&mut config, out)?;
     // /GL objects: their code generated by the compiler's back end, as
     // symbols are resolved (docs/turbonop-link-c2.md).
-    let resolved = resolve::resolve_with(config, Some(ltcg), &mut out.diagnostics);
-    let Some(resolved) = resolved else {
-        return;
-    };
-    lap("resolve", out);
+    let resolved =
+        resolve::resolve_with(config, Some(ltcg), &mut out.diagnostics).ok_or(Stopped)?;
+    let resolved = &resolved;
+    laps.lap("resolve", out);
     if resolved.files.len() >= MANY_FILES {
         crate::link_is_long();
     }
-    // (What the objects' directives gave: the image's name, its base.)
-    let path = output_path(&resolved.config).unwrap_or(path);
-    // (A file of the PDB's name that is something else isn't written over.)
-    let pdb_path = crate::pdb::pdb_path(&resolved, &path);
-    if resolved.config.debug != crate::config::Debug::None
-        && !crate::output::may_write_over(&pdb_path)
-    {
-        out.diagnostics
-            .push(crate::output::cannot_write_pdb(&pdb_path));
-        return;
-    }
-    // `/MERGE`, carried out as link.exe does, with its diagnostics.
-    let merges = crate::merge::plan(&resolved);
-    out.diagnostics.extend(merges.diagnostics.iter().cloned());
-    if merges.fatal {
-        return;
-    }
-    // (A library's member may ask for it, read since it was first checked.)
-    if let Some(e) = crate::hot_patch::refused(&resolved.config) {
-        out.diagnostics.push(e);
-        return;
-    }
-    // The options that say how the image is loaded, and its base, as
-    // link.exe checks them.
-    let mut said = crate::loading::check(&resolved.config, &path);
-    if said.last().is_none_or(|e| !e.is_error()) {
-        said.extend(crate::base_address::check(&resolved.config));
-    }
-    let refused = said.last().is_some_and(Diagnostic::is_error);
-    out.diagnostics.extend(said);
-    if refused {
-        return;
-    }
-    // `/ALIGN` below a section's alignment: link.exe's LNK1164 about the
-    // first such section in the image, by the inputs' order (its number in
-    // its object).
-    {
-        let align = resolved.config.align.unwrap_or(crate::config::PAGE);
-        for file in &resolved.files {
-            let resolve::FileKind::Object { object, .. } = &file.kind else {
-                continue;
-            };
-            if object.largest_alignment <= align {
-                continue;
-            }
-            if let Some((k, s)) = object
-                .sections
-                .iter()
-                .enumerate()
-                .find(|(_, s)| s.is_image(object) && s.alignment() > align)
-            {
-                out.diagnostics.push(
-                    Diagnostic::error(
-                        Code::SECTION_ALIGNMENT_TOO_LARGE,
-                        format!(
-                            "section 0x{:X} is aligned to {}, more than /ALIGN allows",
-                            k + 1,
-                            s.alignment()
-                        ),
-                    )
-                    .about(&file.name),
-                );
-                return;
-            }
-        }
-    }
-    if let Some(e) = crate::load_config::refused(&resolved) {
-        out.diagnostics.push(e);
-        return;
-    }
-    lap("checks before the layout", out);
+    // (What the objects' directives gave: the image's name.)
+    let path = &output_path(&resolved.config).unwrap_or(path);
+    let pdb_path = &crate::pdb::pdb_path(resolved, path);
+    let merges = checks::before_layout(resolved, path, pdb_path, out)?;
+    laps.lap("checks before the layout", out);
     out.times.extend(resolved.times.iter().copied());
     for line in &resolved.log {
         crate::tell(line);
     }
 
-    let mut roots: Vec<u32> = resolved.entry.into_iter().collect();
-    let machine = resolved.config.target_machine();
-    let own = [
-        machine.symbol(b"_load_config_used"),
-        machine.symbol(b"_tls_used"),
-    ];
-    for name in resolved
-        .config
-        .includes
-        .iter()
-        .map(String::as_bytes)
-        .chain(own.iter().map(Vec::as_slice))
-    {
-        if let Some(g) = resolved.names.get(name) {
-            roots.push(g);
-        }
-    }
-    for e in &resolved.config.exports {
-        let name = exports::target(e);
-        if let Some(g) = resolved.names.get(name.as_bytes()) {
-            roots.push(g);
-        }
-    }
-    let export_table = match export_table(
+    let exports = export_table(
         &resolved.config,
         &resolved.names,
         &resolved.globals,
-        &path,
+        path,
         resolved.config.force_unresolved,
-    ) {
-        Ok(t) => t,
-        Err(e) => {
-            out.diagnostics.push(e);
-            return;
-        }
-    };
-    // /SAFESEH (x86): an object not compatible with it, LNK2026 each (in
-    // the order they were loaded), then LNK1281, as link.exe says them.
-    if resolved.config.safe_seh == Some(true) && resolved.config.target_machine().is_x86() {
-        let unsafe_objects: Vec<Diagnostic> = resolved
-            .files
-            .iter()
-            .filter(|f| f.idata.is_none())
-            .filter(|f| match &f.kind {
-                resolve::FileKind::Object { object, .. } => !layout::safe_seh_compatible(object),
-                resolve::FileKind::Import { .. } => false,
-            })
-            .map(|f| {
-                Diagnostic::error(
-                    Code::NO_SAFE_SEH,
-                    "has no list of safe exception handlers, which /SAFESEH needs",
-                )
-                .about(&f.name)
-            })
-            .collect();
-        if !unsafe_objects.is_empty() {
-            out.diagnostics.extend(unsafe_objects);
-            let e = Diagnostic::error(
-                Code::NO_SAFE_SEH_IMAGE,
-                "no image made: /SAFESEH can't be honored",
-            );
-            let about = output_path(&resolved.config).map(|p| p.display().to_string());
-            out.diagnostics.push(e.about_maybe(about));
-            return;
-        }
-    }
-    let mut all = Vec::new();
-    for (source, (name, data)) in resolved.resources.iter().enumerate() {
-        match crate::resources::parse_res(data) {
-            Ok(r) => all.extend(r.into_iter().map(|mut r| {
-                r.source = crate::n32(source);
-                r
-            })),
-            Err(m) => {
-                out.diagnostics.push(Diagnostic::error(
-                    Code::CANNOT_CONVERT_TO_OBJECT,
-                    format!("can't turn this into an object, as it is damaged: {name}: {m}"),
-                ));
-                return;
-            }
-        }
-    }
-    // The manifest: written beside the image, or one of its resources.
-    let mut res_files = resolved.resources.len();
-    let manifest = crate::manifest::make(&resolved.config, &path);
-    if manifest.is_ok() {
-        (out.files).extend(crate::manifest::side_by_side(&resolved.config, &path));
-    }
-    match manifest {
-        Ok(Some(embedded)) => {
-            res_files += 1;
-            all.push(embedded);
-        }
-        Ok(None) => {}
-        Err(e) => {
-            out.diagnostics.push(e);
-            return;
-        }
-    }
-    let resources = if res_files == 0 {
-        None
-    } else {
-        match crate::resources::plan(all) {
-            Ok(mut r) => {
-                r.files_merged = crate::n32(res_files - 1);
-                Some(r)
-            }
-            Err(m) => {
-                out.diagnostics
-                    .push(Diagnostic::error(Code::CANNOT_CONVERT_TO_OBJECT, m));
-                return;
-            }
-        }
-    };
-    let order = match &resolved.config.order {
-        Some(file) => match function_order(&resolved, file, &mut out.diagnostics) {
-            Ok(o) => o,
-            Err(m) => {
-                out.diagnostics
-                    .push(Diagnostic::error(Code::CANNOT_OPEN_FILE, m));
-                return;
-            }
-        },
-        None => turbonop_hash::Map::default(),
-    };
-    let debug = resolved.config.debug != crate::config::Debug::None;
-    // (The `/NATVIS` and `/SOURCELINK` files, for the PDB.)
-    let pdb_sources = if debug {
-        match crate::pdb_sources::read(&resolved.config.pdb_sources) {
-            Ok(read) => read,
-            Err(e) => {
-                out.diagnostics.push(e);
-                return;
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    // (The incremental layout's state: its one file, `<out>.ilk`, mapped.)
-    let state_file = resolved
-        .config
-        .turbonop
-        .incremental
-        .then(|| Arc::new(Ilk::open(&resolved.config.ilk_path(&path))));
-    let state_ref = state_file.as_ref();
-    // (The incremental layout's last GSI state, read while the image is
-    // laid out.)
-    let gsi_ahead = state_file
-        .as_ref()
-        .filter(|_| debug && pdb_path.is_file())
-        .map(|f| {
-            let (p, side) = (pdb_path.clone(), f.side(kind::GSI));
-            std::thread::spawn(move || crate::incremental::load_gsi_beside(&p, &side))
-        });
-    #[allow(
-        clippy::type_complexity,
-        reason = "the identities, and the objects' hashes"
-    )]
-    let mut incremental_ids: Option<(
-        Vec<crate::identity::Id>,
-        Option<crate::incremental::Contents>,
-    )> = None;
-    // The PDB's types begun at once, while the image is laid out (they
-    // need only the inputs); then the image and the PDB, at once.
-    // (The incremental layout's last PDB, if there is one; with the last
-    // link's state, a relink: its types begun once it is pinned, knowing
-    // which modules are copied, and so which objects take no part.)
-    let last_pdb = resolved
-        .config
-        .turbonop
-        .incremental
-        .then_some(pdb_path.as_path())
-        .filter(|p| p.is_file())
-        // (One of another `/PDBPAGESIZE` is written anew.)
-        .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
-    let relink = last_pdb.is_some() && state_file.as_ref().is_some_and(|f| f.has(kind::STATE));
-    let resolved_ref = &resolved;
-    let made = std::thread::scope(|scope| {
-        let mut types = (debug && !relink).then(|| {
-            scope.spawn(move || crate::pdb::types(resolved_ref, last_pdb, &[], state_ref))
-        });
-        let mut layout =
-            layout::layout(&resolved, &roots, export_table, resources, &order, &merges);
-        if debug {
-            layout.set_codeview_name(crate::pdb::image_pdb_name(&resolved, &pdb_path));
-        }
-        if let Some(why) = crate::base_address::impossible(&layout) {
-            return Err(why);
-        }
-        // (The incremental layout: pinned to the last link's, if it can be.)
-        if let Some(f) = state_ref {
-            let prepared =
-                crate::incremental::prepare(&resolved, &mut layout, &f.side(kind::STATE), started);
-            if let Some(m) = &prepared.message {
-                crate::tell(m);
-            }
-            if debug && relink {
-                // (The modules the same as the last link's copied, their
-                // objects left out of the merge. Not for a repro case, which
-                // needs every type server the objects name.)
-                let copied = if COPY_MODULES && resolved_ref.config.found.reads.is_none() {
-                    prepared.unchanged
-                } else {
-                    Vec::new()
-                };
-                types =
-                    Some(scope.spawn(move || {
-                        crate::pdb::types(resolved_ref, last_pdb, &copied, state_ref)
-                    }));
-            }
-            incremental_ids = Some((prepared.ids, prepared.contents));
-        }
-        lap("layout", out);
-        let blocks = Image::new(&resolved, &layout).base_relocations();
-        layout.add_base_relocations(blocks);
-        if let Some(why) = crate::base_address::impossible(&layout) {
-            return Err(why);
-        }
-        lap("base relocations", out);
-        let image = Image::new(&resolved, &layout);
-        // (The incremental layout's state for the next link, encoded at
-        // once with the image and the PDB; written last, once they are.)
-        // (The map's body, made meanwhile: it needs only the layout. Its
-        // header waits for the image, whose /Brepro stamp is its hash.)
-        let wants_map = resolved.config.map.is_some();
-        let (map_body, ((written, ilk), pdb)) = turbonop_par::join(
-            || wants_map.then(|| image.map_body(&path)),
-            || {
-                turbonop_par::join(
-                    || {
-                        turbonop_par::join(
-                            || {
-                                let started = std::time::Instant::now();
-                                let (bytes, problems) = image.write(resolved.entry);
-                                if resolved.config.time_detail {
-                                    crate::tell(&format!(
-                                        "turbonop-link:   image written (in memory): {:.1} ms",
-                                        started.elapsed().as_secs_f64() * 1000.0
-                                    ));
-                                }
-                                let (bytes, held) = if problems.is_empty() {
-                                    hold_image(&resolved, &layout, &path, bytes)
-                                } else {
-                                    (bytes, None)
-                                };
-                                if held.is_some() && resolved.config.time_detail {
-                                    crate::tell(&format!(
-                                        "turbonop-link:   image written (to its temporary): {:.1} ms",
-                                        started.elapsed().as_secs_f64() * 1000.0
-                                    ));
-                                }
-                                (bytes, problems, held)
-                            },
-                            || {
-                                incremental_ids.as_ref().map(|ids| {
-                                    // (Its steps timed, with /TIME+.)
-                                    let timed = |what: &str, at: std::time::Instant| {
-                                        if resolved.config.time_detail {
-                                            crate::tell(&format!(
-                                                "turbonop-link:   incremental, {what}: {:.1} ms",
-                                                at.elapsed().as_secs_f64() * 1000.0
-                                            ));
-                                        }
-                                    };
-                                    // (Two at once: the state, made and encoded; and
-                                    // the symbol table and the references, made and
-                                    // written.)
-                                    turbonop_par::join(
-                                        || {
-                                            let at = std::time::Instant::now();
-                                            let mut state = crate::incremental::state(
-                                                &resolved,
-                                                &layout,
-                                                &ids.0,
-                                                ids.1.clone(),
-                                                started,
-                                            );
-                                            state.link = link_id;
-                                            timed("the state made", at);
-                                            let at = std::time::Instant::now();
-                                            let encoded = crate::incremental::encode(&state);
-                                            timed("the state encoded", at);
-                                            encoded
-                                        },
-                                        || {
-                                            let at = std::time::Instant::now();
-                                            // (Every global's place, for a patch.)
-                                            let places: Vec<(
-                                                &'static [u8],
-                                                crate::incremental::SymbolPlace,
-                                            )> = turbonop_par::map_range(
-                                                resolved.globals.len(),
-                                                4096,
-                                                |g| {
-                                                    let (target, stub) =
-                                                        image.global_place(crate::n32(g));
-                                                    (
-                                                        resolved.globals[g].name,
-                                                        crate::incremental::SymbolPlace {
-                                                            target,
-                                                            stub,
-                                                        },
-                                                    )
-                                                },
-                                            );
-                                            let (relocator, stubs) = image.relocator();
-                                            // (What each object refers to, for a
-                                            // patch whose references change.)
-                                            let refs = crate::incremental::References::of(
-                                                &resolved, link_id,
-                                            );
-                                            timed(
-                                                "the globals' places and the references made",
-                                                at,
-                                            );
-                                            let at = std::time::Instant::now();
-                                            // (Written now, while the PDB is made:
-                                            // into the `.ilk`'s fresh pages, committed
-                                            // with the rest at the end; until then
-                                            // the last link's are read. The two at
-                                            // once.)
-                                            let saved = state_ref.map_or(Ok(()), |f| {
-                                                let (syms, refs) =
-                                                    turbonop_par::join(
-                                                        || {
-                                                            crate::incremental::save_syms(
-                                                    &f.side(kind::SYMBOLS),
-                                                    link_id,
-                                                    relocator.base,
-                                                    relocator.tls,
-                                                    stubs,
-                                                    &places,
-                                                )
-                                                .and_then(|()| {
-                                                    f.side(kind::ALIASES).write(&[])?;
-                                                    crate::incremental::add_aliases(
-                                                        &f.side(kind::ALIASES),
-                                                        &image.aliases(),
-                                                    )
-                                                })
-                                                .map_err(|e| {
-                                                    format!("turbonop-link: the symbol table: {e}")
-                                                })
-                                                        },
-                                                        || {
-                                                            crate::incremental::save_references(
-                                                    &f.side(kind::REFERENCES),
-                                                    &refs,
-                                                )
-                                                .map_err(|e| {
-                                                    format!("turbonop-link: the references: {e}")
-                                                })
-                                                        },
-                                                    );
-                                                syms.and(refs)
-                                            });
-                                            timed("the symbol table and references saved", at);
-                                            saved
-                                        },
-                                    )
-                                })
-                            },
-                        )
-                    },
-                    || {
-                        types.map(|t| {
-                            let waited = std::time::Instant::now();
-                            let mut work =
-                                t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                            work.sources = pdb_sources;
-                            if resolved.config.time_detail {
-                                crate::tell(&format!(
-                                    "pdb: waited for the types: {:.1} ms",
-                                    waited.elapsed().as_secs_f64() * 1000.0
-                                ));
-                            }
-                            let ahead = gsi_ahead.and_then(|h| h.join().ok()).flatten();
-                            crate::pdb::build(
-                                &resolved, &layout, &image, &pdb_path, work, ahead, state_ref,
-                            )
-                        })
-                    },
-                )
-            },
-        );
-        drop(image);
-        Ok((layout, written, pdb, ilk, map_body))
-    });
-    let (layout, (bytes, problems, held), pdb, ilk, map_body) = match made {
-        Ok(made) => made,
-        Err(why) => {
-            out.diagnostics.push(why);
-            return;
-        }
-    };
-    if let Some(e) = crate::base_address::check_extent(&resolved.config, layout.image_size) {
-        out.diagnostics.push(e);
-        return;
-    }
-    let many_sections = crate::base_address::many_sections(layout.sections.len());
-    out.diagnostics
-        .extend(many_sections.map(|d| d.about(&path.to_string_lossy())));
-    // A .CRT section in the image (not merged into .rdata, as the CRT's
-    // directives merge it): LNK4210, about each object in it, in the
-    // order of its contributions (its groups by name), as link.exe's.
-    if let Some(crt) = layout.sections.iter().find(|s| s.name == b".CRT") {
-        let mut said: Vec<u32> = Vec::new();
-        for &c in &crt.chunks {
-            if let crate::layout::ChunkKind::Input(f, _) = layout.chunks[c as usize].kind
-                && !said.contains(&f)
-            {
-                said.push(f);
-                out.diagnostics.push(Diagnostic::warning(Code::CRT_SECTION_STAYS, "has a .CRT section that stays in the image: its static constructors or destructors may never run").about(&resolved.files[f as usize].name));
-            }
-        }
-    }
-    // `/DEPENDENTLOADFLAG`, or `/GUARD`'s tables (below), with no load
-    // configuration to hold them: LNK4266 (the image is made, its tables
-    // unreachable), but of an image Windows doesn't load.
-    let has_load_config = resolved
-        .names
-        .get(&resolved.config.symbol(b"_load_config_used")[..])
-        .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
-    let lacks_load_config = !has_load_config && resolved.config.is_for_windows();
-    let no_load_config = |option: &str| {
-        Diagnostic::warning(
-            Code::NO_LOAD_CONFIGURATION,
-            format!("no _load_config_used is defined, so Windows won't see the effect of {option}"),
-        )
-    };
-    if lacks_load_config && resolved.config.dependent_load_flag.is_some_and(|f| f != 0) {
-        out.diagnostics.push(no_load_config("/DEPENDENTLOADFLAG"));
-    }
-    // `/SECTION` naming a section the image hasn't: LNK4039. One the
-    // image has, given a letter or an alignment link.exe doesn't take:
-    // LNK1137, the link ends; aligned, but not a driver's: LNK4108; to more
-    // than a page: LNK4226; SHARED
-    // without WRITE: LNK4223.
-    let mut shared_imports = false;
-    for attributes in &resolved.config.sections {
-        let name = attributes.name.as_bytes();
-        // (Merged into another, as if it weren't.)
-        let section = crate::merge::section_spoken_of(&merges, name)
-            .map(|c| crate::merge::attributes_given(&resolved.config, name, c))
-            .or_else(|| {
-                let in_image = layout.sections.iter().find(|s| s.name == name);
-                in_image
-                    .filter(|_| name != b".reloc")
-                    .map(|s| s.characteristics)
-            });
-        if let Some(characteristics) = section {
-            let align = attributes.align;
-            if align.is_some() && resolved.config.driver.is_none() {
-                out.diagnostics.push(Diagnostic::warning(Code::ALIGNMENT_WITHOUT_DRIVER,
-                    "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image",
-                ));
-            }
-            // (Against `/ALIGN`'s, though an EFI ROM image's isn't that.)
-            let least = resolved.config.align.unwrap_or(PAGE);
-            if attributes.invalid || align.is_some_and(|a| !a.is_valid(least)) {
-                out.diagnostics.push(Diagnostic::error(
-                    Code::BAD_SECTION_ATTRIBUTE,
-                    format!("/SECTION doesn't take '{}'", attributes.given),
-                ));
-                return;
-            }
-            if let Some(SectionAlign::To(align)) = align
-                && align > PAGE
-            {
-                let message = crate::config::alignment_past_a_page(align);
-                out.diagnostics
-                    .push(Diagnostic::warning(Code::ALIGNMENT_ABOVE_PAGE, message));
-            }
-            if attributes.set & scn::MEM_SHARED == 0 {
-                // (Nothing to say of it.)
-            } else if characteristics & scn::MEM_WRITE != 0 {
-                shared_imports |= name == b".idata";
-            } else {
-                out.diagnostics.push(Diagnostic::warning(Code::SHARED_SECTION_READ_ONLY, format!(
-                        "section '{}' is to be shared (S) but not writable (W), so sharing it changes nothing",
-                        attributes.name
-                    )));
-            }
-        }
-        if section.is_none() {
-            out.diagnostics.push(Diagnostic::warning(
-                Code::SECTION_NOT_FOUND,
-                format!(
-                    "/SECTION names '{}', which the image doesn't have",
-                    attributes.name
-                ),
-            ));
-        }
-    }
-    // The imports' section shared and writable (said though the image has
-    // none of its own, or no imports): LNK4238.
-    if shared_imports {
-        out.diagnostics.push(Diagnostic::warning(Code::SHARED_IMPORTS,
-            "/SECTION makes the imports' section shared and writable: processes would overwrite each other's import addresses",
-        ));
-    }
-    // (Said only if there is a function for the table.)
-    if lacks_load_config && resolved.config.guard_tables() && !layout.guard.functions.is_empty() {
-        out.diagnostics.push(no_load_config("/GUARD"));
-    }
-    // Guarded, with the import addresses in a `.rdata` that is more than
-    // read (`/SECTION:.rdata,RW`): LNK4274, as link.exe 14.52 says it, of no
-    // other section.
-    if resolved.config.guard_tables()
-        && layout.sections.iter().any(|s| {
-            s.name == b".rdata"
-                && s.characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
-                && s.chunks.iter().any(|&c| {
-                    matches!(
-                        layout.chunks[c as usize].kind,
-                        crate::layout::ChunkKind::ImportAddresses(_)
-                    )
-                })
-        })
-    {
-        out.diagnostics.push(Diagnostic::warning(
-            Code::WRITABLE_IMPORT_ADDRESSES,
-            "section '.rdata' holds the import addresses and isn't read-only, which weakens /GUARD",
-        ));
-    }
-    // A shared, writable section with base relocations (each process would
-    // relocate the one copy): LNK4092.
-    for section in &layout.sections {
-        if section.characteristics & (scn::MEM_SHARED | scn::MEM_WRITE)
-            == scn::MEM_SHARED | scn::MEM_WRITE
-            && layout.has_base_relocations(section)
-        {
-            out.diagnostics.push(Diagnostic::warning(Code::SHARED_SECTION_WITH_FIXUPS,
-                format!(
-                    "section '{}' is shared and writable, but has addresses to relocate: processes loading the image at different bases would break each other's",
-                    String::from_utf8_lossy(&section.name)
-                ),
-            ));
-        }
-    }
-    // `/BASE`'s size: the image larger is link.exe's LNK4013.
-    if let Some(max) = resolved.config.base_max
-        && u64::from(layout.image_size) > max
-    {
-        out.diagnostics.push(Diagnostic::warning(
-            Code::IMAGE_ABOVE_SIZE,
-            format!(
-                "the image takes 0x{:X} bytes, more than /BASE allows: 0x{max:X}",
-                layout.image_size
-            ),
-        ));
-    }
-    let mut bytes = bytes;
-    let mut held = held;
-    let image = Image::new(&resolved, &layout);
-    // An object's `.pdata` entries out of order: LNK1223 (fatal, once the
-    // map is written; under /Brepro its time stamp is then all ones, as
-    // link.exe's, the image's hash never taken). (Found now: it reads the
-    // inputs.)
-    let unordered = image.unordered_function_table();
-    out.diagnostics
-        .extend(continuation_diagnostics(&resolved, &layout.guard));
-    out.diagnostics.extend(
-        layout
-            .safe_seh_refused
-            .map(|file| no_handlers_diagnostic(&resolved, file)),
     );
-    lap("write (and PDB)", out);
-    let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
-    // What ends the link without an image: known before the PDB is put in
-    // its place, so that the last link's two stay together.
-    let exported_too_many = layout.exports.as_ref().is_some_and(|t| {
-        // (The import library's objects, three and one per export, number at
-        // most 65,535: past that link.exe fails (LNK1189), even with
-        // /NOIMPLIB, and writes no image.)
-        3 + t.directory.exports.iter().filter(|e| !e.private).count() > 0xFFFF
-    });
-    let refused = problems.iter().any(|p| p.code.is_some() && p.is_error());
-    // (A warning `/WX` makes an error: nothing is written.)
-    let stops = |d: &Diagnostic| d.is_error() || resolved.config.makes_an_error_of(d);
-    let locked = crate::output::cannot_replace(&path);
-    let no_image = exported_too_many
-        || unordered.is_some()
-        || locked.is_some()
-        || problems.iter().any(stops)
-        || out.diagnostics.iter().any(stops);
-    if let Some(pdb) = pdb {
-        match pdb {
-            Ok(crate::pdb::BuiltPdb { warnings, .. }) if no_image => {
-                out.diagnostics.extend(warnings);
-            }
-            Ok(crate::pdb::BuiltPdb {
-                mut written,
-                file: pdb_file,
-                warnings,
-                hashes: record_hashes,
-                module_globals,
-                last,
-                kept_globals,
-                gsi,
-                gsi_changes: _,
-                servers: _,
-            }) => {
-                out.diagnostics.extend(warnings);
-                // One GUID for both: with /Brepro the image's hash's (as
-                // link.exe's), else the PDB's contents' (known once it is
-                // written).
-                let guid_at = codeview_guid_at(&layout);
-                let (result, guid, age) = match &mut written {
-                    crate::pdb::PdbOut::Whole(written) => {
-                        if resolved.config.repro
-                            && let Some(at) = guid_at
-                        {
-                            let mut guid = [0u8; 16];
-                            match &mut held {
-                                Some(h) => guid.copy_from_slice(&h.read(at..at + 16)),
-                                None => guid.copy_from_slice(&bytes[at..at + 16]),
-                            }
-                            written.set_guid(guid);
-                        }
-                        let len = written.len();
-                        // (Its streams written as they were made: the rest,
-                        // then the file put in its place. Else by parts,
-                        // unbuffered; where that can't be, through a
-                        // mapping.)
-                        let result = match &pdb_file {
-                            Some(f) if written.written_ahead() => {
-                                written.write_rest().and_then(|()| f.finish(len as u64))
-                            }
-                            // (One that can't be replaced, a debugger having it
-                            // open: not written twice to find that out.)
-                            _ => match crate::output::cannot_replace(&pdb_path) {
-                                Some(e) => Err(e),
-                                None => write_pdb_by_parts(&pdb_path, written).or_else(|_| {
-                                    crate::output::write_by(&pdb_path, len, &mut |views| {
-                                        written.write_into(views);
-                                    })
-                                }),
-                            },
-                        };
-                        if !resolved.config.repro
-                            && let Some(at) = guid_at
-                        {
-                            put(&mut held, &mut bytes, at, &written.guid);
-                        }
-                        // (Its age: the last PDB's next, if there was one.)
-                        if let Some(at) = guid_at {
-                            put(&mut held, &mut bytes, at + 16, &written.age.to_le_bytes());
-                        }
-                        (result, written.guid, written.age)
-                    }
-                    // (The last PDB updated in place: its GUID kept, its
-                    // age the next.)
-                    crate::pdb::PdbOut::Updated(u) => {
-                        // (What the `.ilk` describes is written over.)
-                        let begun = state_ref.map_or(Ok(()), |f| f.begin());
-                        if let Some(at) = guid_at {
-                            put(&mut held, &mut bytes, at, &u.guid);
-                            put(&mut held, &mut bytes, at + 16, &u.age.to_le_bytes());
-                        }
-                        (
-                            begun.and_then(|()| {
-                                crate::output::write_updates(&pdb_path, u.len, &u.writes)
-                            }),
-                            u.guid,
-                            u.age,
-                        )
-                    }
-                };
-                lap("PDB written: the file", out);
-                if result.is_err() {
-                    out.diagnostics
-                        .push(crate::output::cannot_write_pdb(&pdb_path));
-                } else {
-                    match crate::stripped::write(&resolved.config, &pdb_path) {
-                        Ok(stripped) => out.files.extend(stripped),
-                        Err(e) => out.diagnostics.push(e),
-                    }
-                    out.files.push(pdb_path.clone());
-                }
-                // (Its records' hashes, and its modules' globals, for the
-                // next incremental link.)
-                if let Some(f) = state_ref {
-                    let key = crate::incremental::PdbKey { guid, age };
-                    let saved = crate::incremental::save_hashes(
-                        &f.side(kind::HASHES),
-                        key,
-                        &record_hashes,
-                        last,
-                    );
-                    lap("PDB written: records' hashes kept", out);
-                    let saved = saved.and_then(|()| {
-                        crate::incremental::save_globals(
-                            &f.side(kind::GLOBALS),
-                            key,
-                            &module_globals,
-                            last.map(|(k, _)| k),
-                            kept_globals,
-                        )
-                    });
-                    // (The GSI state written meanwhile, on its own: waited for
-                    // at the end.)
-                    if let Some(g) = gsi {
-                        let p = f.side(kind::GSI);
-                        gsi_saving = Some(std::thread::spawn(move || {
-                            crate::incremental::save_gsi(&p, key, &g)
-                                .map_err(|e| format!("turbonop-link: the GSI's state: {e}"))
-                        }));
-                    }
-                    if let Err(e) = saved {
-                        crate::tell(&format!("turbonop-link: {}: {e}", pdb_path.display()));
-                    }
-                }
-                lap("PDB written: hashes and globals kept", out);
-            }
-            Err(wrong) => out.diagnostics.extend(wrong),
-        }
-    }
-    if let Some(map) = &resolved.config.map
-        && !no_image
-    {
-        let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
-        let mut text = if unordered.is_some() && resolved.config.repro {
-            image.map_header_stamped(u32::MAX, &path)
-        } else {
-            image.map_header(&bytes, &path)
-        };
-        match &map_body {
-            Some(body) => text.extend_from_slice(body),
-            None => text.extend_from_slice(&image.map_body(&path)),
-        }
-        if let Err(e) = crate::output::write_whole(&map_path, &text) {
-            out.diagnostics.push(Diagnostic::error(
-                Code::CANNOT_OPEN_FILE,
-                format!("cannot open file '{}': {e}", map_path.display()),
-            ));
-        } else {
-            out.files.push(map_path);
-        }
-        lap("map", out);
-    }
-    // (link.exe stops at the first fatal one.)
-    if let Some(fatal) = problems.iter().find(|p| p.is_fatal()) {
-        out.diagnostics.push(fatal.clone());
-    } else {
-        out.diagnostics.extend(problems);
-    }
-    if refused && out.diagnostics.last().is_none_or(|last| !last.is_fatal()) {
-        out.diagnostics.push(Diagnostic::error(
-            Code::BAD_FIXUPS,
-            "no image made, because of the relocation errors above",
-        ));
-    }
-    if let Some(f) = unordered {
-        out.diagnostics.push(
-            Diagnostic::error(
-                Code::BAD_FUNCTION_TABLE,
-                "the object's function table (.pdata) is damaged or out of order",
-            )
-            .about_as_given(&resolved.files[f as usize].name),
-        );
-    }
-    if exported_too_many {
-        out.diagnostics.push(exports::too_many());
-    }
-    if out.diagnostics.iter().any(stops) {
-        return;
-    }
-    // The checksum, last (link.exe's `CheckSumMappedFile`).
-    // (A held image's, updated as its words were.)
-    if resolved.config.needs_checksum() && held.is_none() {
-        let at = crate::checksum::checksum_offset(&bytes);
-        let sum = crate::checksum::checksum(&bytes);
-        bytes[at..at + 4].copy_from_slice(&sum.to_le_bytes());
-    }
-    // (In the incremental layout, the pages that changed alone.)
-    let written = if let Some(e) = locked {
-        Err(e)
-    } else if let Some(h) = held {
-        h.finish()
-    } else if resolved.config.incremental_layout() {
-        crate::output::write_changed(&path, &bytes)
-    } else {
-        crate::output::write(&path, &bytes)
+    let exports = exports.map_err(|e| {
+        out.diagnostics.push(e);
+        Stopped
+    })?;
+    checks::safe_seh(resolved, out)?;
+    let resources = layout_inputs::resources(resolved, path, out)?;
+    let inputs = make::LayoutInputs {
+        roots: layout_inputs::roots(resolved),
+        exports,
+        resources,
+        order: layout_inputs::order(resolved, out)?,
+        merges,
     };
-    if let Err(e) = written {
-        out.diagnostics.push(Diagnostic::error(
-            Code::CANNOT_OPEN_FILE,
-            format!("cannot open file '{}': {e}", path.display()),
-        ));
-        return;
+    let pdb_sources = layout_inputs::pdb_sources(resolved, out)?;
+    let ilk = resolved
+        .config
+        .incremental_layout()
+        .then(|| Arc::new(Ilk::open(&resolved.config.ilk_path(path))));
+    let making = make::Making {
+        resolved,
+        path,
+        pdb_path,
+        ilk: ilk.as_ref(),
+        started,
+        link: link_id(started),
+    };
+    let made = making.all(inputs, pdb_sources, &mut laps, out)?;
+    finish::write(&making, made, &mut laps, out)
+}
+
+/// The identity of a link begun at `started`, for its side files.
+fn link_id(started: std::time::SystemTime) -> crate::identity::Id {
+    let since = started.duration_since(std::time::UNIX_EPOCH);
+    crate::identity::stable_id(&[
+        &since.map_or(0, |d| d.as_nanos()).to_le_bytes(),
+        &std::process::id().to_le_bytes(),
+    ])
+}
+
+/// A patch relink, if it can be one: the changed objects alone linked into
+/// the last image and PDB, in place. Whether it is done.
+///
+/// Not with `/DEBUGTYPE:PDATA`: a patch doesn't make the PDB's copies of the
+/// function table and unwind information again; nor with
+/// `/PDBINJECT:MAPFILE`, whose map is the whole link's.
+fn patched(
+    config: &Config,
+    path: &Path,
+    started: std::time::SystemTime,
+    out: &mut Outcome,
+) -> bool {
+    if !config.turbonop.patches()
+        || config.debug == crate::config::Debug::None
+        || config.debug_pdata
+        || config.pdb_inject_map
+    {
+        return false;
     }
-    out.files.push(path.clone());
-    lap("output", out);
-    // The import library, for a DLL (or anything exporting), and link.exe's
-    // line about it, where its exports pass ended.
-    if let Some(t) = &layout.exports {
-        match write_export_files(&resolved.config, t, &path, &mut out.files) {
-            Ok(note) => {
-                let at = resolved.creating_library_at.min(out.diagnostics.len());
-                let differs = export_object_out_differs(&resolved.config, &path);
-                out.diagnostics.splice(
-                    at..at,
-                    note.map(Diagnostic::note).into_iter().chain(differs),
-                );
-                lap("import library and export object", out);
-            }
-            Err(e) => {
-                out.diagnostics.push(e);
-                return;
-            }
-        }
-    }
-    // The incremental layout's state, for the next link: last, so that it
-    // never describes an image not written.
-    if let Some((mut state, saved)) = ilk {
-        let f = state_file.as_ref().expect("the incremental layout's");
-        // (The image's stamp, as written: a patch patches only that image.)
-        crate::incremental::set_image_stamp(&mut state, crate::incremental::stamp_of(&path));
-        if let Err(e) = f.side(kind::STATE).write(&state) {
-            crate::tell(&format!("turbonop-link: the incremental state: {e}"));
-        }
-        // (A state written whole: no overlay.)
-        f.side(kind::OVERLAY).remove();
-        // (The symbol table and references: written with the PDB.)
-        if let Err(m) = saved {
-            crate::tell(&m);
-        }
-        lap("incremental state", out);
-    }
-    if let Some(h) = gsi_saving.take() {
-        if let Ok(Err(m)) = h.join() {
-            crate::tell(&m);
-        }
-        lap("GSI state written", out);
-    }
-    // (All of the state the `.ilk`'s at once: its new directory, then its
-    // superblock. Not if the image wasn't written: it's the last link's. Nor
-    // if `/WX` makes an error of a warning: the next link, a full one, says
-    // it again.)
-    let warned = out
-        .diagnostics
-        .iter()
-        .any(|d| resolved.config.makes_an_error_of(d));
-    if let Some(f) = state_file.as_ref().filter(|_| !warned) {
-        if let Err(e) = f.commit() {
+    let pdb = config
+        .pdb
+        .clone()
+        .unwrap_or_else(|| path.with_extension("pdb"));
+    crate::link_is_long();
+    match crate::patch::relink(config, path, &pdb, started) {
+        Ok(p) => {
             crate::tell(&format!(
-                "turbonop-link: {}: {e}",
-                resolved.config.ilk_path(&path).display()
+                "turbonop-link: incremental patch: done, {} objects",
+                p.changed
             ));
+            out.diagnostics.extend(p.warnings);
+            out.written = true;
+            true
         }
-        lap(".ilk committed", out);
+        Err(why) => {
+            crate::tell(&format!(
+                "turbonop-link: incremental patch: not done: {why}"
+            ));
+            false
+        }
     }
-    out.written = true;
 }
 
 /// Where the image's CodeView record's GUID is (its age after it), if it
@@ -1416,41 +362,6 @@ fn codeview_guid_at(layout: &layout::Layout) -> Option<usize> {
         .find(|c| c.kind == crate::layout::ChunkKind::CodeView)
         .and_then(|c| layout.file_offset_of(c.rva + 4))
         .map(|at| at as usize)
-}
-
-/// A plain link's image (not the incremental layout's, which writes only
-/// the pages that changed, and checks a patch against its bytes) written
-/// at once, as it is made, while the PDB is still being made, and its
-/// bytes freed: chrome.dll's 473 MB otherwise waited, held, for the PDB.
-/// Its headers' start kept (the map's header reads its time stamp); and, to
-/// be changed once the PDB is written, its PDB's GUID and age (see
-/// [`crate::output::Held`]). If it can't be written so, its bytes as they were.
-fn hold_image(
-    resolved: &resolve::Resolved,
-    layout: &layout::Layout,
-    path: &std::path::Path,
-    bytes: Vec<u8>,
-) -> (Vec<u8>, Option<crate::output::Held>) {
-    if resolved.config.incremental_layout() {
-        return (bytes, None);
-    }
-    let keep = codeview_guid_at(layout).map(|at| at..at + 20);
-    match crate::output::Held::write(path, &bytes, keep, resolved.config.needs_checksum()) {
-        Ok(held) => {
-            // (To the PE header's checksum, past its time stamp.)
-            let headers = crate::checksum::checksum_offset(&bytes) + 4;
-            (bytes[..headers].to_vec(), Some(held))
-        }
-        Err(_) => (bytes, None),
-    }
-}
-
-/// `new` put at `at` in the image: its bytes', or its held pages'.
-fn put(held: &mut Option<crate::output::Held>, bytes: &mut [u8], at: usize, new: &[u8]) {
-    match held {
-        Some(h) => h.patch(at, new),
-        None => bytes[at..at + new.len()].copy_from_slice(new),
-    }
 }
 
 /// The export directory's plan, if the image exports anything; with
@@ -1505,126 +416,6 @@ pub(crate) fn export_table(
         targets,
         dll_name,
     }))
-}
-
-/// The block size an MSF (a PDB) at `path` gives in its header (after the
-/// 32-byte magic), if it can be read.
-fn pdb_page_size(path: &std::path::Path) -> Option<u32> {
-    use std::io::Read;
-    let mut header = [0u8; 36];
-    std::fs::File::open(path)
-        .ok()?
-        .read_exact(&mut header)
-        .ok()?;
-    turbonop_core::u32_le_at(&header, 32)
-}
-
-/// Writes the PDB `written` to `path` by parts, unbuffered (see
-/// [`crate::output::PartWriter`]): its content's GUID, unless it was given
-/// one, from the parts' hashes as they are written, and the parts it is in
-/// written again.
-fn write_pdb_by_parts(
-    path: &std::path::Path,
-    written: &mut turbonop_pdb_write::Written,
-) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use turbonop_pdb_write::{GUID_UNIT, PART, part_hash};
-    let writer = crate::output::PartWriter::create(path, written.len(), PART)?;
-    let content = written.guid_from_content();
-    let mut written_all = || -> std::io::Result<()> {
-        let filler = written.filler();
-        let hashes: Vec<AtomicU64> = (0..written.len().div_ceil(GUID_UNIT))
-            .map(|_| AtomicU64::new(0))
-            .collect();
-        writer.write(None, &|i, dst| {
-            filler.fill(i, dst);
-            if content {
-                for (k, unit) in dst.chunks(GUID_UNIT).enumerate() {
-                    let u = i * (PART / GUID_UNIT) + k;
-                    hashes[u].store(part_hash(u, unit), Ordering::Relaxed);
-                }
-            }
-        })?;
-        drop(filler);
-        if content {
-            let hashes: Vec<u64> = hashes.into_iter().map(AtomicU64::into_inner).collect();
-            let again = written.set_content_guid(&hashes);
-            let filler = written.filler();
-            writer.write(Some(&again), &|i, dst| filler.fill(i, dst))?;
-        }
-        Ok(())
-    };
-    match written_all() {
-        Ok(()) => writer.finish(),
-        Err(e) => {
-            writer.abandon();
-            Err(e)
-        }
-    }
-}
-
-/// What is said of `file`'s load configuration when the image has
-/// exception handlers and it doesn't refer to their table: LNK4239, or with
-/// `/SAFESEH` LNK1280, as then no image is made.
-fn no_handlers_diagnostic(resolved: &resolve::Resolved, file: u32) -> Diagnostic {
-    let what = "its _load_config_used doesn't refer to __safe_se_handler_table and __safe_se_handler_count";
-    let e = if resolved.config.safe_seh == Some(true) {
-        Diagnostic::error(
-            Code::SAFE_SEH_REFUSED,
-            format!("{what}, which /SAFESEH needs"),
-        )
-    } else {
-        Diagnostic::warning(
-            Code::NO_SAFE_HANDLER_LIST,
-            format!("{what}, so the image has no list of safe exception handlers"),
-        )
-    };
-    e.about(&resolved.files[file as usize].name)
-}
-
-/// What `/GUARD:EHCONT` says of the objects not compiled for it: LNK4291 of
-/// each whose table the linker makes out of its unwind information, LNK2047
-/// of each it can't, for which no image is made (LNK1386), or with
-/// `/FORCE:GUARDEHCONT` one whose table lacks them (LNK4088).
-fn continuation_diagnostics(
-    resolved: &resolve::Resolved,
-    tables: &crate::guard::Tables,
-) -> Vec<Diagnostic> {
-    let of = |f: &u32, mut e: Diagnostic| {
-        e.source = Some(resolved.files[*f as usize].name.clone());
-        e
-    };
-    let mut out: Vec<Diagnostic> = tables
-        .eh_perhaps
-        .iter()
-        .map(|f| {
-            let message = "its `__except` blocks weren't compiled with /guard:ehcont, so every code address in their tables is allowed as an exception's continuation";
-            of(f, Diagnostic::warning(Code::EH_CONTINUATION_UNKNOWN, message.to_owned()))
-        })
-        .collect();
-    if tables.eh_unknown.is_empty() {
-        return out;
-    }
-    let forced = resolved.config.force_guard_ehcont;
-    out.extend(tables.eh_unknown.iter().map(|f| {
-        let message = "its exception handling wasn't compiled with /guard:ehcont, and where its exceptions continue can't be told".to_owned();
-        let e = Diagnostic::error(Code::NO_EH_CONTINUATION, message);
-        of(f, e.forced_if(forced))
-    }));
-    let mut last = if forced {
-        Diagnostic::warning(
-            Code::FORCED_IMAGE,
-            "the image is made in spite of the errors, as /FORCE asks; it may not work",
-        )
-    } else {
-        Diagnostic::error(
-            Code::NO_EH_CONTINUATION_IMAGE,
-            "no image made, as the objects above need compiling with /guard:ehcont (or /FORCE:GUARDEHCONT here, and their exceptions may end the program)",
-        )
-    };
-    last.source = output_path(&resolved.config).map(|p| p.display().to_string());
-    out.push(last);
-    out
 }
 
 #[cfg(test)]

@@ -245,6 +245,13 @@ shared with the pinned relink (A4).
 
 ### A10. Take the driver apart
 
+**Done (2026-12-14):** `link::link_reporting_all` is a page: the stages in
+order, each ending the link with `?`. `link/start.rs`, `checks.rs`,
+`layout_inputs.rs`, `make.rs` (the schedule, `Making::all`, with the same overlap
+as before), `pdb_file.rs`, and `finish.rs` have them. What is said of the
+layout is said as soon as there is one, so that a link it ends doesn't make
+the image and the PDB first.
+
 `link_reporting_all` (1,477 lines) becomes a list of stages. Its middle, the
 schedule that makes the image, the PDB, the map, and the state at once, is
 on the critical path: it keeps exactly today's overlap, written as named

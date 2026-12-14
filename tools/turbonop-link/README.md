@@ -1,4 +1,4 @@
-# turbonop-link's gates
+# turbonop-link's gates and coverage
 
 A change to the linker that restructures it must leave its output the same
 and its speed no worse (`docs/turbonop-link-architecture.md`). `gate.py`
@@ -29,3 +29,14 @@ The workload file names the inputs, by paths on the machine that has them,
 so it isn't here. Its form is at the top of `gate.py`.
 `small_workloads.py` makes the small programs (x64, x86, ARM64, a DLL, a
 driver, LTCG, and Rust if it is installed) and their entries in it.
+
+## Coverage
+
+`coverage.py` says what the linker's tests never run: the lines missed in
+each file, and in the files named, where. It needs the LLVM tools of rustc's
+own version (the toolchain's `llvm-tools` component, or that component's
+archive from static.rust-lang.org, unpacked anywhere):
+
+```text
+python -I coverage.py --llvm-tools <dir> --target <dir> [--test relinks] [patch.rs ...]
+```

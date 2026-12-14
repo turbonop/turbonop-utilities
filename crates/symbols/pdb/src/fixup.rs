@@ -40,6 +40,16 @@ impl Fixup {
     /// The size of a record.
     pub const SIZE: usize = 12;
 
+    /// The record, as [`parse`] reads it.
+    pub fn to_bytes(&self) -> [u8; Fixup::SIZE] {
+        let mut bytes = [0; Fixup::SIZE];
+        bytes[0..2].copy_from_slice(&self.kind.to_le_bytes());
+        bytes[2..4].copy_from_slice(&self.flags.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.site.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.target.to_le_bytes());
+        bytes
+    }
+
     /// Whether the target is a function.
     #[inline]
     pub fn is_function(&self) -> bool {
@@ -108,6 +118,10 @@ mod tests {
                     target: 0x1000
                 },
             ]
+        );
+        assert_eq!(
+            fixups.iter().flat_map(Fixup::to_bytes).collect::<Vec<u8>>(),
+            data
         );
         assert!(fixups[0].is_function() && !fixups[0].is_label());
         assert!(parse(&data[..13]).is_err());

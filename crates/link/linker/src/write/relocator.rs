@@ -76,17 +76,6 @@ pub(super) fn refusal(
     }
 }
 
-/// The relocation types `/DEBUGTYPE:FIXUP` gives what the linker makes, as
-/// link.exe gives them for the image's machine.
-#[derive(Clone, Copy)]
-pub(super) struct FixupTypes {
-    /// A pointer's: x64's and ARM64's `ADDR64`, x86's `DIR32`.
-    pub pointer: u16,
-    /// An address relative to the image base's: `ADDR32NB`, x86's
-    /// `DIR32NB`.
-    pub rva: u16,
-}
-
 impl Relocator {
     /// Why link.exe 14.52 refuses a relocation of type `kind` to `target`,
     /// if it does. (At a fixed base, the distance to an absolute symbol is

@@ -371,6 +371,7 @@ dependencies = [
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
+ "turbonop-dex",
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-image",
@@ -1111,6 +1112,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-dex"
+version = "0.0.7"
+dependencies = [
+ "sha1",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-par",
+]
+
+[[package]]
 name = "turbonop-dwarf"
 version = "0.0.7"
 dependencies = [
@@ -1277,6 +1288,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
+ "turbonop-dex",
  "turbonop-elf",
  "turbonop-elf-image",
  "turbonop-elf-object",

@@ -44,6 +44,7 @@ turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-clr.workspace = true
+turbonop-dex.workspace = true
 turbonop-java.workspace = true
 turbonop-zip.workspace = true
 turbonop-signature.workspace = true

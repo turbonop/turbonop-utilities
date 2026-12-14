@@ -1495,8 +1495,8 @@ impl<'a> Image<'a> {
 
     /// [`crate::layout::Layout::islands`] with `/OPT:NOLBR`: for each input
     /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
-    /// to places outside it, 12 bytes for each place (by its address), by
-    /// chunk.
+    /// to places outside it, 12 bytes for each symbol they name (two of one
+    /// address are two, as link.exe counts them), by chunk.
     pub fn branch_islands(&self) -> Map<u32, u32> {
         let mut islands = Map::default();
         for sec in &self.l.sections {
@@ -1508,11 +1508,19 @@ impl<'a> Image<'a> {
                 let ChunkKind::Input(f, s) = chunk.kind else {
                     continue;
                 };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                let FileKind::Object {
+                    object, globals, ..
+                } = &self.r.files[f as usize].kind
+                else {
                     continue;
                 };
+                // (A global, or else a symbol of the object's own.)
+                let identity = |i: u32| match globals.get(i as usize) {
+                    Some(&g) if g != NONE => (true, g),
+                    _ => (false, i),
+                };
                 let inside = chunk.rva..chunk.rva + chunk.size;
-                let mut targets: Vec<u32> = object.sections[s as usize]
+                let mut targets: Vec<(bool, u32)> = object.sections[s as usize]
                     .relocations(object)
                     .iter()
                     .filter(|rel| {
@@ -1521,10 +1529,11 @@ impl<'a> Image<'a> {
                             arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14
                         )
                     })
-                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                        Target::Rva(t) if !inside.contains(&t) => Some(t),
-                        _ => None,
-                    })
+                    .map(|rel| rel.symbol_table_index.get())
+                    .filter(
+                        |&i| matches!(self.symbol(f, i), Target::Rva(t) if !inside.contains(&t)),
+                    )
+                    .map(identity)
                     .collect();
                 targets.sort_unstable();
                 targets.dedup();

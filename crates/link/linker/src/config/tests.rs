@@ -733,3 +733,26 @@ fn options_checked_as_link_exe_checks_them() {
     assert_eq!(one("/WINMD:X"), syntax("WINMD:X"));
     assert!(one("/LOWMEMORY").is_empty());
 }
+
+/// `/DELAYLOAD` of a DLL a program is always loaded with is refused
+/// (link.exe's LNK4194, once for each): kernel32.dll delay-loaded would leave
+/// the helper calling itself to find `LoadLibraryExA`. `/DRIVER` then has
+/// nothing more to say.
+#[test]
+fn delay_loads_of_the_helpers_dlls_are_refused() {
+    let refused = |dll: &str| {
+        Diagnostic::Warning(
+            4194,
+            format!("{dll} can't be delay-loaded; it is loaded with the program"),
+        )
+    };
+    let (c, d) = config(
+        "/DELAYLOAD:user32.dll /DELAYLOAD:KERNEL32.DLL /DELAYLOAD:kernel32.dll \
+         /DELAYLOAD:kernel32 /DELAYLOAD:msvcr100.dll /DELAYLOAD:msvcr120d.dll",
+    );
+    assert_eq!(d, [refused("KERNEL32.DLL"), refused("msvcr120d.dll")]);
+    assert_eq!(c.delay_load, ["user32.dll", "kernel32", "msvcr100.dll"]);
+    let (c, d) = config("/DRIVER /DELAYLOAD:ntdll.dll");
+    assert_eq!(d, [refused("ntdll.dll")]);
+    assert!(c.delay_load.is_empty());
+}

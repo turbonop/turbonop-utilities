@@ -6428,8 +6428,8 @@ fn arm64_thunks_padding_and_function_table_are_link_exes() {
 }
 
 /// ARM64 images with `/OPT:NOLBR` whose code is 32 KB or more: after each
-/// piece of code, 12 bytes of zeros for each place outside it that it
-/// branches to (link.exe's room for range-extension thunks). Less code, or
+/// piece of code, 12 bytes of zeros for each symbol outside it that it
+/// branches to, two of one address too (link.exe's room for range-extension thunks). Less code, or
 /// `/OPT:LBR`, has none. (The default is `/OPT:REF`'s, so `/DEBUG` has it
 /// and `/DEBUG /OPT:REF` doesn't.)
 #[test]
@@ -6446,7 +6446,7 @@ fn arm64_images_without_lbr_leave_room_for_thunks() {
                 0x9400_0000,
                 0xD65F_03C0,
             ],
-            &[(0, 13, 3), (4, 14, 3), (8, 15, 3), (12, 16, 3)],
+            &[(0, 13, 3), (4, 14, 3), (8, 15, 3), (12, 18, 3)],
         )];
         for size in [0x2C, 0x14, 0x2C, 0x28] {
             let mut body = vec![0xD503_201F; size / 4 - 1];
@@ -6459,6 +6459,8 @@ fn arm64_images_without_lbr_leave_room_for_thunks() {
         for (k, name) in names.iter().enumerate() {
             symbols.push(Symbol(name, 0, i16::try_from(k).unwrap() + 2, 0x20, 2));
         }
+        // (f2's other name, which the last call is to.)
+        symbols.push(Symbol("f2also", 0, 4, 0x20, 2));
         let object = coff_for(0xAA64, &pieces, &symbols);
         let name = format!(
             "main{filler:x}{}.obj",

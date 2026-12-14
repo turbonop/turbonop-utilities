@@ -523,7 +523,9 @@ lists every COFF group with its address and size) and by experiment:
   rotated left by their offsets (`e_lfanew` zero), and each entry's ID
   rotated left by its count; then `(checksum >> 5) % 3 + 1` empty
   entries, as many as fit in the headers without enlarging them.
-- **Delay loading** (`/DELAYLOAD`, x64), as link.exe lays it out: a
+- **Delay loading** (`/DELAYLOAD`, x64), as link.exe lays it out (but the DLLs
+  a program is always loaded with, `kernel32.dll` and 16 others, which it
+  refuses: LNK4194): a
   delay-loaded DLL's import wants no import descriptor but
   `__delayLoadHelper2` (asked for as the first one loads). Where the DLL's
   first import loads: its `__tailMerge_dll` (0x79 bytes of code: the
@@ -1310,9 +1312,10 @@ on these machines). What differs from x64, and how turbonop-link does it:
   so with `/DEBUG`; an `/OPT:LBR` or `/OPT:NOLBR` given wins whatever
   the order): once the image's code (laid out as usual) is 0x8000 bytes
   or more (0x7FF0 isn't), link.exe leaves, after each section of code,
-  12 bytes of zeros (on 4 bytes) for each distinct address outside the
-  section that its branches (`BRANCH26`, `BRANCH19`, `BRANCH14`) go to,
-  and lays the image out again; with `/OPT:LBR`, none. `/INCREMENTAL`
+  12 bytes of zeros (on 4 bytes) for each symbol outside the section that
+  its branches (`BRANCH26`, `BRANCH19`, `BRANCH14`) name (`memcpy` and
+  `memmove` are two, though at one address, and so are two functions ICF
+  folded), and lays the image out again; with `/OPT:LBR`, none. `/INCREMENTAL`
   with `/OPT:LBR` is LNK1295, on every machine, but where `/LTCG`,
   `/PROFILE`, `/FORCE` or `/OPT:ICF` rules it out first. The PDB lists
   the room as `* Linker *`'s contributions (turbonop-link's doesn't

@@ -1260,6 +1260,33 @@ pub enum Diagnostic {
     Warning(u32, String),
 }
 
+/// Whether `/DELAYLOAD` refuses DLL `dll` (case aside; its extension
+/// included, as `/DELAYLOAD` names DLLs): the system's and the C run-time
+/// libraries a program is loaded with, as link.exe 14.52 has them. (Its list
+/// has no `msvcr100.dll`, nor `ucrtbase.dll` and `vcruntime140.dll`.)
+fn never_delay_loaded(dll: &str) -> bool {
+    const DLLS: [&str; 17] = [
+        "kernel32.dll",
+        "kernelbase.dll",
+        "ntdll.dll",
+        "msvcrt.dll",
+        "msvcrtd.dll",
+        "msvcr70.dll",
+        "msvcr70d.dll",
+        "msvcr71.dll",
+        "msvcr71d.dll",
+        "msvcr80.dll",
+        "msvcr80d.dll",
+        "msvcr90.dll",
+        "msvcr90d.dll",
+        "msvcr110.dll",
+        "msvcr110d.dll",
+        "msvcr120.dll",
+        "msvcr120d.dll",
+    ];
+    DLLS.iter().any(|d| d.eq_ignore_ascii_case(dll))
+}
+
 /// A number as link.exe 14.52 reads an option's: spaces and tabs first, a
 /// sign, then `0x` hexadecimal, `0` octal or decimal digits to the end, in
 /// 64 bits that wrap (`-1` is all ones; `/STACK:-4096` reserves
@@ -2012,6 +2039,24 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         diags.push(Diagnostic::Fatal(
             1295,
             "'/MANIFEST' can't be combined with '/DRIVER'; remove '/MANIFEST'".to_owned(),
+        ));
+    }
+    // A DLL the delay-load helper itself needs stays an ordinary import:
+    // link.exe's LNK4194, once for each DLL.
+    let mut refused: Vec<String> = Vec::new();
+    c.delay_load.retain(|dll| {
+        if !never_delay_loaded(dll) {
+            return true;
+        }
+        if !refused.iter().any(|r| r.eq_ignore_ascii_case(dll)) {
+            refused.push(dll.clone());
+        }
+        false
+    });
+    for dll in refused {
+        diags.push(Diagnostic::Warning(
+            4194,
+            format!("{dll} can't be delay-loaded; it is loaded with the program"),
         ));
     }
     if !c.delay_load.is_empty()

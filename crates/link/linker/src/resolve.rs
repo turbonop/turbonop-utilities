@@ -1876,6 +1876,15 @@ impl Linker {
             });
         match stand_in {
             Ok(object) => {
+                // (The options it would change the code of, said once.)
+                for option in std::mem::take(&mut self.config.ltcg_undone) {
+                    self.errors.push(LinkError::warning(
+                        0,
+                        format!(
+                            "'{option}' is not supported yet, so it has no effect on the /GL objects' code"
+                        ),
+                    ));
+                }
                 if self.stand_ins.is_empty() && !self.config.ltcg {
                     // As link.exe restarts such a link with /LTCG, and
                     // says so (on its output, with no number).

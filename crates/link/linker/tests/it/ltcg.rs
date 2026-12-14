@@ -457,6 +457,16 @@ fn a_main_left_out_of_the_generated_code_gives_the_subsystem() {
     assert_eq!(subsystem, Some(config::Subsystem::Console));
 }
 
+/// An option of link-time code generation that isn't done yet is a warning,
+/// and the link goes on.
+#[test]
+fn an_ltcg_option_not_done_yet_is_a_warning() {
+    let options = ["/ENTRY:f", "/SUBSYSTEM:CONSOLE", "/LTCG:INCREMENTAL"];
+    let (errors, entry, _) = resolve_as("ltcg-undone", il(1), &options);
+    assert_eq!(errors, [0]);
+    assert_eq!(entry.as_deref(), Some("?f@@YAHXZ"));
+}
+
 /// An entry point given undecorated is matched before code generation: the
 /// back end generates what only it refers to.
 #[test]

@@ -5,8 +5,8 @@ and what I propose to do about it. Every module of the linker and of
 `pdb-write` was read in full twice, by two readers who hadn't seen each
 other's notes. Figures are of 2026-12-13.
 
-**Status:** waiting for your review. Nothing below is started, except the
-bugs, which were fixed as they were found.
+**Status:** approved 2026-12-14, with the answers below. The bugs were fixed
+as they were found.
 
 ## In short
 
@@ -24,19 +24,17 @@ bugs, which were fixed as they were found.
   only with itself. Comparing its small programs with link.exe's results,
   by hand, found differences in all three machines' images or PDBs.
 
-## What I need from you
+## The decisions
 
-Each has a recommendation. Approving them all is enough to start.
-
-| | Question | I recommend |
+| | Question | Decided |
 |---|---|---|
-| Q1 | Which of the proposals below, and in what order? | All of A and B, in the order given; C only where a measurement shows a gain |
-| Q2 | Should crates be split off? | Two: the compiler back end's interface (`c2`), and the relink engine after its cycles are gone. The rest stays one crate |
-| Q3 | `/TURBONOP:check-patch` (325 lines that compare a patch with a full link): keep it? | Keep it, moved out of the driver: the fuzzer depends on it |
-| Q4 | Options that should reach the back end with `/GL` but don't (`/GUARD:CF`, `/CETCOMPAT`, `/CGTHREADS`, PGO): until they work, what? | A warning for each. A security option that silently does nothing is the worst outcome |
-| Q5 | Only x64 `/GL` objects are supported. x86 and ARM64? | Refuse them clearly (done); support them later if you want them |
-| Q6 | Damaged or enormous input: what must never happen? | A panic. Every limit becomes a message |
-| Q7 | Documents: one per reader? | Yes: see B6 |
+| Q1 | What to do, and in what order? | All of A and B, in whatever order is best. C where linking chrome.dll gains, or where some other link plausibly would |
+| Q2 | Split off crates? | Where the architecture gains from it. Planned: the compiler back end's interface (`c2`), and the relink engine once its cycles are gone |
+| Q3 | `/TURBONOP:check-patch`? | Out of the linker. `turbonop-equivalence`, which links both ways and compares, takes over the one test that uses it |
+| Q4 | Options that `/GL` objects' code doesn't honour yet? | A warning for each, and a list in TODO.md; the easy ones done. (This register was wrong about `/GUARD:CF`, `/CETCOMPAT` and `/CGTHREADS`: they work, and give link.exe's images) |
+| Q5 | x86 and ARM64 `/GL` objects? | Refused clearly; supported later if wanted |
+| Q6 | Damaged or enormous input? | Never a panic, on any input. An error ends cleanly, **and leaves no output files** |
+| Q7 | Documents by reader? | Yes: see B6 |
 
 ## A. Structure
 

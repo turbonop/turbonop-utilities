@@ -41,7 +41,7 @@ pub fn find_backend(config: &Config) -> Option<PathBuf> {
 }
 
 /// The switches link.exe initializes the back end with, in its order:
-/// `/CGTHREADS`'s and `/D2`'s, as given; `-optref` with `/OPT:REF`;
+/// `/CGTHREADS`'s, `/D2`'s and `/LTCGASMLIST`'s, as given; `-optref` with `/OPT:REF`;
 /// `-guardcompat4` with `/GUARD:CF` or `/GUARD:EHCONT`; `-msilDebug` with `/DEBUG`.
 pub fn init_switches(config: &Config) -> Vec<&str> {
     let mut s: Vec<&str> = (config.back_end_switches.iter())

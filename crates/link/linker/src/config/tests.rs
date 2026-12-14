@@ -281,14 +281,35 @@ fn manifests() {
     );
 }
 
+/// What link-time code generation doesn't do yet is kept, to be warned of
+/// if the link has `/GL` objects; `/LTCGASMLIST` is a switch of the back
+/// end's, in its place among `/D2`'s.
+#[test]
+fn ltcg_options() {
+    let (c, d) = config("/LTCG /LTCG:STATUS /D2:-a /LTCGASMLIST /D2:-b");
+    assert_eq!(d, []);
+    assert!(c.ltcg && c.ltcg_undone.is_empty());
+    assert_eq!(c.back_end_switches, ["-a", "-FAa", "-b"]);
+    let (c, d) = config("/LTCG:incremental /LTCGOUT:x.iobj /USEPROFILE");
+    assert_eq!(d, []);
+    assert!(c.ltcg);
+    let undone = ["/LTCG:incremental", "/LTCGOUT:x.iobj", "/USEPROFILE"];
+    assert_eq!(c.ltcg_undone, undone);
+    let (c, d) = config("/LTCG:OFF");
+    assert_eq!(d, []);
+    assert!(!c.ltcg);
+    assert_eq!(c.ltcg_undone, ["/LTCG:OFF"]);
+    let (_, d) = config("/LTCGASMLIST:x");
+    assert!(matches!(d[..], [Diagnostic::Fatal(1117, _)]), "{d:?}");
+}
+
 #[test]
 fn diagnostics() {
-    let (_, d) = config("/BOGUS /CLRIMAGETYPE:IJW /LTCG:INCREMENTAL /WINMD /OUT /MACHINE:Z80");
+    let (_, d) = config("/BOGUS /CLRIMAGETYPE:IJW /WINMD /OUT /MACHINE:Z80");
     assert_eq!(
         d,
         [
             Diagnostic::Unknown("/BOGUS".into()),
-            Diagnostic::NotYet("/LTCG:INCREMENTAL".into()),
             Diagnostic::NotYet("/WINMD".into()),
             Diagnostic::Missing("/OUT".into()),
             Diagnostic::Warning(

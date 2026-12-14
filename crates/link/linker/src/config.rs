@@ -970,10 +970,14 @@ pub struct Config {
     pub turbonop: Turbonop,
     /// `/LTCG` (any form): link-time code generation is asked for.
     pub ltcg: bool,
+    /// The options given (as they were) that change link-time code
+    /// generation in a way turbonop-link doesn't do yet: a warning for each
+    /// once the link has a `/GL` object.
+    pub ltcg_undone: Vec<String>,
     /// `/INCREMENTAL`; turbonop-link links fully, always.
     pub incremental: Option<bool>,
-    /// The switches `/CGTHREADS` and `/D2` give the compiler's back end for
-    /// `/GL` objects, in order.
+    /// The switches `/CGTHREADS`, `/D2` and `/LTCGASMLIST` give the
+    /// compiler's back end for `/GL` objects, in order.
     pub back_end_switches: Vec<String>,
     /// `/KERNEL`: no volatile metadata unless it's asked for, never
     /// incremental, and LNK4257 for each object not compiled with
@@ -1139,6 +1143,7 @@ impl Default for Config {
             time_detail: false,
             turbonop: Turbonop::default(),
             ltcg: false,
+            ltcg_undone: Vec::new(),
             incremental: None,
             kernel: false,
             throwing_new: false,
@@ -3019,18 +3024,19 @@ pub(crate) fn apply(
             if name == "ltcg" && !known {
                 return bad(d);
             }
-            if name == "ltcg" && v.as_deref() == Some("off") {
-                c.ltcg = false;
-            } else {
-                c.ltcg = true;
-                // (Plain LTCG is done; incremental LTCG and PGO aren't yet.)
-                let plain =
-                    name == "ltcg" && matches!(v.as_deref(), None | Some("status" | "nostatus"));
-                if !plain {
-                    d.push(Diagnostic::NotYet(arg.to_string()));
-                }
+            c.ltcg = name != "ltcg" || v.as_deref() != Some("off");
+            // (Plain LTCG is done; incremental LTCG, PGO, and each object's
+            // code by itself, as `OFF` has it, aren't yet.)
+            let plain =
+                name == "ltcg" && matches!(v.as_deref(), None | Some("status" | "nostatus"));
+            if !plain {
+                c.ltcg_undone.push(arg.to_string());
             }
         }
+        // (The back end writes it beside the objects' sources' names: in the
+        // current directory.)
+        "ltcgasmlist" if value.is_none() => c.back_end_switches.push("-FAa".to_owned()),
+        "ltcgasmlist" => bad(d),
         // (The link is incremental all the same.)
         "incremental" if one_of(value, &["yes"]) => {
             c.incremental = Some(true);

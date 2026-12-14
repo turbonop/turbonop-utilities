@@ -1,7 +1,8 @@
 //! A generated C++ program, and the edits a developer makes to one between
 //! links: functions grown, shrunk, changed, added and removed; globals,
 //! thread-locals, imports, a class's virtual function, a shared struct's
-//! layout; translation units added and removed.
+//! layout; inline functions of which each unit that calls one has a copy;
+//! translation units added and removed.
 //!
 //! Each unit is a source file of its own; what an edit leaves alone emits
 //! the same text, so only what changed is compiled again.
@@ -50,6 +51,44 @@ const IMPORTS: &[&str] = &[
     "GetCurrentProcessorNumber",
 ];
 
+/// The shared header's inline functions: each unit that calls one has a copy
+/// of it (and of its static, its string, its unwind information), the link
+/// one. Never changed: an edit changes who has them.
+const INLINES: &[(&str, &str)] = &[
+    (
+        "shared_inline",
+        "__declspec(noinline) inline int shared_inline(int x) {
+    int r = seed(x) + g_shared.last;
+    for (int i = 0; i < (x & 7); ++i) r += seed(r + i);
+    return r + \"inline\"[r & 3];
+}
+",
+    ),
+    (
+        "shared_static",
+        "__declspec(noinline) inline int shared_static(int x) {
+    static int once = seed(5);
+    return x + once++ + seed(x);
+}
+",
+    ),
+    (
+        "shared_template<3>",
+        "template <int N> __declspec(noinline) int shared_template(int x) {
+    switch (x & 7) {
+    case 0: return seed(x) + N;
+    case 1: return seed(N) - x;
+    case 2: return x * N;
+    case 3: return seed(x * N);
+    case 4: return x ^ N;
+    case 5: return seed(x - N) * 3;
+    default: return N;
+    }
+}
+",
+    ),
+];
+
 #[derive(Clone, Debug)]
 pub struct Function {
     /// Its name's number, never reused in the unit.
@@ -87,6 +126,8 @@ pub struct Unit {
     pub initializers: Vec<u32>,
     /// Which of [`IMPORTS`] it calls, if any.
     pub import: Option<usize>,
+    /// Which of [`INLINES`] it calls (a bit each), and so has a copy of.
+    pub inlines: u32,
     /// Its class's virtual function's body.
     pub class_variant: u32,
     /// Its string literals' text.
@@ -126,6 +167,7 @@ pub enum Edit {
     AddInitializer,
     RemoveInitializer,
     ToggleImport,
+    ToggleInline,
     ChangeClass,
     ChangeString,
     ChangeLayout,
@@ -148,6 +190,7 @@ impl Edit {
         Edit::AddThreadLocal,
         Edit::RemoveThreadLocal,
         Edit::ToggleImport,
+        Edit::ToggleInline,
         Edit::ChangeClass,
         Edit::ChangeString,
         Edit::ChangeLayout,
@@ -187,6 +230,7 @@ impl Edit {
             Edit::AddInitializer => "add-initializer",
             Edit::RemoveInitializer => "remove-initializer",
             Edit::ToggleImport => "toggle-import",
+            Edit::ToggleInline => "toggle-inline",
             Edit::ChangeClass => "change-class",
             Edit::ChangeString => "change-string",
             Edit::ChangeLayout => "change-layout",
@@ -223,6 +267,7 @@ impl Unit {
             thread_locals: Vec::new(),
             initializers: Vec::new(),
             import: r.one_in(3).then(|| r.below(IMPORTS.len())),
+            inlines: r.number(1 << INLINES.len()),
             class_variant: r.number(1000),
             strings: r.number(1000),
             library: None,
@@ -339,6 +384,11 @@ impl Unit {
         }
         for d in &self.initializers {
             let _ = writeln!(s, "    r += u{k}_d{d};");
+        }
+        for (i, (name, _)) in INLINES.iter().enumerate() {
+            if self.inlines & 1 << i != 0 {
+                let _ = writeln!(s, "    r += {name}(r & 0xff);");
+            }
         }
         s.push_str("    return r;\n}\n");
         s
@@ -520,6 +570,7 @@ impl Project {
                     None => Some(r.below(IMPORTS.len())),
                 }
             }
+            Edit::ToggleInline => u.inlines ^= 1 << r.below(INLINES.len()),
             Edit::ChangeClass => u.class_variant += 1,
             Edit::ChangeString => u.strings += 1,
             Edit::ChangeLayout | Edit::AddUnit | Edit::RemoveUnit => unreachable!(),
@@ -539,7 +590,10 @@ impl Project {
         h.push_str(
             "struct Base {\n    virtual ~Base() {}\n    virtual int run(int x) = 0;\n};\n\n",
         );
-        h.push_str("int seed(int x);\n");
+        h.push_str("int seed(int x);\n\n");
+        for (_, text) in INLINES {
+            h.push_str(text);
+        }
         for u in &self.units {
             let _ = writeln!(h, "int u{}_anchor(int x);", u.id);
             for f in &u.functions {

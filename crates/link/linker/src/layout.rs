@@ -3582,15 +3582,17 @@ impl Layout {
                     0
                 }
                 .max(self.export_pads.get(&c).copied().unwrap_or(0));
+                let chunk = &mut self.chunks[c as usize];
+                let mut align = chunk.align.max(group_align);
                 if pad > 0 {
-                    // The group starts before the padding, aligned.
+                    // (The group starts before the padding, aligned; the
+                    // chunk after the padding, aligned only as it asks.)
                     if group_start.contains_key(&c) {
                         self.group_starts.insert(c, rva + align_up(at, group_align));
                     }
                     at += pad;
+                    align = chunk.align;
                 }
-                let chunk = &mut self.chunks[c as usize];
-                let align = chunk.align.max(group_align);
                 at = align_up(at, align);
                 if let Some(places) = self.page_crossers.get(&c) {
                     at = uncrossed(rva, at, align, places);
@@ -3603,11 +3605,15 @@ impl Layout {
                 if let Some(&room) = self.islands.get(&c) {
                     at += room;
                 }
-                // (Uninitialized data takes none of the file, but at its end
-                // and where sections aren't mapped one by one.)
-                if !chunk.uninitialized || self.section_align < PAGE {
+                if !chunk.uninitialized {
                     init_end = at;
                 }
+            }
+            // (Uninitialized data takes none of the file, but where sections
+            // aren't mapped one by one: there, in a section that has any
+            // other contents, or had.)
+            if self.section_align < PAGE && s.characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+                init_end = at;
             }
             s.virtual_size = at;
             // (In the incremental layout, to the page: a relink's section can

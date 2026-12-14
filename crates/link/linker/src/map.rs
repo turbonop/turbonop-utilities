@@ -179,14 +179,19 @@ impl Image<'_> {
             } else {
                 "DATA"
             };
-            // A group starts at its first chunk; one with no chunks (a
+            // A group starts at its first chunk, the padding before that
+            // included; one with no chunks (a
             // table /GUARD's sections leave empty) where what's before it
             // ends. A group with contents runs to the next group with a
             // chunk (its padding with it); an empty one has no length.
             let starts: Vec<Option<u32>> = s
                 .groups
                 .iter()
-                .map(|(_, chunks)| chunks.iter().map(|&c| l.chunks[c as usize].rva).min())
+                .map(|(_, chunks)| {
+                    let first = chunks.first().and_then(|c| l.group_starts.get(c));
+                    let lowest = || chunks.iter().map(|&c| l.chunks[c as usize].rva).min();
+                    first.copied().or_else(lowest)
+                })
                 .collect();
             let ends: Vec<Option<u32>> = s
                 .groups

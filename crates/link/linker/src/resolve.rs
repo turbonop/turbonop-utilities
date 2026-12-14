@@ -3476,10 +3476,11 @@ pub fn resolve_with(
     // DLL's (Windows, entry point or not); an EXE's can't be inferred.
     if l.config.subsystem.is_none() {
         use crate::config::Subsystem;
-        // (A weak external counts: `main` as an alias of `default_main`.)
+        // (A weak external counts: `main` as an alias of `default_main`; and
+        // one a /GL object defines, its code generated or left out.)
         let defined = |n: &str| {
             main_defined(&l, n, |g| {
-                matches!(g.def, Def::Section { .. } | Def::Alias(_))
+                matches!(g.def, Def::Section { .. } | Def::Alias(_) | Def::Dropped)
                     || (g.def == Def::Undefined && g.weak.is_some())
             })
         };

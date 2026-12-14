@@ -13255,15 +13255,16 @@ fn what_cannot_be_used_is_said_with_its_code() {
 }
 
 /// Below a page, `/ALIGN` is the file's alignment too, whatever
-/// `/FILEALIGN`, and the file is laid out as memory is, uninitialized data
-/// included: Windows maps such an image whole.
+/// `/FILEALIGN`, and uninitialized data merged into a section of data is in
+/// the file: Windows maps such an image whole. (A section of nothing else
+/// isn't, as link.exe 14.52 has it.)
 #[test]
 fn an_image_mapped_whole_is_laid_out_as_memory_is() {
     let dir = scratch("mapped-whole");
     std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
     let laid_out = |options: &[&str]| {
         let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
-        let words = [&base[..], options, &["a.obj"]].concat();
+        let words = [&base[..], options, &["/MERGE:.u=.w", "a.obj"]].concat();
         let image = run(&dir, &words).expect("links");
         let file_align = u32_at(&image, optional_header(&image) + 36);
         (file_align, sections(&image))
@@ -13271,15 +13272,13 @@ fn an_image_mapped_whole_is_laid_out_as_memory_is() {
     for options in [&["/ALIGN:64"][..], &["/ALIGN:64", "/FILEALIGN:512"]] {
         let (file_align, sections) = laid_out(options);
         assert_eq!(file_align, 64, "{options:?}");
-        assert!(sections.iter().any(|s| s.0 == ".u"));
         for (name, size, rva, raw, offset) in sections {
             let expected = (rva, size.next_multiple_of(64));
             assert_eq!((offset, raw), expected, "{name} {options:?}");
         }
     }
-    let (file_align, sections) = laid_out(&["/ALIGN:4096", "/FILEALIGN:64"]);
+    let (file_align, _) = laid_out(&["/ALIGN:4096", "/FILEALIGN:64"]);
     assert_eq!(file_align, 64);
-    assert!(sections.iter().any(|s| s.0 == ".u" && s.3 == 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -13344,5 +13343,93 @@ fn a_programs_subsystem_follows_its_options() {
         link(&["/SUBSYSTEM:EFI_APPLICATION", "/EXPORT:f"]),
         (vec![1294], None)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With `/FUNCTIONPADMIN`, a group's first function is aligned as it asks,
+/// not as the largest of the group's: the padding before it starts where the
+/// group does.
+#[test]
+fn padding_before_a_group_takes_the_place_of_its_alignment() {
+    let dir = scratch("padded-group");
+    let function = |name, characteristics, size| Section {
+        name,
+        characteristics,
+        data: vec![0xC3; size],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    const ON_4: u32 = 0x6030_0020;
+    const ON_16: u32 = 0x6050_0020;
+    let sections = [
+        function(".text$mn", ON_16, 0x14),
+        function(".text$x", ON_4, 4),
+        function(".text$x", ON_16, 4),
+    ];
+    let symbols = [
+        Symbol("main", 0, 1, 0x20, 2),
+        Symbol("first", 0, 2, 0x20, 2),
+        Symbol("second", 0, 3, 0x20, 2),
+    ];
+    std::fs::write(dir.join("a.obj"), coff(&sections, &symbols)).unwrap();
+    let out = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/OPT:NOREF",
+        "/FUNCTIONPADMIN:8",
+        "/DEBUG",
+        "/MAP",
+        "a.obj",
+    ];
+    let image = run(&dir, &out).expect("links");
+    let group = coff_groups(&image).into_iter().find(|g| g.2 == ".text$x");
+    // main: 0x1010 to 0x1024. The group on 16 from there; 8 bytes past
+    // main's end, `first`, then `second`.
+    assert_eq!(group.map(|g| (g.0, g.1)), Some((0x1030, 0x1044 - 0x1030)));
+    let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+    let place = |name: &str| {
+        let line = map
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name));
+        line.and_then(|l| l.split_whitespace().next())
+            .map(str::to_owned)
+    };
+    assert_eq!(place("first").as_deref(), Some("0001:0000002c"));
+    assert_eq!(place("second").as_deref(), Some("0001:00000040"));
+    assert!(map.contains(" 0001:00000000 "), "{map}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An x86 image for Windows 8 or later gives its load configuration's own
+/// size; an earlier one 0x40, all that Windows read of it then.
+#[test]
+fn an_x86_load_configurations_size_follows_the_version() {
+    let dir = scratch("x86-load-config");
+    let configuration = Section {
+        name: ".rdata",
+        characteristics: 0x4030_0040,
+        data: [&0xC0u32.to_le_bytes()[..], &[0; 0xBC]].concat(),
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    let symbols = [
+        Symbol("_main", 0, 1, 0x20, 2),
+        Symbol("__load_config_used", 0, 2, 0, 2),
+        // (What finds it: the linker asks for it by no option here.)
+        Symbol("@feat.00", 1, -1, 0, 3),
+    ];
+    let object = coff_for(0x14C, &[code(&[0xC3], &[], false), configuration], &symbols);
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let size = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:main", "/OPT:NOREF"];
+        let image = run(&dir, &[&base[..], options, &["a.obj"]].concat()).expect("links");
+        let directories = optional_header(&image) + 96;
+        u32_at(&image, directories + 10 * 8 + 4)
+    };
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE"]), 0x40);
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE,6.01"]), 0x40);
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE,6.02"]), 0xC0);
+    assert_eq!(size(&["/SUBSYSTEM:CONSOLE", "/APPCONTAINER"]), 0xC0);
     let _ = std::fs::remove_dir_all(&dir);
 }

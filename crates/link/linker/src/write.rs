@@ -3187,9 +3187,11 @@ impl<'a> Image<'a> {
         if let Some(g) = defined(self.r, b"_load_config_used")
             && let Some(rva) = self.rva_of(g)
         {
-            // (x86's: 0x40, whatever its own size says, as link.exe
-            // gives it, for loaders that know only that much of it.)
-            let size = if machine.is_x86() {
+            // (x86's, for loaders that know only that much of it, those
+            // before Windows 8: 0x40, whatever its own size says, as
+            // link.exe gives it.)
+            let before_8 = (sub_major, sub_minor) < crate::config::WINDOWS_8;
+            let size = if machine.is_x86() && before_8 {
                 0x40
             } else {
                 self.read_u32(rva)

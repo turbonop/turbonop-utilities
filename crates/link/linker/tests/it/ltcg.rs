@@ -372,7 +372,7 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
 }
 
 /// A back end for one object that defines `?f@@YAHXZ`, which notes the entry
-/// point it was told of.
+/// point it was told of, and `main`, which it leaves out.
 #[derive(Default)]
 struct OneFunction {
     entry: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -388,7 +388,7 @@ impl Ltcg for OneFunction {
         _: &'static [u8],
     ) -> Result<&'static [u8], String> {
         let il = IlObject {
-            publics: vec![public("?f@@YAHXZ", 2, None)],
+            publics: vec![public("?f@@YAHXZ", 2, None), public("main", 2, None)],
             directives: Vec::new(),
             token: 0,
         };
@@ -416,11 +416,22 @@ impl Ltcg for OneFunction {
 /// Resolves a link of the `/GL` object `data` alone, its entry point `f`:
 /// the errors' codes, and the entry point its back end was told of.
 fn resolve_one(name: &str, data: Vec<u8>) -> (Vec<u32>, Option<String>) {
+    let (errors, entry, _) = resolve_as(name, data, &["/ENTRY:f", "/SUBSYSTEM:CONSOLE"]);
+    (errors, entry)
+}
+
+/// [`resolve_one`], with options of its own; the subsystem inferred, too.
+fn resolve_as(
+    name: &str,
+    data: Vec<u8>,
+    options: &[&str],
+) -> (Vec<u32>, Option<String>, Option<config::Subsystem>) {
     let dir = std::env::temp_dir().join(format!("turbonop-link-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("f.obj"), data).unwrap();
-    let argv = ["/LTCG", "/ENTRY:f", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB"].map(str::to_owned);
+    let argv = [&["/LTCG", "/NODEFAULTLIB"], options].concat();
+    let argv = argv.into_iter().map(str::to_owned);
     let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
     let mut diags = Vec::new();
     let mut config = config::parse(&words, &mut diags);
@@ -429,10 +440,21 @@ fn resolve_one(name: &str, data: Vec<u8>) -> (Vec<u32>, Option<String>) {
     let backend = OneFunction::default();
     let entry = backend.entry.clone();
     let mut errors = Vec::new();
-    let _ = resolve::resolve_with(config, Some(Box::new(backend)), &mut errors);
+    let resolved = resolve::resolve_with(config, Some(Box::new(backend)), &mut errors);
+    let subsystem = resolved.and_then(|r| r.config.subsystem);
     let _ = std::fs::remove_dir_all(&dir);
     let entry = entry.lock().unwrap().clone();
-    (errors.iter().map(|e| e.code).collect(), entry)
+    (errors.iter().map(|e| e.code).collect(), entry, subsystem)
+}
+
+/// Without `/SUBSYSTEM`, a `main` a `/GL` object defines makes a console
+/// image, though nothing refers to it and no code is generated for it (a
+/// DLL's).
+#[test]
+fn a_main_left_out_of_the_generated_code_gives_the_subsystem() {
+    let (errors, _, subsystem) = resolve_as("ltcg-main", il(1), &["/DLL", "/NOENTRY"]);
+    assert_eq!(errors, [0u32; 0]);
+    assert_eq!(subsystem, Some(config::Subsystem::Console));
 }
 
 /// An entry point given undecorated is matched before code generation: the

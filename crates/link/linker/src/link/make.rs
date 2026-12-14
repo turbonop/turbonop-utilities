@@ -8,7 +8,7 @@ use crate::exports::ExportTable;
 use crate::identity::Id;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
-use crate::index::{FileId, GlobalId, List, Place};
+use crate::index::{ChunkId, FileId, GlobalId, List, Place};
 use crate::layout::Layout;
 use crate::output::Held;
 use crate::pdb::BuiltPdb;
@@ -96,7 +96,7 @@ pub(super) struct MadeState {
 }
 
 /// The chunks' identities, and the objects' hashes, if there are any.
-type Identities = (Vec<Id>, Option<Contents>);
+type Identities = (List<ChunkId, Id>, Option<Contents>);
 
 /// The last link's GSI state, being read.
 type GsiAhead = turbonop_par::Aside<'static, Option<(PdbKey, GsiState)>>;

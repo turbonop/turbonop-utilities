@@ -2,7 +2,7 @@
 
 use super::chunk::{Chunk, ChunkKind};
 use super::inputs::Inputs;
-use crate::index::{FileId, SectionId};
+use crate::index::{ChunkId, FileId, List, SectionId};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::{Map, Set};
@@ -10,7 +10,7 @@ use turbonop_hash::{Map, Set};
 /// The chunks `/FUNCTIONPADMIN` pads, as link.exe pads them: code with a
 /// function in it (a symbol, external or static, whose type is a function's;
 /// an assembler's code has none), and the linker's own.
-pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
+pub(super) fn padded_chunks(r: &Resolved, chunks: &List<ChunkId, Chunk>) -> Set<ChunkId> {
     let mut functions = Set::<(FileId, SectionId)>::default();
     for (f, file) in r.files.enumerate() {
         if let FileKind::Object { object, .. } = &file.kind {
@@ -25,7 +25,7 @@ pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
         }
     }
     let mut padded = Set::default();
-    for (i, c) in chunks.iter().enumerate() {
+    for (i, c) in chunks.enumerate() {
         let pad = match c.kind {
             ChunkKind::Input(f, s) => match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
@@ -38,7 +38,7 @@ pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
             _ => false,
         };
         if pad {
-            padded.insert(crate::n32(i));
+            padded.insert(i);
         }
     }
     padded
@@ -47,7 +47,7 @@ pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
 /// `/EXPORTPADMIN`: the padding before each exported function's code (`n`
 /// bytes; 6 on x64 without a number, as `/FUNCTIONPADMIN`'s), then its
 /// alignment; by the code's chunk.
-pub(super) fn export_pads(r: &Resolved, inputs: &Inputs, n: u32) -> Map<u32, u32> {
+pub(super) fn export_pads(r: &Resolved, inputs: &Inputs, n: u32) -> Map<ChunkId, u32> {
     let config = &r.config;
     let pad = match n {
         0 if config.target_machine().is_64() => 6,
@@ -61,11 +61,9 @@ pub(super) fn export_pads(r: &Resolved, inputs: &Inputs, n: u32) -> Map<u32, u32
             && let FileKind::Object { object, .. } = &r.files[file].kind
             && let Some(s) = object.sections.get(section)
             && s.characteristics & scn::MEM_EXECUTE != 0
+            && let Some(c) = inputs.chunk_of(file, section)
         {
-            let c = inputs.chunk_of(file, section);
-            if c != u32::MAX {
-                pads.insert(c, pad);
-            }
+            pads.insert(c, pad);
         }
     }
     pads

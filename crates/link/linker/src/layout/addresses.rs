@@ -5,6 +5,7 @@ use super::guard_targets::{GUARD_TARGET_ALIGN, uncrossed};
 use super::room::tail_of;
 use super::section_names::overflow_name;
 use super::{Layout, OutputSection};
+use crate::index::ChunkId;
 use crate::object::scn;
 use turbonop_hash::Map;
 
@@ -13,7 +14,7 @@ use turbonop_hash::Map;
 #[derive(Clone, Debug, Default)]
 pub struct Pins {
     /// Each pinned chunk's RVA.
-    pub at: Map<u32, u32>,
+    pub at: Map<ChunkId, u32>,
     /// The last link's sections (but `.reloc`), in order: name,
     /// characteristics, RVA, virtual size, file offset.
     pub sections: Vec<(Vec<u8>, u32, u32, u32, u32)>,
@@ -95,8 +96,8 @@ impl Layout {
                 .iter()
                 .position(|s| rva >= s.2 && rva < s.2.saturating_add(s.3.max(1)))
         };
-        let mut kept: Vec<Vec<u32>> = vec![Vec::new(); pins.sections.len()];
-        let mut moved: Vec<(u32, u32)> = Vec::new();
+        let mut kept: Vec<Vec<ChunkId>> = vec![Vec::new(); pins.sections.len()];
+        let mut moved: Vec<(ChunkId, u32)> = Vec::new();
         for s in &self.sections {
             let pdata = s.name == b".pdata";
             let Some(home) = pins.sections.iter().position(|p| p.0 == s.name) else {
@@ -107,7 +108,9 @@ impl Layout {
                     _ if pdata => kept[home].push(c),
                     Some(&rva) => match in_section(rva) {
                         Some(i) => kept[i].push(c),
-                        None => return Err(format!("chunk {c} pinned outside every section")),
+                        None => {
+                            return Err(format!("chunk {} pinned outside every section", c.raw()));
+                        }
                     },
                     None if self.slack.has(c) => moved.push((c, s.characteristics)),
                     None => {
@@ -194,7 +197,7 @@ impl Layout {
             let mut end = last.filter(|_| s.name != b".pdata").map_or(0, |p| p.3);
             let mut init_end = 0u32;
             for &c in &s.chunks {
-                let chunk = &mut self.chunks[c as usize];
+                let chunk = &mut self.chunks[c];
                 let room = self.slack.of(c);
                 match pins.at.get(&c) {
                     Some(&pinned) if s.name != b".pdata" => chunk.rva = pinned,
@@ -288,16 +291,16 @@ impl Layout {
             // Each group starts at the largest alignment of its chunks (as
             // link.exe places them: utility.obj's 8-byte .bss starts .bss on
             // 16 bytes when another .bss in the group wants 16).
-            let mut group_start: Map<u32, u32> = Map::default();
+            let mut group_start: Map<ChunkId, u32> = Map::default();
             // (The thread-local template, .tls and .tls$*, starts at its
             // largest alignment, as link.exe places it: /Z7 clang's 8-byte
             // .tls (_tls_start) on 16 bytes when merged into .rdata after an
             // 8-byte .rtc$TZZ; its other groups as any, .tls$ZZZ on 8.)
             let template = |name: &[u8]| name == b".tls" || name.starts_with(b".tls$");
-            let largest = |chunks: &[u32]| {
+            let largest = |chunks: &[ChunkId]| {
                 chunks
                     .iter()
-                    .map(|&c| self.chunks[c as usize].align)
+                    .map(|&c| self.chunks[c].align)
                     .max()
                     .unwrap_or(1)
             };
@@ -329,7 +332,7 @@ impl Layout {
                     0
                 }
                 .max(self.export_pads.get(&c).copied().unwrap_or(0));
-                let chunk = &mut self.chunks[c as usize];
+                let chunk = &mut self.chunks[c];
                 let mut align = chunk.align.max(group_align);
                 if pad > 0 {
                     // (A group starts as aligned as its chunks, the padding
@@ -425,8 +428,7 @@ impl Layout {
             self.assign_addresses();
             return;
         }
-        let c = u32::try_from(self.chunks.len()).unwrap_or(u32::MAX);
-        self.chunks.push(Chunk {
+        let c = self.chunks.push(Chunk {
             kind: ChunkKind::BaseRelocations,
             align: 4,
             size: u32::try_from(data.len()).unwrap_or(u32::MAX),
@@ -449,9 +451,9 @@ impl Layout {
 
     /// Where a COFF group of `chunks` starts: at its first chunk, the padding
     /// before that included. `None` if it has none.
-    pub(crate) fn group_start(&self, chunks: &[u32]) -> Option<u32> {
+    pub(crate) fn group_start(&self, chunks: &[ChunkId]) -> Option<u32> {
         let first = chunks.first().and_then(|c| self.group_starts.get(c));
-        let lowest = || chunks.iter().map(|&c| self.chunks[c as usize].rva).min();
+        let lowest = || chunks.iter().map(|&c| self.chunks[c].rva).min();
         first.copied().or_else(lowest)
     }
 

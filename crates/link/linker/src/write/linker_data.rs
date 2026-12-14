@@ -36,7 +36,7 @@ impl Image<'_> {
             .iter()
             .filter_map(|p| {
                 let rva = match *p {
-                    Place::Chunk(c, offset) => self.l.chunks[c as usize].rva + offset,
+                    Place::Chunk(c, offset) => self.l.chunks[c].rva + offset,
                     Place::Slot(f) => self.import_slot(f)?,
                 };
                 Some((rva, guard.function_flags.get(p).copied().unwrap_or(0)))
@@ -54,7 +54,7 @@ impl Image<'_> {
     pub(super) fn write_safe_seh(&self, out: &mut [u8]) {
         let handlers = self.l.safe_seh.iter().flatten();
         let mut rvas: Vec<u32> = handlers
-            .map(|&(c, offset)| self.l.chunks[c as usize].rva + offset)
+            .map(|&(c, offset)| self.l.chunks[c].rva + offset)
             .collect();
         rvas.sort_unstable();
         rvas.dedup();

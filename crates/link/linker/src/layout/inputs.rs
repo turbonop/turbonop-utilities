@@ -7,7 +7,7 @@ use super::groups::{Discarded, Groups};
 use super::live::{Live, kept_section, pdata_function};
 use super::section_names::dropped;
 use crate::icf::Folds;
-use crate::index::{FileId, GlobalId, List, Place, SectionId};
+use crate::index::{ChunkId, FileId, GlobalId, List, Place, SectionId};
 use crate::object::{Object, Selection, scn};
 use crate::own_code::OwnCode;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -216,15 +216,15 @@ fn visits(r: &Resolved) -> Vec<(FileId, Part)> {
 /// The inputs' pieces, and where each is.
 #[derive(Default)]
 pub(super) struct Inputs {
-    /// For each file's sections, its chunk (`u32::MAX`: not in the image).
-    pub section_chunks: List<FileId, List<SectionId, u32>>,
+    /// For each file's sections, its chunk, if it is in the image.
+    pub section_chunks: List<FileId, List<SectionId, Option<ChunkId>>>,
     /// The groups listed though nothing of theirs is in the image: each
     /// name and characteristics.
     pub empty_groups: Vec<(&'static [u8], u32)>,
     /// The DLLs imported from, as their first imports loaded.
     pub dlls: Vec<&'static [u8]>,
     /// For each import file with a thunk, the thunk's chunk.
-    pub thunk_chunks: Map<FileId, u32>,
+    pub thunk_chunks: Map<FileId, ChunkId>,
     /// The delay-loaded DLLs' imports and code.
     pub delay_loaded: DelayLoaded,
 }
@@ -279,7 +279,7 @@ impl Inputs {
         let mut mine = if part == Part::Rest {
             std::mem::take(&mut self.section_chunks[f])
         } else {
-            object.sections.filled(u32::MAX)
+            object.sections.filled(None)
         };
         // (A COMDAT of code or its unwind data, and what goes with
         // code.)
@@ -329,7 +329,7 @@ impl Inputs {
                         uninitialized: characteristics & scn::CNT_UNINITIALIZED_DATA != 0,
                         ..Chunk::new(ChunkKind::Input(f, s), align, size)
                     };
-                    mine[s] = groups.add_hashed(hash, name, characteristics, chunk);
+                    mine[s] = Some(groups.add_hashed(hash, name, characteristics, chunk));
                 }
             }
         }
@@ -357,13 +357,9 @@ impl Inputs {
         }
     }
 
-    /// `(file, section)`'s chunk, or `u32::MAX`.
-    pub fn chunk_of(&self, f: FileId, s: SectionId) -> u32 {
-        self.section_chunks
-            .get(f)
-            .and_then(|c| c.get(s))
-            .copied()
-            .unwrap_or(u32::MAX)
+    /// The chunk of file `f`'s section `s`, if it is in the image.
+    pub fn chunk_of(&self, f: FileId, s: SectionId) -> Option<ChunkId> {
+        self.section_chunks.get(f)?.get(s).copied().flatten()
     }
 }
 
@@ -372,7 +368,7 @@ pub(super) fn add_commons(
     r: &Resolved,
     live: &Live,
     groups: &mut Groups<'_>,
-) -> Map<GlobalId, u32> {
+) -> Map<GlobalId, ChunkId> {
     let mut chunks = Map::default();
     for &g in &live.commons {
         if let Def::Common { size, .. } = r.globals[g].def {
@@ -405,7 +401,7 @@ pub(super) fn add_stubs(
     }
     for (g, global) in r.globals.enumerate() {
         if let Def::Section { file, section, .. } = global.def
-            && inputs.chunk_of(file, section) != u32::MAX
+            && inputs.chunk_of(file, section).is_some()
             && let FileKind::Object { object, .. } = &r.files[file].kind
             && object.sections[section].characteristics & scn::MEM_EXECUTE != 0
         {

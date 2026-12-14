@@ -160,7 +160,7 @@ impl Map<'_> {
                     chunks
                         .iter()
                         .map(|&c| {
-                            let chunk = &l.chunks[c as usize];
+                            let chunk = &l.chunks[c];
                             chunk.rva + chunk.size
                         })
                         .max()
@@ -184,7 +184,7 @@ impl Map<'_> {
                         after
                     }
                 });
-                let full = chunks.iter().any(|&c| l.chunks[c as usize].size > 0);
+                let full = chunks.iter().any(|&c| l.chunks[c].size > 0);
                 let length = if full { next.saturating_sub(start) } else { 0 };
                 let mut text =
                     format!(" {:04x}:{:08x} {:08x}H ", i + 1, start - s.rva, length).into_bytes();

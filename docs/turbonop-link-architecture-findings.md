@@ -169,7 +169,9 @@ request, each measured:
 
 1. file, section, global, and symbol (**done 2026-12-14**: `index.rs`, with
    the PDB's units, which were numbered as files are);
-2. chunk, output section, DLL;
+2. chunk, output section, DLL (**done 2026-12-14**: chunks, DLLs, and
+   delay-loaded DLLs; an output section's number is nowhere but in a loop over
+   them, or a PE file's own, from 1, in 16 bits);
 3. address (RVA) and file offset;
 4. the type merge's: an object's own index, the merged index, and the
    winner's number. This is the easiest place to mix two up today;

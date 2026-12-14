@@ -1,7 +1,7 @@
 //! Where sections, symbols and imports are in the image.
 
 use super::Image;
-use crate::index::{FileId, GlobalId, SectionId, SymbolId};
+use crate::index::{ChunkId, FileId, GlobalId, SectionId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::SymbolKind;
 use crate::resolve::{Def, FileKind, Synthetic};
@@ -10,7 +10,7 @@ impl<'a> Image<'a> {
     /// The first of the linker's own chunks of `kind` (not an input's,
     /// a common's, a thunk's: none of those is found).
     pub fn own_chunk(&self, kind: ChunkKind) -> Option<&crate::layout::Chunk> {
-        self.own.get(&kind).map(|&c| &self.l.chunks[c as usize])
+        self.own.get(&kind).map(|&c| &self.l.chunks[c])
     }
 
     /// The address of the (delay-load) chunk of kind `k`.
@@ -23,13 +23,13 @@ impl<'a> Image<'a> {
             return Some(self.delay_rva(ChunkKind::DelayAddresses(d))? + self.l.pointer * k);
         }
         let &(d, k) = self.l.import_slots.get(&f)?;
-        let chunk = self.l.chunks.get(*self.iat.get(d as usize)? as usize)?;
+        let chunk = &self.l.chunks[(*self.iat.get(d)?)?];
         Some(chunk.rva + self.l.pointer * k)
     }
 
     fn section_rva(&self, file: FileId, section: SectionId) -> Option<u32> {
-        let c = *self.l.section_chunks.get(file)?.get(section)?;
-        (c != u32::MAX).then(|| self.l.chunks[c as usize].rva)
+        let c = (*self.l.section_chunks.get(file)?.get(section)?)?;
+        Some(self.l.chunks[c].rva)
     }
 
     /// Where global `g` is.
@@ -46,9 +46,11 @@ impl<'a> Image<'a> {
                 None if !self.r.keeps(file, section) => Target::Rva(0),
                 None => Target::None,
             },
-            Def::Common { .. } => self.l.common_chunks.get(&g).map_or(Target::None, |&c| {
-                Target::Rva(self.l.chunks[c as usize].rva)
-            }),
+            Def::Common { .. } => self
+                .l
+                .common_chunks
+                .get(&g)
+                .map_or(Target::None, |&c| Target::Rva(self.l.chunks[c].rva)),
             Def::Absolute(v) => Target::Absolute(v),
             Def::Synthetic(Synthetic::ImageBase) => Target::Rva(0),
             Def::Synthetic(Synthetic::Zero) => Target::Absolute(0),
@@ -78,12 +80,16 @@ impl<'a> Image<'a> {
                 .own_chunk(ChunkKind::VolatileMetadata)
                 .map_or(Target::Absolute(0), |c| Target::Rva(c.rva)),
             Def::ImportAddress(f) => self.import_slot(f).map_or(Target::None, Target::Rva),
-            Def::LocalImport(_) => self.l.local_imports.get(&g).map_or(Target::None, |&c| {
-                Target::Rva(self.l.chunks[c as usize].rva)
-            }),
-            Def::ImportThunk(f) => self.l.thunk_chunks.get(&f).map_or(Target::None, |&c| {
-                Target::Rva(self.l.chunks[c as usize].rva)
-            }),
+            Def::LocalImport(_) => self
+                .l
+                .local_imports
+                .get(&g)
+                .map_or(Target::None, |&c| Target::Rva(self.l.chunks[c].rva)),
+            Def::ImportThunk(f) => self
+                .l
+                .thunk_chunks
+                .get(&f)
+                .map_or(Target::None, |&c| Target::Rva(self.l.chunks[c].rva)),
             // (With /FORCE, as link.exe resolves it: the image base.)
             Def::Undefined if self.r.config.force_unresolved => Target::Rva(0),
             // (No alias is left: one of a cycle is undefined.)
@@ -171,9 +177,9 @@ impl<'a> Image<'a> {
 
     /// Chunk `i`'s size with the padding after it: up to what follows it in
     /// its section (its own if nothing does).
-    pub fn size_with_padding(&self, i: usize) -> u32 {
+    pub fn size_with_padding(&self, i: ChunkId) -> u32 {
         let chunk = &self.l.chunks[i];
-        let rva = |&c: &u32| self.l.chunks[c as usize].rva;
+        let rva = |&c: &ChunkId| self.l.chunks[c].rva;
         let section = self.l.sections.iter().rfind(|s| s.rva <= chunk.rva);
         let next = section.and_then(|s| {
             let after = s.chunks.partition_point(|c| rva(c) <= chunk.rva);
@@ -187,10 +193,10 @@ impl<'a> Image<'a> {
     pub fn read_u32(&self, rva: u32) -> Option<u32> {
         for (f, chunks) in self.l.section_chunks.enumerate() {
             for (s, &c) in chunks.enumerate() {
-                if c == u32::MAX {
+                let Some(c) = c else {
                     continue;
-                }
-                let chunk = &self.l.chunks[c as usize];
+                };
+                let chunk = &self.l.chunks[c];
                 if rva >= chunk.rva && rva + 4 <= chunk.rva + chunk.size {
                     let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                         return None;

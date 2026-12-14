@@ -9,7 +9,7 @@ use super::inputs::Inputs;
 use super::safe_seh::safe_seh;
 use crate::config::{Config, Subsystem};
 use crate::image_headers::DEBUG_ENTRY;
-use crate::index::{FileId, GlobalId};
+use crate::index::{ChunkId, FileId, GlobalId};
 use crate::object::scn;
 use crate::resolve::{Def, Resolved};
 use turbonop_hash::Map;
@@ -75,7 +75,7 @@ pub(super) fn add_resources(
 pub(super) struct SafeSeh {
     /// The handlers (each a chunk and an offset in it, in no order), if the
     /// image is a SafeSEH image.
-    pub handlers: Option<Vec<(u32, u32)>>,
+    pub handlers: Option<Vec<(ChunkId, u32)>>,
     /// The file whose load configuration keeps it from being one.
     pub refused: Option<FileId>,
 }
@@ -84,7 +84,7 @@ pub(super) struct SafeSeh {
 /// name, each once (`.rdata$sxdata`, before `.rdata$voltmd`). (Windows finds
 /// it by the load configuration: without its place there, no SafeSEH image.)
 pub(super) fn add_safe_seh(r: &Resolved, inputs: &Inputs, groups: &mut Groups<'_>) -> SafeSeh {
-    let handlers = safe_seh(r, &inputs.section_chunks);
+    let handlers = safe_seh(r, &|f, s| inputs.chunk_of(f, s));
     let count = handlers.as_ref().map_or(0, Vec::len);
     if count == 0 {
         return SafeSeh {
@@ -109,9 +109,9 @@ pub(super) fn add_safe_seh(r: &Resolved, inputs: &Inputs, groups: &mut Groups<'_
 /// What [`add_debug_data`] added.
 pub(super) struct DebugData {
     /// Each locally imported `__imp_x` global's pointer chunk.
-    pub local_imports: Map<GlobalId, u32>,
+    pub local_imports: Map<GlobalId, ChunkId>,
     /// The COFF groups' chunk, to be sized once the groups are known.
-    pub coff_groups: Option<u32>,
+    pub coff_groups: Option<ChunkId>,
 }
 
 /// Adds what link.exe adds to .rdata: the volatile metadata (for the load

@@ -9,7 +9,7 @@ use super::places::{Place, Places};
 use super::stamps::{Stamp, library_stamp, stamp};
 use super::state::{Contents, ObjectStamp, PchObject, SectionState, State, Stubs};
 use crate::identity::{Id, stable_id};
-use crate::index::{List, Place as _, SectionId};
+use crate::index::{ChunkId, List, Place as _, SectionId};
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use std::path::Path;
@@ -17,7 +17,7 @@ use turbonop_hash::Map;
 
 /// Each chunk's identity (see [`super`]), by chunk; each
 /// file's sections' worked out on every core.
-pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
+pub fn identities(r: &Resolved, l: &Layout) -> List<ChunkId, Id> {
     // Each input section's: per file, (name, COMDAT symbol) and the
     // ordinal among those alike.
     let section_ids: Vec<List<SectionId, Id>> = turbonop_par::map(r.files.as_slice(), 16, |file| {
@@ -27,13 +27,13 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
         section_identities(&identity_name(file), object)
     });
     // The chunks: an input's by its section's; the linker's by group.
-    let mut out = vec![0; l.chunks.len()];
+    let mut out = l.chunks.filled(0);
     for s in &l.sections {
         for (group, chunks) in &s.groups {
             let mut ordinal: Map<String, u32> = Map::default();
             for &c in chunks {
-                let chunk = &l.chunks[c as usize];
-                out[c as usize] = match chunk.kind {
+                let chunk = &l.chunks[c];
+                out[c] = match chunk.kind {
                     ChunkKind::Input(f, sec) => section_ids
                         .get(f.index())
                         .and_then(|ids| ids.get(sec))
@@ -60,7 +60,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
 pub fn state(
     r: &Resolved,
     l: &Layout,
-    ids: &[Id],
+    ids: &List<ChunkId, Id>,
     contents: Option<Contents>,
     started: std::time::SystemTime,
 ) -> State {
@@ -76,7 +76,7 @@ pub fn state(
         at = std::time::Instant::now();
     };
     let mut places = Vec::with_capacity(l.chunks.len());
-    for (c, chunk) in l.chunks.iter().enumerate() {
+    for (c, chunk) in l.chunks.enumerate() {
         // (Those made after the identities, `.reloc`'s, have none.)
         let Some(&id) = ids.get(c).filter(|&&id| id != 0) else {
             continue;
@@ -86,7 +86,7 @@ pub fn state(
             Place {
                 rva: chunk.rva,
                 size: chunk.size,
-                room: l.slack.of(crate::n32(c)),
+                room: l.slack.of(c),
             },
         ));
     }

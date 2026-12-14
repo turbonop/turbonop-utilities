@@ -5,7 +5,7 @@ use super::{Image, defined};
 use crate::config::{Config, Machine, PAGE, Subsystem, WINDOWS_8};
 use crate::dos_stub::stub;
 use crate::image_headers::{DIRECTORIES, PE_OFFSET_AT, PE_SIGNATURE, optional_header_size};
-use crate::index::GlobalId;
+use crate::index::{ChunkId, GlobalId};
 use crate::layout::{ChunkKind, OutputSection, align_up};
 use crate::link_exe;
 use crate::object::scn;
@@ -310,8 +310,8 @@ impl Image<'_> {
         // Its size up to what follows it in its section, as link.exe gives
         // it; its own if nothing does.
         let exports = |c: &crate::layout::Chunk| c.kind == ChunkKind::Exports;
-        if let Some(i) = self.l.chunks.iter().position(exports) {
-            all[directory::EXPORT] = (self.l.chunks[i].rva, self.size_with_padding(i));
+        if let Some((i, c)) = self.l.chunks.enumerate().find(|(_, c)| exports(c)) {
+            all[directory::EXPORT] = (c.rva, self.size_with_padding(i));
         }
         if let Some(d) = self.own_chunk(ChunkKind::DebugDirectory) {
             all[directory::DEBUG] = (d.rva, d.size);
@@ -323,15 +323,12 @@ impl Image<'_> {
                 all[directory::IMPORT] = (d.rva, d.size + null);
             }
             // (Its size too up to what follows it.)
-            let rva = |&c: &u32| self.l.chunks[c as usize].rva;
+            let rva = |&c: &ChunkId| self.l.chunks[c].rva;
             if let (Some(first), Some(last)) = (
-                self.iat.iter().map(rva).min(),
-                self.iat.iter().max_by_key(|&c| rva(c)),
+                self.iat.iter().flatten().map(rva).min(),
+                self.iat.iter().flatten().max_by_key(|&c| rva(c)),
             ) {
-                all[directory::IAT] = (
-                    first,
-                    rva(last) + self.size_with_padding(*last as usize) - first,
-                );
+                all[directory::IAT] = (first, rva(last) + self.size_with_padding(*last) - first);
             }
         }
         // The delay-load directory: the descriptors and the null one.

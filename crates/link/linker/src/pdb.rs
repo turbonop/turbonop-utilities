@@ -253,7 +253,7 @@ pub fn build(
         Some(object_debug(
             object,
             unit.sections(object),
-            &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
+            &|s| chunks.get(s).copied().flatten().is_some(),
             &|s, patches| {
                 patches_into(file, s, patches);
                 Cow::Borrowed(object.sections[s].data(object))

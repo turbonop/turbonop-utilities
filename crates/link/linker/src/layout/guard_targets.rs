@@ -3,6 +3,7 @@
 use super::addresses::align_up;
 use super::chunk::{Chunk, ChunkKind};
 use crate::config::PAGE;
+use crate::index::{ChunkId, List};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -18,8 +19,8 @@ pub(super) const GUARD_TARGET_ALIGN: u32 = 16;
 /// [`GUARD_TARGET_ALIGN`] they are, by chunk.
 pub(super) fn align_guard_targets(
     guard: &crate::guard::Tables,
-    chunks: &mut [Chunk],
-) -> Map<u32, u32> {
+    chunks: &mut List<ChunkId, Chunk>,
+) -> Map<ChunkId, u32> {
     let targets = || {
         guard.functions.iter().filter_map(|p| match *p {
             crate::guard::Place::Chunk(c, offset) => Some((c, offset % GUARD_TARGET_ALIGN)),
@@ -29,7 +30,7 @@ pub(super) fn align_guard_targets(
     let can_move = |chunk: &Chunk| matches!(chunk.kind, ChunkKind::Thunk(_) | ChunkKind::Input(..));
     // The chunks with a target off the alignment, few: how far past it all
     // their targets are, if that's the same for each.
-    let mut past: Map<u32, Option<u32>> = Map::default();
+    let mut past: Map<ChunkId, Option<u32>> = Map::default();
     for (c, offset) in targets().filter(|&(_, offset)| offset != 0) {
         let all = past.entry(c).or_insert(Some(offset));
         if *all != Some(offset) {
@@ -43,14 +44,14 @@ pub(super) fn align_guard_targets(
             *all = None;
             continue;
         }
-        let chunk = &mut chunks[c as usize];
+        let chunk = &mut chunks[c];
         if can_move(chunk) {
             chunk.align = chunk.align.max(GUARD_TARGET_ALIGN);
         }
     }
     past.into_iter()
         .filter_map(|(c, past)| {
-            let (chunk, past) = (&chunks[c as usize], past?);
+            let (chunk, past) = (&chunks[c], past?);
             (can_move(chunk)
                 && chunk.align < GUARD_TARGET_ALIGN
                 && past.is_multiple_of(chunk.align))
@@ -71,7 +72,10 @@ pub(super) fn align_guard_targets(
 /// msvcrtd cpu_disp.obj `__isa_available_init`, a `DIR32` at 0x3AF, moved
 /// from RVA 0x3C50 to 0x3C60; crafted `DIR32`s, x64's `ADDR64`s and
 /// `ADDR32`s, ARM64's `ADDR64`s; not a `REL32` or an `ADDR32NB`).
-pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32, u32)>> {
+pub(super) fn page_crossers(
+    r: &Resolved,
+    chunks: &List<ChunkId, Chunk>,
+) -> Map<ChunkId, Vec<(u32, u32)>> {
     let mut out = Map::default();
     // (Only for an image that moves anywhere: not without `/DYNAMICBASE`,
     // though a DLL has base relocations then, as link.exe places them.)
@@ -84,18 +88,18 @@ pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32
     // (By stretches of the chunks, on every core.)
     const STRETCH: usize = 1 << 14;
     // (Each chunk's places, by chunk.)
-    type Found = Vec<(u32, Vec<(u32, u32)>)>;
+    type Found = Vec<(ChunkId, Vec<(u32, u32)>)>;
     let stretches: Vec<Found> = turbonop_par::map_range(chunks.len().div_ceil(STRETCH), 1, |k| {
         let mut found = Vec::new();
         let end = ((k + 1) * STRETCH).min(chunks.len());
-        for (c, chunk) in chunks.iter().enumerate().take(end).skip(k * STRETCH) {
+        for (c, chunk) in chunks.enumerate().take(end).skip(k * STRETCH) {
             // (The linker's own code too, x86's of which holds addresses:
             // link.exe moves it on as any piece.)
             if let Some(code) = chunk.kind.own_code(machine) {
                 let width = machine.pointer_size();
                 let places: Vec<_> = code.addresses(machine).map(|at| (at, width)).collect();
                 if !places.is_empty() {
-                    found.push((crate::n32(c), places));
+                    found.push((c, places));
                 }
                 continue;
             }
@@ -122,7 +126,7 @@ pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32
                 }
             }
             if !places.is_empty() {
-                found.push((crate::n32(c), places));
+                found.push((c, places));
             }
         }
         found
@@ -154,8 +158,6 @@ pub(super) fn uncrossed(base: u32, mut at: u32, align: u32, places: &[(u32, u32)
 /// Whether a section's `group` (its chunks) is there, for the COFF groups'
 /// list: something is in it besides what was dropped. Both its room and
 /// what is written there go by this.
-pub fn group_is_there(chunks: &[Chunk], group: &[u32]) -> bool {
-    group
-        .iter()
-        .any(|&c| chunks[c as usize].kind != ChunkKind::Empty)
+pub fn group_is_there(chunks: &List<ChunkId, Chunk>, group: &[ChunkId]) -> bool {
+    group.iter().any(|&c| chunks[c].kind != ChunkKind::Empty)
 }

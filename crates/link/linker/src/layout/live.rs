@@ -3,7 +3,7 @@
 use super::chunk::{Chunk, ChunkKind};
 use super::groups::Group;
 use super::section_names::{dropped, guard_tables_left_in, is_guard_table};
-use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
+use crate::index::{ChunkId, FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::Map;
@@ -367,7 +367,7 @@ pub(super) fn mark(
 pub(super) fn keep_executed(
     r: &Resolved,
     guard: &mut crate::guard::Tables,
-    chunks: &[Chunk],
+    chunks: &List<ChunkId, Chunk>,
     groups: &[Group],
     executed: &dyn Fn(&Group) -> bool,
 ) {
@@ -385,7 +385,7 @@ pub(super) fn keep_executed(
         let crate::guard::Place::Chunk(c, _) = *p else {
             return true;
         };
-        let key = match chunks[c as usize].kind {
+        let key = match chunks[c].kind {
             ChunkKind::Input(f, s) => match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
                     let section = &object.sections[s];

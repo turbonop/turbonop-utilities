@@ -4,7 +4,7 @@ use super::Image;
 use super::relocator::{Problem, refusal};
 use crate::bad_fixup::{BadFixup, Fixup};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{FileId, SectionId, SymbolId};
+use crate::index::{ChunkId, FileId, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::object::{Object, scn};
 use crate::resolve::FileKind;
@@ -27,7 +27,7 @@ impl Image<'_> {
     /// wrong into `problems`.
     pub(super) fn write_input(
         &self,
-        c: u32,
+        c: ChunkId,
         (f, s): (FileId, SectionId),
         out: &mut [u8],
         problems: &mut Vec<Problem>,
@@ -35,7 +35,7 @@ impl Image<'_> {
         let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return;
         };
-        let rva = self.l.chunks[c as usize].rva;
+        let rva = self.l.chunks[c].rva;
         let place = Place {
             file: f,
             section: s,

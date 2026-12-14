@@ -5,7 +5,7 @@
 
 use super::linker_modules::{compile3, import_symbols, objname, thunk_name, thunk_symbols};
 use super::modules::NO_MODULE;
-use crate::index::{FileId, List};
+use crate::index::{ChunkId, DllId, FileId, List};
 use crate::layout::{ChunkKind, Dll, Layout};
 use crate::link_exe;
 use crate::paths::full_path;
@@ -25,13 +25,13 @@ pub struct ImportModules<'a> {
     l: &'a Layout,
     /// Each DLL's descriptor and null thunk objects (files), the first
     /// loaded.
-    pieces: Vec<Pieces>,
+    pieces: List<DllId, Pieces>,
     /// The null import descriptor's object.
     pub null_descriptor: Option<FileId>,
     /// Each DLL's module.
-    pub of_dll: Vec<u16>,
+    pub of_dll: List<DllId, u16>,
     /// The DLLs whose modules are made here, in order.
-    made: Vec<usize>,
+    made: Vec<DllId>,
     /// The first `Import:` module's number.
     first_group: usize,
     /// Each `Import:` module's imports (files), in order.
@@ -65,20 +65,16 @@ impl<'a> ImportModules<'a> {
         let (pieces, null_descriptor) = pieces(r, l, module_of);
         // (The DLLs in the import directory's order: each one's first
         // import's; any it doesn't list after.)
-        let dlls = l.dlls.len();
-        let mut order: Vec<usize> = Vec::with_capacity(dlls);
-        let mut listed = vec![false; dlls];
+        let mut order: Vec<DllId> = Vec::with_capacity(l.dlls.len());
+        let mut listed = l.dlls.filled(false);
         for &d in &l.directory_order {
-            if let Some(x) = listed.get_mut(d as usize)
-                && !*x
-            {
-                *x = true;
-                order.push(d as usize);
+            if !std::mem::replace(&mut listed[d], true) {
+                order.push(d);
             }
         }
-        order.extend((0..dlls).filter(|&d| !listed[d]));
+        order.extend(l.dlls.places().filter(|&d| !listed[d]));
         // (Those made here in that order too.)
-        let mut of_dll = vec![NO_MODULE; dlls];
+        let mut of_dll = l.dlls.filled(NO_MODULE);
         let mut made = Vec::new();
         for d in order {
             let its_object = pieces[d].descriptor.and_then(|f| module_of[f]);
@@ -87,7 +83,7 @@ impl<'a> ImportModules<'a> {
                 crate::n16(objects + made.len() - 1)
             });
         }
-        let (groups, group_of) = groups(r, dlls);
+        let (groups, group_of) = groups(r, l.dlls.len());
         Self {
             r,
             l,
@@ -113,7 +109,7 @@ impl<'a> ImportModules<'a> {
     }
 
     /// DLL `d`'s objects.
-    pub fn pieces_of(&self, d: usize) -> Pieces {
+    pub fn pieces_of(&self, d: DllId) -> Pieces {
         self.pieces.get(d).copied().unwrap_or_default()
     }
 
@@ -181,9 +177,9 @@ impl<'a> ImportModules<'a> {
                 continue;
             };
             import_symbols(&mut s, cpu, import.dll);
-            let mut thunk = |c: Option<&u32>, name: &[u8]| {
+            let mut thunk = |c: Option<&ChunkId>, name: &[u8]| {
                 let Some(&c) = c else { return };
-                let chunk = &l.chunks[c as usize];
+                let chunk = &l.chunks[c];
                 let place = image.section_offset(chunk.rva);
                 first_thunk.get_or_insert((usize::from(module), place));
                 let size = u16::try_from(chunk.size).unwrap_or(0);
@@ -193,9 +189,8 @@ impl<'a> ImportModules<'a> {
             let own = l.thunk_chunks.get(f);
             // (A delay-loaded one's: its way to its DLL's tail merge too,
             // and that, if it's the DLL's first. x86's in another order.)
-            let mut firsts = l.delay_first_loaded.iter();
-            let tail_of = firsts.position(|first| first == f);
-            let tail = tail_of.and_then(|d| l.delay_code.get(&ChunkKind::TailMerge(crate::n32(d))));
+            let tail_of = l.delay_first_loaded.position(|first| first == f);
+            let tail = tail_of.and_then(|d| l.delay_code.get(&ChunkKind::TailMerge(d)));
             let load = l.delay_code.get(&ChunkKind::DelayThunk(*f));
             if load.is_none() && tail.is_none() {
                 thunk(own, &name);
@@ -242,7 +237,7 @@ fn pieces(
     r: &Resolved,
     l: &Layout,
     module_of: &List<FileId, Option<u16>>,
-) -> (Vec<Pieces>, Option<FileId>) {
+) -> (List<DllId, Pieces>, Option<FileId>) {
     let mut of_stem: Map<Vec<u8>, Pieces> = Map::default();
     let mut null_descriptor = None;
     for (f, file) in r.files.enumerate() {
@@ -264,11 +259,11 @@ fn pieces(
             None => {}
         }
     }
-    let of_dll = l.dlls.iter().map(|dll| {
+    let of_dll = l.dlls.map(|dll| {
         let stem = crate::resolve::dll_stem(dll.name).to_ascii_lowercase();
         of_stem.get(&stem).copied().unwrap_or_default()
     });
-    (of_dll.collect(), null_descriptor)
+    (of_dll, null_descriptor)
 }
 
 /// The `Import:` modules' imports, and each import's among them: each

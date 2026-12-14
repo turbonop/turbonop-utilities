@@ -2,7 +2,7 @@
 
 use super::entry::Entry;
 use crate::image_headers::IMPORT_DESCRIPTOR;
-use crate::index::{FileId, List, SectionId, SymbolId};
+use crate::index::{ChunkId, DllId, FileId, List, SectionId, SymbolId};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::Selection;
 use crate::resolve::{FileKind, IdataPiece, Resolved};
@@ -124,8 +124,8 @@ impl<'a> Map<'a> {
 
     /// Whether a function in chunk `c` is marked "inline": its section is an
     /// external "any" COMDAT.
-    pub fn is_inline(&self, c: u32) -> bool {
-        let Some(chunk) = self.l.chunks.get(c as usize) else {
+    pub fn is_inline(&self, c: ChunkId) -> bool {
+        let Some(chunk) = self.l.chunks.get(c) else {
             return false;
         };
         let ChunkKind::Input(f, s) = chunk.kind else {
@@ -144,11 +144,8 @@ impl<'a> Map<'a> {
 
     /// A section's chunk: its own, or (folded by `/OPT:ICF`) its leader's,
     /// or for the unwind data of a folded function its leader's.
-    pub fn chunk_of(&self, f: FileId, s: SectionId) -> Option<u32> {
-        let own = |f: FileId, s: SectionId| {
-            let c = *self.l.section_chunks.get(f)?.get(s)?;
-            (c != u32::MAX).then_some(c)
-        };
+    pub fn chunk_of(&self, f: FileId, s: SectionId) -> Option<ChunkId> {
+        let own = |f: FileId, s: SectionId| *self.l.section_chunks.get(f)?.get(s)?;
         if let Some(c) = own(f, s) {
             return Some(c);
         }
@@ -204,12 +201,11 @@ impl<'a> Map<'a> {
             .map(|&(_, k)| k)
     }
 
-    /// The DLL (its index among the import tables' DLLs) whose name's stem
+    /// The DLL whose name's stem
     /// is `stem`.
-    fn dll_by_stem(&self, stem: &[u8]) -> Option<usize> {
+    fn dll_by_stem(&self, stem: &[u8]) -> Option<DllId> {
         self.l
             .dlls
-            .iter()
             .position(|d| crate::resolve::dll_stem(d.name) == stem)
     }
 
@@ -221,17 +217,13 @@ impl<'a> Map<'a> {
         match piece {
             IdataPiece::Descriptor(stem) if name.starts_with(b"__IMPORT_DESCRIPTOR_") => {
                 let d = self.dll_by_stem(stem)?;
-                let slot = self
-                    .l
-                    .directory_order
-                    .iter()
-                    .position(|&x| x as usize == d)?;
+                let slot = self.l.directory_order.iter().position(|&x| x == d)?;
                 Some(chunk(ChunkKind::ImportDirectory)?.rva + IMPORT_DESCRIPTOR * crate::n32(slot))
             }
             IdataPiece::NullDescriptor => Some(chunk(ChunkKind::NullImportDescriptor)?.rva),
             IdataPiece::NullThunk(stem) => {
                 let d = self.dll_by_stem(stem)?;
-                let iat = chunk(ChunkKind::ImportAddresses(crate::n32(d)))?;
+                let iat = chunk(ChunkKind::ImportAddresses(d))?;
                 Some(iat.rva + self.l.pointer * crate::n32(self.l.dlls[d].imports.len()))
             }
             IdataPiece::Descriptor(_) => None,

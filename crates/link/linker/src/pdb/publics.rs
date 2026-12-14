@@ -214,7 +214,7 @@ pub fn image_publics(
             });
         };
         for (slot, &d) in l.directory_order.iter().enumerate() {
-            let dll = &l.dlls[d as usize];
+            let dll = &l.dlls[d];
             let stem = match dll.name.iter().rposition(|&b| b == b'.') {
                 Some(p) => &dll.name[..p],
                 None => dll.name,

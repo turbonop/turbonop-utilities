@@ -3,6 +3,7 @@
 use super::Image;
 use super::relocator::Problem;
 use crate::bad_fixup::{BadFixup, Fixup};
+use crate::index::ChunkId;
 use crate::layout::{ChunkKind, Target};
 use std::mem::size_of;
 use turbonop_core::{Pod, as_bytes};
@@ -19,11 +20,11 @@ impl Image<'_> {
     /// the gaps between them zeros.
     pub fn section_bytes(&self, sec: &crate::layout::OutputSection, from: u32, to: u32) -> Vec<u8> {
         let mut out = vec![0u8; (to - from) as usize];
-        let mut parts: Vec<(u32, &mut [u8])> = Vec::new();
+        let mut parts: Vec<(ChunkId, &mut [u8])> = Vec::new();
         let mut rest = &mut out[..];
         let mut at = from;
         for &c in &sec.chunks {
-            let chunk = &self.l.chunks[c as usize];
+            let chunk = &self.l.chunks[c];
             if chunk.uninitialized
                 || chunk.size == 0
                 || chunk.rva < at
@@ -63,8 +64,8 @@ impl Image<'_> {
 
     /// Writes chunk `c` into `out` (its bytes in the output); returns
     /// what went wrong, if anything.
-    pub(super) fn chunk(&self, c: u32, out: &mut [u8]) -> Vec<Problem> {
-        let chunk = &self.l.chunks[c as usize];
+    pub(super) fn chunk(&self, c: ChunkId, out: &mut [u8]) -> Vec<Problem> {
+        let chunk = &self.l.chunks[c];
         let rva = chunk.rva;
         let mut problems: Vec<Problem> = Vec::new();
         match chunk.kind {
@@ -93,7 +94,7 @@ impl Image<'_> {
                 self.write_delay_addresses(d, out);
             }
             ChunkKind::DelayDllName(d) => {
-                let name = self.l.delay_dlls[d as usize].name;
+                let name = self.l.delay_dlls[d].name;
                 out[..name.len()].copy_from_slice(name);
             }
             ChunkKind::TailMerge(d) => self.write_tail_merge(d, rva, out, &mut problems),

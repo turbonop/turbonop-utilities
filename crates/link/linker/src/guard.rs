@@ -28,7 +28,7 @@
 
 use crate::config::Subsystem;
 use crate::eh_continuation::{self, Continuations};
-use crate::index::{FileId, GlobalId, List, Place as _, SectionId, SymbolId};
+use crate::index::{ChunkId, FileId, GlobalId, List, Place as _, SectionId, SymbolId};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -40,7 +40,7 @@ pub const GROUPS: [&[u8]; 4] = [b".gfids", b".giats", b".gljmp", b".gehcont"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Place {
     /// A chunk (its index) and an offset.
-    Chunk(u32, u32),
+    Chunk(ChunkId, u32),
     /// An import's slot (the import file).
     Slot(FileId),
 }
@@ -97,14 +97,14 @@ impl Tables {
 }
 
 /// The tables' entries for `r`: `chunk_of(file,
-/// section)` is a section's chunk (`u32::MAX` if not in the image),
+/// section)` is a section's chunk, if it is in the image,
 /// `thunk_of(import)` an import's thunk's, `delay_thunks` the delay-loaded
 /// imports' `__imp_load_` thunks' chunks.
 pub fn tables(
     r: &Resolved,
-    chunk_of: &(dyn Fn(FileId, SectionId) -> u32 + Sync),
-    thunk_of: &(dyn Fn(FileId) -> Option<u32> + Sync),
-    delay_thunks: &[u32],
+    chunk_of: &(dyn Fn(FileId, SectionId) -> Option<ChunkId> + Sync),
+    thunk_of: &(dyn Fn(FileId) -> Option<ChunkId> + Sync),
+    delay_thunks: &[ChunkId],
 ) -> Tables {
     let mut t = Tables::default();
     let mut seen: [turbonop_hash::Set<Place>; 4] = Default::default();
@@ -114,10 +114,7 @@ pub fn tables(
             file,
             section,
             value,
-        } => {
-            let c = chunk_of(file, section);
-            (c != u32::MAX).then_some(Place::Chunk(c, value))
-        }
+        } => chunk_of(file, section).map(|c| Place::Chunk(c, value)),
         Def::ImportThunk(f) => thunk_of(f).map(|c| Place::Chunk(c, 0)),
         Def::ImportAddress(f) => Some(Place::Slot(f)),
         _ => None,
@@ -141,7 +138,7 @@ pub fn tables(
             _ => match object.symbols.get(k).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => {
                     let c = chunk_of(f, section);
-                    (c != u32::MAX).then_some(Place::Chunk(c, value))
+                    c.map(|c| Place::Chunk(c, value))
                 }
                 _ => None,
             },
@@ -158,7 +155,7 @@ pub fn tables(
             // its function (in the image, or folded into one that is), the
             // rest with the object.
             let wanted = match sec.comdat {
-                Some(Selection::Associative(parent)) => chunk_of(f, parent) != u32::MAX,
+                Some(Selection::Associative(parent)) => chunk_of(f, parent).is_some(),
                 _ => kept.get(s).copied().unwrap_or(false),
             };
             if !wanted {
@@ -183,7 +180,7 @@ pub fn tables(
             }
         }
         if r.config.guard_ehcont {
-            let in_image = |s: SectionId| chunk_of(f, s) != u32::MAX;
+            let in_image = |s: SectionId| chunk_of(f, s).is_some();
             continuations = eh_continuation::of(object, &in_image);
             for &(k, by) in &continuations.perhaps {
                 if let Some(Place::Chunk(c, at)) = place(k) {
@@ -331,7 +328,7 @@ fn is_function(object: &crate::object::Object, ty: u16, section: SectionId) -> b
 /// once), `global` placing a global symbol.
 fn unguarded(
     r: &Resolved,
-    chunk_of: &(dyn Fn(FileId, SectionId) -> u32 + Sync),
+    chunk_of: &(dyn Fn(FileId, SectionId) -> Option<ChunkId> + Sync),
     global: &(dyn Fn(GlobalId) -> Option<Place> + Sync),
 ) -> Vec<Place> {
     use turbonop_coff::relocation::{amd64, arm64, i386};
@@ -417,7 +414,7 @@ fn unguarded(
         } else {
             value
         };
-        (c != u32::MAX).then_some(Place::Chunk(c, at))
+        c.map(|c| Place::Chunk(c, at))
     };
     let found: Vec<Vec<Place>> = turbonop_par::map(&files, 1, |&f| {
         let FileKind::Object {
@@ -428,7 +425,7 @@ fn unguarded(
         };
         let mut mine = Vec::new();
         for (s, sec) in object.sections.enumerate() {
-            if !sec.is_image(object) || chunk_of(f, s) == u32::MAX {
+            if !sec.is_image(object) || chunk_of(f, s).is_none() {
                 continue;
             }
             for rel in sec.relocations(object) {

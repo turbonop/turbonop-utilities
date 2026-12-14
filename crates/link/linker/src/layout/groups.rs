@@ -3,6 +3,7 @@
 
 use super::chunk::{Chunk, ChunkKind};
 use super::section_names::{base_name, output_name};
+use crate::index::{ChunkId, List};
 use crate::merge::{Plan, output_characteristics};
 use crate::object::scn;
 use turbonop_hash::{Map, Names};
@@ -16,7 +17,7 @@ pub(super) struct Group {
     /// Its characteristics.
     pub characteristics: u32,
     /// Its chunks, in input order.
-    pub chunks: Vec<u32>,
+    pub chunks: Vec<ChunkId>,
 }
 
 impl Group {
@@ -36,7 +37,7 @@ impl Group {
 /// The groups as they are put together, and the chunks in them.
 pub(super) struct Groups<'a> {
     /// Every chunk.
-    pub chunks: Vec<Chunk>,
+    pub chunks: List<ChunkId, Chunk>,
     /// The groups, as each was first met.
     pub list: Vec<Group>,
     /// Where the output sections' names come from.
@@ -63,7 +64,7 @@ impl<'a> Groups<'a> {
     /// No groups yet.
     pub fn new(config: &'a crate::config::Config, plan: &'a Plan) -> Groups<'a> {
         Groups {
-            chunks: Vec::new(),
+            chunks: List::default(),
             list: Vec::new(),
             plan,
             user_merges: config.merges.iter().map(|m| m.from.as_bytes()).collect(),
@@ -76,10 +77,10 @@ impl<'a> Groups<'a> {
     }
 
     /// Adds `chunk` to the group of `name` and `characteristics`: the
-    /// chunk's index.
-    pub fn add(&mut self, name: &'static [u8], characteristics: u32, chunk: Chunk) -> u32 {
+    /// chunk's place.
+    pub fn add(&mut self, name: &'static [u8], characteristics: u32, chunk: Chunk) -> ChunkId {
         let characteristics = output_characteristics(name, characteristics, self.x86);
-        let c = self.push(chunk);
+        let c = self.chunks.push(chunk);
         let g = self.group(name, characteristics);
         self.list[g].chunks.push(c);
         c
@@ -92,9 +93,9 @@ impl<'a> Groups<'a> {
         name: &'static [u8],
         characteristics: u32,
         chunk: Chunk,
-    ) -> u32 {
+    ) -> ChunkId {
         let characteristics = output_characteristics(name, characteristics, self.x86);
-        let c = self.push(chunk);
+        let c = self.chunks.push(chunk);
         let found = self
             .hashed
             .get_hashed(hash, name)
@@ -113,12 +114,6 @@ impl<'a> Groups<'a> {
         c
     }
 
-    fn push(&mut self, chunk: Chunk) -> u32 {
-        let c = u32::try_from(self.chunks.len()).expect("fewer than 4 billion chunks");
-        self.chunks.push(chunk);
-        c
-    }
-
     /// The group of `name` and `characteristics`, made if there is none.
     fn group(&mut self, name: &'static [u8], characteristics: u32) -> usize {
         if let Some(&g) = self.index.get(&(name, characteristics)) {
@@ -133,7 +128,7 @@ impl<'a> Groups<'a> {
         output: Vec<u8>,
         name: &'static [u8],
         characteristics: u32,
-        chunks: Vec<u32>,
+        chunks: Vec<ChunkId>,
     ) -> usize {
         self.index.insert((name, characteristics), self.list.len());
         self.list.push(Group {
@@ -211,18 +206,18 @@ impl<'a> Groups<'a> {
             let most = self.list[g]
                 .chunks
                 .iter()
-                .map(|&c| self.chunks[c as usize].align)
+                .map(|&c| self.chunks[c].align)
                 .max()
                 .unwrap_or(1);
             if align > most {
-                let c = self.push(empty(align, self.list[g].characteristics));
+                let c = self.chunks.push(empty(align, self.list[g].characteristics));
                 self.list[g].chunks.insert(0, c);
             }
         }
         let mut emptied: Vec<_> = emptied.0.into_iter().collect();
         emptied.sort_unstable();
         for ((name, characteristics), align) in emptied {
-            let c = self.push(empty(align, characteristics));
+            let c = self.chunks.push(empty(align, characteristics));
             let output = output_name(name, &self.plan.merges);
             self.new_group(output, name, characteristics, vec![c]);
         }

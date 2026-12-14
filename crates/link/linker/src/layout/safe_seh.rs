@@ -1,6 +1,6 @@
 //! x86's SafeSEH table: the handlers the objects name.
 
-use crate::index::{FileId, List, SectionId, SymbolId};
+use crate::index::{ChunkId, FileId, SectionId, SymbolId};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -23,8 +23,8 @@ pub fn safe_seh_compatible(object: &crate::object::Object) -> bool {
 /// once: a handler not in the image (its section dropped) isn't listed.
 pub(super) fn safe_seh(
     r: &Resolved,
-    section_chunks: &List<FileId, List<SectionId, u32>>,
-) -> Option<Vec<(u32, u32)>> {
+    chunk_of: &dyn Fn(FileId, SectionId) -> Option<ChunkId>,
+) -> Option<Vec<(ChunkId, u32)>> {
     if !r.config.target_machine().is_x86() || r.config.safe_seh == Some(false) {
         return None;
     }
@@ -41,15 +41,8 @@ pub(super) fn safe_seh(
     if !objects().all(|(_, object, _)| safe_seh_compatible(object)) {
         return None;
     }
-    let chunk_of = |f: FileId, s: SectionId| {
-        section_chunks
-            .get(f)
-            .and_then(|c| c.get(s))
-            .copied()
-            .filter(|&c| c != u32::MAX)
-    };
-    let mut handlers: Vec<(u32, u32)> = Vec::new();
-    let mut seen: turbonop_hash::Set<(u32, u32)> = turbonop_hash::Set::default();
+    let mut handlers: Vec<(ChunkId, u32)> = Vec::new();
+    let mut seen: turbonop_hash::Set<(ChunkId, u32)> = turbonop_hash::Set::default();
     for (f, object, globals) in objects() {
         // (Information for the linker: one of ordinary data is only data.)
         for sec in object

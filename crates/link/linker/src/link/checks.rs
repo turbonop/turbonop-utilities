@@ -161,12 +161,9 @@ pub(super) fn after_layout(
         && layout.sections.iter().any(|s| {
             s.name == b".rdata"
                 && s.characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
-                && s.chunks.iter().any(|&c| {
-                    matches!(
-                        layout.chunks[c as usize].kind,
-                        ChunkKind::ImportAddresses(_)
-                    )
-                })
+                && s.chunks
+                    .iter()
+                    .any(|&c| matches!(layout.chunks[c].kind, ChunkKind::ImportAddresses(_)))
         })
     {
         out.diagnostics.push(Diagnostic::warning(
@@ -218,7 +215,7 @@ fn crt_section(resolved: &Resolved, layout: &Layout, out: &mut Outcome) {
     if let Some(crt) = layout.sections.iter().find(|s| s.name == b".CRT") {
         let mut said: Vec<FileId> = Vec::new();
         for &c in &crt.chunks {
-            if let ChunkKind::Input(f, _) = layout.chunks[c as usize].kind
+            if let ChunkKind::Input(f, _) = layout.chunks[c].kind
                 && !said.contains(&f)
             {
                 said.push(f);

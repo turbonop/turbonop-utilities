@@ -4,7 +4,7 @@ mod delay_load;
 
 use super::Image;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
-use crate::index::{FileId, GlobalId, List, SymbolId};
+use crate::index::{DelayDllId, DllId, FileId, GlobalId, List, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::{Object, Section};
 use crate::own_code::OwnCode;
@@ -97,10 +97,10 @@ struct Lister<'i, 'a> {
     /// The address of the imports' names.
     names: u32,
     /// The address of each DLL's import lookup table.
-    lookups: Vec<Option<u32>>,
+    lookups: List<DllId, Option<u32>>,
     /// Each delay-loaded DLL's first import, as loaded: with it go the
     /// DLL's descriptor's and tail merge's fixups.
-    first_delayed: Vec<Option<FileId>>,
+    first_delayed: List<DelayDllId, Option<FileId>>,
 }
 
 impl<'i, 'a> Lister<'i, 'a> {
@@ -117,10 +117,8 @@ impl<'i, 'a> Lister<'i, 'a> {
             functions: functions(image),
             thunks: thunks.collect(),
             names: image.names_rva(),
-            lookups: (0..crate::n32(image.l.dlls.len())).map(lookup).collect(),
-            first_delayed: (image.l.delay_dlls.iter())
-                .map(|dll| dll.imports.iter().copied().min())
-                .collect(),
+            lookups: image.l.dlls.places().map(lookup).collect(),
+            first_delayed: (image.l.delay_dlls).map(|dll| dll.imports.iter().copied().min()),
         }
     }
 
@@ -154,7 +152,7 @@ impl<'i, 'a> Lister<'i, 'a> {
             list.push(fixup(self.types.addr32nb(), slot, name));
         }
         self.thunk(f, slot, list);
-        if let (Some(lookup), Some(name)) = (self.lookups[d as usize], name) {
+        if let (Some(lookup), Some(name)) = (self.lookups[d], name) {
             list.push(fixup(self.types.addr32nb(), lookup + l.pointer * k, name));
         }
     }
@@ -173,9 +171,9 @@ impl<'i, 'a> Lister<'i, 'a> {
     /// `stem`: its name's, its lookup table's, and its address table's.
     fn descriptor(&self, stem: &[u8], list: &mut Vec<Fixup>) {
         let (l, types) = (self.image.l, self.types);
-        let dll = l.dlls.iter().position(|dll| dll_stem(dll.name) == stem);
+        let dll = l.dlls.position(|dll| dll_stem(dll.name) == stem);
         let Some(d) = dll else { return };
-        let place = l.directory_order.iter().position(|&x| x as usize == d);
+        let place = l.directory_order.iter().position(|&x| x == d);
         let directory = self.image.own_chunk(ChunkKind::ImportDirectory);
         let (Some(place), Some(directory)) = (place, directory) else {
             return;
@@ -191,11 +189,10 @@ impl<'i, 'a> Lister<'i, 'a> {
             let at = field(offset_of!(ImportDescriptor, import_name_table));
             list.push(fixup(types.addr32nb(), at, lookup));
         }
-        list.push(fixup(
-            types.addr32nb(),
-            field(offset_of!(ImportDescriptor, import_address_table)),
-            l.chunks[self.image.iat[d] as usize].rva,
-        ));
+        if let Some(addresses) = self.image.iat[d] {
+            let at = field(offset_of!(ImportDescriptor, import_address_table));
+            list.push(fixup(types.addr32nb(), at, l.chunks[addresses].rva));
+        }
     }
 
     /// An object's: its sections' in the image, in order.
@@ -212,7 +209,7 @@ impl<'i, 'a> Lister<'i, 'a> {
         };
         for ((s, section), &c) in object.sections.enumerate().zip(chunks) {
             // (Not one left out, nor one folded into another.)
-            let Some(chunk) = l.chunks.get(c as usize) else {
+            let Some(chunk) = c.map(|c| &l.chunks[c]) else {
                 continue;
             };
             if chunk.kind == ChunkKind::Input(f, s) {
@@ -278,7 +275,7 @@ impl<'i, 'a> Lister<'i, 'a> {
             let Target::Rva(target) = image.global(symbol) else {
                 return None;
             };
-            let site = image.l.chunks[c as usize].rva;
+            let site = image.l.chunks[c].rva;
             Some(if self.is_function(symbol) {
                 to_function(self.types.pointer(), site, target)
             } else {
@@ -357,7 +354,7 @@ impl Image<'_> {
                 .safe_seh
                 .iter()
                 .flatten()
-                .map(|&(c, off)| self.l.chunks[c as usize].rva + off)
+                .map(|&(c, off)| self.l.chunks[c].rva + off)
                 .collect();
             handlers.sort_unstable();
             handlers.dedup();
@@ -373,7 +370,7 @@ impl Image<'_> {
                 .table(i)
                 .iter()
                 .filter_map(|p| match *p {
-                    crate::guard::Place::Chunk(c, off) => Some(self.l.chunks[c as usize].rva + off),
+                    crate::guard::Place::Chunk(c, off) => Some(self.l.chunks[c].rva + off),
                     crate::guard::Place::Slot(f) => self.import_slot(f),
                 })
                 .collect();

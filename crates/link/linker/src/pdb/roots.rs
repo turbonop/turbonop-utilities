@@ -71,7 +71,7 @@ impl Roots<'_> {
             return;
         };
         let chunks = &self.l.section_chunks[unit.place];
-        let placed = |s: SectionId| chunks.get(s).is_some_and(|&c| c != u32::MAX);
+        let placed = |s: SectionId| chunks.get(s).copied().flatten().is_some();
         for s in unit.sections(object) {
             let sec = &object.sections[s];
             if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {

@@ -12,7 +12,7 @@ use super::linker_modules::{
 use super::modules::{NO_MODULE, data_crcs};
 use super::numbering::ObjectModules;
 use crate::image_headers::{DELAY_LOAD_DESCRIPTOR, IMPORT_DESCRIPTOR};
-use crate::index::{FileId, SectionId};
+use crate::index::{ChunkId, DelayDllId, DllId, FileId, SectionId};
 use crate::layout::{Chunk, ChunkKind, Dll, Layout, OutputSection};
 use crate::object::{Section, scn};
 use crate::resolve::{FileKind, Resolved};
@@ -52,7 +52,7 @@ impl Contributors<'_> {
         type Made = (Vec<Contrib>, Vec<Option<(FileId, SectionId)>>);
         // (Each chunk, with its section.)
         let l = self.l;
-        let order: Vec<(u16, u32)> = l
+        let order: Vec<(u16, ChunkId)> = l
             .sections
             .iter()
             .enumerate()
@@ -67,7 +67,7 @@ impl Contributors<'_> {
             let mut pieces = Vec::new();
             for &(section, c) in &order[k * STRETCH..((k + 1) * STRETCH).min(order.len())] {
                 let sec = &self.l.sections[usize::from(section) - 1];
-                let chunk = &self.l.chunks[c as usize];
+                let chunk = &self.l.chunks[c];
                 if chunk.size == 0 || !self.is_listed(chunk) {
                     continue;
                 }
@@ -161,7 +161,10 @@ impl Contributors<'_> {
             ChunkKind::DelayHandle(d) => {
                 (self.delay_module(d), aligned(UNINITIALIZED, chunk.align))
             }
-            ChunkKind::DelayNullDescriptor => (self.delay_module(0), aligned(self.pointers(), 4)),
+            ChunkKind::DelayNullDescriptor => (
+                self.delay_module(DelayDllId::from_raw(0)),
+                aligned(self.pointers(), 4),
+            ),
             ChunkKind::ImportLookup(d) => return self.import_table(d, b".idata$4", out),
             ChunkKind::ImportAddresses(d) => return self.import_table(d, b".idata$5", out),
             ChunkKind::ImportDirectory => return self.import_directory(out),
@@ -169,8 +172,8 @@ impl Contributors<'_> {
             ChunkKind::ImportNames => return self.import_names(out),
             ChunkKind::DelayDirectory => {
                 let characteristics = aligned(self.pointers(), 4) | scn::LNK_COMDAT;
-                out.extend((0..crate::n32(l.delay_dlls.len())).map(|d| Piece {
-                    at: DELAY_LOAD_DESCRIPTOR * d,
+                out.extend(l.delay_dlls.places().map(|d| Piece {
+                    at: DELAY_LOAD_DESCRIPTOR * d.raw(),
                     size: DELAY_LOAD_DESCRIPTOR,
                     module: self.delay_module(d),
                     characteristics,
@@ -178,15 +181,15 @@ impl Contributors<'_> {
                 return;
             }
             ChunkKind::DelayNames(d) | ChunkKind::DelayUnload(d) | ChunkKind::DelayAddresses(d) => {
-                let table = l.delay_tables.get(d as usize).map_or(&[][..], |t| t);
+                let table = l.delay_tables.get(d).map_or(&[][..], |t| t);
                 return self.delay_table(d, table, table.len(), out);
             }
             // (The bound table's entries stay as they loaded, its null entry
             // right after the first of them.)
             ChunkKind::DelayBound(d) => {
-                let dll = l.delay_dlls.get(d as usize);
+                let dll = l.delay_dlls.get(d);
                 let table = dll.map_or(&[][..], |dll| &dll.imports);
-                let mark = l.delay_bound_mark.get(d as usize).copied().unwrap_or(1);
+                let mark = l.delay_bound_mark.get(d).copied().unwrap_or(1);
                 return self.delay_table(d, table, table.len().min(mark as usize), out);
             }
             ChunkKind::DelayHintNames => {
@@ -211,8 +214,8 @@ impl Contributors<'_> {
     }
 
     /// Delay-loaded DLL `d`'s module: its first import loaded's.
-    fn delay_module(&self, d: u32) -> u16 {
-        let first = self.l.delay_first_loaded.get(d as usize);
+    fn delay_module(&self, d: DelayDllId) -> u16 {
+        let first = self.l.delay_first_loaded.get(d);
         first.map_or_else(|| self.imports.linker(), |&f| self.imports.of_import(f))
     }
 
@@ -236,9 +239,8 @@ impl Contributors<'_> {
     /// section `name`. (Its entries and their terminator, not the null slots
     /// the incremental layout leaves after them for the imports a patch
     /// adds.)
-    fn import_table(&self, d: u32, name: &[u8], out: &mut Vec<Piece>) {
+    fn import_table(&self, d: DllId, name: &[u8], out: &mut Vec<Piece>) {
         let size = self.l.pointer;
-        let d = d as usize;
         let table = self.l.dlls.get(d).map_or(&[][..], |dll| &dll.imports);
         let entry = |(k, &f): (usize, &FileId)| Piece {
             at: size * crate::n32(k),
@@ -260,7 +262,7 @@ impl Contributors<'_> {
 
     /// A table of delay-loaded DLL `d`: the entries of `table`, the null
     /// entry before its `null`th.
-    fn delay_table(&self, d: u32, table: &[FileId], null: usize, out: &mut Vec<Piece>) {
+    fn delay_table(&self, d: DelayDllId, table: &[FileId], null: usize, out: &mut Vec<Piece>) {
         let (before, after) = table.split_at(null);
         let entry = |&f: &FileId| (self.imports.of_import(f), scn::LNK_COMDAT);
         let entries = before.iter().map(entry);
@@ -278,7 +280,6 @@ impl Contributors<'_> {
     /// The import directory: each DLL's entry.
     fn import_directory(&self, out: &mut Vec<Piece>) {
         for (slot, &d) in self.l.directory_order.iter().enumerate() {
-            let d = d as usize;
             let object = self.imports.pieces_of(d).descriptor;
             out.push(Piece {
                 at: IMPORT_DESCRIPTOR * crate::n32(slot),
@@ -307,8 +308,13 @@ impl Contributors<'_> {
 
     /// The hint/name entries of the imports of `dlls`, each at its offset in
     /// `offsets`.
-    fn hint_names(&self, dlls: &[Dll], offsets: &Map<FileId, u32>, out: &mut Vec<Piece>) {
-        for &f in dlls.iter().flat_map(|dll| &dll.imports) {
+    fn hint_names<'d>(
+        &self,
+        dlls: impl IntoIterator<Item = &'d Dll>,
+        offsets: &Map<FileId, u32>,
+        out: &mut Vec<Piece>,
+    ) {
+        for &f in dlls.into_iter().flat_map(|dll| &dll.imports) {
             if let FileKind::Import { import, .. } = &self.r.files[f].kind
                 && let (Some(&at), Some(name)) = (offsets.get(&f), import.import_name())
             {
@@ -326,7 +332,7 @@ impl Contributors<'_> {
     fn import_names(&self, out: &mut Vec<Piece>) {
         let l = self.l;
         self.hint_names(&l.dlls, &l.name_offsets, out);
-        for (d, (dll, &at)) in l.dlls.iter().zip(&l.dll_name_offsets).enumerate() {
+        for ((d, dll), &at) in l.dlls.enumerate().zip(&l.dll_name_offsets) {
             // (As its object has it: lib.exe's is padded to an even size,
             // rustc's isn't.)
             let padded = crate::n32((dll.name.len() + 1).next_multiple_of(2));

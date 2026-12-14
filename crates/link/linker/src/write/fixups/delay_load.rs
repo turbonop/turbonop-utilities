@@ -3,7 +3,7 @@
 
 use super::{Lister, fixup, to_function};
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
-use crate::index::FileId;
+use crate::index::{DelayDllId, FileId};
 use crate::layout::{ChunkKind, Target};
 use crate::own_code::{Code, Referent, Unwind};
 use std::mem::offset_of;
@@ -18,7 +18,7 @@ impl<'i, 'a> Lister<'i, 'a> {
         let Some(&(d, k)) = image.l.delay_slots.get(&f) else {
             return;
         };
-        let leads = self.first_delayed.get(d as usize) == Some(&Some(f));
+        let leads = self.first_delayed.get(d) == Some(&Some(f));
         let import = Delayed {
             lister: self,
             f,
@@ -28,7 +28,7 @@ impl<'i, 'a> Lister<'i, 'a> {
             load: image.delay_rva(ChunkKind::DelayThunk(f)),
             tail_merge: image.delay_rva(ChunkKind::TailMerge(d)),
             descriptor: (image.delay_rva(ChunkKind::DelayDirectory))
-                .map(|directory| directory + DELAY_LOAD_DESCRIPTOR * d),
+                .map(|directory| directory + DELAY_LOAD_DESCRIPTOR * d.raw()),
         };
         if image.x86() {
             if leads {
@@ -63,7 +63,7 @@ struct Delayed<'l, 'i, 'a> {
     /// Its file.
     f: FileId,
     /// Its DLL, among the delay-loaded ones.
-    d: u32,
+    d: DelayDllId,
     /// Its place among its DLL's imports.
     k: u32,
     /// Its address table entry.

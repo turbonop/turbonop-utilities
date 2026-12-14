@@ -2,7 +2,7 @@
 
 use super::Image;
 use super::chunks::put_entry;
-use crate::index::FileId;
+use crate::index::{DelayDllId, DllId, FileId, Place};
 use crate::layout::{ChunkKind, Dll};
 use crate::resolve::FileKind;
 use turbonop_coff_object::import_object::ImportObject;
@@ -39,13 +39,13 @@ impl<'a> Image<'a> {
         let names = self.names_rva();
         for (slot, &d) in self.l.directory_order.iter().enumerate() {
             let lookup = self.own_chunk(ChunkKind::ImportLookup(d));
-            let addresses = &self.l.chunks[self.iat[d as usize] as usize];
+            let addresses = self.iat[d].map(|c| &self.l.chunks[c]);
             let descriptor = ImportDescriptor {
                 import_name_table: lookup.map_or(0, |c| c.rva).into(),
                 time_date_stamp: 0.into(),
                 forwarder_chain: 0.into(),
-                name: (names + self.l.dll_name_offsets[d as usize]).into(),
-                import_address_table: addresses.rva.into(),
+                name: (names + self.l.dll_name_offsets[d]).into(),
+                import_address_table: addresses.map_or(0, |c| c.rva).into(),
             };
             put_entry(out, slot, &descriptor);
         }
@@ -74,8 +74,13 @@ impl<'a> Image<'a> {
 
     /// Writes the hint/name entries of the imports of `dlls`, each at its
     /// offset in `offsets`.
-    fn write_hint_names(&self, dlls: &[Dll], offsets: &Map<FileId, u32>, out: &mut [u8]) {
-        for f in dlls.iter().flat_map(|dll| &dll.imports) {
+    fn write_hint_names<'d>(
+        &self,
+        dlls: impl IntoIterator<Item = &'d Dll>,
+        offsets: &Map<FileId, u32>,
+        out: &mut [u8],
+    ) {
+        for f in dlls.into_iter().flat_map(|dll| &dll.imports) {
             if let Some(import) = self.import(*f)
                 && let Some(&at) = offsets.get(f)
                 && let Some(name) = import.import_name()
@@ -89,9 +94,9 @@ impl<'a> Image<'a> {
 
     /// Writes DLL `d`'s lookup table, or its address table, which is the
     /// same until the loader fills it in.
-    pub(super) fn write_import_lookup(&self, d: u32, out: &mut [u8]) {
+    pub(super) fn write_import_lookup(&self, d: DllId, out: &mut [u8]) {
         let l = self.l;
-        let imports = &l.dlls[d as usize].imports;
+        let imports = &l.dlls[d].imports;
         self.write_lookup(imports, self.names_rva(), &l.name_offsets, out);
     }
 
@@ -108,7 +113,7 @@ impl<'a> Image<'a> {
     pub(super) fn write_delay_directory(&self, out: &mut [u8]) {
         let config = &self.r.config;
         let rva = |kind| self.delay_rva(kind).unwrap_or(0);
-        for d in 0..crate::n32(self.l.delay_dlls.len()) {
+        for d in self.l.delay_dlls.places() {
             let bound = if config.delay_nobind {
                 0
             } else {
@@ -129,15 +134,15 @@ impl<'a> Image<'a> {
                 unload_information_table: unload.into(),
                 time_date_stamp: 0.into(), // not bound
             };
-            put_entry(out, d as usize, &descriptor);
+            put_entry(out, d.index(), &descriptor);
         }
     }
 
     /// Writes delay-loaded DLL `d`'s name table.
-    pub(super) fn write_delay_names(&self, d: u32, out: &mut [u8]) {
+    pub(super) fn write_delay_names(&self, d: DelayDllId, out: &mut [u8]) {
         let l = self.l;
         let names = self.delay_rva(ChunkKind::DelayHintNames).unwrap_or(0);
-        let imports = &l.delay_tables[d as usize];
+        let imports = &l.delay_tables[d];
         self.write_lookup(imports, names, &l.delay_name_offsets, out);
     }
 
@@ -149,8 +154,8 @@ impl<'a> Image<'a> {
 
     /// Writes delay-loaded DLL `d`'s address table, or its copy for
     /// unloading: each slot starts at its import's `__imp_load_` thunk.
-    pub(super) fn write_delay_addresses(&self, d: u32, out: &mut [u8]) {
-        for (k, &f) in self.l.delay_tables[d as usize].iter().enumerate() {
+    pub(super) fn write_delay_addresses(&self, d: DelayDllId, out: &mut [u8]) {
+        for (k, &f) in self.l.delay_tables[d].iter().enumerate() {
             let thunk = self.delay_rva(ChunkKind::DelayThunk(f)).unwrap_or(0);
             self.put_pointer(out, k, self.base + u64::from(thunk));
         }

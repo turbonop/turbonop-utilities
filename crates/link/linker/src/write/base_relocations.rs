@@ -1,7 +1,7 @@
 //! Base relocations: the addresses the loader changes when the image moves.
 
 use super::Image;
-use crate::index::SymbolId;
+use crate::index::{ChunkId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind};
 use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
@@ -54,7 +54,7 @@ impl<'a> Image<'a> {
             .iter()
             .flat_map(|sec| &sec.chunks)
             .any(|&c| {
-                let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
+                let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
                     return false;
                 };
                 let FileKind::Object { object, .. } = &self.r.files[f].kind else {
@@ -73,7 +73,7 @@ impl<'a> Image<'a> {
     fn base_relocation_sites(&self) -> Vec<(u32, u16)> {
         // (The input chunks' sites found on every core, a run of chunks
         // each, the runs in the image's order.)
-        let chunks: Vec<u32> = self
+        let chunks: Vec<ChunkId> = self
             .l
             .sections
             .iter()
@@ -84,7 +84,7 @@ impl<'a> Image<'a> {
         let sites = turbonop_par::map_chunks(&chunks, 4096, |run| {
             let mut sites = Vec::new();
             for &c in run {
-                let chunk = &self.l.chunks[c as usize];
+                let chunk = &self.l.chunks[c];
                 let ChunkKind::Input(f, s) = chunk.kind else {
                     continue;
                 };
@@ -118,13 +118,12 @@ impl<'a> Image<'a> {
             if let Def::LocalImport(t) = self.r.globals[g].def
                 && let Target::Rva(_) = self.global(t)
             {
-                extra.push((self.l.chunks[c as usize].rva, self.pointer_fixup()));
+                extra.push((self.l.chunks[c].rva, self.pointer_fixup()));
             }
         }
         // The delay-load address tables (and unload tables): each slot holds
         // its thunk's address.
-        for (d, dll) in self.l.delay_dlls.iter().enumerate() {
-            let d = crate::n32(d);
+        for (d, dll) in self.l.delay_dlls.enumerate() {
             for kind in [ChunkKind::DelayAddresses(d), ChunkKind::DelayUnload(d)] {
                 if let Some(rva) = self.delay_rva(kind) {
                     for k in 0..dll.imports.len() {

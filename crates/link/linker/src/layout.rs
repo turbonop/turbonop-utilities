@@ -22,7 +22,7 @@ mod safe_seh;
 mod section_names;
 
 use crate::config::Config;
-use crate::index::{FileId, GlobalId, List, SectionId};
+use crate::index::{ChunkId, DelayDllId, DllId, FileId, GlobalId, List, SectionId};
 use crate::object::scn;
 use crate::resolve::{FileKind, Resolved};
 pub use addresses::{LARGEST_IMAGE, Pins, Target, align_up};
@@ -57,8 +57,8 @@ pub struct OutputSection {
     pub name: Vec<u8>,
     /// Its characteristics.
     pub characteristics: u32,
-    /// Its chunks' indices, in order.
-    pub chunks: Vec<u32>,
+    /// Its chunks, in order.
+    pub chunks: Vec<ChunkId>,
     /// Its address.
     pub rva: u32,
     /// Its size in memory.
@@ -70,7 +70,7 @@ pub struct OutputSection {
     pub file_offset: u32,
     /// Its COFF groups (input section names), in order, with their chunks
     /// (none for a group whose sections hold nothing in the image).
-    pub groups: Vec<(Vec<u8>, Vec<u32>)>,
+    pub groups: Vec<(Vec<u8>, Vec<ChunkId>)>,
 }
 
 /// One DLL's imports.
@@ -86,51 +86,50 @@ pub struct Dll {
 #[derive(Default)]
 pub struct Layout {
     /// Every chunk.
-    pub chunks: Vec<Chunk>,
+    pub chunks: List<ChunkId, Chunk>,
     /// A pointer's size in the image (8 bytes; x86's 4): the import and
     /// delay-load tables' entries, a module handle.
     pub pointer: u32,
     /// The output sections, in order.
     pub sections: Vec<OutputSection>,
-    /// For each file's sections, its chunk (`u32::MAX`: not in the image).
-    pub section_chunks: List<FileId, List<SectionId, u32>>,
+    /// For each file's sections, its chunk, if it is in the image.
+    pub section_chunks: List<FileId, List<SectionId, Option<ChunkId>>>,
     /// For each common global, its chunk.
-    pub common_chunks: Map<GlobalId, u32>,
-    /// For each import file: its DLL's index and its position there.
-    pub import_slots: Map<FileId, (u32, u32)>,
+    pub common_chunks: Map<GlobalId, ChunkId>,
+    /// For each import file: its DLL and its position there.
+    pub import_slots: Map<FileId, (DllId, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
-    pub thunk_chunks: Map<FileId, u32>,
+    pub thunk_chunks: Map<FileId, ChunkId>,
     /// The chunks of the delay-loaded imports' and DLLs' code (the
     /// [`ChunkKind::DelayThunk`]s and [`ChunkKind::TailMerge`]s).
-    pub delay_code: Map<ChunkKind, u32>,
+    pub delay_code: Map<ChunkKind, ChunkId>,
     /// The incremental layout's stub of each global defined in code (the
     /// stub's number in the [`ChunkKind::Stubs`] chunk).
     pub stubs: Map<GlobalId, u32>,
     /// Each locally imported `__imp_x` global's pointer chunk.
-    pub local_imports: Map<GlobalId, u32>,
+    pub local_imports: Map<GlobalId, ChunkId>,
     /// The DLLs imported from, in the import tables' order (by name).
-    pub dlls: Vec<Dll>,
-    /// The import directory's order: each DLL (its index in `dlls`) as
-    /// its first import was loaded.
-    pub directory_order: Vec<u32>,
+    pub dlls: List<DllId, Dll>,
+    /// The import directory's order: each DLL as its first import was
+    /// loaded.
+    pub directory_order: Vec<DllId>,
     /// The delay-loaded DLLs, in the order their first imports loaded.
-    pub delay_dlls: Vec<Dll>,
-    /// For each delay-loaded import file: its DLL's index (in `delay_dlls`)
-    /// and its place in the DLL's name and address tables.
-    pub delay_slots: Map<FileId, (u32, u32)>,
+    pub delay_dlls: List<DelayDllId, Dll>,
+    /// For each delay-loaded import file: its DLL and its place in the DLL's name and address tables.
+    pub delay_slots: Map<FileId, (DelayDllId, u32)>,
     /// Each delay-loaded DLL's imports in its name, address, and unload
     /// tables' order (link.exe's sort of them: [`delay_tables`]).
-    pub delay_tables: Vec<Vec<FileId>>,
+    pub delay_tables: List<DelayDllId, Vec<FileId>>,
     /// Each delay-loaded DLL's first import loaded, in the image or not:
     /// the DLL's pieces are that import's, as link.exe has it.
-    pub delay_first_loaded: Vec<FileId>,
+    pub delay_first_loaded: List<DelayDllId, FileId>,
     /// Each delay-loaded DLL's bound address table's entry that the map
     /// names `\x7fx_NULL_THUNK_DATA_DLB`. (link.exe makes that table's
     /// null entry right after the DLL's first import as loaded, then drops
     /// the entries of imports found dead: so 1, or 0 when the first import
     /// was dead, as a /GL object's import can be once code is generated.
     /// The table's contents are all zeros, so only the map shows it.)
-    pub delay_bound_mark: Vec<u32>,
+    pub delay_bound_mark: List<DelayDllId, u32>,
     /// Each delay-loaded import's hint/name entry's offset in
     /// `DelayHintNames`.
     pub delay_name_offsets: Map<FileId, u32>,
@@ -141,7 +140,7 @@ pub struct Layout {
     pub guard: crate::guard::Tables,
     /// x86's SafeSEH handlers (each a chunk and an offset in it, in no
     /// order), if the image is a SafeSEH image ([`safe_seh`]).
-    pub safe_seh: Option<Vec<(u32, u32)>>,
+    pub safe_seh: Option<Vec<(ChunkId, u32)>>,
     /// The file whose load configuration keeps the image from being a
     /// SafeSEH image ([`crate::load_config`]).
     pub safe_seh_refused: Option<FileId>,
@@ -149,11 +148,11 @@ pub struct Layout {
     /// could cross a page where the chunk is placed (each an offset and a
     /// width): link.exe never lets one cross a page, but moves the chunk
     /// on by its alignment until none does ([`page_crossers`]).
-    pub page_crossers: Map<u32, Vec<(u32, u32)>>,
+    pub page_crossers: Map<ChunkId, Vec<(u32, u32)>>,
     /// The sections moved on from where their alignment puts them, for the
     /// guard targets in them to be on [`GUARD_TARGET_ALIGN`](crate::layout::guard_targets::GUARD_TARGET_ALIGN): how far past
     /// it each target is in its section ([`align_guard_targets`]).
-    target_offsets: Map<u32, u32>,
+    target_offsets: Map<ChunkId, u32>,
     /// The headers' size (file-aligned).
     pub headers_size: u32,
     /// Whether the image is PE32+, not PE32.
@@ -168,13 +167,13 @@ pub struct Layout {
     /// each piece of code for each place outside it that it branches to
     /// (zeros but for the thunks it needs); else where link.exe puts the
     /// thunks branches out of reach need (see [`range_thunks`]).
-    pub islands: Map<u32, u32>,
+    pub islands: Map<ChunkId, u32>,
     /// The range-extension thunks in each room ([`Layout::islands`]): their
     /// targets, each a chunk and an offset in it, in order.
-    pub thunks: Map<u32, Vec<(u32, u32)>>,
+    pub thunks: Map<ChunkId, Vec<(ChunkId, u32)>>,
     /// The room ([`Layout::islands`]'s chunk) with the thunks for a piece of
     /// code's branches out of reach, by its chunk.
-    pub thunks_of: Map<u32, u32>,
+    pub thunks_of: Map<ChunkId, ChunkId>,
     /// The incremental layout's room in the headers for more section
     /// headers (a relink's overflow sections, appended without moving
     /// anything): how many.
@@ -187,13 +186,13 @@ pub struct Layout {
     /// The chunks that padding goes before: code with a function symbol
     /// in it (COMDAT or not; not an assembler's, whose symbols have no
     /// type) and import thunks.
-    pub padded: turbonop_hash::Set<u32>,
+    pub padded: turbonop_hash::Set<ChunkId>,
     /// `/EXPORTPADMIN`: the bytes before each exported function's chunk
     /// (with `/FUNCTIONPADMIN` too, the larger).
-    pub export_pads: Map<u32, u32>,
+    pub export_pads: Map<ChunkId, u32>,
     /// Each group's start (by its first chunk), where it isn't its first
     /// chunk's: padding before that chunk is the group's.
-    pub group_starts: Map<u32, u32>,
+    pub group_starts: Map<ChunkId, u32>,
     /// The image's size in memory.
     pub image_size: u32,
     /// The file's size.
@@ -211,7 +210,7 @@ pub struct Layout {
     /// hint/name entry's offset; per DLL, its name's.
     pub name_offsets: Map<FileId, u32>,
     /// Per DLL, the offset of its name in the names chunk.
-    pub dll_name_offsets: Vec<u32>,
+    pub dll_name_offsets: List<DllId, u32>,
     /// The base relocations' page RVAs and entries, once computed.
     pub base_relocations: Vec<u8>,
     /// The exports, for a DLL that has any.
@@ -374,10 +373,7 @@ pub fn layout(
         local_imports: debug.local_imports,
         dlls: imports.dlls,
         directory_order: imports.directory,
-        delay_bound_mark: delay_first_loaded
-            .iter()
-            .map(|&f| u32::from(live.imports[f]))
-            .collect(),
+        delay_bound_mark: delay_first_loaded.map(|&f| u32::from(live.imports[f])),
         delay_first_loaded,
         delay_slots: delay_tables.slots,
         delay_tables: delay_tables.imports,
@@ -462,7 +458,7 @@ impl Layout {
         }
         self.sections.iter().enumerate().find_map(|(i, s)| {
             let (_, chunks) = s.groups.iter().find(|(g, _)| g == b".pdata")?;
-            let mut chunks = chunks.iter().map(|&c| &self.chunks[c as usize]);
+            let mut chunks = chunks.iter().map(|&c| &self.chunks[c]);
             let first = chunks.next()?;
             let end = chunks
                 .map(|c| c.rva + c.size)

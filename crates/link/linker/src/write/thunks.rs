@@ -4,7 +4,7 @@
 use super::Image;
 use super::relocator::Problem;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
-use crate::index::FileId;
+use crate::index::{DelayDllId, FileId};
 use crate::layout::{ChunkKind, Target};
 use crate::own_code::{Code, OwnCode, Referent, Unwind};
 
@@ -79,9 +79,11 @@ impl Image<'_> {
         out: &mut [u8],
         problems: &mut Vec<Problem>,
     ) {
-        let (d, _) = self.l.delay_slots.get(&f).copied().unwrap_or((0, 0));
+        let slots = &self.l.delay_slots;
         let slot = self.import_slot(f).unwrap_or(0);
-        let tail = self.delay_rva(ChunkKind::TailMerge(d)).unwrap_or(0);
+        let tail = (slots.get(&f))
+            .and_then(|&(d, _)| self.delay_rva(ChunkKind::TailMerge(d)))
+            .unwrap_or(0);
         let code = &self.own_code().delay_thunk;
         self.write_code(code, rva, out, problems, |to| {
             Target::Rva(if to == Referent::TailMerge {
@@ -102,13 +104,13 @@ impl Image<'_> {
     /// Writes delay-loaded DLL `d`'s tail merge (at `rva`).
     pub(super) fn write_tail_merge(
         &self,
-        d: u32,
+        d: DelayDllId,
         rva: u32,
         out: &mut [u8],
         problems: &mut Vec<Problem>,
     ) {
         let directory = self.delay_rva(ChunkKind::DelayDirectory).unwrap_or(0);
-        let descriptor = Target::Rva(directory + DELAY_LOAD_DESCRIPTOR * d);
+        let descriptor = Target::Rva(directory + DELAY_LOAD_DESCRIPTOR * d.raw());
         let helper = self.delay_load_helper();
         let callable = match helper {
             Target::Rva(_) => true,
@@ -145,7 +147,7 @@ impl Image<'_> {
 
     /// Writes the function table's entry of delay-loaded DLL `d`'s tail
     /// merge.
-    pub(super) fn write_tail_merge_function(&self, d: u32, out: &mut [u8]) {
+    pub(super) fn write_tail_merge_function(&self, d: DelayDllId, out: &mut [u8]) {
         let start = self.delay_rva(ChunkKind::TailMerge(d)).unwrap_or(0);
         put(out, 0, start);
         match self.own_code().unwind {

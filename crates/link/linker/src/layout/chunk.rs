@@ -1,7 +1,7 @@
 //! The pieces an image's sections are made of.
 
 use crate::config::Machine;
-use crate::index::{FileId, GlobalId, SectionId};
+use crate::index::{DelayDllId, DllId, FileId, GlobalId, SectionId};
 use crate::own_code::{Code, OwnCode};
 
 /// One piece of an output section.
@@ -22,9 +22,9 @@ pub enum ChunkKind {
     /// The import directory's null entry (`.idata$3`).
     NullImportDescriptor,
     /// A DLL's import lookup table: its index among the DLLs.
-    ImportLookup(u32),
+    ImportLookup(DllId),
     /// A DLL's import address table.
-    ImportAddresses(u32),
+    ImportAddresses(DllId),
     /// The imports' hint/name entries and the DLLs' names.
     ImportNames,
     /// The base relocations.
@@ -64,30 +64,30 @@ pub enum ChunkKind {
     /// Its null descriptor (`.didat$3`).
     DelayNullDescriptor,
     /// A delay-loaded DLL's name table (`.didat$4`): its index among them.
-    DelayNames(u32),
+    DelayNames(DelayDllId),
     /// The delay-loaded imports' hint/name entries (`.didat$6`).
     DelayHintNames,
     /// A delay-loaded DLL's bound address table (`.didat$7`, zeros).
-    DelayBound(u32),
+    DelayBound(DelayDllId),
     /// The room link.exe leaves after the bound tables (zeros: 0x100 bytes
     /// and a tenth of the bound tables' size).
     DelayBoundRoom,
     /// A delay-loaded DLL's unload table (`.didat$8`, `/DELAY:UNLOAD`: a
     /// copy of its address table).
-    DelayUnload(u32),
+    DelayUnload(DelayDllId),
     /// A delay-loaded DLL's address table (`.didat$5`, in `.data`).
-    DelayAddresses(u32),
+    DelayAddresses(DelayDllId),
     /// A delay-loaded DLL's name (in `.rdata`, where its first import loads).
-    DelayDllName(u32),
+    DelayDllName(DelayDllId),
     /// A delay-loaded DLL's module handle (`__hmod__dll`, in `.bss`).
-    DelayHandle(u32),
+    DelayHandle(DelayDllId),
     /// A delay-loaded DLL's `__tailMerge_dll`: saves the arguments, calls
     /// `__delayLoadHelper2` with the DLL's descriptor, jumps to the import.
-    TailMerge(u32),
+    TailMerge(DelayDllId),
     /// The tail merge's unwind data (in `.xdata`).
-    TailMergeUnwind(u32),
+    TailMergeUnwind(DelayDllId),
     /// The tail merge's `.pdata` entry.
-    TailMergeFunction(u32),
+    TailMergeFunction(DelayDllId),
     /// A delay-loaded import's `__imp_load_x`: `lea rax, [__imp_x]`, then a
     /// jump to its DLL's tail merge (the import's file).
     DelayThunk(FileId),

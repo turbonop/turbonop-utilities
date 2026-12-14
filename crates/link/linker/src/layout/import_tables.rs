@@ -6,7 +6,7 @@ use super::groups::{Discarded, Groups};
 use super::live::Live;
 use super::room::{IMPORT_NAMES_ROOM, IMPORT_ROOM, IMPORTS};
 use crate::image_headers::IMPORT_DESCRIPTOR;
-use crate::index::FileId;
+use crate::index::{ChunkId, DllId, FileId, List};
 use crate::object::scn;
 use crate::resolve::{FileKind, IdataPiece, Resolved, dll_stem};
 use turbonop_hash::Map;
@@ -51,16 +51,16 @@ impl<'a> Stems<'a> {
 pub(super) struct ImportOrder {
     /// The pieces as they loaded.
     pieces: Vec<Piece>,
-    /// Each piece's DLL's index in `dlls` (`u32::MAX`: one with nothing
-    /// live, which has no tables).
-    places: Vec<u32>,
+    /// Each stem's DLL in `dlls` (none for one with nothing live, which has
+    /// no tables).
+    places: Vec<Option<DllId>>,
     /// The DLLs in the tables' order, each one's imports in it.
-    pub dlls: Vec<Dll>,
-    /// For each import file: its DLL's index and its position there.
-    pub slots: Map<FileId, (u32, u32)>,
+    pub dlls: List<DllId, Dll>,
+    /// For each import file: its DLL and its position there.
+    pub slots: Map<FileId, (DllId, u32)>,
     /// The directory's order: each DLL as its descriptor loaded (then any
     /// without one).
-    pub directory: Vec<u32>,
+    pub directory: Vec<DllId>,
 }
 
 impl ImportOrder {
@@ -110,38 +110,34 @@ impl ImportOrder {
             let (sa, sb) = (stems.names[a.0 as usize], stems.names[b.0 as usize]);
             sa.cmp(sb).then(a.1.is_none().cmp(&b.1.is_none()))
         });
-        let mut places = vec![u32::MAX; stems.names.len()];
-        let mut dlls: Vec<Dll> = Vec::with_capacity(names.len());
+        let mut places = vec![None; stems.names.len()];
+        let mut dlls: List<DllId, Dll> = List::with_capacity(names.len());
         let mut slots = Map::default();
         for &(d, f) in &addresses {
             let Some(&name) = names.get(d as usize) else {
                 continue;
             };
-            let place = &mut places[d as usize];
-            if *place == u32::MAX {
-                *place = crate::n32(dlls.len());
-                dlls.push(Dll {
-                    name,
-                    imports: Vec::new(),
-                });
-            }
+            let place = *places[d as usize].get_or_insert_with(|| {
+                let imports = Vec::new();
+                dlls.push(Dll { name, imports })
+            });
             if let Some(f) = f
                 && live.imports[f]
             {
-                let imports = &mut dlls[*place as usize].imports;
-                slots.insert(f, (*place, crate::n32(imports.len())));
+                let imports = &mut dlls[place].imports;
+                slots.insert(f, (place, crate::n32(imports.len())));
                 imports.push(f);
             }
         }
         let described = pieces.iter().filter_map(|p| match *p {
-            Piece::Descriptor(d) => Some(places[d as usize]).filter(|&n| n != u32::MAX),
+            Piece::Descriptor(d) => places[d as usize],
             _ => None,
         });
         let imported = pieces.iter().filter_map(|p| match p {
             Piece::Import(f) => slots.get(f).map(|s| s.0),
             _ => None,
         });
-        let mut directory: Vec<u32> = Vec::with_capacity(dlls.len());
+        let mut directory: Vec<DllId> = Vec::with_capacity(dlls.len());
         for n in described.chain(imported) {
             if !directory.contains(&n) {
                 directory.push(n);
@@ -199,12 +195,13 @@ impl NullDescriptor {
             let list = &mut group.chunks;
             let Some(at) = list
                 .iter()
-                .position(|&c| chunks[c as usize].kind == ChunkKind::NullImportDescriptor)
+                .position(|&c| chunks[c].kind == ChunkKind::NullImportDescriptor)
             else {
                 continue;
             };
             let c = list.remove(at);
-            let later = |c: &u32| matches!(chunks[*c as usize].kind, ChunkKind::Input(f, _) if f > self.file);
+            let later =
+                |c: &ChunkId| matches!(chunks[*c].kind, ChunkKind::Input(f, _) if f > self.file);
             let to = list.iter().position(later).unwrap_or(list.len());
             list.insert(to, c);
         }
@@ -217,7 +214,7 @@ pub(super) struct NameOffsets {
     /// Each import file's hint/name entry.
     pub imports: Map<FileId, u32>,
     /// Each DLL's name.
-    pub dlls: Vec<u32>,
+    pub dlls: List<DllId, u32>,
     /// The names' size.
     size: u32,
 }
@@ -227,10 +224,8 @@ impl NameOffsets {
     /// name where its import descriptor loaded (a DLL without one: its name
     /// last).
     fn new(r: &Resolved, live: &Live, order: &ImportOrder) -> NameOffsets {
-        let mut names = NameOffsets {
-            dlls: vec![u32::MAX; order.dlls.len()],
-            ..NameOffsets::default()
-        };
+        let mut names = NameOffsets::default();
+        let mut dlls = order.dlls.filled(None);
         for p in &order.pieces {
             match *p {
                 Piece::Import(f) => {
@@ -238,29 +233,36 @@ impl NameOffsets {
                         && let FileKind::Import { import, .. } = &r.files[f].kind
                         && let Some(n) = import.import_name()
                     {
-                        names.imports.insert(f, names.size);
-                        names.size += hint_name_size(n);
+                        let at = names.take(hint_name_size(n));
+                        names.imports.insert(f, at);
                     }
                 }
-                Piece::Descriptor(d) => names.add_dll(order, order.places[d as usize]),
+                Piece::Descriptor(d) => {
+                    if let Some(d) = order.places[d as usize] {
+                        let size = dll_name_size(&order.dlls[d]);
+                        dlls[d].get_or_insert_with(|| names.take(size));
+                    }
+                }
                 Piece::NullThunk(_) => {}
             }
         }
-        for d in 0..order.dlls.len() {
-            names.add_dll(order, crate::n32(d));
-        }
+        names.dlls = (order.dlls.enumerate())
+            .map(|(d, dll)| dlls[d].unwrap_or_else(|| names.take(dll_name_size(dll))))
+            .collect();
         names
     }
 
-    /// Places DLL `d`'s name (`u32::MAX`: no DLL's), if it isn't yet.
-    fn add_dll(&mut self, order: &ImportOrder, d: u32) {
-        if let Some(at) = self.dlls.get_mut(d as usize)
-            && *at == u32::MAX
-        {
-            *at = self.size;
-            self.size += (crate::n32(order.dlls[d as usize].name.len()) + 1 + 1) & !1;
-        }
+    /// Room for `size` bytes after the rest: where it is.
+    fn take(&mut self, size: u32) -> u32 {
+        let at = self.size;
+        self.size += size;
+        at
     }
+}
+
+/// A DLL's name's size: with its NUL, to 2 bytes.
+fn dll_name_size(dll: &Dll) -> u32 {
+    (crate::n32(dll.name.len()) + 1 + 1) & !1
 }
 
 /// A hint/name entry's size: its hint, its name with its NUL, to 2 bytes.
@@ -332,10 +334,9 @@ pub(super) fn add_import_tables(
     // (In the incremental layout, null slots after each DLL's entries: room
     // for the imports a patch adds; the loader stops at the first null.)
     let room = if incremental { IMPORT_ROOM } else { 0 };
-    for (d, dll) in order.dlls.iter().enumerate() {
+    for (d, dll) in order.dlls.enumerate() {
         let entries = dll.imports.len() + 1 + room;
         let size = u32::try_from(entries * pointer as usize).unwrap_or(u32::MAX);
-        let d = crate::n32(d);
         let lookup = Chunk::new(ChunkKind::ImportLookup(d), pointer, size);
         groups.add(b".idata$4", data, lookup);
         let addresses = Chunk::new(ChunkKind::ImportAddresses(d), pointer, size);

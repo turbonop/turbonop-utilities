@@ -79,14 +79,14 @@ impl<'a> Image<'a> {
                     // it was there to be dropped.)
                     let place = chunks.first().map_or_else(
                         || contents_end.next_multiple_of(4),
-                        |&c| self.l.chunks[c as usize].rva,
+                        |&c| self.l.chunks[c].rva,
                     );
                     out.push((place.min(next), 0, name.as_slice()));
                     continue;
                 };
                 let start = start.min(next);
                 out.push((start, next - start, name.as_slice()));
-                let ends = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
+                let ends = chunks.iter().map(|&c| &self.l.chunks[c]);
                 contents_end = ends.map(|c| c.rva + c.size).max().unwrap_or(next);
             }
         }

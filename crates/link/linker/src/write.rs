@@ -21,7 +21,7 @@ mod thunks;
 use crate::config::{Config, Machine};
 use crate::diagnostic::Diagnostic;
 use crate::image_headers::ImageHeaders;
-use crate::index::GlobalId;
+use crate::index::{ChunkId, DllId, GlobalId, List};
 use crate::layout::{Chunk, ChunkKind, Layout};
 use crate::object::scn;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -53,14 +53,14 @@ pub struct Image<'a> {
     l: &'a Layout,
     base: u64,
     /// Each DLL's import address table chunk.
-    iat: Vec<u32>,
+    iat: List<DllId, Option<ChunkId>>,
     /// The TLS template's range (the .tls groups' chunks), if any.
     tls: Option<(u32, u32)>,
     /// The delay-load chunks' addresses, by kind.
     delay: turbonop_hash::Map<ChunkKind, u32>,
     /// The linker's own chunks (not inputs', commons', thunks'), the
     /// first of each kind, by kind: not each found among millions.
-    own: turbonop_hash::Map<ChunkKind, u32>,
+    own: turbonop_hash::Map<ChunkKind, ChunkId>,
     /// The incremental layout's stubs' address, if it has them.
     stubs: Option<u32>,
     relocator: Relocator,
@@ -74,20 +74,20 @@ impl<'a> Image<'a> {
         // (One pass over the chunks for the import address tables and the
         // linker's own chunks; the thread-local template's from its groups,
         // not by every input section's name.)
-        let mut iat = vec![u32::MAX; l.dlls.len()];
+        let mut iat = l.dlls.filled(None);
         let mut delay = turbonop_hash::Map::default();
-        let mut own: turbonop_hash::Map<ChunkKind, u32> = turbonop_hash::Map::default();
+        let mut own: turbonop_hash::Map<ChunkKind, ChunkId> = turbonop_hash::Map::default();
         let delays = !l.delay_dlls.is_empty();
-        for (i, c) in l.chunks.iter().enumerate() {
+        for (i, c) in l.chunks.enumerate() {
             match c.kind {
                 ChunkKind::Input(..)
                 | ChunkKind::Common(_)
                 | ChunkKind::Thunk(_)
                 | ChunkKind::Empty => {}
                 kind => {
-                    own.entry(kind).or_insert(crate::n32(i));
+                    own.entry(kind).or_insert(i);
                     if let ChunkKind::ImportAddresses(d) = kind {
-                        iat[d as usize] = crate::n32(i);
+                        iat[d] = Some(i);
                     }
                     if delays {
                         delay.insert(kind, c.rva);
@@ -120,13 +120,11 @@ impl<'a> Image<'a> {
                 .filter(|(name, _)| name.starts_with(b".tls"))
             {
                 for &c in chunks {
-                    add_tls(&l.chunks[c as usize]);
+                    add_tls(&l.chunks[c]);
                 }
             }
         }
-        let stubs = own
-            .get(&ChunkKind::Stubs)
-            .map(|&c| l.chunks[c as usize].rva);
+        let stubs = own.get(&ChunkKind::Stubs).map(|&c| l.chunks[c].rva);
         let relocator = Relocator {
             base: r.config.image_base(),
             sections: l.sections.iter().map(|s| (s.rva, s.virtual_size)).collect(),
@@ -210,7 +208,7 @@ impl<'a> Image<'a> {
         self.headers(&mut out, entry);
 
         // Each chunk's bytes, split off in file order.
-        let mut parts: Vec<(u32, &mut [u8])> = Vec::new();
+        let mut parts: Vec<(ChunkId, &mut [u8])> = Vec::new();
         let mut rest: &mut [u8] = &mut out[self.l.headers_size as usize..];
         let mut at = self.l.headers_size;
         for sec in &self.l.sections {
@@ -236,9 +234,9 @@ impl<'a> Image<'a> {
             let padded = sec.characteristics & scn::CNT_CODE != 0 && !self.arm64();
             // (The last chunk with contents, its piece split off once what
             // follows it is known: `offset` is where it starts until then.)
-            let mut last: Option<(u32, usize)> = None;
+            let mut last: Option<(ChunkId, usize)> = None;
             for &c in &sec.chunks {
-                let chunk = &self.l.chunks[c as usize];
+                let chunk = &self.l.chunks[c];
                 if chunk.size == 0 && !matches!(chunk.kind, ChunkKind::Input(..)) {
                     continue;
                 }
@@ -283,7 +281,7 @@ impl<'a> Image<'a> {
         turbonop_par::for_each_chunk_mut(&mut parts, 64, |part| {
             let mut mine = Vec::new();
             for (c, bytes) in part.iter_mut() {
-                let chunk = &self.l.chunks[*c as usize];
+                let chunk = &self.l.chunks[*c];
                 let (bytes, padding) = bytes.split_at_mut(chunk.size as usize);
                 if !padding.is_empty() && self.is_code(chunk) {
                     padding.fill(0xCC);

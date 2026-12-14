@@ -131,7 +131,7 @@ impl Map<'_> {
                     continue;
                 };
                 // (A function table entry's: where the sorted table has it.)
-                let rva = moved(self.l.chunks[c as usize].rva.wrapping_add(value));
+                let rva = moved(self.l.chunks[c].rva.wrapping_add(value));
                 let entry = self.at(rva, name.to_vec(), self.symbol_origin(f, Some(k)));
                 if turbonop_coff::symbol_type::is_function(sym.ty) {
                     entry.of_function(self.is_inline(c))
@@ -247,7 +247,7 @@ impl Map<'_> {
         if self.r.config.target_machine().is_arm64() {
             return;
         }
-        for (d, dll) in (0..).zip(&self.l.delay_dlls) {
+        for (d, dll) in self.l.delay_dlls.enumerate() {
             if let Some(&first) = dll.imports.first()
                 && let Some(rva) = self.image.delay_rva(ChunkKind::TailMergeUnwind(d))
             {

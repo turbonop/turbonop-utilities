@@ -71,7 +71,7 @@ impl<'a> Image<'a> {
         let mut begins: Vec<(u32, u32)> = Vec::new();
         for sec in &self.l.sections {
             for &c in &sec.chunks {
-                let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
+                let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
                     continue;
                 };
                 let FileKind::Object { object, .. } = &self.r.files[f].kind else {
@@ -151,10 +151,10 @@ impl<'a> Image<'a> {
         });
         let xdata = self.l.sections.iter().find_map(|sec| {
             let (_, chunks) = sec.groups.iter().find(|(g, _)| g == b".xdata")?;
-            let placed = chunks.iter().map(|&c| &self.l.chunks[c as usize]);
+            let placed = chunks.iter().map(|&c| &self.l.chunks[c]);
             let from = placed.clone().map(|c| c.rva).min()?;
             let last = placed.map(|c| c.rva + c.size).max()?;
-            let after = sec.chunks.iter().map(|&c| self.l.chunks[c as usize].rva);
+            let after = sec.chunks.iter().map(|&c| self.l.chunks[c].rva);
             let to = after.filter(|&rva| rva >= last).min().unwrap_or(last);
             Some(self.debug_copy(from, &self.section_bytes(sec, from, to)))
         });

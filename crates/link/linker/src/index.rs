@@ -69,6 +69,14 @@ places! {
     /// A unit's: an object of the PDB's, or a part of one
     /// ([`Units::list`](crate::pdb_units::Units)).
     UnitId;
+    /// A chunk's, in [`Layout::chunks`](crate::layout::Layout).
+    ChunkId;
+    /// A DLL's among those the import tables have, in
+    /// [`Layout::dlls`](crate::layout::Layout).
+    DllId;
+    /// A delay-loaded DLL's, in
+    /// [`Layout::delay_dlls`](crate::layout::Layout).
+    DelayDllId;
     /// A global symbol's, in [`Resolved::globals`](crate::resolve::Resolved).
     GlobalId;
 }
@@ -90,6 +98,14 @@ impl<I: Place, T> List<I, T> {
         self.items.iter().enumerate().map(|(i, x)| (I::new(i), x))
     }
 
+    /// What it holds, each with its place, to change.
+    pub fn enumerate_mut(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = (I, &mut T)> + ExactSizeIterator {
+        let places = (0..self.items.len()).map(I::new);
+        places.zip(&mut self.items)
+    }
+
     /// What `f` makes of each place, in order: worked out on every core,
     /// `run` places at a time.
     pub fn map_places<R: Send>(&self, run: usize, f: impl Fn(I) -> R + Sync) -> List<I, R> {
@@ -99,6 +115,11 @@ impl<I: Place, T> List<I, T> {
     /// What `f` makes of each thing it holds, as a list by the same places.
     pub fn map<R>(&self, f: impl FnMut(&T) -> R) -> List<I, R> {
         self.items.iter().map(f).collect()
+    }
+
+    /// Where the first is that `is` is true of.
+    pub fn position(&self, is: impl FnMut(&T) -> bool) -> Option<I> {
+        self.items.iter().position(is).map(I::new)
     }
 
     /// What is at `at`, if the list is that long.

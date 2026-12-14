@@ -1,7 +1,7 @@
 //! Branches: where they are, and the thunks of those that can't reach.
 
 use super::Image;
-use crate::index::{FileId, GlobalId, SymbolId};
+use crate::index::{ChunkId, FileId, GlobalId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::scn;
 use crate::resolve::FileKind;
@@ -18,10 +18,10 @@ impl<'a> Image<'a> {
     /// branches, each with the symbol it names, in its relocations' order.
     fn branches_out(
         &self,
-    ) -> impl Iterator<Item = (u32, FileId, Vec<(BranchSite, SymbolId)>)> + '_ {
+    ) -> impl Iterator<Item = (ChunkId, FileId, Vec<(BranchSite, SymbolId)>)> + '_ {
         let code = (self.l.sections.iter()).filter(|s| s.characteristics & scn::CNT_CODE != 0);
         code.flat_map(|s| &s.chunks).filter_map(|&c| {
-            let chunk = &self.l.chunks[c as usize];
+            let chunk = &self.l.chunks[c];
             let ChunkKind::Input(f, s) = chunk.kind else {
                 return None;
             };
@@ -51,7 +51,7 @@ impl<'a> Image<'a> {
     /// Each input section of code's branches to places outside it: their
     /// offsets, relocation types and targets, in its relocations' order, by
     /// chunk.
-    pub fn branches(&self) -> Vec<(u32, Vec<BranchSite>)> {
+    pub fn branches(&self) -> Vec<(ChunkId, Vec<BranchSite>)> {
         self.branches_out()
             .map(|(c, _, mine)| (c, mine.into_iter().map(|(site, _)| site).collect()))
             .collect()
@@ -60,7 +60,7 @@ impl<'a> Image<'a> {
     /// Where branch `kind` at `place` from chunk `c` to `target` goes: to
     /// its range-extension thunk if it can't reach the target and one is
     /// laid out for it, else to the target.
-    pub fn through_thunk(&self, c: u32, kind: u16, place: u32, target: u32) -> u32 {
+    pub fn through_thunk(&self, c: ChunkId, kind: u16, place: u32, target: u32) -> u32 {
         let reach = match kind {
             arm64::BRANCH26 => 0x0800_0000,
             arm64::BRANCH19 => 0x0010_0000,
@@ -74,13 +74,13 @@ impl<'a> Image<'a> {
         let Some(&island) = self.l.thunks_of.get(&c) else {
             return target;
         };
-        let room = &self.l.chunks[island as usize];
+        let room = &self.l.chunks[island];
         self.l
             .thunks
             .get(&island)
             .and_then(|t| {
                 t.iter()
-                    .position(|&(tc, off)| self.l.chunks[tc as usize].rva + off == target)
+                    .position(|&(tc, off)| self.l.chunks[tc].rva + off == target)
             })
             .map_or(target, |i| room.rva + room.size + 12 * crate::n32(i))
     }
@@ -90,10 +90,10 @@ impl<'a> Image<'a> {
     pub fn range_thunk_words(&self) -> Vec<(u32, [u32; 3])> {
         let mut out = Vec::new();
         for (&island, targets) in &self.l.thunks {
-            let room = &self.l.chunks[island as usize];
+            let room = &self.l.chunks[island];
             for (i, &(tc, off)) in targets.iter().enumerate() {
                 let at = room.rva + room.size + 12 * crate::n32(i);
-                let to = self.l.chunks[tc as usize].rva + off;
+                let to = self.l.chunks[tc].rva + off;
                 let pages = i64::from(to >> 12) - i64::from(at >> 12);
                 let imm = crate::low32(pages.cast_unsigned()) & 0x1F_FFFF;
                 let adrp = 0x9000_0010 | ((imm & 3) << 29) | ((imm >> 2) << 5);
@@ -108,7 +108,7 @@ impl<'a> Image<'a> {
     /// section of code with branches (`BRANCH26`, `BRANCH19`, `BRANCH14`)
     /// to places outside it, 12 bytes for each symbol they name (two of one
     /// address are two, as link.exe counts them), by chunk.
-    pub fn branch_islands(&self) -> Map<u32, u32> {
+    pub fn branch_islands(&self) -> Map<ChunkId, u32> {
         self.branches_out()
             .map(|(c, f, mine)| {
                 let FileKind::Object { globals, .. } = &self.r.files[f].kind else {

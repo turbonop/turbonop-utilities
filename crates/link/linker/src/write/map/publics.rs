@@ -3,7 +3,7 @@
 use super::entry::{Entry, LINKER_DEFINED};
 use super::places::Map;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
-use crate::index::{FileId, GlobalId, List, SymbolId};
+use crate::index::{FileId, GlobalId, List, Place, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind, Synthetic};
 
@@ -206,7 +206,7 @@ impl Map<'_> {
             return None;
         };
         let k = symbol_of[g].filter(|&k| globals.get(k) == Some(&Some(g)));
-        let rva = self.l.chunks[c as usize].rva.wrapping_add(value);
+        let rva = self.l.chunks[c].rva.wrapping_add(value);
         let entry = self.at(rva, name.to_vec(), origin(k));
         let function = k
             .and_then(|k| object.symbols.get(k))
@@ -221,7 +221,7 @@ impl Map<'_> {
     /// The line of `name`, import file `f`'s thunk.
     fn thunk(&self, f: FileId, name: &[u8]) -> Option<Entry> {
         let &c = self.l.thunk_chunks.get(&f)?;
-        let rva = self.l.chunks[c as usize].rva;
+        let rva = self.l.chunks[c].rva;
         let entry = self.at(rva, name.to_vec(), self.file_origin(f));
         Some(entry.of_function(false))
     }
@@ -236,8 +236,7 @@ impl Map<'_> {
     /// for each delay-loaded DLL (from its first import's library).
     fn add_delay_loaded(&self, publics: &mut Vec<Entry>) {
         let l = self.l;
-        for (d, dll) in l.delay_dlls.iter().enumerate() {
-            let d = crate::n32(d);
+        for (d, dll) in l.delay_dlls.enumerate() {
             let Some(&first) = dll.imports.first() else {
                 continue;
             };
@@ -269,10 +268,10 @@ impl Map<'_> {
             );
             put(
                 ChunkKind::DelayDirectory,
-                DELAY_LOAD_DESCRIPTOR * d,
+                DELAY_LOAD_DESCRIPTOR * d.raw(),
                 named(b"__DELAY_IMPORT_DESCRIPTOR_", &lower),
             );
-            if d == 0 {
+            if d.index() == 0 {
                 put(
                     ChunkKind::DelayNullDescriptor,
                     0,
@@ -281,7 +280,7 @@ impl Map<'_> {
             }
             let thunk = |suffix: &[u8]| [b"\x7f", stem, b"_NULL_THUNK_DATA_", suffix].concat();
             put(ChunkKind::DelayNames(d), n, thunk(b"DLN"));
-            let mark = l.delay_bound_mark.get(d as usize).copied().unwrap_or(1);
+            let mark = l.delay_bound_mark.get(d).copied().unwrap_or(1);
             put(ChunkKind::DelayBound(d), l.pointer * mark, thunk(b"DLB"));
             put(ChunkKind::DelayAddresses(d), n, thunk(b"DLA"));
             put(ChunkKind::DelayUnload(d), n, thunk(b"DLU"));

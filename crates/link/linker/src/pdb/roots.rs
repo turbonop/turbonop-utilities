@@ -11,7 +11,7 @@ use crate::pdb_units::Unit;
 use crate::resolve::FileKind;
 use crate::subsections::Subsections;
 use turbonop_codeview::type_refs::Ref;
-use turbonop_pdb_write::merge::{Claim, IndexMap};
+use turbonop_pdb_write::merge::{Claim, IndexMap, MergedIndex, WinnerId};
 
 /// What refers to the types.
 pub struct Roots<'a> {
@@ -25,7 +25,7 @@ pub struct Roots<'a> {
 impl Roots<'_> {
     /// The indices referred to, the sources' maps `maps`: each claimed as it's
     /// found, only its first finding kept.
-    pub fn claimed(&self, maps: &[IndexMap], claim: &Claim) -> Vec<Vec<(bool, u32)>> {
+    pub fn claimed(&self, maps: &[IndexMap], claim: &Claim) -> Vec<Vec<(bool, WinnerId)>> {
         /// (A list for each few units, not each; threads take them as they
         /// finish.)
         const UNITS: usize = 8;
@@ -41,7 +41,7 @@ impl Roots<'_> {
                 let Some(d) = self.debug[u].as_ref() else {
                     continue;
                 };
-                let mut found = |ti: u32, id: bool| claimed.extend(claim.claim(ti, id));
+                let mut found = |ti: MergedIndex, id: bool| claimed.extend(claim.claim(ti, id));
                 let map = self.types[u].map(maps, &none);
                 // (A record's index fields: room kept on each thread, file to
                 // file.)
@@ -65,7 +65,7 @@ impl Roots<'_> {
         unit: &Unit<'_>,
         map: &IndexMap,
         refs: &mut Vec<Ref>,
-        found: &mut dyn FnMut(u32, bool),
+        found: &mut dyn FnMut(MergedIndex, bool),
     ) {
         let FileKind::Object { object, kept, .. } = &unit.file.kind else {
             return;

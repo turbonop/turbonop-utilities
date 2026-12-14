@@ -1,17 +1,17 @@
 //! What a merge makes: the streams' records, each source's new indices,
 //! the tags' names.
 
-use super::FIRST_RECORD;
 use super::hashing::name_hash;
+use super::index::{MergedIndex, SourceIndex};
 
 /// A source's new indices.
 #[derive(Clone, Debug, Default)]
 pub struct IndexMap {
     /// For an object, every record's (but its [`IndexMap::prefix`]'s); for
     /// a PDB, its TPI records'.
-    pub types: Vec<u32>,
+    pub types: Vec<MergedIndex>,
     /// For a PDB, its IPI records' (empty for an object).
-    pub ids: Vec<u32>,
+    pub ids: Vec<MergedIndex>,
     /// For an object, whether each record is an id (its new index the
     /// IPI's).
     pub is_id: Vec<bool>,
@@ -27,7 +27,7 @@ pub struct IndexMap {
 /// A shared prefix's records' new indices (see [`IndexMap::prefix`]).
 #[derive(Clone, Debug, Default)]
 pub struct Prefix {
-    pub types: Vec<u32>,
+    pub types: Vec<MergedIndex>,
     pub is_id: Vec<bool>,
     /// The source whose first records they are (by place).
     pub from: usize,
@@ -36,15 +36,18 @@ pub struct Prefix {
 impl IndexMap {
     /// The new index of `ti` (an index into the source's types, or its ids
     /// if `id`, for a PDB source).
-    pub fn map(&self, ti: u32, id: bool) -> u32 {
-        if ti < FIRST_RECORD {
-            return ti;
-        }
-        let local = (ti - FIRST_RECORD) as usize;
+    pub fn map(&self, ti: SourceIndex, id: bool) -> MergedIndex {
+        let Some(local) = ti.record() else {
+            return MergedIndex::same(ti);
+        };
         if let Some(p) = &self.prefix {
             return match p.types.get(local) {
                 Some(&v) => v,
-                None => self.types.get(local - p.types.len()).copied().unwrap_or(0),
+                None => self
+                    .types
+                    .get(local - p.types.len())
+                    .copied()
+                    .unwrap_or_default(),
             };
         }
         let table = if id && !self.ids.is_empty() {
@@ -52,11 +55,11 @@ impl IndexMap {
         } else {
             &self.types
         };
-        table.get(local).copied().unwrap_or(0)
+        table.get(local).copied().unwrap_or_default()
     }
 
     /// An object's record `local`'s new index and whether it's an id.
-    pub(super) fn index_at(&self, local: usize) -> Option<(bool, u32)> {
+    pub(super) fn index_at(&self, local: usize) -> Option<(bool, MergedIndex)> {
         match &self.prefix {
             Some(p) if local < p.types.len() => Some((p.is_id[local], p.types[local])),
             Some(p) => {
@@ -82,6 +85,17 @@ pub struct Stream {
     pub sources: Vec<u32>,
 }
 
+/// Where a UDT is defined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceLine {
+    pub udt: MergedIndex,
+    /// Its file's name: where it is in [`Merged::src_names`].
+    pub file: std::ops::Range<u32>,
+    pub line: u32,
+    /// The source that says so.
+    pub source: u32,
+}
+
 /// The merge's result.
 #[derive(Debug, Default)]
 pub struct Merged {
@@ -92,9 +106,8 @@ pub struct Merged {
     /// Each source's new indices.
     pub maps: Vec<IndexMap>,
     /// The kept UDTs' source lines (one each), for the linker to write as
-    /// `LF_UDT_MOD_SRC_LINE`: the UDT, its file's name (where it is in
-    /// [`Merged::src_names`]), its line, and the source.
-    pub src_lines: Vec<(u32, std::ops::Range<u32>, u32, u32)>,
+    /// `LF_UDT_MOD_SRC_LINE`.
+    pub src_lines: Vec<SourceLine>,
     /// The source lines' file names, one after another (not a copy of each
     /// on its own: two million on chrome.dll).
     pub src_names: Vec<u8>,

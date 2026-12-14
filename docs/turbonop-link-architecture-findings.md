@@ -177,7 +177,9 @@ request, each measured:
    file offset stays a number: with addresses a type of their own, nothing
    mistakes one for the other);
 4. the type merge's: an object's own index, the merged index, and the
-   winner's number. This is the easiest place to mix two up today;
+   winner's number (**done 2026-12-14**: `SourceIndex`, `MergedIndex`, and
+   `WinnerId`, in the PDB writer's `merge/index.rs`). This was the easiest
+   place to mix two up;
 5. PDB streams, modules, and blocks;
 6. the relink's `Id`, one `u128` with six meanings.
 

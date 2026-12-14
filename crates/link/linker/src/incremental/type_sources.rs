@@ -5,6 +5,7 @@ use super::region::{PdbKey, Reader};
 use crate::identity::Id;
 use crate::ilk::Side;
 use turbonop_hash::Map;
+use turbonop_pdb_write::merge::MergedIndex;
 
 /// The precompiled headers' hashes side file's first bytes.
 const PCH_MAGIC: &[u8; 8] = b"TNPCH002";
@@ -69,7 +70,7 @@ pub struct ServerHashes {
     pub counts: [u32; 2],
     pub chunks: [Vec<Id>; 2],
     pub hashes: [Vec<u128>; 2],
-    pub indices: [Vec<u32>; 2],
+    pub indices: [Vec<MergedIndex>; 2],
 }
 
 impl ServerHashes {
@@ -131,7 +132,7 @@ const PCH_INDICES_MAGIC: &[u8; 8] = b"TNPCI002";
 pub fn save_pch_indices(
     side: &Side,
     guid: [u8; 16],
-    entries: &[(Id, &[u32])],
+    entries: &[(Id, &[MergedIndex])],
 ) -> std::io::Result<()> {
     let mut out = PCH_INDICES_MAGIC.to_vec();
     out.extend_from_slice(&guid);
@@ -149,8 +150,8 @@ pub fn save_pch_indices(
 /// The precompiled headers' indices in the PDB `guid` (see
 /// [`save_pch_indices`]); none if they're another PDB's (or none, or
 /// damaged).
-pub fn load_pch_indices(side: &Side, guid: [u8; 16]) -> Map<Id, Vec<u32>> {
-    let read = || -> Option<Map<Id, Vec<u32>>> {
+pub fn load_pch_indices(side: &Side, guid: [u8; 16]) -> Map<Id, Vec<MergedIndex>> {
+    let read = || -> Option<Map<Id, Vec<MergedIndex>>> {
         let data = side.read()?;
         let rest = data.strip_prefix(PCH_INDICES_MAGIC)?;
         let (g, rest) = rest.split_first_chunk::<16>()?;
@@ -162,7 +163,8 @@ pub fn load_pch_indices(side: &Side, guid: [u8; 16]) -> Map<Id, Vec<u32>> {
         for _ in 0..r.u32()? {
             let key = r.u128()?;
             let n = r.u32()? as usize;
-            let list = (0..n).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
+            let list = (0..n).map(|_| r.u32().map(MergedIndex::new));
+            let list = list.collect::<Option<_>>()?;
             out.insert(key, list);
         }
         Some(out)
@@ -209,7 +211,7 @@ pub fn load_server_hashes(side: &Side) -> TypeServers {
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|c| u32::from_le_bytes(*c))
+                    .map(|c| MergedIndex::new(u32::from_le_bytes(*c)))
                     .collect();
             }
             out.insert(p, s);
@@ -237,7 +239,10 @@ mod tests {
             counts: [5000, 3],
             chunks: [vec![1, 2], vec![3]],
             hashes: [vec![7; 5000], vec![8, 9, 10]],
-            indices: [vec![0x1000; 5000], vec![0, 0x1001, 0x1002]],
+            indices: [
+                vec![MergedIndex::of_record(0); 5000],
+                [0, 0x1001, 0x1002].map(MergedIndex::new).to_vec(),
+            ],
         };
         let b = ServerHashes::default();
         let key = PdbKey {

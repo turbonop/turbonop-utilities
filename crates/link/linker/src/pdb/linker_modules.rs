@@ -14,6 +14,7 @@ use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{LANGUAGE_LINK, kind as symbol_kind};
 use turbonop_pdb_write::StringTable;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::merge::MergedIndex;
 use turbonop_pdb_write::module::ModuleStream;
 
 /// The linker's `S_COMPILE3`, for the CodeView CPU `cpu` (CV_CFL_*).
@@ -165,11 +166,16 @@ pub fn thunk_symbols(
     b.push(0);
     s.add_symbols(
         &record(symbol_kind::S_THUNK32, &b),
-        &|t, _| t,
+        &|t, _| MergedIndex::same(t),
         &|t| t,
         module,
     );
-    s.add_symbols(&record(symbol_kind::S_END, &[]), &|t, _| t, &|t| t, module);
+    s.add_symbols(
+        &record(symbol_kind::S_END, &[]),
+        &|t, _| MergedIndex::same(t),
+        &|t| t,
+        module,
+    );
 }
 
 /// A whole symbol record of `kind` and `body` (as a subsection holds it),

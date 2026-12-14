@@ -3,6 +3,7 @@
 
 use super::Source;
 use super::hashing::flags_of;
+use super::index::SourceIndex;
 
 /// A whole record's kind.
 pub(super) fn kind_of(record: &[u8]) -> u16 {
@@ -12,6 +13,11 @@ pub(super) fn kind_of(record: &[u8]) -> u16 {
 /// The index at `at` in a record's bytes.
 pub(super) fn index_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// The index of another record of its source at `at` in a record's bytes.
+pub(super) fn source_index_at(bytes: &[u8], at: usize) -> SourceIndex {
+    SourceIndex::new(index_at(bytes, at))
 }
 
 /// A PDB's type or id records, whole: slices, or packed (the PDB's file

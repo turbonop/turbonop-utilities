@@ -1,7 +1,7 @@
 //! The kept records made: each copied, padded, its indices the new ones.
 
 use super::merged::{IndexMap, RecordsOut, Stream, TypeTags, tag_hash};
-use super::records::{index_at, kind_of, object_record_len};
+use super::records::{kind_of, object_record_len, source_index_at};
 use super::{Place, Source, Winner, winner_record};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -58,7 +58,7 @@ impl Writer<'_> {
             let map = &self.maps[p.source as usize];
             for f in refs.iter() {
                 let o = 4 + f.offset as usize;
-                let ti = index_at(dst, o);
+                let ti = source_index_at(dst, o);
                 let id = match self.sources[p.source as usize] {
                     Source::Object(_) | Source::Prefixed { .. } => false,
                     Source::Pdb { .. } | Source::Known { .. } => f.id,

@@ -96,7 +96,7 @@ pub struct TypeWork {
     /// indices they were given, fixed (see
     /// [`crate::incremental::save_pch_indices`]).
     pub pch_users: Vec<HeaderUse>,
-    pub pch_fixed: turbonop_hash::Map<crate::identity::Id, Vec<u32>>,
+    pub pch_fixed: turbonop_hash::Map<crate::identity::Id, Vec<merge::MergedIndex>>,
     /// The `/NATVIS` and `/SOURCELINK` files, set by the caller (read
     /// first, so that one that can't be read stops the link).
     pub sources: Vec<crate::pdb_sources::SourceFile>,

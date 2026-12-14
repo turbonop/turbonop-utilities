@@ -3,9 +3,10 @@
 
 use super::bins::{Bins, NO_FIXED, RunSource, SHARDS, bin_entry, bin_run};
 use super::hashing::{HashedSource, HashedTable, ID, TypeHash, hash_source_deferred, widened};
+use super::index::MergedIndex;
 use super::merged::{IndexMap, Prefix};
 use super::prehashed::{KnownIndices, Prehashed};
-use super::{FIRST_RECORD, Place, Source, Winner};
+use super::{Place, Source, Winner};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The sources' records, numbered.
@@ -331,7 +332,7 @@ impl ShardMap {
     }
 }
 
-/// A shard slot that is a known record's (its index from 0x1000 in the
+/// A shard slot that is a known record's (its place in its stream in the
 /// low bits), not a winner's.
 const KNOWN_SLOT: u32 = 1 << 31;
 
@@ -394,7 +395,7 @@ impl Shard {
                     let (t, i) = bin_entry(e);
                     // (A known record: its index, never a winner.)
                     if let Some(known) = known.and_then(|k| k.index_of(hash)) {
-                        slots.push(KNOWN_SLOT | (known - FIRST_RECORD));
+                        slots.push(KNOWN_SLOT | known.record().unwrap_or(0));
                         continue;
                     }
                     let slot = map.slot(hash, || {
@@ -582,8 +583,10 @@ fn give_new_indices(
         let (t, i) = &per_source[s];
         for (list, first) in [(t, firsts[s].0), (i, firsts[s].1)] {
             for (n, w) in list.iter().enumerate() {
-                new_index[w.shard as usize][w.slot as usize]
-                    .store(FIRST_RECORD + first + crate::n32(n), Ordering::Relaxed);
+                new_index[w.shard as usize][w.slot as usize].store(
+                    MergedIndex::of_record(first + crate::n32(n)).raw(),
+                    Ordering::Relaxed,
+                );
             }
         }
     });
@@ -595,7 +598,7 @@ fn give_new_indices(
             let new = &new_index[*k];
             for slot in &mut sh.slots {
                 *slot = if *slot & KNOWN_SLOT != 0 {
-                    FIRST_RECORD + (*slot & !KNOWN_SLOT)
+                    MergedIndex::of_record(*slot & !KNOWN_SLOT).raw()
                 } else {
                     new[*slot as usize].load(Ordering::Relaxed)
                 };
@@ -626,8 +629,8 @@ fn index_maps(
                 },
                 // (A shared prefix's records not here: see `prefix`, below.)
                 Ok((a, b)) => IndexMap {
-                    types: vec![0u32; a.len() - a.skipped],
-                    ids: vec![0u32; b.len()],
+                    types: vec![MergedIndex::NONE; a.len() - a.skipped],
+                    ids: vec![MergedIndex::NONE; b.len()],
                     is_id: if matches!(sources[s], Source::Object(_) | Source::Prefixed { .. }) {
                         a.flags.iter().map(|&f| f & ID != 0).collect()
                     } else {
@@ -655,6 +658,7 @@ fn index_maps(
                 let map = &mut out[n];
                 for (&e, &v) in entries.iter().zip(slots) {
                     let (t, i) = bin_entry(e);
+                    let v = MergedIndex::new(v);
                     if t == 0 {
                         map.types[i as usize - skip] = v;
                     } else {
@@ -668,7 +672,7 @@ fn index_maps(
             if let Some(p) = hashed.pre[s] {
                 for (list, fixed) in [(&mut map.types, &p.fixed[0]), (&mut map.ids, &p.fixed[1])] {
                     for (v, &f) in list.iter_mut().zip(fixed) {
-                        if f != 0 {
+                        if f != MergedIndex::NONE {
                             *v = f;
                         }
                     }

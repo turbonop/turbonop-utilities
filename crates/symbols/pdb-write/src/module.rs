@@ -4,6 +4,7 @@
 //! constants at file scope; `S_PROCREF`s for its procedures), as link.exe
 //! (and LLVM, in lld's `PDB.cpp`) route them.
 
+use crate::merge::{MergedIndex, SourceIndex};
 use turbonop_codeview::symbol_refs;
 use turbonop_codeview::symbols::kind::*;
 use turbonop_codeview::type_refs::Ref;
@@ -130,8 +131,8 @@ impl ModuleStream {
     pub fn add_symbols(
         &mut self,
         data: &[u8],
-        map: &dyn Fn(u32, bool) -> u32,
-        func_type: &dyn Fn(u32) -> u32,
+        map: &dyn Fn(SourceIndex, bool) -> MergedIndex,
+        func_type: &dyn Fn(MergedIndex) -> MergedIndex,
         module: u16,
     ) -> bool {
         self.add_symbols_patched(data, &|_, _| {}, map, func_type, module, &|_| true)
@@ -145,8 +146,8 @@ impl ModuleStream {
         &mut self,
         data: &[u8],
         patch: &dyn Fn(usize, &mut [u8]),
-        map: &dyn Fn(u32, bool) -> u32,
-        func_type: &dyn Fn(u32) -> u32,
+        map: &dyn Fn(SourceIndex, bool) -> MergedIndex,
+        func_type: &dyn Fn(MergedIndex) -> MergedIndex,
         module: u16,
         typedef_kept: &dyn Fn(&[u8]) -> bool,
     ) -> bool {
@@ -186,7 +187,7 @@ impl ModuleStream {
                 let o = start + 4 + r.offset as usize;
                 let s = &self.symbols;
                 let ti = u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
-                put32(&mut self.symbols, o, map(ti, r.id));
+                put32(&mut self.symbols, o, map(SourceIndex::new(ti), r.id).raw());
             }
             // An old object's records with length-prefixed names (an
             // import library's descriptor objects': C11's S_OBJNAME_ST and
@@ -210,7 +211,8 @@ impl ModuleStream {
                     let id = u32::from_le_bytes(
                         self.symbols[start + 28..start + 32].try_into().expect("4"),
                     );
-                    put32(&mut self.symbols, start + 28, func_type(id));
+                    let ty = func_type(MergedIndex::new(id));
+                    put32(&mut self.symbols, start + 28, ty.raw());
                     let k = match kind {
                         S_GPROC32_ID => S_GPROC32,
                         S_LPROC32_ID => S_LPROC32,
@@ -525,7 +527,7 @@ mod tests {
     /// `records` added: the module, and whether all of them are in it.
     fn added(records: &[&[u8]]) -> (ModuleStream, bool) {
         let mut module = ModuleStream::default();
-        let whole = module.add_symbols(&records.concat(), &|t, _| t, &|t| t, 0);
+        let whole = module.add_symbols(&records.concat(), &|t, _| MergedIndex::same(t), &|t| t, 0);
         (module, whole)
     }
 

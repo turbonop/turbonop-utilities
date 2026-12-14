@@ -13,7 +13,9 @@ use crate::resolve::FileKind;
 use crate::type_records::{header_signature, type_records};
 use std::sync::{Arc, Mutex};
 use turbonop_hash::{Map, Set};
-use turbonop_pdb_write::merge::{self, ObjectRecords, Prehashed, Source, SourceOrPrehashed};
+use turbonop_pdb_write::merge::{
+    self, MergedIndex, ObjectRecords, Prehashed, Source, SourceOrPrehashed,
+};
 
 /// A header's records, as slices: one list, shared by the header and its
 /// users' sources.
@@ -163,7 +165,7 @@ pub(super) struct Headers {
     hashing: merge::TypeHash,
     /// Each one's records' indices as the last link gave them, in the PDB
     /// this link updates in place: not looked up again.
-    indices: Map<Id, Vec<u32>>,
+    indices: Map<Id, Vec<MergedIndex>>,
     /// Else each one's records once, a source of their own right before
     /// their first user's: its users' first records theirs, not binned
     /// again.
@@ -229,7 +231,7 @@ impl Headers {
     }
 
     /// The last link's indices of the first `count` records of `header`.
-    fn fixed(&self, header: u32, count: usize) -> Option<Vec<u32>> {
+    fn fixed(&self, header: u32, count: usize) -> Option<Vec<MergedIndex>> {
         let indices = self.indices.get(self.ids.get(&header)?)?;
         Some(indices.get(..count)?.to_vec())
     }
@@ -389,7 +391,7 @@ impl Headers {
 
     /// What the next link wants of the headers: their uses, and the indices
     /// the last link gave.
-    pub fn into_kept(self) -> (Vec<HeaderUse>, Map<Id, Vec<u32>>) {
+    pub fn into_kept(self) -> (Vec<HeaderUse>, Map<Id, Vec<MergedIndex>>) {
         let users = self
             .users
             .iter()

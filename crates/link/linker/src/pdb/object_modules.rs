@@ -21,7 +21,7 @@ use crate::resolve::Resolved;
 use crate::write::Patch;
 use turbonop_codeview::lines::subsection;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
-use turbonop_pdb_write::merge::IndexMap;
+use turbonop_pdb_write::merge::{IndexMap, MergedIndex};
 use turbonop_pdb_write::module::ModuleStream;
 use turbonop_pdb_write::{Ahead, StreamBytes, StringTable};
 
@@ -64,7 +64,7 @@ impl Builder<'_> {
         let map = self.types[u].map(self.maps, &none);
         Some(PATCHES.with_borrow_mut(|(list, runs)| {
             let d = d.patched(self.patches_into, list, runs);
-            let func_type = |id: u32| self.lookups.func_type(id);
+            let func_type = |id: MergedIndex| self.lookups.func_type(id);
             module_built(&d, map, &func_type, m, &|g| self.lookups.wanted(g))
         }))
     }
@@ -110,7 +110,7 @@ impl Builder<'_> {
             }
         }
         if kept_globals.is_none() {
-            stream.add_symbols(ms.symbol_bytes(), &|ti, _| ti, &|t| t, m);
+            stream.add_symbols(ms.symbol_bytes(), &|ti, _| MergedIndex::same(ti), &|t| t, m);
             stream.globals = self.lookups.filtered(&stream.globals);
         }
         Some(Built {

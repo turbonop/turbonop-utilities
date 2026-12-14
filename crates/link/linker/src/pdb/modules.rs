@@ -12,10 +12,9 @@ use crate::write::{Patch, PatchList};
 use std::borrow::Cow;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::kind as symbol_kind;
-use turbonop_codeview::types::TypeIndex;
 use turbonop_pdb_write::StringTable;
 use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
-use turbonop_pdb_write::merge::IndexMap;
+use turbonop_pdb_write::merge::{IndexMap, MergedIndex, SourceIndex};
 use turbonop_pdb_write::module::ModuleStream;
 
 /// Whether an object's section is debug information that stays: a
@@ -366,7 +365,7 @@ pub fn finish_module(
 pub fn module_built(
     d: &Patched<'_>,
     map: &IndexMap,
-    func_type: &(dyn Fn(u32) -> u32 + Sync),
+    func_type: &(dyn Fn(MergedIndex) -> MergedIndex + Sync),
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
@@ -382,14 +381,14 @@ fn module_built_in(
     mut stream: ModuleStream,
     d: &Patched<'_>,
     map: &IndexMap,
-    func_type: &(dyn Fn(u32) -> u32 + Sync),
+    func_type: &(dyn Fn(MergedIndex) -> MergedIndex + Sync),
     m: u16,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
     let mut strings = Vec::new();
     let mut checksums = Vec::new();
     let mut frames = Vec::new();
-    let remap = |ti: u32, id: bool| map.map(ti, id);
+    let remap = |ti: SourceIndex, id: bool| map.map(ti, id);
     // (The stream's room made once: the records grow only by their padding,
     // and leave for the globals (on chrome.dll, 2.5 of 3.8 GB stay; the
     // globals kept, 0.7 GB, are under a quarter in most modules); the
@@ -476,6 +475,7 @@ fn module_built_in(
                         let mut at = 4usize;
                         while at + 12 <= v.len() {
                             let ti = u32::from_le_bytes(v[at..at + 4].try_into().expect("4"));
+                            let ti = SourceIndex::new(ti);
                             v[at..at + 4].copy_from_slice(&map.map(ti, true).to_le_bytes());
                             at += 12;
                             if extra && at + 4 <= v.len() {
@@ -715,7 +715,7 @@ pub fn index_refs(
     data: &[u8],
     map: &IndexMap,
     refs: &mut Vec<turbonop_codeview::type_refs::Ref>,
-    found: &mut dyn FnMut(u32, bool),
+    found: &mut dyn FnMut(MergedIndex, bool),
 ) {
     match kind {
         subsection::DEBUG_S_SYMBOLS => {
@@ -735,8 +735,8 @@ pub fn index_refs(
                     let Some(b) = body.get(o..o + 4) else {
                         continue;
                     };
-                    let ti = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                    if ti < TypeIndex::FIRST_NON_SIMPLE {
+                    let ti = SourceIndex::new(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    if ti.record().is_none() {
                         continue;
                     }
                     found(map.map(ti, r.id), r.id);
@@ -749,7 +749,8 @@ pub fn index_refs(
             let mut at = 4usize;
             while at + 12 <= data.len() {
                 let ti = u32::from_le_bytes(data[at..at + 4].try_into().expect("4"));
-                if ti >= TypeIndex::FIRST_NON_SIMPLE {
+                let ti = SourceIndex::new(ti);
+                if ti.record().is_some() {
                     found(map.map(ti, true), true);
                 }
                 at += 12;

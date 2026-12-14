@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use turbonop_hash::Map;
 use turbonop_pdb_write::StringTable;
 use turbonop_pdb_write::dbi::{Contrib, ModuleFiles, ModuleInfo};
-use turbonop_pdb_write::merge::IndexMap;
+use turbonop_pdb_write::merge::{IndexMap, MergedIndex};
 use turbonop_pdb_write::module::ModuleStream;
 
 /// The size of an x64 import's thunk: `jmp [rip + x]`.
@@ -286,7 +286,12 @@ fn symbols_of(last: &LastPdb<'_>, i: usize) -> ModuleStream {
     if let Some(old) = old {
         let end = (module.header.sym_byte_size.get() as usize).min(old.len());
         let symbols = old.get(SIGNATURE..end).unwrap_or(&[]);
-        stream.add_symbols(symbols, &|ty, _| ty, &|ty| ty, crate::n16(i));
+        stream.add_symbols(
+            symbols,
+            &|ty, _| MergedIndex::same(ty),
+            &|ty| ty,
+            crate::n16(i),
+        );
     }
     stream
 }

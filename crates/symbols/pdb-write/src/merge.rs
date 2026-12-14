@@ -17,6 +17,7 @@ mod bins;
 mod definitions;
 mod emit;
 mod hashing;
+mod index;
 mod merged;
 mod numbering;
 mod prehashed;
@@ -25,7 +26,8 @@ mod reach;
 mod records;
 
 pub use hashing::{TypeHash, hash_records, is_id_kind, name_hash};
-pub use merged::{IndexMap, Merged, Prefix, RecordsOut, Stream, TypeTags};
+pub use index::{MergedIndex, SourceIndex, WinnerId};
+pub use merged::{IndexMap, Merged, Prefix, RecordsOut, SourceLine, Stream, TypeTags};
 pub use prehashed::{KnownIndices, Prehashed, SourceOrPrehashed};
 pub use reach::Claim;
 pub use records::{ObjectRecords, ObjectRecordsIter, Records};
@@ -108,12 +110,15 @@ fn winner_record<'s>(sources: &[&'s Source<'_>], p: &Place) -> &'s [u8] {
     }
 }
 
+/// What a part of the image refers to: its types, its ids.
+pub type IndicesFound = (Vec<MergedIndex>, Vec<MergedIndex>);
+
 /// Merges `sources`' records. `roots` gives what the image refers to (the
 /// symbols' types and ids, each source's indices mapped by the maps it is
 /// given) in parts, as it finds them: types and ids, duplicates and all.
 pub fn merge(
     sources: &[Source<'_>],
-    roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>,
+    roots: impl FnOnce(&[IndexMap]) -> Vec<IndicesFound>,
 ) -> Merged {
     prepare(sources).finish(roots)
 }
@@ -245,7 +250,7 @@ impl Prepared<'_, '_> {
 
     /// The rest of the merge: `roots` gives what the image refers to (see
     /// [`merge`]).
-    pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)>) -> Merged {
+    pub fn finish(self, roots: impl FnOnce(&[IndexMap]) -> Vec<IndicesFound>) -> Merged {
         self.finish_claiming(|maps, claim| {
             roots(maps)
                 .iter()
@@ -264,7 +269,7 @@ impl Prepared<'_, '_> {
     /// millions in a link, need never be held).
     pub fn finish_claiming(
         self,
-        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
+        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, WinnerId)>>,
     ) -> Merged {
         self.finish_with(Some(roots), None)
     }
@@ -275,7 +280,7 @@ impl Prepared<'_, '_> {
     /// are 2.2 GB, made while the link's memory is at its height.)
     pub fn finish_claiming_into(
         self,
-        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>,
+        roots: impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, WinnerId)>>,
         out: &dyn RecordsOut,
     ) -> Merged {
         self.finish_with(Some(roots), Some(out))
@@ -287,14 +292,14 @@ impl Prepared<'_, '_> {
     /// keep their indices from one link to the next).
     pub fn finish_all(self) -> Merged {
         self.finish_with(
-            None::<fn(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>,
+            None::<fn(&[IndexMap], &Claim) -> Vec<Vec<(bool, WinnerId)>>>,
             None,
         )
     }
 
     fn finish_with(
         self,
-        roots: Option<impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, u32)>>>,
+        roots: Option<impl FnOnce(&[IndexMap], &Claim) -> Vec<Vec<(bool, WinnerId)>>>,
         out: Option<&dyn RecordsOut>,
     ) -> Merged {
         let Prepared {
@@ -324,13 +329,18 @@ impl Prepared<'_, '_> {
             Some(roots) => unpruned.reached(definitions, roots, &mut lap),
             None => unpruned.all(),
         };
-        let mut lines = unpruned.source_lines(&keep[0]);
+        let lines = unpruned.source_lines(&keep[0]);
         lap("reach: source lines");
         // 7. The kept records, renumbered, in order.
         let new = NewIndices::of(&keep, base);
-        for (udt, ..) in &mut lines.lines {
-            *udt = new.types[*udt as usize];
-        }
+        let found = lines.lines.into_iter();
+        let src_lines = found.map(|(udt, file, line, source)| SourceLine {
+            udt: new.types[udt.place()],
+            file,
+            line,
+            source,
+        });
+        let src_lines = src_lines.collect();
         new.renumber(&mut maps);
         drop(new);
         let types = kept_of(&types, &keep[0]);
@@ -358,7 +368,7 @@ impl Prepared<'_, '_> {
             types,
             ids,
             maps,
-            src_lines: lines.lines,
+            src_lines,
             src_names: lines.names,
             hashes: [
                 kept_hashes(type_hashes, &keep[0]),

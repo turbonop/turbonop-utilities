@@ -27,13 +27,12 @@ use globals::{Globals, State};
 use modules::{FreshModules, ModuleList};
 use std::mem::offset_of;
 use std::path::Path;
-use turbonop_codeview::types::TypeIndex;
 use turbonop_coff::raw::SectionHeader;
 use turbonop_hash::Map;
 use turbonop_pdb::Pdb;
 use turbonop_pdb::dbi::DbiStream;
 use turbonop_pdb_write::dbi::{KeptFiles, debug_stream};
-use turbonop_pdb_write::merge::Merged;
+use turbonop_pdb_write::merge::{Merged, MergedIndex, SourceIndex};
 use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 
 /// What a patch's PDB is made from.
@@ -76,7 +75,8 @@ pub(super) fn make(
     // files are as they were.)
     let named_streams = crate::pdb_sources::kept(&pdb, &config.pdb_sources)?;
     if let Some(indices) = header_indices {
-        let indices: Vec<(Id, &[u32])> = indices.iter().map(|(k, v)| (*k, &v[..])).collect();
+        let indices: Vec<(Id, &[MergedIndex])> =
+            indices.iter().map(|(k, v)| (*k, &v[..])).collect();
         let side = ilk.side(kind::PCH_INDICES);
         let saved = crate::incremental::save_pch_indices(&side, last.key.guid, &indices);
         warnings.extend(saved.err().map(|e| {
@@ -190,7 +190,7 @@ struct ObjectTypes {
     servers: Vec<(String, ServerHashes)>,
     /// The precompiled headers' records' indices now, if they're more than the
     /// last ones: the next patch's.
-    header_indices: Option<Map<Id, Vec<u32>>>,
+    header_indices: Option<Map<Id, Vec<MergedIndex>>>,
     warnings: Vec<Diagnostic>,
 }
 
@@ -239,8 +239,8 @@ impl ObjectTypes {
             };
             // (Through `map`: a user of a header merged once has the header's
             // indices in its prefix.)
-            let now: Vec<u32> = (0..crate::n32(count))
-                .map(|i| map.map(TypeIndex::FIRST_NON_SIMPLE + i, false))
+            let now: Vec<MergedIndex> = (0..crate::n32(count))
+                .map(|i| map.map(SourceIndex::of_record(i), false))
                 .collect();
             let was = indices.entry(key).or_default();
             if now.len() > was.len() || now.iter().zip(was.iter()).any(|(a, b)| a != b) {

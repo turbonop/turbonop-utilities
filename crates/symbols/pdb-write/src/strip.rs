@@ -3,6 +3,7 @@
 
 use crate::dbi::{self, Contrib, ModuleInfo};
 use crate::gsi::Public;
+use crate::merge::MergedIndex;
 use crate::module::ModuleStream;
 use crate::{Input, StringTable, Written};
 use turbonop_codeview::symbols::{Symbol, kind::S_LPROC32};
@@ -61,7 +62,12 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
                 let functions = local_functions(full.symbol_bytes());
                 if !functions.is_empty() {
                     let module = crate::n16(m.index);
-                    stream.add_symbols(&functions, &|_, _| 0, &|_| 0, module);
+                    stream.add_symbols(
+                        &functions,
+                        &|_, _| MergedIndex::NONE,
+                        &|_| MergedIndex::NONE,
+                        module,
+                    );
                 }
             }
             let info = ModuleInfo {

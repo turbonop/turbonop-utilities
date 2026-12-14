@@ -1,7 +1,7 @@
 use turbonop_pdb_write::merge::*;
 
 /// Roots that keep every record: each source's every index.
-fn keep_all(maps: &[IndexMap]) -> Vec<(Vec<u32>, Vec<u32>)> {
+fn keep_all(maps: &[IndexMap]) -> Vec<IndicesFound> {
     let mut t = Vec::new();
     let mut i = Vec::new();
     for m in maps {
@@ -89,10 +89,13 @@ fn same_records_merge_and_indices_renumber() {
     // Types: A's three, then B's char*; ids: f, g.
     assert_eq!(m.types.offsets.len(), 4);
     assert_eq!(m.ids.offsets.len(), 2);
-    assert_eq!(m.maps[0].types, [0x1000, 0x1001, 0x1002, 0x1000]);
+    assert_eq!(
+        m.maps[0].types,
+        [0x1000, 0x1001, 0x1002, 0x1000].map(MergedIndex::new)
+    );
     assert_eq!(
         m.maps[1].types,
-        [0x1003, 0x1000, 0x1001, 0x1002, 0x1001, 0x1000]
+        [0x1003, 0x1000, 0x1001, 0x1002, 0x1001, 0x1000].map(MergedIndex::new)
     );
     // The procedure's argument list index, renumbered: B's (0x1002) is
     // A's (0x1001).
@@ -150,7 +153,10 @@ fn a_forward_reference_is_an_error() {
         keep_all,
     );
     assert!(m.maps[0].error.is_some());
-    assert_eq!(m.maps[0].map(0x1000, false), 0);
+    assert_eq!(
+        m.maps[0].map(SourceIndex::new(0x1000), false),
+        MergedIndex::NONE
+    );
     assert!(m.types.offsets.is_empty());
 }
 
@@ -168,9 +174,15 @@ fn pdb_sources_keep_their_spaces_apart() {
         },
     ];
     let m = merge(&sources, keep_all);
-    assert_eq!(m.maps[1].types, [0x1000, 0x1001, 0x1002]);
-    assert_eq!(m.maps[1].ids, [0x1000]);
-    assert_eq!(m.maps[1].map(0x1000, true), 0x1000);
+    assert_eq!(
+        m.maps[1].types,
+        [0x1000, 0x1001, 0x1002].map(MergedIndex::new)
+    );
+    assert_eq!(m.maps[1].ids, [0x1000].map(MergedIndex::new));
+    assert_eq!(
+        m.maps[1].map(SourceIndex::new(0x1000), true),
+        MergedIndex::new(0x1000)
+    );
     assert_eq!(m.types.offsets.len(), 3);
 }
 
@@ -328,10 +340,10 @@ fn a_merge_appends_to_a_known_pdb_what_a_whole_merge_would() {
 }
 
 /// Known records' indices by hash, from a merge's hashes.
-struct Table(std::collections::HashMap<u128, u32>);
+struct Table(std::collections::HashMap<u128, MergedIndex>);
 
 impl KnownIndices for Table {
-    fn index_of(&self, hash: u128) -> Option<u32> {
+    fn index_of(&self, hash: u128) -> Option<MergedIndex> {
         self.0.get(&hash).copied()
     }
 }
@@ -342,7 +354,7 @@ impl Table {
             hashes
                 .iter()
                 .flat_map(|h| h.iter().enumerate())
-                .map(|(i, &h)| (h, 0x1000 + u32::try_from(i).unwrap()))
+                .map(|(i, &h)| (h, MergedIndex::of_record(u32::try_from(i).unwrap())))
                 .collect(),
         )
     }
@@ -565,7 +577,7 @@ fn a_type_servers_fixed_indices_merge_as_looked_up() {
     };
     let (n, m) = (first.types.offsets.len(), first.ids.offsets.len());
     let (n32, m32) = (u32::try_from(n).unwrap(), u32::try_from(m).unwrap());
-    let run = |fixed: [Vec<u32>; 2]| {
+    let run = |fixed: [Vec<MergedIndex>; 2]| {
         let known = Prehashed::known(n32, m32, Box::new(Table::of(&first.hashes)));
         let (p, _) =
             Prehashed::pdb_with_prefix(server(), &[], &[], fixed, TypeHash::Folded).unwrap();
@@ -583,10 +595,15 @@ fn a_type_servers_fixed_indices_merge_as_looked_up() {
         looked_up.maps[1].types[..n].to_vec(),
         looked_up.maps[1].ids[..m].to_vec(),
     ];
-    assert!(fixed[0].iter().chain(&fixed[1]).all(|&v| v >= 0x1000));
+    assert!(
+        fixed[0]
+            .iter()
+            .chain(&fixed[1])
+            .all(|v| v.record().is_some())
+    );
     let mut some = fixed.clone();
-    some[0][1] = 0;
-    some[1][0] = 0;
+    some[0][1] = MergedIndex::NONE;
+    some[1][0] = MergedIndex::NONE;
     for f in [fixed, some] {
         let got = run(f);
         assert_eq!(got.types.records, looked_up.types.records);
@@ -620,11 +637,11 @@ fn many_sources_merge_in_order_of_first_occurrence() {
         Ptr(u32),
         Args(u32),
     }
-    let mut first: std::collections::HashMap<Key, u32> = std::collections::HashMap::new();
-    let mut expected: Vec<[u32; 3]> = Vec::new();
+    let mut first: std::collections::HashMap<Key, MergedIndex> = std::collections::HashMap::new();
+    let mut expected: Vec<[MergedIndex; 3]> = Vec::new();
     for s in 0..n {
         let mut index = |k: Key| {
-            let next = 0x1000 + u32::try_from(first.len()).unwrap();
+            let next = MergedIndex::of_record(u32::try_from(first.len()).unwrap());
             *first.entry(k).or_insert(next)
         };
         expected.push([
@@ -788,7 +805,7 @@ fn records_given_out_by_pieces_are_those_held() {
             })
             .collect()
     };
-    let claiming = |maps: &[IndexMap], claim: &Claim| -> Vec<Vec<(bool, u32)>> {
+    let claiming = |maps: &[IndexMap], claim: &Claim| -> Vec<Vec<(bool, WinnerId)>> {
         keep_all(maps)
             .iter()
             .map(|(t, i)| {

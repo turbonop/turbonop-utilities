@@ -3,7 +3,7 @@
 
 use super::region::{PdbKey, Reader, side_contents, side_header};
 use crate::ilk::Side;
-use turbonop_codeview::types::TypeIndex;
+use turbonop_pdb_write::merge::{KnownIndices, MergedIndex};
 
 /// The record hashes file's first bytes (and its format's version).
 const HASHES_MAGIC: &[u8; 8] = b"TNHSH003";
@@ -137,12 +137,12 @@ impl KnownTable {
     }
 }
 
-impl turbonop_pdb_write::merge::KnownIndices for KnownTable {
-    fn index_of(&self, hash: u128) -> Option<u32> {
+impl KnownIndices for KnownTable {
+    fn index_of(&self, hash: u128) -> Option<MergedIndex> {
         let (base, delta) = self.parts();
         let v =
             Self::find(base, self.base, hash).or_else(|| Self::find(delta, self.delta, hash))?;
-        Some(TypeIndex::FIRST_NON_SIMPLE + (v & 0x7FFF_FFFF))
+        Some(MergedIndex::of_record(v & 0x7FFF_FFFF))
     }
 }
 
@@ -230,7 +230,6 @@ mod tests {
     /// age's table is none; the delta folded into the base in time.
     #[test]
     fn record_hashes_are_a_table_updated_per_link() {
-        use turbonop_pdb_write::merge::KnownIndices;
         let dir = side_dir("hashes");
         let path = dir.join("p.hashes");
         let key = |age| PdbKey { guid: [7; 16], age };
@@ -250,10 +249,10 @@ mod tests {
             let t = KnownTable::open(&crate::ilk::read_side(&path), key(age)).unwrap();
             assert_eq!(t.counts(), [crate::n32(types.len()), crate::n32(ids.len())]);
             for (i, &x) in types.iter().enumerate() {
-                assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+                assert_eq!(t.index_of(x), Some(MergedIndex::of_record(crate::n32(i))));
             }
             for (i, &x) in ids.iter().enumerate() {
-                assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+                assert_eq!(t.index_of(x), Some(MergedIndex::of_record(crate::n32(i))));
             }
             assert_eq!(t.index_of(h(5000)), None);
         };
@@ -299,7 +298,6 @@ mod tests {
     /// where a hash falls) and none it hasn't.
     #[test]
     fn a_large_known_table_finds_its_records() {
-        use turbonop_pdb_write::merge::KnownIndices;
         let dir = side_dir("bighashes");
         let path = dir.join("p.hashes");
         let key = PdbKey {
@@ -318,10 +316,10 @@ mod tests {
         .unwrap();
         let t = KnownTable::open(&crate::ilk::read_side(&path), key).unwrap();
         for (i, &x) in types.iter().enumerate() {
-            assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+            assert_eq!(t.index_of(x), Some(MergedIndex::of_record(crate::n32(i))));
         }
         for (i, &x) in ids.iter().enumerate() {
-            assert_eq!(t.index_of(x), Some(0x1000 + crate::n32(i)));
+            assert_eq!(t.index_of(x), Some(MergedIndex::of_record(crate::n32(i))));
         }
         for i in 200_000..210_000 {
             assert_eq!(t.index_of(h(i)), None);

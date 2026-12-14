@@ -1,14 +1,14 @@
 //! The records kept, numbered without those left out.
 
-use super::FIRST_RECORD;
+use super::index::MergedIndex;
 use super::merged::{IndexMap, Prefix};
 
 /// The winners' indices once those that nothing refers to are left out.
 pub(super) struct NewIndices {
     /// Each type winner's (0: left out).
-    pub types: Vec<u32>,
+    pub types: Vec<MergedIndex>,
     /// Each id winner's.
-    pub ids: Vec<u32>,
+    pub ids: Vec<MergedIndex>,
     /// How many types and ids a known table has: they keep their indices.
     base: [u32; 2],
 }
@@ -17,15 +17,15 @@ impl NewIndices {
     /// The winners that `keep` keeps (types, ids), in order, numbered on
     /// from `base`.
     pub fn of([types, ids]: &[Vec<bool>; 2], base: [u32; 2]) -> NewIndices {
-        let renumber = |keep: &[bool], base: u32| -> Vec<u32> {
-            let mut next = FIRST_RECORD + base;
+        let renumber = |keep: &[bool], base: u32| -> Vec<MergedIndex> {
+            let mut next = base;
             keep.iter()
                 .map(|&k| {
                     if k {
                         next += 1;
-                        next - 1
+                        MergedIndex::of_record(next - 1)
                     } else {
-                        0
+                        MergedIndex::NONE
                     }
                 })
                 .collect()
@@ -38,17 +38,15 @@ impl NewIndices {
     }
 
     /// Index `g`'s (an id's if `id`), as it is now.
-    fn new_of(&self, g: u32, id: bool) -> u32 {
+    fn new_of(&self, g: MergedIndex, id: bool) -> MergedIndex {
         let (table, base) = if id {
             (&self.ids, self.base[1])
         } else {
             (&self.types, self.base[0])
         };
-        if g < FIRST_RECORD + base {
-            g
-        } else {
-            let at = (g - FIRST_RECORD - base) as usize;
-            table.get(at).copied().unwrap_or(0)
+        match g.winner(base) {
+            Some(w) => table.get(w.place()).copied().unwrap_or_default(),
+            None => g,
         }
     }
 

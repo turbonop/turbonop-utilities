@@ -4,7 +4,7 @@
 
 use turbonop_codeview::types::leaf;
 use turbonop_pdb_write::StringTable;
-use turbonop_pdb_write::merge::Merged;
+use turbonop_pdb_write::merge::{Merged, SourceLine};
 
 /// Adds the source lines of `merged` to its ids, their files' names put in
 /// `names`; `source_module`: each type source's module.
@@ -20,7 +20,13 @@ pub fn add(merged: &mut Merged, names: &mut StringTable, source_module: &[u16]) 
     ids.records.reserve(lines.len() * SIZE);
     // (The last name's offset kept: a run of lines names one file.)
     let mut last: Option<(std::ops::Range<u32>, u32)> = None;
-    for (udt, file, line, source) in lines {
+    for SourceLine {
+        udt,
+        file,
+        line,
+        source,
+    } in lines
+    {
         let module = source_module.get(source as usize).copied().unwrap_or(0);
         let name = match &last {
             Some((r, name)) if *r == file => *name,

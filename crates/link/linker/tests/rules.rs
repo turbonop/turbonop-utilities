@@ -4503,13 +4503,8 @@ fn outputs_are_named_for_the_first_object() {
             &["x.dll", "x.exp", "x.lib"],
         ),
         (&["k.lib", "/DEF:named.def"], &[1159], &[]),
-        // (An image that failed there is left, empty, if `/OUT` names it.)
         (&["a.obj", "/EXPORT:h"], &[2001, 1120], &[]),
-        (
-            &["a.obj", "/EXPORT:h", "/OUT:x.dll"],
-            &[2001, 1120],
-            &["x.dll"],
-        ),
+        (&["a.obj", "/EXPORT:h", "/OUT:x.dll"], &[2001, 1120], &[]),
     ] {
         let (c, m) = link(words);
         assert_eq!(
@@ -9135,11 +9130,6 @@ fn the_exports_messages_come_after_the_objects() {
             lnk4051("z.obj"),
             "LINK : warning LNK4216: the entry point is exported too: e".to_owned(),
             format!(
-                "   Creating library {} and object {}",
-                input(&dir, "out.lib"),
-                input(&dir, "out.exp")
-            ),
-            format!(
                 "{out} : fatal error LNK1169: no image made, because of the duplicate symbols above"
             ),
         ]
@@ -9213,11 +9203,11 @@ fn sections_of_a_name_with_other_attributes_are_said() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// link.exe's import library (link.exe 14.52): written, and said, where
-/// its exports pass ends (before the unresolved symbols' lines and the
-/// layout's warnings), even when the link ends at its unresolved symbols
-/// (LNK1120) or its symbols defined twice (LNK1169); not when an export's
-/// symbol is unresolved, which ends the link before LNK4216. A `.def` file
+/// The import library is said where link.exe 14.52's exports pass ends
+/// (before the layout's warnings). It isn't written by a link that fails,
+/// though link.exe writes it if what ends the link is its unresolved symbols
+/// (LNK1120) or those defined twice (LNK1169). An export's unresolved symbol
+/// ends the link before LNK4216. A `.def` file
 /// that can't be read is LNK1104, in the exports pass, after the objects'
 /// own messages.
 #[test]
@@ -9244,7 +9234,7 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
         (
             vec![
                 lnk4216.clone(),
-                creating.clone(),
+                creating,
                 "LINK : warning LNK4039: /SECTION names '.zzz', which the image doesn't have"
                     .to_owned(),
             ],
@@ -9256,11 +9246,10 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
         (
             vec![
                 lnk4216.clone(),
-                creating.clone(),
                 "LINK : error LNK2001: undefined symbol nope".to_owned(),
                 format!("{out} : fatal error LNK1120: 1 undefined symbols"),
             ],
-            (true, true)
+            (false, false)
         )
     );
     assert_eq!(
@@ -9269,12 +9258,11 @@ fn the_import_library_is_written_where_the_exports_pass_ends() {
             vec![
                 "e2.obj : error LNK2005: e is also defined in e.obj".to_owned(),
                 lnk4216.clone(),
-                creating.clone(),
                 format!(
                     "{out} : fatal error LNK1169: no image made, because of the duplicate symbols above"
                 ),
             ],
-            (true, true)
+            (false, false)
         )
     );
     assert_eq!(
@@ -10553,18 +10541,15 @@ fn a_def_file_makes_exports_even_of_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// How link.exe 14.52's exports pass ends a link, and what it leaves:
-/// - A fatal error there (an export unresolved, an ordinal given twice, a
-///   `.def` file it can't read or parse) leaves the image it opened there,
-///   empty; no import library. /FORCE:UNRESOLVED doesn't let an export's
-///   unresolved symbol through.
-/// - An ordinal given twice is LNK1121, after the line about the import
-///   library.
+/// How link.exe 14.52's exports pass ends a link (no file is left by one that
+/// fails, though link.exe leaves an empty image or the import library):
+/// - A fatal error there: an export unresolved, an ordinal given twice
+///   (LNK1121), a `.def` file it can't read or parse. /FORCE:UNRESOLVED
+///   doesn't let an export's unresolved symbol through.
 /// - An export whose symbol has an `@` (decorated) is the export object's
 ///   reference: unresolved, it is said after the objects', about the
-///   `.exp`, with a hint of the name undecorated if that is defined; the
-///   import library is still written, and /FORCE:UNRESOLVED exports it
-///   with no address.
+///   `.exp`, with a hint of the name undecorated if that is defined;
+///   /FORCE:UNRESOLVED exports it with no address.
 /// - The `.def` file's `NAME` or `LIBRARY`, unlike the image's name, is
 ///   LNK4070 after the line about the import library.
 #[test]
@@ -10597,22 +10582,18 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
     assert_eq!(
         lines(&["/EXPORT:e,@3", "/EXPORT:f,@3"], None),
         (
-            vec![
-                creating.clone(),
-                "LINK : fatal error LNK1121: two exports have ordinal 3".to_owned(),
-            ],
-            Some(0),
+            vec!["LINK : fatal error LNK1121: two exports have ordinal 3".to_owned(),],
+            None,
             false
         )
     );
     assert_eq!(
         lines(&[], Some("EXPORTS\n e @4\n f @4\n")),
         (
-            vec![
-                creating.clone(),
-                format!("{def} : fatal error LNK1121: two exports have ordinal 4"),
-            ],
-            Some(0),
+            vec![format!(
+                "{def} : fatal error LNK1121: two exports have ordinal 4"
+            ),],
+            None,
             false
         )
     );
@@ -10623,7 +10604,7 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
                 "LINK : error LNK2001: undefined symbol nope".to_owned(),
                 format!("{lib} : fatal error LNK1120: 1 undefined symbols"),
             ],
-            Some(0),
+            None,
             false
         )
     );
@@ -10633,7 +10614,7 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
             vec![format!(
                 "{def}(2) : fatal error LNK1119: not an export ordinal: '0'"
             )],
-            Some(0),
+            None,
             false
         )
     );
@@ -10642,7 +10623,6 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         lines(&["/EXPORT:f@8"], Some("EXPORTS\n e@4\n _e@4\n")),
         (
             vec![
-                creating.clone(),
                 "out.exp : error LNK2001: undefined symbol _e@4".to_owned(),
                 "out.exp : error LNK2001: undefined symbol e@4".to_owned(),
                 hint.clone(),
@@ -10653,7 +10633,7 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
                 format!("{out} : fatal error LNK1120: 3 undefined symbols"),
             ],
             None,
-            true
+            false
         )
     );
     let (forced, image, _) = lines(&["/FORCE:UNRESOLVED", "/EXPORT:e@4"], None);
@@ -10683,6 +10663,49 @@ fn the_exports_pass_ends_the_link_as_link_exes() {
         lines(&[], Some("LIBRARY OUT.DLL\nEXPORTS\n e\n")).0,
         [creating]
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A link that fails leaves no file it wrote, whenever it fails: at its
+/// symbols, at a warning `/WX` makes an error, or when its last file can't be
+/// written. (A directory is in the import library's place.) What isn't its
+/// own is left alone.
+#[test]
+fn a_failed_link_leaves_no_files() {
+    let dir = scratch("no-files");
+    std::fs::write(dir.join("e.obj"), defining("e")).unwrap();
+    std::fs::write(dir.join("out.txt"), "mine").unwrap();
+    let base = [
+        "/NODEFAULTLIB",
+        "/DLL",
+        "/ENTRY:e",
+        "/EXPORT:e,@1",
+        "/DEBUG",
+        "/MAP",
+        "/MANIFEST",
+        "e.obj",
+    ];
+    let link = |more: &[&str]| {
+        let before = files_of(&dir);
+        let words: Vec<&str> = base.iter().chain(more).copied().collect();
+        let failed = run_as(&dir, &words, "out.dll").err();
+        let mut left = files_of(&dir);
+        left.retain(|f| !before.contains(f));
+        (failed.and_then(|codes| codes.last().copied()), left)
+    };
+    let none: Vec<String> = Vec::new();
+    assert_eq!(link(&["/INCLUDE:nope"]), (Some(1120), none.clone()));
+    assert_eq!(link(&["/EXPORT:e2"]), (Some(1120), none.clone()));
+    let warned = ["/SECTION:.zzz,R", "/WX"];
+    assert_eq!(link(&warned), (Some(1218), none.clone()));
+    std::fs::create_dir(dir.join("out.lib")).unwrap();
+    assert_eq!(link(&[]), (Some(1104), none));
+    assert!(dir.join("out.lib").is_dir());
+    std::fs::remove_dir(dir.join("out.lib")).unwrap();
+    let written = ["dll", "dll.manifest", "exp", "lib", "map", "pdb"];
+    let written = written.map(|e| format!("out.{e}")).to_vec();
+    assert_eq!(link(&[]), (None, written));
+    assert_eq!(std::fs::read(dir.join("out.txt")).unwrap(), b"mine");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

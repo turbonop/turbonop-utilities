@@ -21,6 +21,9 @@ pub struct Outcome {
     pub times: Vec<(&'static str, std::time::Duration)>,
     /// Whether the image was written.
     pub written: bool,
+    /// The files the link wrote (not its incremental state): removed if it
+    /// then fails.
+    pub files: Vec<PathBuf>,
     /// The process's exit code, if not the last fatal error's: a warning
     /// `/WX` made an error exits with the warning's number, as link.exe's.
     pub exit_code: Option<i32>,
@@ -175,6 +178,11 @@ pub fn link_with(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outcome {
         config.turbonop.patch = Some(false);
     }
     let mut out = link_checked(config, path.as_deref(), ltcg);
+    if !out.written {
+        for file in out.files.drain(..) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
     if let Some(plan) = &repro {
         let said = plan.finish(!out.written);
         before.extend(said.before);
@@ -633,7 +641,11 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     }
     // The manifest: written beside the image, or one of its resources.
     let mut res_beside_manifest = 0;
-    match crate::manifest::make(&resolved.config, &path) {
+    let manifest = crate::manifest::make(&resolved.config, &path);
+    if manifest.is_ok() {
+        (out.files).extend(crate::manifest::side_by_side(&resolved.config, &path));
+    }
+    match manifest {
         Ok(Some(embedded)) => {
             res_beside_manifest = crate::n32(resolved.resources.len());
             all.push(embedded);
@@ -1460,12 +1472,19 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         3 + t.directory.exports.iter().filter(|e| !e.private).count() > 0xFFFF
     });
     let refused = problems.iter().any(|p| p.code != 0 && !p.warning);
+    // (A warning `/WX` makes an error: nothing is written.)
+    let stops = |d: &LinkError| {
+        d.warning
+            && d.code != LinkError::NOTE
+            && !resolved.config.ignore_warnings.contains(&d.code)
+            && resolved.config.treats_as_error(d.code)
+    };
     let locked = crate::output::cannot_replace(&path);
     let no_image = exported_too_many
         || unordered.is_some()
         || locked.is_some()
-        || problems.iter().any(|p| !p.warning)
-        || out.diagnostics.iter().any(|d| !d.warning);
+        || problems.iter().any(|p| !p.warning || stops(p))
+        || out.diagnostics.iter().any(|d| !d.warning || stops(d));
     if let Some(pdb) = pdb {
         match pdb {
             Ok(crate::pdb::BuiltPdb { warnings, .. }) if no_image => {
@@ -1552,8 +1571,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 lap("PDB written: the file", &mut out);
                 if result.is_err() {
                     out.diagnostics.push(crate::pdb::cannot_write(&pdb_path));
-                } else if let Err(e) = crate::stripped::write(&resolved.config, &pdb_path) {
-                    out.diagnostics.push(e);
+                } else {
+                    match crate::stripped::write(&resolved.config, &pdb_path) {
+                        Ok(stripped) => out.files.extend(stripped),
+                        Err(e) => out.diagnostics.push(e),
+                    }
+                    out.files.push(pdb_path.clone());
                 }
                 // (Its records' hashes, and its modules' globals, for the
                 // next incremental link.)
@@ -1593,7 +1616,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Err(wrong) => out.diagnostics.extend(wrong),
         }
     }
-    if let Some(map) = &resolved.config.map {
+    if let Some(map) = &resolved.config.map
+        && !no_image
+    {
         let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
         let mut text = if unordered.is_some() && resolved.config.repro {
             image.map_header_stamped(u32::MAX, &path)
@@ -1611,6 +1636,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 warning: false,
                 source: None,
             });
+        } else {
+            out.files.push(map_path);
         }
         lap("map", &mut out);
     }
@@ -1637,7 +1664,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     if exported_too_many {
         out.diagnostics.push(exports::too_many());
     }
-    if out.diagnostics.iter().any(|d| !d.warning) {
+    if out.diagnostics.iter().any(|d| !d.warning || stops(d)) {
         return out;
     }
     // The checksum, last (link.exe's `CheckSumMappedFile`).
@@ -1666,11 +1693,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         });
         return out;
     }
+    out.files.push(path.clone());
     lap("output", &mut out);
     // The import library, for a DLL (or anything exporting), and link.exe's
     // line about it, where its exports pass ended.
     if let Some(t) = &layout.exports {
-        match write_export_files(&resolved.config, t, &path) {
+        match write_export_files(&resolved.config, t, &path, &mut out.files) {
             Ok(note) => {
                 let at = resolved.creating_library_at.min(out.diagnostics.len());
                 let differs = export_object_out_differs(&resolved.config, &path);
@@ -1928,11 +1956,13 @@ fn ordinals_given(c: &crate::config::Config) -> turbonop_hash::Set<&str> {
 
 /// Writes the import library (unless /NOIMPLIB) and the export object
 /// (unless /NOEXP) of export table `t`, for the image at `path`: link.exe's
-/// line about them ("   Creating library ..."), or LNK1104.
+/// line about them ("   Creating library ..."), or LNK1104. Each file
+/// written is added to `files`.
 pub(crate) fn write_export_files(
     c: &crate::config::Config,
     t: &exports::ExportTable,
     path: &std::path::Path,
+    files: &mut Vec<PathBuf>,
 ) -> Result<Option<String>, LinkError> {
     let lib_path = c
         .implib
@@ -1954,15 +1984,16 @@ pub(crate) fn write_export_files(
             &ordinals_given(c),
         )
     });
-    if let Some(lib) = lib.transpose()?
-        && let Err(e) = crate::output::write_whole(&lib_path, &lib)
-    {
-        return Err(LinkError {
-            code: 1104,
-            message: format!("cannot open file '{}': {e}", lib_path.display()),
-            warning: false,
-            source: None,
-        });
+    if let Some(lib) = lib.transpose()? {
+        if let Err(e) = crate::output::write_whole(&lib_path, &lib) {
+            return Err(LinkError {
+                code: 1104,
+                message: format!("cannot open file '{}': {e}", lib_path.display()),
+                warning: false,
+                source: None,
+            });
+        }
+        files.push(lib_path);
     }
     let note = creating_library(c, path);
     // The export object beside it (link.exe's .exp), unless /NOEXP.
@@ -1977,6 +2008,7 @@ pub(crate) fn write_export_files(
                 source: None,
             });
         }
+        files.push(exp_path);
     }
     Ok(note)
 }

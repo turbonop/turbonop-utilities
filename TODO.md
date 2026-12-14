@@ -1639,9 +1639,6 @@ same but for the PDB's GUID, age, and name.
     (Nothing in the drivers tried has such names.)
 - **Exports, the rest** (LNK4197, LNK4051, LNK1161, LNK1119, forwarders'
   LNK2001 are link.exe's):
-  - When the exports pass ends the link, link.exe leaves the image empty
-    (as turbonop-link now does) and, with `/DEBUG`, an `.ilk` and a
-    `.pdb`; turbonop-link leaves neither. Probe what they hold.
   - link.exe's .def probes (218 cases, scratch `probe.py`) cover x64 DLLs
     only: check `NAME` for an EXE, x86's decorated names (`_f@4` with
     `/EXPORT:f`), and the `.def`'s `BASE=` against `/BASE`.

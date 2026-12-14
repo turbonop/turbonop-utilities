@@ -106,6 +106,12 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
     }
 }
 
+/// Where [`make`] writes the manifest of the image at `out`, if beside it.
+pub fn side_by_side(c: &Config, out: &Path) -> Option<PathBuf> {
+    matches!(choice(c), Manifest::SideBySide)
+        .then(|| c.manifest_file.clone().unwrap_or_else(|| beside(out)))
+}
+
 /// `out.exe.manifest` for `out.exe`.
 fn beside(out: &Path) -> PathBuf {
     let mut name = out.as_os_str().to_owned();

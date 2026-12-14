@@ -23,10 +23,10 @@ fn path(config: &Config, pdb: &Path) -> Option<PathBuf> {
 }
 
 /// Writes the stripped PDB of `pdb` (written already), if the command line
-/// asks for one.
-pub fn write(config: &Config, pdb: &Path) -> Result<(), LinkError> {
+/// asks for one: its path, if so.
+pub fn write(config: &Config, pdb: &Path) -> Result<Option<PathBuf>, LinkError> {
     let Some(stripped) = path(config, pdb) else {
-        return Ok(());
+        return Ok(None);
     };
     if is_same_file(pdb, &stripped) {
         return Err(LinkError::error(
@@ -45,7 +45,8 @@ pub fn write(config: &Config, pdb: &Path) -> Result<(), LinkError> {
         .map_err(|_| crate::pdb::cannot_write(&stripped))?;
     let len = written.len();
     crate::output::write_by(&stripped, len, &mut |views| written.write_into(views))
-        .map_err(|_| crate::pdb::cannot_write(&stripped))
+        .map_err(|_| crate::pdb::cannot_write(&stripped))?;
+    Ok(Some(stripped))
 }
 
 /// Whether two paths, of which the first is a file's, name the same file.

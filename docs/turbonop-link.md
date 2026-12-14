@@ -999,12 +999,14 @@ lists every COFF group with its address and size) and by experiment:
     file was made for other.exe, but the output is 'x.dll'; its /OUT is
     not followed`, the `.exp` by its file name, the image as given), before
     the unresolved symbols' lines and the layout's warnings (LNK4039). An
-    ordinal given twice ends the link after that line: LNK1121
-    "two exports have ordinal 3", about the `.def` if the repeat is its,
-    else the link, and no import library is left. A link that ends at its
-    unresolved symbols (LNK1120) or its symbols defined twice (LNK1169)
-    has written them. A fatal error in the pass (before the objects'
-    unresolved symbols) leaves the image link.exe opened there, empty.
+    ordinal given twice ends the link: LNK1121 "two exports have ordinal
+    3", about the `.def` if the repeat is its, else the link.
+    **On purpose, not link.exe's:** a link that fails leaves no file it
+    wrote. link.exe leaves the import library and export object when the
+    unresolved symbols (LNK1120) or those defined twice (LNK1169) end the
+    link, an empty image when this pass does, and with `/DEBUG` or `/MAP`
+    an unfinished PDB or map. The last link's image, if any, stays, but
+    for a warning `/WX` makes an error: then it's deleted, as link.exe's.
     turbonop-link reads the `.def` file before the link (it sets options)
     but says what it found there in that pass.
   - The `.def` file, read line by line: `;` starts a comment (in quotes

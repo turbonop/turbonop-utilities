@@ -3581,7 +3581,6 @@ pub fn resolve_with(
         l.errors.push(e);
         if fatal {
             errors.append(&mut l.errors);
-            leave_empty_image(&l.config);
             return None;
         }
     }
@@ -3839,7 +3838,6 @@ pub fn resolve_with(
         let mut e = LinkError::error(1120, format!("{n} undefined symbols"));
         e.source = library.map(|p| p.display().to_string());
         errors.push(e);
-        leave_empty_image(&l.config);
         return None;
     }
     // (Fatal: the link goes no further, as link.exe's.)
@@ -3875,20 +3873,12 @@ pub fn resolve_with(
         }
     }
     // An ordinal given twice ends the link as the export table is built,
-    // after link.exe's line about the import library (which it doesn't
-    // leave): LNK1121 about the .def file if there is one, else the link's.
+    // LNK1121 about the .def file if there is one, else the link's.
     if let Some(ordinal) = crate::exports::repeated_ordinal(&l.config.exports) {
         errors.append(&mut l.errors);
-        if let Some(note) = output
-            .as_ref()
-            .and_then(|o| crate::link::creating_library(&l.config, o))
-        {
-            errors.push(LinkError::note(note));
-        }
         let mut e = LinkError::error(1121, format!("two exports have ordinal {ordinal}"));
         e.source.clone_from(&def_name);
         errors.push(e);
-        leave_empty_image(&l.config);
         return None;
     }
     // (The import library is written here, its line said here: before
@@ -4013,31 +4003,10 @@ pub fn resolve_with(
         )));
     }
     let creating_library_at = errors.len() + creating_library_at;
-    // A link that ends at its unresolved symbols (LNK1120) or its
-    // symbols defined twice (LNK1169) still writes the import library
-    // and export object, as link.exe's.
-    let ended_at_symbols = l
-        .errors
-        .iter()
-        .any(|e| !e.warning && matches!(e.code, 1120 | 1169));
     errors.append(&mut l.errors);
+    // (No file is left by a link that fails: not the import library that
+    // link.exe writes for one that ends at its unresolved symbols.)
     if errors.iter().any(|e| !e.warning) {
-        if ended_at_symbols
-            && let Some(path) = crate::link::output_path(&l.config)
-            && let Ok(Some(table)) =
-                crate::link::export_table(&l.config, &l.names, &l.globals, &path, true)
-        {
-            match crate::link::write_export_files(&l.config, &table, &path) {
-                Ok(note) => {
-                    let differs = crate::link::export_object_out_differs(&l.config, &path);
-                    errors.splice(
-                        creating_library_at..creating_library_at,
-                        note.map(LinkError::note).into_iter().chain(differs),
-                    );
-                }
-                Err(e) => errors.push(e),
-            }
-        }
         return None;
     }
     if !l.stand_ins.is_empty() {
@@ -4388,13 +4357,5 @@ fn precompiled_not_linked(l: &Linker, name: &[u8]) -> LinkError {
     match l.files.iter().find(wants) {
         Some(f) => e.about(&f.name),
         None => e,
-    }
-}
-
-/// What link.exe leaves of the image when its exports pass ends the link:
-/// the file it opened there, empty, if `/OUT` named it.
-fn leave_empty_image(config: &crate::config::Config) {
-    if let Some(path) = &config.out {
-        let _ = std::fs::write(path, []);
     }
 }

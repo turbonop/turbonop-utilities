@@ -22,7 +22,7 @@ use crate::address::Rva;
 use crate::config::{Config, Machine};
 use crate::diagnostic::Diagnostic;
 use crate::image_headers::ImageHeaders;
-use crate::index::{ChunkId, DllId, GlobalId, List};
+use crate::index::{ChunkId, DllId, GlobalId, List, Place};
 use crate::layout::{Chunk, ChunkKind, Layout};
 use crate::object::scn;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -33,6 +33,7 @@ pub use patches::{Patch, PatchList};
 use relocator::Problem;
 pub use relocator::Relocator;
 use std::mem::{offset_of, size_of};
+use std::ops::Range;
 use turbonop_coff::relocation::Types;
 use turbonop_pe_image::exports::ExportDirectory;
 use turbonop_pe_image::load_config::field;
@@ -72,28 +73,32 @@ pub struct Image<'a> {
 impl<'a> Image<'a> {
     /// The image to write.
     pub fn new(r: &'a Resolved, l: &'a Layout) -> Image<'a> {
-        // (One pass over the chunks for the import address tables and the
-        // linker's own chunks; the thread-local template's from its groups,
-        // not by every input section's name.)
+        // (The linker's own chunks are a few among millions: looked for on
+        // every core. The thread-local template's from its groups, not by
+        // every input section's name.)
+        const STRETCH: usize = 1 << 16;
+        let chunks = l.chunks.as_slice();
+        let few = turbonop_par::map_range(chunks.len().div_ceil(STRETCH), 1, |n| {
+            let start = n * STRETCH;
+            let stretch = &chunks[start..chunks.len().min(start + STRETCH)];
+            let stretch = stretch.iter().enumerate();
+            stretch
+                .filter(|(_, c)| !c.kind.is_one_of_many())
+                .map(|(i, _)| ChunkId::new(start + i))
+                .collect::<Vec<_>>()
+        });
         let mut iat = l.dlls.filled(None);
         let mut delay = turbonop_hash::Map::default();
         let mut own: turbonop_hash::Map<ChunkKind, ChunkId> = turbonop_hash::Map::default();
         let delays = !l.delay_dlls.is_empty();
-        for (i, c) in l.chunks.enumerate() {
-            match c.kind {
-                ChunkKind::Input(..)
-                | ChunkKind::Common(_)
-                | ChunkKind::Thunk(_)
-                | ChunkKind::Empty => {}
-                kind => {
-                    own.entry(kind).or_insert(i);
-                    if let ChunkKind::ImportAddresses(d) = kind {
-                        iat[d] = Some(i);
-                    }
-                    if delays {
-                        delay.insert(kind, c.rva);
-                    }
-                }
+        for i in few.into_iter().flatten() {
+            let Chunk { kind, rva, .. } = l.chunks[i];
+            own.entry(kind).or_insert(i);
+            if let ChunkKind::ImportAddresses(d) = kind {
+                iat[d] = Some(i);
+            }
+            if delays {
+                delay.insert(kind, rva);
             }
         }
         let mut tls: Option<(Rva, Rva)> = None;
@@ -388,21 +393,29 @@ impl<'a> Image<'a> {
             let guid = self
                 .own_chunk(ChunkKind::CodeView)
                 .map(|cv| self.file_offset(cv.rva) as usize + 4);
-            let mut normal = out.clone();
+            // (In the image itself, hundreds of megabytes: what the hash
+            // isn't written over is kept, and put back.)
+            let mut blank = |range: Range<usize>, with: u8| -> Vec<u8> {
+                let was = out[range.clone()].to_vec();
+                out[range].fill(with);
+                was
+            };
             for &at in &stamps {
-                normal[at..at + 4].fill(0xFF);
+                blank(at..at + 4, 0xFF);
             }
-            if let Some(at) = guid {
-                // The GUID and the age after it.
-                normal[at..at + 20].fill(0xFF);
+            let age = guid.map(|at| {
+                blank(at..at + 16, 0xFF);
+                (at + 16, blank(at + 16..at + 20, 0xFF))
+            });
+            let length = (repro, blank(repro..repro + 4, 0));
+            blank(repro + 4..repro + 36, 0);
+            let hash: [u8; 32] = sha2::Sha256::digest(&out).into();
+            for (at, was) in age.into_iter().chain([length]) {
+                out[at..at + 4].copy_from_slice(&was);
             }
-            normal[repro..repro + 36].fill(0);
-            let hash: [u8; 32] = sha2::Sha256::digest(&normal).into();
-            drop(normal);
             out[repro + 4..repro + 36].copy_from_slice(&hash);
-            let ts = [hash[28], hash[29], hash[30], hash[31]];
             for &at in &stamps {
-                out[at..at + 4].copy_from_slice(&ts);
+                out[at..at + 4].copy_from_slice(&hash[28..]);
             }
             if let Some(at) = guid {
                 out[at..at + 16].copy_from_slice(&hash[..16]);

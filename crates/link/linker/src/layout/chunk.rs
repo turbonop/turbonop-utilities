@@ -97,6 +97,15 @@ pub enum ChunkKind {
 }
 
 impl ChunkKind {
+    /// Whether there may be as many of it as the link has input: not one of
+    /// the linker's own few.
+    pub fn is_one_of_many(self) -> bool {
+        matches!(
+            self,
+            ChunkKind::Input(..) | ChunkKind::Common(_) | ChunkKind::Thunk(_) | ChunkKind::Empty
+        )
+    }
+
     /// The linker's own code that it is, if it's any but the stubs.
     pub fn own_code(&self, machine: Machine) -> Option<&'static Code> {
         let own = OwnCode::of(machine);

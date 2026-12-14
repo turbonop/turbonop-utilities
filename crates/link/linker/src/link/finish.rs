@@ -25,11 +25,8 @@ pub(super) fn write(making: &Making<'_>, made: Made, laps: &mut Laps, out: &mut 
         pdb,
         state,
         map_body,
+        unordered,
     } = made;
-    let image = Image::new(resolved, &layout);
-    // An object's `.pdata` entries out of order: LNK1223. (Found now: it
-    // reads the inputs.)
-    let unordered = image.unordered_function_table();
     laps.lap("write (and PDB)", out);
     // What ends the link without an image: known before the PDB is put in
     // its place, so that the last link's two stay together. (A warning `/WX`
@@ -56,6 +53,7 @@ pub(super) fn write(making: &Making<'_>, made: Made, laps: &mut Laps, out: &mut 
         && !no_image
     {
         let map_path = map.clone().unwrap_or_else(|| path.with_extension("map"));
+        let image = Image::new(resolved, &layout);
         let mut text = image.map_header(&made_image.bytes, path);
         match &map_body {
             Some(body) => text.extend_from_slice(body),

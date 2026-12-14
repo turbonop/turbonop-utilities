@@ -57,6 +57,8 @@ pub(super) struct Made {
     pub state: Option<MadeState>,
     /// The map's, if there is to be one, but for its header.
     pub map_body: Option<Vec<u8>>,
+    /// An object whose `.pdata` entries are out of order: LNK1223.
+    pub unordered: Option<FileId>,
 }
 
 /// The image's bytes: all of them, or with `held`, which is the image
@@ -185,13 +187,17 @@ impl Making<'_> {
             laps.lap("base relocations", out);
             let image = Image::new(resolved, &layout);
             // At once: the map's body (which needs only the layout: its header
-            // waits for the image, whose /Brepro stamp is its hash); the image;
-            // the state for the next link (written last, once they are); and
-            // the PDB, once its types are done.
-            let (map_body, ((made_image, state), pdb)) = turbonop_par::join(
+            // waits for the image, whose /Brepro stamp is its hash); whether
+            // the objects' function tables are in order; the image; the state
+            // for the next link (written last, once they are); and the PDB,
+            // once its types are done.
+            let ((map_body, unordered), ((made_image, state), pdb)) = turbonop_par::join(
                 || {
                     let wanted = resolved.config.map.is_some();
-                    wanted.then(|| image.map_body(path))
+                    turbonop_par::join(
+                        || wanted.then(|| image.map_body(path)),
+                        || image.unordered_function_table(),
+                    )
                 },
                 || {
                     turbonop_par::join(
@@ -220,6 +226,7 @@ impl Making<'_> {
                 pdb,
                 state,
                 map_body,
+                unordered,
             })
         })
     }

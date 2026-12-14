@@ -2,7 +2,7 @@
 
 use super::Image;
 use crate::address::Rva;
-use crate::index::{FileId, SymbolId};
+use crate::index::{ChunkId, FileId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::FileKind;
 
@@ -67,46 +67,55 @@ impl<'a> Image<'a> {
     /// LNK1223, on x64 and ARM64. (Each section on its own: one object's
     /// sections needn't be in order among them.)
     pub fn unordered_function_table(&self) -> Option<FileId> {
+        let stretches: Vec<&[ChunkId]> = (self.l.sections.iter())
+            .flat_map(|sec| sec.chunks.chunks(1 << 14))
+            .collect();
+        turbonop_par::map(&stretches, 1, |chunks| self.unordered_among(chunks))
+            .into_iter()
+            .flatten()
+            .next()
+    }
+
+    /// [`Self::unordered_function_table`], of these chunks alone.
+    fn unordered_among(&self, chunks: &[ChunkId]) -> Option<FileId> {
         let entry = self.function_entry();
         // (One list's room, section to section.)
         let mut begins: Vec<(u32, Rva)> = Vec::new();
-        for sec in &self.l.sections {
-            for &c in &sec.chunks {
-                let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
-                    continue;
-                };
-                let FileKind::Object { object, .. } = &self.r.files[f].kind else {
-                    continue;
-                };
-                let input = &object.sections[s];
-                if input.name(object) != b".pdata" {
-                    continue;
-                }
-                let input_data = input.data(object);
-                begins.clear();
-                begins.extend(
-                    input
-                        .relocations(object)
-                        .iter()
-                        .filter(|rel| rel.virtual_address.get() % entry == 0)
-                        .filter_map(|rel| match self.symbol(f, SymbolId::of(rel)) {
-                            // (With the addend: clang's functions of a named
-                            // section are entries against its section symbol.)
-                            Target::Rva(t) => {
-                                let at = rel.virtual_address.get();
-                                let addend = usize::try_from(at)
-                                    .ok()
-                                    .and_then(|at| turbonop_core::u32_le_at(input_data, at))
-                                    .unwrap_or(0);
-                                Some((at, t.wrapping_add(addend)))
-                            }
-                            _ => None,
-                        }),
-                );
-                begins.sort_unstable_by_key(|&(at, _)| at);
-                if begins.windows(2).any(|w| w[1].1 <= w[0].1) {
-                    return Some(f);
-                }
+        for &c in chunks {
+            let ChunkKind::Input(f, s) = self.l.chunks[c].kind else {
+                continue;
+            };
+            let FileKind::Object { object, .. } = &self.r.files[f].kind else {
+                continue;
+            };
+            let input = &object.sections[s];
+            if input.name(object) != b".pdata" {
+                continue;
+            }
+            let input_data = input.data(object);
+            begins.clear();
+            begins.extend(
+                input
+                    .relocations(object)
+                    .iter()
+                    .filter(|rel| rel.virtual_address.get() % entry == 0)
+                    .filter_map(|rel| match self.symbol(f, SymbolId::of(rel)) {
+                        // (With the addend: clang's functions of a named
+                        // section are entries against its section symbol.)
+                        Target::Rva(t) => {
+                            let at = rel.virtual_address.get();
+                            let addend = usize::try_from(at)
+                                .ok()
+                                .and_then(|at| turbonop_core::u32_le_at(input_data, at))
+                                .unwrap_or(0);
+                            Some((at, t.wrapping_add(addend)))
+                        }
+                        _ => None,
+                    }),
+            );
+            begins.sort_unstable_by_key(|&(at, _)| at);
+            if begins.windows(2).any(|w| w[1].1 <= w[0].1) {
+                return Some(f);
             }
         }
         None

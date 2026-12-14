@@ -6546,6 +6546,80 @@ fn read_only_data_merged_into_the_linkers_sections() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An imported function has a `.text`, its thunk's, whether or not it's
+/// used, so a program with code in `PAGE` alone has one to merge
+/// `.rdata` into: code, which the imports then stay out of (`.idata`).
+/// Without an import, `.text` is as `.rdata` is.
+#[test]
+fn an_imported_function_has_text() {
+    let dir = scratch("thunk-text");
+    let program = |symbol: &'static str| {
+        // (Symbol 5: after the sections' own two each, and main.)
+        let call = code(&[0xFF, 0x15, 0, 0, 0, 0, 0xC3], &[(2, 5, 4)], false);
+        let page = Section {
+            name: "PAGE",
+            ..call
+        };
+        coff(
+            &[
+                page,
+                Section {
+                    name: ".rdata",
+                    characteristics: 0x4040_0040,
+                    data: vec![1; 8],
+                    relocations: Vec::new(),
+                    comdat: None,
+                },
+            ],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol(symbol, 0, i16::from(symbol == "local") * 2, 0, 2),
+            ],
+        )
+    };
+    let library = archive(&[(
+        "x.dll",
+        import_for(0x8664, "x.dll", "g", 0),
+        &["g", "__imp_g"],
+    )]);
+    write_all(
+        &dir,
+        &[
+            ("by_pointer.obj", program("__imp_g")),
+            ("by_thunk.obj", program("g")),
+            ("without.obj", program("local")),
+            ("x.lib", library),
+        ],
+    );
+    for (object, expected) in [
+        ("by_pointer.obj", &["PAGE", ".text", ".idata"][..]),
+        ("by_thunk.obj", &["PAGE", ".text", ".idata"]),
+        ("without.obj", &["PAGE", ".text"]),
+    ] {
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/MERGE:.rdata=.text",
+            object,
+            "x.lib",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let names: Vec<_> = sections(&image).into_iter().map(|s| s.0).collect();
+        assert_eq!(names, expected, "{object}");
+    }
+    let words = [
+        "/NODEFAULTLIB",
+        "/ENTRY:main",
+        "/SUBSYSTEM:CONSOLE",
+        "/MERGE:.text=.rdata",
+        "by_pointer.obj",
+        "x.lib",
+    ];
+    assert_eq!(run_with_warnings(&dir, &words).1, [4254]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Uninitialized data (.bss) goes where .data goes, after the inputs'
 /// groups, as link.exe lays it out; merged by name (`/MERGE:.bss=.data`),
 /// it is a group as any, by name: before .data's, its zeros in the file.

@@ -4,7 +4,7 @@
 //! `$` suffixes sorted, `/MERGE`s applied, as `link.exe` orders them), and
 //! every section's address.
 
-use turbonop_coff_object::import_object::ImportObject;
+use turbonop_coff_object::import_object::{ImportObject, ImportType};
 use turbonop_hash::Map;
 
 use crate::config::{Config, SectionAlign};
@@ -2054,6 +2054,15 @@ pub fn layout(
             let a = discarded.entry((name, IMPORTS)).or_insert(1);
             *a = (*a).max(align);
         }
+    }
+    // (And an imported function's thunk, if nothing uses it.)
+    let is_unused_thunk = |(f, file): (usize, &crate::resolve::File)| {
+        matches!(&file.kind, FileKind::Import { import, .. } if import.kind == ImportType::Code)
+            && !live.thunks[f]
+    };
+    if r.files.iter().enumerate().any(is_unused_thunk) {
+        let code = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
+        discarded.entry((b".text$mn", code)).or_insert(1);
     }
     let mut emptied: Map<(&'static [u8], u32), u32> = Map::default();
     let mut aligned: Map<usize, u32> = Map::default();

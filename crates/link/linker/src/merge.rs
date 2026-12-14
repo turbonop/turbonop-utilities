@@ -38,6 +38,7 @@
 use crate::config::{Config, Merge};
 use crate::object::scn;
 use crate::resolve::{FileKind, LinkError, Resolved};
+use turbonop_coff_object::import_object::ImportType;
 use turbonop_hash::Map;
 
 /// The contents' kinds, weakest first.
@@ -201,11 +202,12 @@ pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: boo
 
 /// The section names the inputs have (`$` suffixes aside), each with its
 /// first section's attributes, in the order the link meets them (the code
-/// generated for `/GL` objects, where it joined the link).
+/// generated for `/GL` objects, where it joined the link). An imported
+/// function has `.text`, its thunk's, used or not.
 pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     let x86 = r.config.target_machine().is_x86();
     let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
-    let mut all = Vec::new();
+    let mut all: Vec<(&[u8], u32)> = Vec::new();
     let first = r
         .files
         .first()
@@ -216,8 +218,14 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
         .min(files.len());
     let met = files[..join].iter().chain(generated).chain(&files[join..]);
     for file in met {
-        let FileKind::Object { object, .. } = &file.kind else {
-            continue;
+        let object = match &file.kind {
+            FileKind::Object { object, .. } => object,
+            FileKind::Import { import, .. } => {
+                if import.kind == ImportType::Code && seen.insert(b".text") {
+                    all.push((b".text", scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ));
+                }
+                continue;
+            }
         };
         for &(name, characteristics) in &object.section_names {
             if seen.insert(name) {

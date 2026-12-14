@@ -130,53 +130,22 @@ fn run(argv: Vec<String>) -> i32 {
     // (The exit code of the first fatal one, as link.exe's: its number.)
     let mut failed = None;
     for d in &diags {
-        match d {
-            config::Diagnostic::Unknown(o) => {
-                say(&error(4044, true, format!("unknown option '{o}', skipped")));
-                // (`/WX` making it an error: the link goes no further.)
-                if config.treats_as_error(4044) {
-                    let e = turbonop_linker::link::warning_as_error(
-                        turbonop_linker::link::output_path(&config).as_deref(),
-                    );
-                    say(&e.line());
-                    return 4044;
-                }
-            }
-            config::Diagnostic::NotYet(o) => {
-                say(&error(0, false, format!("'{o}' is not supported yet")));
-                failed.get_or_insert(1);
-            }
-            config::Diagnostic::Ignored(_) => {}
-            // (A value link.exe can't read, on the command line: its
-            // LNK1117, and it stops.)
-            config::Diagnostic::Bad(m) => {
-                say(&error(1117, false, m.clone()));
-                return 1117;
-            }
-            config::Diagnostic::Missing(o) => {
-                say(&error(
-                    1146,
-                    false,
-                    format!("a value is missing for option '{o}'"),
-                ));
-                failed.get_or_insert(1146);
-            }
-            config::Diagnostic::Warning(code, m) => {
-                say(&error(*code, true, m.clone()));
-                // (`/WX` making it an error: the link goes no further.)
-                if config.treats_as_error(*code) {
-                    let e = turbonop_linker::link::warning_as_error(
-                        turbonop_linker::link::output_path(&config).as_deref(),
-                    );
-                    say(&e.line());
-                    return i32::try_from(*code).unwrap_or(1);
-                }
-            }
-            // (link.exe stops at it.)
-            config::Diagnostic::Fatal(code, m) => {
-                say(&error(*code, false, m.clone()));
-                return i32::try_from(*code).unwrap_or(1);
-            }
+        let Some(e) = d.message() else { continue };
+        say(&e.line());
+        let code = i32::try_from(e.code).unwrap_or(1);
+        if d.stops() {
+            return code;
+        }
+        if !e.warning {
+            // (Nobody's number: just a failure.)
+            failed.get_or_insert(code.max(1));
+        } else if config.treats_as_error(e.code) {
+            // (`/WX`: the link goes no further.)
+            let e = turbonop_linker::link::warning_as_error(
+                turbonop_linker::link::output_path(&config).as_deref(),
+            );
+            say(&e.line());
+            return code;
         }
     }
     if let Some(code) = failed {

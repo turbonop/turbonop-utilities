@@ -6,6 +6,7 @@ use turbonop_global_alloc as _;
 
 use std::path::{Path, PathBuf};
 
+use turbonop_linker::resolve::LinkError;
 use turbonop_linker::{args, config, link};
 
 /// A symbol of a made object: its name, and its section (1-based; 0 is
@@ -203,9 +204,51 @@ fn input(dir: &Path, name: &str) -> String {
     up.join(rest).display().to_string()
 }
 
-/// Links `words` (a command line) in `dir`: the image's bytes, or the
-/// errors' codes.
-fn run(dir: &Path, words: &[&str]) -> Result<Vec<u8>, Vec<u32>> {
+/// What a link of `words` did.
+struct Linked {
+    /// What it said: of the command line, then of the link.
+    messages: Vec<LinkError>,
+    /// The image, if it was written.
+    image: Option<Vec<u8>>,
+    /// Whether a patch relink did it (`/TURBONOP:incremental`'s).
+    patched: bool,
+}
+
+impl Linked {
+    fn codes(&self, warnings: bool) -> Vec<u32> {
+        let all = self.messages.iter();
+        all.filter(|m| m.warning == warnings && m.code != LinkError::NOTE)
+            .map(|m| m.code)
+            .collect()
+    }
+
+    /// The image, or the errors' codes.
+    fn image_or_errors(self) -> Result<Vec<u8>, Vec<u32>> {
+        let errors = self.codes(false);
+        match self.image {
+            Some(image) if errors.is_empty() => Ok(image),
+            _ => Err(errors),
+        }
+    }
+
+    /// Fails if it warned of anything but `named`: what a test doesn't ask
+    /// for, it doesn't get.
+    fn warning_only(self, named: &[u32]) -> Linked {
+        let warned: Vec<String> = (self.messages.iter())
+            .filter(|m| m.warning && m.code != LinkError::NOTE && !named.contains(&m.code))
+            .map(LinkError::line)
+            .collect();
+        assert!(
+            warned.is_empty(),
+            "warnings the test doesn't name: {warned:#?}"
+        );
+        self
+    }
+}
+
+/// Links `words` (a command line) in `dir` to `name` there, as the program
+/// does: an error of the command line's is the end of it.
+fn link_to(dir: &Path, words: &[&str], name: &str) -> Linked {
     let argv = words.iter().map(|w| {
         if w.starts_with('/') {
             (*w).to_owned()
@@ -216,19 +259,40 @@ fn run(dir: &Path, words: &[&str]) -> Result<Vec<u8>, Vec<u32>> {
     let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
     let mut diags = Vec::new();
     let mut config = config::parse(&words, &mut diags);
-    let out = dir.join("out.img");
+    let mut messages: Vec<LinkError> = diags
+        .iter()
+        .filter_map(config::Diagnostic::message)
+        .collect();
+    if messages.iter().any(|m| !m.warning) {
+        return Linked {
+            messages,
+            image: None,
+            patched: false,
+        };
+    }
+    let out = dir.join(name);
     config.out = Some(out.clone());
     let outcome = link::link(config);
-    let errors: Vec<u32> = outcome
-        .diagnostics
-        .iter()
-        .filter(|d| !d.warning)
-        .map(|d| d.code)
-        .collect();
-    if !errors.is_empty() || !outcome.written {
-        return Err(errors);
+    messages.extend(outcome.diagnostics);
+    Linked {
+        messages,
+        image: outcome.written.then(|| std::fs::read(out).unwrap()),
+        patched: outcome.times.iter().any(|t| t.0 == "patch"),
     }
-    Ok(std::fs::read(out).unwrap())
+}
+
+/// Links `words` in `dir`: the image's bytes, or the errors' codes. It
+/// mustn't warn ([`run_warning`], [`run_with_warnings`]).
+fn run(dir: &Path, words: &[&str]) -> Result<Vec<u8>, Vec<u32>> {
+    run_warning(&[], dir, words)
+}
+
+/// [`run`], for links that may warn of `named`, whatever else the test is
+/// about.
+fn run_warning(named: &[u32], dir: &Path, words: &[&str]) -> Result<Vec<u8>, Vec<u32>> {
+    link_to(dir, words, "out.img")
+        .warning_only(named)
+        .image_or_errors()
 }
 
 fn n32(v: usize) -> u32 {
@@ -549,32 +613,9 @@ fn import_for(machine: u16, dll: &str, symbol: &str, hint: u16) -> Vec<u8> {
 /// Links `words` in `dir`: the image (or the errors' codes), and the
 /// warnings' codes.
 fn run_with_warnings(dir: &Path, words: &[&str]) -> (Result<Vec<u8>, Vec<u32>>, Vec<u32>) {
-    let argv = words.iter().map(|w| {
-        if w.starts_with('/') {
-            (*w).to_owned()
-        } else {
-            input(dir, w)
-        }
-    });
-    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
-    let mut diags = Vec::new();
-    let mut config = config::parse(&words, &mut diags);
-    let out = dir.join("out.img");
-    config.out = Some(out.clone());
-    let outcome = link::link(config);
-    let codes = |warning: bool| -> Vec<u32> {
-        outcome
-            .diagnostics
-            .iter()
-            .filter(|d| d.warning == warning)
-            .map(|d| d.code)
-            .collect()
-    };
-    let (errors, warnings) = (codes(false), codes(true));
-    if !errors.is_empty() || !outcome.written {
-        return (Err(errors), warnings);
-    }
-    (Ok(std::fs::read(out).unwrap()), warnings)
+    let linked = link_to(dir, words, "out.img");
+    let warnings = linked.codes(true);
+    (linked.image_or_errors(), warnings)
 }
 
 /// Data directory `i`: (RVA, size).
@@ -2004,7 +2045,7 @@ fn under_debug_functions_fold_only_with_as_many_debug_sections() {
         "but without /DEBUG, they fold"
     );
     assert!(
-        a_and_b_fold("icf-debug-3", &object(1, 1, ".debug$S", 8), &debug),
+        a_and_b_fold("icf-debug-3", &object(1, 1, ".debug$S", 12), &debug),
         "one each, different contents: fold"
     );
     assert!(
@@ -2642,7 +2683,7 @@ EXPORTS
         let mut words = vec!["/NODEFAULTLIB", "/NOENTRY", "/DLL"];
         words.extend_from_slice(extra);
         words.push("f.obj");
-        run(&dir, &words).expect("links");
+        run_warning(&[4070], &dir, &words).expect("links");
     };
     link(&[&def]);
     let exp = std::fs::read(dir.join("out.exp")).expect("the export object");
@@ -3365,7 +3406,8 @@ fn the_export_directorys_strings_are_link_exes() {
     )
     .unwrap();
     let def = format!("/DEF:{}", input(&dir, "f.def"));
-    let image = run(
+    let image = run_warning(
+        &[4197],
         &dir,
         &[
             "/NODEFAULTLIB",
@@ -3505,7 +3547,8 @@ fn guard_cf_takes_the_targets_of_objects_compiled_without_it() {
         archive(&[("x.dll", import("x.dll", "puts", 0), &["puts", "__imp_puts"])]),
     )
     .unwrap();
-    let image = run(
+    let image = run_warning(
+        &[4266],
         &dir,
         &[
             "/NODEFAULTLIB",
@@ -3628,7 +3671,7 @@ fn each_kind_of_guard_is_its_own() {
             "main.obj",
             "facts.obj",
         ];
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4266], &dir, &words).expect("links");
         let (found, functions, _) = guard_facts(&image);
         assert_eq!(found, flags, "{kinds}");
         let marked = u16_at(&image, optional_header(&image) + 70) & 0x4000 != 0;
@@ -3885,7 +3928,7 @@ fn a_guard_target_in_a_comdat_is_its_start() {
             "main.obj",
             "facts.obj",
         ];
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4266], &dir, &words).expect("links");
         let main = u32_at(&image, optional_header(&image) + 16);
         let target = main + if comdat { 0x10 } else { 0x30 };
         assert_eq!(guard_facts(&image).1, [main, target], "{comdat}");
@@ -3952,7 +3995,7 @@ fn guard_targets_are_aligned_in_their_section() {
             "before.obj",
             "main.obj",
         ];
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4266], &dir, &words).expect("links");
         let found = u32_at(&image, optional_header(&image) + 16);
         assert_eq!(found, at, "{alignment:X} {entry:X} {another:X?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3996,7 +4039,7 @@ fn guard_memcpy_alone_leaves_the_objects_tables() {
             &guard,
             "main.obj",
         ];
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4266], &dir, &words).expect("links");
         for index in [used, unused] {
             let there = image.windows(4).any(|w| w == index);
             assert_eq!(there, left, "{guard} {index:X?}");
@@ -4101,7 +4144,8 @@ fn guardsym_suppresses_a_function() {
         let (m, f) = (format!("main{n}.obj"), format!("fs{n}.obj"));
         std::fs::write(dir.join(&m), main(taken)).unwrap();
         std::fs::write(dir.join(&f), with_directives("fs", directive)).unwrap();
-        let image = run(
+        let image = run_warning(
+            &[4266],
             &dir,
             &[
                 "/NODEFAULTLIB",
@@ -4186,24 +4230,10 @@ fn with_directives(name: &'static str, directives: &str) -> Vec<u8> {
 
 /// Links `words` in `dir` to `dir/name` (its import library, with exports,
 /// `dir/` the name's stem `.lib`): the image's bytes, or the errors' codes.
+/// It mustn't warn.
 fn run_as(dir: &Path, words: &[&str], name: &str) -> Result<Vec<u8>, Vec<u32>> {
-    let argv = words.iter().map(|w| {
-        if w.starts_with('/') {
-            (*w).to_owned()
-        } else {
-            input(dir, w)
-        }
-    });
-    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
-    let mut diags = Vec::new();
-    let mut config = config::parse(&words, &mut diags);
-    let out = dir.join(name);
-    config.out = Some(out.clone());
-    let outcome = link::link(config);
-    if outcome.diagnostics.iter().any(|d| !d.warning) || !outcome.written {
-        return Err(outcome.diagnostics.iter().map(|d| d.code).collect());
-    }
-    Ok(std::fs::read(out).unwrap())
+    let linked = link_to(dir, words, name);
+    linked.warning_only(&[]).image_or_errors()
 }
 
 /// An x64 object: `main` (a non-COMDAT `.text$mn`) calls each of `live`
@@ -4592,7 +4622,7 @@ fn default_libraries_are_searched_as_link_exe_does() {
     let link = |words: &[&str]| -> Result<char, Vec<u32>> {
         let mut all = vec!["/ENTRY:start", "/SUBSYSTEM:CONSOLE", at.as_str()];
         all.extend_from_slice(words);
-        let image = run(&dir, &all)?;
+        let image = run_warning(&[4098], &dir, &all)?;
         let has = |byte| image.windows(3).any(|w| w == [0xB0, byte, 0xC3]);
         Ok(match (has(b'a'), has(b'b')) {
             (true, false) => 'a',
@@ -4804,13 +4834,16 @@ fn output_lines(dir: &Path, words: &[&str]) -> Vec<String> {
     let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
     let mut diags = Vec::new();
     let mut config = config::parse(&words, &mut diags);
-    let name = if config.dll { "out.dll" } else { "out.img" };
-    config.out = Some(PathBuf::from(input(dir, name)));
-    link::link(config)
-        .diagnostics
+    let mut messages: Vec<LinkError> = diags
         .iter()
-        .map(turbonop_linker::resolve::LinkError::line)
-        .collect()
+        .filter_map(config::Diagnostic::message)
+        .collect();
+    if messages.iter().all(|m| m.warning) {
+        let name = if config.dll { "out.dll" } else { "out.img" };
+        config.out = Some(PathBuf::from(input(dir, name)));
+        messages.extend(link::link(config).diagnostics);
+    }
+    messages.iter().map(LinkError::line).collect()
 }
 
 /// link.exe's messages, line for line (link.exe 14.52):
@@ -5898,7 +5931,7 @@ fn objects_idata_joins_the_imports_if_writable() {
             "main.obj",
             "a.lib",
         ];
-        let image = run(&dir, &[options, &base[..]].concat()).expect("links");
+        let image = run_warning(&[4078], &dir, &[options, &base[..]].concat()).expect("links");
         let headers = optional_header(&image) + 240;
         let idata: Vec<(bool, u32)> = sections(&image)
             .iter()
@@ -6030,7 +6063,7 @@ fn the_export_object_is_a_module_of_the_pdb() {
         let mut words = vec!["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
         words.extend(["/DEBUG", "main.obj"]);
         words.extend(more);
-        run(&dir, &words).expect("links");
+        run_warning(&[4087, 4216], &dir, &words).expect("links");
         std::fs::read(dir.join("out.pdb")).unwrap()
     };
     let names = |pdb: &turbonop_pdb::Pdb<'_>| -> Vec<Vec<u8>> {
@@ -6127,7 +6160,8 @@ fn the_linkers_coff_groups_are_the_images() {
         ),
     )
     .unwrap();
-    let image = run(
+    let image = run_warning(
+        &[4216],
         &dir,
         &[
             "/NODEFAULTLIB",
@@ -6295,7 +6329,8 @@ fn guard_memcpy_and_the_delay_load_section() {
     // is, the map says).
     let link = |guard: &str| -> (Vec<String>, u64) {
         let map = format!("/MAP:{}", input(&dir, "out.map"));
-        let image = run(
+        let image = run_warning(
+            &[4266],
             &dir,
             &[
                 "/NODEFAULTLIB",
@@ -6490,7 +6525,7 @@ fn merges_are_link_exes() {
     ];
     let with = |more: &[&str]| -> (Vec<(String, u32)>, Vec<String>) {
         let words: Vec<&str> = base.iter().chain(more).copied().collect();
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4253, 4254], &dir, &words).expect("links");
         (section_characteristics(&image), output_lines(&dir, &words))
     };
     let names = |s: &[(String, u32)]| s.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
@@ -6595,7 +6630,7 @@ fn merges_from_tls_are_link_exes() {
     ];
     let words = |more: &[&'static str]| base.iter().chain(more).copied().collect::<Vec<_>>();
     let with = |more: &[&'static str]| {
-        let image = run(&dir, &words(more)).expect("links");
+        let image = run_warning(&[4254], &dir, &words(more)).expect("links");
         (
             section_characteristics(&image),
             output_lines(&dir, &words(more)),
@@ -6664,7 +6699,7 @@ fn read_only_data_merged_into_the_linkers_sections() {
             "/SUBSYSTEM:CONSOLE",
             "a.obj",
         ];
-        run(&dir, &[&options[..], more].concat()).map(|image| {
+        run_warning(&[4216, 4266], &dir, &[&options[..], more].concat()).map(|image| {
             let names = sections(&image).into_iter().map(|s| s.0);
             names.collect::<Vec<_>>()
         })
@@ -6806,7 +6841,7 @@ fn uninitialized_data_goes_after_data_unless_merged_by_name() {
     ];
     let data = |more: &[&str]| {
         let words: Vec<&str> = base.iter().chain(more).copied().collect();
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4254], &dir, &words).expect("links");
         let (_, size, rva, raw, _) = sections(&image)
             .into_iter()
             .find(|s| s.0 == ".data")
@@ -7624,25 +7659,9 @@ fn contribution_crcs_are_link_exes() {
 /// Links `words` (a command line) in `dir` into `out.img`: whether a patch
 /// relink did it (`/TURBONOP:incremental`'s), and the errors' codes.
 fn run_patching(dir: &Path, words: &[&str]) -> (bool, Vec<u32>) {
-    let argv = words.iter().map(|w| {
-        if w.starts_with('/') {
-            (*w).to_owned()
-        } else {
-            input(dir, w)
-        }
-    });
-    let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
-    let mut diags = Vec::new();
-    let mut config = config::parse(&words, &mut diags);
-    config.out = Some(dir.join("out.img"));
-    let outcome = link::link(config);
-    let errors = outcome
-        .diagnostics
-        .iter()
-        .filter(|d| !d.warning)
-        .map(|d| d.code)
-        .collect();
-    (outcome.times.iter().any(|t| t.0 == "patch"), errors)
+    // (Warned of: a section /SECTION names that isn't there.)
+    let linked = link_to(dir, words, "out.img").warning_only(&[4039]);
+    (linked.patched, linked.codes(false))
 }
 
 /// A link of the command line `TURBONOP_RULES_WORDS` (one word a line) in
@@ -8661,7 +8680,8 @@ fn arm64_guard_cf_takes_addresses_not_branches() {
     )
     .unwrap();
     let map = format!("/MAP:{}", input(&dir, "out.map"));
-    let image = run(
+    let image = run_warning(
+        &[4266],
         &dir,
         &[
             "/NODEFAULTLIB",
@@ -8757,7 +8777,8 @@ fn guard_long_jump_room_and_metadata_are_link_exes() {
         let name = if guardsym { "sym.obj" } else { "main.obj" };
         std::fs::write(dir.join(name), object).unwrap();
         let map = format!("/MAP:{}", input(&dir, "out.map"));
-        let image = run(
+        let image = run_warning(
+            &[4266],
             &dir,
             &[
                 "/NODEFAULTLIB",
@@ -8985,7 +9006,7 @@ fn exports_are_link_exes() {
         ]
     );
     let all: Vec<&str> = dll.iter().chain(&words).copied().collect();
-    let image = run(&dir, &all).expect("links");
+    let image = run_warning(&[4197], &dir, &all).expect("links");
     let header = at_rva(&image, directory(&image, 0).0, 40);
     assert_eq!((u32_at(header, 16), u32_at(header, 20)), (3, 3));
     // Exports whose symbols nothing defines, by export name.
@@ -9462,7 +9483,7 @@ fn fixed_and_dynamic_base_are_link_exes() {
             "main.obj",
         ];
         words.extend_from_slice(options);
-        let got = run(&dir, &words).map(|image| {
+        let got = run_warning(&[4075], &dir, &words).map(|image| {
             let pe = u32_at(&image, 0x3C) as usize;
             (
                 u16_at(&image, optional_header(&image) + 70),
@@ -9499,7 +9520,7 @@ fn fixed_and_dynamic_base_are_link_exes() {
         (&["/FIXED", "/PROFILE"][..], (0x8160, 0x0022)),
         (&["/DYNAMICBASE:NO", "/PROFILE"][..], (0x8120, 0x0022)),
     ] {
-        let image = run(&dir, &with(more)).expect("links");
+        let image = run_warning(&[4075], &dir, &with(more)).expect("links");
         let pe = u32_at(&image, 0x3C) as usize;
         assert_eq!(
             (
@@ -9980,10 +10001,11 @@ fn a_relocated_address_never_crosses_a_page() {
                 pad_name.as_str(),
                 p_name.as_str(),
             ];
-            let image = run(&dir, &words).expect("links");
+            let image = run_warning(&[4086], &dir, &words).expect("links");
             if kind == addr && !fixed {
                 // A DLL without /DYNAMICBASE: not moved.
-                let dll = run(
+                let dll = run_warning(
+                    &[4086],
                     &dir,
                     &[&["/DLL", "/NOENTRY", "/DYNAMICBASE:NO"][..], &words].concat(),
                 )
@@ -10398,8 +10420,8 @@ fn an_executable_without_dynamicbase_is_fixed() {
                 &[name.as_str()],
             ]
             .concat();
-            let image =
-                run(&dir, &words).unwrap_or_else(|_| panic!("{:?}", output_lines(&dir, &words)));
+            let image = run_warning(&[4086], &dir, &words)
+                .unwrap_or_else(|_| panic!("{:?}", output_lines(&dir, &words)));
             let pe = u32_at(&image, 0x3C) as usize;
             let opt = optional_header(&image);
             let base = if machine == 0x14C {
@@ -10427,7 +10449,7 @@ fn an_executable_without_dynamicbase_is_fixed() {
             assert!(link(&["/DYNAMICBASE:NO", "/DLL"]).3);
             for heva in ["/HIGHENTROPYVA", "/HIGHENTROPYVA:NO"] {
                 assert_eq!(
-                    run(&dir, &["/ENTRY:main", heva, name.as_str()]),
+                    run_warning(&[4086], &dir, &["/ENTRY:main", heva, name.as_str()]),
                     Err(vec![1246])
                 );
             }
@@ -10688,7 +10710,9 @@ fn a_failed_link_leaves_no_files() {
     let link = |more: &[&str]| {
         let before = files_of(&dir);
         let words: Vec<&str> = base.iter().chain(more).copied().collect();
-        let failed = run_as(&dir, &words, "out.dll").err();
+        // (Warned of: the entry point exported too, and `.zzz` not there.)
+        let linked = link_to(&dir, &words, "out.dll").warning_only(&[4216, 4039]);
+        let failed = linked.image_or_errors().err();
         let mut left = files_of(&dir);
         left.retain(|f| !before.contains(f));
         (failed.and_then(|codes| codes.last().copied()), left)
@@ -11591,10 +11615,11 @@ fn refused_relocations_are_link_exes() {
         run(&dir, &words(&["/LARGEADDRESSAWARE:NO"])).unwrap_err(),
         [2016, 2016, 1165]
     );
-    assert!(run(&dir, &words(&["/FORCE"])).is_ok(), "forced");
+    let forced = run_warning(&[2016, 2017, 4088], &dir, &words(&["/FORCE"]));
+    assert!(forced.is_ok(), "forced");
     // (A low fixed base takes all: here 0x2000, from each field's end and
     // the bytes after it.)
-    let image = run(&dir, &words(&["/FIXED", "/BASE:0x10000"])).expect("links");
+    let image = run_warning(&[4281], &dir, &words(&["/FIXED", "/BASE:0x10000"])).expect("links");
     let second = sections(&image)[0].2 + 0x10;
     let field = |at: u32| u32_at(at_rva(&image, second + at, 4), 0);
     assert_eq!(field(1), 0x2000 - (second + 1 + 4));
@@ -11699,7 +11724,7 @@ fn an_undefined_load_configuration_takes_no_flags() {
             more,
         ]
         .concat();
-        run(&dir, &words).expect("forced")
+        run_warning(&[2019, 4088, 4266], &dir, &words).expect("forced")
     };
     let flagged = image(&["/DEPENDENTLOADFLAG:0x800"]);
     assert_eq!(flagged[..0x80], image(&[])[..0x80]);
@@ -11877,7 +11902,7 @@ fn a_section_aligned_past_the_images_is_an_error() {
     let link = |more: &[&str]| {
         let mut words = vec!["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
         words.extend(more);
-        run(&dir, &words)
+        run_warning(&[4108], &dir, &words)
     };
     assert!(link(&["4096.obj"]).is_ok());
     assert_eq!(link(&["8192.obj"]).unwrap_err(), [1164]);
@@ -11930,7 +11955,7 @@ fn guard_cf_takes_the_exports_that_are_functions() {
         "/EXPORT:g,DATA",
         "a.obj",
     ];
-    let image = run(&dir, &words).expect("links");
+    let image = run_warning(&[4266], &dir, &words).expect("links");
     let rva = sections(&image)[0].2;
     let field = |at: u32| {
         let b = at_rva(&image, rva + at, 8);
@@ -11983,9 +12008,7 @@ fn an_export_object_of_many_relocations_counts_them() {
 /// Links `words` in `dir`: the codes of what it says, errors and warnings,
 /// in order, and the image if one was made.
 fn said(dir: &Path, words: &[&str]) -> (Vec<u32>, Option<Vec<u8>>) {
-    let (image, mut warnings) = run_with_warnings(dir, words);
-    // (Not "Creating library ...".)
-    warnings.retain(|&code| code != turbonop_linker::resolve::LinkError::NOTE);
+    let (image, warnings) = run_with_warnings(dir, words);
     match image {
         Ok(image) => (warnings, Some(image)),
         Err(errors) => (warnings.into_iter().chain(errors).collect(), None),
@@ -12778,7 +12801,7 @@ fn an_efi_rom_image_is_aligned_to_less() {
         // the file but for the headers'.)
         let link = |words: &[&str]| {
             let words = [&["/NODEFAULTLIB", "/ENTRY:f", &object], words].concat();
-            let image = run(&dir, &words).expect("links");
+            let image = run_warning(&[4075, 4108], &dir, &words).expect("links");
             let o = optional_header(&image);
             let placed: Vec<(u32, u32)> = sections(&image)
                 .iter()
@@ -12999,7 +13022,7 @@ fn guard_pointers_go_where_the_imports_do() {
     );
     let link = |words: &[&str]| {
         let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj", "facts.obj"];
-        let image = run(&dir, &[&options[..], words].concat()).expect("links");
+        let image = run_warning(&[4266], &dir, &[&options[..], words].concat()).expect("links");
         let apart = sections(&image).iter().any(|s| s.0 == ".00cfg");
         (apart, guard_facts(&image).0)
     };
@@ -13024,7 +13047,8 @@ fn guard_pointers_go_where_the_imports_do() {
     let names = |words: &[&str]| {
         let options = ["/NODEFAULTLIB", "/ENTRY:main", "main.obj", console];
         let into_code = ["/MERGE:.rdata=.text"];
-        let image = run(&dir, &[&options[..], &into_code, words].concat()).expect("links");
+        let image =
+            run_warning(&[4266], &dir, &[&options[..], &into_code, words].concat()).expect("links");
         sections(&image)
             .into_iter()
             .map(|s| s.0)
@@ -13082,7 +13106,8 @@ fn guard_tables_list_only_what_executes() {
             "/GUARD:CF",
             "facts.obj",
         ];
-        let image = run(&dir, &[&options[..], words].concat()).expect("links");
+        let image =
+            run_warning(&[4254, 4266], &dir, &[&options[..], words].concat()).expect("links");
         let (flags, functions, _) = guard_facts(&image);
         let sections = sections(&image);
         let name = |rva: &u32| {
@@ -13170,7 +13195,8 @@ fn an_image_with_exports_is_instrumented() {
     )
     .unwrap();
     for (option, flags) in [("/EXPORT:main", 0x100), ("/OPT:REF", 0)] {
-        let image = run(
+        let image = run_warning(
+            &[4216],
             &dir,
             &[
                 "/NODEFAULTLIB",
@@ -13979,7 +14005,7 @@ fn a_delay_loaded_dlls_pieces_are_its_first_imports_modules() {
             let mut words = debug_link(&["/OPT:REF", "/GUARD:CF", "/DELAYLOAD:x.dll"]);
             words.extend_from_slice(objects);
             words.extend(["a.lib", "b.lib"]);
-            let image = run(&dir, &words).expect("links");
+            let image = run_warning(&[4266], &dir, &words).expect("links");
             let data = std::fs::read(dir.join("out.pdb")).unwrap();
             let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
             let dbi = pdb.dbi().unwrap();
@@ -14887,7 +14913,9 @@ fn importing_inputs(dir: &Path, dll: &'static str) {
     std::fs::write(dir.join("g.obj"), defining("g")).unwrap();
     std::fs::write(dir.join("g.def"), format!("LIBRARY {dll}\nEXPORTS\ng\n")).unwrap();
     let def = format!("/DEF:{}", dir.join("g.def").display());
-    run(dir, &["/NODEFAULTLIB", "/DLL", "/NOENTRY", &def, "g.obj"]).expect("links");
+    let words = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", &def, "g.obj"];
+    // (The .def file names another image.)
+    run_warning(&[4070], dir, &words).expect("links");
     std::fs::rename(dir.join("out.lib"), dir.join("x.lib")).unwrap();
 }
 
@@ -14911,7 +14939,8 @@ fn imports_and_exports_are_placed_as_link_exe_does() {
             "a.obj",
             "x.lib",
         ];
-        let image = run(&dir, &[&base[..], options].concat()).expect("links");
+        let image =
+            run_warning(&[4216, 4254], &dir, &[&base[..], options].concat()).expect("links");
         let holding = |rva: u32| {
             let s = sections(&image);
             let s = s.into_iter().rfind(|s| s.2 <= rva).expect("a section");
@@ -15252,7 +15281,7 @@ fn an_image_mapped_whole_is_laid_out_as_memory_is() {
     let laid_out = |options: &[&str]| {
         let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
         let words = [&base[..], options, &["/MERGE:.u=.w", "a.obj"]].concat();
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4108, 4254], &dir, &words).expect("links");
         let file_align = u32_at(&image, optional_header(&image) + 36);
         (file_align, sections(&image))
     };
@@ -15285,14 +15314,17 @@ fn a_section_is_aligned_as_asked() {
     assert_ne!(natural % 0x1_0000, 0);
     assert_eq!(
         link(&["/SECTION:.w,,ALIGN=65536"]),
-        (vec![4226], Some(0x1_0000))
+        (vec![4108, 4226], Some(0x1_0000))
     );
     assert_eq!(
         link(&["/SECTION:.w,RW,ALIGN=8192", "/SECTION:.w,,ALIGN=65536"]),
-        (vec![4226, 4226], Some(0x1_0000))
+        (vec![4108, 4226, 4108, 4226], Some(0x1_0000))
     );
-    assert_eq!(link(&["/SECTION:.w,,ALIGN=4096"]), (vec![], Some(natural)));
-    assert_eq!(link(&["/SECTION:.w,,ALIGN=64"]), (vec![1137], None));
+    assert_eq!(
+        link(&["/SECTION:.w,,ALIGN=4096"]),
+        (vec![4108], Some(natural))
+    );
+    assert_eq!(link(&["/SECTION:.w,,ALIGN=64"]), (vec![4108, 1137], None));
     assert_eq!(link(&["/SECTION:.none,,ALIGN=8192"]).0, [4039]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -15422,7 +15454,7 @@ fn options_leave_out_debug_directory_entries() {
     ] {
         let mut words = vec!["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj"];
         words.extend_from_slice(options);
-        let image = run(&dir, &words).expect("links");
+        let image = run_warning(&[4056], &dir, &words).expect("links");
         let (rva, size) = directory(&image, 6);
         assert_eq!(rva == 0, wanted.is_empty(), "{options:?}");
         let found: Vec<u32> = if rva == 0 {

@@ -623,7 +623,8 @@ fn option_numbers_as_link_exe_checks_them() {
     // /EXPORTPADMIN: wrapping to 32 bits.
     assert_eq!(clean("/EXPORTPADMIN:-1").export_pad_min, Some(u32::MAX));
     assert_eq!(one("/EXPORTPADMIN:1,2"), extra("/EXPORTPADMIN:1,2"));
-    // /ALIGN: LNK4108 without /DRIVER; /SECTION's ALIGN=, its own.
+    // /ALIGN: LNK4108 without /DRIVER; /SECTION's ALIGN=, only of a section
+    // that is there.
     assert_eq!(
         one("/ALIGN:16"),
         [Diagnostic::Warning(
@@ -631,13 +632,7 @@ fn option_numbers_as_link_exe_checks_them() {
             "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".into()
         )]
     );
-    assert_eq!(
-        one("/SECTION:.text,R,ALIGN=16"),
-        [Diagnostic::Warning(
-            4108,
-            "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into()
-        )]
-    );
+    clean("/SECTION:.text,R,ALIGN=16");
 }
 
 /// `/DEBUG:FASTLINK` is a full link, with LNK4315, as link.exe 14.52 has it.

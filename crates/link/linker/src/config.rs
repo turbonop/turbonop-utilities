@@ -1486,6 +1486,32 @@ pub enum Diagnostic {
     Warning(u32, String),
 }
 
+impl Diagnostic {
+    /// What the linker says of it, if anything.
+    pub fn message(&self) -> Option<crate::resolve::LinkError> {
+        use crate::resolve::LinkError;
+        Some(match self {
+            Diagnostic::Unknown(o) => {
+                LinkError::warning(4044, format!("unknown option '{o}', skipped"))
+            }
+            Diagnostic::NotYet(o) => LinkError::error(0, format!("'{o}' is not supported yet")),
+            Diagnostic::Ignored(_) => return None,
+            Diagnostic::Bad(m) => LinkError::error(1117, m.clone()),
+            Diagnostic::Missing(o) => {
+                LinkError::error(1146, format!("a value is missing for option '{o}'"))
+            }
+            Diagnostic::Fatal(code, m) => LinkError::error(*code, m.clone()),
+            Diagnostic::Warning(code, m) => LinkError::warning(*code, m.clone()),
+        })
+    }
+
+    /// Whether nothing after it is read (as link.exe stops at it); another
+    /// error ends the link when the whole command line is read.
+    pub fn stops(&self) -> bool {
+        matches!(self, Diagnostic::Bad(_) | Diagnostic::Fatal(..))
+    }
+}
+
 /// The size of a page of memory, which sections are mapped by.
 pub const PAGE: u32 = 0x1000;
 
@@ -2238,16 +2264,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.debug_fixup {
         c.turbonop.incremental = false;
     }
-    // (`/ALIGN` and `/SECTION`'s `ALIGN=` are for drivers: link.exe's
-    // warnings, after the options.)
-    if c.driver.is_none() {
-        for _ in c.sections.iter().filter(|s| s.align.is_some()) {
-            diags.push(Diagnostic::Warning(
-                4108,
-                "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into(),
-            ));
-        }
-    }
+    // (`/ALIGN` is for drivers: link.exe's warning, after the options. Of
+    // `/SECTION`'s `ALIGN=`, when the section is there.)
     if c.align.is_some() && c.driver.is_none() {
         diags.push(Diagnostic::Warning(
             4108,

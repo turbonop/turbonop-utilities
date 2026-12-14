@@ -1007,7 +1007,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     }
     // `/SECTION` naming a section the image hasn't: LNK4039. One the
     // image has, given a letter or an alignment link.exe doesn't take:
-    // LNK1137, the link ends; aligned to more than a page: LNK4226; SHARED
+    // LNK1137, the link ends; aligned, but not a driver's: LNK4108; to more
+    // than a page: LNK4226; SHARED
     // without WRITE: LNK4223.
     let mut shared_imports = false;
     for attributes in &resolved.config.sections {
@@ -1023,6 +1024,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             });
         if let Some(characteristics) = section {
             let align = attributes.align;
+            if align.is_some() && resolved.config.driver.is_none() {
+                out.diagnostics.push(LinkError::warning(
+                    4108,
+                    "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".to_owned(),
+                ));
+            }
             // (Against `/ALIGN`'s, though an EFI ROM image's isn't that.)
             let least = resolved.config.align.unwrap_or(PAGE);
             if attributes.invalid || align.is_some_and(|a| !a.is_valid(least)) {

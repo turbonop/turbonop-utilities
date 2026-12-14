@@ -153,11 +153,16 @@ impl Making<'_> {
                 })
             };
             let mut types = (debug && !relink).then(|| begin_types(List::default()));
-            let mut layout =
-                crate::layout::layout(resolved, &roots, exports, resources, &order, &merges);
-            if debug {
-                layout.set_codeview_name(crate::pdb::image_pdb_name(resolved, pdb_path));
-            }
+            let pdb_name = debug.then(|| crate::pdb::image_pdb_name(resolved, pdb_path));
+            let mut layout = crate::layout::layout(
+                resolved,
+                &roots,
+                exports,
+                resources,
+                &order,
+                &merges,
+                pdb_name.unwrap_or_default(),
+            );
             super::stop_at(crate::base_address::impossible(&layout), out)?;
             // (The incremental layout: pinned to the last link's, if it can be.)
             let identities: Option<Identities> = ilk.map(|f| {

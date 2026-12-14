@@ -1,6 +1,5 @@
 //! The debug directory: its entries, and each one's data.
 
-use super::Layout;
 use super::chunk::ChunkKind;
 use crate::config::Config;
 use turbonop_pe_image::debug_type;
@@ -38,21 +37,5 @@ pub fn debug_data(ty: u32) -> ChunkKind {
         debug_type::POGO => ChunkKind::CoffGroups,
         debug_type::EX_DLLCHARACTERISTICS => ChunkKind::ExDllCharacteristics,
         _ => ChunkKind::Repro,
-    }
-}
-
-impl Layout {
-    /// Sets the CodeView record's PDB name (`/DEBUG`), and lays the image
-    /// out again.
-    pub fn set_codeview_name(&mut self, name: Vec<u8>) {
-        if let Some(c) = self
-            .chunks
-            .iter_mut()
-            .find(|c| c.kind == ChunkKind::CodeView)
-        {
-            c.size = crate::n32(24 + name.len() + 1);
-        }
-        self.codeview_name = name;
-        self.assign_addresses();
     }
 }

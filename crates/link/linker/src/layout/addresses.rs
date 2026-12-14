@@ -273,11 +273,16 @@ impl Layout {
             self.assign_pinned();
             return;
         }
+        let rva = Rva::new(self.headers_size).align_up(self.address_align());
+        self.assign_from(0, rva, self.headers_size);
+    }
+
+    /// [`Layout::assign_addresses`] of the sections from the `first`th, the
+    /// first of them at `rva`, and at `file` in the file.
+    fn assign_from(&mut self, first: usize, mut rva: Rva, mut file: u32) {
         let address_align = self.address_align();
-        let mut rva = Rva::new(self.headers_size).align_up(address_align);
-        let mut file = self.headers_size;
         let (incremental, percent) = (self.header_room > 0, self.tail_room);
-        for s in &mut self.sections {
+        for s in &mut self.sections[first..] {
             // (The last given counts.)
             let mut own = self.aligned_sections.iter().rev();
             if let Some((_, align)) = own.find(|(name, _)| *name == s.name) {
@@ -422,8 +427,11 @@ impl Layout {
         if data.is_empty() {
             // No .reloc: the headers have no room kept for it (as link.exe
             // sizes them: a hello world without relocations has 0x200).
+            let headers_size = self.headers_size;
             self.size_headers(self.sections.len());
-            self.assign_addresses();
+            if self.headers_size != headers_size {
+                self.assign_addresses();
+            }
             return;
         }
         let c = self.chunks.push(Chunk {
@@ -444,7 +452,13 @@ impl Layout {
             groups: Vec::new(),
         });
         self.base_relocations = data;
-        self.assign_addresses();
+        if self.pins.is_some() {
+            self.assign_pinned();
+        } else {
+            // (What precedes it is where it was.)
+            let last = self.sections.len() - 1;
+            self.assign_from(last, Rva::new(self.image_size), self.file_size);
+        }
     }
 
     /// Where a COFF group of `chunks` starts: at its first chunk, the padding

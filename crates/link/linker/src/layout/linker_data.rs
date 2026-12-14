@@ -117,8 +117,13 @@ pub(super) struct DebugData {
 /// Adds what link.exe adds to .rdata: the volatile metadata (for the load
 /// configuration), the debug directory (at the end of the .rdata group),
 /// the locally imported symbols' pointers after it, and the directory's data
-/// (the COFF groups, /Brepro's hash) in .rdata$zzzdbg.
-pub(super) fn add_debug_data(r: &Resolved, pointer: u32, groups: &mut Groups<'_>) -> DebugData {
+/// (the COFF groups, /Brepro's hash, the PDB's name) in .rdata$zzzdbg.
+pub(super) fn add_debug_data(
+    r: &Resolved,
+    pointer: u32,
+    pdb_name: &[u8],
+    groups: &mut Groups<'_>,
+) -> DebugData {
     let config = &r.config;
     // (Load configuration or not: link.exe writes it for an object with no
     // CRT and /NODEFAULTLIB too. Without it, the load configuration's
@@ -144,8 +149,8 @@ pub(super) fn add_debug_data(r: &Resolved, pointer: u32, groups: &mut Groups<'_>
     for ty in entries {
         let kind = debug_data(ty);
         let size = match kind {
-            // Sized once the PDB's name is known (`set_codeview_name`).
-            ChunkKind::CodeView => 24,
+            // ("RSDS", the PDB's GUID and age, and its name.)
+            ChunkKind::CodeView => 24 + crate::n32(pdb_name.len() + 1),
             ChunkKind::VcFeature => 20,
             ChunkKind::Repro => 36,
             // (The COFF groups' sized once the groups are known.)

@@ -290,7 +290,8 @@ fn discard_linker_pieces(
 }
 
 /// Lays the image out: the pieces that stay, in their groups; the groups, in
-/// their sections; and the sections' addresses.
+/// their sections; and the sections' addresses. `pdb_name` is what the
+/// CodeView record calls the PDB, if there's one.
 pub fn layout(
     r: &Resolved,
     roots: &[GlobalId],
@@ -298,6 +299,7 @@ pub fn layout(
     resources: Option<crate::resources::Rsrc>,
     order: &Map<(FileId, SectionId), u32>,
     plan: &crate::merge::Plan,
+    pdb_name: Vec<u8>,
 ) -> Layout {
     let config: &Config = &r.config;
     let mut laps = Laps {
@@ -329,7 +331,7 @@ pub fn layout(
         add_resources(config, resources, &mut groups);
     }
     let safe_seh = add_safe_seh(r, &inputs, &mut groups);
-    let debug = add_debug_data(r, pointer, &mut groups);
+    let debug = add_debug_data(r, pointer, &pdb_name, &mut groups);
     laps.lap("chunks: the linker's");
     discard_linker_pieces(r, &live, plan, &imports, &mut discarded);
     groups.add_discarded(discarded);
@@ -393,6 +395,7 @@ pub fn layout(
         resources,
         rich: (rich_entries, key, 0),
         stub_size: crate::n32(stub.len()),
+        codeview_name: pdb_name,
         ..Layout::default()
     };
     laps.lap("sections");

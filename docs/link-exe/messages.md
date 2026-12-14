@@ -25,7 +25,10 @@ and `/THROWINGNEW` are directives only (LNK4044 on the command line).
   commit is LNK1147. `/VERSION` and `/OSVERSION`: decimal parts, at most 65535
   (LNK1147), two at most (LNK1117). `/BASE`: a third part is LNK1111.
 - `/IGNORE` and `/WX`: each number from 4000 to 4999 (LNK1147), the first not
-  empty (LNK1146). `/TLBID` outside 1–65535 is LNK4220, `/CGTHREADS` outside
+  empty (LNK1146). Both hold for the whole command line, what comes before them
+  too, and `/WX` makes no error of a warning `/IGNORE` leaves out. `/IGNORE`
+  doesn't work on LNK4017, 4044, 4086, 4088, 4224, 4229 and 4275: they are said
+  whatever it names (`/IGNORE` was tried on 42 others, and works). `/TLBID` outside 1–65535 is LNK4220, `/CGTHREADS` outside
   1–64 LNK4271, `/PDBPAGESIZE` not a power of 2 from 4096 to 32768 LNK1399; one
   that is, the PDB's block size (an incremental link's last PDB of another
   written anew).

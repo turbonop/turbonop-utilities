@@ -14,6 +14,7 @@ use turbonop_coff_object::ObjectFile;
 use turbonop_core::read_slice_at;
 
 use crate::args::Arg;
+use crate::diagnostic::Code;
 
 /// `IMAGE_SCN_*` characteristics, and what the link makes of them.
 pub mod scn {
@@ -354,7 +355,7 @@ pub const SECTION_ATTRIBUTES_IGNORED: u32 = 0x00F0_0000 | 0x1000 | 0x200 | 0x800
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadObject {
     /// link.exe's error for it.
-    pub code: u32,
+    pub code: Code,
     /// What it says.
     pub message: String,
 }
@@ -363,7 +364,7 @@ impl BadObject {
     /// LNK1136, with what is wrong if link.exe has no better number for it.
     fn corrupt(why: String) -> BadObject {
         BadObject {
-            code: 1136,
+            code: Code::UNKNOWN_FILE_KIND,
             message: if why.is_empty() {
                 "not a file of a known kind, or a damaged one".to_owned()
             } else {
@@ -375,7 +376,7 @@ impl BadObject {
     /// Something in it ends at `end`, past the end of the file.
     fn cannot_read(end: u64) -> BadObject {
         BadObject {
-            code: 1107,
+            code: Code::CUT_OFF_FILE,
             message: format!("the file is damaged: it ends before 0x{end:X}"),
         }
     }
@@ -383,7 +384,7 @@ impl BadObject {
     /// Its symbol table isn't all there, or a symbol or a name isn't one.
     fn symbol_table() -> BadObject {
         BadObject {
-            code: 1235,
+            code: Code::BAD_SYMBOL_TABLE,
             message: "the object's symbol table is damaged".to_owned(),
         }
     }
@@ -405,7 +406,7 @@ impl Object {
         // (A COMDAT section, 0-based, that names a section or symbol it can't
         // be associated with.)
         let following = |section: usize, what: &str, number: u32| BadObject {
-            code: 1243,
+            code: Code::ASSOCIATED_WITH_LATER_SECTION,
             message: format!(
                 "the object is damaged: COMDAT section 0x{:X} goes with a later one, {what} 0x{number:X}",
                 section + 1
@@ -438,7 +439,7 @@ impl Object {
             let characteristics = h.characteristics.get();
             if h.raw_name().first() == Some(&b'/') && file.coff().strings().is_empty() {
                 return Err(BadObject {
-                    code: 1328,
+                    code: Code::NO_STRING_TABLE,
                     message: "the object has long names but no string table".to_owned(),
                 });
             }
@@ -647,7 +648,7 @@ impl Object {
                     && sections[i].characteristics & scn::LNK_COMDAT != 0)
         }) {
             return Err(BadObject {
-                code: 1143,
+                code: Code::COMDAT_WITHOUT_SYMBOL,
                 message: format!(
                     "the object is damaged: nothing names COMDAT section {:#x}",
                     i + 1

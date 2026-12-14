@@ -1,5 +1,6 @@
 //! A link, from its configuration to the image written.
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use std::time::Instant;
 
 use crate::config::{Config, PAGE, SectionAlign};
 use crate::object::scn;
-use crate::resolve::{self, LinkError};
+use crate::resolve;
 use crate::write::Image;
 use crate::{exports, implib, layout};
 
@@ -16,7 +17,7 @@ use crate::{exports, implib, layout};
 #[derive(Debug, Default)]
 pub struct Outcome {
     /// Errors and warnings, in order.
-    pub diagnostics: Vec<LinkError>,
+    pub diagnostics: Vec<Diagnostic>,
     /// Each phase's time (`/TIME`).
     pub times: Vec<(&'static str, std::time::Duration)>,
     /// Whether the image was written.
@@ -24,9 +25,9 @@ pub struct Outcome {
     /// The files the link wrote (not its incremental state): removed if it
     /// then fails.
     pub files: Vec<PathBuf>,
-    /// The process's exit code, if not the last fatal error's: a warning
-    /// `/WX` made an error exits with the warning's number, as link.exe's.
-    pub exit_code: Option<i32>,
+    /// The exit code of a link that a warning ended, as `/WX` made it an
+    /// error: the warning's number, as link.exe's.
+    pub made_error: Option<i32>,
     /// Lines to print before the diagnostics (a repro case's, as link.exe
     /// prints them as it goes: see [`crate::repro`]).
     pub messages: Vec<String>,
@@ -35,19 +36,32 @@ pub struct Outcome {
     pub messages_after: Vec<String>,
 }
 
+impl Outcome {
+    /// The exit code of a link that ended so: a failed one's is its fatal
+    /// error's number, as link.exe's is (1120, 1169, 1181...), or 1.
+    pub fn exit_code(&self) -> i32 {
+        if let Some(code) = self.made_error {
+            return code;
+        }
+        if self.written {
+            return 0;
+        }
+        let fatal = self.diagnostics.iter().rev().find(|d| d.is_fatal());
+        fatal.map_or(1, Diagnostic::exit_code)
+    }
+}
+
 /// What `/WX` does with a warning it makes an error (`code`, reported
 /// already): link.exe's LNK1218, and the image (`out`) not left behind: one
 /// written, or the last link's, deleted. The process exits with `code`.
-pub fn warning_as_error(out: Option<&std::path::Path>) -> LinkError {
+pub fn warning_as_error(out: Option<&std::path::Path>) -> Diagnostic {
     if let Some(p) = out {
         let _ = std::fs::remove_file(p);
     }
-    LinkError {
-        code: 1218,
-        message: "stopped at a warning, since /WX makes warnings errors".to_owned(),
-        warning: false,
-        source: None,
-    }
+    Diagnostic::error(
+        Code::WARNING_AS_ERROR,
+        "stopped at a warning, since /WX makes warnings errors",
+    )
 }
 
 /// What the command line's input `path` is, by its first bytes.
@@ -101,15 +115,15 @@ pub fn output_path(c: &Config) -> Option<PathBuf> {
 fn function_order(
     r: &resolve::Resolved,
     file: &std::path::Path,
-    diagnostics: &mut Vec<LinkError>,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<turbonop_hash::Map<(u32, u32), u32>, String> {
     let text =
         std::fs::read(file).map_err(|e| format!("cannot open file '{}': {e}", file.display()))?;
     let text = crate::args::decode_text(&text);
     let mut order = turbonop_hash::Map::default();
     // (About the order file, as the command line names it.)
-    let mut warn = |code, message| {
-        let warning = LinkError::warning(code, message);
+    let mut warn = |code: Code, message| {
+        let warning = Diagnostic::warning(code, message);
         diagnostics.push(warning.about_as_given(&file.display().to_string()));
     };
     let is_comdat = |(file, section): (u32, u32)| match &r.files[file as usize].kind {
@@ -149,11 +163,11 @@ fn function_order(
                 order.entry(p).or_insert(n);
             }
             Some(_) => warn(
-                4065,
+                Code::ORDERED_NAME_CANNOT_MOVE,
                 format!("'{name}' is listed in the order file, but can't be moved"),
             ),
             None => warn(
-                4037,
+                Code::ORDERED_NAME_NOT_FOUND,
                 format!("'{name}' is listed in the order file, but isn't in the link"),
             ),
         }
@@ -213,23 +227,22 @@ fn link_checked(
     path: Option<&std::path::Path>,
     ltcg: Box<dyn resolve::Ltcg>,
 ) -> Outcome {
-    let ignored = config.ignore_warnings.clone();
-    // (`/WX`: kept to apply after.)
-    let wx = config.clone();
+    // (`/IGNORE` and `/WX`: kept to apply after.)
+    let options = config.clone();
     let mut out = link_reporting_all(config, ltcg);
-    out.diagnostics
-        .retain(|d| !(d.warning && ignored.contains(&d.code)));
+    out.diagnostics.retain(|d| !options.ignores(d));
     // (A warning `/WX` makes an error: LNK1218, no image, and the warning's
     // number the exit code.)
+    let made_error = |d: &&Diagnostic| options.makes_an_error_of(d);
     if let Some(code) = out
         .diagnostics
         .iter()
-        .find(|d| d.warning && d.code != LinkError::NOTE && wx.treats_as_error(d.code))
-        .map(|d| d.code)
+        .find(made_error)
+        .map(Diagnostic::exit_code)
     {
         out.diagnostics.push(warning_as_error(path));
         out.written = false;
-        out.exit_code = Some(i32::try_from(code).unwrap_or(1));
+        out.made_error = Some(code);
     }
     out
 }
@@ -237,13 +250,13 @@ fn link_checked(
 /// `/BASE:@file,key`: the base (and the largest size) the file gives the
 /// key; the default base if it has none (LNK4198). Whether the link goes
 /// on: not if the file can't be read (LNK1104).
-fn read_base_file(config: &mut Config, diagnostics: &mut Vec<LinkError>) -> bool {
+fn read_base_file(config: &mut Config, diagnostics: &mut Vec<Diagnostic>) -> bool {
     let Some((file, key)) = config.base_file.clone() else {
         return true;
     };
     let Ok(text) = std::fs::read(&file) else {
         let message = format!("cannot open file '{}'", file.display());
-        diagnostics.push(LinkError::error(1104, message));
+        diagnostics.push(Diagnostic::error(Code::CANNOT_OPEN_FILE, message));
         return false;
     };
     match base_from_file(&String::from_utf8_lossy(&text), &key) {
@@ -254,7 +267,7 @@ fn read_base_file(config: &mut Config, diagnostics: &mut Vec<LinkError>) -> bool
         None => {
             let message =
                 format!("no line for '{key}' in the base address file; using the default base");
-            let warning = LinkError::warning(4198, message);
+            let warning = Diagnostic::warning(Code::NO_BASE_FOR_KEY, message);
             diagnostics.push(warning.about_as_given(&file.display().to_string()));
         }
     }
@@ -288,13 +301,13 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     let def_name = config.def.as_ref().map(|d| d.display().to_string());
     if let (Some(def), Some(shown)) = (config.def.clone(), &def_name) {
         match std::fs::read(&def) {
-            Err(_) => def_messages.push(LinkError::error(
-                1104,
+            Err(_) => def_messages.push(Diagnostic::error(
+                Code::CANNOT_OPEN_FILE,
                 format!("cannot open file '{shown}'"),
             )),
             Ok(b) => {
                 let (d, messages) = exports::parse_def(&crate::args::decode_text(&b), shown);
-                if messages.iter().all(|m| m.warning) {
+                if messages.iter().all(|m| !m.is_error()) {
                     exports::apply_def(&mut config, &d);
                 }
                 def_messages.extend(messages);
@@ -331,16 +344,16 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         let missing =
             |path: &&String| !resolve::find_input(path, &config.lib_paths, &directories).is_file();
         if let Some(path) = config.inputs.iter().find(missing) {
-            out.diagnostics.push(LinkError::error(
-                1181,
+            out.diagnostics.push(Diagnostic::error(
+                Code::CANNOT_OPEN_INPUT,
                 format!("cannot open input file '{path}'"),
             ));
             return out;
         }
         if !takes_whole {
-            out.diagnostics.push(LinkError::warning(
-                4001,
-                "only libraries given, no objects".to_owned(),
+            out.diagnostics.push(Diagnostic::warning(
+                Code::ONLY_LIBRARIES,
+                "only libraries given, no objects",
             ));
         }
     }
@@ -353,9 +366,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             )
         })
     {
-        out.diagnostics.push(LinkError::warning(
-            4068,
-            "no /MACHINE given, and nothing to tell it from: X64 assumed".to_owned(),
+        out.diagnostics.push(Diagnostic::warning(
+            Code::MACHINE_ASSUMED,
+            "no /MACHINE given, and nothing to tell it from: X64 assumed",
         ));
     }
     // The output's name: `/OUT`'s, the `.def` file's, or the first object's;
@@ -376,9 +389,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             path
         }
         _ => {
-            out.diagnostics.push(LinkError::error(
-                1159,
-                "the output file has no name: give /OUT".to_owned(),
+            out.diagnostics.push(Diagnostic::error(
+                Code::NO_OUTPUT_NAME,
+                "the output file has no name: give /OUT",
             ));
             return out;
         }
@@ -386,12 +399,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     config.image = Some(path.clone());
     // (An EXE of no objects has no entry point: LNK1561, as link.exe.)
     if no_objects && !config.dll && config.entry == crate::config::Entry::Inferred {
-        out.diagnostics.push(LinkError {
-            code: 1561,
-            message: "no entry point: give /ENTRY".into(),
-            warning: false,
-            source: None,
-        });
+        out.diagnostics.push(Diagnostic::error(
+            Code::NO_ENTRY_POINT,
+            "no entry point: give /ENTRY",
+        ));
         return out;
     }
     if config.turbonop.incremental {
@@ -440,31 +451,34 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         let shown = path.display().to_string();
         match std::fs::read(&path) {
             Err(_) => {
-                out.diagnostics.push(LinkError {
-                    source: Some(shown.clone()),
-                    ..LinkError::error(1104, format!("cannot open file '{shown}'"))
-                });
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        Code::CANNOT_OPEN_FILE,
+                        format!("cannot open file '{shown}'"),
+                    )
+                    .about_as_given(&shown),
+                );
                 return out;
             }
             Ok(b) if b.len() < 0x40 || !b.starts_with(b"MZ") => {
-                out.diagnostics.push(LinkError {
-                    source: Some(shown.clone()),
-                    ..LinkError::error(
-                        1132,
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        Code::BAD_STUB,
                         format!("not an MS-DOS program that can be the stub: '{shown}'"),
                     )
-                });
+                    .about_as_given(&shown),
+                );
                 return out;
             }
             Ok(mut b) => {
                 if u16::from_le_bytes([b[0x18], b[0x19]]) < 0x40 {
-                    out.diagnostics.push(LinkError {
-                        source: Some(shown.clone()),
-                        ..LinkError::warning(
-                            4060,
-                            "the stub program's MS-DOS header is shorter than 64 bytes".to_owned(),
+                    out.diagnostics.push(
+                        Diagnostic::warning(
+                            Code::SHORT_STUB,
+                            "the stub program's MS-DOS header is shorter than 64 bytes",
                         )
-                    });
+                        .about_as_given(&shown),
+                    );
                 }
                 b.resize(b.len().next_multiple_of(8), 0);
                 config.stub_image = Some(b);
@@ -496,7 +510,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // A directive's `/SUBSYSTEM` version too low: LNK4010, the default
     // assumed (the command line's was said as the inputs were read).
     if let Some(m) = resolved.config.settle_subsystem_version() {
-        out.diagnostics.push(LinkError::warning(4010, m));
+        out.diagnostics
+            .push(Diagnostic::warning(Code::BAD_SUBSYSTEM_VERSION, m));
     }
     // (A native image's checksum, which a patch doesn't keep: the subsystem
     // known only now, if a directive gave it.)
@@ -517,10 +532,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // The options that say how the image is loaded, and its base, as
     // link.exe checks them.
     let mut said = crate::loading::check(&mut resolved.config, &path);
-    if said.last().is_none_or(|e| e.warning) {
+    if said.last().is_none_or(|e| !e.is_error()) {
         said.extend(crate::base_address::check(&resolved.config));
     }
-    let refused = said.last().is_some_and(|e| !e.warning);
+    let refused = said.last().is_some_and(Diagnostic::is_error);
     out.diagnostics.extend(said);
     if refused {
         return out;
@@ -544,8 +559,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 .find(|(_, s)| s.is_image(object) && s.alignment() > align)
             {
                 out.diagnostics.push(
-                    LinkError::error(
-                        1164,
+                    Diagnostic::error(
+                        Code::SECTION_ALIGNMENT_TOO_LARGE,
                         format!(
                             "section 0x{:X} is aligned to {}, more than /ALIGN allows",
                             k + 1,
@@ -607,7 +622,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // /SAFESEH (x86): an object not compatible with it, LNK2026 each (in
     // the order they were loaded), then LNK1281, as link.exe says them.
     if resolved.config.safe_seh == Some(true) && resolved.config.target_machine().is_x86() {
-        let unsafe_objects: Vec<LinkError> = resolved
+        let unsafe_objects: Vec<Diagnostic> = resolved
             .files
             .iter()
             .filter(|f| f.idata.is_none())
@@ -616,19 +631,21 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 resolve::FileKind::Import { .. } => false,
             })
             .map(|f| {
-                LinkError::error(
-                    2026,
-                    "has no list of safe exception handlers, which /SAFESEH needs".to_owned(),
+                Diagnostic::error(
+                    Code::NO_SAFE_SEH,
+                    "has no list of safe exception handlers, which /SAFESEH needs",
                 )
                 .about(&f.name)
             })
             .collect();
         if !unsafe_objects.is_empty() {
             out.diagnostics.extend(unsafe_objects);
-            let mut e =
-                LinkError::error(1281, "no image made: /SAFESEH can't be honored".to_owned());
-            e.source = output_path(&resolved.config).map(|p| p.display().to_string());
-            out.diagnostics.push(e);
+            let e = Diagnostic::error(
+                Code::NO_SAFE_SEH_IMAGE,
+                "no image made: /SAFESEH can't be honored",
+            );
+            let about = output_path(&resolved.config).map(|p| p.display().to_string());
+            out.diagnostics.push(e.about_maybe(about));
             return out;
         }
     }
@@ -640,14 +657,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 r
             })),
             Err(m) => {
-                out.diagnostics.push(LinkError {
-                    code: 1123,
-                    message: format!(
-                        "can't turn this into an object, as it is damaged: {name}: {m}"
-                    ),
-                    warning: false,
-                    source: None,
-                });
+                out.diagnostics.push(Diagnostic::error(
+                    Code::CANNOT_CONVERT_TO_OBJECT,
+                    format!("can't turn this into an object, as it is damaged: {name}: {m}"),
+                ));
                 return out;
             }
         }
@@ -678,12 +691,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 Some(r)
             }
             Err(m) => {
-                out.diagnostics.push(LinkError {
-                    code: 1123,
-                    message: m,
-                    warning: false,
-                    source: None,
-                });
+                out.diagnostics
+                    .push(Diagnostic::error(Code::CANNOT_CONVERT_TO_OBJECT, m));
                 return out;
             }
         }
@@ -692,12 +701,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         Some(file) => match function_order(&resolved, file, &mut out.diagnostics) {
             Ok(o) => o,
             Err(m) => {
-                out.diagnostics.push(LinkError {
-                    code: 1104,
-                    message: m,
-                    warning: false,
-                    source: None,
-                });
+                out.diagnostics
+                    .push(Diagnostic::error(Code::CANNOT_OPEN_FILE, m));
                 return out;
             }
         },
@@ -974,13 +979,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 && !said.contains(&f)
             {
                 said.push(f);
-                out.diagnostics.push(LinkError {
-                    code: 4210,
-                    message: "has a .CRT section that stays in the image: its static constructors or destructors may never run"
-                        .to_owned(),
-                    warning: true,
-                    source: Some(resolve::shown_name(&resolved.files[f as usize].name)),
-                });
+                out.diagnostics.push(Diagnostic::warning(Code::CRT_SECTION_STAYS, "has a .CRT section that stays in the image: its static constructors or destructors may never run").about(&resolved.files[f as usize].name));
             }
         }
     }
@@ -993,8 +992,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
     let lacks_load_config = !has_load_config && resolved.config.is_for_windows();
     let no_load_config = |option: &str| {
-        LinkError::warning(
-            4266,
+        Diagnostic::warning(
+            Code::NO_LOAD_CONFIGURATION,
             format!("no _load_config_used is defined, so Windows won't see the effect of {option}"),
         )
     };
@@ -1021,63 +1020,52 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         if let Some(characteristics) = section {
             let align = attributes.align;
             if align.is_some() && resolved.config.driver.is_none() {
-                out.diagnostics.push(LinkError::warning(
-                    4108,
-                    "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".to_owned(),
+                out.diagnostics.push(Diagnostic::warning(Code::ALIGNMENT_WITHOUT_DRIVER,
+                    "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image",
                 ));
             }
             // (Against `/ALIGN`'s, though an EFI ROM image's isn't that.)
             let least = resolved.config.align.unwrap_or(PAGE);
             if attributes.invalid || align.is_some_and(|a| !a.is_valid(least)) {
-                out.diagnostics.push(LinkError {
-                    code: 1137,
-                    message: format!("/SECTION doesn't take '{}'", attributes.given),
-                    warning: false,
-                    source: None,
-                });
+                out.diagnostics.push(Diagnostic::error(
+                    Code::BAD_SECTION_ATTRIBUTE,
+                    format!("/SECTION doesn't take '{}'", attributes.given),
+                ));
                 return out;
             }
             if let Some(SectionAlign::To(align)) = align
                 && align > PAGE
             {
                 let message = crate::config::alignment_past_a_page(align);
-                out.diagnostics.push(LinkError::warning(4226, message));
+                out.diagnostics
+                    .push(Diagnostic::warning(Code::ALIGNMENT_ABOVE_PAGE, message));
             }
             if attributes.set & scn::MEM_SHARED == 0 {
                 // (Nothing to say of it.)
             } else if characteristics & scn::MEM_WRITE != 0 {
                 shared_imports |= name == b".idata";
             } else {
-                out.diagnostics.push(LinkError {
-                    code: 4223,
-                    message: format!(
+                out.diagnostics.push(Diagnostic::warning(Code::SHARED_SECTION_READ_ONLY, format!(
                         "section '{}' is to be shared (S) but not writable (W), so sharing it changes nothing",
                         attributes.name
-                    ),
-                    warning: true,
-                    source: None,
-                });
+                    )));
             }
         }
         if section.is_none() {
-            out.diagnostics.push(LinkError {
-                code: 4039,
-                message: format!(
+            out.diagnostics.push(Diagnostic::warning(
+                Code::SECTION_NOT_FOUND,
+                format!(
                     "/SECTION names '{}', which the image doesn't have",
                     attributes.name
                 ),
-                warning: true,
-                source: None,
-            });
+            ));
         }
     }
     // The imports' section shared and writable (said though the image has
     // none of its own, or no imports): LNK4238.
     if shared_imports {
-        out.diagnostics.push(LinkError::warning(
-            4238,
-            "/SECTION makes the imports' section shared and writable: processes would overwrite each other's import addresses"
-                .to_owned(),
+        out.diagnostics.push(Diagnostic::warning(Code::SHARED_IMPORTS,
+            "/SECTION makes the imports' section shared and writable: processes would overwrite each other's import addresses",
         ));
     }
     // (Said only if there is a function for the table.)
@@ -1099,10 +1087,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                 })
         })
     {
-        out.diagnostics.push(LinkError::warning(
-            4274,
-            "section '.rdata' holds the import addresses and isn't read-only, which weakens /GUARD"
-                .to_owned(),
+        out.diagnostics.push(Diagnostic::warning(
+            Code::WRITABLE_IMPORT_ADDRESSES,
+            "section '.rdata' holds the import addresses and isn't read-only, which weakens /GUARD",
         ));
     }
     // A shared, writable section with base relocations (each process would
@@ -1112,8 +1099,7 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             == scn::MEM_SHARED | scn::MEM_WRITE
             && layout.has_base_relocations(section)
         {
-            out.diagnostics.push(LinkError::warning(
-                4092,
+            out.diagnostics.push(Diagnostic::warning(Code::SHARED_SECTION_WITH_FIXUPS,
                 format!(
                     "section '{}' is shared and writable, but has addresses to relocate: processes loading the image at different bases would break each other's",
                     String::from_utf8_lossy(&section.name)
@@ -1125,15 +1111,13 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     if let Some(max) = resolved.config.base_max
         && u64::from(layout.image_size) > max
     {
-        out.diagnostics.push(LinkError {
-            code: 4013,
-            message: format!(
+        out.diagnostics.push(Diagnostic::warning(
+            Code::IMAGE_ABOVE_SIZE,
+            format!(
                 "the image takes 0x{:X} bytes, more than /BASE allows: 0x{max:X}",
                 layout.image_size
             ),
-            warning: true,
-            source: None,
-        });
+        ));
     }
     let mut bytes = bytes;
     let mut held = held;
@@ -1160,20 +1144,15 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         // /NOIMPLIB, and writes no image.)
         3 + t.directory.exports.iter().filter(|e| !e.private).count() > 0xFFFF
     });
-    let refused = problems.iter().any(|p| p.code != 0 && !p.warning);
+    let refused = problems.iter().any(|p| p.code.is_some() && p.is_error());
     // (A warning `/WX` makes an error: nothing is written.)
-    let stops = |d: &LinkError| {
-        d.warning
-            && d.code != LinkError::NOTE
-            && !resolved.config.ignore_warnings.contains(&d.code)
-            && resolved.config.treats_as_error(d.code)
-    };
+    let stops = |d: &Diagnostic| d.is_error() || resolved.config.makes_an_error_of(d);
     let locked = crate::output::cannot_replace(&path);
     let no_image = exported_too_many
         || unordered.is_some()
         || locked.is_some()
-        || problems.iter().any(|p| !p.warning || stops(p))
-        || out.diagnostics.iter().any(|d| !d.warning || stops(d));
+        || problems.iter().any(stops)
+        || out.diagnostics.iter().any(stops);
     if let Some(pdb) = pdb {
         match pdb {
             Ok(crate::pdb::BuiltPdb { warnings, .. }) if no_image => {
@@ -1319,12 +1298,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             None => text.extend_from_slice(&image.map_body(&path)),
         }
         if let Err(e) = crate::output::write_whole(&map_path, &text) {
-            out.diagnostics.push(LinkError {
-                code: 1104,
-                message: format!("cannot open file '{}': {e}", map_path.display()),
-                warning: false,
-                source: None,
-            });
+            out.diagnostics.push(Diagnostic::error(
+                Code::CANNOT_OPEN_FILE,
+                format!("cannot open file '{}': {e}", map_path.display()),
+            ));
         } else {
             out.files.push(map_path);
         }
@@ -1337,23 +1314,24 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         out.diagnostics.extend(problems);
     }
     if refused && out.diagnostics.last().is_none_or(|last| !last.is_fatal()) {
-        out.diagnostics.push(LinkError::error(
-            1165,
-            "no image made, because of the relocation errors above".to_owned(),
+        out.diagnostics.push(Diagnostic::error(
+            Code::BAD_FIXUPS,
+            "no image made, because of the relocation errors above",
         ));
     }
     if let Some(f) = unordered {
-        out.diagnostics.push(LinkError {
-            code: 1223,
-            message: "the object's function table (.pdata) is damaged or out of order".to_owned(),
-            warning: false,
-            source: Some(resolved.files[f as usize].name.clone()),
-        });
+        out.diagnostics.push(
+            Diagnostic::error(
+                Code::BAD_FUNCTION_TABLE,
+                "the object's function table (.pdata) is damaged or out of order",
+            )
+            .about_as_given(&resolved.files[f as usize].name),
+        );
     }
     if exported_too_many {
         out.diagnostics.push(exports::too_many());
     }
-    if out.diagnostics.iter().any(|d| !d.warning || stops(d)) {
+    if out.diagnostics.iter().any(stops) {
         return out;
     }
     // The checksum, last (link.exe's `CheckSumMappedFile`).
@@ -1374,12 +1352,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         crate::output::write(&path, &bytes)
     };
     if let Err(e) = written {
-        out.diagnostics.push(LinkError {
-            code: 1104,
-            message: format!("cannot open file '{}': {e}", path.display()),
-            warning: false,
-            source: None,
-        });
+        out.diagnostics.push(Diagnostic::error(
+            Code::CANNOT_OPEN_FILE,
+            format!("cannot open file '{}': {e}", path.display()),
+        ));
         return out;
     }
     out.files.push(path.clone());
@@ -1391,8 +1367,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             Ok(note) => {
                 let at = resolved.creating_library_at.min(out.diagnostics.len());
                 let differs = export_object_out_differs(&resolved.config, &path);
-                out.diagnostics
-                    .splice(at..at, note.map(LinkError::note).into_iter().chain(differs));
+                out.diagnostics.splice(
+                    at..at,
+                    note.map(Diagnostic::note).into_iter().chain(differs),
+                );
                 lap("import library and export object", &mut out);
             }
             Err(e) => {
@@ -1428,12 +1406,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // superblock. Not if the image wasn't written: it's the last link's. Nor
     // if `/WX` makes an error of a warning: the next link, a full one, says
     // it again.)
-    let warned = out.diagnostics.iter().any(|d| {
-        d.warning
-            && d.code != LinkError::NOTE
-            && !resolved.config.ignore_warnings.contains(&d.code)
-            && resolved.config.treats_as_error(d.code)
-    });
+    let warned = out
+        .diagnostics
+        .iter()
+        .any(|d| resolved.config.makes_an_error_of(d));
     if let Some(f) = state_file.as_ref().filter(|_| !warned) {
         if let Err(e) = f.commit() {
             crate::tell(&format!(
@@ -1503,7 +1479,7 @@ pub(crate) fn export_table(
     globals: &[resolve::Global],
     path: &std::path::Path,
     unresolved_too: bool,
-) -> Result<Option<exports::ExportTable>, LinkError> {
+) -> Result<Option<exports::ExportTable>, Diagnostic> {
     // (A .def file makes one, its exports or none, as link.exe's.)
     if config.exports.is_empty() && config.def.is_none() {
         return Ok(None);
@@ -1521,8 +1497,8 @@ pub(crate) fn export_table(
                 Some(g) if globals[g as usize].def != resolve::Def::Undefined => g,
                 _ if unresolved_too => u32::MAX,
                 _ => {
-                    return Err(LinkError::error(
-                        1120,
+                    return Err(Diagnostic::error(
+                        Code::UNDEFINED_SYMBOLS,
                         format!("undefined symbol {target} (an export)"),
                     ));
                 }
@@ -1575,7 +1551,7 @@ pub(crate) fn creating_library(
 pub(crate) fn export_object_out_differs(
     c: &crate::config::Config,
     path: &std::path::Path,
-) -> Option<LinkError> {
+) -> Option<Diagnostic> {
     let name = c.library_name.as_ref()?;
     let file = path.file_name()?.to_string_lossy();
     if name.eq_ignore_ascii_case(&file) {
@@ -1583,8 +1559,7 @@ pub(crate) fn export_object_out_differs(
     }
     let exp = export_object_path(c, path);
     Some(
-        LinkError::warning(
-            4070,
+        Diagnostic::warning(Code::OTHER_OUTPUT_NAME,
             format!(
                 "the export file was made for {name}, but the output is '{}'; its /OUT is not followed",
                 path.display()
@@ -1652,7 +1627,7 @@ pub(crate) fn write_export_files(
     t: &exports::ExportTable,
     path: &std::path::Path,
     files: &mut Vec<PathBuf>,
-) -> Result<Option<String>, LinkError> {
+) -> Result<Option<String>, Diagnostic> {
     let lib_path = c
         .implib
         .clone()
@@ -1675,12 +1650,10 @@ pub(crate) fn write_export_files(
     });
     if let Some(lib) = lib.transpose()? {
         if let Err(e) = crate::output::write_whole(&lib_path, &lib) {
-            return Err(LinkError {
-                code: 1104,
-                message: format!("cannot open file '{}': {e}", lib_path.display()),
-                warning: false,
-                source: None,
-            });
+            return Err(Diagnostic::error(
+                Code::CANNOT_OPEN_FILE,
+                format!("cannot open file '{}': {e}", lib_path.display()),
+            ));
         }
         files.push(lib_path);
     }
@@ -1690,12 +1663,10 @@ pub(crate) fn write_export_files(
         let exp_path = export_object_path(c, path);
         let exp = with_export_object(c, t, path, |x| crate::exp::write(&t.directory, x));
         if let Err(e) = crate::output::write_whole(&exp_path, &exp) {
-            return Err(LinkError {
-                code: 1104,
-                message: format!("cannot open file '{}': {e}", exp_path.display()),
-                warning: false,
-                source: None,
-            });
+            return Err(Diagnostic::error(
+                Code::CANNOT_OPEN_FILE,
+                format!("cannot open file '{}': {e}", exp_path.display()),
+            ));
         }
         files.push(exp_path);
     }
@@ -1776,13 +1747,16 @@ fn write_pdb_by_parts(
 /// What is said of `file`'s load configuration when the image has
 /// exception handlers and it doesn't refer to their table: LNK4239, or with
 /// `/SAFESEH` LNK1280, as then no image is made.
-fn no_handlers_diagnostic(resolved: &resolve::Resolved, file: u32) -> LinkError {
+fn no_handlers_diagnostic(resolved: &resolve::Resolved, file: u32) -> Diagnostic {
     let what = "its _load_config_used doesn't refer to __safe_se_handler_table and __safe_se_handler_count";
     let e = if resolved.config.safe_seh == Some(true) {
-        LinkError::error(1280, format!("{what}, which /SAFESEH needs"))
+        Diagnostic::error(
+            Code::SAFE_SEH_REFUSED,
+            format!("{what}, which /SAFESEH needs"),
+        )
     } else {
-        LinkError::warning(
-            4239,
+        Diagnostic::warning(
+            Code::NO_SAFE_HANDLER_LIST,
             format!("{what}, so the image has no list of safe exception handlers"),
         )
     };
@@ -1796,17 +1770,17 @@ fn no_handlers_diagnostic(resolved: &resolve::Resolved, file: u32) -> LinkError 
 fn continuation_diagnostics(
     resolved: &resolve::Resolved,
     tables: &crate::guard::Tables,
-) -> Vec<LinkError> {
-    let of = |f: &u32, mut e: LinkError| {
+) -> Vec<Diagnostic> {
+    let of = |f: &u32, mut e: Diagnostic| {
         e.source = Some(resolved.files[*f as usize].name.clone());
         e
     };
-    let mut out: Vec<LinkError> = tables
+    let mut out: Vec<Diagnostic> = tables
         .eh_perhaps
         .iter()
         .map(|f| {
             let message = "its `__except` blocks weren't compiled with /guard:ehcont, so every code address in their tables is allowed as an exception's continuation";
-            of(f, LinkError::warning(4291, message.to_owned()))
+            of(f, Diagnostic::warning(Code::EH_CONTINUATION_UNKNOWN, message.to_owned()))
         })
         .collect();
     if tables.eh_unknown.is_empty() {
@@ -1815,19 +1789,18 @@ fn continuation_diagnostics(
     let forced = resolved.config.force_guard_ehcont;
     out.extend(tables.eh_unknown.iter().map(|f| {
         let message = "its exception handling wasn't compiled with /guard:ehcont, and where its exceptions continue can't be told".to_owned();
-        let mut e = LinkError::error(2047, message);
-        e.warning = forced;
-        of(f, e)
+        let e = Diagnostic::error(Code::NO_EH_CONTINUATION, message);
+        of(f, e.forced_if(forced))
     }));
     let mut last = if forced {
-        LinkError::warning(
-            4088,
-            "the image is made in spite of the errors, as /FORCE asks; it may not work".to_owned(),
+        Diagnostic::warning(
+            Code::FORCED_IMAGE,
+            "the image is made in spite of the errors, as /FORCE asks; it may not work",
         )
     } else {
-        LinkError::error(
-            1386,
-            "no image made, as the objects above need compiling with /guard:ehcont (or /FORCE:GUARDEHCONT here, and their exceptions may end the program)".to_owned(),
+        Diagnostic::error(
+            Code::NO_EH_CONTINUATION_IMAGE,
+            "no image made, as the objects above need compiling with /guard:ehcont (or /FORCE:GUARDEHCONT here, and their exceptions may end the program)",
         )
     };
     last.source = output_path(&resolved.config).map(|p| p.display().to_string());

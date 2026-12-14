@@ -2,10 +2,10 @@
 //! `.def` file's `EXPORTS` ask for; their ordinals; and the export
 //! directory (`.edata`) that lists them.
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::fmt::Write as _;
 
 use crate::config::{Config, Export};
-use crate::resolve::LinkError;
 
 /// A `.def` file, read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,8 +52,8 @@ pub struct DefFile {
 /// then, if the file can't be read, the error that ends it (LNK1118
 /// "syntax error in 'x' statement", LNK1119 for an ordinal, LNK1229 for a
 /// commit larger than the reserve), about `shown(line)`.
-pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
-    use LinkError;
+pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<Diagnostic>) {
+    use Diagnostic;
     #[derive(PartialEq)]
     enum In {
         Top,
@@ -69,7 +69,11 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
     for (n, raw) in text.lines().enumerate() {
         let at = format!("{shown}({})", n + 1);
         let syntax = |w: &str| {
-            LinkError::error(1118, format!("syntax error in '{w}' statement")).about_as_given(&at)
+            Diagnostic::error(
+                Code::STATEMENT_SYNTAX,
+                format!("syntax error in '{w}' statement"),
+            )
+            .about_as_given(&at)
         };
         let line = without_comment(raw);
         let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
@@ -80,8 +84,8 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                 state = In::Top;
                 if named {
                     messages.push(
-                        LinkError::warning(
-                            4275,
+                        Diagnostic::warning(
+                            Code::STATEMENT_OUT_OF_ORDER,
                             format!("'{head}' must come before LIBRARY and NAME; skipped"),
                         )
                         .about_as_given(&at),
@@ -129,8 +133,8 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     let file = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
                     if file.len() != name.len() {
                         messages.push(
-                            LinkError::warning(
-                                4093,
+                            Diagnostic::warning(
+                                Code::DIRECTORY_IN_NAME,
                                 format!(
                                     "only the file name counts in '{head}'; its path is dropped"
                                 ),
@@ -187,8 +191,8 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     && c > reserve.unwrap_or(0x10_0000)
                 {
                     messages.push(
-                        LinkError::error(
-                            1229,
+                        Diagnostic::error(
+                            Code::COMMIT_ABOVE_RESERVE,
                             format!("more memory committed than reserved by '{head}'"),
                         )
                         .about_as_given(&at),
@@ -237,8 +241,8 @@ pub fn parse_def(text: &str, shown: &str) -> (DefFile, Vec<LinkError>) {
                     }
                 }
                 In::Top => messages.push(
-                    LinkError::warning(
-                        4017,
+                    Diagnostic::warning(
+                        Code::STATEMENT_NOT_FOR_MACHINE,
                         format!("{head} means nothing for this machine; skipped"),
                     )
                     .about_as_given(&at),
@@ -263,14 +267,15 @@ fn keep_export(
     first: &mut turbonop_hash::Map<String, usize>,
     e: Export,
     shown: &str,
-    messages: &mut Vec<LinkError>,
+    messages: &mut Vec<Diagnostic>,
 ) {
     match first.get(&e.name) {
         Some(&i) => {
             def.dropped_ordinals.extend(e.ordinal);
             if def.exports[i] != e {
                 messages.push(
-                    LinkError::warning(4197, repeated_message(&e.name)).about_as_given(shown),
+                    Diagnostic::warning(Code::EXPORTED_TWICE, repeated_message(&e.name))
+                        .about_as_given(shown),
                 );
             }
         }
@@ -291,11 +296,15 @@ fn keep_export(
 fn def_export(
     words: &[&str],
     at: &str,
-    messages: &mut Vec<LinkError>,
-) -> Result<Export, LinkError> {
-    use LinkError;
+    messages: &mut Vec<Diagnostic>,
+) -> Result<Export, Diagnostic> {
+    use Diagnostic;
     let syntax = |w: &str| {
-        LinkError::error(1118, format!("syntax error in '{w}' statement")).about_as_given(at)
+        Diagnostic::error(
+            Code::STATEMENT_SYNTAX,
+            format!("syntax error in '{w}' statement"),
+        )
+        .about_as_given(at)
     };
     let mut i = 1;
     let (name, mut internal) = match words[0].split_once('=') {
@@ -350,8 +359,11 @@ fn def_export(
             };
             let n = ordinal_prefix(text);
             e.ordinal = Some(u16::try_from(n).ok().filter(|&n| n != 0).ok_or_else(|| {
-                LinkError::error(1119, format!("not an export ordinal: '{text}'"))
-                    .about_as_given(at)
+                Diagnostic::error(
+                    Code::BAD_ORDINAL,
+                    format!("not an export ordinal: '{text}'"),
+                )
+                .about_as_given(at)
             })?);
             done = 1;
         } else if upper == "NONAME" && done == 1 {
@@ -360,8 +372,11 @@ fn def_export(
         } else if (upper == "DATA" || upper == "CONSTANT") && done < 3 {
             if upper == "CONSTANT" {
                 messages.push(
-                    LinkError::warning(4087, "CONSTANT is an old spelling; write DATA".to_owned())
-                        .about_as_given(at),
+                    Diagnostic::warning(
+                        Code::CONSTANT_IS_OLD,
+                        "CONSTANT is an old spelling; write DATA",
+                    )
+                    .about_as_given(at),
                 );
                 e.constant = true;
             } else {
@@ -406,7 +421,7 @@ fn ordinal_prefix(text: &str) -> u32 {
 /// (`READ`, `WRITE`, `EXECUTE`, `SHARED`, `DISCARDABLE`, in any case: as
 /// `/SECTION`'s R, W, E, S, D), none a line that does nothing; another
 /// word is LNK1118 for `SECTIONS`.
-fn def_section(def: &mut DefFile, words: &[&str], at: &str) -> Result<(), LinkError> {
+fn def_section(def: &mut DefFile, words: &[&str], at: &str) -> Result<(), Diagnostic> {
     let mut letters = String::new();
     for w in &words[1..] {
         letters.push(match w.to_ascii_uppercase().as_str() {
@@ -416,9 +431,9 @@ fn def_section(def: &mut DefFile, words: &[&str], at: &str) -> Result<(), LinkEr
             "SHARED" => 'S',
             "DISCARDABLE" => 'D',
             _ => {
-                return Err(LinkError::error(
-                    1118,
-                    "syntax error in 'SECTIONS' statement".to_owned(),
+                return Err(Diagnostic::error(
+                    Code::STATEMENT_SYNTAX,
+                    "syntax error in 'SECTIONS' statement",
                 )
                 .about_as_given(at));
             }
@@ -554,10 +569,10 @@ pub fn repeated_ordinal(exports: &[Export]) -> Option<u16> {
 /// imports' symbols' order ([`import_symbol`]), the free ones from the
 /// smallest given (with `reserved`, the `.def`'s dropped repeats'
 /// ordinals; 1 if none) up, as link.exe numbers them.
-pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, LinkError> {
+pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, Diagnostic> {
     if let Some(o) = repeated_ordinal(exports) {
-        return Err(LinkError::error(
-            1121,
+        return Err(Diagnostic::error(
+            Code::ORDINAL_TWICE,
             format!("two exports have ordinal {o}"),
         ));
     }
@@ -601,10 +616,10 @@ pub fn finish(exports: &[Export], reserved: &[u16]) -> Result<Vec<Export>, LinkE
 
 /// More exports than there are ordinals, or than an import library has room
 /// for (LNK1189).
-pub(crate) fn too_many() -> LinkError {
-    LinkError::error(
-        1189,
-        "an import library can't hold more than 65535 objects".to_owned(),
+pub(crate) fn too_many() -> Diagnostic {
+    Diagnostic::error(
+        Code::TOO_MANY_LIBRARY_OBJECTS,
+        "an import library can't hold more than 65535 objects",
     )
 }
 
@@ -657,7 +672,7 @@ pub fn drop_repeated(
     from: usize,
     source: Option<&str>,
     dropped_ordinals: &mut Vec<u16>,
-) -> Vec<LinkError> {
+) -> Vec<Diagnostic> {
     let mut seen: turbonop_hash::Map<String, usize> = exports[..from]
         .iter()
         .enumerate()
@@ -669,7 +684,7 @@ pub fn drop_repeated(
             Some(&first) => {
                 dropped_ordinals.extend(e.ordinal);
                 if exports[first] != e {
-                    let w = LinkError::warning(4197, repeated_message(&e.name));
+                    let w = Diagnostic::warning(Code::EXPORTED_TWICE, repeated_message(&e.name));
                     warnings.push(match source {
                         Some(s) => w.about_as_given(s),
                         None => w,
@@ -688,15 +703,15 @@ pub fn drop_repeated(
 /// link.exe's LNK4102 for an export named for a deleting destructor
 /// (`??_G`, `??_E`): the program that imports it would free the memory with
 /// this image's `operator delete`.
-pub fn deleting_destructor(e: &Export) -> Option<LinkError> {
+pub fn deleting_destructor(e: &Export) -> Option<Diagnostic> {
     if !e.name.starts_with("??_G") && !e.name.starts_with("??_E") {
         return None;
     }
     let shown = turbonop_demangle::Demangler::new()
         .demangle(&e.name, 0)
         .unwrap_or_else(|| e.name.clone());
-    Some(LinkError::warning(
-        4102,
+    Some(Diagnostic::warning(
+        Code::DELETING_DESTRUCTOR_EXPORTED,
         format!(
             "'{shown}' is a deleting destructor: exporting it can make callers free memory from the wrong heap"
         ),
@@ -707,7 +722,7 @@ pub fn deleting_destructor(e: &Export) -> Option<LinkError> {
 /// file's (`def_exports`, about `def`), then the command line's
 /// (`option_exports`), each name once ([`drop_repeated`]): the `.def`
 /// file's warnings and the command line's.
-pub fn settle(c: &mut Config, def: Option<&str>) -> (Vec<LinkError>, Vec<LinkError>) {
+pub fn settle(c: &mut Config, def: Option<&str>) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     let options = c.exports.split_off(c.def_exports);
     let mut dropped = Vec::new();
     let mut def_warnings = drop_repeated(&mut c.exports, 0, def, &mut dropped);

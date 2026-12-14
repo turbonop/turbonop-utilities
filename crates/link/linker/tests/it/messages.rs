@@ -370,7 +370,11 @@ fn warnings_about_the_kind_of_image() {
             .chain(words.split(' ').map(str::to_owned))
             .collect();
         let outcome = link_outcome(&dir, &words);
-        outcome.diagnostics.iter().map(|d| d.code).collect()
+        outcome
+            .diagnostics
+            .iter()
+            .map(turbonop_linker::diagnostic::Diagnostic::number)
+            .collect()
     };
     for (words, codes) in [
         // (The version is said whatever else is wrong, and first.)
@@ -728,7 +732,11 @@ fn what_cannot_be_used_is_said_with_its_code() {
         let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", &out];
         let words: Vec<String> = (base.iter().chain(words)).map(|&w| w.to_owned()).collect();
         let outcome = link_outcome(&dir, &words);
-        let codes: Vec<u32> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        let codes: Vec<u32> = outcome
+            .diagnostics
+            .iter()
+            .map(turbonop_linker::diagnostic::Diagnostic::number)
+            .collect();
         assert_eq!(codes, [code], "{words:?}: {:?}", outcome.diagnostics);
         assert_eq!(outcome.written, written, "{words:?}");
     }

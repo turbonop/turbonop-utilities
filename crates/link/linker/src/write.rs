@@ -5,13 +5,14 @@
 #[path = "map.rs"]
 mod map;
 
+use crate::diagnostic::{Code, Diagnostic};
 use turbonop_hash::Map;
 
 use crate::bad_fixup::{BadFixup, Fixup, type_name};
 use crate::config::{Config, Debug, Machine, Subsystem};
 use crate::layout::{Chunk, ChunkKind, Layout, align_up};
 use crate::object::{SymbolKind, scn};
-use crate::resolve::{Def, FileKind, LinkError, NONE, Resolved, Synthetic};
+use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic};
 
 /// Where a symbol is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +60,7 @@ struct Problem {
     /// The object's section it is in, (file, section), the last file
     /// first; none for what the linker makes itself.
     place: Option<(std::cmp::Reverse<u32>, u32)>,
-    error: LinkError,
+    error: Diagnostic,
 }
 
 impl Problem {
@@ -67,24 +68,24 @@ impl Problem {
     fn of_link(message: String) -> Problem {
         Problem {
             place: None,
-            error: LinkError::error(0, message),
+            error: Diagnostic::error(None, message),
         }
     }
 }
 
 /// link.exe's number and text for a relocation it refuses: `kind`'s, to
 /// `symbol`, in its object's section `section` (1-based).
-fn refusal(why: Refused, types: Types, kind: u16, symbol: &str, section: u32) -> (u32, String) {
+fn refusal(why: Refused, types: Types, kind: u16, symbol: &str, section: u32) -> (Code, String) {
     let name = type_name(types, kind);
     match why {
         Refused::AbsoluteTarget => (
-            2016,
+            Code::FIXUP_TO_ABSOLUTE,
             format!(
                 "'{symbol}' has a fixed address, which a {name} relocation can't use, in section {section:#x}"
             ),
         ),
         Refused::LargeAddress => (
-            2017,
+            Code::FIXUP_NEEDS_LOW_ADDRESS,
             format!(
                 "'{name}' relocation to '{symbol}' needs an image below 2 GB (/LARGEADDRESSAWARE:NO)"
             ),
@@ -1884,22 +1885,21 @@ impl<'a> Image<'a> {
                                 String::from_utf8_lossy(s.name(object)).into_owned()
                             })
                     };
-                    let mut problem = |code: u32, message: String| {
+                    // (`/FORCE` lets through those link.exe has numbers for.)
+                    let mut problem = |code: Option<Code>, message: String| {
+                        let forced = code.is_some() && self.r.config.force_unresolved;
                         problems.push(Problem {
                             place: Some((std::cmp::Reverse(f), s)),
-                            error: LinkError {
-                                code,
-                                message,
-                                warning: code != 0 && self.r.config.force_unresolved,
-                                source: Some(self.r.files[f as usize].name.clone()),
-                            },
+                            error: Diagnostic::error(code, message)
+                                .forced_if(forced)
+                                .about_as_given(&self.r.files[f as usize].name),
                         });
                     };
                     let refused = self.relocator.refused(kind, target);
                     if let Some(why) = refused {
                         let (code, message) =
                             refusal(why, self.relocator.types, kind, &symbol(), s + 1);
-                        problem(code, message);
+                        problem(Some(code), message);
                     }
                     // (A branch refused is out of reach too: said once.)
                     if let Err(bad) = self.relocate(out, at, kind, target, chunk.rva)
@@ -1909,7 +1909,10 @@ impl<'a> Image<'a> {
                         // (Its symbol isn't one of the object's.)
                         let symbols = object.symbols.len();
                         let (code, message) = if rel.symbol_table_index.get() as usize >= symbols {
-                            (1235, "the object's symbol table is damaged".to_owned())
+                            (
+                                Some(Code::BAD_SYMBOL_TABLE),
+                                "the object's symbol table is damaged".to_owned(),
+                            )
                         } else {
                             bad.message(&Fixup {
                                 types: self.relocator.types,
@@ -2730,7 +2733,7 @@ impl<'a> Image<'a> {
     }
 
     /// Writes the whole image.
-    pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<LinkError>) {
+    pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<Diagnostic>) {
         let mut out = vec![0u8; self.l.file_size as usize];
         self.headers(&mut out, entry);
 

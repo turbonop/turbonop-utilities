@@ -1,7 +1,7 @@
 //! Links run by the tests, and what they said.
 
 use std::path::{Path, PathBuf};
-use turbonop_linker::resolve::LinkError;
+use turbonop_linker::diagnostic::Diagnostic;
 use turbonop_linker::{args, config, link};
 
 /// A scratch directory of its own for test `name`.
@@ -33,7 +33,7 @@ pub fn input(dir: &Path, name: &str) -> String {
 /// What a link of `words` did.
 pub struct Linked {
     /// What it said: of the command line, then of the link.
-    pub messages: Vec<LinkError>,
+    pub messages: Vec<Diagnostic>,
     /// The image, if it was written.
     pub image: Option<Vec<u8>>,
     /// Whether a patch relink did it (`/TURBONOP:incremental`'s).
@@ -43,8 +43,8 @@ pub struct Linked {
 impl Linked {
     pub fn codes(&self, warnings: bool) -> Vec<u32> {
         let all = self.messages.iter();
-        all.filter(|m| m.warning == warnings && m.code != LinkError::NOTE)
-            .map(|m| m.code)
+        all.filter(|m| !m.is_error() == warnings && !m.is_note())
+            .map(Diagnostic::number)
             .collect()
     }
 
@@ -61,8 +61,8 @@ impl Linked {
     /// for, it doesn't get.
     pub fn warning_only(self, named: &[u32]) -> Linked {
         let warned: Vec<String> = (self.messages.iter())
-            .filter(|m| m.warning && m.code != LinkError::NOTE && !named.contains(&m.code))
-            .map(LinkError::line)
+            .filter(|m| !m.is_error() && !m.is_note() && !named.contains(&m.number()))
+            .map(Diagnostic::line)
             .collect();
         assert!(
             warned.is_empty(),
@@ -85,11 +85,14 @@ pub fn link_to(dir: &Path, words: &[&str], name: &str) -> Linked {
     let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
     let mut diags = Vec::new();
     let mut config = config::parse(&words, &mut diags);
-    let mut messages: Vec<LinkError> = diags
+    let mut messages: Vec<Diagnostic> = diags
         .iter()
-        .filter_map(config::Diagnostic::message)
+        .filter_map(config::OptionProblem::message)
         .collect();
-    if messages.iter().any(|m| !m.warning) {
+    if messages
+        .iter()
+        .any(turbonop_linker::diagnostic::Diagnostic::is_error)
+    {
         return Linked {
             messages,
             image: None,
@@ -142,16 +145,16 @@ pub fn output_lines(dir: &Path, words: &[&str]) -> Vec<String> {
     let words = args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap();
     let mut diags = Vec::new();
     let mut config = config::parse(&words, &mut diags);
-    let mut messages: Vec<LinkError> = diags
+    let mut messages: Vec<Diagnostic> = diags
         .iter()
-        .filter_map(config::Diagnostic::message)
+        .filter_map(config::OptionProblem::message)
         .collect();
-    if messages.iter().all(|m| m.warning) {
+    if messages.iter().all(|m| !m.is_error()) {
         let name = if config.dll { "out.dll" } else { "out.img" };
         config.out = Some(PathBuf::from(input(dir, name)));
         messages.extend(link::link(config).diagnostics);
     }
-    messages.iter().map(LinkError::line).collect()
+    messages.iter().map(Diagnostic::line).collect()
 }
 
 /// Links `words` (options as given; other words inputs, named as [`input`]

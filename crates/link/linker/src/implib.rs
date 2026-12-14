@@ -361,7 +361,7 @@ pub fn write(
     exports: &[Export],
     hints: &[u16],
     ordinals_given: &turbonop_hash::Set<&str>,
-) -> Result<Vec<u8>, crate::resolve::LinkError> {
+) -> Result<Vec<u8>, crate::diagnostic::Diagnostic> {
     let mut members = vec![
         descriptor(dll, machine),
         null_descriptor(dll, machine),
@@ -540,7 +540,7 @@ mod tests {
             )
         };
         assert!(library(65_532).is_ok());
-        assert_eq!(library(65_533).unwrap_err().code, 1189);
+        assert_eq!(library(65_533).unwrap_err().number(), 1189);
     }
 
     #[test]

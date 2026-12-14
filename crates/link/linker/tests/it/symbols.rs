@@ -744,7 +744,7 @@ fn an_object_found_twice_is_taken_once() {
     let codes: Vec<u32> = link::link(config)
         .diagnostics
         .iter()
-        .map(|d| d.code)
+        .map(turbonop_linker::diagnostic::Diagnostic::number)
         .collect();
     assert_eq!(codes, [4042]);
     let _ = std::fs::remove_dir_all(&dir);

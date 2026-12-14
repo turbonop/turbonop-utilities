@@ -4,6 +4,7 @@
 //! resolution or layout. (See the design, "What is left is the front
 //! half".)
 
+use crate::diagnostic::Diagnostic;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{Place, State, SymbolTable};
 use crate::object::{Object, SymbolKind, scn};
@@ -485,7 +486,7 @@ pub struct Patched {
     /// How many objects it patched in.
     pub changed: usize,
     /// The PDB's warnings.
-    pub warnings: Vec<crate::resolve::LinkError>,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// An object on the command line, or a library's member, read for a
@@ -669,7 +670,7 @@ fn walk_the_same(
     let mut errors = Vec::new();
     let r = crate::resolve::resolve(config.clone(), &mut errors)
         .ok_or("its inputs don't resolve as a link's")?;
-    if errors.iter().any(|e| !e.warning) {
+    if errors.iter().any(Diagnostic::is_error) {
         return Err("its inputs don't resolve as a link's".to_owned());
     }
     let now: Vec<crate::incremental::Id> = r
@@ -735,7 +736,7 @@ fn walk_the_same(
             imports.push((
                 NewImport {
                     dll: at,
-                    library: crate::resolve::library_and_member(&f.name)
+                    library: crate::diagnostic::library_and_member(&f.name)
                         .map_or(&f.name[..], |(library, _)| library)
                         .to_owned(),
                     name: n.to_vec(),

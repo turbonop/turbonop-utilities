@@ -1,6 +1,7 @@
 //! The image's headers and the data directories the linker makes itself.
 
 use std::path::Path;
+use turbonop_linker::diagnostic::Code;
 use turbonop_linker::{args, config, link};
 
 use crate::common::{
@@ -482,7 +483,11 @@ fn cet_options_are_extended_dll_characteristics() {
         let words = [&base[..], more].concat();
         let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
         let outcome = link_outcome(&dir, &words);
-        let codes: Vec<u32> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        let codes: Vec<u32> = outcome
+            .diagnostics
+            .iter()
+            .map(turbonop_linker::diagnostic::Diagnostic::number)
+            .collect();
         assert_eq!((codes, outcome.written), (vec![1367], false));
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -553,9 +558,9 @@ fn fixed_and_dynamic_base_are_link_exes() {
         config::parse(&words, &mut diags);
         diags
     };
-    let lnk1295 = config::Diagnostic::Fatal(
-        1295,
-        "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'".into(),
+    let lnk1295 = config::OptionProblem::error(
+        Code::OPTIONS_CONFLICT,
+        "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'",
     );
     // (The options; the DllCharacteristics and Characteristics, or None.)
     type Case = (&'static [&'static str], Option<(u16, u16)>);
@@ -732,9 +737,9 @@ fn fixed_and_dynamic_base_are_link_exes() {
     };
     assert_eq!(
         said(&with(&["/FIXED", "/PROFILE"])),
-        [config::Diagnostic::Warning(
-            4075,
-            "'/FIXED' has no effect together with '/PROFILE'".into()
+        [config::OptionProblem::warning(
+            Code::OPTION_WITHOUT_EFFECT,
+            "'/FIXED' has no effect together with '/PROFILE'"
         )]
     );
     for (more, want) in [
@@ -861,10 +866,10 @@ fn unordered_function_tables_are_link_exes_lnk1223() {
             let found: Vec<_> = outcome
                 .diagnostics
                 .iter()
-                .filter(|d| !d.warning)
+                .filter(|d| d.is_error())
                 .map(|d| {
                     let source = d.source.as_deref().map(|s| Path::new(s).file_name());
-                    (d.code, d.message.as_str(), source.flatten())
+                    (d.number(), d.message.as_str(), source.flatten())
                 })
                 .collect();
             if fails {
@@ -1259,9 +1264,9 @@ fn a_driver_is_link_exes() {
     let (_, diags) = parsed("/NOENTRY");
     assert_eq!(
         diags,
-        [config::Diagnostic::Fatal(
-            1325,
-            "/NOENTRY is for DLLs; remove it, or add /DLL".into()
+        [config::OptionProblem::error(
+            Code::NO_ENTRY_IS_FOR_DLLS,
+            "/NOENTRY is for DLLs; remove it, or add /DLL"
         )]
     );
     let (c, diags) = parsed("/DRIVER:wdm,uponly");

@@ -1,5 +1,6 @@
 //! Why a relocation can't be applied, as link.exe says it.
 
+use crate::diagnostic::Code;
 use crate::write::Target;
 use turbonop_coff::Machine;
 use turbonop_coff::relocation::{Types, amd64};
@@ -61,8 +62,8 @@ pub fn type_name(types: Types, kind: u16) -> &'static str {
 }
 
 impl BadFixup {
-    /// link.exe's error for `fixup`: its number (0 if it has none) and text.
-    pub fn message(self, fixup: &Fixup<'_>) -> (u32, String) {
+    /// link.exe's error for `fixup`: its number (if it has one) and text.
+    pub fn message(self, fixup: &Fixup<'_>) -> (Option<Code>, String) {
         let Fixup {
             types,
             kind,
@@ -80,35 +81,38 @@ impl BadFixup {
         };
         match self {
             BadFixup::PastSection => (
-                1430,
+                Some(Code::FIXUP_PAST_SECTION),
                 format!(
                     "a relocation reaches past the end of section 0x{section:X}, at offset 0x{offset:X}"
                 ),
             ),
-            BadFixup::UnknownType => (1190, format!("unknown relocation type 0x{kind:04X}")),
+            BadFixup::UnknownType => (
+                Some(Code::UNKNOWN_FIXUP_TYPE),
+                format!("unknown relocation type 0x{kind:04X}"),
+            ),
             BadFixup::NoTarget => (
-                0,
+                None,
                 format!(
                     "relocation {name} in section 0x{section:X} at offset 0x{offset:X} to \
                      '{symbol}', which is not in the image"
                 ),
             ),
             BadFixup::BranchMisaligned => (
-                2008,
+                Some(Code::MISALIGNED_BRANCH),
                 format!(
                     "relocation {name} to '{symbol}' ({target:08X}): a branch's target must be on a multiple of 4 bytes"
                 ),
             ),
             BadFixup::OutOfReach => (
-                2013,
+                Some(Code::FIXUP_OUT_OF_REACH),
                 format!("{name} relocation can't reach '{symbol}': it is too far away"),
             ),
             BadFixup::SectionTooLarge => (
-                2014,
+                Some(Code::SECTION_OFFSET_TOO_LARGE),
                 format!("'{symbol}' is too far into .tls for a thread-local relocation"),
             ),
             BadFixup::WrongInstruction { instruction } => (
-                2040,
+                Some(Code::FIXUP_ON_OTHER_INSTRUCTION),
                 format!(
                     "relocation {name} to '{symbol}' ({target:08X}) doesn't suit the instruction it is on ({instruction:08X}), in section 0x{section:X} at offset 0x{offset:X}"
                 ),
@@ -118,7 +122,7 @@ impl BadFixup {
                 offset: low,
                 size,
             } => (
-                2048,
+                Some(Code::MISALIGNED_TARGET),
                 format!(
                     "relocation {name} to '{symbol}' ({target:08X}) can't be encoded in the instruction {instruction:08X} (RVA {rva:08X}), in section 0x{section:X} at offset 0x{offset:X}: the target's low bits are {low:X}, and it must be on a multiple of {size} bytes"
                 ),

@@ -5,189 +5,33 @@ use turbonop_global_alloc as _;
 
 use std::process::ExitCode;
 
-use turbonop_linker::resolve::LinkError;
-use turbonop_linker::{args, config, say};
-
-/// A message of the link itself (`LINK : ...`), as link.exe writes it.
-fn error(code: u32, warning: bool, message: String) -> String {
-    LinkError {
-        code,
-        message,
-        warning,
-        source: None,
-    }
-    .line()
-}
-
-/// What `/HELP` (or `/?`, or no arguments) prints.
-const USAGE: &str = "turbonop-link: a linker that takes link.exe's command line
-
-usage: turbonop-link [options] [files] [@commandfile]
-       turbonop-link /LIB [lib.exe's options and files]   (turbonop-lib.exe, beside turbonop-link)
-
-Options are link.exe's (/OUT, /DLL, /DEBUG, /ENTRY, /SUBSYSTEM, /DEF,
-/EXPORT, /MERGE, /SECTION, /OPT, /GUARD, ...); see docs/turbonop-link.md.
-";
-
-/// `/LIB` first, as link.exe takes it: the library manager, which is
-/// turbonop-lib (beside turbonop-link) with the rest of the command line.
-fn library_manager(rest: &[String]) -> i32 {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("turbonop-lib.exe")))
-        .filter(|p| p.is_file());
-    let Some(exe) = exe else {
-        say(&error(
-            0,
-            false,
-            "/LIB needs turbonop-lib.exe in turbonop-link's directory".to_owned(),
-        ));
-        return 1;
-    };
-    match std::process::Command::new(&exe).args(rest).status() {
-        Ok(s) if s.success() => 0,
-        Ok(s) => s.code().unwrap_or(1),
-        Err(e) => {
-            say(&error(
-                0,
-                false,
-                format!("can't run {}: {e}", exe.display()),
-            ));
-            1
-        }
-    }
-}
+use turbonop_linker::command::{self, Host};
+use turbonop_linker::say;
 
 /// The words of the command line, or the exit code once the one that isn't
 /// valid Unicode has been said.
 fn command_line() -> Result<Vec<String>, i32> {
     std::env::args_os()
         .skip(1)
-        .map(|a| a.into_string().map_err(|a| not_unicode("argument", &a)))
+        .map(|a| {
+            a.into_string().map_err(|a| {
+                let refused = command::not_unicode("argument", &a);
+                say(&refused.line());
+                refused.exit_code()
+            })
+        })
         .collect()
 }
 
-/// The environment variable `name`, if it is set.
-fn environment(name: &str) -> Result<Option<String>, i32> {
-    std::env::var_os(name)
-        .map(|v| {
-            v.into_string()
-                .map_err(|_| not_unicode("variable", name.as_ref()))
-        })
-        .transpose()
-}
-
-/// Says that the `kind` called `name` isn't valid Unicode: the exit code.
-fn not_unicode(kind: &str, name: &std::ffi::OsStr) -> i32 {
-    say(&error(
-        0,
-        false,
-        format!(
-            "the {kind} '{}' isn't valid Unicode",
-            name.to_string_lossy()
-        ),
-    ));
-    1
-}
-
-/// The link (or `/LIB`) of `argv`, and its exit code.
+/// The link (or `/LIB`) of `argv`, in this process: its exit code.
 fn run(argv: Vec<String>) -> i32 {
-    let option = |a: &str, name: &str| {
-        a.strip_prefix(['/', '-'])
-            .is_some_and(|o| o.eq_ignore_ascii_case(name))
-    };
-    if argv.first().is_some_and(|a| option(a, "lib")) {
-        return library_manager(&argv[1..]);
-    }
-    if argv.is_empty() || argv.iter().any(|a| option(a, "help") || option(a, "?")) {
-        turbonop_linker::say(USAGE);
-        return 0;
-    }
-    let (link, link_after) = match (environment("LINK"), environment("_LINK_")) {
-        (Ok(link), Ok(after)) => (link, after),
-        (Err(code), _) | (_, Err(code)) => return code,
-    };
-    let written = match args::command_words(argv, link.as_deref(), link_after.as_deref(), &|p| {
-        std::fs::read(p)
-    }) {
-        Ok(w) => w,
-        Err(e) => {
-            say(&error(0, false, e.to_string()));
-            return 1;
-        }
-    };
-    let words: Vec<args::Arg> = written.iter().map(|w| args::Arg::parse(w)).collect();
-    let mut diags = Vec::new();
-    let mut config = config::parse(&words, &mut diags);
-    config.words = written;
-    // (link.exe's own variable for `/LINKREPRO`, which the option outranks.)
-    if config.link_repro.is_none()
-        && let Some(dir) = std::env::var_os("LINK_REPRO").filter(|d| !d.is_empty())
-    {
-        config.link_repro = Some(dir.into());
-    }
-    turbonop_linker::start(&config);
-    // (The exit code of the first fatal one, as link.exe's: its number.)
-    let mut failed = None;
-    for d in &diags {
-        let Some(e) = d.message() else { continue };
-        say(&e.line());
-        let code = i32::try_from(e.code).unwrap_or(1);
-        if d.stops() {
-            return code;
-        }
-        if !e.warning {
-            // (Nobody's number: just a failure.)
-            failed.get_or_insert(code.max(1));
-        } else if config.treats_as_error(e.code) {
-            // (`/WX`: the link goes no further.)
-            let e = turbonop_linker::link::warning_as_error(
-                turbonop_linker::link::output_path(&config).as_deref(),
-            );
-            say(&e.line());
-            return code;
-        }
-    }
-    if let Some(code) = failed {
-        return code;
-    }
-    let time = config.time;
-    let outcome = turbonop_linker::link::link(config);
-    // (A repro case's lines, as link.exe writes them as it goes: before the
-    // link's messages.)
-    for line in &outcome.messages {
-        say(line);
-    }
-    // On the output, as link.exe writes them (`a.obj : error LNK2019: ...`).
-    for d in &outcome.diagnostics {
-        say(&d.line());
-    }
-    // (A failed link's repro case, `/ONFAILREPRO`'s: after them.)
-    for line in &outcome.messages_after {
-        say(line);
-    }
-    if time {
-        for (name, t) in &outcome.times {
-            turbonop_linker::tell(&format!(
-                "turbonop-link: {name}: {:.3} ms",
-                t.as_secs_f64() * 1000.0
-            ));
-        }
-    }
-    if let Some(code) = outcome.exit_code {
-        return code;
-    }
-    if outcome.written {
-        return 0;
-    }
-    // A failed link's exit code is its fatal error's number, as link.exe's
-    // is (1120, 1169, 1181...).
-    outcome
-        .diagnostics
-        .iter()
-        .rev()
-        .find(|d| d.is_fatal())
-        .map_or(1, |d| i32::try_from(d.code).unwrap_or(1))
+    command::run(
+        argv,
+        &mut Host {
+            variable: &|name| std::env::var_os(name),
+            say: &mut say,
+        },
+    )
 }
 
 /// The first argument of the process that does the link (see [`main`]).

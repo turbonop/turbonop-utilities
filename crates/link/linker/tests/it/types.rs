@@ -166,7 +166,7 @@ fn a_type_server_is_the_one_the_object_was_compiled_with() {
                 d.source.as_deref() == Some("x.obj")
                     && d.message.contains("debug information is left out")
             })
-            .map(|d| d.code)
+            .map(turbonop_linker::diagnostic::Diagnostic::number)
             .collect();
         let data = std::fs::read(&pdb).unwrap();
         let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
@@ -214,7 +214,7 @@ fn a_type_server_is_the_one_the_object_was_compiled_with() {
         .diagnostics
         .into_iter()
         .filter(|d| d.message.contains("debug information is left out"))
-        .map(|d| (d.code, d.source))
+        .map(|d| (d.number(), d.source))
         .collect();
     assert_eq!(about, [(4203, Some("b.obj".to_owned()))]);
     // (Where the test data's object was compiled, there is none.)
@@ -259,7 +259,7 @@ fn a_precompiled_headers_object_is_needed() {
     let errors: Vec<String> = outcome
         .diagnostics
         .iter()
-        .map(turbonop_linker::resolve::LinkError::line)
+        .map(turbonop_linker::diagnostic::Diagnostic::line)
         .collect();
     assert_eq!(
         errors[0],
@@ -319,7 +319,7 @@ fn a_precompiled_headers_object_is_needed() {
         let said: Vec<String> = outcome
             .diagnostics
             .iter()
-            .map(turbonop_linker::resolve::LinkError::line)
+            .map(turbonop_linker::diagnostic::Diagnostic::line)
             .collect();
         assert_eq!(
             said,
@@ -409,7 +409,7 @@ fn precompiled_headers_of_one_signature_are_told_apart() {
         let outcome = link_outcome(&dir, &words);
         assert!(outcome.written);
         (outcome.diagnostics.iter())
-            .map(|d| (d.code, d.source.clone()))
+            .map(|d| (d.number(), d.source.clone()))
             .collect()
     };
     // (With the other's records, `b.obj` would have too few.)

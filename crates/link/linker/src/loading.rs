@@ -3,44 +3,44 @@
 //! rules out (LNK1295), which has no effect beside another (LNK4075), which
 //! the machine can't have (LNK1246).
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::Path;
 
 use crate::config::{Config, Subsystem};
-use crate::resolve::LinkError;
 
 /// What link.exe says of `c`'s options for the image at `out`, the last of it
 /// fatal if two can't be combined. An option that has no effect is taken back.
-pub(crate) fn check(c: &mut Config, out: &Path) -> Vec<LinkError> {
+pub(crate) fn check(c: &mut Config, out: &Path) -> Vec<Diagnostic> {
     if let Some(e) = refused_by_machine(c) {
         return vec![e];
     }
     if let Some(kind) = &c.managed_image {
-        return vec![LinkError::error(
-            1309,
+        return vec![Diagnostic::error(
+            Code::NOT_MANAGED,
             format!(
                 "/CLRIMAGETYPE:{kind} is for managed code alone, and the objects here are native"
             ),
         )];
     }
     if c.driver.is_some_and(|d| d.wdm) && c.subsystem.is_some_and(|s| s != Subsystem::Native) {
-        return vec![LinkError::error(
-            1220,
-            "/DRIVER:WDM makes a native image: give /SUBSYSTEM:NATIVE".to_owned(),
+        return vec![Diagnostic::error(
+            Code::NEEDS_OTHER_OPTION,
+            "/DRIVER:WDM makes a native image: give /SUBSYSTEM:NATIVE",
         )];
     }
     if let Some((option, other)) = refused_together(c) {
-        return vec![LinkError {
-            source: Some(out.display().to_string()),
-            ..LinkError::error(
-                1295,
+        return vec![
+            Diagnostic::error(
+                Code::OPTIONS_CONFLICT,
                 format!("'{option}' can't be combined with '{other}'; remove '{option}'"),
             )
-        }];
+            .about_as_given(&out.display().to_string()),
+        ];
     }
     let mut said = Vec::new();
     let mut no_effect = |option: &str, other: &str| {
-        said.push(LinkError::warning(
-            4075,
+        said.push(Diagnostic::warning(
+            Code::OPTION_WITHOUT_EFFECT,
             format!("'{option}' has no effect together with '{other}'"),
         ));
     };
@@ -61,11 +61,11 @@ pub(crate) fn check(c: &mut Config, out: &Path) -> Vec<LinkError> {
 
 /// LNK1294, if the image exports anything but firmware or the boot loader
 /// loads it.
-pub(crate) fn refused_exports(c: &Config) -> Option<LinkError> {
+pub(crate) fn refused_exports(c: &Config) -> Option<Diagnostic> {
     let subsystem = c.subsystem.filter(|s| s.is_before_windows())?;
     (!c.exports.is_empty()).then(|| {
-        LinkError::error(
-            1294,
+        Diagnostic::error(
+            Code::SUBSYSTEM_CANNOT_EXPORT,
             format!(
                 "an image of /SUBSYSTEM:{} can't export anything",
                 subsystem.name()
@@ -75,7 +75,7 @@ pub(crate) fn refused_exports(c: &Config) -> Option<LinkError> {
 }
 
 /// An option the machine rules out, of those link.exe refuses only now.
-fn refused_by_machine(c: &Config) -> Option<LinkError> {
+fn refused_by_machine(c: &Config) -> Option<Diagnostic> {
     let machine = c.target_machine();
     let refused = if machine.is_x86() && c.high_entropy_va.is_some() {
         "/HIGHENTROPYVA"
@@ -184,7 +184,7 @@ mod tests {
         let mut c = crate::config::parse(&args, &mut Vec::new());
         c.machine = Some(machine);
         let said = check(&mut c, Path::new("a.exe"));
-        let said = said.into_iter().map(|e| (e.code, e.message)).collect();
+        let said = said.into_iter().map(|e| (e.number(), e.message)).collect();
         (c, said)
     }
 
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn only_windows_images_export() {
-        let refused = |line| refused_exports(&checked(Machine::X64, line).0).map(|e| e.code);
+        let refused = |line| refused_exports(&checked(Machine::X64, line).0).map(|e| e.number());
         assert_eq!(refused("/SUBSYSTEM:EFI_ROM /EXPORT:f"), Some(1294));
         assert_eq!(refused("/SUBSYSTEM:BOOT_APPLICATION /EXPORT:f"), Some(1294));
         assert_eq!(refused("/SUBSYSTEM:EFI_ROM"), None);

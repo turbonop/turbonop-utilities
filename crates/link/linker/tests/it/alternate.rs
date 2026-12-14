@@ -68,7 +68,7 @@ fn alternate_targets_load_in_the_order_of_the_names_they_stand_for() {
         let mut errors = Vec::new();
         let resolved =
             resolve::resolve(config, &mut errors).unwrap_or_else(|| panic!("{errors:?}"));
-        assert!(errors.iter().all(|e| e.warning), "{errors:?}");
+        assert!(errors.iter().all(|e| !e.is_error()), "{errors:?}");
         let loaded: Vec<&str> = resolved
             .files
             .iter()

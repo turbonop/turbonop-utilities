@@ -76,7 +76,7 @@ struct Entry {
 /// its directories), else the object's name without its directories.
 pub(crate) fn origin(name: &str, library: bool) -> String {
     let base = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned();
-    if library && let Some((lib, member)) = crate::resolve::library_and_member(name) {
+    if library && let Some((lib, member)) = crate::diagnostic::library_and_member(name) {
         let lib = std::path::Path::new(lib)
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());

@@ -2,7 +2,7 @@
 //! first once that is written ([`turbonop_pdb_write::strip`]).
 
 use crate::config::{Config, StrippedPdb};
-use crate::resolve::LinkError;
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::{Path, PathBuf};
 
 /// Where the stripped PDB goes, if there is to be one: where the option
@@ -24,14 +24,14 @@ fn path(config: &Config, pdb: &Path) -> Option<PathBuf> {
 
 /// Writes the stripped PDB of `pdb` (written already), if the command line
 /// asks for one: its path, if so.
-pub fn write(config: &Config, pdb: &Path) -> Result<Option<PathBuf>, LinkError> {
+pub fn write(config: &Config, pdb: &Path) -> Result<Option<PathBuf>, Diagnostic> {
     let Some(stripped) = path(config, pdb) else {
         return Ok(None);
     };
     if is_same_file(pdb, &stripped) {
-        return Err(LinkError::error(
-            1212,
-            "can't open the PDB: another program has it open".to_owned(),
+        return Err(Diagnostic::error(
+            Code::PDB_IN_USE,
+            "can't open the PDB: another program has it open",
         )
         .about_as_given(&crate::pdb::full_path(&pdb.to_string_lossy())));
     }

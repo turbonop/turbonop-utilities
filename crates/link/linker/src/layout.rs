@@ -4161,7 +4161,7 @@ pub fn tail_merge_name(dll: &[u8]) -> Vec<u8> {
 fn module_file_name(file: &crate::resolve::File) -> Vec<u16> {
     let name = file.name.as_str();
     let path = match file.library {
-        Some(_) => crate::resolve::member_name(name).unwrap_or(name),
+        Some(_) => crate::diagnostic::member_name(name).unwrap_or(name),
         None => name,
     };
     let base = path.rsplit(['\\', '/', ':']).next().unwrap_or(path);

@@ -18,13 +18,14 @@
 //! Still a first version: the back end's code-generation switches are
 //! `-GA` or `-GD`, and `-ThrowingNew`; no incremental LTCG, no PGO.
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::{Path, PathBuf};
 
 use turbonop_hash::{Map, Set};
 
 use crate::c2::{Backend, IlObject, Lists};
 use crate::config::Config;
-use crate::resolve::{Def, FileKind, GeneratedCode, LinkError, Ltcg, LtcgView, NONE};
+use crate::resolve::{Def, FileKind, GeneratedCode, Ltcg, LtcgView, NONE};
 
 /// Where the back end is: `/TURBONOP:c2=<path>`, else `c2.dll` beside the
 /// `link.exe` (or `cl.exe`) found on `PATH`.
@@ -124,8 +125,8 @@ impl Ltcg for Host {
         Ok(bytes)
     }
 
-    fn generate(&mut self, link: &LtcgView<'_>) -> Result<GeneratedCode, Vec<LinkError>> {
-        let err = |m: String| vec![LinkError::error(1257, m)];
+    fn generate(&mut self, link: &LtcgView<'_>) -> Result<GeneratedCode, Vec<Diagnostic>> {
+        let err = |m: String| vec![Diagnostic::error(Code::CODE_GENERATION_FAILED, m)];
         let (roots, imports, dead) = lists(&self.opened, link);
         let backend = self
             .backend

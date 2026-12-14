@@ -12,10 +12,10 @@
 //! after that exports by a directive is too late: it isn't exported.
 
 use super::{
-    COMMAND_LINE, Def, LinkError, Linker, NONE, entry_symbol, member_name, shown_symbol,
-    undecorated,
+    COMMAND_LINE, Def, Linker, NONE, entry_symbol, member_name, shown_symbol, undecorated,
 };
 use crate::config::{Entry, Export};
+use crate::diagnostic::{Code, Diagnostic};
 use turbonop_hash::Map;
 
 /// The exports, as the search for what they name goes.
@@ -292,14 +292,17 @@ fn shown_path(path: &str) -> String {
 
 /// link.exe's warnings about a name given without its decoration that more
 /// than one symbol has.
-pub(super) fn ambiguous(name: &str, found: &[Candidate]) -> Vec<LinkError> {
-    let mut warnings = vec![LinkError::warning(
-        4022,
+pub(super) fn ambiguous(name: &str, found: &[Candidate]) -> Vec<Diagnostic> {
+    let mut warnings = vec![Diagnostic::warning(
+        Code::SEVERAL_SYMBOLS_MATCH,
         format!("more than one symbol could be '{name}'"),
     )];
     warnings.extend(found.iter().map(|c| {
         let symbol = shown_symbol(&String::from_utf8_lossy(c.symbol));
-        LinkError::warning(4002, format!("{symbol} defined in {}", c.defined_in))
+        Diagnostic::warning(
+            Code::DEFINED_IN,
+            format!("{symbol} defined in {}", c.defined_in),
+        )
     }));
     warnings
 }

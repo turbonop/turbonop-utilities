@@ -2,7 +2,7 @@
 //! checked against the machine as link.exe checks them.
 
 use crate::config::{Config, Machine};
-use crate::resolve::LinkError;
+use crate::diagnostic::{Code, Diagnostic};
 
 /// A base address is on a 64 KB boundary (the system's allocation
 /// granularity).
@@ -16,7 +16,7 @@ const X86_LARGE_ADDRESSES: u64 = 3 << 30;
 /// The first option the machine rules out (LNK1246), of those link.exe
 /// refuses as soon as it knows the machine: before an input after that
 /// one that can't be opened, and without resolving anything.
-pub(crate) fn refused_option(c: &Config) -> Option<LinkError> {
+pub(crate) fn refused_option(c: &Config) -> Option<Diagnostic> {
     let machine = c.target_machine();
     if c.safe_seh == Some(true) && !machine.is_x86() {
         return Some(not_for_machine("/SAFESEH", machine));
@@ -34,23 +34,23 @@ pub(crate) fn refused_option(c: &Config) -> Option<LinkError> {
     }
 }
 
-pub(crate) fn not_for_machine(option: &str, machine: Machine) -> LinkError {
+pub(crate) fn not_for_machine(option: &str, machine: Machine) -> Diagnostic {
     let machine = crate::config::machine_name(machine.coff());
-    LinkError::error(
-        1246,
+    Diagnostic::error(
+        Code::OPTION_NOT_FOR_MACHINE,
         format!("'{option}' can't be used with {machine}; remove '{option}'"),
     )
 }
 
 /// The image's base, once the link is resolved: link.exe's messages about
 /// it, the last of them fatal if it can't be the base.
-pub(crate) fn check(c: &Config) -> Vec<LinkError> {
+pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
     let machine = c.target_machine();
     let mut said = Vec::new();
     let base = crate::write::image_base(c);
     if machine.is_arm64() && base < FOUR_GB {
-        said.push(LinkError::error(
-            1355,
+        said.push(Diagnostic::error(
+            Code::IMAGE_BASE_TOO_LOW,
             format!(
                 "the base address 0x{base:X} is too low: an ARM64 image's must be at least 4 GB"
             ),
@@ -59,8 +59,7 @@ pub(crate) fn check(c: &Config) -> Vec<LinkError> {
     }
     let small_x64 = machine == Machine::X64 && c.large_address_aware == Some(false);
     if machine == Machine::X64 && !small_x64 && base < FOUR_GB {
-        said.push(LinkError::warning(
-            4281,
+        said.push(Diagnostic::warning(Code::LOW_IMAGE_BASE,
             format!(
                 "the base address 0x{base:X} is below 4 GB, which leaves an x64 image little room for address randomization"
             ),
@@ -70,8 +69,8 @@ pub(crate) fn check(c: &Config) -> Vec<LinkError> {
         || small_x64 && base >= TWO_GB
         || machine.is_x86() && base >= FOUR_GB
     {
-        said.push(LinkError::error(
-            1224,
+        said.push(Diagnostic::error(
+            Code::BAD_IMAGE_BASE,
             format!("not a usable image base: 0x{base:X}"),
         ));
     }
@@ -81,7 +80,7 @@ pub(crate) fn check(c: &Config) -> Vec<LinkError> {
 /// LNK1249, if an image of `size` bytes doesn't fit at its base: an x86
 /// image below 2 GB (3 GB if it is large address aware), an x64 image that
 /// isn't below 2 GB, another in 64 bits.
-pub(crate) fn check_extent(c: &Config, size: u32) -> Option<LinkError> {
+pub(crate) fn check_extent(c: &Config, size: u32) -> Option<Diagnostic> {
     let machine = c.target_machine();
     let large = c.large_address_aware.unwrap_or(!machine.is_x86());
     let end = match (machine.is_x86(), large) {
@@ -94,8 +93,8 @@ pub(crate) fn check_extent(c: &Config, size: u32) -> Option<LinkError> {
         .checked_add(u64::from(size))
         .is_some_and(|last| last <= end);
     (!fits).then(|| {
-        LinkError::error(
-            1249,
+        Diagnostic::error(
+            Code::IMAGE_PAST_ADDRESS_SPACE,
             format!(
                 "the image doesn't fit in the address space from base {base:X} with size 0x{size:X}"
             ),
@@ -116,7 +115,7 @@ mod tests {
     fn codes(machine: Machine, base: u64, large: Option<bool>) -> Vec<u32> {
         check(&config(machine, base, large))
             .iter()
-            .map(|e| e.code)
+            .map(Diagnostic::number)
             .collect()
     }
 

@@ -5,6 +5,7 @@ use turbonop_coff::raw::{BigObjHeader, FileHeader, SectionHeader};
 use turbonop_core::{U32Le, read_at};
 
 use super::BadObject;
+use crate::diagnostic::Code;
 
 /// Refuses an object whose headers or symbols aren't all in the file, as
 /// link.exe 14.52 refuses it.
@@ -70,7 +71,7 @@ impl Symbols {
         let end = strings + u64::from(size);
         if end > data.len() as u64 {
             return Err(BadObject {
-                code: 1106,
+                code: Code::DAMAGED_FILE,
                 message: format!(
                     "the file is damaged: its symbol table would start past the end, at 0x{end:X}"
                 ),
@@ -98,7 +99,7 @@ mod tests {
     /// link.exe 14.52's error for each.
     #[test]
     fn damaged_objects_are_refused_as_link_exe_refuses_them() {
-        let said = |data: &[u8]| check(data).err().map(|e| (e.code, e.message));
+        let said = |data: &[u8]| check(data).err().map(|e| (e.code.number(), e.message));
         let some = |code, message: &str| Some((code, message.to_owned()));
         assert_eq!(
             said(&[]),

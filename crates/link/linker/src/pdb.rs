@@ -5,6 +5,7 @@
 //! module built on its own core; the types are merged on every core
 //! (`turbonop_pdb_write::merge`).
 
+use crate::diagnostic::{Code, Diagnostic};
 use crate::ilk::{Ilk, kind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::{Object, Selection, SymbolKind, scn};
 use crate::pdb_units::{Unit, Units};
-use crate::resolve::{Def, FileKind, IdataPiece, LinkError, Resolved};
+use crate::resolve::{Def, FileKind, IdataPiece, Resolved};
 use crate::write::{Image, Patch, PatchList};
 use std::borrow::Cow;
 
@@ -35,9 +36,9 @@ pub fn pdb_path(r: &Resolved, out: &Path) -> PathBuf {
 }
 
 /// link.exe's LNK1201, about the PDB (or stripped PDB) at `path`.
-pub(crate) fn cannot_write(path: &Path) -> crate::resolve::LinkError {
-    crate::resolve::LinkError::error(
-        1201,
+pub(crate) fn cannot_write(path: &Path) -> crate::diagnostic::Diagnostic {
+    crate::diagnostic::Diagnostic::error(
+        Code::CANNOT_WRITE_PDB,
         format!(
             "can't write the PDB '{}': is the disk full, the path wrong, or the file protected?",
             full_path(&path.to_string_lossy())
@@ -111,9 +112,9 @@ fn unknown_types(unit: &Unit<'_>) -> bool {
 }
 
 /// LNK4209, about object `name`.
-fn damaged_debug_info(name: &str) -> LinkError {
+fn damaged_debug_info(name: &str) -> Diagnostic {
     let message = "debug information is damaged, and left out from there on";
-    LinkError::warning(4209, message.to_owned()).about(name)
+    Diagnostic::warning(Code::DAMAGED_DEBUG_INFORMATION, message.to_owned()).about(name)
 }
 
 /// Section `s` of an object: its bytes, its patches added to a list.
@@ -255,10 +256,10 @@ impl Iterator for Subsections<'_> {
 const MOST_MODULES: usize = 0xFFFF - 32;
 
 /// LNK1318, if `count` modules are more than a PDB can have.
-fn too_many_modules(count: usize) -> Option<LinkError> {
+fn too_many_modules(count: usize) -> Option<Diagnostic> {
     (count > MOST_MODULES).then(|| {
-        LinkError::error(
-            1318,
+        Diagnostic::error(
+            Code::TOO_MANY_MODULES,
             format!("too many objects for a PDB: {count} modules, of {MOST_MODULES} at most"),
         )
     })
@@ -611,7 +612,7 @@ fn read_server(
     member: bool,
     lookup: &crate::repro::ServerLookup<'_>,
     unusable: &UnusableServers,
-) -> Result<Server, LinkError> {
+) -> Result<Server, Diagnostic> {
     let known = || {
         unusable
             .lock()
@@ -626,7 +627,7 @@ fn read_server(
             problem = None;
             continue;
         }
-        let mismatched = Some((4204, "has no types for"));
+        let mismatched = Some((Code::PDB_WITHOUT_TYPES, "has no types for"));
         // (Not read again for each of the objects that name it.)
         match known().get(&last) {
             Some(Some(guid)) if *guid == server.guid => {}
@@ -635,7 +636,7 @@ fn read_server(
                 continue;
             }
             Some(None) => {
-                problem = Some((4203, ""));
+                problem = Some((Code::CANNOT_READ_PDB, ""));
                 continue;
             }
             None => {}
@@ -656,15 +657,15 @@ fn read_server(
                 });
             }
             Ok(_) => problem = mismatched,
-            Err(_) => problem = Some((4203, "")),
+            Err(_) => problem = Some((Code::CANNOT_READ_PDB, "")),
         }
     }
     let shown = full_path(&last.to_string_lossy());
     Err(match problem {
         None => {
-            let object = crate::resolve::shown_name(object_path);
+            let object = crate::diagnostic::shown_name(object_path);
             no_debug_info(
-                4099,
+                Code::PDB_NOT_FOUND,
                 &format!(
                     "PDB '{}' isn't next to '{object}', nor at '{shown}'",
                     file_name(&name)
@@ -672,9 +673,11 @@ fn read_server(
                 object_path,
             )
         }
-        Some((4203, _)) => {
-            no_debug_info(4203, &format!("can't read the PDB '{shown}'"), object_path)
-        }
+        Some((Code::CANNOT_READ_PDB, _)) => no_debug_info(
+            Code::CANNOT_READ_PDB,
+            &format!("can't read the PDB '{shown}'"),
+            object_path,
+        ),
         Some((code, what)) => no_debug_info(
             code,
             &format!("'{shown}' {what} the object that uses it"),
@@ -685,8 +688,9 @@ fn read_server(
 
 /// link.exe's warning about an object whose types can't be had (`why`): it
 /// is linked as if it had no debug information ([`Types::Lost`]).
-fn no_debug_info(code: u32, why: &str, object_path: &str) -> LinkError {
-    LinkError::warning(code, format!("{why}; its debug information is left out")).about(object_path)
+fn no_debug_info(code: Code, why: &str, object_path: &str) -> Diagnostic {
+    Diagnostic::warning(code, format!("{why}; its debug information is left out"))
+        .about(object_path)
 }
 
 /// A type server's (`src`'s) kept hashes (`kept`), if it still begins with
@@ -1440,7 +1444,7 @@ fn section_record(n: u16, sec: &crate::layout::OutputSection) -> Vec<u8> {
 pub struct TypeWork {
     types: Vec<Types>,
     prepared: merge::Prepared<'static, 'static>,
-    warnings: Vec<LinkError>,
+    warnings: Vec<Diagnostic>,
     /// The last link's PDB (the incremental layout's), if this link updates
     /// it in place (its types a known source).
     last: Option<turbonop_mmap::Mmap>,
@@ -1698,8 +1702,8 @@ pub fn types_of(
             .filter_map(|(&k, m)| m.as_ref().map(|m| (k, m.0.as_slice())))
             .collect();
         if let Err(e) = crate::incremental::save_pch_hashes(side, &entries) {
-            warnings.push(LinkError::warning(
-                4099,
+            warnings.push(Diagnostic::warning(
+                Code::PDB_NOT_FOUND,
                 format!("the precompiled headers' hashes: {e}"),
             ));
         }
@@ -1779,7 +1783,7 @@ pub fn types_of(
     let unusable = UnusableServers::default();
     #[allow(clippy::type_complexity)]
     let read_all: Vec<(
-        Result<(PathBuf, u32, SourceOrPrehashed<'static>), LinkError>,
+        Result<(PathBuf, u32, SourceOrPrehashed<'static>), Diagnostic>,
         Option<(String, crate::incremental::ServerHashes)>,
     )> = turbonop_par::map_balanced(&first_named, 1, |(server, f)| {
         let unit = &all[*f];
@@ -1834,7 +1838,10 @@ pub fn types_of(
                     ),
                     None => {
                         let why = format!("can't read the PDB '{key}'");
-                        (Err(no_debug_info(4203, &why, unit.name())), None)
+                        (
+                            Err(no_debug_info(Code::CANNOT_READ_PDB, &why, unit.name())),
+                            None,
+                        )
                     }
                 }
             }
@@ -1846,7 +1853,7 @@ pub fn types_of(
     #[allow(clippy::type_complexity)]
     let mut read: turbonop_hash::Map<
         ServerKey,
-        Result<(PathBuf, u32, SourceOrPrehashed<'static>), LinkError>,
+        Result<(PathBuf, u32, SourceOrPrehashed<'static>), Diagnostic>,
     > = turbonop_hash::Map::default();
     for ((src, kept), (server, _)) in read_all.into_iter().zip(&first_named) {
         if let Some(k) = kept {
@@ -1912,7 +1919,7 @@ pub fn types_of(
                         "'{}' has other types than the object that uses it",
                         full_path(&path.to_string_lossy())
                     );
-                    warnings.push(no_debug_info(4205, &why, unit.name()));
+                    warnings.push(no_debug_info(Code::PDB_WITH_OTHER_TYPES, &why, unit.name()));
                     types.push(Types::Lost);
                 } else {
                     types.push(Types::Server(*place));
@@ -1971,7 +1978,11 @@ pub fn types_of(
                             "its precompiled header's types can't be found: '{}' isn't in the link, or has changed",
                             String::from_utf8_lossy(name)
                         );
-                        warnings.push(no_debug_info(4206, &why, unit.name()));
+                        warnings.push(no_debug_info(
+                            Code::PRECOMPILED_TYPES_NOT_FOUND,
+                            &why,
+                            unit.name(),
+                        ));
                         types.push(Types::Lost);
                     }
                 }
@@ -2307,7 +2318,7 @@ fn has_x86(r: &Resolved) -> bool {
 /// A file's module's name and object name, as its PDB names them: a
 /// library member's, the member and the library; an object's, its path.
 pub(crate) fn module_key(name: &str) -> (Vec<u8>, Vec<u8>) {
-    match crate::resolve::library_and_member(name) {
+    match crate::diagnostic::library_and_member(name) {
         Some((library, member)) => (member.as_bytes().to_vec(), full_path(library).into_bytes()),
         None => {
             let abs = full_path(name).into_bytes();
@@ -2326,7 +2337,7 @@ pub struct BuiltPdb {
     /// into it ([`turbonop_pdb_write::Written::write_rest`]), then it
     /// finished.
     pub file: Option<Arc<crate::output::GrowingWriter>>,
-    pub warnings: Vec<LinkError>,
+    pub warnings: Vec<Diagnostic>,
     /// The type and id records' hashes (the incremental layout's).
     pub hashes: [Vec<u128>; 2],
     /// Each module's globals, by its key (name, NUL, object name): the
@@ -2464,7 +2475,7 @@ fn image_publics(
     r: &Resolved,
     l: &Layout,
     image: &Image<'_>,
-    warnings: &mut Vec<LinkError>,
+    warnings: &mut Vec<Diagnostic>,
 ) -> Option<Vec<Public>> {
     // 7. Publics: every external definition in the image, the thunks,
     // and the import address table's entries.
@@ -2673,17 +2684,17 @@ fn image_publics(
     for (f, name) in long_names {
         let shown = format!("{}...", String::from_utf8_lossy(&name[..LONG_NAME_SHOWN]));
         let length = name.len();
-        let about = |e: LinkError| match r.files.get(f) {
+        let about = |e: Diagnostic| match r.files.get(f) {
             Some(file) => e.about(&file.name),
             None => e,
         };
-        warnings.push(about(LinkError::warning(
-            4318,
+        warnings.push(about(Diagnostic::warning(
+            Code::LONG_NAME,
             format!("'{shown}' is a name of {length} bytes: some debuggers can't read it"),
         )));
         if length > turbonop_pdb_write::gsi::LONGEST_NAME {
-            warnings.push(about(LinkError::error(
-                4319,
+            warnings.push(about(Diagnostic::error(
+                Code::NAME_TOO_LONG,
                 format!("'{shown}' is a name of {length} bytes: too long for a PDB"),
             )));
             return None;
@@ -2703,10 +2714,10 @@ pub fn build(
     work: TypeWork,
     read_ahead: Option<(crate::incremental::PdbKey, crate::incremental::GsiState)>,
     ilk: Option<&Arc<Ilk>>,
-) -> Result<BuiltPdb, Vec<LinkError>> {
+) -> Result<BuiltPdb, Vec<Diagnostic>> {
     let not_made = |e: String| {
         let message = format!("program database '{}': {e}", pdb_path.display());
-        vec![LinkError::error(1201, message)]
+        vec![Diagnostic::error(Code::CANNOT_WRITE_PDB, message)]
     };
     let TypeWork {
         types,
@@ -3057,7 +3068,10 @@ pub fn build(
     };
     for (i, m) in merged.maps.iter().enumerate() {
         if let Some(e) = &m.error {
-            let warning = LinkError::warning(4099, format!("{e}; its types are not in the PDB"));
+            let warning = Diagnostic::warning(
+                Code::PDB_NOT_FOUND,
+                format!("{e}; its types are not in the PDB"),
+            );
             // (A type server's: by the first object that uses it.)
             let object = types
                 .iter()
@@ -3310,7 +3324,10 @@ pub fn build(
             }
             if !b.copied && b.stream.is_malformed() {
                 let message = "debug information makes no sense: a function's or block's symbols don't begin and end in turn, or one is too long";
-                warnings.push(LinkError::error(1103, message.to_owned()).about(units[f].name()));
+                warnings.push(
+                    Diagnostic::error(Code::BAD_DEBUG_INFORMATION, message.to_owned())
+                        .about(units[f].name()),
+                );
                 return Err(warnings);
             }
             finish_module(
@@ -3428,7 +3445,7 @@ pub fn build(
             .collect()
     };
     for k in unknown {
-        warnings.push(LinkError::warning(4099, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
+        warnings.push(Diagnostic::warning(Code::PDB_NOT_FOUND, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
     }
 
     lap("  names: modules' files");
@@ -3558,7 +3575,7 @@ pub fn build(
     let compile3 = |link: &mut ModuleStream| compile3(link, cpu);
     let library_path = |f: &u32| {
         let n = &r.files[*f as usize].name;
-        let library = crate::resolve::library_and_member(n).map_or(n.as_str(), |(l, _)| l);
+        let library = crate::diagnostic::library_and_member(n).map_or(n.as_str(), |(l, _)| l);
         full_path(library).into_bytes()
     };
     let mut import_modules = Vec::with_capacity(made + import_groups.len());
@@ -4840,8 +4857,8 @@ pub fn build_patch(
             last_key.guid,
             &entries,
         ) {
-            warnings.push(LinkError::warning(
-                4099,
+            warnings.push(Diagnostic::warning(
+                Code::PDB_NOT_FOUND,
                 format!("the precompiled headers' indices: {e}"),
             ));
         }
@@ -5090,7 +5107,7 @@ pub fn build_patch(
         fresh.insert(i, (info, Some(s.finish()), Vec::new()));
     }
     for k in unknown {
-        warnings.push(LinkError::warning(4099, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
+        warnings.push(Diagnostic::warning(Code::PDB_NOT_FOUND, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
     }
     // (The last PDB's file info kept whole, if the changed modules name
     // the files they did: the others' lists aren't read.)
@@ -5693,6 +5710,6 @@ mod tests {
     fn modules_number_at_most_what_a_pdb_holds() {
         assert!(too_many_modules(MOST_MODULES).is_none());
         let e = too_many_modules(MOST_MODULES + 1).unwrap();
-        assert!(e.code == 1318 && e.is_fatal());
+        assert!(e.number() == 1318 && e.is_fatal());
     }
 }

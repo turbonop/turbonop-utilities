@@ -44,7 +44,7 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 
 | | Proposal | Heat | Risk | Size | Needs |
 |---|---|---|---|---|---|
-| A1 | One diagnostic type, at the bottom | cold | low | M | |
+| A1 | One diagnostic type, at the bottom (**done 2026-12-14** but for the audit of panics) | cold | low | M | |
 | A2 | Untie the modules | cold | low | M | A1 |
 | A3 | Make modules private, remove what is then dead | none | low | S | A2 |
 | A4 | State each rule once | mixed | medium | L | A2 |
@@ -61,7 +61,13 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 
 ### A1. One diagnostic type
 
-There are three models today: `config::Diagnostic` (seven variants, turned
+**Done (2026-12-14):** `diagnostic.rs` has the one type, its severities, and a
+name for each number; `command.rs` has the command line from its words to the
+exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. Left: the
+`Result<_, String>` of the relink (A9) and of the back end (A14), and the panics
+on damaged input. As it was:
+
+There were three models: `config::Diagnostic` (seven variants, turned
 into text by hand in two places), `resolve::LinkError`, and
 `Result<_, String>` (63 places). A string can't say whether a patch was
 declined, a PDB is damaged, or a disk is full, and callers have to guess.

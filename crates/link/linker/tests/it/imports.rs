@@ -1,6 +1,7 @@
 //! Imports, delay-loaded or not.
 
 use std::path::Path;
+use turbonop_linker::diagnostic::Code;
 use turbonop_linker::{args, config};
 
 use crate::common::{
@@ -1037,8 +1038,8 @@ fn native_and_shared_imports_are_said() {
         assert!(config::parse(&words, &mut diags).delay_load.is_empty());
         assert_eq!(
             diags,
-            [config::Diagnostic::Warning(
-                4075,
+            [config::OptionProblem::warning(
+                Code::OPTION_WITHOUT_EFFECT,
                 format!("'/DELAYLOAD' has no effect together with '{reason}'")
             )]
         );

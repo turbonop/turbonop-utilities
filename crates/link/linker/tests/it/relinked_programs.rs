@@ -541,8 +541,8 @@ fn link_in_a_process_of_its_own() {
         config.turbonop.patch = Some(false);
     }
     let outcome = link::link(config);
-    for d in outcome.diagnostics.iter().filter(|d| !d.warning) {
-        println!("error LNK{}: {}", d.code, d.message);
+    for d in outcome.diagnostics.iter().filter(|d| d.is_error()) {
+        println!("error LNK{}: {}", d.number(), d.message);
     }
     println!("linked");
 }

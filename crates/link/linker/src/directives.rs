@@ -3,7 +3,8 @@
 //! otherwise (as link.exe 14.52 has it).
 
 use crate::args::Arg;
-use crate::config::{Config, Diagnostic, Entry, apply};
+use crate::config::{Config, Entry, OptionProblem, apply};
+use crate::diagnostic::Code;
 use crate::exports::ExportNames;
 use std::path::{Path, PathBuf};
 
@@ -78,13 +79,13 @@ impl Directives {
     ///   read, LNK4197 if it says otherwise
     ///   ([`crate::exports::directive_differs`]), in `export_messages` in
     ///   order with the exports' other messages.
-    pub fn apply(&mut self, c: &mut Config, args: &[Arg], diags: &mut Vec<Diagnostic>) {
+    pub fn apply(&mut self, c: &mut Config, args: &[Arg], diags: &mut Vec<OptionProblem>) {
         for a in args {
             match a {
                 Arg::Option { name, value, .. } if ALLOWED.contains(&name.as_ref()) => {
                     self.apply_one(c, name, value.as_deref(), a, diags);
                 }
-                other => diags.push(Diagnostic::Bad(format!(
+                other => diags.push(OptionProblem::Bad(format!(
                     "skipped a directive this linker doesn't know: '{other}'"
                 ))),
             }
@@ -97,7 +98,7 @@ impl Directives {
         name: &str,
         value: Option<&str>,
         arg: &Arg,
-        diags: &mut Vec<Diagnostic>,
+        diags: &mut Vec<OptionProblem>,
     ) {
         match name {
             "entry" => apply_entry(c, value, arg, diags),
@@ -124,8 +125,8 @@ impl Directives {
                 if !std::mem::replace(&mut self.edit_and_continue, true)
                     && let Some(reason) = no_edit_and_continue(c)
                 {
-                    diags.push(Diagnostic::Warning(
-                        4075,
+                    diags.push(OptionProblem::warning(
+                        Code::OPTION_WITHOUT_EFFECT,
                         format!("'/EDITANDCONTINUE' has no effect together with '{reason}'"),
                     ));
                 }
@@ -156,17 +157,18 @@ impl Directives {
         let later = c.exports.pop().unwrap_or_else(|| unreachable!());
         let given = first < c.def_exports + c.option_exports;
         if crate::exports::directive_differs(&c.exports[first], &later, given) {
-            c.export_messages.push(crate::resolve::LinkError::warning(
-                4197,
-                crate::exports::repeated_message(&later.name),
-            ));
+            c.export_messages
+                .push(crate::diagnostic::Diagnostic::warning(
+                    Code::EXPORTED_TWICE,
+                    crate::exports::repeated_message(&later.name),
+                ));
         }
     }
 }
 
 /// An `/ENTRY` directive: it counts if nothing gave `/ENTRY` or
 /// `/NOENTRY` before; another name than what counts is LNK4258.
-fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<Diagnostic>) {
+fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<OptionProblem>) {
     let before = c.entry.clone();
     apply(c, "entry", value, arg, diags);
     let counts = match &before {
@@ -175,8 +177,8 @@ fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<D
         Entry::Named(name) => format!("/ENTRY:{name}"),
     };
     if c.entry != before {
-        diags.push(Diagnostic::Warning(
-            4258,
+        diags.push(OptionProblem::warning(
+            Code::DIRECTIVE_CONFLICTS,
             format!("skipped the directive '{arg}', which conflicts with '{counts}'"),
         ));
         c.entry = before;
@@ -186,7 +188,7 @@ fn apply_entry(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<D
 /// An `/OUT` directive: without an `/OUT` before, it names the image, and
 /// so the files named for it but for the PDB and the `.ilk`, which stay the
 /// first object's. Another name than what counts is LNK4070.
-fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<Diagnostic>) {
+fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<OptionProblem>) {
     let before = c.out.clone();
     apply(c, "out", value, arg, diags);
     let (Some(out), Some(value)) = (c.out.clone(), value) else {
@@ -196,8 +198,7 @@ fn apply_out(c: &mut Config, value: Option<&str>, arg: &Arg, diags: &mut Vec<Dia
         Some(before) => {
             let shown = before.display().to_string();
             if !shown.eq_ignore_ascii_case(value) {
-                diags.push(Diagnostic::Warning(
-                    4070,
+                diags.push(OptionProblem::warning(Code::OTHER_OUTPUT_NAME,
                     format!(
                         "the export file was made for {value}, but the output is '{shown}'; its /OUT is not followed"
                     ),
@@ -245,7 +246,7 @@ mod tests {
 
     /// The configuration of `line` (a command line), then each of
     /// `objects`' directives, and what those said.
-    fn after(line: &str, objects: &[&str]) -> (Config, Vec<Diagnostic>) {
+    fn after(line: &str, objects: &[&str]) -> (Config, Vec<OptionProblem>) {
         let words: Vec<Arg> = args::split_words(line)
             .iter()
             .map(|w| Arg::parse(w))
@@ -259,8 +260,8 @@ mod tests {
         (c, said)
     }
 
-    fn warning(code: u32, message: &str) -> Vec<Diagnostic> {
-        vec![Diagnostic::Warning(code, message.to_owned())]
+    fn warning(code: Code, message: &str) -> Vec<OptionProblem> {
+        vec![OptionProblem::warning(code, message)]
     }
 
     /// Of `/BASE`, `/HEAP`, `/STACK`: the command line's, then the first
@@ -313,7 +314,7 @@ mod tests {
         assert_eq!(
             said,
             warning(
-                4258,
+                Code::DIRECTIVE_CONFLICTS,
                 "skipped the directive '/Entry:b', which conflicts with '/ENTRY:a'"
             )
         );
@@ -324,7 +325,7 @@ mod tests {
         assert_eq!(
             said,
             warning(
-                4258,
+                Code::DIRECTIVE_CONFLICTS,
                 "skipped the directive '/entry:a', which conflicts with '/NOENTRY'"
             )
         );
@@ -357,7 +358,7 @@ mod tests {
         assert_eq!(
             said,
             warning(
-                4070,
+                Code::OTHER_OUTPUT_NAME,
                 "the export file was made for z.exe, but the output is 'n.exe'; its /OUT is not followed"
             )
         );
@@ -380,10 +381,10 @@ mod tests {
             let (_, mut said) = after(line, &["/EDITANDCONTINUE", "/editandcontinue"]);
             // (That turbonop-link has no use for it: not said of a
             // directive.)
-            said.retain(|d| !matches!(d, Diagnostic::Ignored(_)));
+            said.retain(|d| !matches!(d, OptionProblem::Ignored(_)));
             let want = reason.map(|r| {
                 let message = format!("'/EDITANDCONTINUE' has no effect together with '{r}'");
-                Diagnostic::Warning(4075, message)
+                OptionProblem::warning(Code::OPTION_WITHOUT_EFFECT, message)
             });
             assert_eq!(said, want.into_iter().collect::<Vec<_>>(), "{line}");
         }
@@ -396,10 +397,10 @@ mod tests {
         for option in ["/release", "/DependentLoadFlag:0x800", "/ltcgout:x"] {
             let (c, said) = after("", &[option]);
             let message = format!("skipped a directive this linker doesn't know: '{option}'");
-            assert_eq!(said, [Diagnostic::Bad(message)]);
+            assert_eq!(said, [OptionProblem::Bad(message)]);
             assert_eq!((c.release, c.dependent_load_flag), (false, None));
         }
         let (_, said) = after("", &["/Align"]);
-        assert_eq!(said, [Diagnostic::Missing("/Align".into())]);
+        assert_eq!(said, [OptionProblem::Missing("/Align".into())]);
     }
 }

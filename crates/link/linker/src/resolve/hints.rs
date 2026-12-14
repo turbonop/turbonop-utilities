@@ -3,7 +3,8 @@
 //! (a C function called as a C++ one, another overload, another calling
 //! convention).
 
-use super::{LinkError, Linker, shown_symbol, undecorated};
+use super::{Linker, shown_symbol, undecorated};
+use crate::diagnostic::Diagnostic;
 use turbonop_hash::Map;
 
 /// The hints for a link's unresolved symbols.
@@ -34,7 +35,7 @@ impl<'a> Hints<'a> {
 
     /// The lines to say after those about `symbol`, unresolved: none if
     /// nothing like it is defined.
-    pub(super) fn lines(&self, symbol: &[u8]) -> Vec<LinkError> {
+    pub(super) fn lines(&self, symbol: &[u8]) -> Vec<Diagnostic> {
         let defined = hinted_name(symbol, self.x86)
             .and_then(|name| self.defined.get(name))
             .map_or(&[][..], Vec::as_slice);
@@ -44,7 +45,7 @@ impl<'a> Hints<'a> {
         let title = "  Defined symbols with similar names:";
         std::iter::once(title.to_owned())
             .chain(defined.iter().map(|symbol| format!("    {symbol}")))
-            .map(LinkError::note)
+            .map(Diagnostic::note)
             .collect()
     }
 }

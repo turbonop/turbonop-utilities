@@ -4,9 +4,10 @@
 //!
 //! Every option `link.exe` knows is known here (its option table, from
 //! the 14.52 tools, is [`KNOWN`]): an option turbonop-link doesn't implement
-//! yet is reported as such ([`Diagnostic::NotYet`]), never mistaken for a
+//! yet is reported as such ([`OptionProblem::NotYet`]), never mistaken for a
 //! misspelling, which `link.exe` ignores with LNK4044.
 
+use crate::diagnostic::{Code, Diagnostic};
 use std::path::{Path, PathBuf};
 
 use crate::args::Arg;
@@ -280,7 +281,7 @@ pub struct Export {
 impl Export {
     /// Parses `/EXPORT`'s value; see [`Export::parse_spec`].
     pub fn parse(v: &str) -> Result<Export, String> {
-        Export::parse_spec(v).map_err(|(_, m)| format!("/EXPORT:{v}: {m}"))
+        Export::parse_spec(v).map_err(|e| format!("/EXPORT:{v}: {}", e.message))
     }
 
     /// Whether link.exe warns LNK4051 "/EXPORT has a
@@ -305,8 +306,8 @@ impl Export {
     /// LNK1119 for an ordinal outside
     /// 1..=65535 (read as decimal digits, as many as there are, in 32 bits
     /// that wrap: `@3x` is 3, `@4294967299` is 3).
-    pub fn parse_spec(v: &str) -> Result<Export, (u32, String)> {
-        let invalid = || (1161, "malformed export".to_owned());
+    pub fn parse_spec(v: &str) -> Result<Export, Diagnostic> {
+        let invalid = || Diagnostic::error(Code::BAD_EXPORT, "malformed export");
         let mut fields = v.split(',');
         let head = fields.next().unwrap_or_default();
         let (name, internal) = match head.split_once('=') {
@@ -342,12 +343,9 @@ impl Export {
                 let n = o.bytes().take_while(u8::is_ascii_digit).fold(0u32, |n, d| {
                     n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
                 });
-                e.ordinal = Some(
-                    u16::try_from(n)
-                        .ok()
-                        .filter(|&n| n != 0)
-                        .ok_or_else(|| (1119, format!("not an export ordinal: '{o}'")))?,
-                );
+                e.ordinal = Some(u16::try_from(n).ok().filter(|&n| n != 0).ok_or_else(|| {
+                    Diagnostic::error(Code::BAD_ORDINAL, format!("not an export ordinal: '{o}'"))
+                })?);
                 at = 1;
                 continue;
             }
@@ -900,7 +898,7 @@ pub struct Config {
     /// link.exe's exports pass, after the inputs are loaded: the command
     /// line's, then each object's directives' (about the object) in the
     /// objects' order; the link ends at the first fatal one.
-    pub export_messages: Vec<crate::resolve::LinkError>,
+    pub export_messages: Vec<Diagnostic>,
     /// `/Brepro`: no time stamps; reproducible output.
     pub repro: bool,
     /// `/WHOLEARCHIVE` (all) or `/WHOLEARCHIVE:lib`.
@@ -929,9 +927,9 @@ pub struct Config {
     /// `/FAILIFMISMATCH:key=value`s.
     pub fail_if_mismatch: Vec<(String, String)>,
     /// `/WX` (warnings are errors; `/WX:nnnn,...`: these).
-    pub warnings_as_errors: Option<Vec<u32>>,
+    pub warnings_as_errors: Option<Vec<Code>>,
     /// `/IGNORE:nnnn`s.
-    pub ignore_warnings: Vec<u32>,
+    pub ignore_warnings: Vec<Code>,
     /// `/NOLOGO`.
     pub no_logo: bool,
     /// `/VERBOSE`.
@@ -1392,12 +1390,22 @@ impl Config {
             | u32::from(self.hot_patch_compatible) << 7
     }
 
-    /// Whether `/WX` makes warning `code` an error: `/WX` alone, or
-    /// `/WX:nnnn,...` naming it (a later `/WX:NO` undoes either).
-    pub fn treats_as_error(&self, code: u32) -> bool {
-        self.warnings_as_errors
-            .as_ref()
-            .is_some_and(|list| list.is_empty() || list.contains(&code))
+    /// Whether `/IGNORE` leaves `d` unsaid: one it names, of those it can.
+    pub fn ignores(&self, d: &Diagnostic) -> bool {
+        let named = |c: Code| c.can_be_ignored() && self.ignore_warnings.contains(&c);
+        d.is_let_through() && d.code.is_some_and(named)
+    }
+
+    /// Whether `/WX` makes an error of `d`: `/WX` alone, or `/WX:nnnn,...`
+    /// naming it (a later `/WX:NO` undoes either); not one
+    /// `/IGNORE` leaves unsaid.
+    pub fn makes_an_error_of(&self, d: &Diagnostic) -> bool {
+        let Some(named) = &self.warnings_as_errors else {
+            return false;
+        };
+        d.is_let_through()
+            && !self.ignores(d)
+            && (named.is_empty() || d.code.is_some_and(|c| named.contains(&c)))
     }
 
     /// Whether `/DELAYLOAD` names DLL `dll` (as an import object names it;
@@ -1437,7 +1445,7 @@ impl Config {
 
 /// Something the command line's reading says, to report.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Diagnostic {
+pub enum OptionProblem {
     /// An option `link.exe` doesn't know (LNK4044: ignored).
     Unknown(String),
     /// An option `link.exe` knows that turbonop-link doesn't do yet.
@@ -1450,39 +1458,50 @@ pub enum Diagnostic {
     /// An option (as given) that needs a value and has none (`link.exe`
     /// stops: LNK1146).
     Missing(String),
-    /// A fatal error of `link.exe`'s number (`LNKnnnn`) and wording (a
-    /// value it can't read: LNK1117 "syntax error in option 'X:v'", LNK1147
-    /// a number it can't read...).
-    Fatal(u32, String),
-    /// link.exe's warning for an option: its number and message (LNK4012
-    /// a `/MACHINE` it doesn't know, LNK4043 an alignment not a power of
-    /// 2, LNK4056 a value an option takes none of); the option ignored.
-    Warning(u32, String),
+    /// What says all of itself: an error the reading stops at, or a warning
+    /// (the option is then ignored, or its value).
+    Said(Diagnostic),
 }
 
-impl Diagnostic {
+impl OptionProblem {
+    /// An error that the reading stops at.
+    pub fn error(code: Code, message: impl Into<String>) -> OptionProblem {
+        OptionProblem::Said(Diagnostic::error(code, message))
+    }
+
+    /// A warning.
+    pub fn warning(code: Code, message: impl Into<String>) -> OptionProblem {
+        OptionProblem::Said(Diagnostic::warning(code, message))
+    }
+
     /// What the linker says of it, if anything.
-    pub fn message(&self) -> Option<crate::resolve::LinkError> {
-        use crate::resolve::LinkError;
+    pub fn message(&self) -> Option<Diagnostic> {
         Some(match self {
-            Diagnostic::Unknown(o) => {
-                LinkError::warning(4044, format!("unknown option '{o}', skipped"))
+            OptionProblem::Unknown(o) => Diagnostic::warning(
+                Code::UNKNOWN_OPTION,
+                format!("unknown option '{o}', skipped"),
+            ),
+            OptionProblem::NotYet(o) => {
+                Diagnostic::error(None, format!("'{o}' is not supported yet"))
             }
-            Diagnostic::NotYet(o) => LinkError::error(0, format!("'{o}' is not supported yet")),
-            Diagnostic::Ignored(_) => return None,
-            Diagnostic::Bad(m) => LinkError::error(1117, m.clone()),
-            Diagnostic::Missing(o) => {
-                LinkError::error(1146, format!("a value is missing for option '{o}'"))
-            }
-            Diagnostic::Fatal(code, m) => LinkError::error(*code, m.clone()),
-            Diagnostic::Warning(code, m) => LinkError::warning(*code, m.clone()),
+            OptionProblem::Ignored(_) => return None,
+            OptionProblem::Bad(m) => Diagnostic::error(Code::OPTION_SYNTAX, m.clone()),
+            OptionProblem::Missing(o) => Diagnostic::error(
+                Code::MISSING_VALUE,
+                format!("a value is missing for option '{o}'"),
+            ),
+            OptionProblem::Said(d) => d.clone(),
         })
     }
 
     /// Whether nothing after it is read (as link.exe stops at it); another
     /// error ends the link when the whole command line is read.
     pub fn stops(&self) -> bool {
-        matches!(self, Diagnostic::Bad(_) | Diagnostic::Fatal(..))
+        match self {
+            OptionProblem::Bad(_) => true,
+            OptionProblem::Said(d) => d.is_error(),
+            _ => false,
+        }
     }
 }
 
@@ -1565,12 +1584,12 @@ pub fn parse_number(s: &str) -> Option<u64> {
 /// it: each part decimal (a sign allowed, in 32 bits that wrap), LNK1117
 /// if it isn't, LNK1147 above 65535; after a `,`, the rest ignored
 /// (LNK4056, said by the caller).
-fn parse_image_version(s: &str) -> Result<((u16, u16), bool), u32> {
+fn parse_image_version(s: &str) -> Result<((u16, u16), bool), Code> {
     let (s, extra) = match s.split_once(',') {
         Some((v, _)) => (v, true),
         None => (s, false),
     };
-    let part = |p: &str| -> Result<u16, u32> {
+    let part = |p: &str| -> Result<u16, Code> {
         let p = p.trim_start_matches([' ', '\t']);
         let (negative, p) = match p.as_bytes().first() {
             Some(b'-') => (true, &p[1..]),
@@ -1578,12 +1597,12 @@ fn parse_image_version(s: &str) -> Result<((u16, u16), bool), u32> {
             _ => (false, p),
         };
         if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(1117);
+            return Err(Code::OPTION_SYNTAX);
         }
         let n = p.bytes().fold(0u32, |n, b| {
             n.wrapping_mul(10).wrapping_add(u32::from(b - b'0'))
         });
-        u16::try_from(if negative { n.wrapping_neg() } else { n }).map_err(|_| 1147)
+        u16::try_from(if negative { n.wrapping_neg() } else { n }).map_err(|_| Code::BAD_NUMBER)
     };
     let (major, minor) = s.split_once('.').unwrap_or((s, "0"));
     Ok(((part(major)?, part(minor)?), extra))
@@ -2129,22 +2148,20 @@ fn one_of(value: Option<&str>, words: &[&str]) -> bool {
 /// A list of warning numbers, as `/IGNORE` and `/WX` take it: each a
 /// number ([`parse_number`]) from 4000 to 4999. `Err(true)` when the
 /// first is empty (LNK1146), `Err(false)` for another bad one (LNK1147).
-fn warning_numbers(v: &str) -> Result<Vec<u32>, bool> {
+fn warning_numbers(v: &str) -> Result<Vec<Code>, bool> {
     let mut list = Vec::new();
     for (i, part) in v.split(',').enumerate() {
         if i == 0 && part.is_empty() {
             return Err(true);
         }
-        match parse_number(part).and_then(|n| u32::try_from(n).ok()) {
-            Some(n) if (4000..=4999).contains(&n) => list.push(n),
-            _ => return Err(false),
-        }
+        let number = parse_number(part).and_then(|n| u32::try_from(n).ok());
+        list.push(number.and_then(Code::warning).ok_or(false)?);
     }
     Ok(list)
 }
 
 /// Reads `args` (and appends to `diags` what to report).
-pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
+pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
     let mut c = Config {
         words: args.iter().map(ToString::to_string).collect(),
         ..Config::default()
@@ -2158,9 +2175,9 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             // link.exe doesn't know them, LNK4044; an empty value, LNK1146.)
             Arg::Option { name, value, .. } if DIRECTIVE_ONLY.contains(&name.as_ref()) => {
                 diags.push(if value.as_deref() == Some("") {
-                    Diagnostic::Missing(a.to_string())
+                    OptionProblem::Missing(a.to_string())
                 } else {
-                    Diagnostic::Unknown(a.to_string())
+                    OptionProblem::Unknown(a.to_string())
                 });
             }
             Arg::Option { name, value, .. } => apply(&mut c, name, value.as_deref(), a, diags),
@@ -2203,8 +2220,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         .find_map(|(given, name)| given.then_some(name));
         incremental_lbr = reason == Some(LBR);
         if let Some(name) = reason.filter(|_| !incremental_lbr) {
-            diags.push(Diagnostic::Warning(
-                4075,
+            diags.push(OptionProblem::warning(
+                Code::OPTION_WITHOUT_EFFECT,
                 format!("'/INCREMENTAL' has no effect together with '{name}'"),
             ));
         }
@@ -2213,24 +2230,24 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // LNK1295, even with `/PROFILE`. Else `/PROFILE` keeps the relocations,
     // LNK4075 if `/FIXED` was given.
     if c.fixed == Some(true) && c.dynamic_base == Some(true) {
-        diags.push(Diagnostic::Fatal(
-            1295,
-            "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::OPTIONS_CONFLICT,
+            "'/FIXED' can't be combined with '/DYNAMICBASE'; remove '/FIXED'",
         ));
     } else if incremental_kernel {
-        diags.push(Diagnostic::Fatal(
-            1295,
-            "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::OPTIONS_CONFLICT,
+            "'/INCREMENTAL' can't be combined with '/KERNEL'; remove '/INCREMENTAL'",
         ));
     } else if incremental_lbr {
-        diags.push(Diagnostic::Fatal(
-            1295,
-            "'/INCREMENTAL' can't be combined with '/OPT:LBR'; remove '/INCREMENTAL'".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::OPTIONS_CONFLICT,
+            "'/INCREMENTAL' can't be combined with '/OPT:LBR'; remove '/INCREMENTAL'",
         ));
     } else if c.fixed == Some(true) && c.profile {
-        diags.push(Diagnostic::Warning(
-            4075,
-            "'/FIXED' has no effect together with '/PROFILE'".to_owned(),
+        diags.push(OptionProblem::warning(
+            Code::OPTION_WITHOUT_EFFECT,
+            "'/FIXED' has no effect together with '/PROFILE'",
         ));
     }
     // (`/DEBUGTYPE:FIXUP` lists the relocations of an image whose code
@@ -2241,18 +2258,21 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // (`/ALIGN` is for drivers: link.exe's warning, after the options. Of
     // `/SECTION`'s `ALIGN=`, when the section is there.)
     if c.align.is_some() && c.driver.is_none() {
-        diags.push(Diagnostic::Warning(
-            4108,
-            "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".to_owned(),
+        diags.push(OptionProblem::warning(
+            Code::ALIGNMENT_WITHOUT_DRIVER,
+            "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image",
         ));
     }
     if let Some(align) = c.align.filter(|&a| a > PAGE && c.driver.is_some()) {
-        diags.push(Diagnostic::Warning(4226, alignment_past_a_page(align)));
+        diags.push(OptionProblem::warning(
+            Code::ALIGNMENT_ABOVE_PAGE,
+            alignment_past_a_page(align),
+        ));
     }
     if c.align.is_some() && c.subsystem == Some(Subsystem::EfiRom) {
-        diags.push(Diagnostic::Warning(
-            4075,
-            "'/ALIGN' has no effect together with '/SUBSYSTEM:EFI_ROM'".to_owned(),
+        diags.push(OptionProblem::warning(
+            Code::OPTION_WITHOUT_EFFECT,
+            "'/ALIGN' has no effect together with '/SUBSYSTEM:EFI_ROM'",
         ));
     }
     // (A patch keeps neither an image mapped whole, its file laid out as
@@ -2276,15 +2296,15 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // `/NOENTRY` is for DLLs (LNK1325); `/MANIFEST` not for drivers
     // (LNK1295).
     if c.entry == Entry::None && !c.dll {
-        diags.push(Diagnostic::Fatal(
-            1325,
-            "/NOENTRY is for DLLs; remove it, or add /DLL".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::NO_ENTRY_IS_FOR_DLLS,
+            "/NOENTRY is for DLLs; remove it, or add /DLL",
         ));
     }
     if c.driver.is_some() && c.manifest != Manifest::No {
-        diags.push(Diagnostic::Fatal(
-            1295,
-            "'/MANIFEST' can't be combined with '/DRIVER'; remove '/MANIFEST'".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::OPTIONS_CONFLICT,
+            "'/MANIFEST' can't be combined with '/DRIVER'; remove '/MANIFEST'",
         ));
     }
     // A DLL the delay-load helper itself needs stays an ordinary import:
@@ -2300,8 +2320,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         false
     });
     for dll in refused {
-        diags.push(Diagnostic::Warning(
-            4194,
+        diags.push(OptionProblem::warning(
+            Code::CANNOT_DELAY_LOAD,
             format!("{dll} can't be delay-loaded; it is loaded with the program"),
         ));
     }
@@ -2313,8 +2333,8 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         }
     {
         c.delay_load.clear();
-        diags.push(Diagnostic::Warning(
-            4075,
+        diags.push(OptionProblem::warning(
+            Code::OPTION_WITHOUT_EFFECT,
             format!("'/DELAYLOAD' has no effect together with '{reason}'"),
         ));
     }
@@ -2324,20 +2344,20 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
         c.turbonop.incremental = false;
     }
     if c.dll && given_at_all("allowisolation") {
-        diags.push(Diagnostic::Fatal(
-            1295,
-            "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::OPTIONS_CONFLICT,
+            "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'",
         ));
     }
     if !c.dll && given_at_all("noassembly") {
-        diags.push(Diagnostic::Fatal(
-            1220,
-            "/NOASSEMBLY is for a DLL: give /DLL too".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::NEEDS_OTHER_OPTION,
+            "/NOASSEMBLY is for a DLL: give /DLL too",
         ));
     } else if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
-        diags.push(Diagnostic::Fatal(
-            1220,
-            "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER".to_owned(),
+        diags.push(OptionProblem::error(
+            Code::NEEDS_OTHER_OPTION,
+            "/DELAYSIGN needs a key: give /KEYFILE or /KEYCONTAINER",
         ));
     }
     c
@@ -2348,20 +2368,20 @@ pub(crate) fn apply(
     name: &str,
     value: Option<&str>,
     arg: &Arg,
-    d: &mut Vec<Diagnostic>,
+    d: &mut Vec<OptionProblem>,
 ) {
     // link.exe's checks of a value by the option's kind, before the
     // option's own: none where one is wanted, or an empty one (`/X:`),
     // LNK1146; one where none is taken, LNK4056, the option taken.
     let wanted = value.is_none() && NEEDS_VALUE.contains(&name);
     if wanted || (value == Some("") && !EMPTY_VALUE_TAKEN.contains(&name)) {
-        d.push(Diagnostic::Missing(arg.to_string()));
+        d.push(OptionProblem::Missing(arg.to_string()));
         return;
     }
     let value = match value {
         Some(_) if TAKES_NO_VALUE.contains(&name) => {
-            d.push(Diagnostic::Warning(
-                4056,
+            d.push(OptionProblem::warning(
+                Code::EXTRA_VALUES,
                 format!("more values than needed, the rest unused, for option '{arg}'"),
             ));
             None
@@ -2372,8 +2392,8 @@ pub(crate) fn apply(
         && YES_OR_NO.contains(&name)
         && !v.eq_ignore_ascii_case("no")
     {
-        d.push(Diagnostic::Fatal(
-            1117,
+        d.push(OptionProblem::error(
+            Code::OPTION_SYNTAX,
             format!(
                 "syntax error in option '{}'",
                 arg.to_string().trim_start_matches(['/', '-'])
@@ -2384,24 +2404,24 @@ pub(crate) fn apply(
     // (A value link.exe can't read: LNK1117, the option as given without
     // its `/`; a number: LNK1147, with it. Written only when wanted.)
     let given = || arg.to_string();
-    let bad = |d: &mut Vec<Diagnostic>| {
-        d.push(Diagnostic::Fatal(
-            1117,
+    let bad = |d: &mut Vec<OptionProblem>| {
+        d.push(OptionProblem::error(
+            Code::OPTION_SYNTAX,
             format!(
                 "syntax error in option '{}'",
                 given().trim_start_matches(['/', '-'])
             ),
         ));
     };
-    let bad_number = |d: &mut Vec<Diagnostic>| {
-        d.push(Diagnostic::Fatal(
-            1147,
+    let bad_number = |d: &mut Vec<OptionProblem>| {
+        d.push(OptionProblem::error(
+            Code::BAD_NUMBER,
             format!("not a number this option can take: '{}'", given()),
         ));
     };
-    let extra = |d: &mut Vec<Diagnostic>| {
-        d.push(Diagnostic::Warning(
-            4056,
+    let extra = |d: &mut Vec<OptionProblem>| {
+        d.push(OptionProblem::warning(
+            Code::EXTRA_VALUES,
             format!(
                 "more values than needed, the rest unused, for option '{}'",
                 given()
@@ -2409,10 +2429,10 @@ pub(crate) fn apply(
         ));
     };
     // (A value an option takes none of: LNK4056, the value ignored.)
-    let no_value = |d: &mut Vec<Diagnostic>| {
+    let no_value = |d: &mut Vec<OptionProblem>| {
         if value.is_some() {
-            d.push(Diagnostic::Warning(
-                4056,
+            d.push(OptionProblem::warning(
+                Code::EXTRA_VALUES,
                 format!(
                     "more values than needed, the rest unused, for option '{}'",
                     given()
@@ -2420,11 +2440,11 @@ pub(crate) fn apply(
             ));
         }
     };
-    let need = |d: &mut Vec<Diagnostic>| -> Option<String> {
+    let need = |d: &mut Vec<OptionProblem>| -> Option<String> {
         match value {
             Some(v) if !v.is_empty() => Some(v.to_owned()),
             _ => {
-                d.push(Diagnostic::Missing(arg.to_string()));
+                d.push(OptionProblem::Missing(arg.to_string()));
                 None
             }
         }
@@ -2449,19 +2469,17 @@ pub(crate) fn apply(
             let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
             match Machine::parse(v) {
                 Some(m) => c.machine = Some(m),
-                None if v.eq_ignore_ascii_case("arm") => d.push(Diagnostic::Fatal(
-                    1423,
-                    "/MACHINE:ARM is for 32-bit ARM images, which are no longer made".to_owned(),
+                None if v.eq_ignore_ascii_case("arm") => d.push(OptionProblem::error(Code::MACHINE_NOT_SUPPORTED,
+                    "/MACHINE:ARM is for 32-bit ARM images, which are no longer made",
                 )),
                 None if ["arm64ec", "arm64x", "ebc"]
                     .iter()
                     .any(|m| v.eq_ignore_ascii_case(m)) =>
                 {
-                    d.push(Diagnostic::NotYet(format!("/MACHINE:{v}")));
+                    d.push(OptionProblem::NotYet(format!("/MACHINE:{v}")));
                 }
                 // (link.exe's: a warning, the option ignored.)
-                None => d.push(Diagnostic::Warning(
-                    4012,
+                None => d.push(OptionProblem::warning(Code::UNKNOWN_MACHINE,
                     format!(
                         "invalid value '{v}', not a machine known here (ARM64, ARM64X, EBC, X64, X86), so the option is skipped"
                     ),
@@ -2516,7 +2534,7 @@ pub(crate) fn apply(
                     c.os_version = Some(v);
                 }
             }
-            Err(1147) => bad_number(d),
+            Err(Code::BAD_NUMBER) => bad_number(d),
             Err(_) => bad(d),
         },
         "base" => {
@@ -2528,7 +2546,7 @@ pub(crate) fn apply(
                     Some((f, key)) if !f.is_empty() && !key.is_empty() => {
                         c.base_file = Some((PathBuf::from(f), key.to_owned()));
                     }
-                    _ => d.push(Diagnostic::Missing(arg.to_string())),
+                    _ => d.push(OptionProblem::Missing(arg.to_string())),
                 }
                 return;
             }
@@ -2541,7 +2559,10 @@ pub(crate) fn apply(
                 .next()
                 .map(|s| parse_number(s).filter(|_| !s.trim_start().starts_with('-')));
             if parts.next().is_some() {
-                return d.push(Diagnostic::Fatal(1111, format!("/BASE can't be '{v}'")));
+                return d.push(OptionProblem::error(
+                    Code::BAD_BASE,
+                    format!("/BASE can't be '{v}'"),
+                ));
             }
             match (base, size) {
                 (Some(b), None) => c.base = Some(b),
@@ -2599,7 +2620,7 @@ pub(crate) fn apply(
                     // Kernel-mode retpoline (a dynamic value relocation
                     // table) and XFG.
                     "retpoline" | "xfg" => {
-                        d.push(Diagnostic::NotYet(format!("/GUARD:{p}")));
+                        d.push(OptionProblem::NotYet(format!("/GUARD:{p}")));
                     }
                     _ => bad(d),
                 }
@@ -2621,8 +2642,8 @@ pub(crate) fn apply(
             *given = true;
             let reserve = reserve.unwrap_or(sizes.0);
             if commit.is_some_and(|commit| commit > reserve) {
-                return d.push(Diagnostic::Fatal(
-                    1229,
+                return d.push(OptionProblem::error(
+                    Code::COMMIT_ABOVE_RESERVE,
                     format!(
                         "more memory committed than reserved by '/{}'",
                         name.to_ascii_uppercase()
@@ -2647,8 +2668,8 @@ pub(crate) fn apply(
                 Some(n) if n.is_power_of_two() && name == "align" => c.align = Some(n),
                 Some(n) if n.is_power_of_two() => c.file_align = Some(n),
                 // (Not a power of 2: link.exe's warning, the default kept.)
-                Some(n) => d.push(Diagnostic::Warning(
-                    4043,
+                Some(n) => d.push(OptionProblem::warning(
+                    Code::NOT_A_POWER_OF_TWO,
                     format!(
                         "{n} isn't a power of 2, so '/{}' keeps its default",
                         name.to_ascii_uppercase()
@@ -2710,16 +2731,14 @@ pub(crate) fn apply(
         "export" => {
             if let Some(v) = need(d) {
                 if Export::extra_delimiter(&v) {
-                    c.export_messages.push(crate::resolve::LinkError::warning(
-                        4051,
-                        "/EXPORT has a comma too many".to_owned(),
+                    c.export_messages.push(Diagnostic::warning(
+                        Code::EXTRA_COMMA,
+                        "/EXPORT has a comma too many",
                     ));
                 }
                 match Export::parse_spec(&v) {
                     Ok(e) => c.exports.push(e),
-                    Err((code, m)) => c
-                        .export_messages
-                        .push(crate::resolve::LinkError::error(code, m)),
+                    Err(e) => c.export_messages.push(e),
                 }
             }
         }
@@ -2770,13 +2789,13 @@ pub(crate) fn apply(
             None | Some("full") => c.debug = Debug::Full,
             Some("fastlink") => {
                 c.debug = Debug::FastLink;
-                d.push(Diagnostic::Warning(
-                    4315,
-                    "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL".into(),
+                d.push(OptionProblem::warning(
+                    Code::NO_FASTLINK,
+                    "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL",
                 ));
             }
             Some("none") => c.debug = Debug::None,
-            Some("ctypes" | "pdbmap") => d.push(Diagnostic::Ignored(arg.to_string())),
+            Some("ctypes" | "pdbmap") => d.push(OptionProblem::Ignored(arg.to_string())),
             Some(_) => bad(d),
         },
         "debugtype" => {
@@ -2911,7 +2930,7 @@ pub(crate) fn apply(
                     "unresolved" => c.force_unresolved = true,
                     // (Not a plain /FORCE's: link.exe 14.52's.)
                     "guardehcont" => c.force_guard_ehcont = true,
-                    "pgorepro" => d.push(Diagnostic::Ignored(arg.to_string())),
+                    "pgorepro" => d.push(OptionProblem::Ignored(arg.to_string())),
                     _ => return bad(d),
                 }
             }
@@ -2975,7 +2994,7 @@ pub(crate) fn apply(
                 Ok(list) => c.warnings_as_errors = Some(list),
                 Err(missing) => {
                     if missing {
-                        d.push(Diagnostic::Missing(arg.to_string()));
+                        d.push(OptionProblem::Missing(arg.to_string()));
                     } else {
                         bad_number(d);
                     }
@@ -2984,7 +3003,7 @@ pub(crate) fn apply(
         },
         "ignore" => match warning_numbers(value.unwrap_or_default()) {
             Ok(list) => c.ignore_warnings.extend(list),
-            Err(true) => d.push(Diagnostic::Missing(arg.to_string())),
+            Err(true) => d.push(OptionProblem::Missing(arg.to_string())),
             Err(false) => bad_number(d),
         },
         "nologo" => {
@@ -3042,9 +3061,9 @@ pub(crate) fn apply(
         // (The link is incremental all the same.)
         "incremental" if one_of(value, &["yes"]) => {
             c.incremental = Some(true);
-            d.push(Diagnostic::Warning(
-                4224,
-                "'/INCREMENTAL:YES' is out of date: '/INCREMENTAL' says the same".into(),
+            d.push(OptionProblem::warning(
+                Code::OLD_OPTION,
+                "'/INCREMENTAL:YES' is out of date: '/INCREMENTAL' says the same",
             ));
         }
         "incremental" => match yes_no(value) {
@@ -3090,17 +3109,17 @@ pub(crate) fn apply(
         // `/LINKREPROTARGET`'s, nothing; `/LINKREPROFULLPATHRSP`'s, the
         // current directory to write to, LNK1104.)
         "linkrepro" | "linkreprotarget" | "linkreprofullpathrsp" if value.is_none() => {
-            d.push(Diagnostic::Unknown(arg.to_string()));
+            d.push(OptionProblem::Unknown(arg.to_string()));
         }
-        "linkrepro" if value == Some("") => d.push(Diagnostic::Warning(
-            4046,
-            "LINK_REPRO is empty, so no repro case is made".into(),
+        "linkrepro" if value == Some("") => d.push(OptionProblem::warning(
+            Code::EMPTY_REPRO_VARIABLE,
+            "LINK_REPRO is empty, so no repro case is made",
         )),
         "linkreprotarget" if value == Some("") => {}
         "linkreprofullpathrsp" if value == Some("") => {
             let here = std::env::current_dir().unwrap_or_default();
-            d.push(Diagnostic::Fatal(
-                1104,
+            d.push(OptionProblem::error(
+                Code::CANNOT_OPEN_FILE,
                 format!("cannot open file '{}'", here.display()),
             ));
         }
@@ -3113,8 +3132,8 @@ pub(crate) fn apply(
         "noonfailrepro" => c.no_on_fail_repro = true,
         "onfailrepro" => match value {
             Some(v) if !v.is_empty() => c.on_fail_repro = Some(PathBuf::from(v)),
-            _ => d.push(Diagnostic::Fatal(
-                1146,
+            _ => d.push(OptionProblem::error(
+                Code::MISSING_VALUE,
                 format!(
                     "a value is missing for option '/{}'",
                     name.to_ascii_uppercase()
@@ -3148,7 +3167,7 @@ pub(crate) fn apply(
             Some(Some((symbol, "S"))) if !symbol.is_empty() => {
                 c.guard_symbols.push(symbol.to_owned());
             }
-            Some(_) => d.push(Diagnostic::Bad(format!(
+            Some(_) => d.push(OptionProblem::Bad(format!(
                 "syntax error in option '{}'",
                 arg.to_string().trim_start_matches(['/', '-'])
             ))),
@@ -3170,18 +3189,18 @@ pub(crate) fn apply(
             #[allow(clippy::cast_possible_truncation)]
             let n32 = n as u32;
             match name {
-                "tlbid" if !(1..=65535).contains(&n32) => d.push(Diagnostic::Warning(
-                    4220,
+                "tlbid" if !(1..=65535).contains(&n32) => d.push(OptionProblem::warning(
+                    Code::BAD_TLB_ID,
                     format!("/TLBID can't be {n32}; using the default"),
                 )),
-                "cgthreads" if !(1..=64).contains(&n32) => d.push(Diagnostic::Warning(
-                    4271,
+                "cgthreads" if !(1..=64).contains(&n32) => d.push(OptionProblem::warning(
+                    Code::BAD_THREAD_COUNT,
                     format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
                 )),
                 "cgthreads" => c.back_end_switches.push(format!("-cgthreads{n32}")),
                 "pdbpagesize" if ![4096, 8192, 16384, 32768].contains(&n32) => {
-                    return d.push(Diagnostic::Fatal(
-                        1399,
+                    return d.push(OptionProblem::error(
+                        Code::BAD_PDB_PAGE_SIZE,
                         format!(
                             "/PDBPAGESIZE can't be 0x{n32:08X}: choose 4096, 8192, 16384 or 32768"
                         ),
@@ -3194,7 +3213,7 @@ pub(crate) fn apply(
                 }
                 _ => {}
             }
-            d.push(Diagnostic::Ignored(arg.to_string()));
+            d.push(OptionProblem::Ignored(arg.to_string()));
         }
         "d2" => (c.back_end_switches).extend(
             value
@@ -3202,7 +3221,7 @@ pub(crate) fn apply(
                 .split_whitespace()
                 .map(str::to_owned),
         ),
-        _ if IGNORED.contains(&name) => d.push(Diagnostic::Ignored(arg.to_string())),
+        _ if IGNORED.contains(&name) => d.push(OptionProblem::Ignored(arg.to_string())),
         // (A number link.exe can't read first: LNK1147.)
         _ if NUMBER_VALUED.contains(&name)
             && value.is_some_and(|v| {
@@ -3211,8 +3230,8 @@ pub(crate) fn apply(
         {
             bad_number(d);
         }
-        _ if KNOWN.contains(&name) => d.push(Diagnostic::NotYet(arg.to_string())),
-        _ => d.push(Diagnostic::Unknown(arg.to_string())),
+        _ if KNOWN.contains(&name) => d.push(OptionProblem::NotYet(arg.to_string())),
+        _ => d.push(OptionProblem::Unknown(arg.to_string())),
     }
 }
 

@@ -255,8 +255,8 @@ fn a_link_in_its_directory() {
     let codes: Vec<String> = outcome
         .diagnostics
         .iter()
-        .filter(|d| !d.warning && d.code != u32::MAX)
-        .map(|d| d.code.to_string())
+        .filter(|d| d.is_error() && d.number() != 0)
+        .map(|d| d.number().to_string())
         .collect();
     println!("codes={}", codes.join(" "));
 }
@@ -369,7 +369,7 @@ fn a_repro_case_is_link_exes() {
     .unwrap();
     let failed = link_outcome(&dir, &words("failed", &["main.obj"]));
     assert!(!failed.written);
-    assert!(failed.diagnostics.iter().any(|d| d.code == 1120));
+    assert!(failed.diagnostics.iter().any(|d| d.number() == 1120));
     assert_eq!(
         response_lines(&std::fs::read(dir.join("failed").join("link.rsp")).unwrap())[6..],
         [r".\main.obj"]
@@ -380,7 +380,11 @@ fn a_repro_case_is_link_exes() {
     let _ = std::fs::remove_file(dir.join("out").join("x.dll"));
     let missing = link_outcome(&dir, &words("nowhere", &["b.obj"]));
     assert!(!missing.written);
-    let codes: Vec<u32> = missing.diagnostics.iter().map(|d| d.code).collect();
+    let codes: Vec<u32> = missing
+        .diagnostics
+        .iter()
+        .map(turbonop_linker::diagnostic::Diagnostic::number)
+        .collect();
     assert_eq!(codes, [1144]);
     assert_eq!(
         missing.diagnostics[0].line(),

@@ -6,7 +6,7 @@ fn def(text: &str) -> (DefFile, Vec<(Option<String>, u32, String)>) {
     let (d, m) = parse_def(text, "x.def");
     let m = m
         .into_iter()
-        .map(|e| (e.source, e.code, e.message))
+        .map(|e| (e.source.clone(), e.number(), e.message))
         .collect();
     (d, m)
 }
@@ -326,5 +326,5 @@ fn more_exports_than_ordinals_are_too_many() {
             .collect()
     };
     assert_eq!(finish(&exports(65_535), &[]).unwrap().len(), 65_535);
-    assert_eq!(finish(&exports(65_536), &[]).unwrap_err().code, 1189);
+    assert_eq!(finish(&exports(65_536), &[]).unwrap_err().number(), 1189);
 }

@@ -3,7 +3,7 @@
 //! (`/HOTPATCHCOMPATIBLE`).
 
 use crate::config::Config;
-use crate::resolve::LinkError;
+use crate::diagnostic::{Code, Diagnostic};
 
 /// The bytes before each function that a hot patch's jump takes on x64
 /// (`jmp [rip+n]`) and on x86 (`jmp n`): what `/FUNCTIONPADMIN` leaves
@@ -24,12 +24,12 @@ pub(crate) fn padding(c: &Config) -> u32 {
 /// LNK1367, if the image is to be hot patch compatible without the room a
 /// patch takes. (ARM64's patches take none, and `/FUNCTIONPADMIN` there needs
 /// its number: LNK1146.)
-pub(crate) fn refused(c: &Config) -> Option<LinkError> {
+pub(crate) fn refused(c: &Config) -> Option<Diagnostic> {
     let machine = c.target_machine();
     if machine.is_arm64() && c.function_pad_min == Some(0) {
-        return Some(LinkError::error(
-            1146,
-            "'/FUNCTIONPADMIN' needs a number of bytes for ARM64".to_owned(),
+        return Some(Diagnostic::error(
+            Code::MISSING_VALUE,
+            "'/FUNCTIONPADMIN' needs a number of bytes for ARM64",
         ));
     }
     let least = if machine.is_x86() {
@@ -40,8 +40,8 @@ pub(crate) fn refused(c: &Config) -> Option<LinkError> {
         return None;
     };
     (c.hot_patch_compatible && padding(c) < least).then(|| {
-        LinkError::error(
-            1367,
+        Diagnostic::error(
+            Code::HOT_PATCH_NEEDS_PADDING,
             format!("'/HOTPATCHCOMPATIBLE' needs '/FUNCTIONPADMIN:{least}' or more"),
         )
     })
@@ -81,6 +81,6 @@ mod tests {
         // is refused.)
         let mut c = Config::default();
         (c.machine, c.function_pad_min) = (Some(Machine::Arm64), Some(0));
-        assert_eq!(refused(&c).map(|e| e.code), Some(1146));
+        assert_eq!(refused(&c).map(|e| e.number()), Some(1146));
     }
 }

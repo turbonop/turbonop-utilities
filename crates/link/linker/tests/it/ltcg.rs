@@ -155,7 +155,7 @@ impl Ltcg for FakeBackEnd {
     fn generate(
         &mut self,
         link: &LtcgView<'_>,
-    ) -> Result<GeneratedCode, Vec<turbonop_linker::resolve::LinkError>> {
+    ) -> Result<GeneratedCode, Vec<turbonop_linker::diagnostic::Diagnostic>> {
         // Before it: lib_f from the library member's stand-in, native_g
         // from the native library; late_h unheard of.
         let def = |n: &str| link.globals[link.names.get(n.as_bytes()).unwrap() as usize].def;
@@ -301,7 +301,7 @@ impl Ltcg for OneFunction {
     fn generate(
         &mut self,
         link: &LtcgView<'_>,
-    ) -> Result<GeneratedCode, Vec<turbonop_linker::resolve::LinkError>> {
+    ) -> Result<GeneratedCode, Vec<turbonop_linker::diagnostic::Diagnostic>> {
         *self.entry.lock().unwrap() = link
             .entry
             .map(|g| String::from_utf8_lossy(link.globals[g as usize].name).into_owned());
@@ -343,7 +343,14 @@ fn resolve_as(
     let subsystem = resolved.and_then(|r| r.config.subsystem);
     let _ = std::fs::remove_dir_all(&dir);
     let entry = entry.lock().unwrap().clone();
-    (errors.iter().map(|e| e.code).collect(), entry, subsystem)
+    (
+        errors
+            .iter()
+            .map(turbonop_linker::diagnostic::Diagnostic::number)
+            .collect(),
+        entry,
+        subsystem,
+    )
 }
 
 /// Without `/SUBSYSTEM`, a `main` a `/GL` object defines makes a console
@@ -513,7 +520,7 @@ impl Ltcg for Generated {
     fn generate(
         &mut self,
         _: &LtcgView<'_>,
-    ) -> Result<GeneratedCode, Vec<turbonop_linker::resolve::LinkError>> {
+    ) -> Result<GeneratedCode, Vec<turbonop_linker::diagnostic::Diagnostic>> {
         let place = |o: &Option<usize>| o.map_or(resolve::NONE, |o| self.places[o]);
         Ok(GeneratedCode {
             coff: Box::leak(self.coff.clone().into_boxed_slice()),
@@ -758,7 +765,7 @@ fn an_undefined_symbol_ends_the_link_before_code_is_generated() {
         assert!(resolve::resolve_with(config, Some(backend), &mut errors).is_none());
         let said: Vec<(u32, &str)> = errors
             .iter()
-            .map(|e| (e.code, e.message.rsplit(' ').next().unwrap()))
+            .map(|e| (e.number(), e.message.rsplit(' ').next().unwrap()))
             .collect();
         let mut want = vec![(2001, "nowhere"), (2001, "lib_f")];
         if options.contains(&"/ENTRY:none") {

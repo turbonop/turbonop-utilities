@@ -2435,8 +2435,7 @@ same but for the PDB's GUID, age, and name.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
     a provisional size in some layouts (`/FILEALIGN:8192`).
 - **Not yet, for native x64 images:** delay loading on other machines;
-  `/GUARD:XFG`; `/MAPINFO`'s
-  other options (`FIXUPS`; `/MAPINFO:EXPORTS` is done), `/INCREMENTAL`'s padding (it links
+  `/GUARD:XFG`; `/INCREMENTAL`'s padding (it links
   fully),
   the rest of link.exe's messages' wording
   (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4078,
@@ -2475,13 +2474,6 @@ same but for the PDB's GUID, age, and name.
 - **Options' values, the rest** (docs/turbonop-link.md, "Options'
   values"; the probes are the session's scratch `opts\sweep.py`,
   `nums.py`, `edge.py`, `rng.py`):
-  - `/SECTION:x,D` (probed with a CRT DLL, scratch `dlf\secd.py`): link.exe
-    puts the D sections last, before `.reloc`, in their own order, and
-    what it would merge into them stays out: `.rdata,D` leaves `.edata`
-    and `.xdata` sections after `.pdata`; `.data,D` a `.bss` after
-    `.text` (first, if `.text` is D too). turbonop-link keeps their
-    places and merges. With `/DEBUG` (incremental) `.idata` and `.00cfg`
-    stay out of `.rdata` as well.
   - `/INFERASANLIBS` (link.exe's LNK1394 when it can't find the ASAN
     libraries) and `/SECTION:x,R,ALIGN=n` with `/DRIVER` aren't probed.
   - `/VERBOSE` and `/TIME` print turbonop-link's own lines, not

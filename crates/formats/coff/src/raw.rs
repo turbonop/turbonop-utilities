@@ -81,6 +81,36 @@ pod! {
         pub number_of_aux_symbols: u8,
     }
 
+    /// `IMAGE_AUX_SYMBOL_EX.Section`: a section definition's auxiliary
+    /// record in a `/bigobj` object ([`SectionDefinition`](crate::SectionDefinition)
+    /// is what one says).
+    #[derive(Debug)]
+    pub struct SectionAuxiliary {
+        pub length: U32Le,
+        pub number_of_relocations: U16Le,
+        pub number_of_linenumbers: U16Le,
+        pub checksum: U32Le,
+        /// The low half of the number of the section an associative one goes
+        /// with.
+        pub number: U16Le,
+        pub selection: u8,
+        pub reserved: u8,
+        /// Its high half.
+        pub high_number: U16Le,
+        pub unused: [u8; 2],
+    }
+
+    /// `IMAGE_AUX_SYMBOL_EX.Sym`: a weak external's auxiliary record in a
+    /// `/bigobj` object.
+    #[derive(Debug)]
+    pub struct WeakAuxiliary {
+        /// Its default, a symbol.
+        pub tag_index: U32Le,
+        /// How it's searched for.
+        pub characteristics: U32Le,
+        pub unused: [u8; 12],
+    }
+
     /// `IMAGE_RELOCATION`: one COFF object relocation.
     #[derive(Debug)]
     pub struct Relocation {
@@ -124,6 +154,8 @@ mod tests {
         assert_eq!(size_of::<SectionHeader>(), 40);
         assert_eq!(size_of::<Symbol>(), 18);
         assert_eq!(size_of::<SymbolEx>(), 20);
+        assert_eq!(size_of::<SectionAuxiliary>(), size_of::<SymbolEx>());
+        assert_eq!(size_of::<WeakAuxiliary>(), size_of::<SymbolEx>());
         assert_eq!(size_of::<Relocation>(), 10);
         assert_eq!(size_of::<LineNumber>(), 6);
     }

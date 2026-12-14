@@ -994,6 +994,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-c2"
+version = "0.0.7"
+dependencies = [
+ "turbonop-coff",
+ "turbonop-coff-object",
+ "turbonop-core",
+ "turbonop-global-alloc",
+]
+
+[[package]]
 name = "turbonop-cil"
 version = "0.0.7"
 dependencies = [
@@ -1475,6 +1485,7 @@ dependencies = [
  "ruzstd",
  "sha2",
  "turbonop-archive",
+ "turbonop-c2",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -1530,6 +1541,7 @@ name = "turbonop-ltcg-probe"
 version = "0.0.7"
 dependencies = [
  "serde_json",
+ "turbonop-c2",
  "turbonop-global-alloc",
 ]
 

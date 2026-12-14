@@ -307,8 +307,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 
 **Done (2026-12-14).** Thirteen functions are still over 200 lines. Each has
 one subject, read from top to bottom: the options' (a line an option),
-`pdb::build`'s steps, the search, the marking, a module's stream. `c2.rs`'s two
-go with A14.
+`pdb::build`'s steps, the search, the marking, a module's stream.
 
 ### A12. Split the large files
 
@@ -345,6 +344,11 @@ and its size, relocation kinds, branch reach, and the CodeView CPU. New
 machines then have one place to fill in.
 
 ### A14. The back end's interface
+
+**Done (2026-12-14)**, but for what giving its objects back would do to peak
+commit. `turbonop-c2` has the interfaces as tables, a line a method; the
+generated object is plain data, written as COFF by code that needs no back
+end; errors are a type of their own; and the linker forbids `unsafe` code.
 
 `c2` calls about 60 methods by bare slot number, each with its own function
 type and `unsafe` block. A wrong number is undefined behaviour, and nothing

@@ -16,8 +16,12 @@ name = "c2"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-serde_json.workspace = true
+turbonop-c2.workspace = true
 turbonop-global-alloc.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+# (The probe's: the vtables' methods.)
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -60,8 +60,11 @@ without `/DEBUG`, two objects, and the DLL. The one difference is below
 
 ## turbonop-link's LTCG
 
-`crates/link/linker/src/c2.rs` holds all of the COM calls (the crate's
-only `unsafe` code). `ltcg.rs` holds the link logic, as a `Host` that
+`turbonop-c2` (`crates/link/c2`) holds all of the COM calls: each interface
+is a table, a line a method (its slot, what it takes and gives, its name),
+from which a macro makes safe functions; `ltcg-drive` uses it too. The linker
+itself has no `unsafe` code. `crates/link/linker/src/ltcg.rs` holds the link
+logic, as a `Host` that
 symbol resolution (`resolve::resolve_with`, through its `Ltcg` trait)
 drives. There is one resolve, as link.exe has one pass:
 
@@ -306,8 +309,7 @@ command-line place.
 - reading the `ICOFFObj` directly, instead of writing it and reading it
   back (it is written as a `/bigobj` object: `llvm-tblgen`'s generated
   code has more than 65,535 sections, and relocations past 65,535 in a
-  section take COFF's NRELOC_OVFL record);
-- one copy of the COM wrapper: `ltcg-drive` still has its own.
+  section take COFF's NRELOC_OVFL record).
 
 ## Sources
 

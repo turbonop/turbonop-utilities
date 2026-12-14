@@ -9,6 +9,7 @@ use super::linker_data::READ_ONLY_DATA;
 use super::live::Live;
 use super::{Dll, module_file_name};
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
+use crate::index::{FileId, List};
 use crate::object::scn;
 use crate::own_code::{OwnCode, Unwind};
 use crate::resolve::{FileKind, Resolved};
@@ -26,12 +27,12 @@ pub(super) struct DelayLoaded {
     index: Map<&'static [u8], u32>,
     /// Each DLL's first import loaded, live or not (with DLLs that have
     /// none live).
-    first_loaded: Map<&'static [u8], u32>,
+    first_loaded: Map<&'static [u8], FileId>,
 }
 
 impl DelayLoaded {
     /// Each DLL's first import loaded.
-    pub fn first_loaded(&self) -> Vec<u32> {
+    pub fn first_loaded(&self) -> Vec<FileId> {
         self.dlls
             .iter()
             .map(|d| self.first_loaded[d.name])
@@ -51,7 +52,7 @@ impl DelayLoaded {
     }
 
     /// Adds import file `f`'s `__imp_load_x`.
-    fn add_thunk(&mut self, r: &Resolved, f: u32, groups: &mut Groups<'_>) {
+    fn add_thunk(&mut self, r: &Resolved, f: FileId, groups: &mut Groups<'_>) {
         let code = &OwnCode::of(r.config.target_machine()).delay_thunk;
         let kind = ChunkKind::DelayThunk(f);
         let c = groups.add(b".text$mn", CODE, Chunk::of_code(kind, code));
@@ -125,34 +126,33 @@ impl Inputs {
         &mut self,
         r: &Resolved,
         live: &Live,
-        f: usize,
+        f: FileId,
         dll: &'static [u8],
         groups: &mut Groups<'_>,
     ) {
-        let file = crate::n32(f);
-        let first = *self.delay_loaded.first_loaded.entry(dll).or_insert(file);
+        let first = *self.delay_loaded.first_loaded.entry(dll).or_insert(f);
         if !live.imports[f] {
             return;
         }
         let x86 = r.config.target_machine().is_x86();
         let known = self.delay_loaded.index.get(dll).copied();
-        let own_first = known.is_some() || live.imports[first as usize];
+        let own_first = known.is_some() || live.imports[first];
         if own_first {
             if x86 {
-                self.delay_loaded.add_thunk(r, file, groups);
+                self.delay_loaded.add_thunk(r, f, groups);
             }
             self.add_thunk(r, live, f, groups);
         }
         let d = known.unwrap_or_else(|| self.delay_loaded.add_dll(r, dll, groups));
         if !own_first {
             if x86 {
-                self.delay_loaded.add_thunk(r, file, groups);
+                self.delay_loaded.add_thunk(r, f, groups);
             }
             self.add_thunk(r, live, f, groups);
         }
-        self.delay_loaded.dlls[d as usize].imports.push(file);
+        self.delay_loaded.dlls[d as usize].imports.push(f);
         if !x86 {
-            self.delay_loaded.add_thunk(r, file, groups);
+            self.delay_loaded.add_thunk(r, f, groups);
         }
     }
 }
@@ -160,11 +160,11 @@ impl Inputs {
 /// The delay-load tables ([`add_delay_tables`]).
 pub(super) struct DelayTables {
     /// Each DLL's imports in its name, address, and unload tables' order.
-    pub imports: Vec<Vec<u32>>,
+    pub imports: Vec<Vec<FileId>>,
     /// For each import file: its DLL's index, and its place in the tables.
-    pub slots: Map<u32, (u32, u32)>,
+    pub slots: Map<FileId, (u32, u32)>,
     /// Each import's hint/name entry's offset in `DelayHintNames`.
-    pub name_offsets: Map<u32, u32>,
+    pub name_offsets: Map<FileId, u32>,
 }
 
 /// Adds the delay-load tables (`.didat$`, as link.exe's groups): the
@@ -213,7 +213,7 @@ pub(super) fn add_delay_tables(
     }
     let mut size = 0;
     for &f in dlls.iter().flat_map(|dll| &dll.imports) {
-        if let FileKind::Import { import, .. } = &r.files[f as usize].kind
+        if let FileKind::Import { import, .. } = &r.files[f].kind
             && let Some(n) = import.import_name()
         {
             tables.name_offsets.insert(f, size);
@@ -265,9 +265,9 @@ pub(super) fn add_delay_tables(
 /// A to H give A, G, B, C, D, E, F, H (more than 8 pieces, it partitions).
 pub(super) fn delay_tables(
     r: &Resolved,
-    live: &[bool],
+    live: &List<FileId, bool>,
     delay_dlls: &[Dll],
-) -> (Vec<u32>, Vec<Vec<u32>>, Option<u32>) {
+) -> (Vec<u32>, Vec<Vec<FileId>>, Option<u32>) {
     let index: Map<&[u8], u32> = delay_dlls
         .iter()
         .enumerate()
@@ -275,9 +275,9 @@ pub(super) fn delay_tables(
         .collect();
     // (the module's file name, the import (None: a DLL's end), its DLL's
     // index (u32::MAX: one with nothing live)).
-    let mut pieces: Vec<(Vec<u16>, Option<u32>, u32)> = Vec::new();
+    let mut pieces: Vec<(Vec<u16>, Option<FileId>, u32)> = Vec::new();
     let mut seen: Map<&[u8], ()> = Map::default();
-    for (f, file) in r.files.iter().enumerate() {
+    for (f, file) in r.files.enumerate() {
         let FileKind::Import { import, delay, .. } = &file.kind else {
             continue;
         };
@@ -287,7 +287,7 @@ pub(super) fn delay_tables(
         let key = module_file_name(file);
         let d = index.get(import.dll).copied().unwrap_or(u32::MAX);
         let first = seen.insert(import.dll, ()).is_none();
-        pieces.push((key.clone(), Some(crate::n32(f)), d));
+        pieces.push((key.clone(), Some(f), d));
         if first {
             pieces.push((key, None, d));
         }
@@ -296,7 +296,7 @@ pub(super) fn delay_tables(
         .iter()
         .rev()
         .find_map(|p| p.1)
-        .is_some_and(|f| live[f as usize]);
+        .is_some_and(|f| live[f]);
     // (ARM64's to 4 bytes: link.exe's 0x104 where x64's is 0x101 or 0x102.
     // x86's pointers are 4 bytes.)
     let arm64 = r.config.target_machine().is_arm64();
@@ -320,7 +320,7 @@ pub(super) fn delay_tables(
             order.push(d);
         }
         if let Some(f) = f
-            && live[f as usize]
+            && live[f]
         {
             tables[d as usize].push(f);
         }

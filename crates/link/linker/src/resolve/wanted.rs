@@ -264,7 +264,7 @@ impl Linker {
             .iter()
             .filter_map(|global| match global.def {
                 Def::Section { file, .. } if is(global.name) => {
-                    let name = &self.files[file as usize].name;
+                    let name = &self.files[file].name;
                     Some(Candidate {
                         symbol: global.name,
                         // (A member by its own name, as its library has it.)

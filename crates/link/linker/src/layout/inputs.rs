@@ -7,7 +7,7 @@ use super::groups::{Discarded, Groups};
 use super::live::{Live, kept_section, pdata_function};
 use super::section_names::dropped;
 use crate::icf::Folds;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, List, Place};
 use crate::object::{Object, Selection, scn};
 use crate::own_code::OwnCode;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -58,22 +58,20 @@ enum Fate {
 
 /// What becomes of each object's sections, worked out file by file in
 /// parallel.
-pub(super) struct Fates(Vec<Vec<Fate>>);
+pub(super) struct Fates(List<FileId, Vec<Fate>>);
 
 impl Fates {
     /// The sections' fates, with those that stay (`live`) and those that
     /// are another's (`folded`).
     pub fn new(r: &Resolved, live: &Live, folded: &Folds) -> Fates {
-        Fates(turbonop_par::map_range(r.files.len(), 64, |f| {
-            fates_of(r, live, folded, f)
-        }))
+        Fates(r.files.map_places(64, |f| fates_of(r, live, folded, f)))
     }
 
     /// The sections `/OPT:REF` discarded (every discarded section's fate is
     /// taken once: found on every core, by stretches of the files).
     pub fn discarded(&self, r: &Resolved) -> Discarded {
         const FILES: usize = 256;
-        let fates = &self.0;
+        let fates = self.0.as_slice();
         let found = turbonop_par::map_range(fates.len().div_ceil(FILES), 1, |k| {
             let mut m = Discarded::default();
             let end = ((k + 1) * FILES).min(fates.len());
@@ -100,7 +98,7 @@ impl Fates {
 }
 
 /// What becomes of file `f`'s sections.
-fn fates_of(r: &Resolved, live: &Live, folded: &Folds, f: usize) -> Vec<Fate> {
+fn fates_of(r: &Resolved, live: &Live, folded: &Folds, f: FileId) -> Vec<Fate> {
     let config = &r.config;
     let file = &r.files[f];
     let FileKind::Object { object, .. } = &file.kind else {
@@ -114,7 +112,7 @@ fn fates_of(r: &Resolved, live: &Live, folded: &Folds, f: usize) -> Vec<Fate> {
     // (Room for each section's: most have one; not grown from none.)
     let mut fates = Vec::with_capacity(object.sections.len());
     for (s, sec) in object.sections.iter().enumerate() {
-        let key = (crate::n32(f), crate::n32(s));
+        let key = (f, crate::n32(s));
         if folded.contains(key.0, key.1) {
             // Folded: its symbols are its leader's (once every file's
             // chunks are known: the leader may come later). Its group
@@ -184,16 +182,19 @@ fn fates_of(r: &Resolved, live: &Live, folded: &Folds, f: usize) -> Vec<Fate> {
 /// `/Gy`, as `/O1` and `/O2` do) first, the rest where it joined the link
 /// (after the files loaded before code generation, before those loaded
 /// after).
-fn visits(r: &Resolved) -> Vec<(usize, Part)> {
+fn visits(r: &Resolved) -> Vec<(FileId, Part)> {
     let generated = r
         .files
-        .iter()
-        .position(|f| f.name == crate::resolve::LTCG_FILE);
+        .enumerate()
+        .find_map(|(f, file)| (file.name == crate::resolve::LTCG_FILE).then_some(f));
     let join = (r.ltcg_join as usize).min(r.files.len());
-    let mut visits: Vec<(usize, Part)> = Vec::with_capacity(r.files.len() + 1);
-    for f in 0..r.files.len() {
-        if generated.is_some_and(|g| g != f) && f == join {
-            visits.push((generated.unwrap_or(0), Part::Rest));
+    let mut visits: Vec<(FileId, Part)> = Vec::with_capacity(r.files.len() + 1);
+    for f in r.files.places() {
+        if let Some(g) = generated
+            && g != f
+            && f.index() == join
+        {
+            visits.push((g, Part::Rest));
         }
         visits.push((
             f,
@@ -204,8 +205,10 @@ fn visits(r: &Resolved) -> Vec<(usize, Part)> {
             },
         ));
     }
-    if generated.is_some() && join >= r.files.len() {
-        visits.push((generated.unwrap_or(0), Part::Rest));
+    if let Some(g) = generated
+        && join >= r.files.len()
+    {
+        visits.push((g, Part::Rest));
     }
     visits
 }
@@ -214,14 +217,14 @@ fn visits(r: &Resolved) -> Vec<(usize, Part)> {
 #[derive(Default)]
 pub(super) struct Inputs {
     /// For each file's sections, its chunk (`u32::MAX`: not in the image).
-    pub section_chunks: Vec<Vec<u32>>,
+    pub section_chunks: List<FileId, Vec<u32>>,
     /// The groups listed though nothing of theirs is in the image: each
     /// name and characteristics.
     pub empty_groups: Vec<(&'static [u8], u32)>,
     /// The DLLs imported from, as their first imports loaded.
     pub dlls: Vec<&'static [u8]>,
     /// For each import file with a thunk, the thunk's chunk.
-    pub thunk_chunks: Map<u32, u32>,
+    pub thunk_chunks: Map<FileId, u32>,
     /// The delay-loaded DLLs' imports and code.
     pub delay_loaded: DelayLoaded,
 }
@@ -235,10 +238,8 @@ impl Inputs {
         fates: &Fates,
         groups: &mut Groups<'_>,
     ) -> Inputs {
-        let mut inputs = Inputs {
-            section_chunks: Vec::with_capacity(r.files.len()),
-            ..Inputs::default()
-        };
+        let mut inputs = Inputs::default();
+        inputs.section_chunks.reserve(r.files.len());
         let mut dlls: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
         for (f, part) in visits(r) {
             match &r.files[f].kind {
@@ -260,8 +261,8 @@ impl Inputs {
         }
         // The folded sections: each one's chunk is its leader's.
         for ((f, s), (lf, ls)) in folded.iter() {
-            let c = inputs.section_chunks[lf as usize][ls as usize];
-            inputs.section_chunks[f as usize][s as usize] = c;
+            let c = inputs.section_chunks[lf][ls as usize];
+            inputs.section_chunks[f][s as usize] = c;
         }
         inputs
     }
@@ -269,7 +270,7 @@ impl Inputs {
     /// Adds the sections of `object` (file `f`) that `part` takes.
     fn add_object(
         &mut self,
-        f: usize,
+        f: FileId,
         part: Part,
         object: &Object,
         fates: &[Fate],
@@ -326,7 +327,7 @@ impl Inputs {
                 } => {
                     let chunk = Chunk {
                         uninitialized: characteristics & scn::CNT_UNINITIALIZED_DATA != 0,
-                        ..Chunk::new(ChunkKind::Input(crate::n32(f), s), align, size)
+                        ..Chunk::new(ChunkKind::Input(f, s), align, size)
                     };
                     mine[s as usize] = groups.add_hashed(hash, name, characteristics, chunk);
                 }
@@ -345,12 +346,11 @@ impl Inputs {
         &mut self,
         r: &Resolved,
         live: &Live,
-        f: usize,
+        f: FileId,
         groups: &mut Groups<'_>,
     ) {
         if live.thunks[f] {
             let code = &OwnCode::of(r.config.target_machine()).thunk;
-            let f = crate::n32(f);
             let thunk = Chunk::of_code(ChunkKind::Thunk(f), code);
             let c = groups.add(b".text$mn", CODE, thunk);
             self.thunk_chunks.insert(f, c);
@@ -358,9 +358,9 @@ impl Inputs {
     }
 
     /// `(file, section)`'s chunk, or `u32::MAX`.
-    pub fn chunk_of(&self, f: u32, s: u32) -> u32 {
+    pub fn chunk_of(&self, f: FileId, s: u32) -> u32 {
         self.section_chunks
-            .get(f as usize)
+            .get(f)
             .and_then(|c| c.get(s as usize))
             .copied()
             .unwrap_or(u32::MAX)
@@ -406,7 +406,7 @@ pub(super) fn add_stubs(
     for (g, global) in r.globals.enumerate() {
         if let Def::Section { file, section, .. } = global.def
             && inputs.chunk_of(file, section) != u32::MAX
-            && let FileKind::Object { object, .. } = &r.files[file as usize].kind
+            && let FileKind::Object { object, .. } = &r.files[file].kind
             && object.sections[section as usize].characteristics & scn::MEM_EXECUTE != 0
         {
             let n = crate::n32(stubs.len());

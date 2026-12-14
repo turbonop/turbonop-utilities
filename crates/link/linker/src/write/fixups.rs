@@ -4,7 +4,7 @@ mod delay_load;
 
 use super::Image;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
-use crate::index::{GlobalId, List};
+use crate::index::{FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Target};
 use crate::object::{Object, Section};
 use crate::own_code::OwnCode;
@@ -31,7 +31,7 @@ impl<'a> Image<'a> {
     /// those of what the linker makes; in the image's order, as link.exe
     /// lists them.
     pub fn fixups(&self) -> Vec<u8> {
-        let files: Vec<u32> = (self.r.walk().into_iter())
+        let files: Vec<FileId> = (self.r.walk().into_iter())
             .filter_map(|walked| match walked {
                 Walked::File(f) => Some(f),
                 Walked::Generated => None,
@@ -93,14 +93,14 @@ struct Lister<'i, 'a> {
     /// Whether each global symbol is a function.
     functions: List<GlobalId, bool>,
     /// The address of each import's thunk, by its file.
-    thunks: Map<u32, u32>,
+    thunks: Map<FileId, u32>,
     /// The address of the imports' names.
     names: u32,
     /// The address of each DLL's import lookup table.
     lookups: Vec<Option<u32>>,
     /// Each delay-loaded DLL's first import, as loaded: with it go the
     /// DLL's descriptor's and tail merge's fixups.
-    first_delayed: Vec<u32>,
+    first_delayed: Vec<Option<FileId>>,
 }
 
 impl<'i, 'a> Lister<'i, 'a> {
@@ -110,7 +110,6 @@ impl<'i, 'a> Lister<'i, 'a> {
             _ => None,
         });
         let lookup = |d| image.own_chunk(ChunkKind::ImportLookup(d)).map(|c| c.rva);
-        let first = |imports: &[u32]| imports.iter().copied().min().unwrap_or(u32::MAX);
         Lister {
             image,
             types: image.relocator.types,
@@ -120,14 +119,14 @@ impl<'i, 'a> Lister<'i, 'a> {
             names: image.names_rva(),
             lookups: (0..crate::n32(image.l.dlls.len())).map(lookup).collect(),
             first_delayed: (image.l.delay_dlls.iter())
-                .map(|dll| first(&dll.imports))
+                .map(|dll| dll.imports.iter().copied().min())
                 .collect(),
         }
     }
 
     /// Those of file `f`.
-    fn file(&self, f: u32, list: &mut Vec<Fixup>) {
-        let file = &self.image.r.files[f as usize];
+    fn file(&self, f: FileId, list: &mut Vec<Fixup>) {
+        let file = &self.image.r.files[f];
         match &file.kind {
             FileKind::Import { .. } if self.image.l.delay_slots.contains_key(&f) => {
                 self.delayed_import(f, list);
@@ -144,7 +143,7 @@ impl<'i, 'a> Lister<'i, 'a> {
 
     /// An import's: its address table entry's, its thunk's, and its lookup
     /// table entry's.
-    fn import(&self, f: u32, list: &mut Vec<Fixup>) {
+    fn import(&self, f: FileId, list: &mut Vec<Fixup>) {
         let l = self.image.l;
         let Some(&(d, k)) = l.import_slots.get(&f) else {
             return;
@@ -161,7 +160,7 @@ impl<'i, 'a> Lister<'i, 'a> {
     }
 
     /// The thunk of import `f`, if it has one, which jumps through `slot`.
-    fn thunk(&self, f: u32, slot: Option<u32>, list: &mut Vec<Fixup>) {
+    fn thunk(&self, f: FileId, slot: Option<u32>, list: &mut Vec<Fixup>) {
         let (Some(&thunk), Some(slot)) = (self.thunks.get(&f), slot) else {
             return;
         };
@@ -200,9 +199,15 @@ impl<'i, 'a> Lister<'i, 'a> {
     }
 
     /// An object's: its sections' in the image, in order.
-    fn object(&self, f: u32, object: &Object, globals: &[Option<GlobalId>], list: &mut Vec<Fixup>) {
+    fn object(
+        &self,
+        f: FileId,
+        object: &Object,
+        globals: &[Option<GlobalId>],
+        list: &mut Vec<Fixup>,
+    ) {
         let l = self.image.l;
-        let Some(chunks) = l.section_chunks.get(f as usize) else {
+        let Some(chunks) = l.section_chunks.get(f) else {
             return;
         };
         for (s, (section, &c)) in object.sections.iter().zip(chunks).enumerate() {
@@ -219,7 +224,7 @@ impl<'i, 'a> Lister<'i, 'a> {
     /// Those of `section` of object `f`, at `rva`.
     fn section(
         &self,
-        f: u32,
+        f: FileId,
         object: &Object,
         globals: &[Option<GlobalId>],
         section: &Section,
@@ -312,13 +317,13 @@ impl<'i, 'a> Lister<'i, 'a> {
 /// symbol says is one, or an import's thunk.
 fn functions(image: &Image<'_>) -> List<GlobalId, bool> {
     let globals = &image.r.globals;
-    let files: Vec<u32> = (0..crate::n32(image.r.files.len())).collect();
+    let files: Vec<FileId> = image.r.files.places().collect();
     let defined = turbonop_par::map(&files, 16, |&f| {
         let FileKind::Object {
             object,
             globals: its,
             ..
-        } = &image.r.files[f as usize].kind
+        } = &image.r.files[f].kind
         else {
             return Vec::new();
         };

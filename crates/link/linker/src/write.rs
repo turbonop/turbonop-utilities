@@ -103,7 +103,7 @@ impl<'a> Image<'a> {
         let mut add_tls = |c: &crate::layout::Chunk| {
             if templated
                 && let ChunkKind::Input(f, s) = c.kind
-                && let FileKind::Object { object, .. } = &r.files[f as usize].kind
+                && let FileKind::Object { object, .. } = &r.files[f].kind
                 && object.sections[s as usize]
                     .name(object)
                     .starts_with(b".tls")
@@ -192,7 +192,7 @@ impl<'a> Image<'a> {
     /// section, or the linker's (thunks and stubs), not data merged there.
     fn is_code(&self, chunk: &Chunk) -> bool {
         match chunk.kind {
-            ChunkKind::Input(f, s) => match &self.r.files[f as usize].kind {
+            ChunkKind::Input(f, s) => match &self.r.files[f].kind {
                 FileKind::Object { object, .. } => {
                     object.sections[s as usize].characteristics & scn::CNT_CODE != 0
                 }

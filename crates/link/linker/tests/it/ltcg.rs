@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_c2::{Handle, IlObject, Public, PublicKind, Token};
 use turbonop_coff::ComdatSelection;
+use turbonop_linker::index::FileId;
 use turbonop_linker::object::{Object, Selection, SymbolKind};
 use turbonop_linker::resolve::{self, Def, GeneratedCode, Ltcg, LtcgView};
 use turbonop_linker::{args, config};
@@ -128,7 +129,7 @@ impl Ltcg for FakeBackEnd {
     fn open(
         &mut self,
         _: &config::Config,
-        _: u32,
+        _: FileId,
         path: &Path,
         offset: u64,
         data: &'static [u8],
@@ -255,7 +256,7 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
         "{names:?}"
     );
     let file_of = |n: &str| match resolved.globals[resolved.names.get(n.as_bytes()).unwrap()].def {
-        Def::Section { file, .. } => resolved.files[file as usize].name.clone(),
+        Def::Section { file, .. } => resolved.files[file].name.clone(),
         d => panic!("{n}: {d:?}"),
     };
     assert_eq!(file_of("main"), resolve::LTCG_FILE);
@@ -288,7 +289,7 @@ impl Ltcg for OneFunction {
     fn open(
         &mut self,
         _: &config::Config,
-        _: u32,
+        _: FileId,
         _: &Path,
         _: u64,
         _: &'static [u8],
@@ -501,14 +502,14 @@ struct Generated {
     defines: fn(u8) -> Vec<&'static str>,
     coff: Vec<u8>,
     origins: Vec<Option<usize>>,
-    places: Vec<u32>,
+    places: Vec<FileId>,
 }
 
 impl Ltcg for Generated {
     fn open(
         &mut self,
         _: &config::Config,
-        place: u32,
+        place: FileId,
         _: &Path,
         _: u64,
         data: &'static [u8],

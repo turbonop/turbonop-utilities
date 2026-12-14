@@ -2,6 +2,7 @@
 //! types renumbered, on its own core.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, List};
 use crate::object::{Object, Selection, scn};
 use crate::paths::module_key;
 use crate::resolve::{FileKind, Resolved};
@@ -49,7 +50,7 @@ pub fn object_debug(
     of: impl Iterator<Item = usize>,
     placed: &dyn Fn(usize) -> bool,
     relocated: &Relocated<'_>,
-    later: Option<u32>,
+    later: Option<FileId>,
 ) -> ObjectDebug {
     let mut subs = Vec::new();
     let mut sections = Vec::new();
@@ -530,7 +531,11 @@ pub struct ObjectDebug {
     /// The sections: each its bytes, its patches' run of `patches`, and
     /// (if its patches are made later) its object and its index there.
     #[allow(clippy::type_complexity)]
-    pub sections: Vec<(Cow<'static, [u8]>, std::ops::Range<u32>, Option<(u32, u32)>)>,
+    pub sections: Vec<(
+        Cow<'static, [u8]>,
+        std::ops::Range<u32>,
+        Option<(FileId, u32)>,
+    )>,
     /// The patches that relocate the sections, one run for each.
     pub patches: Vec<Patch>,
     /// Each subsection: its kind, its section, where it is in that.
@@ -583,7 +588,7 @@ impl ObjectDebug {
     /// chrome.dll's allocations).
     pub fn patched<'a>(
         &'a self,
-        patches_into: &dyn Fn(u32, u32, &mut Vec<Patch>),
+        patches_into: &dyn Fn(FileId, u32, &mut Vec<Patch>),
         list: &'a mut Vec<Patch>,
         runs: &'a mut Vec<std::ops::Range<u32>>,
     ) -> Patched<'a> {
@@ -625,8 +630,8 @@ impl ObjectDebug {
 }
 
 /// Each input section's data CRC, as link.exe gives its section
-/// contribution (`inputs`: (file, section), the file `u32::MAX` for what the
-/// linker makes, whose CRC is 0), on every core.
+/// contribution (`inputs`: (file, section), none for what the linker
+/// makes, whose CRC is 0), on every core.
 ///
 /// Without `/OPT:ICF`, the checksum its object gives it ([`data_crc`]).
 /// With it, what ICF hashed instead: the object's own checksum of the
@@ -635,11 +640,11 @@ impl ObjectDebug {
 /// (but a function's associated data other than its unwind data: LLVM's
 /// exception tables), the first 4 bytes of the contents' SHA-256, and 0 for
 /// the rest (link.exe hashes nothing else).
-pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
+pub fn data_crcs(r: &Resolved, inputs: &[Option<(FileId, u32)>]) -> Vec<u32> {
     let icf = r.config.icf();
     // (Each object's `.chks64` section, if it has one: found once.)
-    let checksums: Vec<Option<&[u8]>> = if icf {
-        turbonop_par::map_range(r.files.len(), 64, |f| match &r.files[f].kind {
+    let checksums: List<FileId, Option<&[u8]>> = if icf {
+        r.files.map_places(64, |f| match &r.files[f].kind {
             FileKind::Object { object, .. } => object
                 .sections
                 .iter()
@@ -648,10 +653,11 @@ pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
             FileKind::Import { .. } => None,
         })
     } else {
-        Vec::new()
+        List::default()
     };
-    turbonop_par::map_balanced(inputs, 256, |&(f, s)| {
-        let Some(FileKind::Object { object, .. }) = r.files.get(f as usize).map(|x| &x.kind) else {
+    turbonop_par::map_balanced(inputs, 256, |&input| {
+        let Some((f, s)) = input else { return 0 };
+        let FileKind::Object { object, .. } = &r.files[f].kind else {
             return 0;
         };
         let Some(sec) = object.sections.get(s as usize) else {
@@ -660,7 +666,7 @@ pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         if !icf {
             return data_crc(sec);
         }
-        if let Some(Some(c)) = checksums.get(f as usize) {
+        if let Some(Some(c)) = checksums.get(f) {
             let at = 8 * s as usize;
             return c
                 .get(at..at + 4)
@@ -671,7 +677,7 @@ pub fn data_crcs(r: &Resolved, inputs: &[(u32, u32)]) -> Vec<u32> {
         let associated_data = matches!(sec.comdat, Some(Selection::Associative(_)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
             && !sec.name(object).starts_with(b".xdata");
-        if !associated_data && crate::icf::is_candidate(r, f as usize, s as usize) {
+        if !associated_data && crate::icf::is_candidate(r, f, s as usize) {
             use sha2::Digest;
             let h = sha2::Sha256::digest(sec.data(object));
             return u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
@@ -765,20 +771,19 @@ pub fn index_refs(
 /// (`last`; which of its modules is whose isn't known); and none of x86's, whose frame data goes
 /// to the DBI's new FPO stream, made each link from the relocated debug
 /// sections.
-pub fn copyable(r: &Resolved, unchanged: &[bool], last: &[u8]) -> Vec<bool> {
-    if !unchanged.contains(&true) || has_x86(r) {
-        return Vec::new();
+pub fn copyable(r: &Resolved, unchanged: &List<FileId, bool>, last: &[u8]) -> List<FileId, bool> {
+    if !unchanged.as_slice().contains(&true) || has_x86(r) {
+        return List::default();
     }
     let last = turbonop_pdb::Pdb::parse(last).ok();
     let Some(dbi) = last.as_ref().and_then(|p| p.dbi().ok()) else {
-        return Vec::new();
+        return List::default();
     };
     let mut theirs: turbonop_hash::Map<_, u32> = turbonop_hash::Map::default();
     for m in dbi.modules() {
         *theirs.entry((m.name, m.object_name)).or_default() += 1;
     }
-    let files: Vec<usize> = (0..r.files.len()).collect();
-    let keys = turbonop_par::map_balanced(&files, 64, |&f| match r.files[f].kind {
+    let keys = r.files.map_places(64, |f| match r.files[f].kind {
         FileKind::Object { .. } => Some(module_key(&r.files[f].name)),
         FileKind::Import { .. } => None,
     });
@@ -786,11 +791,11 @@ pub fn copyable(r: &Resolved, unchanged: &[bool], last: &[u8]) -> Vec<bool> {
     for key in keys.iter().flatten() {
         *named.entry(key).or_default() += 1;
     }
-    files
-        .iter()
-        .map(|&f| {
+    r.files
+        .enumerate()
+        .map(|(f, file)| {
             unchanged.get(f) == Some(&true)
-                && r.files[f].idata.is_none()
+                && file.idata.is_none()
                 && keys[f].as_ref().is_some_and(|k| {
                     named.get(k) == Some(&1) && theirs.get(&(&*k.0, &*k.1)) == Some(&1)
                 })

@@ -28,7 +28,7 @@
 
 use crate::config::Subsystem;
 use crate::eh_continuation::{self, Continuations};
-use crate::index::{GlobalId, List};
+use crate::index::{FileId, GlobalId, List, Place as _};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -42,7 +42,7 @@ pub enum Place {
     /// A chunk (its index) and an offset.
     Chunk(u32, u32),
     /// An import's slot (the import file).
-    Slot(u32),
+    Slot(FileId),
 }
 
 /// The tables' entries, each table's places once (in no order: they are
@@ -68,9 +68,9 @@ pub struct Tables {
     pub eh_continuations: Vec<Place>,
     /// The objects not compiled for `/GUARD:EHCONT` whose EH continuation
     /// targets their unwind information gives, perhaps with more.
-    pub eh_perhaps: Vec<u32>,
+    pub eh_perhaps: Vec<FileId>,
     /// Those whose targets can't be told.
-    pub eh_unknown: Vec<u32>,
+    pub eh_unknown: Vec<FileId>,
 }
 
 impl Tables {
@@ -102,8 +102,8 @@ impl Tables {
 /// imports' `__imp_load_` thunks' chunks.
 pub fn tables(
     r: &Resolved,
-    chunk_of: &(dyn Fn(u32, u32) -> u32 + Sync),
-    thunk_of: &(dyn Fn(u32) -> Option<u32> + Sync),
+    chunk_of: &(dyn Fn(FileId, u32) -> u32 + Sync),
+    thunk_of: &(dyn Fn(FileId) -> Option<u32> + Sync),
     delay_thunks: &[u32],
 ) -> Tables {
     let mut t = Tables::default();
@@ -124,84 +124,81 @@ pub fn tables(
     };
     // (Each file's tables' places found on every core, in order; then
     // each place's first kept, in order.)
-    let found: Vec<(Vec<(usize, Place)>, Continuations)> =
-        turbonop_par::map_range(r.files.len(), 64, |f| {
-            let mut out = Vec::new();
-            let mut continuations = Continuations::default();
-            let FileKind::Object {
-                object,
-                globals,
-                kept,
-            } = &r.files[f].kind
-            else {
-                return (out, continuations);
-            };
-            // Where the object's symbol `k` is.
-            let place = |k: u32| match globals.get(k as usize) {
-                Some(&Some(g)) => global(g),
-                _ => match object.symbols.get(k as usize).map(|s| s.kind) {
-                    Some(SymbolKind::Local { section, value }) => {
-                        let c = chunk_of(crate::n32(f), section);
-                        (c != u32::MAX).then_some(Place::Chunk(c, value))
-                    }
-                    _ => None,
-                },
-            };
-            for (s, sec) in object.sections.iter().enumerate() {
-                let which = match sec.name(object) {
-                    b".gfids$y" => 0,
-                    b".giats$y" => 1,
-                    b".gljmp$y" if r.config.guard_longjmp => 2,
-                    b".gehcont$y" if r.config.guard_ehcont => 3,
-                    _ => continue,
-                };
-                // A table goes with what it describes: an associative one with
-                // its function (in the image, or folded into one that is), the
-                // rest with the object.
-                let wanted = match sec.comdat {
-                    Some(Selection::Associative(parent)) => {
-                        chunk_of(crate::n32(f), parent) != u32::MAX
-                    }
-                    _ => kept.get(s).copied().unwrap_or(false),
-                };
-                if !wanted {
-                    continue;
+    let found: List<FileId, (Vec<(usize, Place)>, Continuations)> = r.files.map_places(64, |f| {
+        let mut out = Vec::new();
+        let mut continuations = Continuations::default();
+        let FileKind::Object {
+            object,
+            globals,
+            kept,
+        } = &r.files[f].kind
+        else {
+            return (out, continuations);
+        };
+        // Where the object's symbol `k` is.
+        let place = |k: u32| match globals.get(k as usize) {
+            Some(&Some(g)) => global(g),
+            _ => match object.symbols.get(k as usize).map(|s| s.kind) {
+                Some(SymbolKind::Local { section, value }) => {
+                    let c = chunk_of(f, section);
+                    (c != u32::MAX).then_some(Place::Chunk(c, value))
                 }
-                for &k in sec.data(object).as_chunks::<4>().0 {
-                    let k = u32::from_le_bytes(k);
-                    // (An import this image defines itself, LNK4217: the
-                    // pointer taken is the function's.)
-                    let local = match globals.get(k as usize) {
-                        Some(&Some(g)) => match r.globals[g].def {
-                            Def::LocalImport(to) if which == 1 => global(to),
-                            _ => None,
-                        },
+                _ => None,
+            },
+        };
+        for (s, sec) in object.sections.iter().enumerate() {
+            let which = match sec.name(object) {
+                b".gfids$y" => 0,
+                b".giats$y" => 1,
+                b".gljmp$y" if r.config.guard_longjmp => 2,
+                b".gehcont$y" if r.config.guard_ehcont => 3,
+                _ => continue,
+            };
+            // A table goes with what it describes: an associative one with
+            // its function (in the image, or folded into one that is), the
+            // rest with the object.
+            let wanted = match sec.comdat {
+                Some(Selection::Associative(parent)) => chunk_of(f, parent) != u32::MAX,
+                _ => kept.get(s).copied().unwrap_or(false),
+            };
+            if !wanted {
+                continue;
+            }
+            for &k in sec.data(object).as_chunks::<4>().0 {
+                let k = u32::from_le_bytes(k);
+                // (An import this image defines itself, LNK4217: the
+                // pointer taken is the function's.)
+                let local = match globals.get(k as usize) {
+                    Some(&Some(g)) => match r.globals[g].def {
+                        Def::LocalImport(to) if which == 1 => global(to),
                         _ => None,
-                    };
-                    if let Some(p) = local {
-                        out.push((0, p));
-                    } else if let Some(p) = place(k) {
-                        out.push((which, p));
-                    }
+                    },
+                    _ => None,
+                };
+                if let Some(p) = local {
+                    out.push((0, p));
+                } else if let Some(p) = place(k) {
+                    out.push((which, p));
                 }
             }
-            if r.config.guard_ehcont {
-                let in_image = |s: u32| chunk_of(crate::n32(f), s) != u32::MAX;
-                continuations = eh_continuation::of(object, &in_image);
-                for &(k, by) in &continuations.perhaps {
-                    if let Some(Place::Chunk(c, at)) = place(k) {
-                        out.push((3, Place::Chunk(c, at.wrapping_add(by))));
-                    }
+        }
+        if r.config.guard_ehcont {
+            let in_image = |s: u32| chunk_of(f, s) != u32::MAX;
+            continuations = eh_continuation::of(object, &in_image);
+            for &(k, by) in &continuations.perhaps {
+                if let Some(Place::Chunk(c, at)) = place(k) {
+                    out.push((3, Place::Chunk(c, at.wrapping_add(by))));
                 }
             }
-            (out, continuations)
-        });
-    for (f, (_, continuations)) in found.iter().enumerate() {
+        }
+        (out, continuations)
+    });
+    for (f, (_, continuations)) in found.enumerate() {
         if !continuations.perhaps.is_empty() {
-            t.eh_perhaps.push(crate::n32(f));
+            t.eh_perhaps.push(f);
         }
         if continuations.unknown {
-            t.eh_unknown.push(crate::n32(f));
+            t.eh_unknown.push(f);
         }
     }
     for (which, p) in found.into_iter().flat_map(|(places, _)| places) {
@@ -282,7 +279,7 @@ fn exported_functions(r: &Resolved) -> Vec<GlobalId> {
         .collect();
     // What each is an alias of, and the file that defines that: each such
     // file's symbols read once, however many it exports.
-    let mut wanted: turbonop_hash::Map<u32, turbonop_hash::Set<GlobalId>> =
+    let mut wanted: turbonop_hash::Map<FileId, turbonop_hash::Set<GlobalId>> =
         turbonop_hash::Map::default();
     for &g in &exported {
         let g = r.definition(g);
@@ -294,7 +291,7 @@ fn exported_functions(r: &Resolved) -> Vec<GlobalId> {
     for (file, wanted) in &wanted {
         let FileKind::Object {
             object, globals, ..
-        } = &r.files[*file as usize].kind
+        } = &r.files[*file].kind
         else {
             continue;
         };
@@ -334,7 +331,7 @@ fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
 /// once), `global` placing a global symbol.
 fn unguarded(
     r: &Resolved,
-    chunk_of: &(dyn Fn(u32, u32) -> u32 + Sync),
+    chunk_of: &(dyn Fn(FileId, u32) -> u32 + Sync),
     global: &(dyn Fn(GlobalId) -> Option<Place> + Sync),
 ) -> Vec<Place> {
     use turbonop_coff::relocation::{amd64, arm64, i386};
@@ -354,15 +351,14 @@ fn unguarded(
     } else {
         &[amd64::ADDR64, amd64::REL32]
     };
-    let files: Vec<u32> = r
+    let files: Vec<FileId> = r
         .files
-        .iter()
         .enumerate()
         // (Not the object generated for the /GL ones: it lists the functions
         // whose address is taken, compiled with /guard:cf or not.)
         .filter(|(_, f)| f.name != crate::resolve::LTCG_FILE)
         .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !object.is_guarded()))
-        .map(|(i, _)| crate::n32(i))
+        .map(|(i, _)| i)
         .collect();
     if files.is_empty() {
         return Vec::new();
@@ -376,6 +372,7 @@ fn unguarded(
         turbonop_par::map_range(r.files.len().div_ceil(STRETCH), 1, |k| {
             let mut mine = Vec::new();
             for f in k * STRETCH..((k + 1) * STRETCH).min(r.files.len()) {
+                let f = FileId::new(f);
                 let FileKind::Object {
                     object, globals, ..
                 } = &r.files[f].kind
@@ -387,7 +384,7 @@ fn unguarded(
                         && is_function(object, sym.ty, section)
                         && let Some(&Some(g)) = globals.get(k)
                         && matches!(r.globals[g].def,
-                    Def::Section { file, section: s, .. } if file as usize == f && s == section)
+                    Def::Section { file, section: s, .. } if file == f && s == section)
                     {
                         mine.push(g);
                     }
@@ -404,7 +401,7 @@ fn unguarded(
             function[g] = true;
         }
     }
-    let is_comdat = |file: u32, section: u32| match &r.files[file as usize].kind {
+    let is_comdat = |file: FileId, section: u32| match &r.files[file].kind {
         FileKind::Object { object, .. } => object
             .sections
             .get(section as usize)
@@ -413,7 +410,7 @@ fn unguarded(
     };
     // A function `value` into a section: a COMDAT's start. (Most are there
     // already: only for the others is the section looked at.)
-    let function_at = |file: u32, section: u32, value: u32| {
+    let function_at = |file: FileId, section: u32, value: u32| {
         let c = chunk_of(file, section);
         let at = if value != 0 && is_comdat(file, section) {
             0
@@ -425,7 +422,7 @@ fn unguarded(
     let found: Vec<Vec<Place>> = turbonop_par::map(&files, 1, |&f| {
         let FileKind::Object {
             object, globals, ..
-        } = &r.files[f as usize].kind
+        } = &r.files[f].kind
         else {
             return Vec::new();
         };

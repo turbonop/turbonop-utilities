@@ -3,17 +3,17 @@
 use super::chunk::{Chunk, ChunkKind};
 use super::groups::Group;
 use super::section_names::{dropped, guard_tables_left_in, is_guard_table};
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, List, Place};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::Map;
 
 /// What is live: input sections, commons, imports, thunks.
 pub(super) struct Live {
-    pub sections: Vec<Vec<bool>>,
+    pub sections: List<FileId, Vec<bool>>,
     pub commons: Vec<GlobalId>,
-    pub imports: Vec<bool>,
-    pub thunks: Vec<bool>,
+    pub imports: List<FileId, bool>,
+    pub thunks: List<FileId, bool>,
 }
 
 /// What [`mark`] walks: every file's sections, numbered one after another
@@ -49,7 +49,7 @@ impl MarkGraph {
         let mut first_child = vec![u32::MAX; total];
         let mut next_sibling = vec![u32::MAX; total];
         type Piece<'a> = (
-            usize,
+            FileId,
             &'a mut [bool],
             &'a mut [u32],
             &'a mut [u32],
@@ -62,8 +62,8 @@ impl MarkGraph {
                 &mut first_child[..],
                 &mut next_sibling[..],
             );
-            for f in 0..n {
-                let len = base[f + 1] - base[f];
+            for f in r.files.places() {
+                let len = base[f.index() + 1] - base[f.index()];
                 let (e1, e2) = e.split_at_mut(len);
                 let (c1, c2) = c.split_at_mut(len);
                 let (x1, x2) = x.split_at_mut(len);
@@ -83,7 +83,7 @@ impl MarkGraph {
                     if !kept[s] || !sec.is_image(object) || dropped(&r.config, sec.name(object)) {
                         continue;
                     }
-                    let i = base[f] + s;
+                    let i = base[f.index()] + s;
                     eligible[s] = true;
                     // (Even one of a function nothing refers to; not of
                     // one another object's copy replaced.)
@@ -151,17 +151,17 @@ pub(super) fn mark(
         redirect = (0..crate::n32(total)).collect();
         let e = eligible.to_mut();
         for ((f, s), (lf, ls)) in folded.iter() {
-            let i = base[f as usize] + s as usize;
-            redirect[i] = crate::n32(base[lf as usize] + ls as usize);
+            let i = base[f.index()] + s as usize;
+            redirect[i] = crate::n32(base[lf.index()] + ls as usize);
             e[i] = false;
         }
     }
     let redirect = |i: usize| redirect.get(i).map_or(i, |&t| t as usize);
     let live: Vec<AtomicBool> = (0..total).map(|_| AtomicBool::new(false)).collect();
-    let imports: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
-    let thunks: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+    let imports: List<FileId, AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+    let thunks: List<FileId, AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
     // Section `i`'s file, by its number.
-    let file_of = |i: usize| base.partition_point(|&b| b <= i) - 1;
+    let file_of = |i: usize| FileId::new(base.partition_point(|&b| b <= i) - 1);
     // Claims section `i` if it can be in the image and isn't yet live.
     // (Read first: most are live already, and a read leaves the line
     // shared where a swap takes it from every other core: a section
@@ -183,13 +183,8 @@ pub(super) fn mark(
     let helper = (!r.config.delay_load.is_empty())
         .then(|| r.names.get(r.config.target_machine().delay_load_helper()))
         .flatten();
-    let helper_of = |f: u32| {
-        helper.filter(|_| {
-            matches!(
-                r.files[f as usize].kind,
-                FileKind::Import { delay: true, .. }
-            )
-        })
+    let helper_of = |f: FileId| {
+        helper.filter(|_| matches!(r.files[f].kind, FileKind::Import { delay: true, .. }))
     };
     let global = |g: GlobalId, next: &mut Vec<u32>, commons: &mut Vec<GlobalId>| {
         let (mut g, mut helped) = (g, false);
@@ -200,7 +195,7 @@ pub(super) fn mark(
                 // points to, whose name is shorter: they end.)
                 Def::LocalImport(t) => g = t,
                 Def::Section { file, section, .. } => {
-                    let i = redirect(base[file as usize] + section as usize);
+                    let i = redirect(base[file.index()] + section as usize);
                     if claim(i) {
                         next.push(crate::n32(i));
                     }
@@ -211,15 +206,15 @@ pub(super) fn mark(
                     return;
                 }
                 Def::ImportAddress(f) => {
-                    set(&imports[f as usize]);
+                    set(&imports[f]);
                     match helper_of(f).filter(|_| !helped) {
                         Some(h) => (g, helped) = (h, true),
                         None => return,
                     }
                 }
                 Def::ImportThunk(f) => {
-                    set(&imports[f as usize]);
-                    set(&thunks[f as usize]);
+                    set(&imports[f]);
+                    set(&thunks[f]);
                     match helper_of(f).filter(|_| !helped) {
                         Some(h) => (g, helped) = (h, true),
                         None => return,
@@ -241,7 +236,7 @@ pub(super) fn mark(
     let found = turbonop_par::traverse(frontier, parallel, Vec::new, |i, more, commons| {
         let i = i as usize;
         let f = file_of(i);
-        let s = i - base[f];
+        let s = i - base[f.index()];
         let mut c = first_child[i];
         while c != u32::MAX {
             if claim(c as usize) {
@@ -263,7 +258,7 @@ pub(super) fn mark(
                     if let Some(sym) = object.symbols.get(k)
                         && let SymbolKind::Local { section, .. } = sym.kind
                     {
-                        let t = redirect(base[f] + section as usize);
+                        let t = redirect(base[f.index()] + section as usize);
                         if claim(t) {
                             more.push(crate::n32(t));
                         }
@@ -294,12 +289,12 @@ pub(super) fn mark(
         let Def::Common { file, .. } = r.globals[g].def else {
             return (0, 0);
         };
-        if r.files[file as usize].name == crate::resolve::LTCG_FILE {
+        if r.files[file].name == crate::resolve::LTCG_FILE {
             return (u32::MAX, 0);
         }
-        match r.files[file as usize].library {
-            None => (0, u32::MAX - file),
-            Some(lib) => (lib + 1, u32::MAX - file),
+        match r.files[file].library {
+            None => (0, u32::MAX - file.raw()),
+            Some(lib) => (lib + 1, u32::MAX - file.raw()),
         }
     };
     // (Without /OPT:REF, every common, referenced or not, as link.exe
@@ -311,7 +306,7 @@ pub(super) fn mark(
     }
     // (Each one's place among its file's symbols.)
     let mut symbol_of: Map<GlobalId, usize> = Map::default();
-    let mut definers: Vec<u32> = commons
+    let mut definers: Vec<FileId> = commons
         .iter()
         .filter_map(|&g| match r.globals[g].def {
             Def::Common { file, .. } => Some(file),
@@ -323,7 +318,7 @@ pub(super) fn mark(
     for f in definers {
         let FileKind::Object {
             object, globals, ..
-        } = &r.files[f as usize].kind
+        } = &r.files[f].kind
         else {
             continue;
         };
@@ -338,8 +333,8 @@ pub(super) fn mark(
     }
     commons.sort_unstable_by_key(|g| (owner(*g), std::cmp::Reverse(symbol_of.get(g)), *g));
     commons.dedup();
-    let sections = turbonop_par::map_range(n, 256, |f| {
-        (base[f]..base[f + 1])
+    let sections = r.files.map_places(256, |f| {
+        (base[f.index()]..base[f.index() + 1])
             .map(|i| live[i].load(Ordering::Relaxed))
             .collect()
     });
@@ -352,7 +347,7 @@ pub(super) fn mark(
     // Without /OPT:REF, link.exe keeps every loaded import, and a thunk for
     // each loaded function import, referenced or not.
     if !gc {
-        for (f, file) in r.files.iter().enumerate() {
+        for (f, file) in r.files.enumerate() {
             if let FileKind::Import { thunk, .. } = &file.kind {
                 live.imports[f] = true;
                 live.thunks[f] |= thunk.is_some();
@@ -391,7 +386,7 @@ pub(super) fn keep_executed(
             return true;
         };
         let key = match chunks[c as usize].kind {
-            ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+            ChunkKind::Input(f, s) => match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
                     let section = &object.sections[s as usize];
                     let c = section.characteristics;
@@ -419,7 +414,7 @@ pub(super) fn keep_executed(
 
 /// The section (file, section) that .pdata section `s` of file `f` is the
 /// unwind entry of: what its first relocation (the function's start) refers to.
-pub(super) fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
+pub(super) fn pdata_function(r: &Resolved, f: FileId, s: usize) -> Option<(FileId, u32)> {
     let FileKind::Object {
         object, globals, ..
     } = &r.files[f].kind
@@ -437,7 +432,7 @@ pub(super) fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u
             _ => None,
         },
         _ => match object.symbols.get(k)?.kind {
-            SymbolKind::Local { section, .. } => Some((crate::n32(f), section)),
+            SymbolKind::Local { section, .. } => Some((f, section)),
             _ => None,
         },
     }
@@ -445,7 +440,7 @@ pub(super) fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u
 
 /// Whether file `f`'s section `s` stayed (a COMDAT copy that lost didn't; what is
 /// associated with it may still say it did).
-pub(super) fn kept_section(r: &Resolved, f: usize, s: usize) -> bool {
+pub(super) fn kept_section(r: &Resolved, f: FileId, s: usize) -> bool {
     match &r.files[f].kind {
         FileKind::Object { kept, .. } => kept[s],
         FileKind::Import { .. } => false,

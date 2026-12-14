@@ -3,6 +3,7 @@
 
 use super::{Lister, fixup, to_function};
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
+use crate::index::FileId;
 use crate::layout::{ChunkKind, Target};
 use crate::own_code::{Code, Referent, Unwind};
 use std::mem::offset_of;
@@ -12,12 +13,12 @@ use turbonop_pe_image::imports::DelayLoadDescriptor;
 impl<'i, 'a> Lister<'i, 'a> {
     /// Those of delay-loaded import `f`, in link.exe's order for the
     /// image's machine; with its DLL's first import, the DLL's own too.
-    pub(super) fn delayed_import(&self, f: u32, list: &mut Vec<Fixup>) {
+    pub(super) fn delayed_import(&self, f: FileId, list: &mut Vec<Fixup>) {
         let image = self.image;
         let Some(&(d, k)) = image.l.delay_slots.get(&f) else {
             return;
         };
-        let leads = self.first_delayed.get(d as usize) == Some(&f);
+        let leads = self.first_delayed.get(d as usize) == Some(&Some(f));
         let import = Delayed {
             lister: self,
             f,
@@ -60,7 +61,7 @@ impl<'i, 'a> Lister<'i, 'a> {
 struct Delayed<'l, 'i, 'a> {
     lister: &'l Lister<'i, 'a>,
     /// Its file.
-    f: u32,
+    f: FileId,
     /// Its DLL, among the delay-loaded ones.
     d: u32,
     /// Its place among its DLL's imports.

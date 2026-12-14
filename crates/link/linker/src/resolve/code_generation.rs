@@ -1,14 +1,14 @@
 //! `/GL` objects, and the code generated for them.
 
 use super::Linker;
-use super::file::{File, FileKind, GlObject};
+use super::file::{File, FileKind, Files, GlObject};
 use super::global::{Def, Global, Globals, Referrer};
 use super::input::LoadedKind;
 use super::library::member_file;
 use super::linker_symbols::SYNTHETIC;
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, List, Place};
 use crate::object::Object;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ pub trait Ltcg {
     fn open(
         &mut self,
         config: &Config,
-        place: u32,
+        place: FileId,
         path: &Path,
         offset: u64,
         data: &'static [u8],
@@ -47,7 +47,7 @@ pub struct GeneratedCode {
     /// For each of its symbol records, the place (in `link.files`) of the
     /// `/GL` object its definition came from, if one did (an empty
     /// list: none known).
-    pub places: Vec<Option<u32>>,
+    pub places: Vec<Option<FileId>>,
     /// Its sections (by index, 0-based) whose address the back end says
     /// is taken: the data `/OPT:ICF` must keep apart. The rest of its
     /// read-only data may fold (an empty list: none known, none folds).
@@ -57,7 +57,7 @@ pub struct GeneratedCode {
 /// The link as resolved before code generation, for [`Ltcg::generate`].
 pub struct LtcgView<'a> {
     /// The files (the stand-ins are those [`Ltcg::open`] made).
-    pub files: &'a [File],
+    pub files: &'a Files,
     /// The globals.
     pub globals: &'a Globals,
     /// Each name's global.
@@ -75,7 +75,7 @@ impl Linker {
     /// A `/GL` object, loaded: opened by the link's [`Ltcg`], its stand-in
     /// added in its place.
     pub fn add_il(&mut self, name: String, data: &'static [u8], path: Option<PathBuf>) {
-        let place = crate::n32(self.files.len());
+        let place = self.files.next_place();
         let (file, offset) = match (self.loading_from, self.loading_member) {
             (Some(lib), Some(member)) => {
                 // (The member's file: the library's, or a thin library's
@@ -221,14 +221,14 @@ impl Linker {
                 self.ltcg_address_taken = code.address_taken;
                 // (What the map names each generated symbol's object by, and
                 // whose module each section is in the PDB's.)
-                let mut of_file = vec![None; self.files.len()];
+                let mut of_file = List::from(vec![None; self.files.len()]);
                 for (k, &f) in self.stand_ins.iter().enumerate() {
-                    of_file[f as usize] = Some(crate::n32(k));
+                    of_file[f] = Some(crate::n32(k));
                 }
                 self.ltcg_origins = code
                     .places
                     .iter()
-                    .map(|&p| of_file.get(p? as usize).copied().flatten())
+                    .map(|&p| of_file.get(p?).copied().flatten())
                     .collect();
                 o
             }
@@ -241,11 +241,11 @@ impl Linker {
         // defines it (what it leaves out isn't looked for again, as
         // link.exe doesn't), and what only they referred to is no longer
         // wanted.
-        let mut stand_in = vec![false; self.files.len()];
+        let mut stand_in = List::from(vec![false; self.files.len()]);
         for &f in &self.stand_ins {
-            stand_in[f as usize] = true;
+            stand_in[f] = true;
         }
-        let gone = |f: u32| stand_in.get(f as usize).copied().unwrap_or(false);
+        let gone = |f: FileId| stand_in.get(f).copied().unwrap_or(false);
         for g in &mut self.globals {
             match g.def {
                 Def::Section { file, .. } | Def::Common { file, .. } if gone(file) => {
@@ -262,32 +262,29 @@ impl Linker {
         }
         // The generated object, then the files in their order, without the
         // stand-ins.
-        let generated = self.files.len();
+        let generated = self.files.next_place();
         self.loading_from = None;
         self.loading_member = None;
         self.add(LTCG_FILE.to_owned(), LoadedKind::Object(object));
-        let mut new_place = vec![None; self.files.len()];
-        new_place[generated] = Some(0);
-        let mut next = 1;
-        for (f, place) in new_place.iter_mut().enumerate().take(generated) {
-            if !stand_in[f] {
-                *place = Some(next);
-                next += 1;
-            }
+        let mut new_place = List::from(vec![None; self.files.len()]);
+        new_place[generated] = Some(FileId::new(0));
+        let left = stand_in.enumerate().filter(|&(_, &s)| !s);
+        for (next, (f, _)) in (1..).zip(left) {
+            new_place[f] = Some(FileId::new(next));
         }
         self.ltcg_objects = self
             .stand_ins
             .iter()
             .map(|&f| GlObject {
-                name: self.files[f as usize].name.clone(),
-                library: self.files[f as usize].library,
-                member: self.files[f as usize].member,
+                name: self.files[f].name.clone(),
+                library: self.files[f].library,
+                member: self.files[f].member,
                 // (The kept files before it are numbered 1 to `after`.)
-                after: new_place[..f as usize]
+                after: new_place.as_slice()[..f.index()]
                     .iter()
                     .rev()
                     .find_map(|&p| p)
-                    .unwrap_or(0),
+                    .map_or(0, FileId::raw),
             })
             .collect();
         // (The export object's place: as many of the files left before it.)
@@ -303,11 +300,11 @@ impl Linker {
         self.stand_ins.clear();
         // What the files left refer to is wanted (by the first of them to
         // name it), as are the command line's names.
-        for (place, file) in self.files.iter().enumerate() {
+        for (place, file) in self.files.enumerate() {
             if let FileKind::Object { globals, .. } = &file.kind {
                 for &g in globals.iter().flatten() {
                     if self.globals[g].referenced_by.of_file().is_none() {
-                        self.globals[g].referenced_by = Referrer::file(crate::n32(place));
+                        self.globals[g].referenced_by = Referrer::file(place);
                     }
                 }
             }
@@ -320,15 +317,9 @@ impl Linker {
 
     /// Moves each file `f` to `new_place[f]` (none: it leaves the link),
     /// and what refers to it with it.
-    fn renumber_files(&mut self, new_place: &[Option<u32>]) {
+    fn renumber_files(&mut self, new_place: &List<FileId, Option<FileId>>) {
         // (Nothing is left that refers to one that leaves.)
-        let at = |f: u32| {
-            new_place
-                .get(f as usize)
-                .copied()
-                .flatten()
-                .unwrap_or(u32::MAX)
-        };
+        let at = |f: FileId| new_place.get(f).copied().flatten().unwrap_or(f);
         for g in &mut self.globals {
             match &mut g.def {
                 Def::Section { file, .. }
@@ -348,7 +339,7 @@ impl Linker {
             .into_iter()
             .map(Some)
             .collect();
-        let mut order: Vec<(u32, usize)> = new_place
+        let mut order: Vec<(FileId, usize)> = new_place
             .iter()
             .enumerate()
             .filter_map(|(f, &p)| Some((p?, f)))

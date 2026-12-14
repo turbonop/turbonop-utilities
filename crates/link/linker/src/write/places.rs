@@ -1,7 +1,7 @@
 //! Where sections, symbols and imports are in the image.
 
 use super::Image;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::SymbolKind;
 use crate::resolve::{Def, FileKind, Synthetic};
@@ -18,7 +18,7 @@ impl<'a> Image<'a> {
         self.delay.get(&k).copied()
     }
 
-    pub fn import_slot(&self, f: u32) -> Option<u32> {
+    pub fn import_slot(&self, f: FileId) -> Option<u32> {
         if let Some(&(d, k)) = self.l.delay_slots.get(&f) {
             return Some(self.delay_rva(ChunkKind::DelayAddresses(d))? + self.l.pointer * k);
         }
@@ -27,12 +27,8 @@ impl<'a> Image<'a> {
         Some(chunk.rva + self.l.pointer * k)
     }
 
-    fn section_rva(&self, file: u32, section: u32) -> Option<u32> {
-        let c = *self
-            .l
-            .section_chunks
-            .get(file as usize)?
-            .get(section as usize)?;
+    fn section_rva(&self, file: FileId, section: u32) -> Option<u32> {
+        let c = *self.l.section_chunks.get(file)?.get(section as usize)?;
         (c != u32::MAX).then(|| self.l.chunks[c as usize].rva)
     }
 
@@ -108,8 +104,8 @@ impl<'a> Image<'a> {
 
     /// Where symbol `i` of file `f` is referred to from code and data: its
     /// stub, if it has one (see [`Layout::stubs`](crate::layout::Layout::stubs)); else where it is.
-    pub fn symbol_through_stub(&self, f: u32, i: u32) -> Target {
-        if let FileKind::Object { globals, .. } = &self.r.files[f as usize].kind
+    pub fn symbol_through_stub(&self, f: FileId, i: u32) -> Target {
+        if let FileKind::Object { globals, .. } = &self.r.files[f].kind
             && let Some(&Some(g)) = globals.get(i as usize)
         {
             // (Through aliases, to the global defined.)
@@ -124,10 +120,10 @@ impl<'a> Image<'a> {
     }
 
     /// Where symbol `i` of file `f` is.
-    pub fn symbol(&self, f: u32, i: u32) -> Target {
+    pub fn symbol(&self, f: FileId, i: u32) -> Target {
         let FileKind::Object {
             object, globals, ..
-        } = &self.r.files[f as usize].kind
+        } = &self.r.files[f].kind
         else {
             return Target::None;
         };
@@ -189,7 +185,7 @@ impl<'a> Image<'a> {
     /// The `u32` at `rva` in the contents of the input sections (for
     /// `_load_config_used`'s `Size`).
     pub fn read_u32(&self, rva: u32) -> Option<u32> {
-        for (f, chunks) in self.l.section_chunks.iter().enumerate() {
+        for (f, chunks) in self.l.section_chunks.enumerate() {
             for (s, &c) in chunks.iter().enumerate() {
                 if c == u32::MAX {
                     continue;

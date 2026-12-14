@@ -4,13 +4,13 @@
 use super::{Outcome, Stage, Stopped};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::exports;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::pdb_sources::SourceFile;
 use crate::resolve::{self, Resolved};
 use std::path::Path;
 
 /// Each ordered function's section (file, section), and its place.
-pub(super) type Order = turbonop_hash::Map<(u32, u32), u32>;
+pub(super) type Order = turbonop_hash::Map<(FileId, u32), u32>;
 
 /// The symbols whose sections are kept whatever refers to them: the entry
 /// point, `/INCLUDE`'s, what Windows reads, and the exports.
@@ -138,7 +138,7 @@ fn function_order(
         let warning = Diagnostic::warning(code, message);
         diagnostics.push(warning.about_as_given(&file.display().to_string()));
     };
-    let is_comdat = |(file, section): (u32, u32)| match &r.files[file as usize].kind {
+    let is_comdat = |(file, section): (FileId, u32)| match &r.files[file].kind {
         resolve::FileKind::Object { object, .. } => {
             object.sections[section as usize].comdat.is_some()
         }

@@ -8,17 +8,17 @@ use super::names::shown_symbol;
 use super::undefined_exports::ExportFrom;
 use crate::config::Entry;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::object::SymbolKind;
 use std::path::Path;
 use turbonop_hash::{Map, Set};
 
 /// The function of file `file` whose code first refers to global `g`
 /// (its name), if a function does.
-pub(super) fn referring_function(l: &Linker, file: u32, g: GlobalId) -> Option<String> {
+pub(super) fn referring_function(l: &Linker, file: FileId, g: GlobalId) -> Option<String> {
     let FileKind::Object {
         object, globals, ..
-    } = &l.files.get(file as usize)?.kind
+    } = &l.files.get(file)?.kind
     else {
         return None;
     };
@@ -159,7 +159,7 @@ struct Lines<'a> {
     wanted: Set<GlobalId>,
     /// The objects that refer to each symbol, in order: every one to what the
     /// command line wants, every one but the first to the others.
-    referrers: Map<GlobalId, Vec<u32>>,
+    referrers: Map<GlobalId, Vec<FileId>>,
     /// Where each symbol's export came from.
     exports: Map<&'a [u8], ExportFrom>,
     /// The export object's references: the decorated names of exports.
@@ -176,8 +176,8 @@ impl<'a> Lines<'a> {
     fn of(l: &'a Linker, reported: &[GlobalId], decorated: &'a [String]) -> Lines<'a> {
         let wanted: Set<GlobalId> = l.command_line_wants.iter().copied().collect();
         let is_reported: Set<GlobalId> = reported.iter().copied().collect();
-        let mut referrers: Map<GlobalId, Vec<u32>> = Map::default();
-        for (f, file) in (0..).zip(&l.files) {
+        let mut referrers: Map<GlobalId, Vec<FileId>> = Map::default();
+        for (f, file) in l.files.enumerate() {
             let FileKind::Object { globals, .. } = &file.kind else {
                 continue;
             };
@@ -229,7 +229,7 @@ impl<'a> Lines<'a> {
             _ if self.wanted.contains(&g) => self.add_wanted(g),
             _ => {
                 let line = self.first_line(g);
-                let by = global.referenced_by.of_file().map(|f| &l.files[f as usize]);
+                let by = global.referenced_by.of_file().map(|f| &l.files[f]);
                 self.lines.push(match by {
                     Some(f) if f.refers_to(g) => line.about(&f.name),
                     _ => line,
@@ -272,7 +272,7 @@ impl<'a> Lines<'a> {
         } else {
             let name = String::from_utf8_lossy(global.name);
             let line = undefined_symbol(&name, l.config.force_unresolved);
-            let by = global.referenced_by.of_file().map(|f| &l.files[f as usize]);
+            let by = global.referenced_by.of_file().map(|f| &l.files[f]);
             self.lines.push(match by {
                 Some(object) => line.about(&object.name),
                 None => line,
@@ -286,7 +286,7 @@ impl<'a> Lines<'a> {
         let name = String::from_utf8_lossy(l.globals[g].name);
         for &f in self.referrers.get(&g).into_iter().flatten() {
             let line = undefined_symbol(&name, l.config.force_unresolved);
-            self.lines.push(line.about(&l.files[f as usize].name));
+            self.lines.push(line.about(&l.files[f].name));
         }
     }
 

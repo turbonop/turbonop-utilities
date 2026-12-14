@@ -4,6 +4,7 @@ use super::Image;
 use super::relocator::{Problem, refusal};
 use crate::bad_fixup::{BadFixup, Fixup};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::FileId;
 use crate::layout::Target;
 use crate::object::{Object, scn};
 use crate::resolve::FileKind;
@@ -14,7 +15,7 @@ use turbonop_coff::relocation::amd64;
 #[derive(Clone, Copy)]
 struct Place<'a> {
     /// Its file, and its section there.
-    file: u32,
+    file: FileId,
     section: u32,
     object: &'a Object,
     /// Its section's address in the image.
@@ -27,11 +28,11 @@ impl Image<'_> {
     pub(super) fn write_input(
         &self,
         c: u32,
-        (f, s): (u32, u32),
+        (f, s): (FileId, u32),
         out: &mut [u8],
         problems: &mut Vec<Problem>,
     ) {
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return;
         };
         let rva = self.l.chunks[c as usize].rva;
@@ -119,7 +120,7 @@ impl Image<'_> {
             place: Some((std::cmp::Reverse(place.file), place.section)),
             error: Diagnostic::error(code, message)
                 .forced_if(forced)
-                .about_as_given(&self.r.files[place.file as usize].name),
+                .about_as_given(&self.r.files[place.file].name),
         }
     }
 }

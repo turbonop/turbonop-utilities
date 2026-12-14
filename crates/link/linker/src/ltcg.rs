@@ -22,6 +22,7 @@ mod lists;
 
 use crate::coff_records::{SECTION_HEADER, Section, Strings};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{FileId, Place};
 use crate::object::scn;
 use std::path::{Path, PathBuf};
 
@@ -71,7 +72,7 @@ pub fn init_switches(config: &Config) -> Vec<&str> {
 /// A `/GL` object the back end opened, as the link has it.
 struct Opened {
     /// Its file in the link (its stand-in's).
-    place: u32,
+    place: FileId,
     /// Its publics and directives.
     object: IlObject,
     /// Its definitions (indices into its publics), in its stand-in's order:
@@ -102,7 +103,7 @@ impl Ltcg for Host {
     fn open(
         &mut self,
         config: &Config,
-        place: u32,
+        place: FileId,
         path: &Path,
         offset: u64,
         data: &'static [u8],
@@ -125,7 +126,7 @@ impl Ltcg for Host {
         let size = u32::try_from(data.len()).map_err(|_| too_big())?;
         // (link.exe gives the machine once it knows it: after the link's
         // first file, or with /MACHINE.)
-        let machine_known = place > 0 || config.machine.is_some();
+        let machine_known = place != FileId::new(0) || config.machine.is_some();
         let object = backend
             .open(path, offset, size, machine_known)
             .map_err(|e| e.to_string())?;
@@ -179,7 +180,7 @@ impl Ltcg for Host {
                 *taken = true;
             }
         }
-        let place: Map<Token, u32> = self
+        let place: Map<Token, FileId> = self
             .opened
             .iter()
             .map(|o| (o.object.token, o.place))

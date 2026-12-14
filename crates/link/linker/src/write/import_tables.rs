@@ -2,6 +2,7 @@
 
 use super::Image;
 use super::chunks::put_entry;
+use crate::index::FileId;
 use crate::layout::{ChunkKind, Dll};
 use crate::resolve::FileKind;
 use turbonop_coff_object::import_object::ImportObject;
@@ -25,8 +26,8 @@ impl<'a> Image<'a> {
     }
 
     /// Import file `f`'s import.
-    fn import(&self, f: u32) -> Option<&'a ImportObject<'static>> {
-        match &self.r.files[f as usize].kind {
+    fn import(&self, f: FileId) -> Option<&'a ImportObject<'static>> {
+        match &self.r.files[f].kind {
             FileKind::Import { import, .. } => Some(import),
             FileKind::Object { .. } => None,
         }
@@ -53,7 +54,13 @@ impl<'a> Image<'a> {
     /// Writes a lookup table of `imports` (their files): each one's
     /// hint/name entry's RVA (`names`, and its offset there in `offsets`),
     /// or its ordinal.
-    fn write_lookup(&self, imports: &[u32], names: u32, offsets: &Map<u32, u32>, out: &mut [u8]) {
+    fn write_lookup(
+        &self,
+        imports: &[FileId],
+        names: u32,
+        offsets: &Map<FileId, u32>,
+        out: &mut [u8],
+    ) {
         for (k, &f) in imports.iter().enumerate() {
             if let Some(import) = self.import(f) {
                 let v = match offsets.get(&f) {
@@ -67,7 +74,7 @@ impl<'a> Image<'a> {
 
     /// Writes the hint/name entries of the imports of `dlls`, each at its
     /// offset in `offsets`.
-    fn write_hint_names(&self, dlls: &[Dll], offsets: &Map<u32, u32>, out: &mut [u8]) {
+    fn write_hint_names(&self, dlls: &[Dll], offsets: &Map<FileId, u32>, out: &mut [u8]) {
         for f in dlls.iter().flat_map(|dll| &dll.imports) {
             if let Some(import) = self.import(*f)
                 && let Some(&at) = offsets.get(f)

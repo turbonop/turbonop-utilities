@@ -5,6 +5,7 @@
 
 use super::linker_modules::{compile3, import_symbols, objname, thunk_name, thunk_symbols};
 use super::modules::NO_MODULE;
+use crate::index::{FileId, List};
 use crate::layout::{ChunkKind, Dll, Layout};
 use crate::link_exe;
 use crate::paths::full_path;
@@ -26,7 +27,7 @@ pub struct ImportModules<'a> {
     /// loaded.
     pieces: Vec<Pieces>,
     /// The null import descriptor's object.
-    pub null_descriptor: Option<usize>,
+    pub null_descriptor: Option<FileId>,
     /// Each DLL's module.
     pub of_dll: Vec<u16>,
     /// The DLLs whose modules are made here, in order.
@@ -34,18 +35,18 @@ pub struct ImportModules<'a> {
     /// The first `Import:` module's number.
     first_group: usize,
     /// Each `Import:` module's imports (files), in order.
-    groups: Vec<Vec<u32>>,
+    groups: Vec<Vec<FileId>>,
     /// Each import's `Import:` module, by its place in `groups`.
-    group_of: Map<u32, usize>,
+    group_of: Map<FileId, usize>,
 }
 
 /// A DLL's objects (files) in its import library, if they were loaded.
 #[derive(Clone, Copy, Default)]
 pub struct Pieces {
     /// Its directory entry's and its name's.
-    pub descriptor: Option<usize>,
+    pub descriptor: Option<FileId>,
     /// Its tables' terminators'.
-    pub null_thunk: Option<usize>,
+    pub null_thunk: Option<FileId>,
 }
 
 /// Where a module's first thunk is: the module, then the section and the
@@ -58,7 +59,7 @@ impl<'a> ImportModules<'a> {
     pub fn number(
         r: &'a Resolved,
         l: &'a Layout,
-        module_of: &[Option<u16>],
+        module_of: &List<FileId, Option<u16>>,
         objects: usize,
     ) -> Self {
         let (pieces, null_descriptor) = pieces(r, l, module_of);
@@ -106,7 +107,7 @@ impl<'a> ImportModules<'a> {
     }
 
     /// Import `f`'s module. (A thunk that is no DLL's: `* Linker *`'s.)
-    pub fn of_import(&self, f: u32) -> u16 {
+    pub fn of_import(&self, f: FileId) -> u16 {
         let group = self.group_of.get(&f);
         group.map_or_else(|| self.linker(), |&g| crate::n16(self.first_group + g))
     }
@@ -140,8 +141,8 @@ impl<'a> ImportModules<'a> {
     }
 
     /// The path of import `f`'s library.
-    fn library_path(&self, f: u32) -> Vec<u8> {
-        let n = &self.r.files[f as usize].name;
+    fn library_path(&self, f: FileId) -> Vec<u8> {
+        let n = &self.r.files[f].name;
         let library = crate::diagnostic::library_and_member(n).map_or(n.as_str(), |(l, _)| l);
         full_path(library).into_bytes()
     }
@@ -176,7 +177,7 @@ impl<'a> ImportModules<'a> {
         let mut s = ModuleStream::default();
         let mut first_thunk = None;
         for f in imports {
-            let FileKind::Import { import, .. } = &self.r.files[*f as usize].kind else {
+            let FileKind::Import { import, .. } = &self.r.files[*f].kind else {
                 continue;
             };
             import_symbols(&mut s, cpu, import.dll);
@@ -228,8 +229,8 @@ impl<'a> ImportModules<'a> {
 }
 
 /// The DLL that import `f` is from.
-fn dll_of(r: &Resolved, f: u32) -> &[u8] {
-    match &r.files[f as usize].kind {
+fn dll_of(r: &Resolved, f: FileId) -> &[u8] {
+    match &r.files[f].kind {
         FileKind::Import { import, .. } => import.dll,
         FileKind::Object { .. } => b"",
     }
@@ -237,10 +238,14 @@ fn dll_of(r: &Resolved, f: u32) -> &[u8] {
 
 /// Each DLL's objects in the link, the first loaded (by its name's stem); and
 /// the null import descriptor's. (Those with a module.)
-fn pieces(r: &Resolved, l: &Layout, module_of: &[Option<u16>]) -> (Vec<Pieces>, Option<usize>) {
+fn pieces(
+    r: &Resolved,
+    l: &Layout,
+    module_of: &List<FileId, Option<u16>>,
+) -> (Vec<Pieces>, Option<FileId>) {
     let mut of_stem: Map<Vec<u8>, Pieces> = Map::default();
     let mut null_descriptor = None;
-    for (f, file) in r.files.iter().enumerate() {
+    for (f, file) in r.files.enumerate() {
         if module_of[f].is_none() {
             continue;
         }
@@ -270,15 +275,15 @@ fn pieces(r: &Resolved, l: &Layout, module_of: &[Option<u16>]) -> (Vec<Pieces>, 
 /// library's, in the libraries' order, its imports from its last member to
 /// its first, a DLL's (its name in any case) together where its first is.
 /// Each one's imports, delay-loaded or not, in the image or not.
-fn groups(r: &Resolved, dlls: usize) -> (Vec<Vec<u32>>, Map<u32, usize>) {
+fn groups(r: &Resolved, dlls: usize) -> (Vec<Vec<FileId>>, Map<FileId, usize>) {
     let library_places: Map<u32, usize> = r
         .library_order
         .iter()
         .enumerate()
         .map(|(place, &library)| (library, place))
         .collect();
-    let place_of = |f: &u32| {
-        let file = &r.files[*f as usize];
+    let place_of = |f: &FileId| {
+        let file = &r.files[*f];
         let place = file.library.and_then(|x| library_places.get(&x).copied());
         (
             place.unwrap_or(usize::MAX),
@@ -287,15 +292,15 @@ fn groups(r: &Resolved, dlls: usize) -> (Vec<Vec<u32>>, Map<u32, usize>) {
             *f,
         )
     };
-    let mut imports: Vec<u32> = (0..crate::n32(r.files.len()))
-        .filter(|&f| matches!(r.files[f as usize].kind, FileKind::Import { .. }))
+    let mut imports: Vec<FileId> = (r.files.places())
+        .filter(|&f| matches!(r.files[f].kind, FileKind::Import { .. }))
         .collect();
     imports.sort_unstable_by_key(place_of);
-    let mut groups: Vec<Vec<u32>> = Vec::with_capacity(dlls);
-    let mut group_of: Map<u32, usize> = Map::default();
+    let mut groups: Vec<Vec<FileId>> = Vec::with_capacity(dlls);
+    let mut group_of: Map<FileId, usize> = Map::default();
     let mut of_library: Map<(Option<u32>, Vec<u8>), usize> = Map::default();
     for f in imports {
-        let library = r.files[f as usize].library;
+        let library = r.files[f].library;
         let g = *of_library
             .entry((library, dll_of(r, f).to_ascii_lowercase()))
             .or_insert_with(|| {

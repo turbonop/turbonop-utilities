@@ -4,18 +4,25 @@
 use super::entry::Entry;
 use super::places::{Map, origin};
 use crate::config::Debug;
+use crate::index::FileId;
 use crate::layout::ChunkKind;
 use crate::object::{Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, IdataPiece};
 use std::path::Path;
 
-/// The export object's place among the files, for the statics' order (no
-/// file's index).
-const EXPORT_OBJECT: u32 = u32::MAX - 1;
+/// What a static is from, which the statics' order goes by.
+#[derive(Clone, Copy)]
+enum Source {
+    /// A file: its symbol there, or what link.exe makes for it.
+    File(FileId, Option<usize>),
+    /// The export object.
+    ExportObject,
+    /// No object: the resources.
+    Nowhere,
+}
 
-/// A static, and what it is from, which the order goes by: its file, and its
-/// symbol there (`u32::MAX`: none of either).
-type Static = ((u32, u32), Entry);
+/// A static, and what it is from.
+type Static = (Source, Entry);
 
 impl Map<'_> {
     /// The statics of the map at `path`, in link.exe's order.
@@ -28,7 +35,7 @@ impl Map<'_> {
             .map_pdata
             .then(|| self.image.function_table_moves());
         let moved = |rva: u32| moves.as_ref().map_or(rva, |m| m(rva));
-        let files: Vec<u32> = (0..crate::n32(r.files.len())).collect();
+        let files: Vec<FileId> = r.files.places().collect();
         let found = turbonop_par::map(&files, 16, |&f| self.object_statics(f, &moved));
         let mut statics: Vec<Static> = found.into_iter().flatten().collect();
         self.add_import_debug(&mut statics);
@@ -48,18 +55,19 @@ impl Map<'_> {
         // members, each by its whole name as the link has it (a library's
         // path, then the member's), then by name.)
         // (A generated static: by the /GL object it came from.)
-        let key = |(f, k): (u32, u32)| -> (u8, &[u8]) {
-            if f == EXPORT_OBJECT {
-                return (0, exp.as_bytes());
+        let key = |source: Source| -> (u8, &[u8]) {
+            let (f, k) = match source {
+                Source::File(f, k) => (f, k),
+                Source::ExportObject => return (0, exp.as_bytes()),
+                Source::Nowhere => return (2, &[]),
+            };
+            let file = &r.files[f];
+            if file.name == crate::resolve::LTCG_FILE
+                && let Some(object) = k.and_then(|k| r.gl_object(k))
+            {
+                return (u8::from(object.library.is_some()), object.name.as_bytes());
             }
-            r.files.get(f as usize).map_or((2, &[][..]), |file| {
-                if file.name == crate::resolve::LTCG_FILE
-                    && let Some(object) = r.gl_object(k as usize)
-                {
-                    return (u8::from(object.library.is_some()), object.name.as_bytes());
-                }
-                (u8::from(file.library.is_some()), file.name.as_bytes())
-            })
+            (u8::from(file.library.is_some()), file.name.as_bytes())
         };
         turbonop_par::sort_by(&mut statics, |(fa, a), (fb, b)| {
             (a.va, key(*fa), &a.name).cmp(&(b.va, key(*fb), &b.name))
@@ -69,11 +77,11 @@ impl Map<'_> {
 
     /// Object `f`'s static symbols (not its sections' or labels), where they
     /// are in the image (`moved`: where a function table's entry went).
-    fn object_statics(&self, f: u32, moved: &(dyn Fn(u32) -> u32 + Sync)) -> Vec<Static> {
+    fn object_statics(&self, f: FileId, moved: &(dyn Fn(u32) -> u32 + Sync)) -> Vec<Static> {
         /// The names of the DLLs: an import descriptor's static.
         const NAMES: &[u8] = b".idata$6";
         let r = self.r;
-        let file = &r.files[f as usize];
+        let file = &r.files[f];
         let mut mine = Vec::new();
         let FileKind::Object { object, .. } = &file.kind else {
             return mine;
@@ -131,7 +139,7 @@ impl Map<'_> {
                     entry
                 }
             };
-            mine.push(((f, crate::n32(k)), entry));
+            mine.push((Source::File(f, Some(k)), entry));
         }
         mine
     }
@@ -141,21 +149,21 @@ impl Map<'_> {
     /// `/MAPINFO:PDATA` a function table entry's (its function dropped), or
     /// under `/OPT:NOREF` any (a COMDAT dropped as a copy, a `.volmd`
     /// section's `_volmd`).
-    fn is_listed_anyway(&self, f: u32, section: u32, name: &[u8]) -> bool {
+    fn is_listed_anyway(&self, f: FileId, section: u32, name: &[u8]) -> bool {
         let config = &self.r.config;
         (config.guard_tables()
             && super::GUARD_INPUTS.contains(&name)
             && !self.is_of_lost_comdat(f, section))
             || (config.map_pdata && name == b".pdata")
-            || (!config.gc_sections() && self.r.files[f as usize].idata.is_none())
+            || (!config.gc_sections() && self.r.files[f].idata.is_none())
     }
 
     /// Whether `section` of object `f` goes with a COMDAT that another
     /// object's copy of won. (Not if `/OPT:REF` dropped its function.)
-    fn is_of_lost_comdat(&self, f: u32, section: u32) -> bool {
+    fn is_of_lost_comdat(&self, f: FileId, section: u32) -> bool {
         let FileKind::Object {
             object, globals, ..
-        } = &self.r.files[f as usize].kind
+        } = &self.r.files[f].kind
         else {
             return false;
         };
@@ -204,9 +212,10 @@ impl Map<'_> {
         if !self.lists_debug_sections() {
             return;
         }
-        for (f, file) in (0..).zip(&self.r.files) {
+        for (f, file) in self.r.files.enumerate() {
             if let FileKind::Import { .. } = file.kind {
-                statics.push(((f, u32::MAX), self.debug_section(self.file_origin(f))));
+                let entry = self.debug_section(self.file_origin(f));
+                statics.push((Source::File(f, None), entry));
             }
         }
     }
@@ -228,7 +237,7 @@ impl Map<'_> {
             let from = self.r.resources.get(source as usize);
             let from = from.map_or_else(String::new, |(n, _)| origin(n, false));
             let entry = self.at(c.rva + offset, name.into_bytes(), from);
-            statics.push(((u32::MAX, u32::MAX), entry));
+            statics.push((Source::Nowhere, entry));
         }
     }
 
@@ -243,7 +252,7 @@ impl Map<'_> {
                 && let Some(rva) = self.image.delay_rva(ChunkKind::TailMergeUnwind(d))
             {
                 let entry = self.at(rva, b"xdata".to_vec(), self.file_origin(first));
-                statics.push(((first, u32::MAX), entry));
+                statics.push((Source::File(first, None), entry));
             }
         }
     }
@@ -257,7 +266,7 @@ impl Map<'_> {
             && let Some(c) = self.image.own_chunk(ChunkKind::Exports)
             && !self.r.config.no_exp
         {
-            let from = (EXPORT_OBJECT, u32::MAX);
+            let from = Source::ExportObject;
             for (name, offset) in t.directory.symbols(&t.dll_name) {
                 let entry = self.at(c.rva + offset, name.into_bytes(), exp.to_owned());
                 statics.push((from, entry));

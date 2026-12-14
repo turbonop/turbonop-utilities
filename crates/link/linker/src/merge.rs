@@ -201,9 +201,10 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     let mut all: Vec<(&[u8], u32)> = Vec::new();
     let first = r
         .files
-        .first()
+        .iter()
+        .next()
         .is_some_and(|f| f.name == crate::resolve::LTCG_FILE);
-    let (generated, files) = r.files.split_at(usize::from(first));
+    let (generated, files) = r.files.as_slice().split_at(usize::from(first));
     let join = (r.ltcg_join as usize)
         .saturating_sub(generated.len())
         .min(files.len());

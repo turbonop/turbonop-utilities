@@ -1,6 +1,7 @@
 //! The function table (`.pdata`), in order of address.
 
 use super::Image;
+use crate::index::FileId;
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::FileKind;
 
@@ -64,7 +65,7 @@ impl<'a> Image<'a> {
     /// (each after the last; the same one twice isn't): link.exe's
     /// LNK1223, on x64 and ARM64. (Each section on its own: one object's
     /// sections needn't be in order among them.)
-    pub fn unordered_function_table(&self) -> Option<u32> {
+    pub fn unordered_function_table(&self) -> Option<FileId> {
         let entry = self.function_entry();
         // (One list's room, section to section.)
         let mut begins: Vec<(u32, u32)> = Vec::new();
@@ -73,7 +74,7 @@ impl<'a> Image<'a> {
                 let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
                     continue;
                 };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                     continue;
                 };
                 let input = &object.sections[s as usize];

@@ -102,7 +102,7 @@ pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32
             let ChunkKind::Input(f, s) = chunk.kind else {
                 continue;
             };
-            let FileKind::Object { object, .. } = &r.files[f as usize].kind else {
+            let FileKind::Object { object, .. } = &r.files[f].kind else {
                 continue;
             };
             let Some(section) = object.sections.get(s as usize) else {

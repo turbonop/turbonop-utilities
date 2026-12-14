@@ -14,6 +14,7 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::identity::Id;
 use crate::ilk::kind;
 use crate::incremental::{GsiState, PdbKey, ServerHashes};
+use crate::index::{FileId, List, Place, UnitId};
 use crate::paths::{full_path, module_key};
 use crate::pdb::modules::{ModuleKeys, sort_frames};
 use crate::pdb::publics::gsi_state_of;
@@ -86,7 +87,7 @@ pub(super) fn make(
 
     let lookups = TypeLookups::new(&mut merged, Some(pdb.msf()));
     let mut fresh = FreshModules::new(&last);
-    fresh.build(making, &last, &of_files, &merged.maps, &lookups)?;
+    fresh.build(making, &last, of_files.as_slice(), &merged.maps, &lookups)?;
     drop(lookups);
     fresh.add_imports(patcher, &last)?;
     warnings.extend(fresh.unknown_kinds.iter().map(|k| {
@@ -182,7 +183,7 @@ struct ObjectTypes {
     last: turbonop_mmap::Mmap,
     merged: Merged,
     /// Each file's.
-    of_files: Vec<Types>,
+    of_files: List<UnitId, Types>,
     /// Their type servers, with their records' indices now: the next patch's,
     /// fixed.
     servers: Vec<(String, ServerHashes)>,
@@ -195,8 +196,10 @@ struct ObjectTypes {
 impl ObjectTypes {
     fn merged(making: &Making<'_>) -> Result<ObjectTypes, Declined> {
         let (files, config) = (making.files, making.last.config);
+        // (Each file a unit, at its place among the patch's.)
         let units = files.iter().enumerate();
-        let units: Vec<Unit<'_>> = units.map(|(f, file)| Unit::whole(f, file)).collect();
+        let units = units.map(|(f, file)| Unit::whole(FileId::new(f), file));
+        let units: List<UnitId, Unit<'_>> = units.collect();
         let TypeWork {
             types: of_files,
             prepared,

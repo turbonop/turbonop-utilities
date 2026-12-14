@@ -1,6 +1,6 @@
 //! The files of a link: objects, import objects, and `/GL` objects.
 
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, List};
 use crate::object::{Object, Selection};
 use turbonop_coff_object::import_object::ImportObject;
 
@@ -29,6 +29,9 @@ pub struct File {
     /// changes.
     pub member_ordinal: Option<u32>,
 }
+
+/// The link's files.
+pub type Files = List<FileId, File>;
 
 /// One of an import library's own objects.
 #[derive(Clone, Debug, PartialEq, Eq)]

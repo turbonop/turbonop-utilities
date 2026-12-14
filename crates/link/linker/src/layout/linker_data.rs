@@ -9,7 +9,7 @@ use super::inputs::Inputs;
 use super::safe_seh::safe_seh;
 use crate::config::{Config, Subsystem};
 use crate::image_headers::DEBUG_ENTRY;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::object::scn;
 use crate::resolve::{Def, Resolved};
 use turbonop_hash::Map;
@@ -77,7 +77,7 @@ pub(super) struct SafeSeh {
     /// image is a SafeSEH image.
     pub handlers: Option<Vec<(u32, u32)>>,
     /// The file whose load configuration keeps it from being one.
-    pub refused: Option<u32>,
+    pub refused: Option<FileId>,
 }
 
 /// Adds x86's SafeSEH table: the handlers the objects' `.sxdata` sections

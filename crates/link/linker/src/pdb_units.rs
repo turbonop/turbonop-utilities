@@ -7,6 +7,7 @@
 //! joined the link; and what is no one object's (the data, which the back end
 //! puts together) the module `* CIL *`, after every object's.
 
+use crate::index::{FileId, List, Place, UnitId};
 use crate::object::{Object, Section, SymbolKind};
 use crate::resolve::{File, FileKind, GlObject, LTCG_FILE, Resolved};
 
@@ -14,8 +15,9 @@ use crate::resolve::{File, FileKind, GlObject, LTCG_FILE, Resolved};
 pub struct Unit<'a> {
     /// The link's file it is, or is a part of.
     pub file: &'a File,
-    /// That file's place in the link ([`Resolved::files`]).
-    pub index: usize,
+    /// That file's place in the link ([`Resolved::files`]), or among those
+    /// of a patch.
+    pub place: FileId,
     part: Part<'a>,
 }
 
@@ -30,11 +32,11 @@ enum Part<'a> {
 }
 
 impl<'a> Unit<'a> {
-    /// All of `file`, the link's file `index`.
-    pub fn whole(index: usize, file: &'a File) -> Self {
+    /// All of `file`, the link's file `place`.
+    pub fn whole(place: FileId, file: &'a File) -> Self {
         Self {
             file,
-            index,
+            place,
             part: Part::Whole,
         }
     }
@@ -87,12 +89,12 @@ impl<'a> Unit<'a> {
 /// A link's units, in their modules' order.
 pub struct Units<'a> {
     /// Each unit.
-    pub list: Vec<Unit<'a>>,
+    pub list: List<UnitId, Unit<'a>>,
     /// How many come before the export object's module.
     pub before_exports: usize,
     /// For the generated object, if there is one: each of its sections'
     /// unit.
-    pub of_generated: Vec<u32>,
+    pub of_generated: Vec<UnitId>,
 }
 
 impl<'a> Units<'a> {
@@ -100,15 +102,14 @@ impl<'a> Units<'a> {
     /// joined the link, and what they share last.
     pub fn of(r: &'a Resolved) -> Self {
         let mut units = Self {
-            list: Vec::with_capacity(r.files.len() + r.ltcg_objects.len()),
+            list: List::default(),
             before_exports: 0,
             of_generated: Vec::new(),
         };
-        let generated = r
-            .files
-            .iter()
-            .position(|f| f.name == LTCG_FILE)
-            .and_then(|g| match &r.files[g].kind {
+        units.list.reserve(r.files.len() + r.ltcg_objects.len());
+        let generated = (r.files.enumerate())
+            .find(|(_, f)| f.name == LTCG_FILE)
+            .and_then(|(g, f)| match &f.kind {
                 FileKind::Object { object, .. } => Some((g, object)),
                 FileKind::Import { .. } => None,
             });
@@ -136,26 +137,30 @@ impl<'a> Units<'a> {
             {
                 first_part = units.list.len();
                 let objects = r.ltcg_objects.iter().zip(std::mem::take(&mut parts));
-                units.list.extend(objects.map(|(object, sections)| Unit {
-                    file: &r.files[g],
-                    index: g,
-                    part: Part::Of(object, sections),
-                }));
+                for (object, sections) in objects {
+                    units.list.push(Unit {
+                        file: &r.files[g],
+                        place: g,
+                        part: Part::Of(object, sections),
+                    });
+                }
             }
-            if f < count && generated.is_none_or(|(g, _)| g != f) {
-                units.list.push(Unit::whole(f, &r.files[f]));
+            let f = FileId::new(f);
+            if let Some(file) = r.files.get(f)
+                && generated.is_none_or(|(g, _)| g != f)
+            {
+                units.list.push(Unit::whole(f, file));
             }
         }
         if let Some((g, _)) = generated {
-            let last = units.list.len();
-            units.list.push(Unit {
+            let last = units.list.push(Unit {
                 file: &r.files[g],
-                index: g,
+                place: g,
                 part: Part::Shared(shared),
             });
             units.of_generated = origins
                 .into_iter()
-                .map(|o| crate::n32(o.map_or(last, |o| first_part + o as usize)))
+                .map(|o| o.map_or(last, |o| UnitId::new(first_part + o as usize)))
                 .collect();
         }
         units

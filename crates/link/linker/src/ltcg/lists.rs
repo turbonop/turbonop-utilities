@@ -2,7 +2,7 @@
 //! dead ([`lists`]).
 
 use super::Opened;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::object::{Object, Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, LtcgView};
 use turbonop_c2::{Handle, Lists, PublicKind};
@@ -65,14 +65,14 @@ struct Public {
 }
 
 /// A section of a native object: its file, and its index there.
-type Section = (u32, u32);
+type Section = (FileId, u32);
 
 /// The IL of the link: the `/GL` objects' publics, and how to find them.
 struct Il<'a> {
     opened: &'a [Opened],
     link: &'a LtcgView<'a>,
     /// Each stand-in's object, by its file.
-    by_place: Map<u32, usize>,
+    by_place: Map<FileId, usize>,
     /// Each name's first definition.
     first_definition: Map<&'a [u8], Public>,
     /// Each object's publics by their handles. (A definition refers to its
@@ -197,7 +197,7 @@ impl<'a> Il<'a> {
 /// A native object of the link.
 #[derive(Clone, Copy)]
 struct NativeObject<'a> {
-    file: u32,
+    file: FileId,
     object: &'a Object,
     /// Each symbol's global, if it has one.
     globals: &'a [Option<GlobalId>],
@@ -232,13 +232,13 @@ struct Native {
     /// The globals each defines (those that won).
     defines: Map<Section, Vec<GlobalId>>,
     /// The globals each file has a copy of that lost.
-    lost: Map<u32, Vec<GlobalId>>,
+    lost: Map<FileId, Vec<GlobalId>>,
 }
 
 /// File `f`, if it is a native object (not a `/GL` object's stand-in, nor
 /// an import library's own piece).
-fn native_object<'a>(il: &Il<'a>, f: u32) -> Option<NativeObject<'a>> {
-    let file = il.link.files.get(f as usize)?;
+fn native_object<'a>(il: &Il<'a>, f: FileId) -> Option<NativeObject<'a>> {
+    let file = il.link.files.get(f)?;
     if il.by_place.contains_key(&f) || file.idata.is_some() {
         return None;
     }
@@ -259,7 +259,10 @@ fn native_object<'a>(il: &Il<'a>, f: u32) -> Option<NativeObject<'a>> {
 
 /// The native objects, in the files' order.
 fn native_objects<'a>(il: &Il<'a>) -> impl Iterator<Item = NativeObject<'a>> {
-    (0..crate::n32(il.link.files.len())).filter_map(move |f| native_object(il, f))
+    il.link
+        .files
+        .places()
+        .filter_map(move |f| native_object(il, f))
 }
 
 impl Native {
@@ -309,7 +312,7 @@ struct Walk<'a> {
     /// The native sections reached.
     live_sections: Set<Section>,
     /// The files any of whose sections is reached.
-    live_files: Set<u32>,
+    live_files: Set<FileId>,
     /// What is yet to be walked.
     work: Vec<Item>,
 }
@@ -412,7 +415,7 @@ impl<'a> Walk<'a> {
             if global.def == Def::Undefined
                 && let Some((f, k, _)) = global.weak
                 && let Some(FileKind::Object { globals, .. }) =
-                    il.link.files.get(f as usize).map(|f| &f.kind)
+                    il.link.files.get(f).map(|f| &f.kind)
             {
                 match globals.get(k as usize) {
                     Some(&Some(n)) if n != t => {

@@ -1,7 +1,7 @@
 //! Branches: where they are, and the thunks of those that can't reach.
 
 use super::Image;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::scn;
 use crate::resolve::FileKind;
@@ -16,14 +16,14 @@ impl<'a> Image<'a> {
     /// Each input section of code with branches (`BRANCH26`, `BRANCH19`,
     /// `BRANCH14`) to places outside it: its chunk and file, and the
     /// branches, each with the symbol it names, in its relocations' order.
-    fn branches_out(&self) -> impl Iterator<Item = (u32, u32, Vec<(BranchSite, u32)>)> + '_ {
+    fn branches_out(&self) -> impl Iterator<Item = (u32, FileId, Vec<(BranchSite, u32)>)> + '_ {
         let code = (self.l.sections.iter()).filter(|s| s.characteristics & scn::CNT_CODE != 0);
         code.flat_map(|s| &s.chunks).filter_map(|&c| {
             let chunk = &self.l.chunks[c as usize];
             let ChunkKind::Input(f, s) = chunk.kind else {
                 return None;
             };
-            let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+            let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                 return None;
             };
             let inside = chunk.rva..chunk.rva + chunk.size;
@@ -109,7 +109,7 @@ impl<'a> Image<'a> {
     pub fn branch_islands(&self) -> Map<u32, u32> {
         self.branches_out()
             .map(|(c, f, mine)| {
-                let FileKind::Object { globals, .. } = &self.r.files[f as usize].kind else {
+                let FileKind::Object { globals, .. } = &self.r.files[f].kind else {
                     return (c, 0);
                 };
                 // (A global, or else a symbol of the object's own.)

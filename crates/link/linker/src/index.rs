@@ -58,6 +58,11 @@ macro_rules! places {
 }
 
 places! {
+    /// A loaded file's, in [`Resolved::files`](crate::resolve::Resolved).
+    FileId;
+    /// A unit's: an object of the PDB's, or a part of one
+    /// ([`Units::list`](crate::pdb_units::Units)).
+    UnitId;
     /// A global symbol's, in [`Resolved::globals`](crate::resolve::Resolved).
     GlobalId;
 }
@@ -79,6 +84,28 @@ impl<I: Place, T> List<I, T> {
         self.items.iter().enumerate().map(|(i, x)| (I::new(i), x))
     }
 
+    /// What `f` makes of each place, in order: worked out on every core,
+    /// `run` places at a time.
+    pub fn map_places<R: Send>(&self, run: usize, f: impl Fn(I) -> R + Sync) -> List<I, R> {
+        turbonop_par::map_range(self.items.len(), run, |i| f(I::new(i))).into()
+    }
+
+    /// What is at `at`, if the list is that long.
+    #[inline]
+    pub fn get(&self, at: I) -> Option<&T> {
+        self.items.get(at.index())
+    }
+
+    /// What is at `at`, if the list is that long.
+    pub fn get_mut(&mut self, at: I) -> Option<&mut T> {
+        self.items.get_mut(at.index())
+    }
+
+    /// The place of what is added next.
+    pub fn next_place(&self) -> I {
+        I::new(self.items.len())
+    }
+
     /// Adds `item`: its place.
     #[inline]
     pub fn push(&mut self, item: T) -> I {
@@ -98,6 +125,10 @@ impl<I, T> List<I, T> {
         self.items.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.items.iter()
     }
@@ -108,6 +139,10 @@ impl<I, T> List<I, T> {
 
     pub fn as_slice(&self) -> &[T] {
         &self.items
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.items.last_mut()
     }
 }
 
@@ -127,6 +162,20 @@ impl<I: Place, T> IndexMut<I> for List<I, T> {
     }
 }
 
+impl<I, T: Clone> Clone for List<I, T> {
+    fn clone(&self) -> Self {
+        Self::from(self.items.clone())
+    }
+}
+
+impl<I, T: PartialEq> PartialEq for List<I, T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<I, T: Eq> Eq for List<I, T> {}
+
 impl<I, T> Default for List<I, T> {
     fn default() -> Self {
         Self::from(Vec::new())
@@ -145,6 +194,15 @@ impl<I, T> From<Vec<T>> for List<I, T> {
 impl<I, T> FromIterator<T> for List<I, T> {
     fn from_iter<Items: IntoIterator<Item = T>>(items: Items) -> Self {
         Self::from(Vec::from_iter(items))
+    }
+}
+
+impl<I, T> IntoIterator for List<I, T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
     }
 }
 

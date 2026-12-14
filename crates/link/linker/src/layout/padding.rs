@@ -2,6 +2,7 @@
 
 use super::chunk::{Chunk, ChunkKind};
 use super::inputs::Inputs;
+use crate::index::FileId;
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::{Map, Set};
@@ -10,15 +11,15 @@ use turbonop_hash::{Map, Set};
 /// function in it (a symbol, external or static, whose type is a function's;
 /// an assembler's code has none), and the linker's own.
 pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
-    let mut functions = Set::<(u32, u32)>::default();
-    for (f, file) in r.files.iter().enumerate() {
+    let mut functions = Set::<(FileId, u32)>::default();
+    for (f, file) in r.files.enumerate() {
         if let FileKind::Object { object, .. } = &file.kind {
             for s in &object.symbols {
                 if let SymbolKind::Defined { section, value: 0 }
                 | SymbolKind::Local { section, value: 0 } = s.kind
                     && (s.ty >> 4) & 3 == 2
                 {
-                    functions.insert((crate::n32(f), section));
+                    functions.insert((f, section));
                 }
             }
         }
@@ -26,7 +27,7 @@ pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
     let mut padded = Set::default();
     for (i, c) in chunks.iter().enumerate() {
         let pad = match c.kind {
-            ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+            ChunkKind::Input(f, s) => match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
                     object.sections[s as usize].characteristics & scn::MEM_EXECUTE != 0
                         && functions.contains(&(f, s))
@@ -57,7 +58,7 @@ pub(super) fn export_pads(r: &Resolved, inputs: &Inputs, n: u32) -> Map<u32, u32
     for e in config.exports.iter().filter(|e| !e.data) {
         if let Some(g) = r.names.get(crate::exports::target(e).as_bytes())
             && let Def::Section { file, section, .. } = r.globals[g].def
-            && let FileKind::Object { object, .. } = &r.files[file as usize].kind
+            && let FileKind::Object { object, .. } = &r.files[file].kind
             && let Some(s) = object.sections.get(section as usize)
             && s.characteristics & scn::MEM_EXECUTE != 0
         {

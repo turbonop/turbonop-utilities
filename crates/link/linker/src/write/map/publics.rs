@@ -3,7 +3,7 @@
 use super::entry::{Entry, LINKER_DEFINED};
 use super::places::Map;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
-use crate::index::{GlobalId, List};
+use crate::index::{FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind, Synthetic};
 
@@ -114,7 +114,7 @@ impl Map<'_> {
             Def::Section { file, .. } => {
                 // An import library's own pieces: where turbonop-link's tables
                 // put them.
-                if let Some(piece) = &r.files[file as usize].idata {
+                if let Some(piece) = &r.files[file].idata {
                     if let Some(rva) = self.piece_rva(piece, name) {
                         publics.push(self.at(rva, name.to_vec(), self.file_origin(file)));
                     }
@@ -127,7 +127,7 @@ impl Map<'_> {
             Def::Alias(_) => {
                 let t = r.definition(g);
                 match r.globals[t].def {
-                    Def::Section { file, .. } if r.files[file as usize].idata.is_none() => {
+                    Def::Section { file, .. } if r.files[file].idata.is_none() => {
                         let origin = |_| self.file_origin(file);
                         publics.extend(self.in_section(t, name, symbol_of, origin));
                     }
@@ -196,7 +196,7 @@ impl Map<'_> {
         let c = self.chunk_of(file, section)?;
         let FileKind::Object {
             object, globals, ..
-        } = &self.r.files[file as usize].kind
+        } = &self.r.files[file].kind
         else {
             return None;
         };
@@ -215,7 +215,7 @@ impl Map<'_> {
     }
 
     /// The line of `name`, import file `f`'s thunk.
-    fn thunk(&self, f: u32, name: &[u8]) -> Option<Entry> {
+    fn thunk(&self, f: FileId, name: &[u8]) -> Option<Entry> {
         let &c = self.l.thunk_chunks.get(&f)?;
         let rva = self.l.chunks[c as usize].rva;
         let entry = self.at(rva, name.to_vec(), self.file_origin(f));
@@ -223,7 +223,7 @@ impl Map<'_> {
     }
 
     /// The line of `name`, import file `f`'s slot in the address table.
-    fn import_address(&self, f: u32, name: &[u8]) -> Option<Entry> {
+    fn import_address(&self, f: FileId, name: &[u8]) -> Option<Entry> {
         let rva = self.image.import_slot(f)?;
         Some(self.at(rva, name.to_vec(), self.file_origin(f)))
     }
@@ -289,9 +289,9 @@ impl Map<'_> {
 /// first of its name there; `u32::MAX` for one no object's section
 /// defines. Made on every core.
 fn symbols_of_globals(r: &crate::resolve::Resolved) -> List<GlobalId, u32> {
-    let files: Vec<u32> = (0..crate::n32(r.files.len())).collect();
+    let files: Vec<FileId> = r.files.places().collect();
     let found = turbonop_par::map(&files, 16, |&f| {
-        let FileKind::Object { globals, .. } = &r.files[f as usize].kind else {
+        let FileKind::Object { globals, .. } = &r.files[f].kind else {
             return Vec::new();
         };
         globals

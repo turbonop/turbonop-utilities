@@ -1,7 +1,7 @@
 //! The publics, and where the globals and publics are, for the next link.
 
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{GlobalId, List};
+use crate::index::{FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::SymbolKind;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -56,8 +56,8 @@ pub fn image_publics(
         r.globals.iter().map(|_| AtomicBool::new(false)).collect();
     // (Each file's, on every core, in the files' order.)
     // (And those with a very long name, seldom any: said after.)
-    let long_names: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::default();
-    let note_length = |f: usize, name: &[u8]| {
+    let long_names: std::sync::Mutex<Vec<(Option<FileId>, Vec<u8>)>> = std::sync::Mutex::default();
+    let note_length = |f: Option<FileId>, name: &[u8]| {
         if name.len() > LONG_NAME {
             long_names
                 .lock()
@@ -65,7 +65,7 @@ pub fn image_publics(
                 .push((f, name.to_vec()));
         }
     };
-    let files: Vec<usize> = (0..r.files.len()).collect();
+    let files: Vec<FileId> = r.files.places().collect();
     let per_file: Vec<Vec<Public>> = turbonop_par::map_balanced(&files, 16, |&f| {
         let file = &r.files[f];
         let mut publics = Vec::new();
@@ -86,7 +86,7 @@ pub fn image_publics(
                         }
                         continue;
                     };
-                    let mine = matches!(r.globals[g].def, Def::Section { file, section: sec, value: v } if file as usize == f && sec == section && v == value);
+                    let mine = matches!(r.globals[g].def, Def::Section { file, section: sec, value: v } if file == f && sec == section && v == value);
                     if !mine {
                         continue;
                     }
@@ -98,7 +98,7 @@ pub fn image_publics(
                     }
                     let Some(rva) = image.rva_of(g) else { continue };
                     let (segment, offset) = image.section_offset(rva);
-                    note_length(f, s.name(object));
+                    note_length(Some(f), s.name(object));
                     publics.push(Public {
                         name: s.name(object).into(),
                         flags: function_flag(function),
@@ -112,7 +112,7 @@ pub fn image_publics(
                     let Some(g) = g else { continue };
                     if let Some(rva) = image.rva_of(g) {
                         let (segment, offset) = image.section_offset(rva);
-                        note_length(f, r.globals[g].name);
+                        note_length(Some(f), r.globals[g].name);
                         publics.push(Public {
                             name: r.globals[g].name.into(),
                             flags,
@@ -182,8 +182,7 @@ pub fn image_publics(
                     _ => continue,
                 };
                 // (By an object that names it, if one does.)
-                let by = global.referenced_by.of_file();
-                note_length(by.map_or(usize::MAX, |f| f as usize), global.name);
+                note_length(global.referenced_by.of_file(), global.name);
                 publics.push(Public {
                     name: global.name.into(),
                     flags: function_flag(is_function(g)),
@@ -206,7 +205,7 @@ pub fn image_publics(
     {
         let mut push = |name: Vec<u8>, rva: u32| {
             let (segment, offset) = image.section_offset(rva);
-            note_length(usize::MAX, &name);
+            note_length(None, &name);
             publics.push(Public {
                 name: name.into(),
                 flags: 0,
@@ -246,11 +245,12 @@ pub fn image_publics(
     let mut long_names = long_names
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    long_names.sort();
+    // (Those no file has, last.)
+    long_names.sort_by(|a, b| (a.0.is_none(), a).cmp(&(b.0.is_none(), b)));
     for (f, name) in long_names {
         let shown = format!("{}...", String::from_utf8_lossy(&name[..LONG_NAME_SHOWN]));
         let length = name.len();
-        let about = |e: Diagnostic| match r.files.get(f) {
+        let about = |e: Diagnostic| match f.and_then(|f| r.files.get(f)) {
             Some(file) => e.about(&file.name),
             None => e,
         };

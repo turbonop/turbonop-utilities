@@ -75,7 +75,7 @@ pub(super) fn write(making: &Making<'_>, made: Made, laps: &mut Laps, out: &mut 
                 Code::BAD_FUNCTION_TABLE,
                 "the object's function table (.pdata) is damaged or out of order",
             )
-            .about_as_given(&resolved.files[f as usize].name),
+            .about_as_given(&resolved.files[f].name),
         );
     }
     if exported_too_many {

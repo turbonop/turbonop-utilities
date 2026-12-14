@@ -183,7 +183,7 @@ impl Linker {
     }
 
     pub fn add_file(&mut self, name: String, kind: LoadedKind) {
-        let place = u32::try_from(self.files.len()).expect("fewer than 4 billion files");
+        let place = self.files.next_place();
         match kind {
             LoadedKind::Object(mut object) => {
                 let hashes = std::mem::take(&mut object.hashes);

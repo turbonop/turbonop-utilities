@@ -1,5 +1,6 @@
 //! The sections that may fold, and what is associated with each.
 
+use crate::index::{FileId, List, Place};
 use crate::object::{Object, Selection, Symbol, SymbolKind, scn};
 use crate::resolve::{FileKind, Resolved};
 
@@ -65,15 +66,15 @@ pub(super) struct Candidates {
     /// `u32::MAX`.
     pub(super) index: Vec<u32>,
     /// The candidates: (file, section).
-    pub(super) list: Vec<(u32, u32)>,
+    pub(super) list: Vec<(FileId, u32)>,
     /// What each file has.
-    pub(super) scans: Vec<Scan>,
+    pub(super) scans: List<FileId, Scan>,
 }
 
 impl Candidates {
     /// The candidates of the sections in the image, which `live` says: file
     /// by file, in parallel.
-    pub(super) fn find(r: &Resolved, live: &[Vec<bool>]) -> Self {
+    pub(super) fn find(r: &Resolved, live: &List<FileId, Vec<bool>>) -> Self {
         let mut base = Vec::with_capacity(r.files.len() + 1);
         let mut total = 0usize;
         for file in &r.files {
@@ -83,16 +84,16 @@ impl Candidates {
             }
         }
         base.push(total);
-        let scans = turbonop_par::map_range(r.files.len(), 64, |f| match &r.files[f].kind {
+        let scans = r.files.map_places(64, |f| match &r.files[f].kind {
             FileKind::Object { object, .. } => scan(r, f, object, &live[f]),
             FileKind::Import { .. } => Scan::default(),
         });
         let mut index = vec![u32::MAX; total];
-        let mut list: Vec<(u32, u32)> = Vec::new();
-        for (f, scan) in scans.iter().enumerate() {
+        let mut list: Vec<(FileId, u32)> = Vec::new();
+        for (f, scan) in scans.enumerate() {
             for &s in &scan.candidates {
-                index[base[f] + s as usize] = crate::n32(list.len());
-                list.push((crate::n32(f), s));
+                index[base[f.index()] + s as usize] = crate::n32(list.len());
+                list.push((f, s));
             }
         }
         Self {
@@ -106,7 +107,7 @@ impl Candidates {
 
 /// The candidates of file `f`, `object`, whose sections in the image are
 /// `live`.
-fn scan(r: &Resolved, f: usize, object: &Object, live: &[bool]) -> Scan {
+fn scan(r: &Resolved, f: FileId, object: &Object, live: &[bool]) -> Scan {
     let with_debug = r.config.debug != crate::config::Debug::None;
     let mut candidates: Vec<u32> = Vec::new();
     let mut children: Vec<(u32, u32)> = Vec::new();
@@ -205,7 +206,7 @@ fn is_bookkeeping(name: &[u8]) -> bool {
 /// the image): a read-only COMDAT of code, unwind data or a vtable, or a
 /// read-only section associated with one. (The PDB's section contributions
 /// carry these sections' hashes: see `pdb::data_crcs`.)
-pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
+pub(crate) fn is_candidate(r: &Resolved, f: FileId, s: usize) -> bool {
     let FileKind::Object { object, .. } = &r.files[f].kind else {
         return false;
     };
@@ -233,7 +234,7 @@ fn label_of(object: &Object, sym: &Symbol) -> Option<usize> {
 /// [`label_of`] has it.
 fn may_fold(
     r: &Resolved,
-    f: usize,
+    f: FileId,
     object: &Object,
     s: usize,
     is_labelled: &mut impl FnMut(usize) -> bool,

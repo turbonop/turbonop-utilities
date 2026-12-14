@@ -2,6 +2,7 @@
 
 use super::entry::Entry;
 use crate::image_headers::IMPORT_DESCRIPTOR;
+use crate::index::{FileId, List};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::Selection;
 use crate::resolve::{FileKind, IdataPiece, Resolved};
@@ -19,7 +20,7 @@ pub(super) struct Map<'a> {
     /// Each listed section's RVA, and its end's.
     sections: Vec<(u32, u32)>,
     /// Each object's associative sections, for those asked about.
-    children: Vec<Children>,
+    children: List<FileId, Children>,
 }
 
 /// What a file is called in a map: `lib:member` for a library's member (the
@@ -102,8 +103,8 @@ impl<'a> Map<'a> {
     }
 
     /// What file `f` is called.
-    pub fn file_origin(&self, f: u32) -> String {
-        let file = &self.r.files[f as usize];
+    pub fn file_origin(&self, f: FileId) -> String {
+        let file = &self.r.files[f];
         // (The code generated for /GL objects: as a library's member.)
         let generated = file.name == crate::resolve::LTCG_FILE;
         origin(&file.name, file.library.is_some() || generated)
@@ -112,8 +113,8 @@ impl<'a> Map<'a> {
     /// What the object of symbol `k` of file `f` is called: for a generated
     /// one, the `/GL` object its definition came from (as link.exe names
     /// it), else its file.
-    pub fn symbol_origin(&self, f: u32, k: Option<usize>) -> String {
-        if self.r.files[f as usize].name == crate::resolve::LTCG_FILE
+    pub fn symbol_origin(&self, f: FileId, k: Option<usize>) -> String {
+        if self.r.files[f].name == crate::resolve::LTCG_FILE
             && let Some(object) = k.and_then(|k| self.r.gl_object(k))
         {
             return origin(&object.name, object.library.is_some());
@@ -130,7 +131,7 @@ impl<'a> Map<'a> {
         let ChunkKind::Input(f, s) = chunk.kind else {
             return false;
         };
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return false;
         };
         matches!(object.sections[s as usize].comdat, Some(Selection::Any))
@@ -143,9 +144,9 @@ impl<'a> Map<'a> {
 
     /// A section's chunk: its own, or (folded by `/OPT:ICF`) its leader's,
     /// or for the unwind data of a folded function its leader's.
-    pub fn chunk_of(&self, f: u32, s: u32) -> Option<u32> {
-        let own = |f: u32, s: u32| {
-            let c = *self.l.section_chunks.get(f as usize)?.get(s as usize)?;
+    pub fn chunk_of(&self, f: FileId, s: u32) -> Option<u32> {
+        let own = |f: FileId, s: u32| {
+            let c = *self.l.section_chunks.get(f)?.get(s as usize)?;
             (c != u32::MAX).then_some(c)
         };
         if let Some(c) = own(f, s) {
@@ -156,7 +157,7 @@ impl<'a> Map<'a> {
         }
         // An associative section of a folded function: the leader's
         // associative section of the same name, in the same place.
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return None;
         };
         let sec = object.sections.get(s as usize)?;
@@ -164,7 +165,7 @@ impl<'a> Map<'a> {
             return None;
         };
         let (lf, lp) = self.l.folded.get(f, parent)?;
-        let FileKind::Object { object: leader, .. } = &self.r.files[lf as usize].kind else {
+        let FileKind::Object { object: leader, .. } = &self.r.files[lf].kind else {
             return None;
         };
         let name = sec.name(object);
@@ -180,9 +181,9 @@ impl<'a> Map<'a> {
     }
 
     /// The sections of object `f` associated with its section `parent`.
-    fn children(&self, f: u32, parent: u32) -> impl Iterator<Item = u32> {
-        let all = self.children[f as usize].get_or_init(|| {
-            let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+    fn children(&self, f: FileId, parent: u32) -> impl Iterator<Item = u32> {
+        let all = self.children[f].get_or_init(|| {
+            let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                 return Vec::new();
             };
             let mut all: Vec<(u32, u32)> = (0u32..)

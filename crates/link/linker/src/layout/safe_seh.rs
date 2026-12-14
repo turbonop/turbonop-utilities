@@ -1,5 +1,6 @@
 //! x86's SafeSEH table: the handlers the objects name.
 
+use crate::index::{FileId, List};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -20,13 +21,15 @@ pub fn safe_seh_compatible(object: &crate::object::Object) -> bool {
 /// objects' `.sxdata` sections name (each entry a symbol's index in its
 /// object), where they are in the image (a chunk and an offset), each
 /// once: a handler not in the image (its section dropped) isn't listed.
-pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<(u32, u32)>> {
+pub(super) fn safe_seh(
+    r: &Resolved,
+    section_chunks: &List<FileId, Vec<u32>>,
+) -> Option<Vec<(u32, u32)>> {
     if !r.config.target_machine().is_x86() || r.config.safe_seh == Some(false) {
         return None;
     }
     let objects = || {
         r.files
-            .iter()
             .enumerate()
             .filter_map(|(f, file)| match &file.kind {
                 FileKind::Object {
@@ -38,7 +41,7 @@ pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<
     if !objects().all(|(_, object, _)| safe_seh_compatible(object)) {
         return None;
     }
-    let chunk_of = |f: usize, s: u32| {
+    let chunk_of = |f: FileId, s: u32| {
         section_chunks
             .get(f)
             .and_then(|c| c.get(s as usize))
@@ -68,7 +71,7 @@ pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<
                                 file,
                                 section,
                                 value,
-                            }) => chunk_of(file as usize, section).map(|c| (c, value)),
+                            }) => chunk_of(file, section).map(|c| (c, value)),
                             _ => None,
                         }
                     }

@@ -1,15 +1,15 @@
 //! The link as resolved.
 
-use super::file::{File, FileKind, GlObject};
+use super::file::{FileKind, Files, GlObject};
 use super::global::{Globals, definition};
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, Place};
 use std::path::PathBuf;
 use turbonop_hash::Map;
 
 /// The link after symbol resolution.
 pub struct Resolved {
     /// The loaded files, in order (their place is their index).
-    pub files: Vec<File>,
+    pub files: Files,
     /// The globals.
     pub globals: Globals,
     /// The globals that were commons when first defined, in that order
@@ -66,7 +66,7 @@ pub struct Resolved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Walked {
     /// A file, the generated object too.
-    File(u32),
+    File(FileId),
     /// A `/GL` object, whose code is the generated object's now.
     Generated,
 }
@@ -96,9 +96,9 @@ impl Resolved {
         let put =
             |walk: &mut Vec<Walked>, n| walk.extend(std::iter::repeat_n(Walked::Generated, n));
         put(&mut walk, generated_after[self.files.len()]);
-        for (i, file) in self.files.iter().enumerate().rev() {
-            put(&mut walk, generated_after[i]);
-            let walked = Walked::File(crate::n32(i));
+        for (i, file) in self.files.enumerate().rev() {
+            put(&mut walk, generated_after[i.index()]);
+            let walked = Walked::File(i);
             match file.library {
                 Some(library) => members
                     .entry(library)
@@ -143,8 +143,8 @@ impl Resolved {
 
     /// Whether section `section` of file `file` is kept: not a COMDAT
     /// another copy of which is, nor one associated with such.
-    pub fn keeps(&self, file: u32, section: u32) -> bool {
-        match self.files.get(file as usize).map(|f| &f.kind) {
+    pub fn keeps(&self, file: FileId, section: u32) -> bool {
+        match self.files.get(file).map(|f| &f.kind) {
             Some(FileKind::Object { kept, .. }) => {
                 kept.get(section as usize).copied().unwrap_or(true)
             }

@@ -9,7 +9,7 @@ use super::objects::{
 use super::region::Reader;
 use crate::identity::{Id, stable_id};
 use crate::ilk::Side;
-use crate::index::{GlobalId, Place};
+use crate::index::{FileId, GlobalId, Place};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -79,7 +79,7 @@ impl References {
     /// The link `r`'s (its id `link`).
     pub fn of(r: &Resolved, link: Id) -> References {
         use crate::resolve::Def;
-        let files: Vec<(usize, &crate::resolve::File)> = r.files.iter().enumerate().collect();
+        let files: Vec<(FileId, &crate::resolve::File)> = r.files.enumerate().collect();
         let mut objects: Vec<ObjectReferences> = turbonop_par::map(&files, 4, |&(f, file)| {
             let FileKind::Object { object, kept, .. } = &file.kind else {
                 return None;
@@ -126,7 +126,7 @@ impl References {
             Some(ObjectReferences {
                 initializers,
                 key: object_key(file),
-                order: crate::n32(f),
+                order: f.raw(),
                 layout,
                 sections,
                 forms,
@@ -155,7 +155,7 @@ impl References {
             let g = GlobalId::new(g);
             let f = file_of(g)?;
             r.files
-                .get(f as usize)?
+                .get(f)?
                 .library
                 .map(|_| stable_id(&[r.globals[g].name]))
         })

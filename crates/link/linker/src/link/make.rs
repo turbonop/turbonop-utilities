@@ -8,7 +8,7 @@ use crate::exports::ExportTable;
 use crate::identity::Id;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
-use crate::index::{GlobalId, Place};
+use crate::index::{FileId, GlobalId, List, Place};
 use crate::layout::Layout;
 use crate::output::Held;
 use crate::pdb::BuiltPdb;
@@ -145,12 +145,12 @@ impl Making<'_> {
             .filter(|p| pdb_page_size(p) == Some(resolved.config.pdb_page_size));
         let relink = last_pdb.is_some() && ilk.is_some_and(|f| f.has(kind::STATE));
         std::thread::scope(|scope| {
-            let begin_types = |copied: Vec<bool>| {
+            let begin_types = |copied: List<FileId, bool>| {
                 turbonop_par::aside_in(scope, move || {
                     crate::pdb::types::types(resolved, last_pdb, &copied, ilk)
                 })
             };
-            let mut types = (debug && !relink).then(|| begin_types(Vec::new()));
+            let mut types = (debug && !relink).then(|| begin_types(List::default()));
             let mut layout =
                 crate::layout::layout(resolved, &roots, exports, resources, &order, &merges);
             if debug {
@@ -172,7 +172,7 @@ impl Making<'_> {
                     types = Some(begin_types(if copies {
                         prepared.unchanged
                     } else {
-                        Vec::new()
+                        List::default()
                     }));
                 }
                 (prepared.ids, prepared.contents)

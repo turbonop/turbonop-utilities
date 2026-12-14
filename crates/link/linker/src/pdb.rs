@@ -20,6 +20,7 @@ pub mod types;
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::ilk::{Ilk, kind};
+use crate::index::{FileId, List, UnitId};
 use crate::layout::Layout;
 use crate::pdb_units::{Unit, Units};
 use crate::resolve::{FileKind, Resolved};
@@ -177,8 +178,7 @@ pub fn build(
     // for the object generated for /GL objects. (By index, for work split by
     // size as threads finish theirs. What follows is each unit's.)
     let units = Units::of(r);
-    let n = units.list.len();
-    let files: Vec<usize> = (0..n).collect();
+    let each: Vec<UnitId> = units.list.places().collect();
     // The publics, and (but for an update of the last PDB's GSI) their
     // part of the GSI, made on a thread of their own while the rest is.
     let incremental = r.config.incremental_layout();
@@ -198,17 +198,18 @@ pub fn build(
     // (Each object's module's key: its name and object name. Objects of
     // one key are one module, as link.exe makes them: an import library's
     // descriptor objects, say.)
-    let keys: Vec<Option<ModuleKey>> =
-        turbonop_par::map_balanced(&units.list, 64, Unit::module_key);
-    let copy_from = turbonop_par::map_balanced(&files, 16, |&f| {
-        if !copied.get(units.list[f].index).copied().unwrap_or(false) {
+    let keys: List<UnitId, Option<ModuleKey>> =
+        turbonop_par::map_balanced(units.list.as_slice(), 64, Unit::module_key).into();
+    let copy_from = turbonop_par::map_balanced(&each, 16, |&u| {
+        if !copied.get(units.list[u].place).copied().unwrap_or(false) {
             return None;
         }
-        let (name, obj) = keys[f].as_ref()?;
+        let (name, obj) = keys[u].as_ref()?;
         let &module = last_modules.get(&(&name[..], &obj[..]))?;
         let stream = last_parsed.as_ref()?.module_stream(module).ok()??;
         Some((module, stream))
     });
+    let copy_from = List::from(copy_from);
     let timing = r.config.time_detail;
     let mut last = std::time::Instant::now();
     let mut lap = |what: &str| {
@@ -221,13 +222,13 @@ pub fn build(
         last = std::time::Instant::now();
     };
     // (The patches that relocate object `f`'s section `s`.)
-    let patches_into = |f: u32, s: u32, patches: &mut Vec<Patch>| {
+    let patches_into = |f: FileId, s: u32, patches: &mut Vec<Patch>| {
         let first = patches.len();
         image.relocation_patches_into(f, s, patches);
         // (Checked, in a debug build: the patches relocate it as
         // `relocated` does.)
         if cfg!(debug_assertions)
-            && let FileKind::Object { object, .. } = &r.files[f as usize].kind
+            && let FileKind::Object { object, .. } = &r.files[f].kind
         {
             let mut patched = object.sections[s as usize].data(object).to_vec();
             PatchList(&patches[first..]).apply(0, &mut patched);
@@ -236,17 +237,17 @@ pub fn build(
     };
     // 1. Each object's debug sections (their patches made as each module
     // is built), in parallel.
-    let mut debug: Vec<Option<ObjectDebug>> = turbonop_par::map_balanced(&files, 1, |&f| {
-        let unit = &units.list[f];
+    let debug = turbonop_par::map_balanced(&each, 1, |&u| {
+        let unit = &units.list[u];
         let FileKind::Object { object, .. } = &unit.file.kind else {
             return None;
         };
-        let file = crate::n32(unit.index);
-        let chunks = &l.section_chunks[unit.index];
-        if copy_from[f].is_some() {
+        let file = unit.place;
+        let chunks = &l.section_chunks[file];
+        if copy_from[u].is_some() {
             return None;
         }
-        if matches!(types[f], Types::Lost) {
+        if matches!(types[u], Types::Lost) {
             return Some(ObjectDebug::default());
         }
         Some(object_debug(
@@ -260,6 +261,7 @@ pub fn build(
             Some(file),
         ))
     });
+    let mut debug: List<UnitId, Option<ObjectDebug>> = debug.into();
 
     lap("relocate debug sections");
     let fpo = fpo_records(&debug);
@@ -617,8 +619,8 @@ pub fn build(
 /// type server's: by the first object that uses it.)
 fn warn_of_missing_types(
     maps: &[IndexMap],
-    types: &[Types],
-    units: &[Unit<'_>],
+    types: &List<UnitId, Types>,
+    units: &List<UnitId, Unit<'_>>,
     warnings: &mut Vec<Diagnostic>,
 ) {
     for (i, m) in maps.iter().enumerate() {
@@ -628,10 +630,10 @@ fn warn_of_missing_types(
                 format!("{e}; its types are not in the PDB"),
             );
             let object = types
-                .iter()
-                .position(|t| matches!(t, Types::Source(s) | Types::Server(s) if *s == i));
+                .enumerate()
+                .find(|(_, t)| matches!(t, Types::Source(s) | Types::Server(s) if *s == i));
             warnings.push(match object {
-                Some(f) => warning.about(units[f].name()),
+                Some((u, _)) => warning.about(units[u].name()),
                 None => warning,
             });
         }
@@ -659,7 +661,7 @@ fn debug_streams(r: &Resolved, image: &Image<'_>, fpo: &[[u8; 16]]) -> Vec<(usiz
 
 /// The objects' FPO records (x86's `.debug$F`), in order of their RVA, as
 /// link.exe writes the DBI's FPO stream.
-fn fpo_records(debug: &[Option<ObjectDebug>]) -> Vec<[u8; 16]> {
+fn fpo_records(debug: &List<UnitId, Option<ObjectDebug>>) -> Vec<[u8; 16]> {
     let mut fpo: Vec<[u8; 16]> = debug
         .iter()
         .flatten()

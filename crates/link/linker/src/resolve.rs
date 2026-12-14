@@ -56,10 +56,10 @@ mod wanted;
 
 use crate::config::{Config, Subsystem};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{GlobalId, List};
+use crate::index::{FileId, GlobalId, List};
 pub use code_generation::{GeneratedCode, LTCG_FILE, Ltcg, LtcgView};
 use driver::win32_imports;
-pub use file::{File, FileKind, GlObject, IdataPiece, dll_stem, sections_kept};
+pub use file::{File, FileKind, Files, GlObject, IdataPiece, dll_stem, sections_kept};
 pub(crate) use global::definition;
 pub use global::{Def, Global, Globals, Referrer, Synthetic};
 pub use guard::{GuardSymbol, instrumented};
@@ -92,7 +92,7 @@ struct Linker {
     /// Each section name's (before any `$`) attribute sets so far, for
     /// LNK4078.
     section_attributes: Map<Vec<u8>, Vec<u32>>,
-    files: Vec<File>,
+    files: List<FileId, File>,
     globals: Globals,
     names: crate::global_names::GlobalNames,
     /// Each global's name's hash ([`turbonop_hash::name_hash`]), by
@@ -140,7 +140,7 @@ struct Linker {
     ltcg: Option<Box<dyn Ltcg>>,
     /// The `/GL` objects' stand-ins (their files), in the order they were
     /// opened.
-    stand_ins: Vec<u32>,
+    stand_ins: Vec<FileId>,
     /// Whether code was generated for `/GL` objects.
     generated: bool,
     /// The `/GL` objects there were, where each was.

@@ -22,7 +22,7 @@ mod safe_seh;
 mod section_names;
 
 use crate::config::Config;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, List};
 use crate::object::scn;
 use crate::resolve::{FileKind, Resolved};
 pub use addresses::{LARGEST_IMAGE, Pins, Target, align_up};
@@ -79,7 +79,7 @@ pub struct Dll {
     /// The DLL's name.
     pub name: &'static [u8],
     /// Its imports: the import files, in order.
-    pub imports: Vec<u32>,
+    pub imports: Vec<FileId>,
 }
 
 /// The image's layout.
@@ -93,13 +93,13 @@ pub struct Layout {
     /// The output sections, in order.
     pub sections: Vec<OutputSection>,
     /// For each file's sections, its chunk (`u32::MAX`: not in the image).
-    pub section_chunks: Vec<Vec<u32>>,
+    pub section_chunks: List<FileId, Vec<u32>>,
     /// For each common global, its chunk.
     pub common_chunks: Map<GlobalId, u32>,
     /// For each import file: its DLL's index and its position there.
-    pub import_slots: Map<u32, (u32, u32)>,
+    pub import_slots: Map<FileId, (u32, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
-    pub thunk_chunks: Map<u32, u32>,
+    pub thunk_chunks: Map<FileId, u32>,
     /// The chunks of the delay-loaded imports' and DLLs' code (the
     /// [`ChunkKind::DelayThunk`]s and [`ChunkKind::TailMerge`]s).
     pub delay_code: Map<ChunkKind, u32>,
@@ -117,13 +117,13 @@ pub struct Layout {
     pub delay_dlls: Vec<Dll>,
     /// For each delay-loaded import file: its DLL's index (in `delay_dlls`)
     /// and its place in the DLL's name and address tables.
-    pub delay_slots: Map<u32, (u32, u32)>,
+    pub delay_slots: Map<FileId, (u32, u32)>,
     /// Each delay-loaded DLL's imports in its name, address, and unload
     /// tables' order (link.exe's sort of them: [`delay_tables`]).
-    pub delay_tables: Vec<Vec<u32>>,
+    pub delay_tables: Vec<Vec<FileId>>,
     /// Each delay-loaded DLL's first import loaded, in the image or not:
     /// the DLL's pieces are that import's, as link.exe has it.
-    pub delay_first_loaded: Vec<u32>,
+    pub delay_first_loaded: Vec<FileId>,
     /// Each delay-loaded DLL's bound address table's entry that the map
     /// names `\x7fx_NULL_THUNK_DATA_DLB`. (link.exe makes that table's
     /// null entry right after the DLL's first import as loaded, then drops
@@ -133,7 +133,7 @@ pub struct Layout {
     pub delay_bound_mark: Vec<u32>,
     /// Each delay-loaded import's hint/name entry's offset in
     /// `DelayHintNames`.
-    pub delay_name_offsets: Map<u32, u32>,
+    pub delay_name_offsets: Map<FileId, u32>,
     /// `/OPT:ICF`'s folds: each folded section (file, section) and the one
     /// it folded into (for the map's names in them).
     pub folded: crate::icf::Folds,
@@ -144,7 +144,7 @@ pub struct Layout {
     pub safe_seh: Option<Vec<(u32, u32)>>,
     /// The file whose load configuration keeps the image from being a
     /// SafeSEH image ([`crate::load_config`]).
-    pub safe_seh_refused: Option<u32>,
+    pub safe_seh_refused: Option<FileId>,
     /// The places in each chunk that a base relocation patches and that
     /// could cross a page where the chunk is placed (each an offset and a
     /// width): link.exe never lets one cross a page, but moves the chunk
@@ -209,7 +209,7 @@ pub struct Layout {
     pub file_align: u32,
     /// Offsets of the import names chunk's entries: per import file, the
     /// hint/name entry's offset; per DLL, its name's.
-    pub name_offsets: Map<u32, u32>,
+    pub name_offsets: Map<FileId, u32>,
     /// Per DLL, the offset of its name in the names chunk.
     pub dll_name_offsets: Vec<u32>,
     /// The base relocations' page RVAs and entries, once computed.
@@ -280,11 +280,11 @@ fn discard_linker_pieces(
         let pointer = r.config.target_machine().pointer_size();
         discard_import_tables(pointer, plan.import_directory.is_some(), discarded);
     }
-    let is_unused_thunk = |(f, file): (usize, &crate::resolve::File)| {
+    let is_unused_thunk = |(f, file): (FileId, &crate::resolve::File)| {
         matches!(&file.kind, FileKind::Import { import, .. } if import.kind == ImportType::Code)
             && !live.thunks[f]
     };
-    if r.files.iter().enumerate().any(is_unused_thunk) {
+    if r.files.enumerate().any(is_unused_thunk) {
         discarded.add(b".text$mn", CODE, 1);
     }
 }
@@ -296,7 +296,7 @@ pub fn layout(
     roots: &[GlobalId],
     exports: Option<crate::exports::ExportTable>,
     resources: Option<crate::resources::Rsrc>,
-    order: &Map<(u32, u32), u32>,
+    order: &Map<(FileId, u32), u32>,
     plan: &crate::merge::Plan,
 ) -> Layout {
     let config: &Config = &r.config;
@@ -376,7 +376,7 @@ pub fn layout(
         directory_order: imports.directory,
         delay_bound_mark: delay_first_loaded
             .iter()
-            .map(|&f| u32::from(live.imports[f as usize]))
+            .map(|&f| u32::from(live.imports[f]))
             .collect(),
         delay_first_loaded,
         delay_slots: delay_tables.slots,

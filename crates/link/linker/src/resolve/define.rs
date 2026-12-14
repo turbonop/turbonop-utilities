@@ -7,7 +7,7 @@ use super::global::Def;
 use super::global::Referrer;
 use super::names::shown_symbol;
 use crate::diagnostic::{Code, Diagnostic, shown_name};
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
 
 impl Linker {
@@ -31,7 +31,7 @@ impl Linker {
     pub fn define(
         &mut self,
         g: GlobalId,
-        place: u32,
+        place: FileId,
         object: &Object,
         i: usize,
         kept: &mut [bool],
@@ -131,10 +131,7 @@ impl Linker {
                                 // exception vtable, larger in llvm-min-tblgen
                                 // and the same size in a C++ program's).
                                 let generated = file_name == LTCG_FILE
-                                    && self
-                                        .files
-                                        .get(file as usize)
-                                        .is_some_and(|f| f.name != LTCG_FILE);
+                                    && self.files.get(file).is_some_and(|f| f.name != LTCG_FILE);
                                 if generated && follows_leader {
                                     // (With its section, as that was chosen.)
                                     if kept[section as usize] {
@@ -202,8 +199,8 @@ impl Linker {
         }
     }
 
-    fn section_of(&self, file: u32, section: u32) -> Option<&crate::object::Section> {
-        match &self.files.get(file as usize)?.kind {
+    fn section_of(&self, file: FileId, section: u32) -> Option<&crate::object::Section> {
+        match &self.files.get(file)?.kind {
             FileKind::Object { object, .. } => object.sections.get(section as usize),
             FileKind::Import { .. } => None,
         }
@@ -211,11 +208,11 @@ impl Linker {
 
     /// Drops section `section` of file `file`, and the sections associated
     /// with it: another copy of it is kept.
-    fn discard(&mut self, file: u32, section: u32) {
+    fn discard(&mut self, file: FileId, section: u32) {
         let Some(File {
             kind: FileKind::Object { object, kept, .. },
             ..
-        }) = self.files.get_mut(file as usize)
+        }) = self.files.get_mut(file)
         else {
             return;
         };
@@ -241,7 +238,7 @@ impl Linker {
             Def::Section { file, .. }
             | Def::Common { file, .. }
             | Def::ImportAddress(file)
-            | Def::ImportThunk(file) => self.files.get(file as usize).map(|f| shown_name(&f.name)),
+            | Def::ImportThunk(file) => self.files.get(file).map(|f| shown_name(&f.name)),
             _ => None,
         };
         let message = match first {

@@ -48,7 +48,7 @@ impl Linker {
             if let Some((file, default, _)) = self.globals[g].weak
                 && let FileKind::Object {
                     globals, object, ..
-                } = &self.files[file as usize].kind
+                } = &self.files[file].kind
             {
                 let target = globals.get(default as usize).copied().flatten();
                 // (Not a default that is itself only an anti-dependency's

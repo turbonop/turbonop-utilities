@@ -53,13 +53,12 @@ impl Linker {
             self.globals[g].def = Def::LocalImport(t);
             let definer = match self.globals[d].def {
                 Def::Section { file, .. } | Def::Common { file, .. } => {
-                    self.files.get(file as usize).map(|f| shown_name(&f.name))
+                    self.files.get(file).map(|f| shown_name(&f.name))
                 }
                 _ => None,
             };
-            let user_name = self
-                .files
-                .get(by.of_file().map_or(usize::MAX, |f| f as usize))
+            let user_name = (by.of_file())
+                .and_then(|f| self.files.get(f))
                 .map(|f| f.name.clone())
                 .unwrap_or_default();
             let user = shown_name(&user_name);

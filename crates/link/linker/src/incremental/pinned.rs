@@ -8,7 +8,7 @@ use super::state::{Contents, State, load};
 use super::this_link::{identities, object_contents, object_types};
 use crate::identity::Id;
 use crate::ilk::Side;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
@@ -17,7 +17,7 @@ use turbonop_hash::Map;
 /// name (an input's), or the linker's chunk's kind.
 fn kind_of(r: &Resolved, l: &Layout, c: usize) -> String {
     match l.chunks[c].kind {
-        ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
+        ChunkKind::Input(f, s) => match &r.files[f].kind {
             FileKind::Object { object, .. } => {
                 String::from_utf8_lossy(object.sections[s as usize].name(object)).into_owned()
             }
@@ -69,7 +69,7 @@ pub struct Plan {
     pub fall_back: Vec<String>,
     /// By file: whether every one of its contributions is where it was,
     /// the same size.
-    pub in_place: Vec<bool>,
+    pub in_place: List<FileId, bool>,
 }
 
 /// Whether `chunk` stays at `was` in a relink: as large as it was, or with
@@ -191,12 +191,12 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     });
     let mut matched = 0u32;
-    p.in_place = vec![true; r.files.len()];
+    p.in_place = vec![true; r.files.len()].into();
     for (c, o) in outcomes.iter().enumerate() {
         if let ChunkKind::Input(f, _) = l.chunks[c].kind
             && !matches!(o, Outcome::Same | Outcome::None | Outcome::Matched)
         {
-            p.in_place[f as usize] = false;
+            p.in_place[f] = false;
         }
     }
     for (c, o) in outcomes.into_iter().enumerate() {
@@ -342,7 +342,7 @@ fn pins(
 pub struct Prepared {
     pub ids: Vec<Id>,
     pub message: Option<String>,
-    pub unchanged: Vec<bool>,
+    pub unchanged: List<FileId, bool>,
     /// The objects' contents' hashes, if it worked them out (for the
     /// state: see [`state`](super::this_link::state)).
     pub contents: Option<Contents>,
@@ -373,7 +373,7 @@ pub fn prepare(
     note("identities");
     let Some(last) = load(ilk) else {
         return Prepared {
-            unchanged: vec![false; r.files.len()],
+            unchanged: vec![false; r.files.len()].into(),
             ids,
             message: None,
             contents: None,
@@ -405,7 +405,7 @@ pub fn prepare(
     let (types_same, types_changed, types_new) = types_compared(r, &last);
     note("types compared");
     // The modules the same as the last link's.
-    let mut unchanged = vec![false; r.files.len()];
+    let mut unchanged = List::from(vec![false; r.files.len()]);
     let mut contents: Option<Contents> = None;
     // (Only with as many sections as the last link had: an absolute
     // symbol's section, in debug information, is the one after the last.)
@@ -417,7 +417,7 @@ pub fn prepare(
         let (now, _, _, _) =
             contents.get_or_insert_with(|| object_contents(r, Some(&last), started));
         note("contents");
-        for (f, file) in r.files.iter().enumerate() {
+        for (f, file) in r.files.enumerate() {
             // (Not an import library's own pieces: the linker writes their
             // modules' symbols itself.)
             if !p.in_place.get(f).copied().unwrap_or(false) || file.idata.is_some() {
@@ -435,7 +435,7 @@ pub fn prepare(
         // (/TIME+: why modules aren't the same, by cause, and a few names.)
         if r.config.time_detail {
             let (mut moved, mut unknown, mut changed) = (Vec::new(), Vec::new(), Vec::new());
-            for (f, file) in r.files.iter().enumerate() {
+            for (f, file) in r.files.enumerate() {
                 if file.idata.is_some() || !matches!(file.kind, FileKind::Object { .. }) {
                     continue;
                 }

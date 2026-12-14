@@ -4,6 +4,7 @@
 use super::Image;
 use super::relocator::Problem;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
+use crate::index::FileId;
 use crate::layout::{ChunkKind, Target};
 use crate::own_code::{Code, OwnCode, Referent, Unwind};
 
@@ -61,7 +62,7 @@ impl Image<'_> {
     /// Writes import file `f`'s thunk (at `rva`).
     pub(super) fn write_thunk(
         &self,
-        f: u32,
+        f: FileId,
         rva: u32,
         out: &mut [u8],
         problems: &mut Vec<Problem>,
@@ -73,7 +74,7 @@ impl Image<'_> {
     /// Writes import file `f`'s delay-load thunk (at `rva`).
     pub(super) fn write_delay_thunk(
         &self,
-        f: u32,
+        f: FileId,
         rva: u32,
         out: &mut [u8],
         problems: &mut Vec<Problem>,

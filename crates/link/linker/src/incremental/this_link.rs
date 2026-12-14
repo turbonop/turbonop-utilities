@@ -9,6 +9,7 @@ use super::places::{Place, Places};
 use super::stamps::{Stamp, library_stamp, stamp};
 use super::state::{Contents, ObjectStamp, PchObject, SectionState, State, Stubs};
 use crate::identity::{Id, stable_id};
+use crate::index::Place as _;
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use std::path::Path;
@@ -19,7 +20,7 @@ use turbonop_hash::Map;
 pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
     // Each input section's: per file, (name, COMDAT symbol) and the
     // ordinal among those alike.
-    let section_ids: Vec<Vec<Id>> = turbonop_par::map(&r.files, 16, |file| {
+    let section_ids: Vec<Vec<Id>> = turbonop_par::map(r.files.as_slice(), 16, |file| {
         let FileKind::Object { object, .. } = &file.kind else {
             return Vec::new();
         };
@@ -34,7 +35,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
                 let chunk = &l.chunks[c as usize];
                 out[c as usize] = match chunk.kind {
                     ChunkKind::Input(f, sec) => section_ids
-                        .get(f as usize)
+                        .get(f.index())
                         .and_then(|ids| ids.get(sec as usize))
                         .copied()
                         .unwrap_or(0),
@@ -199,7 +200,7 @@ fn pch_of(r: &Resolved) -> Vec<PchObject> {
 /// Each object's types' hash (its `.debug$T`'s contents: see
 /// [`State::types`]), by its name's, sorted.
 pub(super) fn object_types(r: &Resolved) -> Vec<(Id, Id)> {
-    let mut v: Vec<(Id, Id)> = turbonop_par::map(&r.files, 16, |file| {
+    let mut v: Vec<(Id, Id)> = turbonop_par::map(r.files.as_slice(), 16, |file| {
         let FileKind::Object { object, .. } = &file.kind else {
             return None;
         };
@@ -224,7 +225,7 @@ pub fn object_contents(
     // (Each library's stamp once.)
     let libraries: Vec<Option<Stamp>> =
         turbonop_par::map(&r.library_paths, 1, |p| library_stamp(p, started));
-    let both = turbonop_par::map(&r.files, 4, |file| {
+    let both = turbonop_par::map(r.files.as_slice(), 4, |file| {
         let FileKind::Object { object, kept, .. } = &file.kind else {
             return None;
         };

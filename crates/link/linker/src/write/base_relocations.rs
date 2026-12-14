@@ -56,7 +56,7 @@ impl<'a> Image<'a> {
                 let ChunkKind::Input(f, s) = self.l.chunks[c as usize].kind else {
                     return false;
                 };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                     return false;
                 };
                 object.sections[s as usize]
@@ -93,7 +93,7 @@ impl<'a> Image<'a> {
                 let ChunkKind::Input(f, s) = chunk.kind else {
                     continue;
                 };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                     continue;
                 };
                 for rel in object.sections[s as usize].relocations(object) {

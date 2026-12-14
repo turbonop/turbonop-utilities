@@ -2,6 +2,7 @@
 //! symbol records.
 
 use super::Image;
+use crate::index::FileId;
 use crate::layout::Target;
 use crate::resolve::FileKind;
 use turbonop_codeview::lines::subsection;
@@ -83,8 +84,8 @@ impl<'a> Image<'a> {
     /// debug information: `SECREL` and `SECTION` give a symbol's place in
     /// the image's sections); a relocation to a symbol not in the image
     /// leaves its field as it was.
-    pub fn relocated(&self, f: u32, s: u32) -> Vec<u8> {
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+    pub fn relocated(&self, f: FileId, s: u32) -> Vec<u8> {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return Vec::new();
         };
         let sec = &object.sections[s as usize];
@@ -124,8 +125,8 @@ impl<'a> Image<'a> {
     /// sections' patches, each section's a run of it). Applied to a copy of
     /// any part of the section ([`PatchList::apply`]), that part as
     /// `relocated` gives it.
-    pub fn relocation_patches_into(&self, f: u32, s: u32, patches: &mut Vec<Patch>) {
-        let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+    pub fn relocation_patches_into(&self, f: FileId, s: u32, patches: &mut Vec<Patch>) {
+        let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return;
         };
         let sec = &object.sections[s as usize];

@@ -7,6 +7,7 @@
 use super::modules::{ObjectDebug, too_many_modules};
 use super::types::Types;
 use crate::diagnostic::Diagnostic;
+use crate::index::{FileId, List, Place, UnitId};
 use crate::layout::{ChunkKind, Layout};
 use crate::pdb_units::Units;
 use crate::resolve::Resolved;
@@ -20,14 +21,14 @@ pub type ModuleKey = (Vec<u8>, Vec<u8>);
 pub struct ObjectModules {
     /// Each unit's module's first object's unit: its own, but for those
     /// merged.
-    pub lead: Vec<usize>,
+    pub lead: List<UnitId, UnitId>,
     /// Each unit's module; none for an import.
-    pub of_unit: Vec<Option<u16>>,
+    pub of_unit: List<UnitId, Option<u16>>,
     /// Each file's: the generated object's, what no one `/GL` object gave's.
-    pub of_file: Vec<Option<u16>>,
+    pub of_file: List<FileId, Option<u16>>,
     /// For the generated object, if there is one: each of its sections'
     /// unit.
-    of_generated: Vec<u32>,
+    of_generated: Vec<UnitId>,
     /// The export object's module, where link.exe loads the object: if the
     /// image exports anything.
     pub export: Option<u16>,
@@ -40,13 +41,13 @@ impl ObjectModules {
         r: &Resolved,
         l: &Layout,
         units: &Units<'_>,
-        keys: &[Option<ModuleKey>],
-        lead: Vec<usize>,
+        keys: &List<UnitId, Option<ModuleKey>>,
+        lead: List<UnitId, UnitId>,
     ) -> Result<Self, Diagnostic> {
         let n = units.list.len();
         // (The objects', the export object's, and the DLLs' and the
         // linker's: two for each DLL at most, and one.)
-        let objects = (0..n).filter(|&f| keys[f].is_some() && lead[f] == f);
+        let objects = (lead.enumerate()).filter(|&(u, &lead)| keys[u].is_some() && lead == u);
         if let Some(e) = too_many_modules(objects.count() + 1 + 2 * l.dlls.len() + 1) {
             return Err(e);
         }
@@ -56,29 +57,27 @@ impl ObjectModules {
                 .any(|c| c.kind == ChunkKind::Exports && c.size != 0);
         let mut export = None;
         let mut next = 0u16;
-        let mut of_unit: Vec<Option<u16>> = vec![None; n];
-        for f in 0..=n {
-            if f == units.before_exports && exports {
+        let mut of_unit: List<UnitId, Option<u16>> = vec![None; n].into();
+        for u in 0..=n {
+            if u == units.before_exports && exports {
                 export = Some(next);
                 next = next.saturating_add(1);
             }
-            if f == n {
-                break;
-            }
-            if keys[f].is_none() {
+            let u = UnitId::new(u);
+            if keys.get(u).is_none_or(Option::is_none) {
                 continue;
             }
-            of_unit[f] = if lead[f] == f {
+            of_unit[u] = if lead[u] == u {
                 let m = next;
                 next = next.saturating_add(1);
                 Some(m)
             } else {
-                of_unit[lead[f]]
+                of_unit[lead[u]]
             };
         }
-        let mut of_file = vec![None; r.files.len()];
+        let mut of_file = List::from(vec![None; r.files.len()]);
         for (unit, &module) in units.list.iter().zip(&of_unit) {
-            of_file[unit.index] = module;
+            of_file[unit.place] = module;
         }
         Ok(Self {
             lead,
@@ -90,16 +89,16 @@ impl ObjectModules {
     }
 
     /// File `f`'s section `s`'s module.
-    pub fn of_section(&self, r: &Resolved, f: u32, s: u32) -> Option<u16> {
-        if !self.of_generated.is_empty() && r.files[f as usize].name == crate::resolve::LTCG_FILE {
-            return self.of_unit[*self.of_generated.get(s as usize)? as usize];
+    pub fn of_section(&self, r: &Resolved, f: FileId, s: u32) -> Option<u16> {
+        if !self.of_generated.is_empty() && r.files[f].name == crate::resolve::LTCG_FILE {
+            return self.of_unit[*self.of_generated.get(s as usize)?];
         }
-        self.of_file[f as usize]
+        self.of_file[f]
     }
 
     /// Each of `sources` type sources' module: its first object's (`types`,
     /// by unit); `u16::MAX` for one that none has.
-    pub fn of_sources(&self, types: &[Types], sources: usize) -> Vec<u16> {
+    pub fn of_sources(&self, types: &List<UnitId, Types>, sources: usize) -> Vec<u16> {
         let mut modules = vec![u16::MAX; sources];
         for (t, module) in types.iter().zip(&self.of_unit) {
             if let (Types::Source(s) | Types::Server(s), Some(m)) = (t, module)
@@ -116,34 +115,34 @@ impl ObjectModules {
 /// objects bring symbols alone, and the same types: else each is a module of
 /// its own.)
 pub fn leads(
-    keys: &[Option<ModuleKey>],
-    types: &[Types],
-    debug: &[Option<ObjectDebug>],
-) -> Vec<usize> {
-    let same_types = |a: usize, b: usize| match (&types[a], &types[b]) {
+    keys: &List<UnitId, Option<ModuleKey>>,
+    types: &List<UnitId, Types>,
+    debug: &List<UnitId, Option<ObjectDebug>>,
+) -> List<UnitId, UnitId> {
+    let same_types = |a: UnitId, b: UnitId| match (&types[a], &types[b]) {
         (Types::None | Types::Lost, Types::None | Types::Lost) => true,
         (Types::Source(x), Types::Source(y)) | (Types::Server(x), Types::Server(y)) => x == y,
         _ => false,
     };
-    let symbols_alone = |f: usize| {
-        debug[f].as_ref().is_none_or(|d| {
+    let symbols_alone = |u: UnitId| {
+        debug[u].as_ref().is_none_or(|d| {
             d.subsections
                 .iter()
                 .all(|s| s.0 == subsection::DEBUG_S_SYMBOLS)
         })
     };
-    let mut first: Map<&(Vec<u8>, Vec<u8>), usize> = Map::default();
-    (0..keys.len())
-        .map(|f| {
-            let Some(k) = keys[f].as_ref() else {
-                return f;
+    let mut first: Map<&ModuleKey, UnitId> = Map::default();
+    keys.enumerate()
+        .map(|(u, key)| {
+            let Some(k) = key else {
+                return u;
             };
             match first.get(k) {
-                Some(&a) if same_types(a, f) && symbols_alone(f) => a,
-                Some(_) => f,
+                Some(&a) if same_types(a, u) && symbols_alone(u) => a,
+                Some(_) => u,
                 None => {
-                    first.insert(k, f);
-                    f
+                    first.insert(k, u);
+                    u
                 }
             }
         })
@@ -152,12 +151,12 @@ pub fn leads(
 
 /// Puts each merged module's objects' debug information together, its lead's:
 /// its own, then its other objects', in order.
-pub fn merge_debug(debug: &mut [Option<ObjectDebug>], lead: &[usize]) {
-    for (f, &a) in lead.iter().enumerate() {
-        if a == f {
+pub fn merge_debug(debug: &mut List<UnitId, Option<ObjectDebug>>, lead: &List<UnitId, UnitId>) {
+    for (u, &a) in lead.enumerate() {
+        if a == u {
             continue;
         }
-        let Some(more) = debug[f].take() else {
+        let Some(more) = debug[u].take() else {
             continue;
         };
         if let Some(d) = debug[a].as_mut() {

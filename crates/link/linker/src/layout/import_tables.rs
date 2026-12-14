@@ -6,6 +6,7 @@ use super::groups::{Discarded, Groups};
 use super::live::Live;
 use super::room::{IMPORT_NAMES_ROOM, IMPORT_ROOM, IMPORTS};
 use crate::image_headers::IMPORT_DESCRIPTOR;
+use crate::index::FileId;
 use crate::object::scn;
 use crate::resolve::{FileKind, IdataPiece, Resolved, dll_stem};
 use turbonop_hash::Map;
@@ -14,7 +15,7 @@ use turbonop_hash::Map;
 #[derive(Clone, Copy)]
 enum Piece {
     /// An import (its file).
-    Import(u32),
+    Import(FileId),
     /// A DLL's import descriptor.
     Descriptor(u32),
     /// A DLL's null thunk.
@@ -56,7 +57,7 @@ pub(super) struct ImportOrder {
     /// The DLLs in the tables' order, each one's imports in it.
     pub dlls: Vec<Dll>,
     /// For each import file: its DLL's index and its position there.
-    pub slots: Map<u32, (u32, u32)>,
+    pub slots: Map<FileId, (u32, u32)>,
     /// The directory's order: each DLL as its descriptor loaded (then any
     /// without one).
     pub directory: Vec<u32>,
@@ -75,14 +76,13 @@ impl ImportOrder {
             stems.index.entry(stem).or_insert(crate::n32(d));
         }
         let mut pieces = Vec::new();
-        let mut dll_of: Map<u32, u32> = Map::default();
-        for (f, file) in r.files.iter().enumerate() {
+        let mut dll_of: Map<FileId, u32> = Map::default();
+        for (f, file) in r.files.enumerate() {
             match (&file.idata, &file.kind) {
                 // Every import loaded, used or not: link.exe sorts before
                 // /OPT:REF drops the unused ones (their places count).
                 (_, FileKind::Import { import, delay, .. }) => {
                     if !delay {
-                        let f = crate::n32(f);
                         dll_of.insert(f, stems.number(dll_stem(import.dll)));
                         pieces.push(Piece::Import(f));
                     }
@@ -98,7 +98,7 @@ impl ImportOrder {
                 _ => {}
             }
         }
-        let mut addresses: Vec<(u32, Option<u32>)> = pieces
+        let mut addresses: Vec<(u32, Option<FileId>)> = pieces
             .iter()
             .filter_map(|p| match *p {
                 Piece::Import(f) => Some((dll_of[&f], Some(f))),
@@ -126,7 +126,7 @@ impl ImportOrder {
                 });
             }
             if let Some(f) = f
-                && live.imports[f as usize]
+                && live.imports[f]
             {
                 let imports = &mut dlls[*place as usize].imports;
                 slots.insert(f, (*place, crate::n32(imports.len())));
@@ -164,14 +164,14 @@ impl ImportOrder {
 #[derive(Clone, Copy)]
 pub(super) struct NullDescriptor {
     /// Its object's file.
-    pub file: u32,
+    pub file: FileId,
     characteristics: u32,
 }
 
 impl NullDescriptor {
     /// The link's, if an import library gave one.
     pub fn find(r: &Resolved) -> Option<NullDescriptor> {
-        r.files.iter().enumerate().find_map(|(f, file)| {
+        r.files.enumerate().find_map(|(f, file)| {
             let (Some(IdataPiece::NullDescriptor), FileKind::Object { object, .. }) =
                 (&file.idata, &file.kind)
             else {
@@ -182,7 +182,7 @@ impl NullDescriptor {
                 .iter()
                 .find(|s| s.name(object) == b".idata$3");
             Some(NullDescriptor {
-                file: crate::n32(f),
+                file: f,
                 characteristics: section.map_or(scn::CNT_INITIALIZED_DATA | scn::MEM_READ, |s| {
                     s.characteristics
                 }),
@@ -215,7 +215,7 @@ impl NullDescriptor {
 #[derive(Default)]
 pub(super) struct NameOffsets {
     /// Each import file's hint/name entry.
-    pub imports: Map<u32, u32>,
+    pub imports: Map<FileId, u32>,
     /// Each DLL's name.
     pub dlls: Vec<u32>,
     /// The names' size.
@@ -234,8 +234,8 @@ impl NameOffsets {
         for p in &order.pieces {
             match *p {
                 Piece::Import(f) => {
-                    if live.imports[f as usize]
-                        && let FileKind::Import { import, .. } = &r.files[f as usize].kind
+                    if live.imports[f]
+                        && let FileKind::Import { import, .. } = &r.files[f].kind
                         && let Some(n) = import.import_name()
                     {
                         names.imports.insert(f, names.size);

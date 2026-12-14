@@ -1,18 +1,18 @@
 //! The pieces an image's sections are made of.
 
 use crate::config::Machine;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId};
 use crate::own_code::{Code, OwnCode};
 
 /// One piece of an output section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkKind {
     /// An input section: file, 0-based section.
-    Input(u32, u32),
+    Input(FileId, u32),
     /// Common data: the global.
     Common(GlobalId),
     /// An import's thunk (`jmp [__imp_x]`): the import's file.
-    Thunk(u32),
+    Thunk(FileId),
     /// The incremental layout's stubs (`jmp rel32`, five bytes each): what
     /// code and data refer to for each function, so that a relink that
     /// moves a function rewrites its stub alone (see [`Layout::stubs`](super::Layout::stubs)).
@@ -90,7 +90,7 @@ pub enum ChunkKind {
     TailMergeFunction(u32),
     /// A delay-loaded import's `__imp_load_x`: `lea rax, [__imp_x]`, then a
     /// jump to its DLL's tail merge (the import's file).
-    DelayThunk(u32),
+    DelayThunk(FileId),
     /// One of `/GUARD`'s tables (as `crate::resolve::GuardSymbol::Table` numbers them).
     GuardTable(u8),
 }

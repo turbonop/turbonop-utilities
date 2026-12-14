@@ -1,7 +1,7 @@
 //! Each candidate's own parts, hashed, and the candidates it refers to.
 
 use super::candidates::Candidates;
-use crate::index::GlobalId;
+use crate::index::{FileId, GlobalId, Place};
 use crate::object::{Object, Section, Symbol, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use std::hash::{BuildHasher, Hasher};
@@ -15,7 +15,7 @@ pub(super) type Digest = (u64, u64);
 enum Target {
     Candidate(u32, u32),
     Global(GlobalId),
-    Local(u32, u32, u32),
+    Local(FileId, u32, u32),
     Nowhere,
 }
 
@@ -109,7 +109,7 @@ pub(super) fn hash(r: &Resolved, candidates: &Candidates) -> Hashed {
         let mut flat = Vec::new();
         let mut each = Vec::with_capacity(mine.len());
         for &(f, s) in mine {
-            let (d, a) = match &r.files[f as usize].kind {
+            let (d, a) = match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
                     let file = File {
                         r,
@@ -153,7 +153,7 @@ struct File<'a> {
     r: &'a Resolved,
     candidates: &'a Candidates,
     /// Its number.
-    f: u32,
+    f: FileId,
     object: &'a Object,
 }
 
@@ -162,7 +162,7 @@ impl File<'_> {
     /// added to `edges`.
     fn hash(&self, s: u32, edges: &mut Vec<u32>) -> (Digest, u32) {
         let object = self.object;
-        let scan = &self.candidates.scans[self.f as usize];
+        let scan = &self.candidates.scans[self.f];
         let sec = &object.sections[s as usize];
         let mut h = Hash2::new();
         // (The name without its `$` suffix: link.exe folds a .text$di
@@ -274,7 +274,7 @@ impl File<'_> {
                 }
                 Target::Local(file, section, value) => {
                     h.u64(refers_to::SECTION);
-                    h.u64(u64::from(file));
+                    h.u64(u64::from(file.raw()));
                     h.u64(u64::from(section));
                     h.u64(u64::from(value));
                 }
@@ -285,14 +285,14 @@ impl File<'_> {
 
     /// Where a relocation of the file to its symbol `k` goes.
     fn target(&self, k: u32) -> Target {
-        let FileKind::Object { globals, .. } = &self.r.files[self.f as usize].kind else {
+        let FileKind::Object { globals, .. } = &self.r.files[self.f].kind else {
             return Target::Nowhere;
         };
-        let at = |file: u32, section: u32, value: u32| {
+        let at = |file: FileId, section: u32, value: u32| {
             let c = self
                 .candidates
                 .base
-                .get(file as usize)
+                .get(file.index())
                 .and_then(|&b| self.candidates.index.get(b + section as usize))
                 .copied()
                 .unwrap_or(u32::MAX);

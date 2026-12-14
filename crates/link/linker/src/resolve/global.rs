@@ -1,7 +1,7 @@
 //! Global symbols: what defines each one, and who refers to it.
 
 use super::guard::GuardSymbol;
-use crate::index::{GlobalId, List, Place};
+use crate::index::{FileId, GlobalId, List, Place};
 
 /// The link's globals.
 pub type Globals = List<GlobalId, Global>;
@@ -16,8 +16,8 @@ impl Referrer {
     pub const COMMAND_LINE: Referrer = Referrer(u32::MAX - 1);
 
     /// File `f`.
-    pub fn file(f: u32) -> Referrer {
-        Referrer(f)
+    pub fn file(f: FileId) -> Referrer {
+        Referrer(f.raw())
     }
 
     /// Whether anything does.
@@ -32,8 +32,8 @@ impl Referrer {
 
     /// The file, if one does (the first that refers to it, whatever else
     /// does).
-    pub fn of_file(self) -> Option<u32> {
-        (self.0 < Referrer::COMMAND_LINE.0).then_some(self.0)
+    pub fn of_file(self) -> Option<FileId> {
+        (self.0 < Referrer::COMMAND_LINE.0).then(|| FileId::from_raw(self.0))
     }
 }
 
@@ -45,7 +45,7 @@ pub enum Def {
     /// A section of an object (`section` 0-based), at `value`.
     Section {
         /// The file.
-        file: u32,
+        file: FileId,
         /// 0-based.
         section: u32,
         /// The offset in the section.
@@ -55,7 +55,7 @@ pub enum Def {
     /// `file`.
     Common {
         /// The file.
-        file: u32,
+        file: FileId,
         /// Its size.
         size: u32,
     },
@@ -65,9 +65,9 @@ pub enum Def {
     /// object's definition replaces.
     Synthetic(Synthetic),
     /// An import's address table entry (`__imp_x`).
-    ImportAddress(u32),
+    ImportAddress(FileId),
     /// An import's thunk (`x`: `jmp [__imp_x]`).
-    ImportThunk(u32),
+    ImportThunk(FileId),
     /// Another global's definition (a weak external's default, an
     /// `/ALTERNATENAME`).
     Alias(GlobalId),
@@ -114,7 +114,7 @@ pub struct Global {
     pub def: Def,
     /// A weak external's default: the file and its symbol index, and the
     /// search characteristics (the first weak external of the name).
-    pub weak: Option<(u32, u32, u32)>,
+    pub weak: Option<(FileId, u32, u32)>,
     /// The first file that refers to it (for messages), or what else does.
     pub referenced_by: Referrer,
     /// Whether nothing is wrong if it stays undefined (`_load_config_used`:

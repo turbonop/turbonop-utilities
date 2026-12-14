@@ -271,6 +271,9 @@ pub struct Layout {
     pub import_slots: Map<u32, (u32, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
     pub thunk_chunks: Map<u32, u32>,
+    /// The chunks of the delay-loaded imports' and DLLs' code (the
+    /// [`ChunkKind::DelayThunk`]s and [`ChunkKind::TailMerge`]s).
+    pub delay_code: Map<ChunkKind, u32>,
     /// The incremental layout's stub of each global defined in code (the
     /// stub's number in the [`ChunkKind::Stubs`] chunk).
     pub stubs: Map<u32, u32>,
@@ -976,6 +979,7 @@ pub fn layout(
     let mut dlls: Vec<Dll> = Vec::new();
     let mut import_slots = Map::default();
     let mut thunk_chunks = Map::default();
+    let mut delay_code = Map::default();
     let mut delay_index: Map<&'static [u8], u32> = Map::default();
     let mut delay_dlls: Vec<Dll> = Vec::new();
     let mut delay_slots: Map<u32, (u32, u32)> = Map::default();
@@ -1235,12 +1239,13 @@ pub fn layout(
                             }
                         };
                     }
+                    let own_load = ChunkKind::DelayThunk(crate::n32(f));
                     let delay_thunk = |chunks: &mut Vec<Chunk>, add: &mut AddChunk<'_>| {
                         add(
                             b".text$mn",
                             code,
                             Chunk {
-                                kind: ChunkKind::DelayThunk(crate::n32(f)),
+                                kind: own_load,
                                 align: thunk_align,
                                 // (x86's `mov eax, slot; jmp tail merge`: 10.)
                                 size: if x86 { 10 } else { 12 },
@@ -1248,11 +1253,12 @@ pub fn layout(
                                 rva: 0,
                             },
                             chunks,
-                        );
+                        )
                     };
                     if own_first {
                         if x86 {
-                            delay_thunk(&mut chunks, &mut add);
+                            let c = delay_thunk(&mut chunks, &mut add);
+                            delay_code.insert(own_load, c);
                         }
                         thunk!();
                     }
@@ -1320,7 +1326,7 @@ pub fn layout(
                                 } else {
                                     size
                                 };
-                                add(
+                                let c = add(
                                     name,
                                     chars,
                                     Chunk {
@@ -1332,6 +1338,9 @@ pub fn layout(
                                     },
                                     &mut chunks,
                                 );
+                                if kind == ChunkKind::TailMerge(d) {
+                                    delay_code.insert(kind, c);
+                                }
                             }
                             // (With /GUARD's the address tables are a
                             // section of their own, .didat, which link.exe
@@ -1357,7 +1366,8 @@ pub fn layout(
                         }
                     };
                     if !own_first && x86 {
-                        delay_thunk(&mut chunks, &mut add);
+                        let c = delay_thunk(&mut chunks, &mut add);
+                        delay_code.insert(own_load, c);
                     }
                     if !own_first {
                         thunk!();
@@ -1366,7 +1376,8 @@ pub fn layout(
                     delay_slots.insert(crate::n32(f), (d, crate::n32(slot.len())));
                     slot.push(crate::n32(f));
                     if !x86 {
-                        delay_thunk(&mut chunks, &mut add);
+                        let c = delay_thunk(&mut chunks, &mut add);
+                        delay_code.insert(own_load, c);
                     }
                     continue;
                 }
@@ -1765,12 +1776,12 @@ pub fn layout(
                 .unwrap_or(u32::MAX)
         };
         let thunk_of = |f: u32| thunk_chunks.get(&f).copied();
-        let delay_thunks: Vec<u32> = chunks
+        let mut delay_thunks: Vec<u32> = delay_code
             .iter()
-            .enumerate()
-            .filter(|(_, c)| matches!(c.kind, ChunkKind::DelayThunk(_)))
-            .map(|(i, _)| crate::n32(i))
+            .filter(|(kind, _)| matches!(kind, ChunkKind::DelayThunk(_)))
+            .map(|(_, &c)| c)
             .collect();
+        delay_thunks.sort_unstable();
         crate::guard::tables(r, &chunk_of, &thunk_of, &delay_thunks)
     } else {
         crate::guard::Tables::default()
@@ -2614,6 +2625,7 @@ pub fn layout(
         common_chunks,
         import_slots,
         thunk_chunks,
+        delay_code,
         stubs,
         local_imports,
         dlls,
@@ -3280,6 +3292,10 @@ const GUARD_TARGET_ALIGN: u32 = 16;
 /// Leaves in `guard`'s function table those in sections the image can
 /// execute: `executed` says whether a partial section's output section is
 /// (its attributes the inputs', a merge's or `/SECTION`'s).
+///
+/// On every core: a large program has many targets, each in an object's
+/// section, whose characteristics are all that's looked at unless code
+/// went where nothing is executed.
 fn keep_executed(
     r: &Resolved,
     guard: &mut crate::guard::Tables,
@@ -3288,6 +3304,7 @@ fn keep_executed(
     executed: &dyn Fn(&Partial) -> bool,
 ) {
     let x86 = r.config.target_machine().is_x86();
+    let functions = &guard.functions;
     let not: turbonop_hash::Set<(&[u8], u32)> = partials
         .iter()
         .filter(|p| !executed(p))
@@ -3295,7 +3312,8 @@ fn keep_executed(
         .collect();
     // (What the linker makes that a table lists, its thunks, is in .text.)
     const CODE: u32 = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;
-    guard.functions.retain(|p| {
+    let is_code_kept = !not.iter().any(|(_, c)| c & scn::MEM_EXECUTE != 0);
+    let is_executed = |p: &crate::guard::Place| {
         let crate::guard::Place::Chunk(c, _) = *p else {
             return true;
         };
@@ -3303,8 +3321,11 @@ fn keep_executed(
             ChunkKind::Input(f, s) => match &r.files[f as usize].kind {
                 FileKind::Object { object, .. } => {
                     let section = &object.sections[s as usize];
-                    let name = section.name(object);
                     let c = section.characteristics;
+                    if is_code_kept && c & scn::MEM_EXECUTE != 0 {
+                        return true;
+                    }
+                    let name = section.name(object);
                     (name, crate::merge::output_characteristics(name, c, x86))
                 }
                 _ => return true,
@@ -3312,7 +3333,15 @@ fn keep_executed(
             _ => (b".text".as_slice(), CODE),
         };
         !not.contains(&key)
+    };
+    const STRETCH: usize = 1 << 12;
+    let stretch = |i: usize| &functions[i * STRETCH..functions.len().min((i + 1) * STRETCH)];
+    let all = turbonop_par::map_range(functions.len().div_ceil(STRETCH), 1, |i| {
+        stretch(i).iter().all(is_executed)
     });
+    if all.contains(&false) {
+        guard.functions = turbonop_par::kept(functions, |i| is_executed(&functions[i]));
+    }
 }
 
 /// Aligns the sections (and import thunks) with guard targets in them, as

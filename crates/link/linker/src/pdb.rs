@@ -3563,17 +3563,6 @@ pub fn build(
         full_path(library).into_bytes()
     };
     let mut import_modules = Vec::with_capacity(made + import_groups.len());
-    // (The chunks of the delay-loaded imports' and DLLs' code.)
-    let delay_code: turbonop_hash::Map<ChunkKind, u32> = if l.delay_dlls.is_empty() {
-        turbonop_hash::Map::default()
-    } else {
-        l.chunks
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| matches!(c.kind, ChunkKind::DelayThunk(_) | ChunkKind::TailMerge(_)))
-            .map(|(c, chunk)| (chunk.kind, crate::n32(c)))
-            .collect()
-    };
     // (Each `Import:` module's first thunk's section and offset, by the
     // module: where its first contribution is.)
     let mut first_thunks: Vec<(usize, (u16, u32))> = Vec::new();
@@ -3621,8 +3610,8 @@ pub fn build(
             // and that, if it's the DLL's first. x86's in another order.)
             let mut firsts = l.delay_first_loaded.iter();
             let tail_of = firsts.position(|first| first == f);
-            let tail = tail_of.and_then(|d| delay_code.get(&ChunkKind::TailMerge(crate::n32(d))));
-            let load = delay_code.get(&ChunkKind::DelayThunk(*f));
+            let tail = tail_of.and_then(|d| l.delay_code.get(&ChunkKind::TailMerge(crate::n32(d))));
+            let load = l.delay_code.get(&ChunkKind::DelayThunk(*f));
             let load_name = [b"__imp_load_", &name[..]].concat();
             let tail_name = crate::layout::tail_merge_name(import.dll);
             if cpu == 0x03 {

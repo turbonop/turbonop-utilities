@@ -737,9 +737,13 @@ pub fn given(e: &Export) -> &str {
     e.internal.as_deref().unwrap_or(&e.name)
 }
 
-/// The symbol an export is: as found ([`Export::symbol`]), else as given.
+/// The symbol an export is: as found ([`Export::symbol`]), else as given
+/// (a forwarder's target, which is none of this image's).
 pub fn target(e: &Export) -> &str {
-    e.symbol.as_deref().unwrap_or_else(|| given(e))
+    e.symbol
+        .as_deref()
+        .filter(|_| forwarded_symbol(e).is_none())
+        .unwrap_or_else(|| given(e))
 }
 
 /// Whether a name given for an export is decorated (has an `@`: `_f@4`,
@@ -762,19 +766,19 @@ pub const UNDECORATE: u16 = 3;
 /// ... or the name `EXPORTAS` gives.
 pub const EXPORT_AS: u16 = 4;
 
-/// Where the name given is in the symbol found ([`target`]), when that
-/// isn't it: the symbol's prefix's length (`_`, `@`, `?`: 1, or 0) and its
-/// suffix's (from the `@` after the name, `@4`, `@@YAXXZ`).
-fn decoration(e: &Export) -> Option<(usize, usize)> {
-    let (given, target) = (given(e), target(e));
-    if target == given {
+/// What is before and after the name given in the symbol found
+/// ([`Export::symbol`]), when that isn't it: a prefix (`_`, `@`, `?`, or
+/// none) and a suffix (from the `@` after the name, `@4`, `@@YAXXZ`). A
+/// forwarder's are its target's: `/EXPORT:f=other.g` with `_g@4` in a
+/// library is `_f@4`.
+fn decoration(e: &Export) -> Option<(&str, &str)> {
+    let given = forwarded_symbol(e).unwrap_or_else(|| given(e));
+    let symbol = e.symbol.as_deref()?;
+    if symbol == given {
         return None;
     }
-    let prefix = usize::from(!target.starts_with(given));
-    target
-        .get(prefix..)
-        .filter(|rest| rest.starts_with(given))
-        .map(|rest| (prefix, rest.len() - given.len()))
+    let (prefix, rest) = symbol.split_at_checked(usize::from(!symbol.starts_with(given)))?;
+    Some((prefix, rest.strip_prefix(given)?))
 }
 
 /// The import library's name type for an export (see [`import_symbol`]).
@@ -792,10 +796,9 @@ pub fn name_type(e: &Export) -> u16 {
     match decoration(e) {
         None => NAME,
         Some((prefix, suffix)) => {
-            let first = target(e).as_bytes().first().copied();
-            if suffix > 0 || (prefix == 1 && matches!(first, Some(b'@' | b'?'))) {
+            if !suffix.is_empty() || matches!(prefix, "@" | "?") {
                 UNDECORATE
-            } else if prefix == 1 {
+            } else if !prefix.is_empty() {
                 NO_PREFIX
             } else {
                 NAME
@@ -814,15 +817,7 @@ pub fn import_symbol(e: &Export) -> String {
     }
     match decoration(e) {
         None => e.name.clone(),
-        Some((prefix, suffix)) => {
-            let target = target(e);
-            format!(
-                "{}{}{}",
-                &target[..prefix],
-                e.name,
-                &target[target.len() - suffix..]
-            )
-        }
+        Some((prefix, suffix)) => format!("{prefix}{}{suffix}", e.name),
     }
 }
 
@@ -957,7 +952,7 @@ impl Directory {
         }
         for (e, at) in self.exports.iter().zip(forwarder_at) {
             if let Some(at) = at {
-                out.push((e.name.clone(), at));
+                out.push((import_symbol(e), at));
             }
         }
         out

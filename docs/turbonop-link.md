@@ -959,7 +959,9 @@ lists every COFF group with its address and size) and by experiment:
     defaults and what the linker defines aren't definitions here. A
     directive's exports are only looked for as they are. What a member
     loaded later exports by a directive is not exported.
-  - A forwarder loads nothing: its function is only looked up so.
+  - A forwarder loads nothing: its function is only looked up so. Its
+    own name takes the decoration its function was found with
+    (`z=other.f`, `_f@8`: `_z@8`), as any export's does.
   - LNK4102 for an export whose exported name is a deleting destructor's
     (`??_G`, `??_E`).
   - A forwarder `x=dll.g` needs `g` defined (by ordinal, `dll.#5`, the
@@ -1136,7 +1138,7 @@ lists every COFF group with its address and size) and by experiment:
   to its symbol and, if it has a name, the next name pointer to its
   string's `$N`); `.debug$S` (S_OBJNAME the `.exp`'s path as formed,
   S_COMPILE3 for LINK 14.52.37029, S_ENVBLOCK cwd and exe, an S_EXPORT per
-  export by name with its flags (a forwarder 0x20, named for itself);
+  export by name with its flags (a forwarder 0x20, its own symbol);
   with a `.def` file its SHA-256 (0xF4) and absolute path (0xF3));
   `.drectve` only when a `.def` file names the image (` /DLL /OUT:x.dll`
   for `LIBRARY x`, ` /OUT:x.exe` for `NAME`), with a NUL after it; the

@@ -278,7 +278,8 @@ pub struct Export {
     /// The symbol it was found as, once the symbols are resolved, where
     /// that isn't the name given (x86's `_f` for `f`; an undecorated
     /// name's match, `_f@4`, `?f@@YAXXZ`: see
-    /// [`crate::exports::target`]).
+    /// [`crate::exports::target`]); a forwarder's, what its target was
+    /// found as, whose decoration its own name takes.
     pub symbol: Option<String>,
     /// Whether its names are symbols' (an x86 object's directive's, as the
     /// compiler writes them, `/EXPORT:_f`, `/EXPORT:_g@4`): looked up as

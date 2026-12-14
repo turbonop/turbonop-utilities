@@ -166,14 +166,13 @@ impl Linker {
             let e = &self.config.exports[k];
             let forwarded = crate::exports::forwarded_symbol(e);
             let name = forwarded.unwrap_or(crate::exports::given(e)).to_owned();
-            let is_forwarder = forwarded.is_some();
             if crate::exports::decorated(&name) {
                 continue;
             }
             let symbol = self.config.symbol(name.as_bytes());
             if !self.defined_or_in_library(&symbol) {
                 unfound.push((k, name));
-            } else if x86 && !is_forwarder {
+            } else if x86 {
                 self.config.exports[k].symbol = Some(String::from_utf8_lossy(&symbol).into_owned());
             }
         }
@@ -190,9 +189,7 @@ impl Linker {
             match &by_name[name.as_bytes()][..] {
                 [one] => {
                     let e: &mut Export = &mut self.config.exports[*k];
-                    if crate::exports::forwarded_symbol(e).is_none() {
-                        e.symbol = Some(String::from_utf8_lossy(one.symbol).into_owned());
-                    }
+                    e.symbol = Some(String::from_utf8_lossy(one.symbol).into_owned());
                 }
                 found => {
                     self.exports.missing.push(*k);

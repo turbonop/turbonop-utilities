@@ -9904,6 +9904,80 @@ fn x86_exports_find_their_decorated_definitions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An x86 forwarder's name takes the decoration its target was found with:
+/// `/EXPORT:z=other.f`, `_f@8` defined, is `_z@8` in the import library,
+/// the export object and the map, and among the exports' ordinals. One
+/// given decorated isn't looked up, and is as named. (link.exe 14.52's.)
+#[test]
+fn x86_forwarders_are_decorated_as_their_targets() {
+    let dir = scratch("x86-forwarders");
+    let object = coff_for(
+        0x14C,
+        &[code(&[0xC3; 3], &[], false)],
+        &[
+            feat(1),
+            Symbol("_f@8", 0, 1, 0x20, 2),
+            Symbol("_g", 1, 1, 0x20, 2),
+            Symbol("@h@4", 2, 1, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("a.obj"), object).unwrap();
+    let map = dir.join("out.map");
+    run(
+        &dir,
+        &[
+            "/DLL",
+            "/NOENTRY",
+            "/EXPORT:g",
+            "/EXPORT:z=other.f",
+            "/EXPORT:y=other.g",
+            "/EXPORT:x=other.h",
+            "/EXPORT:w=other._f@8",
+            &format!("/MAP:{}", map.display()),
+            "a.obj",
+        ],
+    )
+    .expect("links");
+    let library = std::fs::read(dir.join("out.lib")).expect("the import library");
+    let mut imports: Vec<(u16, String)> = archive_members(&library)
+        .into_iter()
+        .filter(|(name, o)| !name.starts_with(b"/") && u16_at(o, 2) == 0xFFFF)
+        .map(|(_, o)| {
+            let symbol = o[20..].split(|&b| b == 0).next().unwrap();
+            let hint = u16_at(o, 16);
+            (hint, String::from_utf8_lossy(symbol).into_owned())
+        })
+        .collect();
+    imports.sort();
+    let names = ["@x@4", "_g", "_y", "_z@8", "w"];
+    // (The hints are by the names exported: g, w, x, y, z.)
+    let hints = [2, 0, 3, 4, 1];
+    let mut want: Vec<(u16, String)> = hints.into_iter().zip(names.map(str::to_owned)).collect();
+    want.sort();
+    assert_eq!(imports, want);
+    let export_object: &[u8] = std::fs::read(dir.join("out.exp")).unwrap().leak();
+    let symbols = turbonop_linker::object::Object::parse(export_object).unwrap();
+    let shown: Vec<String> = symbols
+        .symbols
+        .iter()
+        .map(|s| String::from_utf8_lossy(s.name(&symbols)).into_owned())
+        .filter(|name| name.contains(['x', 'y', 'z', 'w']) && !name.starts_with("rg"))
+        .filter(|name| name != "szName")
+        .collect();
+    assert_eq!(shown, ["@x@4", "_y", "_z@8", "w"]);
+    // (Its S_EXPORT record: an ordinal, its flags, forwarder 0x20, the name.)
+    let record = b"\x20\0_z@8\0";
+    assert!(export_object.windows(record.len()).any(|w| w == record));
+    let map = std::fs::read_to_string(&map).unwrap();
+    for name in names.into_iter().filter(|name| *name != "_g") {
+        let listed = map
+            .lines()
+            .any(|l| l.split_whitespace().nth(1) == Some(name));
+        assert!(listed, "{name} in the map");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// x86's `.debug$F` (FPO records, 16 bytes each: the function's start, a
 /// `DIR32NB`, then its size...) go to the PDB's FPO stream (the DBI's
 /// debug stream 0), relocated, by address; a COMDAT's only if it is kept.
@@ -12935,7 +13009,7 @@ fn exports_are_looked_up_in_objects_and_libraries() {
     let map = link(&["main.obj", "/EXPORT:g"]);
     assert!(has(&map, "g") && !has(&map, "?g@@YAHXZ"), "{map}");
     let map = link(&["main.obj", "/EXPORT:h=other.f"]);
-    assert!(has(&map, "h") && !has(&map, "?f@@YAHXZ"), "{map}");
+    assert!(has(&map, "?h@@YAHXZ") && !has(&map, "?f@@YAHXZ"), "{map}");
     let map = link(&["main.obj", "/EXPORT:more"]);
     assert!(has(&map, "more") && !has(&map, "g"), "{map}");
 

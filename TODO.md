@@ -2299,6 +2299,11 @@ same but for the PDB's GUID, age, and name.
   beyond the case the check already declines ("a function a patch added,
   reached without a stub"). The fuzzer counts it a failure. Also with
   the linker from before #256 and #257.
+- **Edits undone link in full** (2026-12-14, tests/relinks.rs): a function,
+  an object or a library's member added back after a patch removed it isn't
+  patched: the last image's names still have it ("a name added that the
+  last image defines"), or a library's member would be taken anew. Right,
+  but slow, for what undoing an edit does.
 - **ICF's leader among copies with and without `.chks64`** (found
   2026-12-05, cause found 2026-12-06). link.exe orders the copies of a
   section `/OPT:ICF` folds by the compiler's section checksums

@@ -4778,8 +4778,8 @@ pub fn build_patch(
     // modules, its info, its stream, its globals).
     let mut new_fpo = Vec::new();
     let mut unknown = Vec::new();
-    let mut fresh: turbonop_hash::Map<usize, (ModuleInfo, Vec<u8>, Vec<u8>)> =
-        turbonop_hash::Map::default();
+    type Fresh = (ModuleInfo, Option<Vec<u8>>, Vec<u8>);
+    let mut fresh: turbonop_hash::Map<usize, Fresh> = turbonop_hash::Map::default();
     // (Each changed section's, by where it was: where it is, its size and
     // characteristics now.)
     // (And each one's contents' CRC: see `data_crcs`; an incremental link
@@ -4881,9 +4881,15 @@ pub fn build_patch(
             &mut unknown,
         );
         let globals = std::mem::take(&mut b.stream.globals);
-        info.sym_bytes = b.stream.sym_bytes();
-        info.c13_bytes = b.stream.c13_bytes();
-        fresh.insert(i, (info, b.stream.finish(), globals));
+        // (Nothing for a stream: none, as in a full link.)
+        let stream = if b.stream.is_empty() {
+            None
+        } else {
+            info.sym_bytes = b.stream.sym_bytes();
+            info.c13_bytes = b.stream.c13_bytes();
+            Some(b.stream.finish())
+        };
+        fresh.insert(i, (info, stream, globals));
     }
     // (The thunks of the imports added: each one's records after its DLL's
     // `Import:` module's others, and a contribution of that module's.)
@@ -4922,7 +4928,7 @@ pub fn build_patch(
             sym_bytes: s.sym_bytes(),
             ..ModuleInfo::default()
         };
-        fresh.insert(i, (info, s.finish(), Vec::new()));
+        fresh.insert(i, (info, Some(s.finish()), Vec::new()));
     }
     for k in unknown {
         warnings.push(LinkError::warning(4099, format!("symbol records of kind {k:#06x} kept as they were (their index fields, if any, aren't renumbered)")));
@@ -5085,8 +5091,10 @@ pub fn build_patch(
                 fresh_globals.insert(i, globals.len());
                 globals.push(g);
             }
-            kept.push(None);
-            modules.push((info, Some(stream)));
+            if stream.is_some() {
+                kept.push(None);
+            }
+            modules.push((info, stream));
             continue;
         }
         let h = om.header;
@@ -5126,8 +5134,10 @@ pub fn build_patch(
             fresh_globals.insert(i, globals.len());
             globals.push(g);
         }
-        kept.push(None);
-        modules.push((info, Some(stream)));
+        if stream.is_some() {
+            kept.push(None);
+        }
+        modules.push((info, stream));
     }
     if let Some(gone) = removed_module {
         let lower = |m: u16| {

@@ -20,7 +20,7 @@ use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 
 /// The state file's first bytes (and its format's version).
-const MAGIC: &[u8; 8] = b"TNILK018";
+const MAGIC: &[u8; 8] = b"TNILK019";
 
 /// A precompiled header's object in the state (see [`State::pch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1575,7 +1575,8 @@ pub fn object_contents(
         let form = known.map_or_else(|| shape(object), |k| k.1);
         let known = known.map(|k| k.0);
         let sections = known.unwrap_or_else(|| sections_hash(object));
-        let kept: Vec<u8> = kept.iter().map(|&k| u8::from(k)).collect();
+        let kept = crate::resolve::sections_kept(object, kept);
+        let kept: Vec<u8> = kept.into_iter().map(u8::from).collect();
         let contents = stable_id(&[&sections.to_le_bytes(), &kept]);
         Some((
             (name, contents),
@@ -2751,7 +2752,7 @@ pub fn save_syms(
 }
 
 /// The references side file's first bytes (`<out>.refs`).
-const REFS_MAGIC: &[u8; 8] = b"TNREF015";
+const REFS_MAGIC: &[u8; 8] = b"TNREF016";
 
 /// What each object of a link refers to, and which names a library's
 /// member defines (`<out>.refs`, keyed by the link's id): for a patch of an
@@ -2837,6 +2838,7 @@ impl References {
                 by_id.entry(id).or_insert(i);
             }
             let index = |id: &Id| by_id.get(id).copied();
+            let kept = crate::resolve::sections_kept(object, kept);
             let kept = sections
                 .iter()
                 .map(|(id, _)| index(id).is_none_or(|i| kept.get(i).copied().unwrap_or(true)))

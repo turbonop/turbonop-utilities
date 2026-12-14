@@ -7,7 +7,9 @@ use crate::link_exe;
 use crate::object::scn;
 use crate::paths::full_path;
 use crate::resolve::Resolved;
+use crate::write::Image;
 use std::borrow::Cow;
+use std::path::Path;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{LANGUAGE_LINK, kind as symbol_kind};
 use turbonop_pdb_write::StringTable;
@@ -193,6 +195,88 @@ pub fn section_record(n: u16, sec: &crate::layout::OutputSection) -> Vec<u8> {
     b.extend_from_slice(&sec.name);
     b.push(0);
     b
+}
+
+/// `* Linker *`'s symbols: the linker's environment; and the sections, and
+/// their COFF groups, as the image's own list has them, with `contribs` the
+/// image's contributions.
+pub fn linker_symbols(
+    r: &Resolved,
+    l: &Layout,
+    image: &Image<'_>,
+    pdb_path: &Path,
+    contribs: &[Contrib],
+) -> ModuleStream {
+    let mut linker = ModuleStream::default();
+    objname(&mut linker, b"* Linker *");
+    compile3(
+        &mut linker,
+        link_exe::codeview_cpu(r.config.target_machine().coff()),
+    );
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    linker.add_record(
+        symbol_kind::S_ENVBLOCK,
+        &environment_block(
+            &[
+                ("cwd", &cwd),
+                ("exe", &exe),
+                ("pdb", &pdb_path.to_string_lossy()),
+            ],
+            &options_given(&r.config.words),
+        ),
+    );
+    let groups = image.coff_groups_and_empty();
+    for (i, sec) in l.sections.iter().enumerate() {
+        let seg = u16::try_from(i + 1).unwrap_or(u16::MAX);
+        linker.add_record(symbol_kind::S_SECTION, &section_record(seg, sec));
+        for &(start, size, name) in &groups {
+            if start < sec.rva || start >= sec.rva + sec.virtual_size {
+                continue;
+            }
+            let offset = start - sec.rva;
+            // (Its characteristics: its first contribution's.)
+            let first = contribs
+                .get(contribs.partition_point(|c| (c.section, c.offset) < (seg, offset)))
+                .filter(|c| c.section == seg && c.offset < offset + size);
+            let characteristics =
+                first.map_or(sec.characteristics, |c| c.characteristics) & scn::OUTPUT_MASK;
+            let mut b = Vec::new();
+            b.extend_from_slice(&size.to_le_bytes());
+            b.extend_from_slice(&characteristics.to_le_bytes());
+            b.extend_from_slice(&offset.to_le_bytes());
+            b.extend_from_slice(&seg.to_le_bytes());
+            b.extend_from_slice(name);
+            b.push(0);
+            linker.add_record(symbol_kind::S_COFFGROUP, &b);
+        }
+    }
+    linker
+}
+
+/// The image's section headers, and each section's characteristics and size as
+/// its header gives them (the section map's).
+pub fn section_headers(l: &Layout) -> (Vec<u8>, Vec<(u32, u32)>) {
+    let mut headers = Vec::with_capacity(40 * l.sections.len());
+    let mut sections = Vec::with_capacity(l.sections.len());
+    for (i, s) in l.sections.iter().enumerate() {
+        let mut name = [0u8; 8];
+        let k = s.name.len().min(8);
+        name[..k].copy_from_slice(&s.name[..k]);
+        headers.extend_from_slice(&name);
+        let header_size = l.header_virtual_size(i);
+        for v in [header_size, s.rva, s.raw_size, s.file_offset, 0, 0] {
+            headers.extend_from_slice(&v.to_le_bytes());
+        }
+        headers.extend_from_slice(&[0; 4]);
+        headers.extend_from_slice(&s.characteristics.to_le_bytes());
+        sections.push((s.characteristics, header_size));
+    }
+    (headers, sections)
 }
 
 /// An import thunk's section's characteristics, in its contribution: a

@@ -38,6 +38,20 @@ pub enum Types {
     Lost,
 }
 
+impl Types {
+    /// Their map, of the sources' `maps`; `none`, if they have none.
+    pub fn map<'m>(
+        &self,
+        maps: &'m [merge::IndexMap],
+        none: &'m merge::IndexMap,
+    ) -> &'m merge::IndexMap {
+        match self {
+            Types::Source(s) | Types::Server(s) => &maps[*s],
+            Types::None | Types::Lost => none,
+        }
+    }
+}
+
 /// Records read where they lie, as slices: those the file holds whole are
 /// its own bytes; the few copied (across a block boundary) are kept in one
 /// arena.

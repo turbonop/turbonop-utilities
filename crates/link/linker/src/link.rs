@@ -1449,6 +1449,11 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     let unordered = image.unordered_function_table();
     out.diagnostics
         .extend(continuation_diagnostics(&resolved, &layout.guard));
+    out.diagnostics.extend(
+        layout
+            .safe_seh_refused
+            .map(|file| no_handlers_diagnostic(&resolved, file)),
+    );
     lap("write (and PDB)", &mut out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     // What ends the link without an image: known before the PDB is put in
@@ -2050,6 +2055,22 @@ fn write_pdb_by_parts(
             Err(e)
         }
     }
+}
+
+/// What is said of `file`'s load configuration when the image has
+/// exception handlers and it doesn't refer to their table: LNK4239, or with
+/// `/SAFESEH` LNK1280, as then no image is made.
+fn no_handlers_diagnostic(resolved: &resolve::Resolved, file: u32) -> LinkError {
+    let what = "its _load_config_used doesn't refer to __safe_se_handler_table and __safe_se_handler_count";
+    let e = if resolved.config.safe_seh == Some(true) {
+        LinkError::error(1280, format!("{what}, which /SAFESEH needs"))
+    } else {
+        LinkError::warning(
+            4239,
+            format!("{what}, so the image has no list of safe exception handlers"),
+        )
+    };
+    e.about(&resolved.files[file as usize].name)
 }
 
 /// What `/GUARD:EHCONT` says of the objects not compiled for it: LNK4291 of

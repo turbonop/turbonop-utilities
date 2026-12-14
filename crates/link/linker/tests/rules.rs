@@ -579,7 +579,10 @@ fn run_with_warnings(dir: &Path, words: &[&str]) -> (Result<Vec<u8>, Vec<u32>>, 
 
 /// Data directory `i`: (RVA, size).
 fn directory(d: &[u8], i: usize) -> (u32, u32) {
-    let at = optional_header(d) + 112 + 8 * i;
+    let header = optional_header(d);
+    // (PE32's, x86's, are 16 bytes before PE32+'s.)
+    let directories = if u16_at(d, header) == 0x10B { 96 } else { 112 };
+    let at = header + directories + 8 * i;
     (u32_at(d, at), u32_at(d, at + 4))
 }
 
@@ -9743,6 +9746,82 @@ fn safeseh_wants_every_object_compatible() {
         .is_ok()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With SafeSEH handlers, a load configuration must refer to the linker's
+/// table of them and their count: one that doesn't makes an image without
+/// the table (LNK4239), or with `/SAFESEH` none (LNK1280), as link.exe
+/// 14.52 has it. With no handlers it's no matter.
+#[test]
+fn a_load_configuration_without_the_handlers_is_not_safeseh() {
+    let text = [vec![0xC3; 1], vec![0xCC; 0x0F], vec![0xC3; 1]].concat();
+    let object = |handlers: bool, fields: &[(u32, u32, u16)]| {
+        // (Symbols: two per section, then _main, _h, the configuration,
+        // the linker's two.)
+        let at = if handlers { 6 } else { 4 };
+        let mut sections = vec![
+            code(&text, &[], false),
+            Section {
+                name: ".rdata",
+                characteristics: 0x4030_0040,
+                data: [&0x48u32.to_le_bytes()[..], &[0; 0x44]].concat(),
+                relocations: fields.iter().map(|&(o, s, t)| (o, at + s, t)).collect(),
+                comdat: None,
+            },
+        ];
+        if handlers {
+            sections.push(Section {
+                name: ".sxdata",
+                characteristics: 0x200,
+                data: (at + 1).to_le_bytes().to_vec(),
+                relocations: Vec::new(),
+                comdat: None,
+            });
+        }
+        let symbols = [
+            Symbol("_main", 0, 1, 0x20, 2),
+            Symbol("_h", 0x10, 1, 0x20, 2),
+            Symbol("__load_config_used", 0, 2, 0, 2),
+            Symbol("___safe_se_handler_table", 0, 0, 0, 2),
+            Symbol("___safe_se_handler_count", 0, 0, 0, 2),
+            Symbol("___security_cookie", 0, 1, 0, 2),
+            feat(1),
+        ];
+        coff_for(0x14C, &sections, &symbols)
+    };
+    const DIR32: u16 = 6;
+    let both = [(0x40, 3, DIR32), (0x44, 4, DIR32)];
+    let swapped = [(0x40, 4, DIR32), (0x44, 3, DIR32)];
+    for (k, (handlers, fields, right)) in [
+        (true, &both[..], true),
+        (true, &swapped[..], false),
+        (true, &both[..1], false),
+        (true, &[][..], false),
+        (false, &[][..], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = scratch(&format!("safeseh-config-{k}"));
+        std::fs::write(dir.join("a.obj"), object(handlers, fields)).unwrap();
+        let link = |options: &[&str]| {
+            let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+            run_with_warnings(&dir, &[&base[..], options, &["a.obj"]].concat())
+        };
+        let has_table = |image: &[u8]| coff_groups(image).iter().any(|g| g.2 == ".rdata$sxdata");
+        let (image, said) = link(&[]);
+        assert_eq!(said.contains(&4239), !right, "{k}: {said:?}");
+        assert_eq!(has_table(&image.unwrap()), handlers && right, "{k}");
+        let (image, _) = link(&["/SAFESEH"]);
+        assert_eq!(
+            image.map(|_| ()),
+            if right { Ok(()) } else { Err(vec![1280]) },
+            "{k}"
+        );
+        let (image, said) = link(&["/SAFESEH:NO"]);
+        assert!(image.is_ok() && !said.contains(&4239), "{k}: {said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// x86 exports as link.exe 14.52 resolves them: a name without an `@` is

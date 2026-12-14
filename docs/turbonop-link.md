@@ -1477,7 +1477,11 @@ does it:
   sorted, and the load configuration's `SEHandlerTable` and `Count` point
   to them; with none, the image is `NO_SEH` (0x400). `/SAFESEH` with an
   incompatible object is LNK2026 for each (by its file's name), then
-  LNK1281.
+  LNK1281. If there are handlers and the load configuration's two fields
+  don't have the addresses of `___safe_se_handler_table` and
+  `___safe_se_handler_count` (whatever its `Size`), the image isn't
+  SafeSEH (LNK4239 about its object), or with `/SAFESEH` isn't made
+  (LNK1280).
 - **No function table** (`.pdata`), no unwind data.
 - **`.CRT`** is read-only on x86 whatever its sections say: a writable
   and a read-only `.CRT$X*` merge into one section without LNK4078 (x64

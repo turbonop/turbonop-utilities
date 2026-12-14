@@ -22,7 +22,7 @@ mod lists;
 
 use crate::coff_records::{SECTION_HEADER, Section, Strings};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{FileId, Place};
+use crate::index::{FileId, List, Place, SectionId};
 use crate::object::scn;
 use std::path::{Path, PathBuf};
 
@@ -173,10 +173,10 @@ impl Ltcg for Host {
             // (The generated object, kept for study.)
             let _ = std::fs::write(p, &coff);
         }
-        let mut address_taken = vec![false; generated.sections.len()];
+        let mut address_taken = List::from(vec![false; generated.sections.len()]);
         for &number in &generated.address_taken {
-            let index = (number as usize).checked_sub(1);
-            if let Some(taken) = index.and_then(|i| address_taken.get_mut(i)) {
+            let section = number.checked_sub(1).map(SectionId::from_raw);
+            if let Some(taken) = section.and_then(|s| address_taken.get_mut(s)) {
                 *taken = true;
             }
         }
@@ -414,8 +414,8 @@ mod tests {
                 match s.kind {
                     SymbolKind::Defined { section, .. } => {
                         assert_eq!(name, format!("definition{next}"));
-                        assert_eq!(section as usize, 1 + next);
-                        let comdat = object.sections[section as usize].comdat;
+                        assert_eq!(section.index(), 1 + next);
+                        let comdat = object.sections[section].comdat;
                         assert_eq!(comdat.is_some(), next % 2 == 1);
                         next += 1;
                     }

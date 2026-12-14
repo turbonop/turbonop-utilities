@@ -12,7 +12,7 @@ use super::linker_modules::{
 use super::modules::{NO_MODULE, data_crcs};
 use super::numbering::ObjectModules;
 use crate::image_headers::{DELAY_LOAD_DESCRIPTOR, IMPORT_DESCRIPTOR};
-use crate::index::FileId;
+use crate::index::{FileId, SectionId};
 use crate::layout::{Chunk, ChunkKind, Dll, Layout, OutputSection};
 use crate::object::{Section, scn};
 use crate::resolve::{FileKind, Resolved};
@@ -49,7 +49,7 @@ impl Contributors<'_> {
         const STRETCH: usize = 1 << 15;
         /// A stretch's contributions, and the input section of each (for its
         /// contents' CRC).
-        type Made = (Vec<Contrib>, Vec<Option<(FileId, u32)>>);
+        type Made = (Vec<Contrib>, Vec<Option<(FileId, SectionId)>>);
         // (Each chunk, with its section.)
         let l = self.l;
         let order: Vec<(u16, u32)> = l
@@ -93,7 +93,7 @@ impl Contributors<'_> {
             (contribs, inputs)
         });
         let mut contribs = Vec::with_capacity(made.iter().map(|m| m.0.len()).sum());
-        let mut inputs: Vec<Option<(FileId, u32)>> = Vec::with_capacity(contribs.capacity());
+        let mut inputs: Vec<Option<(FileId, SectionId)>> = Vec::with_capacity(contribs.capacity());
         for (c, i) in made {
             contribs.extend(c);
             inputs.extend(i);
@@ -116,9 +116,7 @@ impl Contributors<'_> {
                 FileKind::Object { object, .. } => {
                     self.l.pointer == 4
                         || incremental
-                        || !object.sections[s as usize]
-                            .name(object)
-                            .starts_with(b".pdata")
+                        || !object.sections[s].name(object).starts_with(b".pdata")
                 }
                 FileKind::Import { .. } => false,
             },
@@ -136,7 +134,7 @@ impl Contributors<'_> {
                     return;
                 };
                 let module = self.objects.of_section(self.r, f, s);
-                let characteristics = object.sections[s as usize].characteristics;
+                let characteristics = object.sections[s].characteristics;
                 (
                     module.unwrap_or(NO_MODULE),
                     aligned(characteristics, chunk.align),

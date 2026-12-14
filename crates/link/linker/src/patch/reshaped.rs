@@ -16,6 +16,7 @@ use super::objects::{Changes, RemovedInitializer, key_of};
 use super::walk::listed_by;
 use crate::identity::{Id, stable_id};
 use crate::incremental::{ObjectReferences, References, State, intersect};
+use crate::index::{List, SectionId};
 use crate::layout::Target;
 use crate::object::{DefinedSymbols, Object, Selection, SymbolKind, scn};
 use crate::options::LinkOption;
@@ -44,9 +45,9 @@ struct Comparison<'a> {
     /// Whether it's the object added.
     added: bool,
     /// Its sections' identities.
-    sections: Vec<Id>,
+    sections: List<SectionId, Id>,
     /// Those of them that a full link would discard, of the object added.
-    losing: Vec<bool>,
+    losing: List<SectionId, bool>,
 }
 
 /// How `object` (`path`, its key `key`), whose shape changed, differs from
@@ -80,7 +81,7 @@ pub(super) fn compare(
             true => losing_comdats(object, references, references.objects[at].order, &|name| {
                 size_of(last, name)
             }),
-            false => vec![false; object.sections.len()],
+            false => object.sections.filled(false),
         },
     };
     let was = comparison.was();
@@ -147,7 +148,7 @@ pub(super) fn compare(
         changes: Changes {
             defined_before: Some(before.defines),
             added: added_sections,
-            kept: reshaped.then_some(kept),
+            kept: reshaped.then(|| kept.into_iter().collect()),
             removed,
             removed_names,
             removed_initializers,
@@ -205,8 +206,8 @@ impl Comparison<'_> {
 
     /// Whether it's the section `s` that its symbol is defined in, and a full
     /// link would discard that.
-    fn loses(&self, s: u32) -> bool {
-        self.losing.get(s as usize).copied().unwrap_or(false)
+    fn loses(&self, s: SectionId) -> bool {
+        self.losing.get(s).copied().unwrap_or(false)
     }
 
     /// The names it defines, its discarded COMDATs' aside, sorted.
@@ -217,7 +218,7 @@ impl Comparison<'_> {
             .iter()
             .filter(|sym| match sym.kind {
                 SymbolKind::Defined { section, .. } => {
-                    !self.losing.get(section as usize).copied().unwrap_or(true)
+                    !self.losing.get(section).copied().unwrap_or(true)
                 }
                 SymbolKind::Common(_) => true,
                 _ => false,
@@ -246,9 +247,10 @@ impl Comparison<'_> {
                 Ok(k) if layouts[k].1 == layout => {}
                 Ok(k) if was.forms.get(j) == Some(&forms[k].1) => shifted.push(id),
                 Ok(_) => {
-                    let section = self.sections.iter().position(|&x| x == id);
-                    let name =
-                        section.map_or(&b"?"[..], |s| self.object.sections[s].name(self.object));
+                    let section = self.sections.enumerate().find(|&(_, &x)| x == id);
+                    let name = section.map_or(&b"?"[..], |(s, _)| {
+                        self.object.sections[s].name(self.object)
+                    });
                     let name = String::from_utf8_lossy(name);
                     return Err(format!("{path}: a section's layout changed ({name})").into());
                 }
@@ -274,7 +276,7 @@ impl Comparison<'_> {
             let place = match sym.kind {
                 SymbolKind::Defined { section, .. } if self.loses(section) => continue,
                 SymbolKind::Defined { section, .. } => {
-                    let section = object.sections.get(section as usize);
+                    let section = object.sections.get(section);
                     section.map_or("?".to_owned(), |s| {
                         format!("{} {:?}", String::from_utf8_lossy(s.name(object)), s.comdat)
                     })
@@ -324,10 +326,10 @@ impl Comparison<'_> {
     /// template's room), or pieces of initializer tables, whose names nothing
     /// in the last image defines. Of the object added, not the sections a
     /// link doesn't place: its directives (checked apart) and the like.
-    fn sections_added(&self) -> Result<Vec<usize>, Declined> {
+    fn sections_added(&self) -> Result<Vec<SectionId>, Declined> {
         let (object, path) = (self.object, self.path);
         let was = &self.was().sections;
-        let added: Vec<usize> = (0..self.sections.len())
+        let added: Vec<SectionId> = (self.sections.places())
             .filter(|&s| {
                 was.binary_search_by_key(&self.sections[s], |x| x.0)
                     .is_err()
@@ -365,7 +367,7 @@ impl Comparison<'_> {
     }
 
     /// Its sections' kept bits now: as they were, and the added ones kept.
-    fn kept(&self) -> Vec<u8> {
+    fn kept(&self) -> List<SectionId, u8> {
         let was = self.was();
         self.sections
             .iter()
@@ -490,14 +492,9 @@ impl Comparison<'_> {
     }
 
     /// Each of `layouts`' sections, by index.
-    fn sections_of(&self, layouts: &[(Id, Id)]) -> Vec<Option<usize>> {
-        let of: turbonop_hash::Map<Id, usize> = (self
-            .sections
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(s, &id)| (id, s)))
-        .collect();
+    fn sections_of(&self, layouts: &[(Id, Id)]) -> Vec<Option<SectionId>> {
+        let of: turbonop_hash::Map<Id, SectionId> =
+            (self.sections.enumerate().rev().map(|(s, &id)| (id, s))).collect();
         layouts.iter().map(|(id, _)| of.get(id).copied()).collect()
     }
 }
@@ -512,15 +509,15 @@ fn losing_comdats(
     references: &References,
     order: u32,
     image_size: &dyn Fn(&[u8]) -> Option<u32>,
-) -> Vec<bool> {
-    let mut losing = vec![false; object.sections.len()];
-    for (k, sec) in object.sections.iter().enumerate() {
+) -> List<SectionId, bool> {
+    let mut losing = object.sections.filled(false);
+    for (k, sec) in object.sections.enumerate() {
         // (Others' checksums count too: a full link compares them.)
         let Some(selection @ (Selection::Any | Selection::Largest)) = sec.comdat else {
             continue;
         };
         let leader = object.comdat_leaders.get(k);
-        let leader = leader.and_then(|&l| object.symbols.get(l as usize));
+        let leader = leader.and_then(|&l| object.symbols.get(l?));
         let Some(leader) = leader.filter(|l| l.is_external()) else {
             continue;
         };
@@ -541,13 +538,13 @@ fn losing_comdats(
 }
 
 /// Marks the sections associated with those `marked`, theirs too.
-pub(super) fn with_associates(object: &Object, marked: &mut [bool]) {
+pub(super) fn with_associates(object: &Object, marked: &mut List<SectionId, bool>) {
     loop {
         let mut more = false;
-        for (k, sec) in object.sections.iter().enumerate() {
+        for (k, sec) in object.sections.enumerate() {
             if let Some(Selection::Associative(parent)) = sec.comdat
                 && !marked[k]
-                && marked.get(parent as usize).copied().unwrap_or(false)
+                && marked.get(parent).copied().unwrap_or(false)
             {
                 marked[k] = true;
                 more = true;

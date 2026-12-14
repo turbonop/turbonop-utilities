@@ -2,7 +2,7 @@
 //! dead ([`lists`]).
 
 use super::Opened;
-use crate::index::{FileId, GlobalId};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Object, Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, LtcgView};
 use turbonop_c2::{Handle, Lists, PublicKind};
@@ -65,7 +65,7 @@ struct Public {
 }
 
 /// A section of a native object: its file, and its index there.
-type Section = (FileId, u32);
+type Section = (FileId, SectionId);
 
 /// The IL of the link: the `/GL` objects' publics, and how to find them.
 struct Il<'a> {
@@ -122,7 +122,7 @@ impl<'a> Il<'a> {
             return None;
         };
         let &object = self.by_place.get(&file)?;
-        let definition = usize::try_from(section).ok()?.checked_sub(1)?;
+        let definition = section.index().checked_sub(1)?;
         let &index = self.opened[object].defs.get(definition)?;
         Some(Public { object, index })
     }
@@ -200,23 +200,23 @@ struct NativeObject<'a> {
     file: FileId,
     object: &'a Object,
     /// Each symbol's global, if it has one.
-    globals: &'a [Option<GlobalId>],
+    globals: &'a List<SymbolId, Option<GlobalId>>,
     /// Whether the link keeps each section (not another object's copy).
-    kept: &'a [bool],
+    kept: &'a List<SectionId, bool>,
 }
 
 impl NativeObject<'_> {
-    fn is_kept(&self, section: usize) -> bool {
+    fn is_kept(&self, section: SectionId) -> bool {
         self.kept.get(section).copied().unwrap_or(true)
     }
 
     /// Symbol `k`'s global.
-    fn global(&self, k: usize) -> Option<GlobalId> {
+    fn global(&self, k: SymbolId) -> Option<GlobalId> {
         self.globals.get(k).copied().flatten()
     }
 
     /// Symbol `k`'s section, if the symbol is the object's own.
-    fn local_section(&self, k: usize) -> Option<u32> {
+    fn local_section(&self, k: SymbolId) -> Option<SectionId> {
         match self.object.symbols.get(k)?.kind {
             SymbolKind::Local { section, .. } => Some(section),
             _ => None,
@@ -228,7 +228,7 @@ impl NativeObject<'_> {
 #[derive(Default)]
 struct Native {
     /// Each one's associative sections.
-    children: Map<Section, Vec<u32>>,
+    children: Map<Section, Vec<SectionId>>,
     /// The globals each defines (those that won).
     defines: Map<Section, Vec<GlobalId>>,
     /// The globals each file has a copy of that lost.
@@ -269,16 +269,16 @@ impl Native {
     fn new(il: &Il<'_>) -> Native {
         let mut native = Native::default();
         for o in native_objects(il) {
-            for (s, section) in (0..).zip(&o.object.sections) {
+            for (s, section) in o.object.sections.enumerate() {
                 if let Some(Selection::Associative(parent)) = section.comdat {
                     native.children.entry((o.file, parent)).or_default().push(s);
                 }
             }
-            for (k, symbol) in o.object.symbols.iter().enumerate() {
+            for (k, symbol) in o.object.symbols.enumerate() {
                 if let SymbolKind::Defined { section, .. } = symbol.kind
                     && let Some(g) = o.global(k)
                 {
-                    let copies = if o.is_kept(section as usize) {
+                    let copies = if o.is_kept(section) {
                         native.defines.entry((o.file, section)).or_default()
                     } else {
                         native.lost.entry(o.file).or_default()
@@ -355,9 +355,9 @@ impl<'a> Walk<'a> {
     fn start_native(&mut self) {
         let gc = self.il.link.config.gc_sections();
         for o in native_objects(self.il) {
-            for (s, section) in o.object.sections.iter().enumerate() {
+            for (s, section) in o.object.sections.enumerate() {
                 if o.is_kept(s) && section.is_image(o.object) && (!gc || section.comdat.is_none()) {
-                    self.work.push(Item::Native((o.file, crate::n32(s))));
+                    self.work.push(Item::Native((o.file, s)));
                 }
             }
         }
@@ -417,14 +417,14 @@ impl<'a> Walk<'a> {
                 && let Some(FileKind::Object { globals, .. }) =
                     il.link.files.get(f).map(|f| &f.kind)
             {
-                match globals.get(k as usize) {
+                match globals.get(k) {
                     Some(&Some(n)) if n != t => {
                         t = n;
                         continue;
                     }
                     _ => {
                         if let Some(o) = native_object(il, f)
-                            && let Some(section) = o.local_section(k as usize)
+                            && let Some(section) = o.local_section(k)
                         {
                             self.work.push(Item::Native((f, section)));
                         }
@@ -476,14 +476,14 @@ impl<'a> Walk<'a> {
         let Some(o) = native_object(self.il, f) else {
             return;
         };
-        let Some(section) = o.object.sections.get(s as usize) else {
+        let Some(section) = o.object.sections.get(s) else {
             return;
         };
         for &child in all(&native.children, (f, s)) {
             self.work.push(Item::Native((f, child)));
         }
         for relocation in section.relocations(o.object) {
-            let k = relocation.symbol_table_index.get() as usize;
+            let k = SymbolId::of(relocation);
             if let Some(g) = o.global(k) {
                 self.reach(g, true);
             } else if let Some(section) = o.local_section(k) {
@@ -549,12 +549,12 @@ impl<'a> Walk<'a> {
     fn root_live_references(&mut self) {
         let il = self.il;
         for o in native_objects(il) {
-            for (s, section) in o.object.sections.iter().enumerate() {
+            for (s, section) in o.object.sections.enumerate() {
                 if !o.is_kept(s) || !section.is_image(o.object) {
                     continue;
                 }
                 for relocation in section.relocations(o.object) {
-                    if let Some(g) = o.global(relocation.symbol_table_index.get() as usize)
+                    if let Some(g) = o.global(SymbolId::of(relocation))
                         && let Some(p) = il.winner(g)
                         && self.live.contains(&p)
                     {

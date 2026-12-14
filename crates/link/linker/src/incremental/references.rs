@@ -9,7 +9,7 @@ use super::objects::{
 use super::region::Reader;
 use crate::identity::{Id, stable_id};
 use crate::ilk::Side;
-use crate::index::{FileId, GlobalId, Place};
+use crate::index::{FileId, GlobalId, Place, SectionId};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -94,9 +94,9 @@ impl References {
             // (Each identity's section, the first that has it: found by a
             // map, not a search of all of them for each, as an object can
             // have tens of thousands.)
-            let mut by_id: Map<Id, usize> = Map::default();
+            let mut by_id: Map<Id, SectionId> = Map::default();
             by_id.reserve(ids.len());
-            for (i, &id) in ids.iter().enumerate() {
+            for (i, &id) in ids.enumerate() {
                 by_id.entry(id).or_insert(i);
             }
             let index = |id: &Id| by_id.get(id).copied();

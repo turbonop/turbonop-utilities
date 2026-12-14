@@ -28,7 +28,7 @@
 
 use crate::config::Subsystem;
 use crate::eh_continuation::{self, Continuations};
-use crate::index::{FileId, GlobalId, List, Place as _};
+use crate::index::{FileId, GlobalId, List, Place as _, SectionId, SymbolId};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -102,7 +102,7 @@ impl Tables {
 /// imports' `__imp_load_` thunks' chunks.
 pub fn tables(
     r: &Resolved,
-    chunk_of: &(dyn Fn(FileId, u32) -> u32 + Sync),
+    chunk_of: &(dyn Fn(FileId, SectionId) -> u32 + Sync),
     thunk_of: &(dyn Fn(FileId) -> Option<u32> + Sync),
     delay_thunks: &[u32],
 ) -> Tables {
@@ -136,9 +136,9 @@ pub fn tables(
             return (out, continuations);
         };
         // Where the object's symbol `k` is.
-        let place = |k: u32| match globals.get(k as usize) {
+        let place = |k: SymbolId| match globals.get(k) {
             Some(&Some(g)) => global(g),
-            _ => match object.symbols.get(k as usize).map(|s| s.kind) {
+            _ => match object.symbols.get(k).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => {
                     let c = chunk_of(f, section);
                     (c != u32::MAX).then_some(Place::Chunk(c, value))
@@ -146,7 +146,7 @@ pub fn tables(
                 _ => None,
             },
         };
-        for (s, sec) in object.sections.iter().enumerate() {
+        for (s, sec) in object.sections.enumerate() {
             let which = match sec.name(object) {
                 b".gfids$y" => 0,
                 b".giats$y" => 1,
@@ -165,10 +165,10 @@ pub fn tables(
                 continue;
             }
             for &k in sec.data(object).as_chunks::<4>().0 {
-                let k = u32::from_le_bytes(k);
+                let k = SymbolId::from_raw(u32::from_le_bytes(k));
                 // (An import this image defines itself, LNK4217: the
                 // pointer taken is the function's.)
-                let local = match globals.get(k as usize) {
+                let local = match globals.get(k) {
                     Some(&Some(g)) => match r.globals[g].def {
                         Def::LocalImport(to) if which == 1 => global(to),
                         _ => None,
@@ -183,7 +183,7 @@ pub fn tables(
             }
         }
         if r.config.guard_ehcont {
-            let in_image = |s: u32| chunk_of(f, s) != u32::MAX;
+            let in_image = |s: SectionId| chunk_of(f, s) != u32::MAX;
             continuations = eh_continuation::of(object, &in_image);
             for &(k, by) in &continuations.perhaps {
                 if let Some(Place::Chunk(c, at)) = place(k) {
@@ -317,11 +317,11 @@ fn exported_functions(r: &Resolved) -> Vec<GlobalId> {
 
 /// Whether a symbol is defined as a function: typed one, in a code
 /// section.
-fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
+fn is_function(object: &crate::object::Object, ty: u16, section: SectionId) -> bool {
     turbonop_coff::symbol_type::is_function(ty)
         && object
             .sections
-            .get(section as usize)
+            .get(section)
             .is_some_and(|s| s.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0)
 }
 
@@ -331,7 +331,7 @@ fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
 /// once), `global` placing a global symbol.
 fn unguarded(
     r: &Resolved,
-    chunk_of: &(dyn Fn(FileId, u32) -> u32 + Sync),
+    chunk_of: &(dyn Fn(FileId, SectionId) -> u32 + Sync),
     global: &(dyn Fn(GlobalId) -> Option<Place> + Sync),
 ) -> Vec<Place> {
     use turbonop_coff::relocation::{amd64, arm64, i386};
@@ -379,7 +379,7 @@ fn unguarded(
                 else {
                     continue;
                 };
-                for (k, sym) in object.symbols.iter().enumerate() {
+                for (k, sym) in object.symbols.enumerate() {
                     if let SymbolKind::Defined { section, .. } = sym.kind
                         && is_function(object, sym.ty, section)
                         && let Some(&Some(g)) = globals.get(k)
@@ -392,7 +392,7 @@ fn unguarded(
             }
             mine
         });
-    let mut function = List::from(vec![false; r.globals.len()]);
+    let mut function = r.globals.filled(false);
     for g in defined.into_iter().flatten() {
         function[g] = true;
     }
@@ -401,16 +401,16 @@ fn unguarded(
             function[g] = true;
         }
     }
-    let is_comdat = |file: FileId, section: u32| match &r.files[file].kind {
+    let is_comdat = |file: FileId, section: SectionId| match &r.files[file].kind {
         FileKind::Object { object, .. } => object
             .sections
-            .get(section as usize)
+            .get(section)
             .is_some_and(|s| s.comdat.is_some()),
         FileKind::Import { .. } => false,
     };
     // A function `value` into a section: a COMDAT's start. (Most are there
     // already: only for the others is the section looked at.)
-    let function_at = |file: FileId, section: u32, value: u32| {
+    let function_at = |file: FileId, section: SectionId, value: u32| {
         let c = chunk_of(file, section);
         let at = if value != 0 && is_comdat(file, section) {
             0
@@ -427,16 +427,16 @@ fn unguarded(
             return Vec::new();
         };
         let mut mine = Vec::new();
-        for (s, sec) in object.sections.iter().enumerate() {
-            if !sec.is_image(object) || chunk_of(f, crate::n32(s)) == u32::MAX {
+        for (s, sec) in object.sections.enumerate() {
+            if !sec.is_image(object) || chunk_of(f, s) == u32::MAX {
                 continue;
             }
             for rel in sec.relocations(object) {
                 if !takes.contains(&rel.kind.get()) {
                     continue;
                 }
-                let k = rel.symbol_table_index.get();
-                let place = match globals.get(k as usize) {
+                let k = SymbolId::of(rel);
+                let place = match globals.get(k) {
                     Some(&Some(g)) => {
                         let g = r.definition(g);
                         match r.globals[g].def {
@@ -449,7 +449,7 @@ fn unguarded(
                             _ => global(g),
                         }
                     }
-                    _ => match object.symbols.get(k as usize) {
+                    _ => match object.symbols.get(k) {
                         Some(sym) => match sym.kind {
                             SymbolKind::Local { section, value }
                                 if is_function(object, sym.ty, section) =>

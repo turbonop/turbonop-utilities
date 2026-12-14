@@ -1,7 +1,7 @@
 //! The function table (`.pdata`), in order of address.
 
 use super::Image;
-use crate::index::FileId;
+use crate::index::{FileId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::FileKind;
 
@@ -77,7 +77,7 @@ impl<'a> Image<'a> {
                 let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                     continue;
                 };
-                let input = &object.sections[s as usize];
+                let input = &object.sections[s];
                 if input.name(object) != b".pdata" {
                     continue;
                 }
@@ -88,7 +88,7 @@ impl<'a> Image<'a> {
                         .relocations(object)
                         .iter()
                         .filter(|rel| rel.virtual_address.get() % entry == 0)
-                        .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
+                        .filter_map(|rel| match self.symbol(f, SymbolId::of(rel)) {
                             // (With the addend: clang's functions of a named
                             // section are entries against its section symbol.)
                             Target::Rva(t) => {

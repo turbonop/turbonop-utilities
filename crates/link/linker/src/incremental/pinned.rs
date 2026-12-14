@@ -19,7 +19,7 @@ fn kind_of(r: &Resolved, l: &Layout, c: usize) -> String {
     match l.chunks[c].kind {
         ChunkKind::Input(f, s) => match &r.files[f].kind {
             FileKind::Object { object, .. } => {
-                String::from_utf8_lossy(object.sections[s as usize].name(object)).into_owned()
+                String::from_utf8_lossy(object.sections[s].name(object)).into_owned()
             }
             FileKind::Import { .. } => "import".to_owned(),
         },
@@ -191,7 +191,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
         }
     });
     let mut matched = 0u32;
-    p.in_place = vec![true; r.files.len()].into();
+    p.in_place = r.files.filled(true);
     for (c, o) in outcomes.iter().enumerate() {
         if let ChunkKind::Input(f, _) = l.chunks[c].kind
             && !matches!(o, Outcome::Same | Outcome::None | Outcome::Matched)
@@ -373,7 +373,7 @@ pub fn prepare(
     note("identities");
     let Some(last) = load(ilk) else {
         return Prepared {
-            unchanged: vec![false; r.files.len()].into(),
+            unchanged: r.files.filled(false),
             ids,
             message: None,
             contents: None,
@@ -405,7 +405,7 @@ pub fn prepare(
     let (types_same, types_changed, types_new) = types_compared(r, &last);
     note("types compared");
     // The modules the same as the last link's.
-    let mut unchanged = List::from(vec![false; r.files.len()]);
+    let mut unchanged = r.files.filled(false);
     let mut contents: Option<Contents> = None;
     // (Only with as many sections as the last link had: an absolute
     // symbol's section, in debug information, is the one after the last.)

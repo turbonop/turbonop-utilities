@@ -1,7 +1,7 @@
 //! Each candidate's own parts, hashed, and the candidates it refers to.
 
 use super::candidates::Candidates;
-use crate::index::{FileId, GlobalId, Place};
+use crate::index::{FileId, GlobalId, Place, SectionId, SymbolId};
 use crate::object::{Object, Section, Symbol, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use std::hash::{BuildHasher, Hasher};
@@ -15,7 +15,7 @@ pub(super) type Digest = (u64, u64);
 enum Target {
     Candidate(u32, u32),
     Global(GlobalId),
-    Local(FileId, u32, u32),
+    Local(FileId, SectionId, u32),
     Nowhere,
 }
 
@@ -160,10 +160,10 @@ struct File<'a> {
 impl File<'_> {
     /// Candidate `s`'s digest and alignment; the candidates it refers to are
     /// added to `edges`.
-    fn hash(&self, s: u32, edges: &mut Vec<u32>) -> (Digest, u32) {
+    fn hash(&self, s: SectionId, edges: &mut Vec<u32>) -> (Digest, u32) {
         let object = self.object;
         let scan = &self.candidates.scans[self.f];
-        let sec = &object.sections[s as usize];
+        let sec = &object.sections[s];
         let mut h = Hash2::new();
         // (The name without its `$` suffix: link.exe folds a .text$di
         // function into a .text$mn one.)
@@ -181,7 +181,7 @@ impl File<'_> {
         self.hash_relocations(&mut h, sec, s, kids, true, edges);
         // The associative sections (unwind data), in order.
         for &k in kids {
-            let kid = &object.sections[k as usize];
+            let kid = &object.sections[k];
             h.bytes(kid.name(object));
             h.u64(u64::from(kid.size));
             h.bytes(kid.data(object));
@@ -196,16 +196,16 @@ impl File<'_> {
         &self,
         h: &mut Hash2,
         sec: &Section,
-        own: u32,
-        kids: &[u32],
+        own: SectionId,
+        kids: &[SectionId],
         code: bool,
         edges: &mut Vec<u32>,
     ) {
         let object = self.object;
         h.u64(sec.relocations(object).len() as u64);
         for rel in sec.relocations(object) {
-            let k = rel.symbol_table_index.get();
-            let symbol = object.symbols.get(k as usize);
+            let k = SymbolId::of(rel);
+            let symbol = object.symbols.get(k);
             h.u64(u64::from(rel.virtual_address.get()));
             h.u64(u64::from(rel.kind.get()));
             // The symbol's type, as the referring object writes it:
@@ -234,7 +234,7 @@ impl File<'_> {
                 {
                     // (And by that symbol's kind: a static one isn't an
                     // external one.)
-                    let how = if object.comdat_leaders.get(own as usize) != Some(&k) {
+                    let how = if object.comdat_leaders.get(own) != Some(&Some(k)) {
                         refers_to::ITSELF_OTHERWISE
                     } else if symbol.is_some_and(Symbol::is_external) {
                         refers_to::ITSELF_EXTERNAL
@@ -275,7 +275,7 @@ impl File<'_> {
                 Target::Local(file, section, value) => {
                     h.u64(refers_to::SECTION);
                     h.u64(u64::from(file.raw()));
-                    h.u64(u64::from(section));
+                    h.u64(u64::from(section.raw()));
                     h.u64(u64::from(value));
                 }
                 Target::Nowhere => h.u64(refers_to::NOWHERE),
@@ -284,16 +284,16 @@ impl File<'_> {
     }
 
     /// Where a relocation of the file to its symbol `k` goes.
-    fn target(&self, k: u32) -> Target {
+    fn target(&self, k: SymbolId) -> Target {
         let FileKind::Object { globals, .. } = &self.r.files[self.f].kind else {
             return Target::Nowhere;
         };
-        let at = |file: FileId, section: u32, value: u32| {
+        let at = |file: FileId, section: SectionId, value: u32| {
             let c = self
                 .candidates
                 .base
                 .get(file.index())
-                .and_then(|&b| self.candidates.index.get(b + section as usize))
+                .and_then(|&b| self.candidates.index.get(b + section.index()))
                 .copied()
                 .unwrap_or(u32::MAX);
             if c == u32::MAX {
@@ -302,7 +302,7 @@ impl File<'_> {
                 Target::Candidate(c, value)
             }
         };
-        match globals.get(k as usize) {
+        match globals.get(k) {
             Some(&Some(g)) => {
                 let g = self.r.definition(g);
                 match self.r.globals[g].def {
@@ -314,7 +314,7 @@ impl File<'_> {
                     _ => Target::Global(g),
                 }
             }
-            _ => match self.object.symbols.get(k as usize).map(|s| s.kind) {
+            _ => match self.object.symbols.get(k).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => at(self.f, section, value),
                 _ => Target::Nowhere,
             },

@@ -2,7 +2,7 @@
 //! symbol records.
 
 use super::Image;
-use crate::index::FileId;
+use crate::index::{FileId, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::resolve::FileKind;
 use turbonop_codeview::lines::subsection;
@@ -84,11 +84,11 @@ impl<'a> Image<'a> {
     /// debug information: `SECREL` and `SECTION` give a symbol's place in
     /// the image's sections); a relocation to a symbol not in the image
     /// leaves its field as it was.
-    pub fn relocated(&self, f: FileId, s: u32) -> Vec<u8> {
+    pub fn relocated(&self, f: FileId, s: SectionId) -> Vec<u8> {
         let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return Vec::new();
         };
-        let sec = &object.sections[s as usize];
+        let sec = &object.sections[s];
         let data = sec.data(object);
         let mut out = data.to_vec();
         // (A SECREL in a thread-local's record, S_LTHREAD32 or S_GTHREAD32,
@@ -103,7 +103,7 @@ impl<'a> Image<'a> {
         let secrel = self.relocator.types.secrel();
         for rel in sec.relocations(object) {
             let at = rel.virtual_address.get() as usize;
-            let target = self.symbol(f, rel.symbol_table_index.get());
+            let target = self.symbol(f, SymbolId::of(rel));
             if rel.kind.get() == secrel
                 && !holds(&thread, at)
                 && let Target::Rva(rva) = target
@@ -125,11 +125,11 @@ impl<'a> Image<'a> {
     /// sections' patches, each section's a run of it). Applied to a copy of
     /// any part of the section ([`PatchList::apply`]), that part as
     /// `relocated` gives it.
-    pub fn relocation_patches_into(&self, f: FileId, s: u32, patches: &mut Vec<Patch>) {
+    pub fn relocation_patches_into(&self, f: FileId, s: SectionId, patches: &mut Vec<Patch>) {
         let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return;
         };
-        let sec = &object.sections[s as usize];
+        let sec = &object.sections[s];
         let data = sec.data(object);
         let relocations = sec.relocations(object);
         // (The thread-local records matter only to a SECREL to the TLS
@@ -188,7 +188,7 @@ impl<'a> Image<'a> {
                 return;
             }
             let before = field;
-            let target = self.symbol(f, rel.symbol_table_index.get());
+            let target = self.symbol(f, SymbolId::of(rel));
             if rel.kind.get() == secrel
                 && let Target::Rva(rva) = target
                 && w >= 4

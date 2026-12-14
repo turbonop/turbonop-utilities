@@ -2,7 +2,7 @@
 
 use crate::bad_fixup::{BadFixup, type_name};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::FileId;
+use crate::index::{FileId, SectionId};
 use crate::layout::Target;
 use turbonop_coff::relocation::{Types, amd64, arm64, i386};
 
@@ -37,7 +37,7 @@ pub enum Refused {
 pub(super) struct Problem {
     /// The object's section it is in, (file, section), the last file
     /// first; none for what the linker makes itself.
-    pub place: Option<(std::cmp::Reverse<FileId>, u32)>,
+    pub place: Option<(std::cmp::Reverse<FileId>, SectionId)>,
     pub error: Diagnostic,
 }
 

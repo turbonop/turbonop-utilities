@@ -4,7 +4,7 @@
 
 use super::modules::{ObjectDebug, REFS, index_refs, kept_debug};
 use super::types::Types;
-use crate::index::{List, Place, UnitId};
+use crate::index::{List, Place, SectionId, UnitId};
 use crate::layout::Layout;
 use crate::object::Selection;
 use crate::pdb_units::Unit;
@@ -71,7 +71,7 @@ impl Roots<'_> {
             return;
         };
         let chunks = &self.l.section_chunks[unit.place];
-        let placed = |s: usize| chunks.get(s).is_some_and(|&c| c != u32::MAX);
+        let placed = |s: SectionId| chunks.get(s).is_some_and(|&c| c != u32::MAX);
         for s in unit.sections(object) {
             let sec = &object.sections[s];
             if sec.name(object) != b".debug$S" || kept_debug(object, &placed, s) {
@@ -80,7 +80,7 @@ impl Roots<'_> {
             let Some(Selection::Associative(parent)) = sec.comdat else {
                 continue;
             };
-            if !kept.get(parent as usize).copied().unwrap_or(false) {
+            if !kept.get(parent).copied().unwrap_or(false) {
                 continue;
             }
             // (Not relocated: only their index fields are read.)

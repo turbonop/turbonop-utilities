@@ -50,7 +50,7 @@ impl Linker {
                     globals, object, ..
                 } = &self.files[file].kind
             {
-                let target = globals.get(default as usize).copied().flatten();
+                let target = globals.get(default).copied().flatten();
                 // (Not a default that is itself only an anti-dependency's
                 // alias: link.exe doesn't follow such a chain, and the
                 // name stays undefined.)
@@ -68,7 +68,7 @@ impl Linker {
                     if self.globals[target].referenced_by.is_none() {
                         self.globals[target].referenced_by = Referrer::file(file);
                     }
-                } else if let Some(s) = object.symbols.get(default as usize)
+                } else if let Some(s) = object.symbols.get(default)
                     && let SymbolKind::Local { section, value } = s.kind
                 {
                     // A weak external whose default is a static symbol.

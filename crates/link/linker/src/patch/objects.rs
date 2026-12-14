@@ -4,6 +4,7 @@
 use super::Declined;
 use super::last_link::LastLink;
 use crate::identity::Id;
+use crate::index::{List, SectionId};
 use crate::object::Object;
 use std::path::Path;
 
@@ -35,7 +36,7 @@ pub(super) struct Changes {
     pub defined_before: Option<Vec<Id>>,
     /// Its sections added since the last link (by index), and its kept
     /// bits by its sections now (if they're others than the state's).
-    pub added: Vec<usize>,
+    pub added: Vec<SectionId>,
     pub kept: Option<Vec<u8>>,
     /// Its sections removed (by identity), and the names they defined.
     pub removed: Vec<Id>,
@@ -55,7 +56,7 @@ pub(super) struct RemovedInitializer {
 
 impl ChangedObject {
     /// Each of its sections' kept bits now.
-    pub fn kept(&self, last: &LastLink<'_>) -> Vec<bool> {
+    pub fn kept(&self, last: &LastLink<'_>) -> List<SectionId, bool> {
         let kept = self.changes.kept.as_deref();
         let kept = kept.or_else(|| last.kept(self.key)).unwrap_or_default();
         kept.iter().map(|&k| k != 0).collect()

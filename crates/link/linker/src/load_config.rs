@@ -4,7 +4,7 @@
 
 use crate::config::{Config, WINDOWS_8};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::FileId;
+use crate::index::{FileId, SymbolId};
 use crate::object::Section;
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_pe_image::load_config::{Field, field};
@@ -88,7 +88,7 @@ fn place(r: &Resolved) -> Option<(FileId, &Section, u32)> {
     let FileKind::Object { object, .. } = &r.files[file].kind else {
         return None;
     };
-    Some((file, &object.sections[section as usize], value))
+    Some((file, &object.sections[section], value))
 }
 
 /// LNK1329, about the object, if its load configuration can't be one: its
@@ -135,7 +135,7 @@ pub(crate) fn without_handlers(r: &Resolved) -> Option<FileId> {
             relocation.virtual_address.get() == value + u32::from(field)
                 && object
                     .symbols
-                    .get(relocation.symbol_table_index.get() as usize)
+                    .get(SymbolId::of(relocation))
                     .is_some_and(|symbol| symbol.name(object) == name)
         })
     };

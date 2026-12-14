@@ -7,7 +7,7 @@ use super::global::Def;
 use super::global::Referrer;
 use super::names::shown_symbol;
 use crate::diagnostic::{Code, Diagnostic, shown_name};
-use crate::index::{FileId, GlobalId};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
 
 impl Linker {
@@ -33,8 +33,8 @@ impl Linker {
         g: GlobalId,
         place: FileId,
         object: &Object,
-        i: usize,
-        kept: &mut [bool],
+        i: SymbolId,
+        kept: &mut List<SectionId, bool>,
         file_name: &str,
     ) {
         let s = &object.symbols[i];
@@ -81,14 +81,14 @@ impl Linker {
                 _ => self.duplicate(g, file_name),
             },
             SymbolKind::Defined { section, value } => {
-                let comdat = object.sections[section as usize].comdat;
-                let leader = object.comdat_leaders[section as usize] == crate::n32(i);
+                let comdat = object.sections[section].comdat;
+                let leader = object.comdat_leaders[section] == Some(i);
                 let follows_leader = comdat.is_some() && !leader;
                 // (A section associated with one dropped is dropped too. Its
                 // symbols, and the others of a COMDAT dropped, are still
                 // definitions, as link.exe takes them: the image's base.)
                 if follows_leader && !parents_kept(object, kept, section) {
-                    kept[section as usize] = false;
+                    kept[section] = false;
                 }
                 let new = Def::Section {
                     file: place,
@@ -119,7 +119,7 @@ impl Linker {
                                 Some((defined_selection, defined_checksum, other_size)),
                             ) => {
                                 let crate::object::Section { checksum, size, .. } =
-                                    object.sections[section as usize];
+                                    object.sections[section];
                                 // The code generated for /GL objects replaces
                                 // a native object's copy of its COMDATs,
                                 // unless that copy is a "largest" one at
@@ -134,7 +134,7 @@ impl Linker {
                                     && self.files.get(file).is_some_and(|f| f.name != LTCG_FILE);
                                 if generated && follows_leader {
                                     // (With its section, as that was chosen.)
-                                    if kept[section as usize] {
+                                    if kept[section] {
                                         self.globals[g].def = new;
                                         self.globals[g].follows_leader = true;
                                     }
@@ -168,21 +168,21 @@ impl Linker {
                                     checksum,
                                     size,
                                 }) {
-                                    Choice::First => kept[section as usize] = false,
+                                    Choice::First => kept[section] = false,
                                     Choice::Later => {
                                         self.discard(file, other);
                                         self.globals[g].def = new;
                                     }
                                     Choice::Duplicate => {
                                         self.duplicate(g, file_name);
-                                        kept[section as usize] = false;
+                                        kept[section] = false;
                                     }
                                     Choice::Invalid => self.errors.push(
                                         Diagnostic::error(
                                             Code::UNKNOWN_SELECTION,
                                             format!(
                                                 "unknown kind of COMDAT: section {:#x}",
-                                                section + 1
+                                                section.raw() + 1
                                             ),
                                         )
                                         .about(file_name),
@@ -199,16 +199,16 @@ impl Linker {
         }
     }
 
-    fn section_of(&self, file: FileId, section: u32) -> Option<&crate::object::Section> {
+    fn section_of(&self, file: FileId, section: SectionId) -> Option<&crate::object::Section> {
         match &self.files.get(file)?.kind {
-            FileKind::Object { object, .. } => object.sections.get(section as usize),
+            FileKind::Object { object, .. } => object.sections.get(section),
             FileKind::Import { .. } => None,
         }
     }
 
     /// Drops section `section` of file `file`, and the sections associated
     /// with it: another copy of it is kept.
-    fn discard(&mut self, file: FileId, section: u32) {
+    fn discard(&mut self, file: FileId, section: SectionId) {
         let Some(File {
             kind: FileKind::Object { object, kept, .. },
             ..
@@ -217,11 +217,11 @@ impl Linker {
             return;
         };
         // (Each associated section comes after its parent: LNK1243.)
-        kept[section as usize] = false;
-        for (s, other) in object.sections.iter().enumerate().skip(section as usize) {
+        kept[section] = false;
+        for (s, other) in object.sections.enumerate().skip(section.index()) {
             if let Some(Selection::Associative(parent)) = other.comdat
                 && parent >= section
-                && !kept[parent as usize]
+                && !kept[parent]
             {
                 kept[s] = false;
             }

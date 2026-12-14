@@ -1,14 +1,14 @@
 //! The pieces an image's sections are made of.
 
 use crate::config::Machine;
-use crate::index::{FileId, GlobalId};
+use crate::index::{FileId, GlobalId, SectionId};
 use crate::own_code::{Code, OwnCode};
 
 /// One piece of an output section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChunkKind {
     /// An input section: file, 0-based section.
-    Input(FileId, u32),
+    Input(FileId, SectionId),
     /// Common data: the global.
     Common(GlobalId),
     /// An import's thunk (`jmp [__imp_x]`): the import's file.

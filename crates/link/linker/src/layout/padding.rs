@@ -2,7 +2,7 @@
 
 use super::chunk::{Chunk, ChunkKind};
 use super::inputs::Inputs;
-use crate::index::FileId;
+use crate::index::{FileId, SectionId};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::{Map, Set};
@@ -11,7 +11,7 @@ use turbonop_hash::{Map, Set};
 /// function in it (a symbol, external or static, whose type is a function's;
 /// an assembler's code has none), and the linker's own.
 pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
-    let mut functions = Set::<(FileId, u32)>::default();
+    let mut functions = Set::<(FileId, SectionId)>::default();
     for (f, file) in r.files.enumerate() {
         if let FileKind::Object { object, .. } = &file.kind {
             for s in &object.symbols {
@@ -29,7 +29,7 @@ pub(super) fn padded_chunks(r: &Resolved, chunks: &[Chunk]) -> Set<u32> {
         let pad = match c.kind {
             ChunkKind::Input(f, s) => match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
-                    object.sections[s as usize].characteristics & scn::MEM_EXECUTE != 0
+                    object.sections[s].characteristics & scn::MEM_EXECUTE != 0
                         && functions.contains(&(f, s))
                 }
                 FileKind::Import { .. } => false,
@@ -59,7 +59,7 @@ pub(super) fn export_pads(r: &Resolved, inputs: &Inputs, n: u32) -> Map<u32, u32
         if let Some(g) = r.names.get(crate::exports::target(e).as_bytes())
             && let Def::Section { file, section, .. } = r.globals[g].def
             && let FileKind::Object { object, .. } = &r.files[file].kind
-            && let Some(s) = object.sections.get(section as usize)
+            && let Some(s) = object.sections.get(section)
             && s.characteristics & scn::MEM_EXECUTE != 0
         {
             let c = inputs.chunk_of(file, section);

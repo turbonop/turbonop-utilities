@@ -2,7 +2,7 @@
 //! types renumbered, on its own core.
 
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{FileId, List};
+use crate::index::{FileId, List, Place, SectionId};
 use crate::object::{Object, Selection, scn};
 use crate::paths::module_key;
 use crate::resolve::{FileKind, Resolved};
@@ -20,9 +20,9 @@ use turbonop_pdb_write::module::ModuleStream;
 
 /// Whether an object's section is debug information that stays: a
 /// `.debug$S` not a COMDAT's, or one whose COMDAT is in the image.
-pub fn kept_debug(object: &Object, placed: &dyn Fn(usize) -> bool, s: usize) -> bool {
+pub fn kept_debug(object: &Object, placed: &dyn Fn(SectionId) -> bool, s: SectionId) -> bool {
     match object.sections[s].comdat {
-        Some(Selection::Associative(parent)) => placed(parent as usize),
+        Some(Selection::Associative(parent)) => placed(parent),
         Some(_) => false,
         None => true,
     }
@@ -35,7 +35,7 @@ pub fn damaged_debug_info(name: &str) -> Diagnostic {
 }
 
 /// Section `s` of an object: its bytes, its patches added to a list.
-type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
+type Relocated<'a> = dyn Fn(SectionId, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 
 /// An object's debug information (its sections `of`): its `.debug$S` sections the link keeps
 /// (`placed`: whether a section is in the image), each relocated
@@ -47,8 +47,8 @@ type Relocated<'a> = dyn Fn(usize, &mut Vec<Patch>) -> Cow<'static, [u8]> + 'a;
 /// for every object at once: chrome.dll's are 0.7 GB.)
 pub fn object_debug(
     object: &Object,
-    of: impl Iterator<Item = usize>,
-    placed: &dyn Fn(usize) -> bool,
+    of: impl Iterator<Item = SectionId>,
+    placed: &dyn Fn(SectionId) -> bool,
     relocated: &Relocated<'_>,
     later: Option<FileId>,
 ) -> ObjectDebug {
@@ -83,7 +83,7 @@ pub fn object_debug(
             if whole.cut_off {
                 cut_off.push(at);
             }
-            let origin = later.map(|f| (f, crate::n32(s)));
+            let origin = later.map(|f| (f, s));
             sections.push((data, first..crate::n32(patches.len()), origin));
         }
     }
@@ -534,7 +534,7 @@ pub struct ObjectDebug {
     pub sections: Vec<(
         Cow<'static, [u8]>,
         std::ops::Range<u32>,
-        Option<(FileId, u32)>,
+        Option<(FileId, SectionId)>,
     )>,
     /// The patches that relocate the sections, one run for each.
     pub patches: Vec<Patch>,
@@ -588,7 +588,7 @@ impl ObjectDebug {
     /// chrome.dll's allocations).
     pub fn patched<'a>(
         &'a self,
-        patches_into: &dyn Fn(FileId, u32, &mut Vec<Patch>),
+        patches_into: &dyn Fn(FileId, SectionId, &mut Vec<Patch>),
         list: &'a mut Vec<Patch>,
         runs: &'a mut Vec<std::ops::Range<u32>>,
     ) -> Patched<'a> {
@@ -640,7 +640,7 @@ impl ObjectDebug {
 /// (but a function's associated data other than its unwind data: LLVM's
 /// exception tables), the first 4 bytes of the contents' SHA-256, and 0 for
 /// the rest (link.exe hashes nothing else).
-pub fn data_crcs(r: &Resolved, inputs: &[Option<(FileId, u32)>]) -> Vec<u32> {
+pub fn data_crcs(r: &Resolved, inputs: &[Option<(FileId, SectionId)>]) -> Vec<u32> {
     let icf = r.config.icf();
     // (Each object's `.chks64` section, if it has one: found once.)
     let checksums: List<FileId, Option<&[u8]>> = if icf {
@@ -660,14 +660,14 @@ pub fn data_crcs(r: &Resolved, inputs: &[Option<(FileId, u32)>]) -> Vec<u32> {
         let FileKind::Object { object, .. } = &r.files[f].kind else {
             return 0;
         };
-        let Some(sec) = object.sections.get(s as usize) else {
+        let Some(sec) = object.sections.get(s) else {
             return 0;
         };
         if !icf {
             return data_crc(sec);
         }
         if let Some(Some(c)) = checksums.get(f) {
-            let at = 8 * s as usize;
+            let at = 8 * s.index();
             return c
                 .get(at..at + 4)
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -677,7 +677,7 @@ pub fn data_crcs(r: &Resolved, inputs: &[Option<(FileId, u32)>]) -> Vec<u32> {
         let associated_data = matches!(sec.comdat, Some(Selection::Associative(_)))
             && sec.characteristics & scn::MEM_EXECUTE == 0
             && !sec.name(object).starts_with(b".xdata");
-        if !associated_data && crate::icf::is_candidate(r, f, s as usize) {
+        if !associated_data && crate::icf::is_candidate(r, f, s) {
             use sha2::Digest;
             let h = sha2::Sha256::digest(sec.data(object));
             return u32::from_le_bytes([h[0], h[1], h[2], h[3]]);

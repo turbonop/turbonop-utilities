@@ -10,6 +10,7 @@ mod damage;
 mod parse;
 mod section_kinds;
 
+use crate::index::{List, SectionId, SymbolId};
 use turbonop_coff::StorageClass;
 use turbonop_coff::raw::Relocation;
 use turbonop_coff_object::ObjectFile;
@@ -60,7 +61,7 @@ pub enum Selection {
     ExactMatch,
     /// Kept if and only if `section` is (`ASSOCIATIVE`: unwind data,
     /// debug information, of a COMDAT function). 0-based.
-    Associative(u32),
+    Associative(SectionId),
     /// The largest (`LARGEST`).
     Largest,
     /// Another value (0, `NEWEST`): as link.exe takes it, good for a section
@@ -227,10 +228,10 @@ impl Section {
 pub enum SymbolKind {
     /// An auxiliary record, not a symbol.
     Aux,
-    /// External, defined in `section` (0-based) at `value`.
+    /// External, defined in `section` at `value`.
     Defined {
-        /// 0-based.
-        section: u32,
+        /// The section.
+        section: SectionId,
         /// Offset in the section.
         value: u32,
     },
@@ -241,19 +242,19 @@ pub enum SymbolKind {
     /// External or static, absolute.
     Absolute(u32),
     /// A weak external: if nothing defines the name, `default` (a
-    /// symbol index) is used. `search` is the auxiliary record's
+    /// symbol) is used. `search` is the auxiliary record's
     /// characteristics (1 no library search, 2 library search, 3 alias).
     Weak {
-        /// The symbol index of the default.
-        default: u32,
+        /// The default.
+        default: SymbolId,
         /// `IMAGE_WEAK_EXTERN_SEARCH_*`.
         search: u32,
     },
-    /// Local to the object, defined in `section` (0-based) at `value`
+    /// Local to the object, defined in `section` at `value`
     /// (section symbols, statics, labels).
     Local {
-        /// 0-based.
-        section: u32,
+        /// The section.
+        section: SectionId,
         /// Offset in the section.
         value: u32,
     },
@@ -313,17 +314,17 @@ pub struct Object {
     /// The machine.
     pub machine: turbonop_coff::Machine,
     /// The sections, in order (0-based; COFF numbers them from 1).
-    pub sections: Vec<Section>,
+    pub sections: List<SectionId, Section>,
     /// The symbols, one per symbol table record.
-    pub symbols: Vec<Symbol>,
+    pub symbols: List<SymbolId, Symbol>,
     /// The external symbols' names' hashes ([`turbonop_hash::name_hash`]),
     /// in order: worked out as the object is read (on the thread that
     /// reads it), for the link's table of names. Taken (emptied) once the
     /// object's symbols are in the table.
     pub hashes: Vec<u32>,
-    /// For each COMDAT section, the symbol index of its leader (the first
-    /// symbol after its section symbol in it); `u32::MAX` otherwise.
-    pub comdat_leaders: Vec<u32>,
+    /// For each COMDAT section, its leader (the first symbol after its
+    /// section symbol in it); none for another.
+    pub comdat_leaders: List<SectionId, Option<SymbolId>>,
     /// The `.drectve` sections' options, in order.
     pub directives: Vec<Arg>,
     /// `@feat.00`'s value (`/SAFESEH`, `/GUARD:CF`, `/GUARD:EHCONT`
@@ -349,13 +350,13 @@ pub struct Object {
 /// An object's external symbols by the section that defines them.
 pub struct DefinedSymbols {
     /// Each one's section, its index, and its offset in the section: sorted.
-    symbols: Vec<(u32, u32, u32)>,
+    symbols: Vec<(SectionId, SymbolId, u32)>,
 }
 
 impl DefinedSymbols {
     pub fn of(object: &Object) -> DefinedSymbols {
-        let symbols = (0u32..).zip(&object.symbols);
-        let mut symbols: Vec<(u32, u32, u32)> = symbols
+        let symbols = object.symbols.enumerate();
+        let mut symbols: Vec<(SectionId, SymbolId, u32)> = symbols
             .filter_map(|(i, sym)| match sym.kind {
                 SymbolKind::Defined { section, value } => Some((section, i, value)),
                 _ => None,
@@ -370,13 +371,13 @@ impl DefinedSymbols {
     pub fn in_section<'a>(
         &'a self,
         object: &'a Object,
-        section: usize,
+        section: SectionId,
     ) -> impl Iterator<Item = (&'a Symbol, u32)> {
-        let from = self.symbols.partition_point(|s| (s.0 as usize) < section);
+        let from = self.symbols.partition_point(|s| s.0 < section);
         self.symbols[from..]
             .iter()
-            .take_while(move |s| s.0 as usize == section)
-            .map(|&(_, i, value)| (&object.symbols[i as usize], value))
+            .take_while(move |s| s.0 == section)
+            .map(|&(_, i, value)| (&object.symbols[i], value))
     }
 }
 

@@ -550,7 +550,7 @@ mod tests {
                 let o = crate::object::Object::parse(Box::leak(m.data.to_vec().into_boxed_slice()))
                     .unwrap();
                 assert_eq!(o.sections.len(), 3);
-                assert_eq!(o.sections[1].relocations(&o).len(), 3);
+                assert_eq!(o.sections.as_slice()[1].relocations(&o).len(), 3);
             }
         }
     }

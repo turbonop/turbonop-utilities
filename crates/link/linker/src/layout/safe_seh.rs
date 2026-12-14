@@ -1,6 +1,6 @@
 //! x86's SafeSEH table: the handlers the objects name.
 
-use crate::index::{FileId, List};
+use crate::index::{FileId, List, SectionId, SymbolId};
 use crate::object::{SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -23,7 +23,7 @@ pub fn safe_seh_compatible(object: &crate::object::Object) -> bool {
 /// once: a handler not in the image (its section dropped) isn't listed.
 pub(super) fn safe_seh(
     r: &Resolved,
-    section_chunks: &List<FileId, Vec<u32>>,
+    section_chunks: &List<FileId, List<SectionId, u32>>,
 ) -> Option<Vec<(u32, u32)>> {
     if !r.config.target_machine().is_x86() || r.config.safe_seh == Some(false) {
         return None;
@@ -41,10 +41,10 @@ pub(super) fn safe_seh(
     if !objects().all(|(_, object, _)| safe_seh_compatible(object)) {
         return None;
     }
-    let chunk_of = |f: FileId, s: u32| {
+    let chunk_of = |f: FileId, s: SectionId| {
         section_chunks
             .get(f)
-            .and_then(|c| c.get(s as usize))
+            .and_then(|c| c.get(s))
             .copied()
             .filter(|&c| c != u32::MAX)
     };
@@ -58,7 +58,7 @@ pub(super) fn safe_seh(
             .filter(|s| s.name(object) == b".sxdata" && s.characteristics & scn::LNK_INFO != 0)
         {
             for entry in sec.data(object).as_chunks::<4>().0 {
-                let i = u32::from_le_bytes(*entry) as usize;
+                let i = SymbolId::from_raw(u32::from_le_bytes(*entry));
                 let at = match object.symbols.get(i).map(|s| s.kind) {
                     Some(
                         SymbolKind::Local { section, value }

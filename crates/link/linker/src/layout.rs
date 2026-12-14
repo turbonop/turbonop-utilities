@@ -22,7 +22,7 @@ mod safe_seh;
 mod section_names;
 
 use crate::config::Config;
-use crate::index::{FileId, GlobalId, List};
+use crate::index::{FileId, GlobalId, List, SectionId};
 use crate::object::scn;
 use crate::resolve::{FileKind, Resolved};
 pub use addresses::{LARGEST_IMAGE, Pins, Target, align_up};
@@ -93,7 +93,7 @@ pub struct Layout {
     /// The output sections, in order.
     pub sections: Vec<OutputSection>,
     /// For each file's sections, its chunk (`u32::MAX`: not in the image).
-    pub section_chunks: List<FileId, Vec<u32>>,
+    pub section_chunks: List<FileId, List<SectionId, u32>>,
     /// For each common global, its chunk.
     pub common_chunks: Map<GlobalId, u32>,
     /// For each import file: its DLL's index and its position there.
@@ -296,7 +296,7 @@ pub fn layout(
     roots: &[GlobalId],
     exports: Option<crate::exports::ExportTable>,
     resources: Option<crate::resources::Rsrc>,
-    order: &Map<(FileId, u32), u32>,
+    order: &Map<(FileId, SectionId), u32>,
     plan: &crate::merge::Plan,
 ) -> Layout {
     let config: &Config = &r.config;

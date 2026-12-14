@@ -60,6 +60,12 @@ macro_rules! places {
 places! {
     /// A loaded file's, in [`Resolved::files`](crate::resolve::Resolved).
     FileId;
+    /// A section's in its object (from 0: COFF numbers them from 1), in
+    /// [`Object::sections`](crate::object::Object).
+    SectionId;
+    /// A symbol's in its object's table, in
+    /// [`Object::symbols`](crate::object::Object).
+    SymbolId;
     /// A unit's: an object of the PDB's, or a part of one
     /// ([`Units::list`](crate::pdb_units::Units)).
     UnitId;
@@ -90,6 +96,11 @@ impl<I: Place, T> List<I, T> {
         turbonop_par::map_range(self.items.len(), run, |i| f(I::new(i))).into()
     }
 
+    /// What `f` makes of each thing it holds, as a list by the same places.
+    pub fn map<R>(&self, f: impl FnMut(&T) -> R) -> List<I, R> {
+        self.items.iter().map(f).collect()
+    }
+
     /// What is at `at`, if the list is that long.
     #[inline]
     pub fn get(&self, at: I) -> Option<&T> {
@@ -99,6 +110,11 @@ impl<I: Place, T> List<I, T> {
     /// What is at `at`, if the list is that long.
     pub fn get_mut(&mut self, at: I) -> Option<&mut T> {
         self.items.get_mut(at.index())
+    }
+
+    /// As long a list, of `value`s.
+    pub fn filled<R: Clone>(&self, value: R) -> List<I, R> {
+        vec![value; self.items.len()].into()
     }
 
     /// The place of what is added next.
@@ -112,6 +128,11 @@ impl<I: Place, T> List<I, T> {
         let at = I::new(self.items.len());
         self.items.push(item);
         at
+    }
+
+    /// An empty list with room for `n`.
+    pub fn with_capacity(n: usize) -> Self {
+        Vec::with_capacity(n).into()
     }
 
     /// Room for `n` more.
@@ -175,6 +196,14 @@ impl<I, T: PartialEq> PartialEq for List<I, T> {
 }
 
 impl<I, T: Eq> Eq for List<I, T> {}
+
+impl SymbolId {
+    /// The symbol `relocation` refers to.
+    #[inline]
+    pub fn of(relocation: &turbonop_coff::raw::Relocation) -> Self {
+        Self::from_raw(relocation.symbol_table_index.get())
+    }
+}
 
 impl<I, T> Default for List<I, T> {
     fn default() -> Self {

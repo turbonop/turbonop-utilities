@@ -7,7 +7,7 @@
 //! joined the link; and what is no one object's (the data, which the back end
 //! puts together) the module `* CIL *`, after every object's.
 
-use crate::index::{FileId, List, Place, UnitId};
+use crate::index::{FileId, List, Place, SectionId, SymbolId, UnitId};
 use crate::object::{Object, Section, SymbolKind};
 use crate::resolve::{File, FileKind, GlObject, LTCG_FILE, Resolved};
 
@@ -26,9 +26,9 @@ enum Part<'a> {
     /// All of it.
     Whole,
     /// A `/GL` object's: these sections of the generated object, in order.
-    Of(&'a GlObject, Vec<u32>),
+    Of(&'a GlObject, Vec<SectionId>),
     /// The generated object's sections no one `/GL` object gave.
-    Shared(Vec<u32>),
+    Shared(Vec<SectionId>),
 }
 
 impl<'a> Unit<'a> {
@@ -69,13 +69,13 @@ impl<'a> Unit<'a> {
     }
 
     /// Its sections, by their places in `object` (its file's), in order.
-    pub fn sections<'o>(&'o self, object: &'o Object) -> impl Iterator<Item = usize> + 'o {
+    pub fn sections<'o>(&'o self, object: &'o Object) -> impl Iterator<Item = SectionId> + 'o {
         let some = match &self.part {
             Part::Whole => None,
             Part::Of(_, sections) | Part::Shared(sections) => Some(sections),
         };
         let count = some.map_or(object.sections.len(), Vec::len);
-        (0..count).map(move |k| some.map_or(k, |s| s[k] as usize))
+        (0..count).map(move |k| some.map_or(SectionId::new(k), |s| s[k]))
     }
 
     /// The first of its sections named `name`.
@@ -94,7 +94,7 @@ pub struct Units<'a> {
     pub before_exports: usize,
     /// For the generated object, if there is one: each of its sections'
     /// unit.
-    pub of_generated: Vec<UnitId>,
+    pub of_generated: List<SectionId, UnitId>,
 }
 
 impl<'a> Units<'a> {
@@ -104,7 +104,7 @@ impl<'a> Units<'a> {
         let mut units = Self {
             list: List::default(),
             before_exports: 0,
-            of_generated: Vec::new(),
+            of_generated: List::default(),
         };
         units.list.reserve(r.files.len() + r.ltcg_objects.len());
         let generated = (r.files.enumerate())
@@ -114,14 +114,14 @@ impl<'a> Units<'a> {
                 FileKind::Import { .. } => None,
             });
         let (mut parts, mut shared) = (vec![Vec::new(); r.ltcg_objects.len()], Vec::new());
-        let mut origins = Vec::new();
+        let mut origins = List::default();
         if let Some((_, object)) = generated {
             origins = section_origins(object, &r.ltcg_origins);
-            for (s, origin) in origins.iter().enumerate() {
+            for (s, origin) in origins.enumerate() {
                 origin
                     .and_then(|o| parts.get_mut(o as usize))
                     .unwrap_or(&mut shared)
-                    .push(crate::n32(s));
+                    .push(s);
             }
         }
         let count = r.files.len();
@@ -169,14 +169,17 @@ impl<'a> Units<'a> {
 
 /// For each of the generated object's sections, the `/GL` object it came
 /// from: its section symbol's (`origins`: each symbol record's).
-fn section_origins(object: &Object, origins: &[Option<u32>]) -> Vec<Option<u32>> {
-    let mut of = vec![None; object.sections.len()];
-    let mut seen = vec![false; object.sections.len()];
-    for (k, symbol) in object.symbols.iter().enumerate() {
+fn section_origins(
+    object: &Object,
+    origins: &List<SymbolId, Option<u32>>,
+) -> List<SectionId, Option<u32>> {
+    let mut of = object.sections.filled(None);
+    let mut seen = object.sections.filled(false);
+    for (k, symbol) in object.symbols.enumerate() {
         let SymbolKind::Local { section, value: 0 } = symbol.kind else {
             continue;
         };
-        let s = section as usize;
+        let s = section;
         if symbol.aux == 0 || seen.get(s).copied().unwrap_or(true) {
             continue;
         }

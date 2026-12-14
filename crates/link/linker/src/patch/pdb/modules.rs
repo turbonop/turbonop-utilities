@@ -134,7 +134,7 @@ impl FreshModules {
             None => ObjectDebug::default(),
             Some(_) => object_debug(
                 object,
-                0..object.sections.len(),
+                object.sections.places(),
                 &|s| places.get(s).is_some_and(Option::is_some),
                 &|s, _| Cow::Owned(patcher.relocated(object, &places, s)),
                 None,

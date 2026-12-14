@@ -1,7 +1,7 @@
 //! Where sections, symbols and imports are in the image.
 
 use super::Image;
-use crate::index::{FileId, GlobalId};
+use crate::index::{FileId, GlobalId, SectionId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::SymbolKind;
 use crate::resolve::{Def, FileKind, Synthetic};
@@ -27,8 +27,8 @@ impl<'a> Image<'a> {
         Some(chunk.rva + self.l.pointer * k)
     }
 
-    fn section_rva(&self, file: FileId, section: u32) -> Option<u32> {
-        let c = *self.l.section_chunks.get(file)?.get(section as usize)?;
+    fn section_rva(&self, file: FileId, section: SectionId) -> Option<u32> {
+        let c = *self.l.section_chunks.get(file)?.get(section)?;
         (c != u32::MAX).then(|| self.l.chunks[c as usize].rva)
     }
 
@@ -104,9 +104,9 @@ impl<'a> Image<'a> {
 
     /// Where symbol `i` of file `f` is referred to from code and data: its
     /// stub, if it has one (see [`Layout::stubs`](crate::layout::Layout::stubs)); else where it is.
-    pub fn symbol_through_stub(&self, f: FileId, i: u32) -> Target {
+    pub fn symbol_through_stub(&self, f: FileId, i: SymbolId) -> Target {
         if let FileKind::Object { globals, .. } = &self.r.files[f].kind
-            && let Some(&Some(g)) = globals.get(i as usize)
+            && let Some(&Some(g)) = globals.get(i)
         {
             // (Through aliases, to the global defined.)
             let g = self.r.definition(g);
@@ -120,16 +120,16 @@ impl<'a> Image<'a> {
     }
 
     /// Where symbol `i` of file `f` is.
-    pub fn symbol(&self, f: FileId, i: u32) -> Target {
+    pub fn symbol(&self, f: FileId, i: SymbolId) -> Target {
         let FileKind::Object {
             object, globals, ..
         } = &self.r.files[f].kind
         else {
             return Target::None;
         };
-        match globals.get(i as usize) {
+        match globals.get(i) {
             Some(&Some(g)) => self.global(g),
-            _ => match object.symbols.get(i as usize).map(|s| s.kind) {
+            _ => match object.symbols.get(i).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => self
                     .section_rva(f, section)
                     .map_or(Target::None, |s| Target::Rva(s.wrapping_add(value))),
@@ -186,7 +186,7 @@ impl<'a> Image<'a> {
     /// `_load_config_used`'s `Size`).
     pub fn read_u32(&self, rva: u32) -> Option<u32> {
         for (f, chunks) in self.l.section_chunks.enumerate() {
-            for (s, &c) in chunks.iter().enumerate() {
+            for (s, &c) in chunks.enumerate() {
                 if c == u32::MAX {
                     continue;
                 }

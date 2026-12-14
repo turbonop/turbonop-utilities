@@ -7,7 +7,7 @@
 use super::modules::{ObjectDebug, too_many_modules};
 use super::types::Types;
 use crate::diagnostic::Diagnostic;
-use crate::index::{FileId, List, Place, UnitId};
+use crate::index::{FileId, List, Place, SectionId, UnitId};
 use crate::layout::{ChunkKind, Layout};
 use crate::pdb_units::Units;
 use crate::resolve::Resolved;
@@ -28,7 +28,7 @@ pub struct ObjectModules {
     pub of_file: List<FileId, Option<u16>>,
     /// For the generated object, if there is one: each of its sections'
     /// unit.
-    of_generated: Vec<UnitId>,
+    of_generated: List<SectionId, UnitId>,
     /// The export object's module, where link.exe loads the object: if the
     /// image exports anything.
     pub export: Option<u16>,
@@ -75,7 +75,7 @@ impl ObjectModules {
                 of_unit[lead[u]]
             };
         }
-        let mut of_file = List::from(vec![None; r.files.len()]);
+        let mut of_file = r.files.filled(None);
         for (unit, &module) in units.list.iter().zip(&of_unit) {
             of_file[unit.place] = module;
         }
@@ -89,9 +89,9 @@ impl ObjectModules {
     }
 
     /// File `f`'s section `s`'s module.
-    pub fn of_section(&self, r: &Resolved, f: FileId, s: u32) -> Option<u16> {
+    pub fn of_section(&self, r: &Resolved, f: FileId, s: SectionId) -> Option<u16> {
         if !self.of_generated.is_empty() && r.files[f].name == crate::resolve::LTCG_FILE {
-            return self.of_unit[*self.of_generated.get(s as usize)?];
+            return self.of_unit[*self.of_generated.get(s)?];
         }
         self.of_file[f]
     }

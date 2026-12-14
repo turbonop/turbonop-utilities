@@ -61,7 +61,7 @@ fn a_stand_in_defines_and_refers_as_the_il_does() {
     };
     // Definitions, each in a section of its own; a COMDAT as the IL's is.
     let section_of = |n: &str| match find(n).kind {
-        SymbolKind::Defined { section, .. } => section as usize,
+        SymbolKind::Defined { section, .. } => section,
         k => panic!("{n}: {k:?}"),
     };
     assert!(object.sections[section_of("main")].comdat.is_none());

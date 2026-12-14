@@ -8,7 +8,7 @@ use super::library::member_file;
 use super::linker_symbols::SYNTHETIC;
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{FileId, GlobalId, List, Place};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::Object;
 use std::path::{Path, PathBuf};
 
@@ -47,11 +47,11 @@ pub struct GeneratedCode {
     /// For each of its symbol records, the place (in `link.files`) of the
     /// `/GL` object its definition came from, if one did (an empty
     /// list: none known).
-    pub places: Vec<Option<FileId>>,
+    pub places: List<SymbolId, Option<FileId>>,
     /// Its sections (by index, 0-based) whose address the back end says
     /// is taken: the data `/OPT:ICF` must keep apart. The rest of its
     /// read-only data may fold (an empty list: none known, none folds).
-    pub address_taken: Vec<bool>,
+    pub address_taken: List<SectionId, bool>,
 }
 
 /// The link as resolved before code generation, for [`Ltcg::generate`].
@@ -221,7 +221,7 @@ impl Linker {
                 self.ltcg_address_taken = code.address_taken;
                 // (What the map names each generated symbol's object by, and
                 // whose module each section is in the PDB's.)
-                let mut of_file = List::from(vec![None; self.files.len()]);
+                let mut of_file = self.files.filled(None);
                 for (k, &f) in self.stand_ins.iter().enumerate() {
                     of_file[f] = Some(crate::n32(k));
                 }
@@ -241,7 +241,7 @@ impl Linker {
         // defines it (what it leaves out isn't looked for again, as
         // link.exe doesn't), and what only they referred to is no longer
         // wanted.
-        let mut stand_in = List::from(vec![false; self.files.len()]);
+        let mut stand_in = self.files.filled(false);
         for &f in &self.stand_ins {
             stand_in[f] = true;
         }
@@ -266,7 +266,7 @@ impl Linker {
         self.loading_from = None;
         self.loading_member = None;
         self.add(LTCG_FILE.to_owned(), LoadedKind::Object(object));
-        let mut new_place = List::from(vec![None; self.files.len()]);
+        let mut new_place = self.files.filled(None);
         new_place[generated] = Some(FileId::new(0));
         let left = stand_in.enumerate().filter(|&(_, &s)| !s);
         for (next, (f, _)) in (1..).zip(left) {

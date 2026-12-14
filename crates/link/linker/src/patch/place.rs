@@ -12,6 +12,7 @@ use crate::config::Machine;
 use crate::identity::{Id, stable_id};
 use crate::ilk::kind;
 use crate::incremental::{Place, is_initializer_piece, section_identities};
+use crate::index::{List, SectionId};
 use crate::layout::Target;
 use crate::object::{DefinedSymbols, Object, Section, SymbolKind, scn};
 use crate::own_code::{Code, OwnCode};
@@ -301,7 +302,7 @@ impl<'a, 'f> Placing<'a, 'f> {
     /// The names `object` defines in its section `s`, which is at `at` now.
     /// One new to the image is added to its publics; one it has is moved (a
     /// copy that takes over a removed object's, say).
-    fn define(&mut self, object: &Object, symbols: &DefinedSymbols, s: usize, at: u32) {
+    fn define(&mut self, object: &Object, symbols: &DefinedSymbols, s: SectionId, at: u32) {
         let thread_local = object.sections[s].name(object) == THREAD_LOCAL;
         for (sym, value) in symbols.in_section(object, s) {
             let name = sym.name(object);
@@ -323,7 +324,7 @@ impl<'a, 'f> Placing<'a, 'f> {
         let ids = section_identities(path, object);
         let places = self.patcher.places(path, object);
         let mut symbols = None;
-        for (s, sec) in object.sections.iter().enumerate() {
+        for (s, sec) in object.sections.enumerate() {
             let Some(was) = places[s] else { continue };
             // (In its place still, if it fits and the place has its
             // alignment.)
@@ -453,7 +454,12 @@ impl<'a, 'f> Placing<'a, 'f> {
 
     /// Which of the image's sections an added section named `name` of
     /// `object` (its sections at `places`) goes in.
-    fn section_for(&self, object: &Object, places: &[Option<Place>], name: &[u8]) -> Option<usize> {
+    fn section_for(
+        &self,
+        object: &Object,
+        places: &List<SectionId, Option<Place>>,
+        name: &[u8],
+    ) -> Option<usize> {
         let sections = &self.last.state.sections;
         let named = |name: &[u8]| sections.iter().position(|x| x.name == name);
         if name.starts_with(b".pdata") {
@@ -483,7 +489,7 @@ impl<'a, 'f> Placing<'a, 'f> {
             let places = self.patcher.places(path, object);
             let symbols = DefinedSymbols::of(object);
             for id in &changed.changes.shifted {
-                let section = ids.iter().position(|x| x == id);
+                let section = ids.enumerate().find(|&(_, x)| x == id).map(|(s, _)| s);
                 let Some((s, place)) = section.and_then(|s| Some((s, places[s]?))) else {
                     continue;
                 };
@@ -539,11 +545,11 @@ impl<'a, 'f> Placing<'a, 'f> {
         };
         let object = &changed.object;
         let places = self.patcher.places(&changed.path, object);
-        for (i, sym) in (0u32..).zip(&object.symbols) {
+        for (i, sym) in object.symbols.enumerate() {
             let SymbolKind::Weak { default, .. } = sym.kind else {
                 continue;
             };
-            let default = object.symbols.get(default as usize);
+            let default = object.symbols.get(default);
             let name = sym.name(object);
             if self.last.symbols.place(name).is_none()
                 && !self.patcher.moved_symbols.contains_key(name)

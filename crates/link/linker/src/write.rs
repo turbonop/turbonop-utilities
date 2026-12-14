@@ -104,9 +104,7 @@ impl<'a> Image<'a> {
             if templated
                 && let ChunkKind::Input(f, s) = c.kind
                 && let FileKind::Object { object, .. } = &r.files[f].kind
-                && object.sections[s as usize]
-                    .name(object)
-                    .starts_with(b".tls")
+                && object.sections[s].name(object).starts_with(b".tls")
             {
                 let (lo, hi) = tls.unwrap_or((u32::MAX, 0));
                 tls = Some((lo.min(c.rva), hi.max(c.rva + c.size.max(1))));
@@ -194,7 +192,7 @@ impl<'a> Image<'a> {
         match chunk.kind {
             ChunkKind::Input(f, s) => match &self.r.files[f].kind {
                 FileKind::Object { object, .. } => {
-                    object.sections[s as usize].characteristics & scn::CNT_CODE != 0
+                    object.sections[s].characteristics & scn::CNT_CODE != 0
                 }
                 FileKind::Import { .. } => false,
             },

@@ -3,14 +3,14 @@
 use super::chunk::{Chunk, ChunkKind};
 use super::groups::Group;
 use super::section_names::{dropped, guard_tables_left_in, is_guard_table};
-use crate::index::{FileId, GlobalId, List, Place};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::Map;
 
 /// What is live: input sections, commons, imports, thunks.
 pub(super) struct Live {
-    pub sections: List<FileId, Vec<bool>>,
+    pub sections: List<FileId, List<SectionId, bool>>,
     pub commons: Vec<GlobalId>,
     pub imports: List<FileId, bool>,
     pub thunks: List<FileId, bool>,
@@ -79,28 +79,28 @@ impl MarkGraph {
                     continue;
                 };
                 let m = object.sections.len();
-                for (s, sec) in object.sections.iter().enumerate() {
+                for (s, sec) in object.sections.enumerate() {
                     if !kept[s] || !sec.is_image(object) || dropped(&r.config, sec.name(object)) {
                         continue;
                     }
-                    let i = base[f.index()] + s;
-                    eligible[s] = true;
+                    let i = base[f.index()] + s.index();
+                    eligible[s.index()] = true;
                     // (Even one of a function nothing refers to; not of
                     // one another object's copy replaced.)
                     if guard_left_in
                         && is_guard_table(sec.name(object))
                         && let Some(Selection::Associative(parent)) = sec.comdat
                     {
-                        if kept.get(parent as usize) == Some(&true) {
+                        if kept.get(parent) == Some(&true) {
                             frontier.push(crate::n32(i));
                         }
                         continue;
                     }
                     match sec.comdat {
                         Some(Selection::Associative(parent)) => {
-                            let p = parent as usize;
+                            let p = parent.index();
                             if p < m {
-                                next_sibling[s] = first_child[p];
+                                next_sibling[s.index()] = first_child[p];
                                 first_child[p] = crate::n32(i);
                             }
                         }
@@ -151,8 +151,8 @@ pub(super) fn mark(
         redirect = (0..crate::n32(total)).collect();
         let e = eligible.to_mut();
         for ((f, s), (lf, ls)) in folded.iter() {
-            let i = base[f.index()] + s as usize;
-            redirect[i] = crate::n32(base[lf.index()] + ls as usize);
+            let i = base[f.index()] + s.index();
+            redirect[i] = crate::n32(base[lf.index()] + ls.index());
             e[i] = false;
         }
     }
@@ -195,7 +195,7 @@ pub(super) fn mark(
                 // points to, whose name is shorter: they end.)
                 Def::LocalImport(t) => g = t,
                 Def::Section { file, section, .. } => {
-                    let i = redirect(base[file.index()] + section as usize);
+                    let i = redirect(base[file.index()] + section.index());
                     if claim(i) {
                         next.push(crate::n32(i));
                     }
@@ -236,7 +236,7 @@ pub(super) fn mark(
     let found = turbonop_par::traverse(frontier, parallel, Vec::new, |i, more, commons| {
         let i = i as usize;
         let f = file_of(i);
-        let s = i - base[f.index()];
+        let s = SectionId::new(i - base[f.index()]);
         let mut c = first_child[i];
         while c != u32::MAX {
             if claim(c as usize) {
@@ -251,14 +251,14 @@ pub(super) fn mark(
             return;
         };
         for rel in object.sections[s].relocations(object) {
-            let k = rel.symbol_table_index.get() as usize;
+            let k = SymbolId::of(rel);
             match globals.get(k) {
                 Some(&Some(g)) => global(g, more, commons),
                 _ => {
                     if let Some(sym) = object.symbols.get(k)
                         && let SymbolKind::Local { section, .. } = sym.kind
                     {
-                        let t = redirect(base[f.index()] + section as usize);
+                        let t = redirect(base[f.index()] + section.index());
                         if claim(t) {
                             more.push(crate::n32(t));
                         }
@@ -388,7 +388,7 @@ pub(super) fn keep_executed(
         let key = match chunks[c as usize].kind {
             ChunkKind::Input(f, s) => match &r.files[f].kind {
                 FileKind::Object { object, .. } => {
-                    let section = &object.sections[s as usize];
+                    let section = &object.sections[s];
                     let c = section.characteristics;
                     if is_code_kept && c & scn::MEM_EXECUTE != 0 {
                         return true;
@@ -414,7 +414,7 @@ pub(super) fn keep_executed(
 
 /// The section (file, section) that .pdata section `s` of file `f` is the
 /// unwind entry of: what its first relocation (the function's start) refers to.
-pub(super) fn pdata_function(r: &Resolved, f: FileId, s: usize) -> Option<(FileId, u32)> {
+pub(super) fn pdata_function(r: &Resolved, f: FileId, s: SectionId) -> Option<(FileId, SectionId)> {
     let FileKind::Object {
         object, globals, ..
     } = &r.files[f].kind
@@ -425,7 +425,7 @@ pub(super) fn pdata_function(r: &Resolved, f: FileId, s: usize) -> Option<(FileI
         .relocations(object)
         .iter()
         .find(|rel| rel.virtual_address.get() == 0)?;
-    let k = rel.symbol_table_index.get() as usize;
+    let k = SymbolId::of(rel);
     match globals.get(k) {
         Some(&Some(g)) => match r.globals[g].def {
             Def::Section { file, section, .. } => Some((file, section)),
@@ -440,7 +440,7 @@ pub(super) fn pdata_function(r: &Resolved, f: FileId, s: usize) -> Option<(FileI
 
 /// Whether file `f`'s section `s` stayed (a COMDAT copy that lost didn't; what is
 /// associated with it may still say it did).
-pub(super) fn kept_section(r: &Resolved, f: FileId, s: usize) -> bool {
+pub(super) fn kept_section(r: &Resolved, f: FileId, s: SectionId) -> bool {
     match &r.files[f].kind {
         FileKind::Object { kept, .. } => kept[s],
         FileKind::Import { .. } => false,

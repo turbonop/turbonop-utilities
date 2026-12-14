@@ -9,7 +9,7 @@ use super::places::{Place, Places};
 use super::stamps::{Stamp, library_stamp, stamp};
 use super::state::{Contents, ObjectStamp, PchObject, SectionState, State, Stubs};
 use crate::identity::{Id, stable_id};
-use crate::index::Place as _;
+use crate::index::{List, Place as _, SectionId};
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use std::path::Path;
@@ -20,9 +20,9 @@ use turbonop_hash::Map;
 pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
     // Each input section's: per file, (name, COMDAT symbol) and the
     // ordinal among those alike.
-    let section_ids: Vec<Vec<Id>> = turbonop_par::map(r.files.as_slice(), 16, |file| {
+    let section_ids: Vec<List<SectionId, Id>> = turbonop_par::map(r.files.as_slice(), 16, |file| {
         let FileKind::Object { object, .. } = &file.kind else {
-            return Vec::new();
+            return List::default();
         };
         section_identities(&identity_name(file), object)
     });
@@ -36,7 +36,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
                 out[c as usize] = match chunk.kind {
                     ChunkKind::Input(f, sec) => section_ids
                         .get(f.index())
-                        .and_then(|ids| ids.get(sec as usize))
+                        .and_then(|ids| ids.get(sec))
                         .copied()
                         .unwrap_or(0),
                     // (A common symbol's, by its name.)

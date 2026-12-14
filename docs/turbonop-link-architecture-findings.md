@@ -167,7 +167,8 @@ Decided already; the audit says where they matter. `(u32, u32)` appears 94
 times with at least eight meanings. In this order, each its own pull
 request, each measured:
 
-1. file, section, global, and symbol;
+1. file, section, global, and symbol (**done 2026-12-14**: `index.rs`, with
+   the PDB's units, which were numbered as files are);
 2. chunk, output section, DLL;
 3. address (RVA) and file offset;
 4. the type merge's: an object's own index, the merged index, and the

@@ -8,7 +8,7 @@ use super::names::shown_symbol;
 use super::undefined_exports::ExportFrom;
 use crate::config::Entry;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{FileId, GlobalId};
+use crate::index::{FileId, GlobalId, SymbolId};
 use crate::object::SymbolKind;
 use std::path::Path;
 use turbonop_hash::{Map, Set};
@@ -22,14 +22,13 @@ pub(super) fn referring_function(l: &Linker, file: FileId, g: GlobalId) -> Optio
     else {
         return None;
     };
-    for (s, section) in object.sections.iter().enumerate() {
+    for (s, section) in object.sections.enumerate() {
         for rel in section.relocations(object) {
-            let i = rel.symbol_table_index.get() as usize;
+            let i = SymbolId::of(rel);
             if globals.get(i) != Some(&Some(g)) {
                 continue;
             }
             let at = rel.virtual_address.get();
-            let s = crate::n32(s);
             // The function symbol at or before the reference, in its
             // section.
             let f = object

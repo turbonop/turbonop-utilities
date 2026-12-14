@@ -12,6 +12,7 @@ use crate::identity::{Id, stable_id};
 use crate::incremental::{
     LibraryLayout, ObjectReferences, Stamp, library_stamp, sections_hash, shape, stamp,
 };
+use crate::index::{List, SectionId};
 use crate::object::{Object, Selection, SymbolKind};
 use std::path::Path;
 
@@ -496,8 +497,8 @@ impl Finding<'_> {
         path: &str,
         key: Id,
         object: &Object,
-        now_kept: &[bool],
-    ) -> Result<(Vec<usize>, Vec<u8>), Declined> {
+        now_kept: &List<SectionId, bool>,
+    ) -> Result<(Vec<SectionId>, Vec<u8>), Declined> {
         let references = self.references.change(self.last);
         let references = references.ok_or(NO_REFERENCES)?;
         let i = references.index_of(key);
@@ -505,7 +506,7 @@ impl Finding<'_> {
         let was = &mut references.objects[i];
         let (mut added, mut kept) = (Vec::new(), Vec::new());
         let sections = crate::incremental::section_identities(path, object);
-        for (s, (id, &now)) in sections.iter().zip(now_kept).enumerate() {
+        for ((s, id), &now) in sections.enumerate().zip(now_kept) {
             let j = was
                 .sections
                 .binary_search_by_key(id, |x| x.0)
@@ -539,13 +540,17 @@ fn contents_same(
 /// Which sections of `object` (`path`) are its copies of `names`, and those
 /// associated with them; declines if one isn't a copy that may stand for
 /// another's.
-fn sections_of_copies(path: &str, object: &Object, names: &[Id]) -> Result<Vec<bool>, Declined> {
-    let mut copies = vec![false; object.sections.len()];
+fn sections_of_copies(
+    path: &str,
+    object: &Object,
+    names: &[Id],
+) -> Result<List<SectionId, bool>, Declined> {
+    let mut copies = object.sections.filled(false);
     for sym in &object.symbols {
         let SymbolKind::Defined { section, .. } = sym.kind else {
             continue;
         };
-        let Some(sec) = object.sections.get(section as usize) else {
+        let Some(sec) = object.sections.get(section) else {
             continue;
         };
         if !names.contains(&stable_id(&[sym.name(object)])) {
@@ -560,7 +565,7 @@ fn sections_of_copies(path: &str, object: &Object, names: &[Id]) -> Result<Vec<b
             )
             .into());
         }
-        copies[section as usize] = true;
+        copies[section] = true;
     }
     with_associates(object, &mut copies);
     Ok(copies)

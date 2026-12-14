@@ -4,7 +4,7 @@ mod delay_load;
 
 use super::Image;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
-use crate::index::{FileId, GlobalId, List};
+use crate::index::{FileId, GlobalId, List, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::{Object, Section};
 use crate::own_code::OwnCode;
@@ -203,19 +203,19 @@ impl<'i, 'a> Lister<'i, 'a> {
         &self,
         f: FileId,
         object: &Object,
-        globals: &[Option<GlobalId>],
+        globals: &List<SymbolId, Option<GlobalId>>,
         list: &mut Vec<Fixup>,
     ) {
         let l = self.image.l;
         let Some(chunks) = l.section_chunks.get(f) else {
             return;
         };
-        for (s, (section, &c)) in object.sections.iter().zip(chunks).enumerate() {
+        for ((s, section), &c) in object.sections.enumerate().zip(chunks) {
             // (Not one left out, nor one folded into another.)
             let Some(chunk) = l.chunks.get(c as usize) else {
                 continue;
             };
-            if chunk.kind == ChunkKind::Input(f, crate::n32(s)) {
+            if chunk.kind == ChunkKind::Input(f, s) {
                 self.section(f, object, globals, section, chunk.rva, list);
             }
         }
@@ -226,14 +226,14 @@ impl<'i, 'a> Lister<'i, 'a> {
         &self,
         f: FileId,
         object: &Object,
-        globals: &[Option<GlobalId>],
+        globals: &List<SymbolId, Option<GlobalId>>,
         section: &Section,
         rva: u32,
         list: &mut Vec<Fixup>,
     ) {
         for relocation in section.relocations(object) {
             let kind = relocation.kind.get();
-            let i = relocation.symbol_table_index.get();
+            let i = SymbolId::of(relocation);
             let Target::Rva(target) = self.image.symbol(f, i) else {
                 continue;
             };
@@ -241,8 +241,8 @@ impl<'i, 'a> Lister<'i, 'a> {
             if kind == 0 {
                 continue;
             }
-            let symbol = object.symbols.get(i as usize);
-            let function = match globals.get(i as usize) {
+            let symbol = object.symbols.get(i);
+            let function = match globals.get(i) {
                 Some(&Some(g)) => self.is_function(g),
                 _ => symbol.is_some_and(|symbol| is_function(symbol.ty)),
             };

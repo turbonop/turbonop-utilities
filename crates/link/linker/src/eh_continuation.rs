@@ -14,6 +14,7 @@
 //!   handler has no table. There, the object is refused (LNK2047), unless
 //!   `/FORCE:GUARDEHCONT` is given: then it lists nothing.
 
+use crate::index::{SectionId, SymbolId};
 use crate::object::{Object, Section, SymbolKind, scn};
 use turbonop_coff::object_features;
 
@@ -30,19 +31,19 @@ const SCOPE_TARGET: u32 = 12;
 pub(crate) struct Continuations {
     /// These (a symbol's index and an offset from it), perhaps not all of
     /// them places an exception continues.
-    pub(crate) perhaps: Vec<(u32, u32)>,
+    pub(crate) perhaps: Vec<(SymbolId, u32)>,
     /// And elsewhere, which can't be told.
     pub(crate) unknown: bool,
 }
 
 /// What `object`'s unwind information comes to, of its sections `in_image`.
-pub(crate) fn of(object: &Object, in_image: &dyn Fn(u32) -> bool) -> Continuations {
+pub(crate) fn of(object: &Object, in_image: &dyn Fn(SectionId) -> bool) -> Continuations {
     let mut found = Continuations::default();
     if object.has_feature(object_features::GUARD_EHCONT) {
         return found;
     }
-    for (s, section) in object.sections.iter().enumerate() {
-        if section.name(object).starts_with(b".xdata") && in_image(crate::n32(s)) {
+    for (s, section) in object.sections.enumerate() {
+        if section.name(object).starts_with(b".xdata") && in_image(s) {
             match of_section(object, section) {
                 Some(more) => found.perhaps.extend(more),
                 None => found.unknown = true,
@@ -54,26 +55,26 @@ pub(crate) fn of(object: &Object, in_image: &dyn Fn(u32) -> bool) -> Continuatio
 
 /// What one section of unwind information comes to: `None` if it can't be
 /// told.
-fn of_section(object: &Object, section: &Section) -> Option<Vec<(u32, u32)>> {
+fn of_section(object: &Object, section: &Section) -> Option<Vec<(SymbolId, u32)>> {
     let relocations = section.relocations(object);
     let scoped = relocations
         .iter()
-        .find(|r| has_scope_table(name(object, r.symbol_table_index.get())));
+        .find(|r| has_scope_table(name(object, SymbolId::of(r))));
     if section.comdat.is_none() {
         // (A handler with no table, alone: the compiler's check of the
         // security cookie, an assembler's use of the system's handler.)
         let known = relocations.iter().all(|r| {
-            let name = name(object, r.symbol_table_index.get());
+            let name = name(object, SymbolId::of(r));
             name == b"__C_specific_handler" || name == b"__GSHandlerCheck"
         });
         return known.then(Vec::new);
     }
-    let in_code: Vec<(u32, u32)> = relocations
+    let in_code: Vec<(SymbolId, u32)> = relocations
         .iter()
-        .filter(|r| is_code(object, r.symbol_table_index.get()))
+        .filter(|r| is_code(object, SymbolId::of(r)))
         .map(|r| {
             let by = addend(object, section, r.virtual_address.get());
-            (r.symbol_table_index.get(), by)
+            (SymbolId::of(r), by)
         })
         .collect();
     let Some(handler) = scoped.map(|r| r.virtual_address.get()) else {
@@ -111,23 +112,20 @@ fn has_scope_table(handler: &[u8]) -> bool {
 }
 
 /// Symbol `k`'s name.
-fn name(object: &Object, k: u32) -> &[u8] {
-    object
-        .symbols
-        .get(k as usize)
-        .map_or(b"", |s| s.name(object))
+fn name(object: &Object, k: SymbolId) -> &[u8] {
+    object.symbols.get(k).map_or(b"", |s| s.name(object))
 }
 
 /// Whether symbol `k` is in code the object has.
-fn is_code(object: &Object, k: u32) -> bool {
+fn is_code(object: &Object, k: SymbolId) -> bool {
     let Some(SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }) =
-        object.symbols.get(k as usize).map(|s| s.kind)
+        object.symbols.get(k).map(|s| s.kind)
     else {
         return false;
     };
     object
         .sections
-        .get(section as usize)
+        .get(section)
         .is_some_and(|s| s.characteristics & (scn::CNT_CODE | scn::MEM_EXECUTE) != 0)
 }
 

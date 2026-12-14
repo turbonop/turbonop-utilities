@@ -14,7 +14,7 @@ use super::publics::GsiModule;
 use super::types::{TypeLookups, Types};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::incremental::{GsiState, KeptGlobals, ModuleGlobals};
-use crate::index::{FileId, List, UnitId};
+use crate::index::{FileId, List, SectionId, UnitId};
 use crate::layout::Layout;
 use crate::pdb_units::Unit;
 use crate::resolve::Resolved;
@@ -41,7 +41,7 @@ pub struct Builder<'a> {
     pub debug: &'a List<UnitId, Option<ObjectDebug>>,
     pub lookups: &'a TypeLookups<'a>,
     /// Adds the patches that relocate an object's section to a list.
-    pub patches_into: &'a (dyn Fn(FileId, u32, &mut Vec<Patch>) + Sync),
+    pub patches_into: &'a (dyn Fn(FileId, SectionId, &mut Vec<Patch>) + Sync),
     /// Each module the same as the last link's: the last PDB's.
     pub copy_from: &'a List<UnitId, Option<LastModule<'a>>>,
     /// The last link's modules' globals, and where they are in its PDB.

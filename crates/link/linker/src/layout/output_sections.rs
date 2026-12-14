@@ -9,7 +9,7 @@ use super::live::keep_executed;
 use super::room::IMPORTS;
 use super::section_names::{base_name, discardable_section, kept_in_memory, output_name};
 use crate::config::Config;
-use crate::index::FileId;
+use crate::index::{FileId, SectionId};
 use crate::merge::{CONTENTS, Plan, attributes_given, made_by_link, stronger_contents};
 use crate::object::{Selection, scn};
 use crate::resolve::{FileKind, Resolved};
@@ -257,7 +257,11 @@ fn rank(config: &Config, made: &Map<&[u8], usize>, met: &FirstMet, s: &Named) ->
 
 /// `/ORDER`: in each group, the functions it names first, in its order
 /// (`order`), then the rest as they were (as link.exe orders them).
-pub(super) fn apply_order(r: &Resolved, order: &Map<(FileId, u32), u32>, groups: &mut Groups<'_>) {
+pub(super) fn apply_order(
+    r: &Resolved,
+    order: &Map<(FileId, SectionId), u32>,
+    groups: &mut Groups<'_>,
+) {
     if order.is_empty() {
         return;
     }
@@ -272,7 +276,7 @@ pub(super) fn apply_order(r: &Resolved, order: &Map<(FileId, u32), u32>, groups:
                 ChunkKind::Input(f, mut s) => {
                     if let FileKind::Object { object, .. } = &r.files[f].kind {
                         for _ in 0..CHAIN {
-                            match object.sections[s as usize].comdat {
+                            match object.sections[s].comdat {
                                 Some(Selection::Associative(p)) => s = p,
                                 _ => break,
                             }

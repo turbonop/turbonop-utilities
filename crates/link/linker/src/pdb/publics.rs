@@ -75,7 +75,7 @@ pub fn image_publics(
                 globals: gl,
                 ..
             } => {
-                for (i, s) in object.symbols.iter().enumerate() {
+                for (i, s) in object.symbols.enumerate() {
                     let Some(g) = gl[i] else { continue };
                     let function = is_function_type(s.ty);
                     let SymbolKind::Defined { section, value } = s.kind else {

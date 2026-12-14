@@ -4,7 +4,7 @@
 use super::entry::Entry;
 use super::places::{Map, origin};
 use crate::config::Debug;
-use crate::index::FileId;
+use crate::index::{FileId, SectionId, SymbolId};
 use crate::layout::ChunkKind;
 use crate::object::{Selection, SymbolKind};
 use crate::resolve::{Def, FileKind, IdataPiece};
@@ -14,7 +14,7 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 enum Source {
     /// A file: its symbol there, or what link.exe makes for it.
-    File(FileId, Option<usize>),
+    File(FileId, Option<SymbolId>),
     /// The export object.
     ExportObject,
     /// No object: the resources.
@@ -86,7 +86,7 @@ impl Map<'_> {
         let FileKind::Object { object, .. } = &file.kind else {
             return mine;
         };
-        for (k, sym) in object.symbols.iter().enumerate() {
+        for (k, sym) in object.symbols.enumerate() {
             let SymbolKind::Local { section, value } = sym.kind else {
                 continue;
             };
@@ -97,7 +97,7 @@ impl Map<'_> {
             if sym.class != turbonop_coff::StorageClass::STATIC || sym.aux != 0 {
                 continue;
             }
-            let of = object.sections.get(section as usize);
+            let of = object.sections.get(section);
             let section_name = of.map_or(&[][..], |x| x.name(object));
             if of.is_some_and(|x| x.size == 0) || (section_name == b".pdata" && !r.config.map_pdata)
             {
@@ -149,7 +149,7 @@ impl Map<'_> {
     /// `/MAPINFO:PDATA` a function table entry's (its function dropped), or
     /// under `/OPT:NOREF` any (a COMDAT dropped as a copy, a `.volmd`
     /// section's `_volmd`).
-    fn is_listed_anyway(&self, f: FileId, section: u32, name: &[u8]) -> bool {
+    fn is_listed_anyway(&self, f: FileId, section: SectionId, name: &[u8]) -> bool {
         let config = &self.r.config;
         (config.guard_tables()
             && super::GUARD_INPUTS.contains(&name)
@@ -160,21 +160,21 @@ impl Map<'_> {
 
     /// Whether `section` of object `f` goes with a COMDAT that another
     /// object's copy of won. (Not if `/OPT:REF` dropped its function.)
-    fn is_of_lost_comdat(&self, f: FileId, section: u32) -> bool {
+    fn is_of_lost_comdat(&self, f: FileId, section: SectionId) -> bool {
         let FileKind::Object {
             object, globals, ..
         } = &self.r.files[f].kind
         else {
             return false;
         };
-        let comdat = object.sections.get(section as usize).and_then(|x| x.comdat);
+        let comdat = object.sections.get(section).and_then(|x| x.comdat);
         let Some(Selection::Associative(parent)) = comdat else {
             return false;
         };
         object
             .comdat_leaders
-            .get(parent as usize)
-            .and_then(|&k| globals.get(k as usize))
+            .get(parent)
+            .and_then(|&k| globals.get(k?))
             .copied()
             .flatten()
             .is_some_and(|g| {

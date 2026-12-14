@@ -56,7 +56,7 @@ mod wanted;
 
 use crate::config::{Config, Subsystem};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::index::{FileId, GlobalId, List};
+use crate::index::{FileId, GlobalId, List, SectionId, SymbolId};
 pub use code_generation::{GeneratedCode, LTCG_FILE, Ltcg, LtcgView};
 use driver::win32_imports;
 pub use file::{File, FileKind, Files, GlObject, IdataPiece, dll_stem, sections_kept};
@@ -150,9 +150,9 @@ struct Linker {
     /// Where the export object would be among the files (see [`Resolved`]).
     export_object_at: u32,
     /// The generated object's symbols' objects (see [`Resolved`]).
-    ltcg_origins: Vec<Option<u32>>,
+    ltcg_origins: List<SymbolId, Option<u32>>,
     /// The generated object's address-taken sections (see [`Resolved`]).
-    ltcg_address_taken: Vec<bool>,
+    ltcg_address_taken: List<SectionId, bool>,
     /// Time spent: reading libraries' indexes, parsing members, adding
     /// files' symbols.
     t_index: std::time::Duration,

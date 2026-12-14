@@ -2,7 +2,7 @@
 
 use super::file::{FileKind, Files, GlObject};
 use super::global::{Globals, definition};
-use crate::index::{FileId, GlobalId, Place};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 use std::path::PathBuf;
 use turbonop_hash::Map;
 
@@ -48,10 +48,10 @@ pub struct Resolved {
     pub export_object_at: u32,
     /// For each of the generated object's symbol records, the `/GL` object
     /// its definition came from: its place in [`Self::ltcg_objects`].
-    pub ltcg_origins: Vec<Option<u32>>,
+    pub ltcg_origins: List<SymbolId, Option<u32>>,
     /// The generated object's sections whose address is taken
     /// ([`GeneratedCode::address_taken`](super::code_generation::GeneratedCode::address_taken)).
-    pub ltcg_address_taken: Vec<bool>,
+    pub ltcg_address_taken: List<SectionId, bool>,
     /// Each library's path, by its index (see [`File::library`]).
     pub library_paths: Vec<PathBuf>,
     /// Each library's names whose lookups loaded its members (their
@@ -136,18 +136,16 @@ impl Resolved {
 
     /// The `/GL` object that defines the generated object's symbol record
     /// `k`, if one does.
-    pub fn gl_object(&self, k: usize) -> Option<&GlObject> {
+    pub fn gl_object(&self, k: SymbolId) -> Option<&GlObject> {
         let object = (*self.ltcg_origins.get(k)?)?;
         self.ltcg_objects.get(object as usize)
     }
 
     /// Whether section `section` of file `file` is kept: not a COMDAT
     /// another copy of which is, nor one associated with such.
-    pub fn keeps(&self, file: FileId, section: u32) -> bool {
+    pub fn keeps(&self, file: FileId, section: SectionId) -> bool {
         match self.files.get(file).map(|f| &f.kind) {
-            Some(FileKind::Object { kept, .. }) => {
-                kept.get(section as usize).copied().unwrap_or(true)
-            }
+            Some(FileKind::Object { kept, .. }) => kept.get(section).copied().unwrap_or(true),
             _ => true,
         }
     }

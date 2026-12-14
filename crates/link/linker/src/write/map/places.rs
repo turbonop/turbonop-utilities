@@ -2,7 +2,7 @@
 
 use super::entry::Entry;
 use crate::image_headers::IMPORT_DESCRIPTOR;
-use crate::index::{FileId, List};
+use crate::index::{FileId, List, SectionId, SymbolId};
 use crate::layout::{ChunkKind, Layout};
 use crate::object::Selection;
 use crate::resolve::{FileKind, IdataPiece, Resolved};
@@ -10,7 +10,7 @@ use crate::write::Image;
 use std::sync::OnceLock;
 
 /// An object's associative sections: each one's parent, and it; sorted.
-type Children = OnceLock<Vec<(u32, u32)>>;
+type Children = OnceLock<Vec<(SectionId, SectionId)>>;
 
 /// The image as its map shows it.
 pub(super) struct Map<'a> {
@@ -113,7 +113,7 @@ impl<'a> Map<'a> {
     /// What the object of symbol `k` of file `f` is called: for a generated
     /// one, the `/GL` object its definition came from (as link.exe names
     /// it), else its file.
-    pub fn symbol_origin(&self, f: FileId, k: Option<usize>) -> String {
+    pub fn symbol_origin(&self, f: FileId, k: Option<SymbolId>) -> String {
         if self.r.files[f].name == crate::resolve::LTCG_FILE
             && let Some(object) = k.and_then(|k| self.r.gl_object(k))
         {
@@ -134,19 +134,19 @@ impl<'a> Map<'a> {
         let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return false;
         };
-        matches!(object.sections[s as usize].comdat, Some(Selection::Any))
+        matches!(object.sections[s].comdat, Some(Selection::Any))
             && object
                 .comdat_leaders
-                .get(s as usize)
-                .and_then(|&k| object.symbols.get(k as usize))
+                .get(s)
+                .and_then(|&k| object.symbols.get(k?))
                 .is_some_and(crate::object::Symbol::is_external)
     }
 
     /// A section's chunk: its own, or (folded by `/OPT:ICF`) its leader's,
     /// or for the unwind data of a folded function its leader's.
-    pub fn chunk_of(&self, f: FileId, s: u32) -> Option<u32> {
-        let own = |f: FileId, s: u32| {
-            let c = *self.l.section_chunks.get(f)?.get(s as usize)?;
+    pub fn chunk_of(&self, f: FileId, s: SectionId) -> Option<u32> {
+        let own = |f: FileId, s: SectionId| {
+            let c = *self.l.section_chunks.get(f)?.get(s)?;
             (c != u32::MAX).then_some(c)
         };
         if let Some(c) = own(f, s) {
@@ -160,7 +160,7 @@ impl<'a> Map<'a> {
         let FileKind::Object { object, .. } = &self.r.files[f].kind else {
             return None;
         };
-        let sec = object.sections.get(s as usize)?;
+        let sec = object.sections.get(s)?;
         let Some(Selection::Associative(parent)) = sec.comdat else {
             return None;
         };
@@ -171,23 +171,24 @@ impl<'a> Map<'a> {
         let name = sec.name(object);
         let at = self
             .children(f, parent)
-            .filter(|&k| object.sections[k as usize].name(object) == name)
+            .filter(|&k| object.sections[k].name(object) == name)
             .position(|k| k == s)?;
         let theirs = self
             .children(lf, lp)
-            .filter(|&k| leader.sections[k as usize].name(leader) == name)
+            .filter(|&k| leader.sections[k].name(leader) == name)
             .nth(at)?;
         own(lf, theirs)
     }
 
     /// The sections of object `f` associated with its section `parent`.
-    fn children(&self, f: FileId, parent: u32) -> impl Iterator<Item = u32> {
+    fn children(&self, f: FileId, parent: SectionId) -> impl Iterator<Item = SectionId> {
         let all = self.children[f].get_or_init(|| {
             let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                 return Vec::new();
             };
-            let mut all: Vec<(u32, u32)> = (0u32..)
-                .zip(&object.sections)
+            let mut all: Vec<(SectionId, SectionId)> = object
+                .sections
+                .enumerate()
                 .filter_map(|(k, x)| match x.comdat {
                     Some(Selection::Associative(p)) => Some((p, k)),
                     _ => None,

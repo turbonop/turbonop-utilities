@@ -1,6 +1,7 @@
 //! Base relocations: the addresses the loader changes when the image moves.
 
 use super::Image;
+use crate::index::SymbolId;
 use crate::layout::{ChunkKind, Target};
 use crate::resolve::{Def, FileKind};
 use turbonop_pe_image::relocation::base_relocation_type::{DIR64, HIGHLOW};
@@ -59,17 +60,11 @@ impl<'a> Image<'a> {
                 let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                     return false;
                 };
-                object.sections[s as usize]
-                    .relocations(object)
-                    .iter()
-                    .any(|rel| {
-                        let kind = rel.kind.get();
-                        (Some(kind) == types.addr64() || kind == types.addr32())
-                            && matches!(
-                                self.symbol(f, rel.symbol_table_index.get()),
-                                Target::Absolute(_)
-                            )
-                    })
+                object.sections[s].relocations(object).iter().any(|rel| {
+                    let kind = rel.kind.get();
+                    (Some(kind) == types.addr64() || kind == types.addr32())
+                        && matches!(self.symbol(f, SymbolId::of(rel)), Target::Absolute(_))
+                })
             })
     }
 
@@ -96,14 +91,14 @@ impl<'a> Image<'a> {
                 let FileKind::Object { object, .. } = &self.r.files[f].kind else {
                     continue;
                 };
-                for rel in object.sections[s as usize].relocations(object) {
+                for rel in object.sections[s].relocations(object) {
                     let kind = rel.kind.get();
                     let ty = match kind {
                         k if Some(k) == addr64 => u16::from(DIR64),
                         k if k == addr32 => u16::from(HIGHLOW),
                         _ => continue,
                     };
-                    if let Target::Rva(_) = self.symbol(f, rel.symbol_table_index.get()) {
+                    if let Target::Rva(_) = self.symbol(f, SymbolId::of(rel)) {
                         sites.push((chunk.rva + rel.virtual_address.get(), ty));
                     }
                 }

@@ -1,6 +1,6 @@
 //! The files of a link: objects, import objects, and `/GL` objects.
 
-use crate::index::{FileId, GlobalId, List};
+use crate::index::{FileId, GlobalId, List, SectionId, SymbolId};
 use crate::object::{Object, Selection};
 use turbonop_coff_object::import_object::ImportObject;
 
@@ -62,10 +62,10 @@ pub enum FileKind {
         object: Object,
         /// For each symbol record, the global it is (none for local
         /// symbols and auxiliary records).
-        globals: Vec<Option<GlobalId>>,
+        globals: List<SymbolId, Option<GlobalId>>,
         /// For each section, whether it stays (a COMDAT that lost to
         /// another copy doesn't).
-        kept: Vec<bool>,
+        kept: List<SectionId, bool>,
     },
     /// An import object: one function or variable of a DLL.
     Import {
@@ -95,15 +95,19 @@ pub struct GlObject {
 
 /// Whether section `section` of `object` is kept, and the sections it is
 /// associated with, as `kept` has them so far.
-pub(super) fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool {
-    let mut s = section as usize;
+pub(super) fn parents_kept(
+    object: &Object,
+    kept: &List<SectionId, bool>,
+    section: SectionId,
+) -> bool {
+    let mut s = section;
     // (As many steps as there are sections: associations may go in circles.)
     for _ in 0..object.sections.len() {
         if !kept[s] {
             return false;
         }
         match object.sections[s].comdat {
-            Some(Selection::Associative(parent)) => s = parent as usize,
+            Some(Selection::Associative(parent)) => s = parent,
             _ => return true,
         }
     }
@@ -113,8 +117,8 @@ pub(super) fn parents_kept(object: &Object, kept: &[bool], section: u32) -> bool
 /// Which of `object`'s sections are in the link, given `kept`, which of them
 /// resolution kept: that says nothing of those associated with a COMDAT
 /// another object's copy won over, which went with it.
-pub fn sections_kept(object: &Object, kept: &[bool]) -> Vec<bool> {
-    (0..crate::n32(kept.len()))
+pub fn sections_kept(object: &Object, kept: &List<SectionId, bool>) -> List<SectionId, bool> {
+    (kept.places())
         .map(|s| parents_kept(object, kept, s))
         .collect()
 }
@@ -124,7 +128,7 @@ impl File {
     /// taken to).
     pub(super) fn refers_to(&self, g: GlobalId) -> bool {
         match &self.kind {
-            FileKind::Object { globals, .. } => globals.contains(&Some(g)),
+            FileKind::Object { globals, .. } => globals.as_slice().contains(&Some(g)),
             FileKind::Import { .. } => true,
         }
     }

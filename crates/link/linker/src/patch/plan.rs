@@ -12,6 +12,7 @@ use super::place::Placing;
 use super::{Declined, Laps, Write};
 use crate::identity::{Id, stable_id};
 use crate::incremental::{Place, SectionState, is_initializer_piece, section_identities};
+use crate::index::{List, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::object::{Section, scn};
 use std::borrow::Cow;
@@ -171,7 +172,7 @@ impl Sections<'_, '_, '_> {
         let placing = self.placing;
         let patcher = &placing.patcher;
         let places = patcher.places(path, object);
-        for (s, sec) in object.sections.iter().enumerate() {
+        for (s, sec) in object.sections.enumerate() {
             let Some(place) = places[s] else { continue };
             let name = sec.name(object);
             if sec.size > place.size + place.room {
@@ -216,7 +217,7 @@ impl Sections<'_, '_, '_> {
 /// needs at `place`, sorted; declines if it refers to what isn't in the image.
 fn sites(
     changed: &ChangedObject,
-    places: &[Option<Place>],
+    places: &List<SectionId, Option<Place>>,
     sec: &Section,
     place: Place,
     patcher: &Patcher<'_>,
@@ -226,10 +227,10 @@ fn sites(
     let relocated = !patcher.is_discardable(place.rva);
     let mut sites = Vec::new();
     for relocation in sec.relocations(object) {
-        let symbol = relocation.symbol_table_index.get();
+        let symbol = SymbolId::of(relocation);
         let target = patcher.target(object, places, symbol, false);
         if !discardable && target == Target::None {
-            let symbol = object.symbols.get(symbol as usize);
+            let symbol = object.symbols.get(symbol);
             let symbol = symbol.map_or(Cow::Borrowed("?"), |x| {
                 String::from_utf8_lossy(x.name(object))
             });
@@ -321,13 +322,13 @@ fn relocate_again(
     let places = patcher.places(path, &object);
     let refers = |sec: &Section| {
         sec.relocations(&object).iter().any(|relocation| {
-            let symbol = relocation.symbol_table_index.get() as usize;
+            let symbol = SymbolId::of(relocation);
             object.symbols.get(symbol).is_some_and(|sym| {
                 sym.is_external() && patcher.moved_symbols.contains_key(sym.name(&object))
             })
         })
     };
-    for (s, sec) in object.sections.iter().enumerate() {
+    for (s, sec) in object.sections.enumerate() {
         let Some(place) = places[s] else { continue };
         let data = sec.data(&object);
         if data.is_empty()

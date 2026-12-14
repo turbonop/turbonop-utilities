@@ -1,7 +1,7 @@
 //! Global symbols: what defines each one, and who refers to it.
 
 use super::guard::GuardSymbol;
-use crate::index::{FileId, GlobalId, List, Place};
+use crate::index::{FileId, GlobalId, List, Place, SectionId, SymbolId};
 
 /// The link's globals.
 pub type Globals = List<GlobalId, Global>;
@@ -47,7 +47,7 @@ pub enum Def {
         /// The file.
         file: FileId,
         /// 0-based.
-        section: u32,
+        section: SectionId,
         /// The offset in the section.
         value: u32,
     },
@@ -114,7 +114,7 @@ pub struct Global {
     pub def: Def,
     /// A weak external's default: the file and its symbol index, and the
     /// search characteristics (the first weak external of the name).
-    pub weak: Option<(FileId, u32, u32)>,
+    pub weak: Option<(FileId, SymbolId, u32)>,
     /// The first file that refers to it (for messages), or what else does.
     pub referenced_by: Referrer,
     /// Whether nothing is wrong if it stays undefined (`_load_config_used`:

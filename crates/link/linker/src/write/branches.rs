@@ -1,7 +1,7 @@
 //! Branches: where they are, and the thunks of those that can't reach.
 
 use super::Image;
-use crate::index::{FileId, GlobalId};
+use crate::index::{FileId, GlobalId, SymbolId};
 use crate::layout::{ChunkKind, Target};
 use crate::object::scn;
 use crate::resolve::FileKind;
@@ -16,7 +16,9 @@ impl<'a> Image<'a> {
     /// Each input section of code with branches (`BRANCH26`, `BRANCH19`,
     /// `BRANCH14`) to places outside it: its chunk and file, and the
     /// branches, each with the symbol it names, in its relocations' order.
-    fn branches_out(&self) -> impl Iterator<Item = (u32, FileId, Vec<(BranchSite, u32)>)> + '_ {
+    fn branches_out(
+        &self,
+    ) -> impl Iterator<Item = (u32, FileId, Vec<(BranchSite, SymbolId)>)> + '_ {
         let code = (self.l.sections.iter()).filter(|s| s.characteristics & scn::CNT_CODE != 0);
         code.flat_map(|s| &s.chunks).filter_map(|&c| {
             let chunk = &self.l.chunks[c as usize];
@@ -27,11 +29,11 @@ impl<'a> Image<'a> {
                 return None;
             };
             let inside = chunk.rva..chunk.rva + chunk.size;
-            let mine: Vec<(BranchSite, u32)> = object.sections[s as usize]
+            let mine: Vec<(BranchSite, SymbolId)> = object.sections[s]
                 .relocations(object)
                 .iter()
                 .filter_map(|rel| {
-                    let (kind, symbol) = (rel.kind.get(), rel.symbol_table_index.get());
+                    let (kind, symbol) = (rel.kind.get(), SymbolId::of(rel));
                     let branch =
                         matches!(kind, arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14);
                     match branch.then(|| self.symbol(f, symbol)) {
@@ -113,8 +115,8 @@ impl<'a> Image<'a> {
                     return (c, 0);
                 };
                 // (A global, or else a symbol of the object's own.)
-                let identity = |i: u32| globals.get(i as usize).copied().flatten().ok_or(i);
-                let mut targets: Vec<Result<GlobalId, u32>> =
+                let identity = |i: SymbolId| globals.get(i).copied().flatten().ok_or(i);
+                let mut targets: Vec<Result<GlobalId, SymbolId>> =
                     mine.iter().map(|&(_, symbol)| identity(symbol)).collect();
                 targets.sort_unstable();
                 targets.dedup();

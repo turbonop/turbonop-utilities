@@ -3,6 +3,7 @@
 
 use crate::identity::Id;
 use crate::incremental::{Place, SectionState, State, SymbolTable};
+use crate::index::{List, SectionId, SymbolId};
 use crate::layout::Target;
 use crate::object::{Object, SymbolKind, scn};
 use crate::write::Relocator;
@@ -139,7 +140,7 @@ impl<'a> Patcher<'a> {
 
     /// Where each of `object`'s sections was in the last image (the object
     /// named `name`), if it was there.
-    pub fn places(&self, name: &str, object: &Object) -> Vec<Option<Place>> {
+    pub fn places(&self, name: &str, object: &Object) -> List<SectionId, Option<Place>> {
         crate::incremental::section_identities(name, object)
             .into_iter()
             .map(|id| {
@@ -156,11 +157,11 @@ impl<'a> Patcher<'a> {
     pub(crate) fn target(
         &self,
         object: &Object,
-        places: &[Option<Place>],
-        i: u32,
+        places: &List<SectionId, Option<Place>>,
+        i: SymbolId,
         through_stub: bool,
     ) -> Target {
-        let Some(sym) = object.symbols.get(i as usize) else {
+        let Some(sym) = object.symbols.get(i) else {
             return Target::None;
         };
         if sym.is_external() {
@@ -189,7 +190,7 @@ impl<'a> Patcher<'a> {
         }
         match sym.kind {
             SymbolKind::Local { section, value } => places
-                .get(section as usize)
+                .get(section)
                 .copied()
                 .flatten()
                 .map_or(Target::None, |p| Target::Rva(p.rva + value)),
@@ -204,8 +205,8 @@ impl<'a> Patcher<'a> {
     pub fn section(
         &self,
         object: &Object,
-        places: &[Option<Place>],
-        s: usize,
+        places: &List<SectionId, Option<Place>>,
+        s: SectionId,
         out: &mut [u8],
     ) -> Result<(), String> {
         let sec = &object.sections[s];
@@ -219,7 +220,7 @@ impl<'a> Patcher<'a> {
         for rel in sec.relocations(object) {
             let kind = rel.kind.get();
             let stub = through_stubs && !matches!(kind, amd64::SECREL | amd64::SECTION);
-            let target = self.target(object, places, rel.symbol_table_index.get(), stub);
+            let target = self.target(object, places, SymbolId::of(rel), stub);
             if discardable && target == Target::None {
                 continue;
             }
@@ -287,7 +288,12 @@ impl Patcher<'_> {
     /// information: a SECREL in a thread-local's record, its offset in the
     /// TLS template; in any other, its offset in its section; a relocation
     /// to what the last image hadn't, its field as it was.
-    pub fn relocated(&self, object: &Object, places: &[Option<Place>], s: usize) -> Vec<u8> {
+    pub fn relocated(
+        &self,
+        object: &Object,
+        places: &List<SectionId, Option<Place>>,
+        s: SectionId,
+    ) -> Vec<u8> {
         let sec = &object.sections[s];
         let mut out = sec.data(object).to_vec();
         let thread = if sec.name(object).starts_with(b".debug$S") {
@@ -297,7 +303,7 @@ impl Patcher<'_> {
         };
         for rel in sec.relocations(object) {
             let at = rel.virtual_address.get() as usize;
-            let target = self.target(object, places, rel.symbol_table_index.get(), false);
+            let target = self.target(object, places, SymbolId::of(rel), false);
             if rel.kind.get() == amd64::SECREL
                 && !thread.iter().any(|r| r.contains(&at))
                 && let Target::Rva(rva) = target

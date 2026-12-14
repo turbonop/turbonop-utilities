@@ -30,6 +30,7 @@ use crate::config::Config;
 use crate::diagnostic::Diagnostic;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::PdbKey;
+use crate::index::List;
 use crate::pdb::PdbOut;
 use crate::resolve::{File, FileKind};
 use last_link::LastLink;
@@ -234,7 +235,7 @@ fn as_file(changed: ChangedObject, last: &LastLink<'_>) -> File {
         name: changed.path,
         kind: FileKind::Object {
             object: changed.object,
-            globals: Vec::new(),
+            globals: List::default(),
             kept,
         },
         idata: None,

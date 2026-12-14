@@ -20,7 +20,7 @@ pub mod types;
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::ilk::{Ilk, kind};
-use crate::index::{FileId, List, UnitId};
+use crate::index::{FileId, List, SectionId, UnitId};
 use crate::layout::Layout;
 use crate::pdb_units::{Unit, Units};
 use crate::resolve::{FileKind, Resolved};
@@ -222,7 +222,7 @@ pub fn build(
         last = std::time::Instant::now();
     };
     // (The patches that relocate object `f`'s section `s`.)
-    let patches_into = |f: FileId, s: u32, patches: &mut Vec<Patch>| {
+    let patches_into = |f: FileId, s: SectionId, patches: &mut Vec<Patch>| {
         let first = patches.len();
         image.relocation_patches_into(f, s, patches);
         // (Checked, in a debug build: the patches relocate it as
@@ -230,7 +230,7 @@ pub fn build(
         if cfg!(debug_assertions)
             && let FileKind::Object { object, .. } = &r.files[f].kind
         {
-            let mut patched = object.sections[s as usize].data(object).to_vec();
+            let mut patched = object.sections[s].data(object).to_vec();
             PatchList(&patches[first..]).apply(0, &mut patched);
             assert_eq!(patched, image.relocated(f, s));
         }
@@ -255,7 +255,7 @@ pub fn build(
             unit.sections(object),
             &|s| chunks.get(s).is_some_and(|&c| c != u32::MAX),
             &|s, patches| {
-                patches_into(file, crate::n32(s), patches);
+                patches_into(file, s, patches);
                 Cow::Borrowed(object.sections[s].data(object))
             },
             Some(file),

@@ -188,9 +188,8 @@ impl Linker {
             LoadedKind::Object(mut object) => {
                 let hashes = std::mem::take(&mut object.hashes);
                 let mut external = 0;
-                let n = object.symbols.len();
-                let mut globals = vec![None; n];
-                let mut kept = vec![true; object.sections.len()];
+                let mut globals = object.symbols.filled(None);
+                let mut kept = object.sections.filled(true);
                 // Directives first: they name libraries and alternate
                 // names (the order of the objects is kept).
                 let mut diags = Vec::new();
@@ -292,7 +291,7 @@ impl Linker {
                 }
                 self.config.default_libs = libs;
                 let mut idata = None;
-                for (i, s) in object.symbols.iter().enumerate() {
+                for (i, s) in object.symbols.enumerate() {
                     if !s.is_external() {
                         continue;
                     }

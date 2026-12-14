@@ -7,6 +7,7 @@
 //! object is read, so their accessors can't fail.
 
 mod damage;
+mod section_kinds;
 
 use turbonop_coff::raw::Relocation;
 use turbonop_coff::{ComdatSelection, Machine, StorageClass};
@@ -434,6 +435,7 @@ impl Object {
         }
         let headers = file.sections();
         let mut sections = Vec::with_capacity(headers.len());
+        let mut kinds = section_kinds::SectionKinds::default();
         let mut directives = Vec::new();
         for h in headers {
             let characteristics = h.characteristics.get();
@@ -499,6 +501,7 @@ impl Object {
                 },
                 Err(_) => return Err(bad("relocations")),
             };
+            kinds.add(h.name, name, characteristics);
             sections.push(Section {
                 name: span(name)?,
                 characteristics,
@@ -660,51 +663,6 @@ impl Object {
             .filter(|s| s.is_external())
             .map(|s| turbonop_hash::name_hash(s.name.get(data)))
             .collect();
-        let mut section_kinds: Vec<(&'static [u8], u32, u32)> = Vec::new();
-        let mut section_names: Vec<(&'static [u8], u32)> = Vec::new();
-        // (Nearly every object has a few, found soonest by looking at each;
-        // one of thousands has them hashed.)
-        const FEW: usize = 32;
-        let mut many_kinds = turbonop_hash::Set::default();
-        let mut many_names = turbonop_hash::Set::default();
-        let mut note_name = |base, characteristics| {
-            if section_names.len() >= FEW {
-                if many_names.is_empty() {
-                    many_names.extend(section_names.iter().map(|n| n.0));
-                }
-                if !many_names.insert(base) {
-                    return;
-                }
-            } else if section_names.iter().any(|&(b, _)| b == base) {
-                return;
-            }
-            section_names.push((base, characteristics));
-        };
-        for s in &sections {
-            let name = s.name.get(data);
-            let base = name.split(|&b| b == b'$').next().unwrap_or(name);
-            if s.characteristics & scn::LNK_REMOVE != 0 {
-                note_name(base, s.characteristics);
-                continue;
-            }
-            let attributes = with_contents(s.characteristics & !SECTION_ATTRIBUTES_IGNORED);
-            // (The attributes compared first: they differ more cheaply.)
-            let met = if section_kinds.len() >= FEW {
-                if many_kinds.is_empty() {
-                    many_kinds.extend(section_kinds.iter().map(|k| (k.0, k.1)));
-                }
-                !many_kinds.insert((base, attributes))
-            } else {
-                section_kinds
-                    .iter()
-                    .any(|&(b, a, _)| a == attributes && b == base)
-            };
-            if !met {
-                section_kinds.push((base, attributes, s.characteristics));
-                // (A section of a kind met has a name met.)
-                note_name(base, s.characteristics);
-            }
-        }
         let largest_alignment = sections.iter().map(Section::alignment).max().unwrap_or(1);
         Ok(Object {
             bytes: data,
@@ -716,8 +674,8 @@ impl Object {
             directives,
             feat_00,
             comp_id,
-            section_kinds,
-            section_names,
+            section_kinds: kinds.kinds,
+            section_names: kinds.names,
             largest_alignment,
         })
     }

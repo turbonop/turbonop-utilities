@@ -283,6 +283,13 @@ command-line place.
   image that refers to it is an error.
 - **Code-generation switches** beyond `-GA`/`-GD`/`-ThrowingNew` (the
   rest of the matrix: `/GUARD`, CET, ...);
+- `/LTCG:OFF` as link.exe does it: each `/GL` object becomes a native one
+  by itself, in a process of its own (`link /cvtcil /quiet /wx:no <object>
+  /out:<temporary>`, whose `Init` is given `-cvtcil` and
+  `-pdbpath:<current directory>\`, and which calls `CodeGen`, not
+  `CodeGen6`), and the link is then an ordinary one, with no optimization
+  across objects [obs]. turbonop-link generates the code as `/LTCG` does:
+  the program is right, but its code isn't link.exe's;
 - incremental LTCG and PGO;
 - `/cgthreads`;
 - the overlap of native work with `CodeGen6`;

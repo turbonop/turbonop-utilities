@@ -94,7 +94,8 @@ jobs:
           mkdir -p out/bin out/symbols
           built=target/${{ matrix.target }}/release
           cp "$built/turbonop-lib.exe" out/bin/
-          cp "$built/turbonop-lib.pdb" out/symbols/
+          # (rustc's name for it, which the program's debug record gives.)
+          cp "$built/turbonop_lib.pdb" out/symbols/
           # (It runs, and says what it is.)
           out/bin/turbonop-lib.exe lib /?
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -177,7 +178,7 @@ jobs:
             mkdir -p "$base" "$base-symbols"
             cp "built/$target/bin/turbonop-lib.exe" "$base/"
             cp LICENSE NOTICE apps/turbonop-lib/THIRD_PARTY_NOTICES.txt docs/turbonop-lib-guide.md "$base/"
-            cp "built/$target/symbols/turbonop-lib.pdb" "$base-symbols/"
+            cp "built/$target/symbols/turbonop_lib.pdb" "$base-symbols/"
             # (-X: no extra file attributes; the same zip from the same files.)
             zip -qrX "dist/$base.zip" "$base"
             zip -qrX "dist/$base-symbols.zip" "$base-symbols"

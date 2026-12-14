@@ -54,6 +54,13 @@ fn files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// `/MACHINE:X64`, if nothing in `link` says a machine: link.exe's is its
+/// own then, as turbonop-link's is, and an x64 one wrote these images.
+fn machine(link: &Link) -> Option<&'static str> {
+    let says = |word: &String| word.ends_with(".obj") || word.starts_with("/MACHINE");
+    (!link.words.iter().any(says)).then_some("/MACHINE:X64")
+}
+
 /// Runs `link` in `dir`, whose files are its inputs: what it wrote that
 /// the test keeps (no PDBs or export objects), taken away again.
 fn run(link: &Link, dir: &Path) -> Vec<(String, Vec<u8>)> {
@@ -66,6 +73,7 @@ fn run(link: &Link, dir: &Path) -> Vec<(String, Vec<u8>)> {
         .args(["/NOLOGO", "/Brepro", "/NODEFAULTLIB"])
         .arg(format!("/OUT:{}", link.image))
         .args(&link.words)
+        .args(machine(link))
         .output()
         .unwrap();
     assert!(

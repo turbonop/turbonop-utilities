@@ -514,7 +514,7 @@ pub fn build(
         machine: r
             .config
             .machine
-            .unwrap_or(crate::config::Machine::X64)
+            .unwrap_or(crate::config::Machine::DEFAULT)
             .coff()
             .0,
         age: previous.map_or(1, |(_, age)| age.saturating_add(1)),

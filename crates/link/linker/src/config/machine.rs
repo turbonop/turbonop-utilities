@@ -12,6 +12,26 @@ pub enum Machine {
 }
 
 impl Machine {
+    /// The one an image is for if nothing says (no `/MACHINE`, and no file
+    /// with a machine): link.exe's own, so turbonop-link's on Windows; x64
+    /// elsewhere, where there's no link.exe to be like.
+    pub const DEFAULT: Machine = if cfg!(all(windows, target_arch = "aarch64")) {
+        Machine::Arm64
+    } else if cfg!(all(windows, target_arch = "x86")) {
+        Machine::X86
+    } else {
+        Machine::X64
+    };
+
+    /// As `/MACHINE` names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Machine::X64 => "X64",
+            Machine::X86 => "X86",
+            Machine::Arm64 => "ARM64",
+        }
+    }
+
     pub fn parse(v: &str) -> Option<Machine> {
         Some(match v.to_ascii_lowercase().as_str() {
             "x64" | "amd64" => Machine::X64,

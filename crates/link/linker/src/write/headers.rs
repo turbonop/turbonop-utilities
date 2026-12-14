@@ -188,7 +188,7 @@ impl Image<'_> {
     /// whole image's), the entry point the global `entry`.
     pub(super) fn headers(&self, out: &mut [u8], entry: Option<u32>) {
         let c: &Config = &self.r.config;
-        let machine = c.machine.unwrap_or(Machine::X64);
+        let machine = c.machine.unwrap_or(Machine::DEFAULT);
         let is_64 = machine.is_64();
         let dos = stub(c);
         out[..dos.len()].copy_from_slice(&dos);

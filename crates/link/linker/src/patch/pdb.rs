@@ -88,7 +88,7 @@ pub(super) fn make(
     let mut fresh = FreshModules::new(&last);
     fresh.build(making, &last, &of_files, &merged.maps, &lookups)?;
     drop(lookups);
-    fresh.add_imports(patcher, &last, config)?;
+    fresh.add_imports(patcher, &last)?;
     warnings.extend(fresh.unknown_kinds.iter().map(|k| {
         let what = format!(
             "symbol records of kind {k:#06x} kept as they were \
@@ -127,7 +127,8 @@ pub(super) fn make(
     sort_frames(&mut new_fpo);
     let streams = modules.modules.into_iter();
     let input = Input {
-        machine: config.target_machine().coff().0,
+        // (The last link's: `config` has none if only the objects told it.)
+        machine: last.dbi.machine(),
         age: 1,
         signature: making.time_stamp,
         stripped: false,

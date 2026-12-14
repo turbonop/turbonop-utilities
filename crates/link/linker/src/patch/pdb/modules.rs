@@ -3,7 +3,6 @@
 
 use super::contributions::{Contributed, section_and_offset};
 use super::{LastPdb, Making};
-use crate::config::Config;
 use crate::link_exe;
 use crate::object::Object;
 use crate::patch::Declined;
@@ -218,7 +217,6 @@ impl FreshModules {
         &mut self,
         patcher: &Patcher<'_>,
         last: &LastPdb<'_>,
-        config: &Config,
     ) -> Result<(), Declined> {
         let module_of = |import: &AddedImport| {
             let name = [&b"Import:"[..], &import.dll].concat();
@@ -231,7 +229,7 @@ impl FreshModules {
         let mut modules = self.import_modules.clone();
         modules.sort_unstable();
         modules.dedup();
-        let cpu = link_exe::codeview_cpu(config.target_machine().coff());
+        let cpu = link_exe::codeview_cpu(turbonop_coff::Machine(last.dbi.machine()));
         for i in modules {
             let module = crate::n16(i);
             let mut stream = symbols_of(last, i);

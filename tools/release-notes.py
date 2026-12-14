@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Drafts a tool's release notes from the pull requests merged since the
-release before it (for hexcavator-release.yml and turbonop-lib-release.yml,
-which publish them; edit them on the release afterwards if they need it).
+release before it (for hexcavator-release.yml, turbonop-lib-release.yml, and
+turbonop-link-release.yml, which publish them; edit them on the release afterwards if they need it).
 
     python tools/release-notes.py hexcavator-v0.0.12 > notes.md
     python tools/release-notes.py turbonop-lib-v0.0.2 > notes.md
@@ -54,6 +54,19 @@ TOOLS = {
             "recommended format. ELF and Mach-O (the `ar`, `llvm-ar`, `ranlib`, "
             "and `libtool` personalities) are **experimental: a proof of "
             "concept, not profitable**."
+        ),
+    },
+    "turbonop-link": {
+        "package": "turbonop-link",
+        "own": ("apps/turbonop-link/",),
+        "commands": "### turbonop-link",
+        # (docs/turbonop-link.md's words.)
+        "intro": (
+            "turbonop-link is a linker for Windows that takes `link.exe`'s command "
+            "line and writes what `link.exe` writes, several times faster: "
+            "programs, DLLs and drivers for x64, x86 and ARM64, the images the "
+            "same, byte for byte, with `/Brepro`. See [what it links]"
+            "(https://github.com/{repo}/blob/{tag}/docs/turbonop-link.md)."
         ),
     },
 }
@@ -294,6 +307,11 @@ def self_test():
     assert "/blob/turbonop-lib-v0.0.1/docs/turbonop-lib-guide.md" in first
     assert "The first release of turbonop-lib." in first
     assert first.endswith("commits/turbonop-lib-v0.0.1\n")
+    # turbonop-link's, whose name starts as turbonop-lib's does.
+    assert tool_of("turbonop-link-v0.0.1") == "turbonop-link"
+    assert previous_tag("turbonop-link-v0.0.1", tags) is None
+    link = notes("turbonop-link-v0.0.1", None, [])
+    assert "/blob/turbonop-link-v0.0.1/docs/turbonop-link.md" in link
     later = notes("turbonop-lib-v0.0.2", "turbonop-lib-v0.0.1", [(9, "turbonop-lib: faster", "")])
     assert "### turbonop-lib\n\n- **turbonop-lib: faster** ([#9](" in later
     assert "The first release" not in later

@@ -281,7 +281,7 @@ In this order, before the structure moves:
 | B4 | **Done (2026-12-14).** **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
 | B5 | **The gates cover more:** a `/GL` DLL with exports and `/DEBUG`, a driver's `PAGE` sections, a Rust program, a relink that can't patch; outputs that must exist are named | None of these is covered, and bugs were found in the first two |
 | B6 | **Done but for the design and history apart in `incremental.md` and `speed.md` (2026-12-14).** **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
-| B7 | **All but the release workflow done (2026-12-14).** **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
+| B7 | **Done (2026-12-14).** **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
 | B8 | **Comments moved (2026-12-14); history still to move.** **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
 
 Also: each message code keeps a test that names it. Eight of 99 had none;

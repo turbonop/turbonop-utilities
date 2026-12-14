@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::ilk::{Ilk, kind};
 use std::time::Instant;
 
-use crate::config::Config;
+use crate::config::{Config, PAGE, SectionAlign};
 use crate::object::scn;
 use crate::resolve::{self, LinkError};
 use crate::write::Image;
@@ -77,13 +77,17 @@ pub fn output_path(c: &Config) -> Option<PathBuf> {
         .iter()
         .find(|p| input_kind(p) != resolve::InputKind::Library)?;
     let mut p = PathBuf::from(first);
-    p.set_extension(if c.driver.is_some() {
-        "sys"
-    } else if c.dll {
-        "dll"
-    } else {
-        "exe"
-    });
+    p.set_extension(
+        if c.subsystem.is_some_and(crate::config::Subsystem::is_efi) {
+            "efi"
+        } else if c.driver.is_some() {
+            "sys"
+        } else if c.dll {
+            "dll"
+        } else {
+            "exe"
+        },
+    );
     p.file_name().map(PathBuf::from)
 }
 
@@ -408,19 +412,6 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     if !read_base_file(&mut config, &mut out.diagnostics) {
         return out;
     }
-    // A driver can't be without base relocations: `/DYNAMICBASE:NO` is
-    // LNK1295, about the image.
-    if config.driver.is_some() && config.dynamic_base == Some(false) {
-        out.diagnostics.push(LinkError {
-            source: output_path(&config).map(|p| p.display().to_string()),
-            ..LinkError::error(
-                1295,
-                "'/DYNAMICBASE:NO' can't be combined with '/DRIVER'; remove '/DYNAMICBASE:NO'"
-                    .to_owned(),
-            )
-        });
-        return out;
-    }
     // `/STUB`: an MS-DOS program of at least a DOS header's 64 bytes, "MZ"
     // first (LNK1132); a header whose relocations start before 0x40 isn't
     // a full one (LNK4060). Each about the file, as given.
@@ -501,8 +492,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         out.diagnostics.push(e);
         return out;
     }
-    // The image's base, as link.exe checks it.
-    let said = crate::base_address::check(&mut resolved.config);
+    // The options that say how the image is loaded, and its base, as
+    // link.exe checks them.
+    let mut said = crate::loading::check(&mut resolved.config, &path);
+    if said.last().is_none_or(|e| e.warning) {
+        said.extend(crate::base_address::check(&resolved.config));
+    }
     let refused = said.last().is_some_and(|e| !e.warning);
     out.diagnostics.extend(said);
     if refused {
@@ -1002,8 +997,9 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
         }
     }
     // `/SECTION` naming a section the image hasn't: LNK4039. One the
-    // image has, given a letter link.exe doesn't take: LNK1137, the link
-    // ends; SHARED without WRITE: LNK4223.
+    // image has, given a letter or an alignment link.exe doesn't take:
+    // LNK1137, the link ends; aligned to more than a page: LNK4226; SHARED
+    // without WRITE: LNK4223.
     let mut shared_imports = false;
     for attributes in &resolved.config.sections {
         let name = attributes.name.as_bytes();
@@ -1017,7 +1013,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     .map(|s| s.characteristics)
             });
         if let Some(characteristics) = section {
-            if attributes.invalid {
+            let align = attributes.align;
+            if attributes.invalid || align.is_some_and(|a| !a.is_valid(layout.section_align)) {
                 out.diagnostics.push(LinkError {
                     code: 1137,
                     message: format!("/SECTION doesn't take '{}'", attributes.given),
@@ -1025,6 +1022,12 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
                     source: None,
                 });
                 return out;
+            }
+            if let Some(SectionAlign::To(align)) = align
+                && align > PAGE
+            {
+                let message = crate::config::alignment_past_a_page(align);
+                out.diagnostics.push(LinkError::warning(4226, message));
             }
             if attributes.set & scn::MEM_SHARED == 0 {
                 // (Nothing to say of it.)

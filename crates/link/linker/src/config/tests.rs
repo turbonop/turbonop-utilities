@@ -29,7 +29,7 @@ fn numbers_read_as_strtoul_does() {
 fn defaults() {
     let c = clean("a.obj");
     assert_eq!(c.inputs, ["a.obj"]);
-    assert!(c.dynamic_base() && c.nx_compat && c.allow_bind && c.allow_isolation);
+    assert!(c.dynamic_base() && c.nx_compat() && c.allow_bind && c.allow_isolation);
     assert_eq!(c.stack, (0x10_0000, None));
     assert_eq!(c.debug, Debug::None);
     // Without /DEBUG: REF and ICF; with it: neither, unless asked.
@@ -214,15 +214,28 @@ fn section_attributes() {
     // (Not cached, not paged, `N`: taken, nothing set.)
     let s = SectionAttributes::parse(".x,!WKPN").unwrap();
     assert_eq!((s.set, s.clear, s.invalid), (0, 0x8000_0000, false));
-    // (Another letter, or `ALIGN=` in the letters' place or after them:
-    // taken here, LNK1137 if the image has the section.)
+    // (Another letter, or `ALIGN=` in the letters' place: taken here,
+    // LNK1137 if the image has the section.)
     for v in [".x,Q", ".x,ALIGN=16"] {
         let s = SectionAttributes::parse(v).unwrap();
-        assert!(s.invalid && !s.align_given, "{v}");
+        assert!(s.invalid && s.align.is_none(), "{v}");
     }
-    let s = SectionAttributes::parse(".x,R,align=16").unwrap();
-    assert!(s.invalid && s.align_given);
-    assert_eq!(s.given, ".x,R,align=16");
+    let s = SectionAttributes::parse(".x,R,align=8192").unwrap();
+    assert_eq!((s.set, s.invalid), (0x4000_0000, false));
+    assert_eq!(s.align, Some(SectionAlign::To(8192)));
+    assert_eq!(s.given, ".x,R,align=8192");
+    // (Not a power of 2, past 64 KB, or with more after it; at least the
+    // image's section alignment. Anything else there is ignored.)
+    for v in ["0", "100", "131072", "8192,D", "", "-1", "8192x"] {
+        let s = SectionAttributes::parse(&format!(".x,,ALIGN={v}")).unwrap();
+        assert_eq!(s.align, Some(SectionAlign::Invalid), "{v}");
+    }
+    assert!(SectionAlign::To(4096).is_valid(PAGE) && !SectionAlign::To(64).is_valid(PAGE));
+    for v in [".x,RW,RE", ".x,RW,", ".x,RW,align"] {
+        let s = SectionAttributes::parse(v).unwrap();
+        assert_eq!((s.set, s.align), (0xC000_0000, None), "{v}");
+        assert!(!s.invalid, "{v}");
+    }
     // (No name: LNK4039 for '', later.)
     assert_eq!(SectionAttributes::parse(",R").unwrap().name, "");
 }
@@ -682,9 +695,6 @@ fn options_checked_as_link_exe_checks_them() {
     );
     assert!(one("/DELAYSIGN:NO").is_empty());
     assert!(one("/DELAYSIGN /KEYFILE:k.snk").is_empty());
-    // (A DLL's LARGEADDRESSAWARE stays the default.)
-    let (c, _) = config("/DLL /LARGEADDRESSAWARE:NO /TSAWARE");
-    assert_eq!((c.large_address_aware, c.ts_aware), (None, None));
     // /ENTRY and /NOENTRY: the last given counts.
     let c = clean("/DLL /NOENTRY /ENTRY:start");
     assert_eq!(c.entry, Entry::Named("start".into()));

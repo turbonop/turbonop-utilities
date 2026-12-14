@@ -191,7 +191,43 @@ impl Subsystem {
             Subsystem::BootApplication => 16,
         }
     }
+
+    /// `/SUBSYSTEM`'s name for it, as messages have it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Subsystem::Native => "NATIVE",
+            Subsystem::Windows => "WINDOWS",
+            Subsystem::Console => "CONSOLE",
+            Subsystem::Posix => "POSIX",
+            Subsystem::EfiApplication => "EFI_APPLICATION",
+            Subsystem::EfiBootServiceDriver => "EFI_BOOT_SERVICE_DRIVER",
+            Subsystem::EfiRuntimeDriver => "EFI_RUNTIME_DRIVER",
+            Subsystem::EfiRom => "EFI_ROM",
+            Subsystem::BootApplication => "BOOT_APPLICATION",
+        }
+    }
+
+    /// Whether UEFI firmware loads the image.
+    pub fn is_efi(self) -> bool {
+        matches!(
+            self,
+            Subsystem::EfiApplication
+                | Subsystem::EfiBootServiceDriver
+                | Subsystem::EfiRuntimeDriver
+                | Subsystem::EfiRom
+        )
+    }
+
+    /// Whether something other than Windows loads the image: firmware, or
+    /// the boot loader, which know nothing of `/DYNAMICBASE`, `/NXCOMPAT`,
+    /// `/HIGHENTROPYVA` and exports.
+    pub fn is_before_windows(self) -> bool {
+        self.is_efi() || self == Subsystem::BootApplication
+    }
 }
+
+/// Windows 8's version: the first with ARM64 programs and app containers.
+pub const WINDOWS_8: (u16, u16) = (6, 2);
 
 /// `/DEBUG`'s kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,11 +394,10 @@ pub struct SectionAttributes {
     pub set: u32,
     /// Characteristics cleared (`!`).
     pub clear: u32,
-    /// An `ALIGN=n` after the attributes (link.exe 14.52's LNK4108, and
-    /// LNK1137 if the image has the section).
-    pub align_given: bool,
-    /// A letter link.exe doesn't take (or `ALIGN=`): LNK1137 if the
-    /// image has the section.
+    /// `ALIGN=n` after the attributes: where the section may start.
+    pub align: Option<SectionAlign>,
+    /// A letter link.exe doesn't take: LNK1137 if the image has the
+    /// section.
     pub invalid: bool,
     /// `!P`: not paged (a `/DRIVER`'s `PAGE...` section too).
     pub not_paged: bool,
@@ -370,29 +405,43 @@ pub struct SectionAttributes {
     pub given: String,
 }
 
+/// `/SECTION`'s `ALIGN=`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionAlign {
+    /// A power of 2, [`SectionAlign::LARGEST`] or less.
+    To(u32),
+    /// Anything else: LNK1137 if the image has the section.
+    Invalid,
+}
+
+impl SectionAlign {
+    /// The most a section can be aligned to: what Windows bases images on.
+    const LARGEST: u32 = 0x1_0000;
+
+    /// Whether link.exe takes it in an image whose sections are aligned to
+    /// `section_align`.
+    pub fn is_valid(self, section_align: u32) -> bool {
+        matches!(self, SectionAlign::To(n) if n >= section_align)
+    }
+}
+
 impl SectionAttributes {
-    /// Parses `/SECTION`'s value.
+    /// Parses `/SECTION`'s value: a name, its attributes' letters, and
+    /// `ALIGN=n`. (Anything else in its place is ignored, as link.exe 14.52
+    /// does; an `ALIGN=` in the letters' isn't one.)
     pub fn parse(v: &str) -> Result<SectionAttributes, String> {
-        let mut parts = v.split(',');
+        let mut parts = v.splitn(3, ',');
         let name = parts.next().unwrap_or_default();
         let mut s = SectionAttributes {
             name: name.to_owned(),
             set: 0,
             clear: 0,
-            align_given: false,
+            align: None,
             invalid: false,
             not_paged: false,
             given: v.to_owned(),
         };
-        // (The attributes' letters, then `ALIGN=n`: link.exe 14.52 takes
-        // neither an `ALIGN=` in the letters' place nor one after them,
-        // whatever its number.)
-        for (i, p) in parts.enumerate() {
-            if i > 0 && p.get(..6).is_some_and(|a| a.eq_ignore_ascii_case("align=")) {
-                s.align_given = true;
-                s.invalid = true;
-                continue;
-            }
+        if let Some(p) = parts.next() {
             let mut not = false;
             for c in p.chars() {
                 let bit = match c.to_ascii_uppercase() {
@@ -427,6 +476,15 @@ impl SectionAttributes {
                 }
                 not = false;
             }
+        }
+        if let Some((option, value)) = parts.next().and_then(|p| p.split_once('='))
+            && option.eq_ignore_ascii_case("align")
+        {
+            let n = parse_number(value).and_then(|n| u32::try_from(n).ok());
+            s.align = Some(
+                n.filter(|n| n.is_power_of_two() && *n <= SectionAlign::LARGEST)
+                    .map_or(SectionAlign::Invalid, SectionAlign::To),
+            );
         }
         Ok(s)
     }
@@ -638,10 +696,12 @@ pub struct Config {
     /// `/FIXED` (no relocations), as given; `None`: not given (see
     /// [`Config::fixed`]).
     pub fixed: Option<bool>,
-    /// `/DYNAMICBASE` (ASLR), as given; `None`: not given (on).
+    /// `/DYNAMICBASE` (ASLR), as given; `None`: not given (see
+    /// [`Config::dynamic_base`]).
     pub dynamic_base: Option<bool>,
-    /// `/NXCOMPAT`.
-    pub nx_compat: bool,
+    /// `/NXCOMPAT`, as given; `None`: not given (see
+    /// [`Config::nx_compat`]).
+    pub nx_compat: Option<bool>,
     /// `/HIGHENTROPYVA`; `None`: the default (on for 64-bit images, with
     /// `/DYNAMICBASE` or without).
     pub high_entropy_va: Option<bool>,
@@ -929,7 +989,7 @@ impl Default for Config {
             dynamic_base: None,
             base_max: None,
             base_file: None,
-            nx_compat: true,
+            nx_compat: None,
             high_entropy_va: None,
             large_address_aware: None,
             ts_aware: None,
@@ -1077,9 +1137,42 @@ impl Config {
     }
 
     /// Whether the image may be loaded anywhere (`/DYNAMICBASE`, the
-    /// default), and has relocations to be.
+    /// default for what Windows loads), and has relocations to be.
     pub fn dynamic_base(&self) -> bool {
-        self.dynamic_base.unwrap_or(true) && !self.fixed()
+        self.dynamic_base.unwrap_or(!self.is_before_windows()) && !self.fixed()
+    }
+
+    /// Whether the image's data may be made not executable (`/NXCOMPAT`, the
+    /// default for what Windows loads).
+    pub fn nx_compat(&self) -> bool {
+        self.nx_compat.unwrap_or(!self.is_before_windows())
+    }
+
+    /// Whether the image may be loaded at any 64-bit address
+    /// (`/HIGHENTROPYVA`, the default for a 64-bit image Windows loads, with
+    /// `/FIXED` or without `/DYNAMICBASE` too, as link.exe marks them); not
+    /// when it isn't large address aware.
+    pub fn high_entropy_va(&self) -> bool {
+        !self.target_machine().is_x86()
+            && self.high_entropy_va.unwrap_or(!self.is_before_windows())
+            && self.large_address_aware.unwrap_or(true)
+    }
+
+    /// Whether Remote Desktop needn't compensate for the program
+    /// (`/TSAWARE`, the default for an EXE that isn't a driver and that
+    /// Windows' subsystems run).
+    pub fn ts_aware(&self) -> bool {
+        self.ts_aware.unwrap_or(
+            !self.dll
+                && self.driver.is_none()
+                && self
+                    .subsystem
+                    .is_none_or(|s| matches!(s, Subsystem::Console | Subsystem::Windows)),
+        )
+    }
+
+    fn is_before_windows(&self) -> bool {
+        self.subsystem.is_some_and(Subsystem::is_before_windows)
     }
 
     /// Whether link.exe would link incrementally: `/INCREMENTAL`, or
@@ -1126,10 +1219,10 @@ impl Config {
         self.command = stable_id(&[ids.as_flattened()]);
     }
 
-    /// Whether the image has a checksum: `/RELEASE`'s, or any native
-    /// image's (a driver's), as link.exe writes it.
+    /// Whether the image has a checksum: `/RELEASE`'s, which
+    /// `/SUBSYSTEM:NATIVE`, `BOOT_APPLICATION` and the EFI ones imply.
     pub fn needs_checksum(&self) -> bool {
-        self.release || self.subsystem == Some(Subsystem::Native)
+        self.release
     }
 
     /// The image's machine: `/MACHINE`'s, or the first file's (which
@@ -1138,22 +1231,27 @@ impl Config {
         self.machine.unwrap_or(Machine::X64)
     }
 
-    /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it on x64: for a
-    /// console, GUI or native image at least 5.02, for the others a major
-    /// version of at least 1. One below is dropped (the default assumed)
-    /// and LNK4010's message returned: the version as given, but a native
-    /// image's of major 1 or more, and any 5.x, as `major.minor` with two
-    /// digits (`4.00`, `5.01`). (x86's and ARM64's least: not probed.)
+    /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it: for a console,
+    /// GUI or native image at least 5.01 on x86, 5.02 on x64, 6.02 on ARM64
+    /// and with `/APPCONTAINER`, for the others a major version of at least
+    /// 1. One below is dropped (the default assumed) and LNK4010's message
+    /// returned: the version as given, but a native image's of major 1 or
+    /// more, and any 5.x, as `major.minor` with two digits (`4.00`, `5.01`).
     pub fn settle_subsystem_version(&mut self) -> Option<String> {
         let (major, minor) = self.subsystem_version?;
-        if self.target_machine() != Machine::X64 {
-            return None;
-        }
         let windows = matches!(
             self.subsystem,
             None | Some(Subsystem::Console | Subsystem::Windows | Subsystem::Native)
         );
-        if (windows && (major, minor) >= (5, 2)) || (!windows && major >= 1) {
+        let least = match self.target_machine() {
+            _ if !windows => (1, 0),
+            _ if self.app_container => WINDOWS_8,
+            Machine::X86 => (5, 1),
+            Machine::X64 => (5, 2),
+            _ => WINDOWS_8,
+        };
+        // (A driver made for WDM: any.)
+        if (major, minor) >= least || self.driver.is_some_and(|d| d.wdm) {
             return None;
         }
         self.subsystem_version = None;
@@ -1258,6 +1356,17 @@ pub enum Diagnostic {
     /// a `/MACHINE` it doesn't know, LNK4043 an alignment not a power of
     /// 2, LNK4056 a value an option takes none of); the option ignored.
     Warning(u32, String),
+}
+
+/// The size of a page of memory, which sections are mapped by.
+pub const PAGE: u32 = 0x1000;
+
+/// LNK4226's message: `align`, `/ALIGN`'s or `/SECTION`'s, is more than
+/// Windows maps sections by.
+pub fn alignment_past_a_page(align: u32) -> String {
+    format!(
+        "an alignment of {align} is more than a page ({PAGE}): Windows may refuse to load the image"
+    )
 }
 
 /// Whether `/DELAYLOAD` refuses DLL `dll` (case aside; its extension
@@ -2001,7 +2110,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     // (`/ALIGN` and `/SECTION`'s `ALIGN=` are for drivers: link.exe's
     // warnings, after the options.)
     if c.driver.is_none() {
-        for _ in c.sections.iter().filter(|s| s.align_given) {
+        for _ in c.sections.iter().filter(|s| s.align.is_some()) {
             diags.push(Diagnostic::Warning(
                 4108,
                 "/SECTION sets an alignment, but this isn't a /DRIVER link: Windows may refuse to load the image".into(),
@@ -2013,6 +2122,14 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             4108,
             "/ALIGN is meant for /DRIVER links: Windows may refuse to load the image".to_owned(),
         ));
+    }
+    if let Some(align) = c.align.filter(|&a| a > PAGE && c.driver.is_some()) {
+        diags.push(Diagnostic::Warning(4226, alignment_past_a_page(align)));
+    }
+    // (A patch keeps neither an image mapped whole, its file laid out as
+    // memory is, nor sections aligned to their own.)
+    if c.align.is_some_and(|a| a < PAGE) || c.sections.iter().any(|s| s.align.is_some()) {
+        c.turbonop.incremental = false;
     }
     // Options a DLL ignores (LNK4075) or rules out (LNK1295, the link
     // ends), and `/DELAYSIGN` with no key (LNK1220): link.exe's, after the
@@ -2077,28 +2194,11 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
     if c.needs_checksum() {
         c.turbonop.incremental = false;
     }
-    if c.dll {
-        if c.ts_aware == Some(true) {
-            c.ts_aware = None;
-            diags.push(Diagnostic::Warning(
-                4075,
-                "'/TSAWARE' has no effect together with '/DLL'".to_owned(),
-            ));
-        }
-        if c.large_address_aware == Some(false) {
-            c.large_address_aware = None;
-            diags.push(Diagnostic::Warning(
-                4075,
-                "'/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'".to_owned(),
-            ));
-        }
-        if given_at_all("allowisolation") {
-            diags.push(Diagnostic::Fatal(
-                1295,
-                "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'"
-                    .to_owned(),
-            ));
-        }
+    if c.dll && given_at_all("allowisolation") {
+        diags.push(Diagnostic::Fatal(
+            1295,
+            "'/ALLOWISOLATION' can't be combined with '/DLL'; remove '/ALLOWISOLATION'".to_owned(),
+        ));
     }
     if given("delaysign") && !given_at_all("keyfile") && !given_at_all("keycontainer") {
         diags.push(Diagnostic::Fatal(
@@ -2243,10 +2343,14 @@ pub(crate) fn apply(
                 Some((s, ver)) => (s, Some(ver)),
                 None => (v.as_str(), None),
             };
-            match Subsystem::parse(s) {
-                Some(s) => c.subsystem = Some(s),
-                None => return bad(d),
-            }
+            let Some(s) = Subsystem::parse(s) else {
+                return bad(d);
+            };
+            c.subsystem = Some(s);
+            // (A checksum, which the kernel and firmware check, and an EFI
+            // image a DLL: as link.exe, whatever `/SUBSYSTEM` follows.)
+            c.release |= s == Subsystem::Native || s.is_before_windows();
+            c.dll |= s.is_efi();
             if let Some(ver) = ver {
                 match parse_version(ver) {
                     Some(v) => {
@@ -2306,7 +2410,10 @@ pub(crate) fn apply(
         }
         "fixed" => flag!(c.fixed),
         "dynamicbase" => flag!(c.dynamic_base),
-        "nxcompat" => flag!(c.nx_compat),
+        "nxcompat" => match yes_no(value) {
+            Some(b) => c.nx_compat = Some(b),
+            None => bad(d),
+        },
         "highentropyva" => match yes_no(value) {
             Some(b) => c.high_entropy_va = Some(b),
             None => bad(d),
@@ -2332,12 +2439,13 @@ pub(crate) fn apply(
             for p in need(d).unwrap_or_default().split(',') {
                 match p.to_ascii_lowercase().as_str() {
                     "cf" => c.guard_cf = true,
-                    "no" | "nocf" => c.guard_cf = false,
+                    "no" => (c.guard_cf, c.guard_ehcont) = (false, false),
                     "ehcont" => c.guard_ehcont = true,
-                    "ehcont-" | "noehcont" => c.guard_ehcont = false,
+                    "noehcont" => c.guard_ehcont = false,
                     "longjmp" => c.guard_longjmp = true,
                     "nolongjmp" => c.guard_longjmp = false,
                     "memcpy" => c.guard_memcpy = true,
+                    "nomemcpy" => c.guard_memcpy = false,
                     // (Its image is /GUARD:CF's: link.exe 14.52 changes
                     // nothing for it, delay loading or not.)
                     "delayloadsignret" => {}

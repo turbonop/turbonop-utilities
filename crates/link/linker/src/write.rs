@@ -3021,7 +3021,11 @@ impl<'a> Image<'a> {
         w.u32(self.l.section_align);
         w.u32(self.l.file_align);
         // (Windows 8's, 6.2, the first for ARM64; else Vista's, 6.0.)
-        let least = if machine.is_arm64() { (6, 2) } else { (6, 0) };
+        let least = if machine.is_arm64() || c.app_container {
+            crate::config::WINDOWS_8
+        } else {
+            (6, 0)
+        };
         // (Resolution infers it without /SUBSYSTEM, as link.exe does.)
         let subsystem = c.subsystem.unwrap_or(if c.dll {
             Subsystem::Windows
@@ -3039,7 +3043,8 @@ impl<'a> Image<'a> {
             Subsystem::Console | Subsystem::Windows | Subsystem::Native
         );
         let (os_least, least) = if wdm {
-            ((1, 10), (1, 10))
+            let least = if is64 { (1, 10) } else { (1, 0) };
+            (least, least)
         } else if windows {
             (least, least)
         } else if subsystem == Subsystem::Posix {
@@ -3069,16 +3074,13 @@ impl<'a> Image<'a> {
         if c.dynamic_base() {
             dll |= 0x0040;
         }
-        // (64-bit's high entropy addresses: with `/FIXED` or without
-        // `/DYNAMICBASE` too, as link.exe marks them, not when the image
-        // isn't large address aware.)
-        if is64 && c.high_entropy_va.unwrap_or(true) && c.large_address_aware.unwrap_or(true) {
+        if c.high_entropy_va() {
             dll |= 0x0020;
         }
         if c.integrity_check {
             dll |= 0x0080;
         }
-        if c.nx_compat {
+        if c.nx_compat() {
             dll |= 0x0100;
         }
         if !c.allow_isolation {
@@ -3100,9 +3102,7 @@ impl<'a> Image<'a> {
         if c.driver.is_some_and(|d| d.wdm) {
             dll |= 0x2000;
         }
-        // (Not a DLL's, a driver's, or a native image's by default.)
-        let native = c.subsystem == Some(crate::config::Subsystem::Native);
-        if !c.dll && c.ts_aware.unwrap_or(c.driver.is_none() && !native) {
+        if c.ts_aware() {
             dll |= 0x8000;
         }
         w.u16(dll);

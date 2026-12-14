@@ -28,6 +28,7 @@ pub mod incremental;
 pub mod inputs;
 pub mod layout;
 pub mod link;
+mod loading;
 pub mod ltcg;
 pub mod manifest;
 pub mod merge;

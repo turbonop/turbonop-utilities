@@ -7,7 +7,7 @@
 use turbonop_coff_object::import_object::ImportObject;
 use turbonop_hash::Map;
 
-use crate::config::Config;
+use crate::config::{Config, PAGE, SectionAlign};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 
@@ -358,6 +358,8 @@ pub struct Layout {
     pub file_size: u32,
     /// Section alignment.
     pub section_align: u32,
+    /// The sections aligned to more (`/SECTION`'s `ALIGN=`).
+    pub aligned_sections: Vec<(Vec<u8>, u32)>,
     /// File alignment.
     pub file_align: u32,
     /// Offsets of the import names chunk's entries: per import file, the
@@ -2488,10 +2490,14 @@ pub fn layout(
         }
     }
 
-    let section_align = config.align.unwrap_or(0x1000);
-    // (Not given, no more than `/ALIGN`'s, as link.exe's: `/ALIGN:16`
-    // aligns the file to 16.)
-    let file_align = config.file_align.unwrap_or(0x200.min(section_align));
+    // (Sections aligned to less than a page aren't mapped one by one: the
+    // file is laid out as memory is, whatever `/FILEALIGN`.)
+    let section_align = config.align.unwrap_or(PAGE);
+    let file_align = if section_align < PAGE {
+        section_align
+    } else {
+        config.file_align.unwrap_or(0x200)
+    };
     // DOS header and stub, PE signature, file header, optional header,
     // section headers (one more for `.reloc`).
     let optional = if config.machine.is_none_or(crate::config::Machine::is_64) {
@@ -2546,6 +2552,7 @@ pub fn layout(
         image_size: 0,
         file_size: 0,
         section_align,
+        aligned_sections: aligned_sections(config, section_align),
         file_align,
         name_offsets,
         dll_name_offsets,
@@ -3300,6 +3307,19 @@ fn discardable_section(config: &crate::config::Config, name: &[u8], chars: u32) 
     discardable
 }
 
+/// The sections `/SECTION` aligns to more than the others.
+fn aligned_sections(config: &Config, section_align: u32) -> Vec<(Vec<u8>, u32)> {
+    let mut aligned = Vec::new();
+    for s in &config.sections {
+        if let Some(SectionAlign::To(align)) = s.align
+            && align > section_align
+        {
+            aligned.push((s.name.clone().into_bytes(), align));
+        }
+    }
+    aligned
+}
+
 /// Whether section `name` is never paged: `/SECTION` gives it `!P`, or it
 /// is a driver's, but for those named `PAGE...` (in that case) and the
 /// export directory.
@@ -3509,6 +3529,11 @@ impl Layout {
         let mut file = self.headers_size;
         let (incremental, percent) = (self.header_room > 0, self.tail_room);
         for s in &mut self.sections {
+            // (The last given counts.)
+            let mut own = self.aligned_sections.iter().rev();
+            if let Some((_, align)) = own.find(|(name, _)| *name == s.name) {
+                rva = align_up(rva, *align);
+            }
             s.rva = rva;
             s.file_offset = file;
             let mut at = 0u32;
@@ -3578,7 +3603,9 @@ impl Layout {
                 if let Some(&room) = self.islands.get(&c) {
                     at += room;
                 }
-                if !chunk.uninitialized {
+                // (Uninitialized data takes none of the file, but at its end
+                // and where sections aren't mapped one by one.)
+                if !chunk.uninitialized || self.section_align < PAGE {
                     init_end = at;
                 }
             }

@@ -3251,10 +3251,17 @@ pub fn resolve_with(
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
-    if let Some(refused) = crate::hot_patch::refused(&l.config) {
+    if let Some(refused) =
+        crate::hot_patch::refused(&l.config).or_else(|| crate::loading::refused_exports(&l.config))
+    {
         errors.append(&mut l.errors);
         errors.push(refused);
         return None;
+    }
+    // (A WDM driver is a native image, whatever it defines.)
+    if l.config.driver.is_some_and(|d| d.wdm) {
+        let native = crate::config::Subsystem::Native;
+        l.config.subsystem.get_or_insert(native);
     }
     // The entry point and the /INCLUDEs are wanted before the libraries
     // are searched.
@@ -3483,12 +3490,14 @@ pub fn resolve_with(
         } else {
             None
         };
-        // (Fatal: the link goes no further, as link.exe's.)
+        // (Fatal: the link goes no further, as link.exe's. Without /ENTRY,
+        // it's the entry point that isn't known.)
         if l.config.subsystem.is_none() {
-            l.errors.push(LinkError::error(
-                1221,
-                "can't tell the subsystem: give /SUBSYSTEM".to_owned(),
-            ));
+            l.errors.push(if l.config.entry == Entry::Inferred {
+                no_entry_point()
+            } else {
+                LinkError::error(1221, "can't tell the subsystem: give /SUBSYSTEM".to_owned())
+            });
             errors.append(&mut l.errors);
             return None;
         }
@@ -4030,10 +4039,7 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
             | Subsystem::EfiRom
             | Subsystem::EfiRuntimeDriver,
         ) => {
-            return Err(LinkError::error(
-                1561,
-                "no entry point: give /ENTRY".to_owned(),
-            ));
+            return Err(no_entry_point());
         }
         _ => {}
     }
@@ -4081,6 +4087,11 @@ fn entry_point(l: &mut Linker) -> Result<Option<String>, LinkError> {
         ));
     }
     Ok(Some(if x86 { format!("_{name}") } else { name.into() }))
+}
+
+/// LNK1561: nothing says where the program starts.
+fn no_entry_point() -> LinkError {
+    LinkError::error(1561, "no entry point: give /ENTRY".to_owned())
 }
 
 /// Whether `main`, `wmain`, `WinMain` or `wWinMain` (`n`), as the target

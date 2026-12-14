@@ -34,7 +34,7 @@ pub(crate) fn refused_option(c: &Config) -> Option<LinkError> {
     }
 }
 
-fn not_for_machine(option: &str, machine: Machine) -> LinkError {
+pub(crate) fn not_for_machine(option: &str, machine: Machine) -> LinkError {
     let machine = crate::config::machine_name(machine.coff());
     LinkError::error(
         1246,
@@ -43,21 +43,10 @@ fn not_for_machine(option: &str, machine: Machine) -> LinkError {
 }
 
 /// The image's base, once the link is resolved: link.exe's messages about
-/// it, the last of them fatal if it can't be the base. On ARM64,
-/// `/LARGEADDRESSAWARE:NO` is taken back, with a warning.
-pub(crate) fn check(c: &mut Config) -> Vec<LinkError> {
+/// it, the last of them fatal if it can't be the base.
+pub(crate) fn check(c: &Config) -> Vec<LinkError> {
     let machine = c.target_machine();
     let mut said = Vec::new();
-    if machine.is_x86() && c.high_entropy_va.is_some() {
-        return vec![not_for_machine("/HIGHENTROPYVA", machine)];
-    }
-    if machine.is_arm64() && c.large_address_aware == Some(false) {
-        c.large_address_aware = None;
-        said.push(LinkError::warning(
-            4075,
-            "'/LARGEADDRESSAWARE:NO' has no effect together with '/ARM64'".to_owned(),
-        ));
-    }
     let base = crate::write::image_base(c);
     if machine.is_arm64() && base < FOUR_GB {
         said.push(LinkError::error(
@@ -125,8 +114,10 @@ mod tests {
     }
 
     fn codes(machine: Machine, base: u64, large: Option<bool>) -> Vec<u32> {
-        let mut c = config(machine, base, large);
-        check(&mut c).iter().map(|e| e.code).collect()
+        check(&config(machine, base, large))
+            .iter()
+            .map(|e| e.code)
+            .collect()
     }
 
     #[test]
@@ -140,7 +131,7 @@ mod tests {
         assert_eq!(codes(X86, 0x8000_0000, None), []);
         assert_eq!(codes(X86, 0x1_0000_0000, None), [1224]);
         assert_eq!(codes(Arm64, 0x1000_0000, None), [1355]);
-        assert_eq!(codes(Arm64, 0x1_4000_0000, Some(false)), [4075]);
+        assert_eq!(codes(Arm64, 0x1_4000_0000, None), []);
     }
 
     #[test]

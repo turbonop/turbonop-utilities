@@ -9766,7 +9766,7 @@ fn a_stub_is_link_exes() {
 }
 
 /// A DLL ignores `/TSAWARE` and `/LARGEADDRESSAWARE:NO` (LNK4075 each,
-/// after `/ALIGN`'s LNK4108): an x64 DLL stays large-address aware. (As
+/// once the link is resolved): an x64 DLL stays large-address aware. (As
 /// link.exe 14.52's.)
 #[test]
 fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
@@ -9780,26 +9780,13 @@ fn a_dll_ignores_tsaware_and_largeaddressaware_no() {
         "/TSAWARE",
         "e.obj",
     ];
-    let argv = words.iter().map(|w| (*w).to_owned());
-    let mut diags = Vec::new();
-    config::parse(
-        &args::command_line(argv, None, None, &|p| std::fs::read(p)).unwrap(),
-        &mut diags,
-    );
     assert_eq!(
-        diags,
+        output_lines(&dir, &words),
         [
-            config::Diagnostic::Warning(
-                4075,
-                "'/TSAWARE' has no effect together with '/DLL'".into()
-            ),
-            config::Diagnostic::Warning(
-                4075,
-                "'/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'".into()
-            ),
+            "LINK : warning LNK4075: '/TSAWARE' has no effect together with '/DLL'",
+            "LINK : warning LNK4075: '/LARGEADDRESSAWARE:NO' has no effect together with '/DLL'",
         ]
     );
-    assert_eq!(output_lines(&dir, &words), Vec::<String>::new());
     let image = std::fs::read(dir.join("out.dll")).unwrap();
     let pe = u32_at(&image, 0x3C) as usize;
     // (Characteristics: LARGE_ADDRESS_AWARE; DllCharacteristics: no
@@ -10213,7 +10200,10 @@ fn the_subsystem_version_is_link_exes() {
         let s = format!("/SUBSYSTEM:{subsystem}");
         let words = ["/NODEFAULTLIB", "/Brepro", "/ENTRY:f", s.as_str(), "f.obj"];
         let lines = output_lines(&dir, &words);
-        let image = std::fs::read(dir.join("out.img")).unwrap();
+        // (An EFI image is a DLL.)
+        let is_efi = subsystem.starts_with("EFI");
+        let name = if is_efi { "out.dll" } else { "out.img" };
+        let image = std::fs::read(dir.join(name)).unwrap();
         let o = optional_header(&image);
         let v = |at: usize| format!("{}.{}", u16_at(&image, o + at), u16_at(&image, o + at + 2));
         (lines, v(40), v(48))
@@ -12992,7 +12982,7 @@ fn native_and_shared_imports_are_said() {
         (&["/SUBSYSTEM:NATIVE"][..], "/SUBSYSTEM:NATIVE"),
         (&["/SUBSYSTEM:NATIVE", "/DRIVER"], "/DRIVER"),
     ] {
-        let words = [options, &["/DELAYLOAD:kernel32.dll"]].concat();
+        let words = [options, &["/DELAYLOAD:user32.dll"]].concat();
         let words = words.iter().map(|&w| w.to_owned());
         let words = args::command_line(words, None, None, &|p| std::fs::read(p)).unwrap();
         let mut diags = Vec::new();
@@ -13261,5 +13251,98 @@ fn what_cannot_be_used_is_said_with_its_code() {
         assert_eq!(codes, [code], "{words:?}: {:?}", outcome.diagnostics);
         assert_eq!(outcome.written, written, "{words:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Below a page, `/ALIGN` is the file's alignment too, whatever
+/// `/FILEALIGN`, and the file is laid out as memory is, uninitialized data
+/// included: Windows maps such an image whole.
+#[test]
+fn an_image_mapped_whole_is_laid_out_as_memory_is() {
+    let dir = scratch("mapped-whole");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let laid_out = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        let words = [&base[..], options, &["a.obj"]].concat();
+        let image = run(&dir, &words).expect("links");
+        let file_align = u32_at(&image, optional_header(&image) + 36);
+        (file_align, sections(&image))
+    };
+    for options in [&["/ALIGN:64"][..], &["/ALIGN:64", "/FILEALIGN:512"]] {
+        let (file_align, sections) = laid_out(options);
+        assert_eq!(file_align, 64, "{options:?}");
+        assert!(sections.iter().any(|s| s.0 == ".u"));
+        for (name, size, rva, raw, offset) in sections {
+            let expected = (rva, size.next_multiple_of(64));
+            assert_eq!((offset, raw), expected, "{name} {options:?}");
+        }
+    }
+    let (file_align, sections) = laid_out(&["/ALIGN:4096", "/FILEALIGN:64"]);
+    assert_eq!(file_align, 64);
+    assert!(sections.iter().any(|s| s.0 == ".u" && s.3 == 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/SECTION`'s `ALIGN=` places the section, the last given counting, with
+/// LNK4226 past a page; less than the other sections' is LNK1137.
+#[test]
+fn a_section_is_aligned_as_asked() {
+    let dir = scratch("section-align");
+    std::fs::write(dir.join("a.obj"), sections_object()).unwrap();
+    let link = |options: &[&str]| {
+        let base = ["/NODEFAULTLIB", "/ENTRY:main", "/SUBSYSTEM:CONSOLE"];
+        let (codes, image) = said(&dir, &[&base[..], options, &["a.obj"]].concat());
+        let w = image.and_then(|d| sections(&d).into_iter().find(|s| s.0 == ".w"));
+        (codes, w.map(|s| s.2))
+    };
+    let natural = link(&[]).1.unwrap();
+    assert_ne!(natural % 0x1_0000, 0);
+    assert_eq!(
+        link(&["/SECTION:.w,,ALIGN=65536"]),
+        (vec![4226], Some(0x1_0000))
+    );
+    assert_eq!(
+        link(&["/SECTION:.w,RW,ALIGN=8192", "/SECTION:.w,,ALIGN=65536"]),
+        (vec![4226, 4226], Some(0x1_0000))
+    );
+    assert_eq!(link(&["/SECTION:.w,,ALIGN=4096"]), (vec![], Some(natural)));
+    assert_eq!(link(&["/SECTION:.w,,ALIGN=64"]), (vec![1137], None));
+    assert_eq!(link(&["/SECTION:.none,,ALIGN=8192"]).0, [4039]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What says where a program starts, without `/ENTRY` and `/SUBSYSTEM`:
+/// nothing, LNK1561, but `/DRIVER:WDM` makes a native image. One for an app
+/// container needs Windows 8.
+#[test]
+fn a_programs_subsystem_follows_its_options() {
+    let dir = scratch("subsystem-options");
+    std::fs::write(dir.join("nt.obj"), defining("NtProcessStartup")).unwrap();
+    let link = |options: &[&str]| {
+        let (codes, image) = said(&dir, &[&["/NODEFAULTLIB"], options, &["nt.obj"]].concat());
+        let found = image.map(|d| {
+            let o = optional_header(&d);
+            let version = (u16_at(&d, o + 48), u16_at(&d, o + 50));
+            // (Subsystem; whether it has a checksum.)
+            (version, u16_at(&d, o + 68), u32_at(&d, o + 64) != 0)
+        });
+        (codes, found)
+    };
+    const START: &str = "/ENTRY:NtProcessStartup";
+    assert_eq!(link(&[]), (vec![1561], None));
+    assert_eq!(link(&[START]), (vec![1221], None));
+    assert_eq!(link(&["/DRIVER:WDM"]), (vec![], Some(((1, 10), 1, false))));
+    assert_eq!(
+        link(&["/SUBSYSTEM:NATIVE"]),
+        (vec![], Some(((6, 0), 1, true)))
+    );
+    assert_eq!(
+        link(&["/SUBSYSTEM:CONSOLE,6.01", START, "/APPCONTAINER"]),
+        (vec![4010], Some(((6, 2), 3, false)))
+    );
+    assert_eq!(
+        link(&["/SUBSYSTEM:EFI_APPLICATION", "/EXPORT:f"]),
+        (vec![1294], None)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

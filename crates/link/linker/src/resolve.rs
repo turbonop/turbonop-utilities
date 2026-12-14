@@ -469,7 +469,66 @@ pub(crate) fn definition(globals: &[Global], g: u32) -> u32 {
     }
 }
 
+/// One of the link's modules, as link.exe walks them ([`Resolved::walk`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Walked {
+    /// A file, the generated object too.
+    File(u32),
+    /// A `/GL` object, whose code is the generated object's now.
+    Generated,
+}
+
 impl Resolved {
+    /// The link's modules in the order link.exe walks them (its Rich header
+    /// shows it, and `/DEBUGTYPE:FIXUP`'s list): the command line's objects
+    /// from the last to the first, then library by library as they are
+    /// searched, each one's members from the last in the archive to the first.
+    /// (link.exe makes the command line's modules in order, and a library's in
+    /// the order of their offsets, each put at the front of its list.)
+    pub(crate) fn walk(&self) -> Vec<Walked> {
+        let mut walk = Vec::with_capacity(self.files.len() + self.ltcg_objects.len());
+        // (Each library's members, gathered once: not every file looked at
+        // for each library.)
+        let mut members: Map<u32, Vec<(Option<u64>, Walked)>> = Map::default();
+        let mut generated_after = vec![0usize; self.files.len() + 1];
+        for object in &self.ltcg_objects {
+            match object.library {
+                Some(library) => {
+                    let of_library = members.entry(library).or_default();
+                    of_library.push((object.member, Walked::Generated));
+                }
+                None => generated_after[object.after as usize] += 1,
+            }
+        }
+        let put =
+            |walk: &mut Vec<Walked>, n| walk.extend(std::iter::repeat_n(Walked::Generated, n));
+        put(&mut walk, generated_after[self.files.len()]);
+        for (i, file) in self.files.iter().enumerate().rev() {
+            put(&mut walk, generated_after[i]);
+            let walked = Walked::File(crate::n32(i));
+            match file.library {
+                Some(library) => members
+                    .entry(library)
+                    .or_default()
+                    .push((file.member, walked)),
+                None => walk.push(walked),
+            }
+        }
+        let mut of_library = |library: u32| {
+            let mut mine = members.remove(&library).unwrap_or_default();
+            mine.sort_by_key(|&(member, _)| std::cmp::Reverse(member));
+            walk.extend(mine.into_iter().map(|(_, walked)| walked));
+        };
+        for &library in &self.library_order {
+            of_library(library);
+        }
+        // (Any library not searched in order: after the rest.)
+        for library in 0..crate::n32(self.library_paths.len()) {
+            of_library(library);
+        }
+        walk
+    }
+
     /// The global that defines `g`, its aliases followed.
     pub fn definition(&self, g: u32) -> u32 {
         definition(&self.globals, g)

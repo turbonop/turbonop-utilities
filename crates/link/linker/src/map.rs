@@ -177,11 +177,7 @@ impl Image<'_> {
             let starts: Vec<Option<u32>> = s
                 .groups
                 .iter()
-                .map(|(_, chunks)| {
-                    let first = chunks.first().and_then(|c| l.group_starts.get(c));
-                    let lowest = || chunks.iter().map(|&c| l.chunks[c as usize].rva).min();
-                    first.copied().or_else(lowest)
-                })
+                .map(|(_, chunks)| l.group_start(chunks))
                 .collect();
             let ends: Vec<Option<u32>> = s
                 .groups

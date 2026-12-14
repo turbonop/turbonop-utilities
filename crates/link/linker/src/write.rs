@@ -15,7 +15,7 @@ use crate::bad_fixup::{BadFixup, Fixup, type_name};
 use crate::config::{Config, Machine};
 use crate::layout::{Chunk, ChunkKind, Layout};
 use crate::object::{SymbolKind, scn};
-use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic};
+use crate::resolve::{Def, FileKind, NONE, Resolved, Synthetic, Walked};
 
 use std::mem::{offset_of, size_of};
 use turbonop_codeview::lines::subsection;
@@ -822,11 +822,16 @@ impl<'a> Image<'a> {
         let types = self.fixup_types();
         let table = self.l.function_table();
         let site = self.function_table_moves();
-        // (Each file's, in link.exe's order (see `fixup_file_order`): an
+        // (Each file's, in link.exe's order (see `Resolved::walk`): an
         // object's by its sections' order; an import's for its address
         // table entry, thunk and lookup table entry; a DLL's import
         // descriptor's for its lookup table, name and address table.)
-        let walk = self.fixup_file_order();
+        let walk: Vec<u32> = (self.r.walk().into_iter())
+            .filter_map(|walked| match walked {
+                Walked::File(f) => Some(f),
+                Walked::Generated => None,
+            })
+            .collect();
         let names = self.names_rva();
         let directory = self.own_chunk(ChunkKind::ImportDirectory).map(|c| c.rva);
         let lookup_rva = |d: u32| self.own_chunk(ChunkKind::ImportLookup(d)).map(|c| c.rva);
@@ -1078,42 +1083,6 @@ impl<'a> Image<'a> {
         out
     }
 
-    /// The files in the order [`Image::fixups`] lists their entries, as
-    /// link.exe walks its modules (as for the Rich header, see
-    /// [`crate::rich`]): the command line's objects from the last to the
-    /// first, then library by library as they are searched, each one's
-    /// members from the last in the archive to the first.
-    fn fixup_file_order(&self) -> Vec<u32> {
-        let mut walk: Vec<u32> = (0..crate::n32(self.r.files.len()))
-            .rev()
-            .filter(|&f| self.r.files[f as usize].library.is_none())
-            .collect();
-        let mut by_library: Map<u32, Vec<(Option<u64>, u32)>> = Map::default();
-        for (f, file) in self.r.files.iter().enumerate() {
-            if let Some(library) = file.library {
-                by_library
-                    .entry(library)
-                    .or_default()
-                    .push((file.member, crate::n32(f)));
-            }
-        }
-        for library in &self.r.library_order {
-            if let Some(mut members) = by_library.remove(library) {
-                members.sort_by_key(|&(member, f)| std::cmp::Reverse((member, f)));
-                walk.extend(members.into_iter().map(|(_, f)| f));
-            }
-        }
-        // (Any library not searched in order: after the rest, as loaded.)
-        let mut rest: Vec<u32> = by_library.keys().copied().collect();
-        rest.sort_unstable();
-        for library in rest {
-            if let Some(members) = by_library.get(&library) {
-                walk.extend(members.iter().map(|&(_, f)| f));
-            }
-        }
-        walk
-    }
-
     /// The relocation types of [`Image::fixups`]' entries for what the
     /// linker makes, as link.exe gives them for the image's machine.
     fn fixup_types(&self) -> FixupTypes {
@@ -1340,46 +1309,46 @@ impl<'a> Image<'a> {
         }
     }
 
-    /// Each input section of code's branches (`BRANCH26`, `BRANCH19`,
-    /// `BRANCH14`) to places outside it: their offsets, relocation types
-    /// and targets, in its relocations' order, by chunk.
-    pub fn branches(&self) -> Vec<(u32, Vec<BranchSite>)> {
-        let mut out = Vec::new();
-        for sec in &self.l.sections {
-            if sec.characteristics & scn::CNT_CODE == 0 {
-                continue;
-            }
-            for &c in &sec.chunks {
-                let chunk = &self.l.chunks[c as usize];
-                let ChunkKind::Input(f, s) = chunk.kind else {
-                    continue;
-                };
-                let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
-                    continue;
-                };
-                let inside = chunk.rva..chunk.rva + chunk.size;
-                let mine: Vec<BranchSite> = object.sections[s as usize]
-                    .relocations(object)
-                    .iter()
-                    .filter(|rel| {
-                        matches!(
-                            rel.kind.get(),
-                            arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14
-                        )
-                    })
-                    .filter_map(|rel| match self.symbol(f, rel.symbol_table_index.get()) {
-                        Target::Rva(t) if !inside.contains(&t) => {
-                            Some((rel.virtual_address.get(), rel.kind.get(), t))
+    /// Each input section of code with branches (`BRANCH26`, `BRANCH19`,
+    /// `BRANCH14`) to places outside it: its chunk and file, and the
+    /// branches, each with the symbol it names, in its relocations' order.
+    fn branches_out(&self) -> impl Iterator<Item = (u32, u32, Vec<(BranchSite, u32)>)> + '_ {
+        let code = (self.l.sections.iter()).filter(|s| s.characteristics & scn::CNT_CODE != 0);
+        code.flat_map(|s| &s.chunks).filter_map(|&c| {
+            let chunk = &self.l.chunks[c as usize];
+            let ChunkKind::Input(f, s) = chunk.kind else {
+                return None;
+            };
+            let FileKind::Object { object, .. } = &self.r.files[f as usize].kind else {
+                return None;
+            };
+            let inside = chunk.rva..chunk.rva + chunk.size;
+            let mine: Vec<(BranchSite, u32)> = object.sections[s as usize]
+                .relocations(object)
+                .iter()
+                .filter_map(|rel| {
+                    let (kind, symbol) = (rel.kind.get(), rel.symbol_table_index.get());
+                    let branch =
+                        matches!(kind, arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14);
+                    match branch.then(|| self.symbol(f, symbol)) {
+                        Some(Target::Rva(t)) if !inside.contains(&t) => {
+                            Some(((rel.virtual_address.get(), kind, t), symbol))
                         }
                         _ => None,
-                    })
-                    .collect();
-                if !mine.is_empty() {
-                    out.push((c, mine));
-                }
-            }
-        }
-        out
+                    }
+                })
+                .collect();
+            (!mine.is_empty()).then_some((c, f, mine))
+        })
+    }
+
+    /// Each input section of code's branches to places outside it: their
+    /// offsets, relocation types and targets, in its relocations' order, by
+    /// chunk.
+    pub fn branches(&self) -> Vec<(u32, Vec<BranchSite>)> {
+        self.branches_out()
+            .map(|(c, _, mine)| (c, mine.into_iter().map(|(site, _)| site).collect()))
+            .collect()
     }
 
     /// Where branch `kind` at `place` from chunk `c` to `target` goes: to
@@ -1485,51 +1454,23 @@ impl<'a> Image<'a> {
     /// to places outside it, 12 bytes for each symbol they name (two of one
     /// address are two, as link.exe counts them), by chunk.
     pub fn branch_islands(&self) -> Map<u32, u32> {
-        let mut islands = Map::default();
-        for sec in &self.l.sections {
-            if sec.characteristics & scn::CNT_CODE == 0 {
-                continue;
-            }
-            for &c in &sec.chunks {
-                let chunk = &self.l.chunks[c as usize];
-                let ChunkKind::Input(f, s) = chunk.kind else {
-                    continue;
-                };
-                let FileKind::Object {
-                    object, globals, ..
-                } = &self.r.files[f as usize].kind
-                else {
-                    continue;
+        self.branches_out()
+            .map(|(c, f, mine)| {
+                let FileKind::Object { globals, .. } = &self.r.files[f as usize].kind else {
+                    return (c, 0);
                 };
                 // (A global, or else a symbol of the object's own.)
                 let identity = |i: u32| match globals.get(i as usize) {
                     Some(&g) if g != NONE => (true, g),
                     _ => (false, i),
                 };
-                let inside = chunk.rva..chunk.rva + chunk.size;
-                let mut targets: Vec<(bool, u32)> = object.sections[s as usize]
-                    .relocations(object)
-                    .iter()
-                    .filter(|rel| {
-                        matches!(
-                            rel.kind.get(),
-                            arm64::BRANCH26 | arm64::BRANCH19 | arm64::BRANCH14
-                        )
-                    })
-                    .map(|rel| rel.symbol_table_index.get())
-                    .filter(
-                        |&i| matches!(self.symbol(f, i), Target::Rva(t) if !inside.contains(&t)),
-                    )
-                    .map(identity)
-                    .collect();
+                let mut targets: Vec<(bool, u32)> =
+                    mine.iter().map(|&(_, symbol)| identity(symbol)).collect();
                 targets.sort_unstable();
                 targets.dedup();
-                if !targets.is_empty() {
-                    islands.insert(c, 12 * crate::n32(targets.len()));
-                }
-            }
-        }
-        islands
+                (c, 12 * crate::n32(targets.len()))
+            })
+            .collect()
     }
 
     /// Whether the image's code is ARM64's.
@@ -2418,10 +2359,7 @@ impl<'a> Image<'a> {
                     if !crate::layout::group_is_there(&self.l.chunks, chunks) {
                         return None;
                     }
-                    let first = chunks.first().and_then(|c| self.l.group_starts.get(c));
-                    first
-                        .copied()
-                        .or_else(|| chunks.iter().map(|&c| self.l.chunks[c as usize].rva).min())
+                    self.l.group_start(chunks)
                 })
                 .collect();
             let end = s.rva + s.virtual_size;

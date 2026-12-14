@@ -3969,6 +3969,14 @@ impl Layout {
         self.assign_addresses();
     }
 
+    /// Where a COFF group of `chunks` starts: at its first chunk, the padding
+    /// before that included. `None` if it has none.
+    pub(crate) fn group_start(&self, chunks: &[u32]) -> Option<u32> {
+        let first = chunks.first().and_then(|c| self.group_starts.get(c));
+        let lowest = || chunks.iter().map(|&c| self.chunks[c as usize].rva).min();
+        first.copied().or_else(lowest)
+    }
+
     /// The file offset of `rva` (in a section's initialized data).
     pub fn file_offset_of(&self, rva: u32) -> Option<u32> {
         let s = self

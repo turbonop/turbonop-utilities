@@ -13,7 +13,7 @@
 
 use std::hash::{BuildHasher, Hasher};
 
-use crate::object::{Selection, SymbolKind, scn};
+use crate::object::{Object, Selection, Symbol, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
 
 /// A 128-bit digest.
@@ -186,16 +186,41 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
     let FileKind::Object { object, .. } = &r.files[f].kind else {
         return false;
     };
+    may_fold(r, f, object, s, &mut |s| {
+        object
+            .symbols
+            .iter()
+            .any(|sym| label_of(object, sym) == Some(s))
+    })
+}
+
+/// The section `sym` defines as a C++ EH `FuncInfo` (`$cppxdata$`) or a vtable
+/// (`??_7`), if it does: of associative data, only such a section folds, or
+/// lets its function fold.
+fn label_of(object: &Object, sym: &Symbol) -> Option<usize> {
+    let (SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }) = sym.kind else {
+        return None;
+    };
+    let name = sym.name(object);
+    (name.starts_with(b"$cppxdata$") || name.starts_with(b"??_7")).then_some(section as usize)
+}
+
+/// [`is_candidate`], for section `s` of the object `object` (file `f`);
+/// `is_labelled` says whether a section is one a symbol defines as
+/// [`label_of`] has it.
+fn may_fold(
+    r: &Resolved,
+    f: usize,
+    object: &Object,
+    s: usize,
+    is_labelled: &mut impl FnMut(usize) -> bool,
+) -> bool {
     let Some(sec) = object.sections.get(s) else {
         return false;
     };
     let Some(selection) = sec.comdat else {
         return false;
     };
-    // An assembler's code folds too (x86's libvcruntime memmove.obj into
-    // memcpy.obj; measured on x64 alike). (libvcruntime's x64
-    // __NLG_Dispatch2 and __NLG_Return2 stay apart for their associative
-    // .gsspr$y and .gssep$x sections, below.)
     let c = sec.characteristics;
     let read_only = c & scn::MEM_WRITE == 0;
     let code = c & scn::MEM_EXECUTE != 0;
@@ -205,29 +230,25 @@ pub(crate) fn is_candidate(r: &Resolved, f: usize, s: usize) -> bool {
     let unwind = sec.name(object).starts_with(b".xdata");
     if let Selection::Associative(_) = selection {
         // Associative code folds too (C++ EH funclets, .text$x, as link.exe
-        // folds them), and so does a function's other read-only data (its
-        // C++ EH FuncInfo, in .rdata: libucrt's $cppxdata$__acrt_getptd_head
+        // folds them), if a C or C++ compiler made it; and so does a function's
+        // C++ EH FuncInfo (in .rdata: libucrt's $cppxdata$__acrt_getptd_head
         // folds into an identical one, though the functions don't), but not
-        // its .pdata entry, debug information or /GUARD's tables.
-        // Of its data, only what defines a C++ EH `FuncInfo` (`$cppxdata$`)
-        // or a vtable (`??_7`) does.
-        let executable = c & scn::MEM_EXECUTE != 0;
-        let labelled = || {
-            object.symbols.iter().any(|sym| {
-                matches!(
-                    sym.kind,
-                    SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. }
-                        if section as usize == s
-                ) && (sym.name(object).starts_with(b"$cppxdata$")
-                    || sym.name(object).starts_with(b"??_7"))
-            })
-        };
+        // its .pdata entry, debug information or /GUARD's tables, nor other
+        // data (LLVM's jump tables, no symbol but the section's, never fold).
+        let name = sec.name(object);
         return read_only
-            && !is_bookkeeping(sec.name(object))
-            && sec.name(object) != b".pdata"
-            && !(executable && !code)
-            && (executable || unwind || labelled());
+            && !is_bookkeeping(name)
+            && name != b".pdata"
+            && if code {
+                object.comp_id.is_none_or(crate::link_exe::is_c_or_cpp)
+            } else {
+                unwind || is_labelled(s)
+            };
     }
+    // (An assembler's own code folds: x86's libvcruntime memmove.obj into
+    // memcpy.obj; measured on x64 alike. libvcruntime's x64 __NLG_Dispatch2
+    // and __NLG_Return2 stay apart for their associative .gsspr$y and
+    // .gssep$x sections: see `fold`.)
     // Of other read-only data, only vtables (a COMDAT named `??_7`) and the
     // generated code's constants (below): link.exe folds identical ones
     // (LLVM's CheckAllNode's and CheckAnyNode's, whose destructors fold),
@@ -279,24 +300,14 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
                 debug,
             };
         };
-        // Only the C/C++ compiler's code folds (link.exe keeps an assembler's
-        // functions apart, as identical as they are: libvcruntime's
-        // __NLG_Dispatch2 and __NLG_Return2; their unwind data still folds).
-        let compiled = object.comp_id.is_none_or(crate::link_exe::is_c_or_cpp);
-        // The sections that define a C++ EH `FuncInfo` (`$cppxdata$`) or a
-        // vtable (`??_7`): of associative data, only such sections fold (and
-        // let their functions fold). Found when first needed.
+        // Which sections a symbol labels ([`label_of`]). Found when first
+        // needed, for all of them.
         let mut labelled: Option<Vec<bool>> = None;
         let mut is_labelled = |s: usize| {
             labelled.get_or_insert_with(|| {
                 let mut v = vec![false; object.sections.len()];
                 for sym in &object.symbols {
-                    if let SymbolKind::Defined { section, .. } | SymbolKind::Local { section, .. } =
-                        sym.kind
-                        && (sym.name(object).starts_with(b"$cppxdata$")
-                            || sym.name(object).starts_with(b"??_7"))
-                        && let Some(at) = v.get_mut(section as usize)
-                    {
+                    if let Some(at) = label_of(object, sym).and_then(|s| v.get_mut(s)) {
                         *at = true;
                     }
                 }
@@ -320,48 +331,13 @@ pub fn fold(r: &Resolved, live: &[Vec<bool>]) -> Folds {
             if !live[f][s] {
                 continue;
             }
-            let Some(selection) = sec.comdat else {
-                continue;
-            };
-            let c = sec.characteristics;
-            let read_only = c & scn::MEM_WRITE == 0;
-            let code = c & scn::MEM_EXECUTE != 0 && compiled;
-            // Unwind data folds too (link.exe shares identical .xdata);
-            // other data doesn't (link.exe keeps every constant apart:
-            // .00cfg's pointers, `static const` objects).
-            let unwind = sec.name(object).starts_with(b".xdata");
-            if let Selection::Associative(parent) = selection {
-                // Debug information and /GUARD's tables don't count.
-                let bookkeeping = sec.name(object).starts_with(b".debug")
-                    || matches!(
-                        sec.name(object),
-                        b".gfids$y" | b".giats$y" | b".gljmp$y" | b".gehcont$y"
-                    );
-                if !bookkeeping {
-                    children.push((parent, crate::n32(s)));
-                }
-                // Associative code folds too (C++ EH funclets, .text$x,
-                // as link.exe folds them), and so does a function's C++ EH
-                // FuncInfo (read-only data defining `$cppxdata$`, in .rdata:
-                // libucrt's $cppxdata$__acrt_getptd_head folds into an
-                // identical one), but not its .pdata entry, nor other
-                // associative data (LLVM's jump tables, no symbol but the
-                // section's, never fold).
-                let executable = c & scn::MEM_EXECUTE != 0;
-                if !read_only
-                    || bookkeeping
-                    || sec.name(object) == b".pdata"
-                    || (executable && !code)
-                {
-                    continue;
-                }
-                if !executable && !unwind && !is_labelled(s) {
-                    continue;
-                }
-                candidates.push(crate::n32(s));
-                continue;
+            // (Debug information and /GUARD's tables don't count.)
+            if let Some(Selection::Associative(parent)) = sec.comdat
+                && !is_bookkeeping(sec.name(object))
+            {
+                children.push((parent, crate::n32(s)));
             }
-            if is_candidate(r, f, s) {
+            if may_fold(r, f, object, s, &mut is_labelled) {
                 candidates.push(crate::n32(s));
             }
         }

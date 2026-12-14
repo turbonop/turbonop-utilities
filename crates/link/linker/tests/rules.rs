@@ -13953,3 +13953,31 @@ fn an_x86_load_configurations_size_follows_the_version() {
     assert_eq!(size(&["/SUBSYSTEM:CONSOLE", "/APPCONTAINER"]), 0xC0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `/FORCE` makes an image in spite of undefined symbols, but not of an
+/// undefined entry point, which ends the link as without it.
+#[test]
+fn force_makes_no_image_without_the_entry_point() {
+    let dir = scratch("force-entry");
+    let calls = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1, 4)],
+        &[Sym("main", 1), Sym("nope", 0)],
+    );
+    std::fs::write(dir.join("a.obj"), calls).unwrap();
+    for force in ["/FORCE", "/FORCE:UNRESOLVED"] {
+        let link = |entry| {
+            run_with_warnings(
+                &dir,
+                &["/NODEFAULTLIB", "/SUBSYSTEM:CONSOLE", force, entry, "a.obj"],
+            )
+        };
+        let (image, said) = link("/ENTRY:main");
+        assert!(image.is_ok(), "{force}");
+        assert!(said.contains(&4088), "{force}: {said:?}");
+        let (image, said) = link("/ENTRY:nowhere");
+        assert_eq!(image.unwrap_err(), [2001, 2019, 1120], "{force}");
+        assert!(!said.contains(&4088), "{force}: {said:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

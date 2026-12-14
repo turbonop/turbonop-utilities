@@ -3596,6 +3596,11 @@ pub fn resolve_with(
             && !g.optional
             && !(g.alias_only && !alias_targets.contains(&i))
     });
+    // (An entry point that's undefined ends the link whatever /FORCE says,
+    // as link.exe has it: no image could start.)
+    if entry.is_some_and(|entry| reported.contains(&entry)) {
+        l.config.force_unresolved = false;
+    }
     // (Each other object that refers to an unresolved symbol, in the
     // objects' order: LNK2001 about it, after the symbol's first line, as
     // link.exe's. Found in one pass, only when something is unresolved.)

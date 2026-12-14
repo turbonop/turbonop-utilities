@@ -4044,7 +4044,6 @@ pub fn import_name(import: &ImportObject<'static>) -> Option<&'static [u8]> {
     import.import_name()
 }
 
-/// Whether file `f`'s section `s` stayed (a COMDAT copy that lost didn't).
 /// The section (file, section) that .pdata section `s` of file `f` is the
 /// unwind entry of: what its first relocation (the function's start) refers to.
 fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
@@ -4071,6 +4070,8 @@ fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether file `f`'s section `s` stayed (a COMDAT copy that lost didn't; what is
+/// associated with it may still say it did).
 fn kept_section(r: &Resolved, f: usize, s: usize) -> bool {
     match &r.files[f].kind {
         FileKind::Object { kept, .. } => kept[s],

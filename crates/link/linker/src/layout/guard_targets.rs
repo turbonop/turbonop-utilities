@@ -2,7 +2,6 @@
 
 use super::addresses::align_up;
 use super::chunk::{Chunk, ChunkKind};
-use super::delay_load::X86_TAIL_MERGE_DESCRIPTOR;
 use crate::config::PAGE;
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
@@ -79,20 +78,9 @@ pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32
     if !r.config.dynamic_base() {
         return out;
     }
-    let (addr64, addr32) = match r.config.target_machine().relocation_types() {
-        turbonop_coff::relocation::Types::Arm64 => {
-            use turbonop_coff::relocation::arm64;
-            (arm64::ADDR64, arm64::ADDR32)
-        }
-        turbonop_coff::relocation::Types::I386 => {
-            (u16::MAX, turbonop_coff::relocation::i386::DIR32)
-        }
-        _ => {
-            use turbonop_coff::relocation::amd64;
-            (amd64::ADDR64, amd64::ADDR32)
-        }
-    };
-    let x86 = r.config.target_machine().is_x86();
+    let machine = r.config.target_machine();
+    let types = machine.relocation_types();
+    let (addr64, addr32) = (types.addr64(), types.addr32());
     // (By stretches of the chunks, on every core.)
     const STRETCH: usize = 1 << 14;
     // (Each chunk's places, by chunk.)
@@ -101,18 +89,14 @@ pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32
         let mut found = Vec::new();
         let end = ((k + 1) * STRETCH).min(chunks.len());
         for (c, chunk) in chunks.iter().enumerate().take(end).skip(k * STRETCH) {
-            // (x86's own code holds addresses too: an import's thunk `jmp
-            // [slot]` at 2, a delay-load thunk's `mov eax, slot` at 1, a tail
-            // merge's `push descriptor` at 4; link.exe moves them on as any
-            // piece.)
-            let own = match chunk.kind {
-                ChunkKind::Thunk(_) if x86 => Some(2),
-                ChunkKind::DelayThunk(_) if x86 => Some(1),
-                ChunkKind::TailMerge(_) if x86 => Some(crate::n32(X86_TAIL_MERGE_DESCRIPTOR)),
-                _ => None,
-            };
-            if let Some(at) = own {
-                found.push((crate::n32(c), vec![(at, 4)]));
+            // (The linker's own code too, x86's of which holds addresses:
+            // link.exe moves it on as any piece.)
+            if let Some(code) = chunk.kind.own_code(machine) {
+                let width = machine.pointer_size();
+                let places: Vec<_> = code.addresses(machine).map(|at| (at, width)).collect();
+                if !places.is_empty() {
+                    found.push((crate::n32(c), places));
+                }
                 continue;
             }
             let ChunkKind::Input(f, s) = chunk.kind else {
@@ -128,7 +112,7 @@ pub(super) fn page_crossers(r: &Resolved, chunks: &[Chunk]) -> Map<u32, Vec<(u32
             let mut places = Vec::new();
             for rel in section.relocations(object) {
                 let width = match rel.kind.get() {
-                    k if k == addr64 => 8,
+                    k if Some(k) == addr64 => 8,
                     k if k == addr32 => 4,
                     _ => continue,
                 };

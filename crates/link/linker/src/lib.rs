@@ -48,6 +48,7 @@ pub mod object;
 pub mod options;
 mod output;
 pub mod output_paths;
+mod own_code;
 mod patch;
 pub mod paths;
 mod pdb;

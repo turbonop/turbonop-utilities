@@ -10,6 +10,7 @@ use super::live::Live;
 use super::{Dll, module_file_name};
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
 use crate::object::scn;
+use crate::own_code::{OwnCode, Unwind};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -51,12 +52,9 @@ impl DelayLoaded {
 
     /// Adds import file `f`'s `__imp_load_x`.
     fn add_thunk(&mut self, r: &Resolved, f: u32, groups: &mut Groups<'_>) {
-        let machine = r.config.target_machine();
-        let align = if machine.is_arm64() { 4 } else { 1 };
-        // (x86's `mov eax, slot; jmp tail merge`: 10.)
-        let size = if machine.is_x86() { 10 } else { 12 };
+        let code = &OwnCode::of(r.config.target_machine()).delay_thunk;
         let kind = ChunkKind::DelayThunk(f);
-        let c = groups.add(b".text$mn", CODE, Chunk::new(kind, align, size));
+        let c = groups.add(b".text$mn", CODE, Chunk::of_code(kind, code));
         self.code.insert(kind, c);
     }
 
@@ -74,18 +72,9 @@ impl DelayLoaded {
             name,
             imports: Vec::new(),
         });
-        // (ARM64's: 4-aligned code, and its unwind data packed in its .pdata
-        // entry.)
-        let (code_size, code_align, entry) = if machine.is_arm64() {
-            (4 * ARM64_TAIL_MERGE.len(), 4, 8)
-        } else if machine.is_x86() {
-            (X86_TAIL_MERGE.len(), 1, 0)
-        } else {
-            (TAIL_MERGE.len(), 1, 12)
-        };
+        let own = OwnCode::of(machine);
         let kind = ChunkKind::TailMerge(d);
-        let code = Chunk::new(kind, code_align, crate::n32(code_size));
-        let c = groups.add(b".text$mn", CODE, code);
+        let c = groups.add(b".text$mn", CODE, Chunk::of_code(kind, &own.tail_merge));
         self.code.insert(kind, c);
         let size = crate::n32(name.len() + 1);
         let name = Chunk::new(ChunkKind::DelayDllName(d), NAME_ALIGN, size);
@@ -97,17 +86,16 @@ impl DelayLoaded {
         };
         let data = scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE;
         groups.add(b".bss", data, handle);
-        // (x86 has no function table: no unwind data.)
-        if !machine.is_x86() {
-            // (ARM64's tail merge has no unwind data, but link.exe still has
-            // its .xdata group, empty.)
-            let size = if machine.is_arm64() {
-                0
-            } else {
-                crate::n32(TAIL_MERGE_UNWIND.len())
-            };
+        let unwind_size = match own.unwind {
+            Unwind::None => None,
+            Unwind::Data { data, .. } => Some(crate::n32(data.len())),
+            // (link.exe still has its .xdata group, empty.)
+            Unwind::Packed(_) => Some(0),
+        };
+        if let Some(size) = unwind_size {
             let unwind = Chunk::new(ChunkKind::TailMergeUnwind(d), 4, size);
             groups.add(b".xdata", READ_ONLY_DATA, unwind);
+            let entry = machine.function_entry_size();
             let function = Chunk::new(ChunkKind::TailMergeFunction(d), 4, entry);
             groups.add(b".pdata", READ_ONLY_DATA, function);
         }
@@ -255,115 +243,6 @@ pub(super) fn add_delay_tables(
     }
     tables
 }
-
-/// A delay-loaded DLL's `__tailMerge_dll`, as link.exe writes it (x64): the
-/// argument registers saved, `__delayLoadHelper2(descriptor, rax)` called
-/// (rax: the import's slot), the registers restored, then a jump to what
-/// it returned. The descriptor's displacement is at `TAIL_MERGE_DESCRIPTOR`,
-/// the helper's at `TAIL_MERGE_HELPER` (each relative to the 4 bytes' end).
-pub const TAIL_MERGE: [u8; 0x79] = [
-    0x48, 0x89, 0x4C, 0x24, 0x08, // mov [rsp+8], rcx
-    0x48, 0x89, 0x54, 0x24, 0x10, // mov [rsp+10h], rdx
-    0x4C, 0x89, 0x44, 0x24, 0x18, // mov [rsp+18h], r8
-    0x4C, 0x89, 0x4C, 0x24, 0x20, // mov [rsp+20h], r9
-    0x48, 0x83, 0xEC, 0x68, // sub rsp, 68h
-    0x66, 0x0F, 0x7F, 0x44, 0x24, 0x20, // movdqa [rsp+20h], xmm0
-    0x66, 0x0F, 0x7F, 0x4C, 0x24, 0x30, // movdqa [rsp+30h], xmm1
-    0x66, 0x0F, 0x7F, 0x54, 0x24, 0x40, // movdqa [rsp+40h], xmm2
-    0x66, 0x0F, 0x7F, 0x5C, 0x24, 0x50, // movdqa [rsp+50h], xmm3
-    0x48, 0x8B, 0xD0, // mov rdx, rax
-    0x48, 0x8D, 0x0D, 0, 0, 0, 0, // lea rcx, [descriptor]
-    0xE8, 0, 0, 0, 0, // call __delayLoadHelper2
-    0x66, 0x0F, 0x6F, 0x44, 0x24, 0x20, // movdqa xmm0, [rsp+20h]
-    0x66, 0x0F, 0x6F, 0x4C, 0x24, 0x30, // movdqa xmm1, [rsp+30h]
-    0x66, 0x0F, 0x6F, 0x54, 0x24, 0x40, // movdqa xmm2, [rsp+40h]
-    0x66, 0x0F, 0x6F, 0x5C, 0x24, 0x50, // movdqa xmm3, [rsp+50h]
-    0x48, 0x8B, 0x4C, 0x24, 0x70, // mov rcx, [rsp+70h]
-    0x48, 0x8B, 0x54, 0x24, 0x78, // mov rdx, [rsp+78h]
-    0x4C, 0x8B, 0x84, 0x24, 0x80, 0, 0, 0, // mov r8, [rsp+80h]
-    0x4C, 0x8B, 0x8C, 0x24, 0x88, 0, 0, 0, // mov r9, [rsp+88h]
-    0x48, 0x83, 0xC4, 0x68, // add rsp, 68h
-    0xEB, 0x00, // jmp $+2
-    0xFF, 0xE0, // jmp rax
-];
-
-/// Where `TAIL_MERGE`'s descriptor displacement is.
-pub const TAIL_MERGE_DESCRIPTOR: usize = 0x36;
-
-/// Where `TAIL_MERGE`'s call displacement is.
-pub const TAIL_MERGE_HELPER: usize = 0x3B;
-
-/// How much of `TAIL_MERGE` its `.pdata` entry covers (all but `jmp rax`).
-pub const TAIL_MERGE_FUNCTION: u32 = 0x77;
-
-/// The tail merge's unwind data: a 0x18-byte prologue that allocates 0x68
-/// bytes (`sub rsp, 68h`).
-pub const TAIL_MERGE_UNWIND: [u8; 8] = [0x01, 0x18, 0x01, 0x00, 0x18, 0xC2, 0x00, 0x00];
-
-/// x86's `__tailMerge_<dll>` (link.exe's, 0x11 bytes, packed): saves
-/// `ecx` and `edx`, calls `___delayLoadHelper2@8` with the DLL's
-/// descriptor's address and the slot's (`eax`, from the import's
-/// `__imp_load_`), restores them and jumps to what the helper returned.
-pub const X86_TAIL_MERGE: [u8; 0x11] = [
-    0x51, // push ecx
-    0x52, // push edx
-    0x50, // push eax
-    0x68, 0, 0, 0, 0, // push descriptor
-    0xE8, 0, 0, 0, 0,    // call ___delayLoadHelper2@8
-    0x5A, // pop edx
-    0x59, // pop ecx
-    0xFF, 0xE0, // jmp eax
-];
-
-/// Where `X86_TAIL_MERGE`'s descriptor's address is.
-pub const X86_TAIL_MERGE_DESCRIPTOR: usize = 4;
-
-/// Where `X86_TAIL_MERGE`'s call displacement is.
-pub const X86_TAIL_MERGE_HELPER: usize = 9;
-
-/// ARM64's `__tailMerge_<dll>` (link.exe's, 0x6C bytes): saves the
-/// argument registers (x0-x8, q0-q7) in a 0xE0-byte frame, calls
-/// `__delayLoadHelper2` with the DLL's descriptor (`adrp x0`; `add x0`;
-/// `bl`, zeros here, at [`ARM64_TAIL_MERGE_DESCRIPTOR`]) and the slot
-/// (x17, from the import's `__imp_load_`), restores them, and branches to
-/// what the helper returned (`br x16`).
-pub const ARM64_TAIL_MERGE: [u32; 27] = [
-    0xA9B2_7BFD,
-    0x9100_03FD,
-    0xA901_07E0,
-    0xA902_0FE2,
-    0xA903_17E4,
-    0xA904_1FE6,
-    0xF900_2BE8,
-    0xAD03_07E0,
-    0xAD04_0FE2,
-    0xAD05_17E4,
-    0xAD06_1FE6,
-    0xAA11_03E1,
-    0x9000_0000,
-    0x9100_0000,
-    0x9400_0000,
-    0xAA00_03F0,
-    0xAD46_1FE6,
-    0xAD45_17E4,
-    0xAD44_0FE2,
-    0xAD43_07E0,
-    0xF940_2BE8,
-    0xA944_1FE6,
-    0xA943_17E4,
-    0xA942_0FE2,
-    0xA941_07E0,
-    0xA8CE_7BFD,
-    0xD61F_0200,
-];
-
-/// Where [`ARM64_TAIL_MERGE`]'s `adrp x0` (then `add x0`, `bl`) is.
-pub const ARM64_TAIL_MERGE_DESCRIPTOR: usize = 0x30;
-
-/// ARM64's tail merge's `.pdata` entry's packed unwind data (link.exe's: a
-/// 0x6C-byte function, a 0xE0-byte frame with fp and lr saved, no
-/// `.xdata`).
-pub const ARM64_TAIL_MERGE_UNWIND: u32 = 0x0760_006D;
 
 /// The order of the delay-loaded DLLs' name, address, and unload tables
 /// (`.didat$4`, `$5`, `$8`), as link.exe sorts them: the DLLs' order (their

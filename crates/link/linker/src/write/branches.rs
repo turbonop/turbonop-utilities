@@ -11,12 +11,6 @@ use turbonop_hash::Map;
 /// target's address.
 pub type BranchSite = (u32, u16, u32);
 
-/// ARM64's import thunk, before its two relocations: `adrp x16, 0`,
-/// `ldr x16, [x16]`, `br x16`.
-pub const ARM64_THUNK: [u8; 12] = [
-    0x10, 0x00, 0x00, 0x90, 0x10, 0x02, 0x40, 0xF9, 0x00, 0x02, 0x1F, 0xD6,
-];
-
 impl<'a> Image<'a> {
     /// Each input section of code with branches (`BRANCH26`, `BRANCH19`,
     /// `BRANCH14`) to places outside it: its chunk and file, and the

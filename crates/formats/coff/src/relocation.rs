@@ -121,6 +121,34 @@ impl Types {
         }
     }
 
+    /// The type of a 32-bit address: `ADDR32` (`DIR32` on x86).
+    pub const fn addr32(self) -> u16 {
+        match self {
+            Types::I386 => i386::DIR32,
+            Types::Amd64 => amd64::ADDR32,
+            Types::Arm => arm::ADDR32,
+            Types::Arm64 => arm64::ADDR32,
+        }
+    }
+
+    /// The type of a 64-bit address, `ADDR64`, on a machine with them.
+    pub const fn addr64(self) -> Option<u16> {
+        match self {
+            Types::I386 | Types::Arm => None,
+            Types::Amd64 => Some(amd64::ADDR64),
+            Types::Arm64 => Some(arm64::ADDR64),
+        }
+    }
+
+    /// The type of a pointer: [`Types::addr64`], or the 32-bit machines'
+    /// [`Types::addr32`].
+    pub const fn pointer(self) -> u16 {
+        match self.addr64() {
+            Some(addr64) => addr64,
+            None => self.addr32(),
+        }
+    }
+
     /// The type of a 32-bit offset in the target's section: `SECREL`.
     pub const fn secrel(self) -> u16 {
         match self {
@@ -298,6 +326,18 @@ mod tests {
         assert_eq!(size(Machine::ARM64X, arm64::ADDR64), 8);
         assert_eq!(size(Machine::THUMB, arm::MOV32A), 8);
         assert_eq!(size(Machine::RISCV64, 1), 4);
+    }
+
+    #[test]
+    fn addresses() {
+        let of = |machine| {
+            let types = Types::of(machine).unwrap();
+            (types.addr32(), types.addr64(), types.pointer())
+        };
+        assert_eq!(of(Machine::I386), (6, None, 6));
+        assert_eq!(of(Machine::AMD64), (2, Some(1), 1));
+        assert_eq!(of(Machine::ARMNT), (1, None, 1));
+        assert_eq!(of(Machine::ARM64), (1, Some(14), 14));
     }
 
     #[test]

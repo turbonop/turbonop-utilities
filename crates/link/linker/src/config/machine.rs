@@ -88,6 +88,12 @@ impl Machine {
         if self.is_64() { 8 } else { 4 }
     }
 
+    /// The size of a function table (`.pdata`) entry: x64's start, end, and
+    /// unwind data; ARM64's start, and the unwind data or its packed form.
+    pub fn function_entry_size(self) -> u32 {
+        if self.is_arm64() { 8 } else { 12 }
+    }
+
     /// Whether its code is ARM64's (A64 instructions; their relocations,
     /// thunks and unwind data).
     pub fn is_arm64(self) -> bool {
@@ -123,7 +129,7 @@ impl Machine {
     }
 
     /// The relocation types of its objects' relocations.
-    pub fn relocation_types(self) -> turbonop_coff::relocation::Types {
+    pub const fn relocation_types(self) -> turbonop_coff::relocation::Types {
         use turbonop_coff::relocation::Types;
         match self {
             Machine::X64 => Types::Amd64,

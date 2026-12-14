@@ -8,6 +8,7 @@ use super::live::{Live, kept_section, pdata_function};
 use super::section_names::dropped;
 use crate::icf::Folds;
 use crate::object::{Object, Selection, scn};
+use crate::own_code::OwnCode;
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -347,19 +348,10 @@ impl Inputs {
         groups: &mut Groups<'_>,
     ) {
         if live.thunks[f] {
-            // x64's `jmp [rip+x]` (6 bytes, packed, as link.exe packs them;
-            // x86's as long), ARM64's `adrp x16; ldr x16, [x16]; br x16`.
-            let (align, size) = if r.config.target_machine().is_arm64() {
-                (4, 12)
-            } else {
-                (1, 6)
-            };
+            let code = &OwnCode::of(r.config.target_machine()).thunk;
             let f = crate::n32(f);
-            let c = groups.add(
-                b".text$mn",
-                CODE,
-                Chunk::new(ChunkKind::Thunk(f), align, size),
-            );
+            let thunk = Chunk::of_code(ChunkKind::Thunk(f), code);
+            let c = groups.add(b".text$mn", CODE, thunk);
             self.thunk_chunks.insert(f, c);
         }
     }

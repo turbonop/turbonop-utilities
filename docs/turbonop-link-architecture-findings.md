@@ -338,6 +338,15 @@ linker's. `object`, `inputs`, `merge`, `global_names`, `ilk`, `repro`,
 
 ### A13. One table of facts for each machine
 
+**Done (2026-12-14).** `own_code.rs` has each machine's own code (an import's
+thunk, a delay-loaded import's, and the tail merge) as bytes and references,
+with how it unwinds. The layout takes its sizes and alignment from there, the
+writer its bytes, `/DEBUGTYPE:FIXUP` its references, and the base relocations
+and page crossers its addresses, where each had its own numbers. The
+relocation types of addresses are methods of `turbonop_coff`'s `Types`, and
+the other facts methods of `Machine`. The tests of a machine that are left are
+rules of link.exe's for that machine, each in one place.
+
 Tests for x64, x86, and ARM64 run all through `layout`, `write`, and `pdb`.
 A constant table for each machine would hold the pointer's size, the thunk
 and its size, relocation kinds, branch reach, and the CodeView CPU. New

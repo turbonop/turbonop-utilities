@@ -8339,9 +8339,15 @@ fn natvis_files_are_in_the_pdb_as_link_exes() {
             .display()
             .to_string()
     };
+    // (The second with slashes, as rustc gives them: its virtual name has
+    // backslashes.)
+    let given = |n: &str| match n {
+        "two.natvis" => full(n).replace('\\', "/"),
+        _ => full(n),
+    };
     let flags: Vec<String> = files
         .iter()
-        .map(|f| format!("/NATVIS:{}", full(f.0)))
+        .map(|f| format!("/NATVIS:{}", given(f.0)))
         .collect();
     let mut words = vec![
         "/NODEFAULTLIB",
@@ -8357,8 +8363,8 @@ fn natvis_files_are_in_the_pdb_as_link_exes() {
         .iter()
         .map(|&(n, b)| {
             (
-                full(n),
-                full(n).to_lowercase(),
+                given(n),
+                full(n).to_lowercase().replace('/', "\\"),
                 turbonop_core::crc32::update(0, b),
                 n32(b.len()),
                 b.to_vec(),

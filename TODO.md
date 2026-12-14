@@ -2314,29 +2314,12 @@ same but for the PDB's GUID, age, and name.
   turbonop-link would need link.exe's own value to choose as it does.
   The repro tools (carving objects, moving sections and symbols): on the
   ThreadRipper in `X:\cl` (`vtreal.cmd`, `carve.py`, `cyc.py`).
-- **Rust: the PDB isn't link.exe's yet** (the images identical; found
-  2026-12-09 with hexcavator's PDB diff on procupine's opt-level 0 link):
-  - `/NATVIS`: link.exe puts each file in the PDB (`/src/files/<path, in
-    lower case>` named streams, and `/src/headerblock`) and its SHA-256
-    in `* Linker *`'s checksums and source files; turbonop-link reads the
-    option and writes none of it.
-  - Modules: link.exe opens one module per (module name, object name), so
-    an import library's descriptor, null descriptor and null thunk
-    objects and the DLL's module (all `KERNEL32.dll` of kernel32.lib) are
-    one module, their records one after another (S_OBJNAME and S_COMPILE2
-    repeated); turbonop-link makes one module each (489 against 449). Not
-    Rust's alone: a C link with one import library shows it (4 `a.dll`
-    modules against 1). Merging moves records within a module's stream,
-    so the globals that point into it must follow.
-  - Types under `/OPT:REF`: link.exe keeps 24,210 TPI records (as many as
-    with `/OPT:NOREF`), turbonop-link prunes to 22,356 (IPI: 19,135
-    against 16,649): link.exe's pruning doesn't follow what /OPT:REF
-    drops. rustc passes `/OPT:REF` even at opt-level 0, with `/DEBUG`.
-- **`/OPT:REF,NOICF` followed by `/OPT:NOREF`**: procupine's opt-level 0
-  link with `/OPT:NOREF` appended was 2,839,040 bytes from link.exe and
-  2,207,744 from turbonop-link (found 2026-12-09; rustc never passes it).
-  A small C program is the same from both (2026-12-13): try the Rust link
-  again.
+- **Rust: the PDB, what's left** (measured again 2026-12-14 on procupine at
+  opt-level 0 and turbonop-link's release link; the images are identical,
+  with `/OPT:NOREF` appended too, and so are the counts of types and
+  publics): the `Import:` modules below (3 and 6 fewer), more
+  `LF_UDT_MOD_SRC_LINE` records (14 and 5,352) and a few more `S_UDT`
+  globals (3 and 38) than link.exe's.
 - **`/MAP`'s speed**: 0.94 s of turbonop-link's 1.9 s for hexcavator's
   release link (link.exe's whole link: 2.8 s with the map).
 - **Speed and working set, what's left** (2026-12-05; see
@@ -2398,12 +2381,6 @@ same but for the PDB's GUID, age, and name.
     turbonop-link writes those modules no stream. turbonop-link makes
     one `Import:` module per DLL and lists only the imports with thunks
     (Rust: 5 `Import:` modules fewer than link.exe's 136 modules).
-  - **DLLs of one name in another case.** An rlib's raw-dylib-style
-    import library (`advapi32.dll`) and the SDK's (`ADVAPI32.dll`) are
-    two import descriptors in link.exe's image, with two directory
-    entries, and two DLL modules in its PDB. turbonop-link folds them
-    case-insensitively, which is an image difference: procupine's
-    `.rdata` and `.idata` differ.
   - **The linker's pieces' characteristics.** link.exe gives what it
     makes an input section's characteristics: the debug directory's and
     the CodeView record's `0x40300040`, common data `0xC0401080`.

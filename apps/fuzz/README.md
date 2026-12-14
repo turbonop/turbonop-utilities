@@ -85,6 +85,8 @@ Without it, mutation is blind (but much faster per input).
 | `pe` | `hexcavator dump /all /nopdb`, `size` by sections, `info`, `batch` |
 | `coff`, `archive` | `dump /all`, `size` by sections, symbols, members |
 | `elf`, `macho`, `wasm` | `size` by every data source, `-disassemble` (text and JSON) |
+| `link` | turbonop-link: the object or library linked twice, plain and with debug information, a map and `/GUARD:CF` (`/FORCE`, so that undefined symbols don't end it); `/GL` objects aren't (the back end is Microsoft's) |
+| `link-options` | turbonop-link's command line, response files' words and environment, read into its configuration; nothing is linked |
 | `bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
 | `clr` | .NET assemblies and portable PDBs: every table, heap, name, signature, method body and its IL, custom attribute, resource, and PDB record; `info` |
 | `pdb` | `pdb -all`, `types`, and every `DebugInfo` query: symbols, lines, inline sites, annotations, classes, variables, layouts, values |

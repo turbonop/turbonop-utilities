@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
+mod link;
 mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
@@ -2246,6 +2247,18 @@ pub const TARGETS: &[Target] = &[
         about: ".def files (lib.exe's and llvm-lib's grammars), their import libraries read back, export files",
         seeds: is_def,
         run: models::moduledef,
+    },
+    Target {
+        name: "link",
+        about: "turbonop-link: a COFF object or library linked, with and without its debug information and /GUARD's tables",
+        seeds: is_coff_or_archive,
+        run: link::link,
+    },
+    Target {
+        name: "link-options",
+        about: "turbonop-link's command line and objects' directives: read, not linked",
+        seeds: is_text,
+        run: link::options,
     },
     Target {
         name: "xz",

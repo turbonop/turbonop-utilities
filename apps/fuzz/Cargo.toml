@@ -51,6 +51,7 @@ turbonop-etl.workspace = true
 turbonop-etw.workspace = true
 turbonop-trace.workspace = true
 turbonop-trace-analysis.workspace = true
+turbonop-linker.workspace = true
 turbonop-linkerlog.workspace = true
 turbonop-linkmap.workspace = true
 turbonop-macho-image.workspace = true

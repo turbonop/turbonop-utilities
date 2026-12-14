@@ -126,14 +126,15 @@ class Workload:
         if given.get("library"):
             self.words.append(f"/IMPLIB:{image}.lib")
 
-    def link(self):
-        """One link: its measures."""
+    def link(self, helpers=False):
+        """One link: its measures (`helpers`: as `measure.run` has it)."""
         if self.edit:
             versions = self.edit["versions"]
             shutil.copyfile(versions[self.turn % len(versions)], self.object)
             os.utime(self.object)
             self.turn += 1
-        code, measures = measure.run(self.words, self.directory, self.environment, self.log)
+        code, measures = measure.run(
+            self.words, self.directory, self.environment, self.log, helpers=helpers)
         if code != 0:
             with open(self.log, encoding="utf-8", errors="replace") as f:
                 said = f.read(2000)
@@ -192,7 +193,7 @@ def like(given, reference, after, work, environment):
         home = empty(os.path.join(work, "like"))
         # (link.exe's own files are beside it.)
         linker = exe if exe == reference else place_linker(exe, home)
-        Workload(given, linker, home, environment).link()
+        Workload(given, linker, home, environment).link(helpers=exe == reference)
         with open(os.path.join(home, "out", given["image"]), "rb") as f:
             images.append(without_age(f.read()))
     a, b = images

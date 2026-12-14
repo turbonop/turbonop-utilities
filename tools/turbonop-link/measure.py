@@ -74,14 +74,17 @@ def query(job, kind, into):
     return into
 
 
-def run(words, directory, environment, log, timeout=3600):
+def run(words, directory, environment, log, timeout=3600, helpers=False):
     """Runs `words` in `directory`, its output to the file `log`. Returns its
     exit code and measures: `wall`, `user`, `kernel`, `cpu` (seconds) and
     `commit` (MiB).
 
     The linker's command ends before its worker process has given back its
     memory. The wall time is the command's; the CPU time is all of it, so
-    this returns once nothing is left running."""
+    this returns once nothing is left running. With `helpers`, what the
+    command leaves running is ended instead, and the measures are its own:
+    link.exe at times starts a program (vctip.exe) that outlives it by
+    minutes."""
     job = KERNEL32.CreateJobObjectW(None, None)
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -100,7 +103,8 @@ def run(words, directory, environment, log, timeout=3600):
             code = process.wait(timeout)
             wall = time.perf_counter() - start
         deadline = time.monotonic() + 120
-        while query(job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, Accounting()).ActiveProcesses:
+        while not helpers and query(
+                job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, Accounting()).ActiveProcesses:
             if time.monotonic() > deadline:
                 raise RuntimeError("the linker left a process running for two minutes")
             time.sleep(0.005)

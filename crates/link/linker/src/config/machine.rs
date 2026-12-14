@@ -63,6 +63,11 @@ impl Machine {
         self != Machine::X86
     }
 
+    /// A pointer's size in its images.
+    pub fn pointer_size(self) -> u32 {
+        if self.is_64() { 8 } else { 4 }
+    }
+
     /// Whether its code is ARM64's (A64 instructions; their relocations,
     /// thunks and unwind data).
     pub fn is_arm64(self) -> bool {

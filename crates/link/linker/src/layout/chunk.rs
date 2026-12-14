@@ -105,3 +105,16 @@ pub struct Chunk {
     /// Its address (relative to the image base), once laid out.
     pub rva: u32,
 }
+
+impl Chunk {
+    /// A chunk with contents, not placed yet.
+    pub fn new(kind: ChunkKind, align: u32, size: u32) -> Chunk {
+        Chunk {
+            kind,
+            align,
+            size,
+            uninitialized: false,
+            rva: 0,
+        }
+    }
+}

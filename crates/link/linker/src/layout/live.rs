@@ -1,7 +1,7 @@
 //! What stays in the image: what the roots refer to, and what that does.
 
-use super::Partial;
 use super::chunk::{Chunk, ChunkKind};
+use super::groups::Group;
 use super::section_names::{dropped, guard_tables_left_in, is_guard_table};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
@@ -362,7 +362,7 @@ pub(super) fn mark(
 }
 
 /// Leaves in `guard`'s function table those in sections the image can
-/// execute: `executed` says whether a partial section's output section is
+/// execute: `executed` says whether a group's output section is
 /// (its attributes the inputs', a merge's or `/SECTION`'s).
 ///
 /// On every core: a large program has many targets, each in an object's
@@ -372,15 +372,15 @@ pub(super) fn keep_executed(
     r: &Resolved,
     guard: &mut crate::guard::Tables,
     chunks: &[Chunk],
-    partials: &[Partial],
-    executed: &dyn Fn(&Partial) -> bool,
+    groups: &[Group],
+    executed: &dyn Fn(&Group) -> bool,
 ) {
     let x86 = r.config.target_machine().is_x86();
     let functions = &guard.functions;
-    let not: turbonop_hash::Set<(&[u8], u32)> = partials
+    let not: turbonop_hash::Set<(&[u8], u32)> = groups
         .iter()
-        .filter(|p| !executed(p))
-        .map(|p| (p.0.1.as_slice(), p.0.2))
+        .filter(|g| !executed(g))
+        .map(|g| (g.name.as_slice(), g.characteristics))
         .collect();
     // (What the linker makes that a table lists, its thunks, is in .text.)
     const CODE: u32 = scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ;

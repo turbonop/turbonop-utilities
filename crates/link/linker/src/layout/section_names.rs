@@ -4,16 +4,20 @@
 use crate::config::{Config, SectionAlign};
 use crate::object::scn;
 
+/// An input section's name without its `$` suffix.
+pub(super) fn base_name(name: &[u8]) -> &[u8] {
+    match name.iter().position(|&b| b == b'$') {
+        Some(p) => &name[..p],
+        None => name,
+    }
+}
+
 /// The output section an input section's name goes to: the name without
 /// its `$` suffix, through the `/MERGE`s (and the defaults
 /// `link.exe` has: `.idata`, `.didat`, `.edata`, `.xdata`, `.00cfg` to
 /// `.rdata`; `.bss` to `.data`).
 pub(super) fn output_name(name: &[u8], merges: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
-    let base = match name.iter().position(|&b| b == b'$') {
-        Some(p) => &name[..p],
-        None => name,
-    };
-    let mut out = base.to_vec();
+    let mut out = base_name(name).to_vec();
     // Merges chain (a=b, b=c); a cycle stops after as many steps as
     // there are merges.
     for _ in 0..=merges.len() {

@@ -3240,6 +3240,11 @@ pub fn resolve_with(
     times.push(("  inputs (objects read, added)", lap.elapsed()));
     times.push(("    of which: objects read", objects_read));
     lap = std::time::Instant::now();
+    if let Some(refused) = crate::hot_patch::refused(&l.config) {
+        errors.append(&mut l.errors);
+        errors.push(refused);
+        return None;
+    }
     // The entry point and the /INCLUDEs are wanted before the libraries
     // are searched.
     let entry_name = match entry_point(&mut l) {

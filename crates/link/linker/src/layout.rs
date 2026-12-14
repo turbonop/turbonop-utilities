@@ -2539,11 +2539,7 @@ pub fn layout(
         header_room: 0,
         tail_room: 0,
         pins: None,
-        function_pad: config.function_pad_min.map_or(0, |n| match n {
-            0 if optional == 240 => 6,
-            0 => 5,
-            n => n,
-        }),
+        function_pad: crate::hot_patch::padding(config),
         image_size: 0,
         file_size: 0,
         section_align,

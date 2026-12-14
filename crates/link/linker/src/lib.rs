@@ -20,6 +20,7 @@ pub mod exports;
 pub mod fixed_tie_sort;
 pub mod global_names;
 pub mod guard;
+mod hot_patch;
 pub mod icf;
 pub mod ilk;
 pub mod implib;

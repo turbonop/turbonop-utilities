@@ -4433,7 +4433,7 @@ odd 0x180001000
 /// of type 20 (`EX_DLLCHARACTERISTICS`), last, its 4 bytes after the other
 /// debug data: `/CETCOMPAT` 1, `/CETCOMPATSTRICT` 2,
 /// `/CETIPVALIDATIONRELAXED` 4, `/CETDYNAMICAPISINPROC` 8 (`:NO` clears
-/// one); no entry when none is set.
+/// one); no entry when none is set. `/HOTPATCHCOMPATIBLE`'s is 0x80.
 #[test]
 fn cet_options_are_extended_dll_characteristics() {
     let dir = scratch("cet");
@@ -4474,6 +4474,22 @@ fn cet_options_are_extended_dll_characteristics() {
         [(13, 0), (16, 0), (20, 2)]
     );
     assert_eq!(entries(&["/CETDYNAMICAPISINPROC:NO"]), [(13, 0), (16, 0)]);
+    assert_eq!(
+        entries(&["/CETCOMPAT", "/HOTPATCHCOMPATIBLE", "/FUNCTIONPADMIN"]),
+        [(13, 0), (16, 0), (20, 0x81)]
+    );
+    // (Without room for a patch: refused, before what is unresolved is
+    // said; an object's directive asks for it, too.)
+    let directive = with_directives("g", " /hotpatchcompatible");
+    std::fs::write(dir.join("two.obj"), directive).unwrap();
+    for more in [&["/HOTPATCHCOMPATIBLE", "/INCLUDE:nope"][..], &["two.obj"]] {
+        let base = ["/NODEFAULTLIB", "/DLL", "/NOENTRY", "one.obj"];
+        let words = [&base[..], more].concat();
+        let words: Vec<String> = words.into_iter().map(str::to_owned).collect();
+        let outcome = link_outcome(&dir, &words);
+        let codes: Vec<u32> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!((codes, outcome.written), (vec![1367], false));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

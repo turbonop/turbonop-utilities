@@ -331,6 +331,7 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     let path = match (beside, output_path(&config)) {
         (Some(beside), Some(path)) => {
             if path.file_stem() != beside.file_stem() {
+                config.implib_inferred = config.implib.is_none();
                 for (file, extension) in [
                     (&mut config.implib, "lib"),
                     (&mut config.pdb, "pdb"),
@@ -485,6 +486,11 @@ fn link_reporting_all(mut config: Config) -> Outcome {
     let merges = crate::merge::plan(&resolved);
     out.diagnostics.extend(merges.diagnostics.iter().cloned());
     if merges.fatal {
+        return out;
+    }
+    // (A library's member may ask for it, read since it was first checked.)
+    if let Some(e) = crate::hot_patch::refused(&resolved.config) {
+        out.diagnostics.push(e);
         return out;
     }
     // The image's base, as link.exe checks it.

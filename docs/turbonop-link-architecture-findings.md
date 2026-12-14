@@ -119,6 +119,16 @@ leftover `let _ =`.
 
 ### A4. State each rule once
 
+**Done (2026-12-14), but for the rules of relinks, with A9:** following an alias
+(`Resolved::definition`; each loop took a chain of more than 64 for an undefined
+symbol), what may fold (`icf::may_fold`), the order of modules
+(`Resolved::walk`), the branches out of a section, a COFF group's start
+(`Layout::group_start`), the COFF objects the linker writes (`coff_records`), and
+with A6 and A7 the machine's CodeView number, function symbols, and the PE
+header. Left apart on purpose: relocating a section whole and as patches (hot, and
+different in kind; the second falls back on the first), and the map's empty
+groups, which link.exe places otherwise than its PDB does.
+
 The largest gain in correctness. Marked * are those that had drifted apart
 and caused a bug. The bug is fixed, but the repetition remains. Marked † are
 those that disagree today, where I haven't shown that it matters.

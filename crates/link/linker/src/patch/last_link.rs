@@ -3,7 +3,7 @@
 use super::Declined;
 use super::objects::key_of;
 use crate::config::Config;
-use crate::identity::Id;
+use crate::identity::{ContentHash, ObjectKey};
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{Offsets, References, State, SymbolTable, stamp_of};
 use std::path::Path;
@@ -92,21 +92,21 @@ impl<'a> LastLink<'a> {
     }
 
     /// Which of the sections of the object `key` the link kept.
-    pub fn kept(&self, key: Id) -> Option<&[u8]> {
+    pub fn kept(&self, key: ObjectKey) -> Option<&[u8]> {
         let kept = &self.state.kept;
         let i = kept.binary_search_by_key(&key, |k| k.0).ok()?;
         Some(&kept[i].1)
     }
 
     /// The object `key`'s contents' hash.
-    pub fn contents(&self, key: Id) -> Option<Id> {
+    pub fn contents(&self, key: ObjectKey) -> Option<ContentHash> {
         let objects = &self.state.objects;
         let i = objects.binary_search_by_key(&key, |o| o.0).ok()?;
         Some(objects[i].1)
     }
 
     /// The object `key`'s shape (see [`crate::incremental::shape`]).
-    pub fn shape(&self, key: Id) -> Option<Id> {
+    pub fn shape(&self, key: ObjectKey) -> Option<ContentHash> {
         let shapes = &self.state.shapes;
         let i = shapes.binary_search_by_key(&key, |s| s.0).ok()?;
         Some(shapes[i].1)
@@ -114,7 +114,7 @@ impl<'a> LastLink<'a> {
 
     /// The path of the command line's object `key`, if it's one of the last
     /// link's.
-    pub fn path_of(&self, key: Id) -> Option<&str> {
+    pub fn path_of(&self, key: ObjectKey) -> Option<&str> {
         let mut paths = self.state.inputs.iter().map(|x| &x.0[..]);
         paths.find(|path| key_of(path) == key)
     }

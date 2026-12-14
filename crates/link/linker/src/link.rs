@@ -302,9 +302,9 @@ fn link_reporting_all(
 }
 
 /// The identity of a link begun at `started`, for its side files.
-fn link_id(started: std::time::SystemTime) -> crate::identity::Id {
+fn link_id(started: std::time::SystemTime) -> crate::identity::LinkId {
     let since = started.duration_since(std::time::UNIX_EPOCH);
-    crate::identity::stable_id(&[
+    crate::identity::LinkId::of(&[
         &since.map_or(0, |d| d.as_nanos()).to_le_bytes(),
         &std::process::id().to_le_bytes(),
     ])

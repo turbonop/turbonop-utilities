@@ -3,7 +3,7 @@
 
 use super::{ObjectTypes, TypeRequest};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::identity::Id;
+use crate::identity::ContentHash;
 use crate::ilk::kind;
 use crate::incremental::PdbKey;
 use crate::pdb::modules::compiled_as;
@@ -24,7 +24,7 @@ type Records = Arc<[&'static [u8]]>;
 /// An object's use of a header, for the next link: the object's place among
 /// the sources, what the header is kept by, and how many of the object's
 /// first records are the header's.
-pub type HeaderUse = (usize, Id, usize);
+pub type HeaderUse = (usize, ContentHash, usize);
 
 /// Records' hashes and flags.
 type Hashes = Vec<(u128, u8)>;
@@ -160,12 +160,12 @@ pub(super) struct Headers {
     /// hash the records again.
     hashes: Map<u32, Hashes>,
     /// What each one is kept by from one link to the next.
-    ids: Map<u32, Id>,
+    ids: Map<u32, ContentHash>,
     /// The merge's hash.
     hashing: merge::TypeHash,
     /// Each one's records' indices as the last link gave them, in the PDB
     /// this link updates in place: not looked up again.
-    indices: Map<Id, Vec<MergedIndex>>,
+    indices: Map<ContentHash, Vec<MergedIndex>>,
     /// Else each one's records once, a source of their own right before
     /// their first user's: its users' first records theirs, not binned
     /// again.
@@ -204,12 +204,12 @@ impl Headers {
         // (By their records' hash, in the incremental layout: tens of
         // megabytes each, hashed on every core. Without an `.ilk`, which
         // nothing then reads, by their keys.)
-        let ids: Vec<(u32, Id)> = named
+        let ids: Vec<(u32, ContentHash)> = named
             .records
             .iter()
             .map(|(&key, records)| match request.ilk {
-                Some(_) => (key, crate::incremental::stable_id_parallel(records)),
-                None => (key, Id::from(key)),
+                Some(_) => (key, crate::incremental::hash_parallel(records)),
+                None => (key, ContentHash::numbered(key)),
             })
             .collect();
         let hashes = hashes_of(request, &named, &ids, hashing, warnings);
@@ -391,7 +391,7 @@ impl Headers {
 
     /// What the next link wants of the headers: their uses, and the indices
     /// the last link gave.
-    pub fn into_kept(self) -> (Vec<HeaderUse>, Map<Id, Vec<MergedIndex>>) {
+    pub fn into_kept(self) -> (Vec<HeaderUse>, Map<ContentHash, Vec<MergedIndex>>) {
         let users = self
             .users
             .iter()
@@ -407,7 +407,7 @@ impl Headers {
 fn hashes_of(
     request: &TypeRequest<'_>,
     named: &Named,
-    ids: &[(u32, Id)],
+    ids: &[(u32, ContentHash)],
     hashing: merge::TypeHash,
     warnings: &mut Vec<Diagnostic>,
 ) -> Map<u32, Hashes> {
@@ -439,7 +439,7 @@ fn hashes_of(
     if let Some(side) = &side
         && made.iter().flatten().any(|m| m.1)
     {
-        let entries: Vec<(Id, &[(u128, u8)])> = ids
+        let entries: Vec<(ContentHash, &[(u128, u8)])> = ids
             .iter()
             .zip(&made)
             .filter_map(|(&(_, id), m)| Some((id, m.as_ref()?.0.as_slice())))

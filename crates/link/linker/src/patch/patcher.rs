@@ -2,7 +2,7 @@
 //! this patch moves, adds, and removes.
 
 use crate::address::Rva;
-use crate::identity::Id;
+use crate::identity::{ContributionId, NameHash};
 use crate::incremental::{Place, SectionState, State, SymbolTable};
 use crate::index::{List, SectionId, SymbolId};
 use crate::layout::Target;
@@ -23,7 +23,7 @@ pub struct Patcher<'a> {
     last_starts: Vec<Rva>,
     /// What this patch moved: each moved contribution's new place, by its
     /// identity; each external symbol it defines' new address, by name.
-    pub moved: turbonop_hash::Map<Id, Place>,
+    pub moved: turbonop_hash::Map<ContributionId, Place>,
     pub moved_symbols: turbonop_hash::Map<Vec<u8>, Rva>,
     /// The sections that grew into their tails.
     pub grown: Vec<Grown>,
@@ -32,8 +32,8 @@ pub struct Patcher<'a> {
     pub added_symbols: turbonop_hash::Map<Vec<u8>, u32>,
     /// The sections removed (each one's identity and place), and the names
     /// they defined (each one's identity).
-    pub removed: Vec<(Id, Place)>,
-    pub removed_names: turbonop_hash::Set<Id>,
+    pub removed: Vec<(ContributionId, Place)>,
+    pub removed_names: turbonop_hash::Set<NameHash>,
     /// The DLLs' import lookup and address tables a patch adds entries to:
     /// each one's RVA, and how many entries it had and has now.
     pub import_tables: Vec<GrownTable>,

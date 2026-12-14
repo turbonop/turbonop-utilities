@@ -85,7 +85,7 @@ pub fn publics_moved(
     headers: &[u8],
     moved: &turbonop_hash::Map<Vec<u8>, Rva>,
     added: &turbonop_hash::Map<Vec<u8>, u32>,
-    removed: &turbonop_hash::Set<crate::identity::Id>,
+    removed: &turbonop_hash::Set<crate::identity::NameHash>,
 ) -> Result<Vec<Public>, String> {
     use turbonop_codeview::symbols::Symbol;
     let publics = last.publics().map_err(|e| e.to_string())?;
@@ -138,7 +138,7 @@ pub fn publics_moved(
         else {
             return Err("a public of the last PDB not read".to_owned());
         };
-        if !removed.is_empty() && removed.contains(&crate::identity::stable_id(&[name])) {
+        if !removed.is_empty() && removed.contains(&crate::identity::NameHash::of(&[name])) {
             continue;
         }
         let (segment, offset) = match moved.get(name) {
@@ -226,12 +226,10 @@ pub fn update_gsi(
             use crate::incremental::public_id;
             let mut hash = st.publics;
             for (was, now) in &c.moved {
-                hash = hash
-                    .wrapping_sub(public_id(was))
-                    .wrapping_add(public_id(now));
+                hash = hash.without(public_id(was)).with(public_id(now));
             }
             for p in added {
-                hash = hash.wrapping_add(public_id(p));
+                hash = hash.with(public_id(p));
             }
             let r = c.reused;
             st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
@@ -314,7 +312,7 @@ pub fn update_gsi(
             let at = base + crate::n32(tail.len());
             let len = crate::n32(rec.len());
             if gsi::deduplicated(rec) {
-                let h = crate::identity::stable_id(&[rec]);
+                let h = crate::identity::ContentHash::of(&[rec]);
                 if let Some(e) = st.shared.get_mut(&h) {
                     e.count += 1;
                 } else {

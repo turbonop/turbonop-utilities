@@ -55,7 +55,7 @@ pub fn parse(args: &[Arg], diags: &mut Vec<OptionProblem>) -> Config {
     }
     // (Its options' words, as the command line has them: its inputs apart,
     // in `inputs`.)
-    c.command = crate::identity::stable_id(&[args
+    c.command = crate::identity::ContentHash::of(&[args
         .iter()
         .filter(|a| !matches!(a, Arg::Input(_)))
         .map(|a| format!("{a:?}\n"))

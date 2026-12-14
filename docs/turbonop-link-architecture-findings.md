@@ -180,8 +180,13 @@ request, each measured:
    winner's number (**done 2026-12-14**: `SourceIndex`, `MergedIndex`, and
    `WinnerId`, in the PDB writer's `merge/index.rs`). This was the easiest
    place to mix two up;
-5. PDB streams, modules, and blocks;
-6. the relink's `Id`, one `u128` with six meanings.
+5. PDB streams, modules, and blocks (**done 2026-12-14**: modules only, as
+   `ModuleId`, in the PDB writer's `dbi.rs`. Streams and blocks stay numbers:
+   only the container's four files in `msf/` have them, each of whose
+   functions takes one or the other);
+6. the relink's `Id`, one `u128` with six meanings (**done 2026-12-14**:
+   `ContributionId`, `ObjectKey`, `MemberId`, `LinkId`, `NameHash`, and
+   `ContentHash`, in `identity.rs`).
 
 "None" (`u32::MAX`, sometimes 0, once `u32::MAX - 1`) becomes part of the
 type, still in four bytes. The sizes of `Global`, `Symbol`, and `Chunk` are

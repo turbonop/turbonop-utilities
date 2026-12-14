@@ -124,6 +124,9 @@ pub struct Chunk {
     pub rva: Rva,
 }
 
+// (A debug build of clang has millions.)
+const _: () = assert!(size_of::<Chunk>() == 28);
+
 impl Chunk {
     /// A chunk with contents, not placed yet.
     pub fn new(kind: ChunkKind, align: u32, size: u32) -> Chunk {

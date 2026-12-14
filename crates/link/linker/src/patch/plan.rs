@@ -11,7 +11,7 @@ use super::patcher::{Patcher, span_to_next};
 use super::place::Placing;
 use super::{Declined, Laps, Write};
 use crate::address::Rva;
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContributionId, NameHash};
 use crate::incremental::{Place, SectionState, is_initializer_piece, section_identities};
 use crate::index::{List, SectionId, SymbolId};
 use crate::layout::Target;
@@ -28,7 +28,7 @@ pub(super) struct Plan<'a> {
     /// is moved after it (see [`super::image::ImageWriter::move_pe_header`]).
     pub rich_padding: Option<u32>,
     /// See [`Placing`].
-    pub rooms_taken: Vec<(Id, Place)>,
+    pub rooms_taken: Vec<(ContributionId, Place)>,
     pub aliases: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -289,10 +289,10 @@ fn dependents<'a>(
     // tables are the link's own, and no section refers to it.)
     let terminator = |name: &[u8]| name.starts_with(b"\x7f") && name.ends_with(b"_NULL_THUNK_DATA");
     let moved = patcher.moved_symbols.keys();
-    let directly: Vec<Id> = moved
+    let directly: Vec<NameHash> = moved
         .filter(|name| !patcher.added_symbols.contains_key(*name) && !terminator(name))
         .filter(|name| last.symbols.place(name).is_some_and(|x| x.stub.is_none()))
-        .map(|name| stable_id(&[name]))
+        .map(|name| NameHash::of(&[name]))
         .collect();
     if directly.is_empty() {
         return Ok(Vec::new());
@@ -358,7 +358,7 @@ fn add_imports(references: &mut crate::incremental::References, found: &Found) {
             import.thunk.as_deref(),
         ];
         for name in names.into_iter().flatten() {
-            let id = stable_id(&[name]);
+            let id = NameHash::of(&[name]);
             if let Err(at) = references.members.binary_search(&id) {
                 references.members.insert(at, id);
             }

@@ -3,7 +3,7 @@
 use super::counts::rich_header;
 use super::{Declined, Failed, Write};
 use crate::address::Rva;
-use crate::identity::{Id, stable_id};
+use crate::identity::NameHash;
 use crate::ilk::Ilk;
 use crate::image_headers::{ImageHeaders, PE_OFFSET_AT, u16_at, u32_at, u64_at};
 use crate::incremental::{SectionState, State};
@@ -337,13 +337,13 @@ impl<'a> Imports<'a> {
     }
 
     /// The ids of the names in the lookup table at `rva`, sorted.
-    fn names(&self, rva: Rva) -> Option<Vec<Id>> {
+    fn names(&self, rva: Rva) -> Option<Vec<NameHash>> {
         let mut names = Vec::new();
         for entry in self.entries(rva)?.into_iter().flatten() {
             // (After the hint.)
             let name = self.string(entry.checked_add(2)?)?;
-            names.push(stable_id(&[name]));
-            names.push(stable_id(&[&[&b"__imp_"[..], name].concat()]));
+            names.push(NameHash::of(&[name]));
+            names.push(NameHash::of(&[&[&b"__imp_"[..], name].concat()]));
         }
         names.sort_unstable();
         Some(names)
@@ -353,7 +353,7 @@ impl<'a> Imports<'a> {
 /// The image's (`image`'s, `last` its state) imported DLLs (the import
 /// directory's, then the delay-load one's), each its imports' names' ids
 /// (`__imp_X` and `X`, of those imported by name), sorted.
-pub(super) fn import_dlls(image: &Path, last: &State) -> Result<Vec<Vec<Id>>, Declined> {
+pub(super) fn import_dlls(image: &Path, last: &State) -> Result<Vec<Vec<NameHash>>, Declined> {
     let imports = Imports::open(image, last)?;
     let read = || {
         let descriptors = [imports.regular()?, imports.delayed()?].concat();

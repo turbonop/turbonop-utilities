@@ -6,7 +6,7 @@ use super::places::{PLACE_BYTES, Place, Places};
 use super::region::Reader;
 use super::stamps::Stamp;
 use crate::address::Rva;
-use crate::identity::Id;
+use crate::identity::{ContentHash, LinkId, ObjectKey};
 use crate::ilk::Side;
 use turbonop_hash::Map;
 
@@ -49,29 +49,29 @@ pub struct State {
     pub stub_room: u32,
     /// Each object's types (its `.debug$T`'s contents), by the object's
     /// name: a hash, sorted by name's (what an in-place PDB could keep).
-    pub types: Vec<(Id, Id)>,
+    pub types: Vec<(ObjectKey, ContentHash)>,
     /// Each object's contents (its sections' bytes and relocations, and
     /// which of them the link kept), by the object's name: a hash, sorted
     /// by name's (an object the same as the last link's, its contributions
     /// in place, has the same module stream).
-    pub objects: Vec<(Id, Id)>,
+    pub objects: Vec<(ObjectKey, ContentHash)>,
     /// Each object's file's stamp, when it could be trusted, and its
     /// sections' and relocations' hash (its contents' but for which
     /// sections the link kept), by the object's name, sorted: an object
     /// whose file has the same stamp isn't read for its hash again.
     pub stamps: Vec<ObjectStamp>,
     /// Each object's shape (see [`shape`](super::objects::shape)), by the object's key, sorted.
-    pub shapes: Vec<(Id, Id)>,
+    pub shapes: Vec<(ObjectKey, ContentHash)>,
     /// The link's identity: the side files it wrote beside the state (the
     /// symbol table) carry it too.
-    pub link: Id,
+    pub link: LinkId,
     /// The command line's options' hash (see `Config::command`), and its
     /// inputs, in order (`Config::inputs`).
-    pub command: Id,
+    pub command: ContentHash,
     pub command_inputs: Vec<String>,
     /// The `/ORDER` file's contents' hash (see `Config::order_contents`):
     /// with another, the contributions' places aren't kept.
-    pub order: Id,
+    pub order: ContentHash,
     /// The objects on the command line (not libraries' members), and the
     /// other files the link read (libraries, resource files: if one changes,
     /// a relink can't be a patch): each one's path and its file's stamp, if
@@ -85,10 +85,10 @@ pub struct State {
     pub layouts: Vec<LibraryLayout>,
     /// Each object's sections the link kept (a COMDAT that lost to another
     /// copy wasn't), by its key, sorted: a byte each.
-    pub kept: Vec<(Id, Vec<u8>)>,
+    pub kept: Vec<(ObjectKey, Vec<u8>)>,
     /// The keys whose kept bits the overlay holds (changed by patches since
     /// the state was written whole), sorted.
-    pub kept_overlay: Vec<Id>,
+    pub kept_overlay: Vec<ObjectKey>,
     /// The precompiled headers' objects: each one's signature and path
     /// (a library member's `library(member)`, as its file is named).
     pub pch: Vec<PchObject>,
@@ -100,15 +100,15 @@ pub struct State {
 /// The objects' contents' hashes and their files' stamps (see
 /// [`object_contents`](super::this_link::object_contents)).
 pub type Contents = (
-    Vec<(Id, Id)>,
+    Vec<(ObjectKey, ContentHash)>,
     Vec<ObjectStamp>,
-    Vec<(Id, Id)>,
-    Vec<(Id, Vec<u8>)>,
+    Vec<(ObjectKey, ContentHash)>,
+    Vec<(ObjectKey, Vec<u8>)>,
 );
 
 /// An object's name's hash, its file's stamp, its sections' hash (see
 /// [`State::stamps`]).
-pub type ObjectStamp = (Id, Stamp, Id, Id);
+pub type ObjectStamp = (ObjectKey, Stamp, ContentHash, ContentHash);
 
 impl State {
     pub(super) fn with_contents(mut self, (objects, stamps, shapes, kept): Contents) -> State {
@@ -379,7 +379,7 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     };
     let at = |r: &Reader<'_>| data.len() - r.data.len();
     let mut s = State {
-        link: r.u128()?,
+        link: r.identity()?,
         ..State::default()
     };
     for _ in 0..r.u32()? {
@@ -414,31 +414,31 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
     let n = r.u32()?;
     o.types = at(&r);
     for _ in 0..n {
-        s.types.push((r.u128()?, r.u128()?));
+        s.types.push((r.identity()?, r.identity()?));
     }
     let n = r.u32()?;
     o.objects = at(&r);
     for _ in 0..n {
-        s.objects.push((r.u128()?, r.u128()?));
+        s.objects.push((r.identity()?, r.identity()?));
     }
     let n = r.u32()?;
     o.stamps = at(&r);
     for _ in 0..n {
-        let name = r.u128()?;
+        let name = r.identity()?;
         let stamp = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
-        s.stamps.push((name, stamp, r.u128()?, r.u128()?));
+        s.stamps.push((name, stamp, r.identity()?, r.identity()?));
     }
     let n = r.u32()?;
     o.shapes = at(&r);
     for _ in 0..n {
-        s.shapes.push((r.u128()?, r.u128()?));
+        s.shapes.push((r.identity()?, r.identity()?));
     }
-    s.command = r.u128()?;
+    s.command = r.identity()?;
     for _ in 0..r.u32()? {
         s.command_inputs
             .push(String::from_utf8(r.bytes()?.to_vec()).ok()?);
     }
-    s.order = r.u128()?;
+    s.order = r.identity()?;
     let stamped = |r: &mut Reader<'_>| -> Option<Option<Stamp>> {
         let (&flag, rest) = r.data.split_first()?;
         r.data = rest;
@@ -457,12 +457,12 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         }
     }
     for _ in 0..r.u32()? {
-        let order = r.u128()?;
+        let order = r.identity()?;
         let names = (0..r.u32()?)
-            .map(|_| Some((r.u128()?, r.u128()?)))
+            .map(|_| Some((r.identity()?, r.identity()?)))
             .collect::<Option<_>>()?;
         let found_by = (0..r.u32()?)
-            .map(|_| Some((r.u128()?, r.u128()?)))
+            .map(|_| Some((r.identity()?, r.identity()?)))
             .collect::<Option<_>>()?;
         s.layouts.push(LibraryLayout {
             order,
@@ -471,7 +471,7 @@ fn load_state(side: &Side, stubs: bool) -> Option<(State, Offsets)> {
         });
     }
     for _ in 0..r.u32()? {
-        let key = r.u128()?;
+        let key = r.identity()?;
         s.kept.push((key, r.bytes()?.to_vec()));
     }
     for _ in 0..r.u32()? {
@@ -528,7 +528,7 @@ pub fn encode_overlay(s: &State) -> Vec<u8> {
     for id in &gone {
         out.extend_from_slice(&id.to_le_bytes());
     }
-    let kept: Vec<&(Id, Vec<u8>)> = s
+    let kept: Vec<&(ObjectKey, Vec<u8>)> = s
         .kept_overlay
         .iter()
         .filter_map(|k| {
@@ -553,13 +553,13 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
     let mut r = Reader {
         data: data.strip_prefix(OVERLAY_MAGIC)?,
     };
-    if r.u128()? != s.link || r.u32()? as usize != s.places.base_len() {
+    if r.identity::<LinkId>()? != s.link || r.u32()? as usize != s.places.base_len() {
         return None;
     }
     let n = r.count(28)?;
     let mut extra = Vec::with_capacity(n);
     for _ in 0..n {
-        let id = r.u128()?;
+        let id = r.identity()?;
         extra.push((
             id,
             Place {
@@ -572,13 +572,13 @@ fn apply_overlay(s: &mut State, data: &[u8]) -> Option<()> {
     let n = r.count(16)?;
     let mut gone = Vec::with_capacity(n);
     for _ in 0..n {
-        gone.push(r.u128()?);
+        gone.push(r.identity()?);
     }
     s.places.apply_overlay(extra, &gone)?;
     let n = r.count(20)?;
     let mut keys = Vec::with_capacity(n);
     for _ in 0..n {
-        let key = r.u128()?;
+        let key = r.identity()?;
         let bits = r.bytes()?.to_vec();
         let i = s.kept.binary_search_by_key(&key, |e| e.0).ok()?;
         s.kept[i].1 = bits;
@@ -694,7 +694,7 @@ pub fn update_records(
 mod tests {
     use super::super::tests::side_dir;
     use super::*;
-    use crate::identity::stable_id;
+    use crate::identity::numbered::{contribution, hash, key, member, name};
 
     #[test]
     fn a_state_reads_back_as_written() {
@@ -711,7 +711,12 @@ mod tests {
             ..State::default()
         };
         s.places = Places::new(vec![(
-            stable_id(&[b"a.obj", b".text$mn", b"f", &0u32.to_le_bytes()]),
+            crate::identity::ContributionId::of(&[
+                b"a.obj",
+                b".text$mn",
+                b"f",
+                &0u32.to_le_bytes(),
+            ]),
             Place {
                 rva: Rva::new(0x1010),
                 size: 0x40,
@@ -719,23 +724,26 @@ mod tests {
             },
         )]);
         s.stubs = Stubs::from_entries(vec![(b"f", 0)]);
-        s.objects = vec![(1, 2), (3, 4)];
-        s.stamps = vec![(1, [5, 6, 7, 8], 9, 15), (3, [10, 11, 12, 13], 14, 16)];
-        s.shapes = vec![(1, 15), (3, 16)];
-        s.command = 99;
+        s.objects = vec![(key(1), hash(2)), (key(3), hash(4))];
+        s.stamps = vec![
+            (key(1), [5, 6, 7, 8], hash(9), hash(15)),
+            (key(3), [10, 11, 12, 13], hash(14), hash(16)),
+        ];
+        s.shapes = vec![(key(1), hash(15)), (key(3), hash(16))];
+        s.command = hash(99);
         s.command_inputs = vec!["a.obj".to_owned(), "x.lib".to_owned()];
-        s.order = 17;
+        s.order = hash(17);
         s.inputs = vec![
             ("a.obj".to_owned(), Some([1, 2, 3, 4])),
             ("b.obj".to_owned(), None),
         ];
         s.libraries = vec![("x.lib".to_owned(), Some([5, 6, 7, 8]))];
         s.layouts = vec![LibraryLayout {
-            order: 0x123,
-            names: vec![(4, 5)],
-            found_by: vec![(6, 7)],
+            order: hash(0x123),
+            names: vec![(member(4), hash(5))],
+            found_by: vec![(name(6), member(7))],
         }];
-        s.kept = vec![(1, vec![1, 0, 1])];
+        s.kept = vec![(key(1), vec![1, 0, 1])];
         s.pch = vec![
             PchObject {
                 signature: 0x1234,
@@ -772,7 +780,7 @@ mod tests {
             (0..5u128)
                 .map(|i| {
                     (
-                        i * 7 + 1,
+                        contribution(i * 7 + 1),
                         Place {
                             rva: Rva::new(0x1000 * u32::try_from(i).unwrap()),
                             size: 16,
@@ -782,10 +790,13 @@ mod tests {
                 })
                 .collect(),
         );
-        s.types = vec![(1, 2), (3, 4)];
-        s.objects = vec![(1, 5), (3, 6)];
-        s.stamps = vec![(1, [1, 2, 3, 4], 7, 8), (3, [5, 6, 7, 8], 9, 10)];
-        s.shapes = vec![(1, 11), (3, 12)];
+        s.types = vec![(key(1), hash(2)), (key(3), hash(4))];
+        s.objects = vec![(key(1), hash(5)), (key(3), hash(6))];
+        s.stamps = vec![
+            (key(1), [1, 2, 3, 4], hash(7), hash(8)),
+            (key(3), [5, 6, 7, 8], hash(9), hash(10)),
+        ];
+        s.shapes = vec![(key(1), hash(11)), (key(3), hash(12))];
         s.sections = [&b".text"[..], b".data"]
             .iter()
             .enumerate()
@@ -804,12 +815,12 @@ mod tests {
         ];
         s.libraries = vec![("x.lib".to_owned(), None)];
         s.layouts = vec![LibraryLayout {
-            order: 0xABC,
-            names: vec![(1, 2)],
+            order: hash(0xABC),
+            names: vec![(member(1), hash(2))],
             found_by: vec![],
         }];
         s.image = Some([4, 3, 2, 1]);
-        s.kept = vec![(1, vec![1, 0]), (3, vec![1])];
+        s.kept = vec![(key(1), vec![1, 0]), (key(3), vec![1])];
         s.stubs = Stubs::from_entries(vec![(b"g", 7), (b"f", 3)]);
         crate::ilk::write_side(&p).write(&encode(&s)).unwrap();
         // (A patch's load: all but the stubs, which it doesn't read.)
@@ -834,23 +845,23 @@ mod tests {
         assert_eq!(t.stubs.map().get(&b"g"[..]), Some(&7));
         assert_eq!(patch_offsets, o);
         t.places.set(
-            15,
+            contribution(15),
             Place {
                 rva: Rva::new(0x2000),
                 size: 18,
                 room: 2,
             },
         );
-        t.types[1].1 = 40;
-        t.objects[0].1 = 50;
-        t.stamps[1] = (3, [0; 4], 90, 10);
+        t.types[1].1 = hash(40);
+        t.objects[0].1 = hash(50);
+        t.stamps[1] = (key(3), [0; 4], hash(90), hash(10));
         t.inputs[1].1 = Some([2, 2, 2, 2]);
         t.image = Some([9, 9, 9, 9]);
-        t.shapes[1].1 = 70;
+        t.shapes[1].1 = hash(70);
         t.sections[1].virtual_size = 0x2345;
         t.libraries[0].1 = Some([3, 1, 4, 1]);
         let changed = ChangedRecords {
-            places: vec![t.places.index_of(15).unwrap()],
+            places: vec![t.places.index_of(contribution(15)).unwrap()],
             types: vec![1],
             objects: vec![0],
             stamps: vec![1],
@@ -870,10 +881,10 @@ mod tests {
             size: 8,
             room: 0,
         };
-        u.places.insert(100, added);
-        u.places.remove(8);
+        u.places.insert(contribution(100), added);
+        u.places.remove(contribution(8));
         u.places.set(
-            22,
+            contribution(22),
             Place {
                 rva: Rva::new(0x7000),
                 size: 16,
@@ -881,11 +892,11 @@ mod tests {
             },
         );
         u.kept[0].1 = vec![0, 0];
-        u.kept_overlay = vec![1];
+        u.kept_overlay = vec![key(1)];
         let changed = ChangedRecords {
             places: vec![
-                u.places.index_of(100).unwrap(),
-                u.places.index_of(22).unwrap(),
+                u.places.index_of(contribution(100)).unwrap(),
+                u.places.index_of(contribution(22)).unwrap(),
             ],
             ..ChangedRecords::default()
         };
@@ -896,16 +907,21 @@ mod tests {
             .unwrap();
         let back = load(&crate::ilk::read_side(&p)).unwrap();
         assert_eq!(back.places, u.places);
-        assert_eq!(back.places.get(&100), Some(added));
-        assert_eq!(back.places.get(&8), None);
-        assert_eq!(back.places.get(&22).map(|p| p.rva), Some(Rva::new(0x7000)));
+        assert_eq!(back.places.get(&contribution(100)), Some(added));
+        assert_eq!(back.places.get(&contribution(8)), None);
+        assert_eq!(
+            back.places.get(&contribution(22)).map(|p| p.rva),
+            Some(Rva::new(0x7000))
+        );
         assert_eq!(back.places.len(), 5);
-        assert_eq!((&back.kept, &back.kept_overlay), (&u.kept, &vec![1]));
+        assert_eq!((&back.kept, &back.kept_overlay), (&u.kept, &vec![key(1)]));
         // (One removed added back: where it was in the file.)
         let (mut v, _) = load_with_offsets(&crate::ilk::read_side(&p)).unwrap();
-        v.places.insert(8, added);
+        v.places.insert(contribution(8), added);
         assert_eq!(
-            v.places.index_of(8).map(|i| v.places.in_file(i)),
+            v.places
+                .index_of(contribution(8))
+                .map(|i| v.places.in_file(i)),
             Some(true)
         );
         assert_eq!(v.places.len(), 6);

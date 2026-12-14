@@ -490,7 +490,7 @@ pub struct Config {
     /// and `LINK`; its inputs are `inputs`): an incremental relink patches
     /// only an image the same options made. ([`Config::count_files`] adds
     /// the contents of the files they name.)
-    pub command: u128,
+    pub command: crate::identity::ContentHash,
     /// The command line's words, as written (`LINK`'s, the command line's
     /// with response files expanded, `_LINK_`'s): a repro case's
     /// `link.rsp` is made of them ([`crate::repro`]).
@@ -560,7 +560,7 @@ pub struct Found {
     /// The hash of the `/ORDER` file's contents (0 without one): an
     /// incremental relink keeps the last layout only if it's the same. Set
     /// as the link starts ([`Config::count_files`]).
-    pub order_contents: u128,
+    pub order_contents: crate::identity::ContentHash,
     /// How many of [`Config::exports`] the options gave (the command line's,
     /// `LINK`'s, a response file's), after the `.def` file's (as link.exe
     /// takes them: see `exports::settle`); the rest are the objects'
@@ -724,7 +724,7 @@ impl Default for Config {
             kernel: false,
             throwing_new: false,
             clr_net_core: false,
-            command: 0,
+            command: crate::identity::ContentHash::NONE,
             words: Vec::new(),
             link_repro: None,
             link_repro_target: None,
@@ -887,16 +887,16 @@ impl Config {
     /// `/SOURCELINK`'s, which a patch compares with the PDB's.) One that can't be read counts as none: the
     /// link says so when it needs it.
     pub fn count_files(&mut self) {
-        use crate::identity::stable_id;
-        let id = |p: &Path| std::fs::read(p).map_or(0, |b| stable_id(&[&b]));
-        self.found.order_contents = self.order.as_deref().map_or(0, id);
+        use crate::identity::ContentHash;
+        let id = |p: &Path| std::fs::read(p).map_or(ContentHash::NONE, |b| ContentHash::of(&[&b]));
+        self.found.order_contents = self.order.as_deref().map_or(ContentHash::NONE, id);
         // (`LIB`'s directories, which libraries are looked for in; and this
         // linker's own version, whose images alone it patches.)
         let searched = std::env::var_os("LIB").unwrap_or_default();
         let mut ids = vec![
             self.command,
             self.found.order_contents,
-            stable_id(&[
+            ContentHash::of(&[
                 searched.as_encoded_bytes(),
                 env!("CARGO_PKG_VERSION").as_bytes(),
             ]),
@@ -905,7 +905,7 @@ impl Config {
         ids.extend(self.base_file.as_ref().map(|(p, _)| id(p)));
         ids.extend(self.manifest_inputs.iter().map(|p| id(p)));
         let ids: Vec<[u8; 16]> = ids.iter().map(|i| i.to_le_bytes()).collect();
-        self.command = stable_id(&[ids.as_flattened()]);
+        self.command = ContentHash::of(&[ids.as_flattened()]);
     }
 
     /// Whether the image has a checksum: `/RELEASE`'s, which

@@ -37,9 +37,9 @@ pub use gsi::{
 pub use known_types::{KnownTable, save_hashes};
 pub use libraries::{LibraryLayout, first_names, library_layout, library_layouts, member_identity};
 pub use objects::{
-    definitions, is_initializer_piece, is_plain, key_of, may_drop, object_key, pch_signature,
-    references, section_forms, section_identities, section_layouts, sections_hash, shape,
-    stable_id_parallel, types_hash, weak_names,
+    definitions, hash_parallel, is_initializer_piece, is_plain, key_of, may_drop, object_key,
+    pch_signature, references, section_forms, section_identities, section_layouts, sections_hash,
+    shape, types_hash, weak_names,
 };
 pub use pinned::prepare;
 pub use places::Place;

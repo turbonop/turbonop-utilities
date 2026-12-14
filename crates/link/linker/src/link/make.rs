@@ -5,7 +5,7 @@
 use super::{Laps, Outcome, checks, codeview_guid_at};
 use crate::diagnostic::Diagnostic;
 use crate::exports::ExportTable;
-use crate::identity::Id;
+use crate::identity::{ContributionId, LinkId};
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
 use crate::index::{ChunkId, FileId, GlobalId, List, Place};
@@ -35,7 +35,7 @@ pub(super) struct Making<'a> {
     /// stamp alone.
     pub started: std::time::SystemTime,
     /// The link's identity, for its side files.
-    pub link: Id,
+    pub link: LinkId,
 }
 
 /// What the layout is made of, beside the resolved inputs.
@@ -96,7 +96,7 @@ pub(super) struct MadeState {
 }
 
 /// The chunks' identities, and the objects' hashes, if there are any.
-type Identities = (List<ChunkId, Id>, Option<Contents>);
+type Identities = (List<ChunkId, ContributionId>, Option<Contents>);
 
 /// The last link's GSI state, being read.
 type GsiAhead = turbonop_par::Aside<'static, Option<(PdbKey, GsiState)>>;

@@ -12,7 +12,7 @@ use super::patcher::{Patcher, span_to_next};
 use super::{Declined, Laps};
 use crate::address::Rva;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::identity::Id;
+use crate::identity::{ContentHash, ObjectKey};
 use crate::ilk::kind;
 use crate::incremental::{GsiState, PdbKey, ServerHashes};
 use crate::index::{FileId, List, Place, UnitId};
@@ -47,7 +47,7 @@ pub(super) struct Making<'a> {
     pub path: &'a Path,
     pub time_stamp: u32,
     /// The library's member that the link no longer takes, if there's one.
-    pub removed_member: Option<Id>,
+    pub removed_member: Option<ObjectKey>,
 }
 
 /// Makes it (`gsi`: the GSI's state, read ahead, of the PDB it names).
@@ -75,7 +75,7 @@ pub(super) fn make(
     // files are as they were.)
     let named_streams = crate::pdb_sources::kept(&pdb, &config.pdb_sources)?;
     if let Some(indices) = header_indices {
-        let indices: Vec<(Id, &[MergedIndex])> =
+        let indices: Vec<(ContentHash, &[MergedIndex])> =
             indices.iter().map(|(k, v)| (*k, &v[..])).collect();
         let side = ilk.side(kind::PCH_INDICES);
         let saved = crate::incremental::save_pch_indices(&side, last.key.guid, &indices);
@@ -190,7 +190,7 @@ struct ObjectTypes {
     servers: Vec<(String, ServerHashes)>,
     /// The precompiled headers' records' indices now, if they're more than the
     /// last ones: the next patch's.
-    header_indices: Option<Map<Id, Vec<MergedIndex>>>,
+    header_indices: Option<Map<ContentHash, Vec<MergedIndex>>>,
     warnings: Vec<Diagnostic>,
 }
 
@@ -351,7 +351,7 @@ fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<Modu
 
 /// The module of the library's member `member`: the one whose name, library,
 /// and place among that library's members of its name give its key.
-fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: Id) -> Option<ModuleId> {
+fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: ObjectKey) -> Option<ModuleId> {
     let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
     let place = last.dbi.modules().iter().position(|m| {
         let count = seen.entry((m.name, m.object_name)).or_insert(0);

@@ -1,7 +1,7 @@
 //! What is known of a library across links: its members, and which of them
 //! define what.
 
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, MemberId, NameHash};
 use crate::resolve::{Resolved, member_ordinals};
 use turbonop_hash::Map;
 
@@ -24,15 +24,15 @@ use turbonop_hash::Map;
 /// its lookups does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibraryLayout {
-    pub order: Id,
-    pub names: Vec<(Id, Id)>,
-    pub found_by: Vec<(Id, Id)>,
+    pub order: ContentHash,
+    pub names: Vec<(MemberId, ContentHash)>,
+    pub found_by: Vec<(NameHash, MemberId)>,
 }
 
 impl LibraryLayout {
     /// The hash of the names member `identity` is the first of, if the
     /// library has it.
-    pub fn names_of(&self, identity: Id) -> Option<Id> {
+    pub fn names_of(&self, identity: MemberId) -> Option<ContentHash> {
         self.names
             .binary_search_by_key(&identity, |n| n.0)
             .ok()
@@ -42,8 +42,8 @@ impl LibraryLayout {
 
 /// A library member's identity in a [`LibraryLayout`]: its name and its
 /// ordinal among members of that name.
-pub fn member_identity(name: &[u8], ordinal: u32) -> Id {
-    stable_id(&[name, &ordinal.to_le_bytes()])
+pub fn member_identity(name: &[u8], ordinal: u32) -> MemberId {
+    MemberId::of(&[name, &ordinal.to_le_bytes()])
 }
 
 /// `archive`'s [`LibraryLayout`].
@@ -58,7 +58,7 @@ pub fn library_layout(archive: &turbonop_archive::Archive<'_>) -> LibraryLayout 
         order.extend_from_slice(&m.name);
     }
     let ordinals = member_ordinals(archive);
-    let mut names: Vec<(Id, Id)> = archive
+    let mut names: Vec<(MemberId, ContentHash)> = archive
         .files()
         .zip(first_names(archive))
         .map(|(m, list)| {
@@ -68,12 +68,12 @@ pub fn library_layout(archive: &turbonop_archive::Archive<'_>) -> LibraryLayout 
                 out.extend_from_slice(n);
             }
             let ordinal = ordinals.get(&m.header_offset).copied().unwrap_or(0);
-            (member_identity(&m.name, ordinal), stable_id(&[&out]))
+            (member_identity(&m.name, ordinal), ContentHash::of(&[&out]))
         })
         .collect();
     names.sort_unstable();
     LibraryLayout {
-        order: stable_id(&[&order]).max(1),
+        order: ContentHash::of(&[&order]),
         names,
         found_by: Vec::new(),
     }
@@ -119,7 +119,7 @@ pub fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
                         let m = a.member_at_offset(offset)?;
                         let ordinal = ordinals.get(&offset).copied().unwrap_or(0);
                         Some((
-                            stable_id(&[r.globals[g].name]),
+                            NameHash::of(&[r.globals[g].name]),
                             member_identity(&m.name, ordinal),
                         ))
                     })

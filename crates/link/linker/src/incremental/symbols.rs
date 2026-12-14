@@ -3,7 +3,7 @@
 
 use super::region::Reader;
 use crate::address::Rva;
-use crate::identity::{Id, stable_id};
+use crate::identity::{LinkId, NameHash};
 use crate::ilk::Side;
 
 /// The symbol table side file's first bytes (and its format's version).
@@ -37,26 +37,27 @@ pub struct SymbolPlace {
 /// name and place (see [`SymbolTable`]).
 pub fn save_syms(
     side: &Side,
-    link: Id,
+    link: LinkId,
     base: u64,
     tls: Option<(Rva, Rva)>,
     stubs: Option<Rva>,
     globals: &[(&[u8], SymbolPlace)],
 ) -> std::io::Result<()> {
     use crate::layout::Target;
-    let mut entries: Vec<(Id, u64, u8, u32)> = turbonop_par::map(globals, 4096, |(name, p)| {
-        let (value, kind) = match p.target {
-            Target::None => (0, 0),
-            Target::Rva(r) => (u64::from(r), 1),
-            Target::Absolute(v) => (v, 2),
-        };
-        (
-            stable_id(&[name]),
-            value,
-            kind,
-            p.stub.unwrap_or_default().raw(),
-        )
-    });
+    let mut entries: Vec<(NameHash, u64, u8, u32)> =
+        turbonop_par::map(globals, 4096, |(name, p)| {
+            let (value, kind) = match p.target {
+                Target::None => (0, 0),
+                Target::Rva(r) => (u64::from(r), 1),
+                Target::Absolute(v) => (v, 2),
+            };
+            (
+                NameHash::of(&[name]),
+                value,
+                kind,
+                p.stub.unwrap_or_default().raw(),
+            )
+        });
     turbonop_par::sort_by(&mut entries, |a, b| a.0.cmp(&b.0));
     entries.dedup_by_key(|e| e.0);
     let mut out = Vec::with_capacity(SYMS_HEAD + SYMS_ENTRY * entries.len());
@@ -80,12 +81,12 @@ pub fn save_syms(
 impl SymbolTable {
     /// The table at `path` of the link `link`; `None` if it is another's
     /// (or none, or damaged).
-    pub fn open(side: &Side, link: Id) -> Option<SymbolTable> {
+    pub fn open(side: &Side, link: LinkId) -> Option<SymbolTable> {
         let map = side.read()?;
         let mut r = Reader {
             data: map.strip_prefix(SYMS_MAGIC)?,
         };
-        if r.u128()? != link {
+        if r.identity::<LinkId>()? != link {
             return None;
         }
         let base = r.u64()?;
@@ -106,14 +107,14 @@ impl SymbolTable {
 
     /// The entry of the global named `name`, if the last image had it.
     fn index_of(&self, name: &[u8]) -> Option<usize> {
-        self.index_of_key(stable_id(&[name]))
+        self.index_of_key(NameHash::of(&[name]))
     }
 
-    /// The entry of the global whose name's [`stable_id`] is `key`.
-    fn index_of_key(&self, key: Id) -> Option<usize> {
+    /// The entry of the global whose name's hash is `key`.
+    fn index_of_key(&self, key: NameHash) -> Option<usize> {
         let entries = &self.map[SYMS_HEAD..];
-        let at = |i: usize| -> u128 {
-            u128::from_le_bytes(
+        let at = |i: usize| -> NameHash {
+            NameHash::from_le_bytes(
                 entries[SYMS_ENTRY * i..SYMS_ENTRY * i + 16]
                     .try_into()
                     .expect("16"),
@@ -150,8 +151,8 @@ impl SymbolTable {
     }
 
     /// Where in the table the kinds are of the globals whose names'
-    /// [`stable_id`]s are `gone`: for [`write_gone`].
-    pub fn gone_entries<'a>(&self, gone: impl IntoIterator<Item = &'a Id>) -> Vec<usize> {
+    /// hashes are `gone`: for [`write_gone`].
+    pub fn gone_entries<'a>(&self, gone: impl IntoIterator<Item = &'a NameHash>) -> Vec<usize> {
         gone.into_iter()
             .filter_map(|&name| self.index_of_key(name))
             .map(|i| SYMS_HEAD + SYMS_ENTRY * i + 24)
@@ -184,12 +185,12 @@ pub fn add_syms(side: &Side, added: &[(&[u8], Rva)]) -> std::io::Result<()> {
     let mut entries: Vec<[u8; SYMS_ENTRY]> = body.as_chunks::<SYMS_ENTRY>().0.to_vec();
     for &(name, rva) in added {
         let mut e = [0u8; SYMS_ENTRY];
-        e[..16].copy_from_slice(&stable_id(&[name]).to_le_bytes());
+        e[..16].copy_from_slice(&NameHash::of(&[name]).to_le_bytes());
         e[16..24].copy_from_slice(&u64::from(rva).to_le_bytes());
         e[24] = 1;
         entries.push(e);
     }
-    let key = |e: &[u8; SYMS_ENTRY]| u128::from_le_bytes(e[..16].try_into().expect("16"));
+    let key = |e: &[u8; SYMS_ENTRY]| NameHash::from_le_bytes(e[..16].try_into().expect("16"));
     entries.sort_unstable_by_key(key);
     if entries.windows(2).any(|w| key(&w[0]) == key(&w[1])) {
         return Err(std::io::Error::other("a global added is there already"));
@@ -209,21 +210,24 @@ pub fn add_syms(side: &Side, added: &[(&[u8], Rva)]) -> std::io::Result<()> {
 pub fn add_aliases(side: &Side, aliases: &[(&[u8], &[u8])]) -> std::io::Result<()> {
     let mut out = Vec::new();
     for (target, alias) in aliases {
-        out.extend_from_slice(&stable_id(&[target]).to_le_bytes());
+        out.extend_from_slice(&NameHash::of(&[target]).to_le_bytes());
         out.extend_from_slice(&crate::n32(alias.len()).to_le_bytes());
         out.extend_from_slice(alias);
     }
     side.append(&out)
 }
 
-/// The other names of the globals `of` (their names' [`stable_id`]s), each
+/// The other names of the globals `of` (their names' hashes), each
 /// with the one it is a name of. `None` if the region can't be read.
-pub fn aliases_of(side: &Side, of: &turbonop_hash::Set<Id>) -> Option<Vec<(Id, Vec<u8>)>> {
+pub fn aliases_of(
+    side: &Side,
+    of: &turbonop_hash::Set<NameHash>,
+) -> Option<Vec<(NameHash, Vec<u8>)>> {
     let data = side.read()?;
     let mut r = Reader { data: &data };
     let mut found = Vec::new();
     while !r.data.is_empty() {
-        let target = r.u128()?;
+        let target = r.identity()?;
         let alias = r.bytes()?;
         if of.contains(&target) {
             found.push((target, alias.to_vec()));
@@ -256,6 +260,7 @@ pub fn write_moved(side: &Side, entries: &[(usize, Rva)]) -> std::io::Result<()>
 mod tests {
     use super::super::tests::side_dir;
     use super::*;
+    use crate::identity::numbered::link;
 
     /// Globals added to a symbol table are found there, the others still
     /// are; one there already is an error; a moved one's address is
@@ -275,7 +280,7 @@ mod tests {
         ];
         save_syms(
             &crate::ilk::write_side(&path),
-            9,
+            link(9),
             0x1_4000_0000,
             None,
             Some(Rva::new(0x20)),
@@ -287,7 +292,7 @@ mod tests {
             &[(b"h", Rva::new(0x3000)), (b"a", Rva::new(0x3100))],
         )
         .unwrap();
-        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), link(9)).unwrap();
         assert_eq!(t.place(b"f"), Some(place(0x1000, Some(0x20))));
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
         assert_eq!(t.place(b"a"), Some(place(0x3100, None)));
@@ -295,15 +300,15 @@ mod tests {
         let moved = t.moved_entries(&[(b"f", Rva::new(0x4000))]);
         drop(t);
         write_moved(&crate::ilk::write_side(&path), &moved).unwrap();
-        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), link(9)).unwrap();
         assert_eq!(t.place(b"f"), Some(place(0x4000, Some(0x20))));
         drop(t);
         assert!(add_syms(&crate::ilk::write_side(&path), &[(b"g", Rva::new(1))]).is_err());
-        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
-        let gone = t.gone_entries(&[stable_id(&[b"g"])]);
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), link(9)).unwrap();
+        let gone = t.gone_entries(&[NameHash::of(&[b"g"])]);
         drop(t);
         write_gone(&crate::ilk::write_side(&path), &gone).unwrap();
-        let t = SymbolTable::open(&crate::ilk::read_side(&path), 9).unwrap();
+        let t = SymbolTable::open(&crate::ilk::read_side(&path), link(9)).unwrap();
         assert_eq!(t.place(b"g").map(|p| p.target), Some(Target::None));
         assert_eq!(t.place(b"h"), Some(place(0x3000, None)));
         drop(t);

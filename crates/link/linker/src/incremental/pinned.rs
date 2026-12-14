@@ -6,7 +6,7 @@ use super::objects::object_key;
 use super::places::Place;
 use super::state::{Contents, State, load};
 use super::this_link::{identities, object_contents, object_types};
-use crate::identity::Id;
+use crate::identity::{ContentHash, ContributionId, ObjectKey};
 use crate::ilk::Side;
 use crate::index::{ChunkId, FileId, GlobalId, List};
 use crate::layout::{ChunkKind, Layout};
@@ -89,7 +89,7 @@ const MOST_OVERFLOWS: usize = 16;
 pub fn plan(
     r: &Resolved,
     l: &Layout,
-    ids: &List<ChunkId, Id>,
+    ids: &List<ChunkId, ContributionId>,
     found: &List<ChunkId, Option<Place>>,
     last: &State,
 ) -> Plan {
@@ -167,7 +167,7 @@ pub fn plan(
     }
     let outcomes = l.chunks.map_places(1 << 14, |c| {
         let chunk = &l.chunks[c];
-        if ids.get(c).copied().unwrap_or(0) == 0 {
+        if ids.get(c).copied().unwrap_or_default() == ContributionId::NONE {
             return Outcome::None;
         }
         let was = found[c].as_ref();
@@ -343,7 +343,7 @@ fn pins(
 /// contents the same, its contributions where they were, the relink
 /// pinned): its stream can be copied.
 pub struct Prepared {
-    pub ids: List<ChunkId, Id>,
+    pub ids: List<ChunkId, ContributionId>,
     pub message: Option<String>,
     pub unchanged: List<FileId, bool>,
     /// The objects' contents' hashes, if it worked them out (for the
@@ -486,7 +486,7 @@ pub fn prepare(
                 match last.objects.binary_search_by_key(key, |o| o.0) {
                     Ok(i) if last.objects[i].1 == *c => {}
                     Ok(_) => {
-                        let form = |list: &[(Id, Id)]| {
+                        let form = |list: &[(ObjectKey, ContentHash)]| {
                             list.binary_search_by_key(key, |x| x.0)
                                 .ok()
                                 .map(|i| list[i].1)

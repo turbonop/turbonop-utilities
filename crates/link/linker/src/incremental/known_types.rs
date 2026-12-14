@@ -223,7 +223,6 @@ pub fn save_hashes(
 mod tests {
     use super::super::tests::side_dir;
     use super::*;
-    use crate::identity::stable_id;
 
     /// The hashes table: written whole, then updates' new records added
     /// (under the PDB's next age), each record found at its index; another
@@ -304,7 +303,7 @@ mod tests {
             guid: [8; 16],
             age: 1,
         };
-        let h = |i: u64| stable_id(&[&i.to_le_bytes()]);
+        let h = |i: u64| crate::identity::stable_hash(&[&i.to_le_bytes()]);
         let types: Vec<u128> = (0..150_000).map(h).collect();
         let ids: Vec<u128> = (150_000..200_000).map(h).collect();
         save_hashes(

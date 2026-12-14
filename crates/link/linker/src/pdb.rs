@@ -98,7 +98,7 @@ pub struct BuiltPdb {
     pub gsi: Option<crate::incremental::GsiState>,
     /// A patch's: the modules and the records kept once whose GSI state it
     /// changed (written as changes to the last).
-    pub gsi_changes: Option<(Vec<Vec<u8>>, Vec<crate::identity::Id>)>,
+    pub gsi_changes: Option<(Vec<Vec<u8>>, Vec<crate::identity::ContentHash>)>,
     /// A patch's type servers' hashes and indices, by path, to keep beside
     /// the PDB once it is written (`<pdb>.tsh`).
     pub servers: Vec<(String, crate::incremental::ServerHashes)>,

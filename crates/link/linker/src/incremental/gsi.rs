@@ -2,7 +2,7 @@
 //! ones modules share, with how many do.
 
 use super::region::{PdbKey, Reader, side_contents, side_header};
-use crate::identity::{Id, stable_id};
+use crate::identity::ContentHash;
 use crate::ilk::Side;
 use std::path::Path;
 use turbonop_hash::Map;
@@ -22,7 +22,7 @@ pub struct GsiState {
     /// replaced records').
     pub live: u64,
     /// The publics' hash (see [`publics_hash`]), and their records' bytes.
-    pub publics: Id,
+    pub publics: ContentHash,
     pub publics_bytes: u32,
     /// Each module's records, by its key (name, NUL, object name).
     pub modules: GsiModules,
@@ -85,14 +85,14 @@ impl GsiBase {
         None
     }
 
-    fn shared_at(&self, i: usize) -> Option<(Id, SharedRecord)> {
+    fn shared_at(&self, i: usize) -> Option<(ContentHash, SharedRecord)> {
         let at = self.shared_at + 28 * i;
         read_shared(&mut Reader {
             data: self.view.get(at..at + 28)?,
         })
     }
 
-    fn find_shared(&self, h: Id) -> Option<SharedRecord> {
+    fn find_shared(&self, h: ContentHash) -> Option<SharedRecord> {
         let (mut lo, mut hi) = (0, self.shared_n);
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
@@ -208,11 +208,11 @@ impl GsiModules {
 #[derive(Clone, Debug, Default)]
 pub struct GsiShared {
     base: Option<std::sync::Arc<GsiBase>>,
-    changed: Map<Id, Option<SharedRecord>>,
+    changed: Map<ContentHash, Option<SharedRecord>>,
 }
 
 impl GsiShared {
-    pub fn get(&self, h: &Id) -> Option<SharedRecord> {
+    pub fn get(&self, h: &ContentHash) -> Option<SharedRecord> {
         if let Some(r) = self.changed.get(h) {
             return *r;
         }
@@ -220,7 +220,7 @@ impl GsiShared {
     }
 
     /// `h`'s record, to change (copied from the base first).
-    pub fn get_mut(&mut self, h: &Id) -> Option<&mut SharedRecord> {
+    pub fn get_mut(&mut self, h: &ContentHash) -> Option<&mut SharedRecord> {
         if !self.changed.contains_key(h) {
             let r = self.base.as_ref()?.find_shared(*h)?;
             self.changed.insert(*h, Some(r));
@@ -228,17 +228,17 @@ impl GsiShared {
         self.changed.get_mut(h)?.as_mut()
     }
 
-    pub fn insert(&mut self, h: Id, r: SharedRecord) {
+    pub fn insert(&mut self, h: ContentHash, r: SharedRecord) {
         self.changed.insert(h, Some(r));
     }
 
-    pub fn remove(&mut self, h: &Id) {
+    pub fn remove(&mut self, h: &ContentHash) {
         self.changed.insert(*h, None);
     }
 
     /// Every record, by hash, sorted.
-    pub fn all(&self) -> Vec<(Id, SharedRecord)> {
-        let mut out: Vec<(Id, SharedRecord)> = self
+    pub fn all(&self) -> Vec<(ContentHash, SharedRecord)> {
+        let mut out: Vec<(ContentHash, SharedRecord)> = self
             .base
             .iter()
             .flat_map(|b| (0..b.shared_n).filter_map(|i| b.shared_at(i)))
@@ -255,7 +255,7 @@ impl GsiShared {
     }
 
     /// Adds `h`'s record, or one more module's of it (its count).
-    pub fn add_one(&mut self, h: Id, r: SharedRecord) {
+    pub fn add_one(&mut self, h: ContentHash, r: SharedRecord) {
         match self.get_mut(&h) {
             Some(e) => e.count += 1,
             None => self.insert(h, SharedRecord { count: 1, ..r }),
@@ -287,7 +287,7 @@ pub struct ModuleGsi {
     /// Its records of its own: each one's offset and length.
     pub own: Vec<(u32, u32)>,
     /// Its records kept once, by their bytes' hash.
-    pub shared: Vec<Id>,
+    pub shared: Vec<ContentHash>,
 }
 
 /// A record kept once (see [`GsiState::shared`]).
@@ -311,23 +311,24 @@ impl GsiState {
 /// them in the image's order, a relink the last PDB's; the same publics
 /// are the same hash, and a relink's change to them changes it by the
 /// hashes of those changed alone.) Summed by stretches on every core.
-pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> Id {
+pub fn publics_hash(publics: &[turbonop_pdb_write::gsi::Public]) -> ContentHash {
     const STRETCH: usize = 1 << 15;
-    let parts: Vec<Id> = turbonop_par::map_range(publics.len().div_ceil(STRETCH), 1, |k| {
-        let list = &publics[k * STRETCH..((k + 1) * STRETCH).min(publics.len())];
-        list.iter()
-            .fold(0u128, |sum, p| sum.wrapping_add(public_id(p)))
-    });
-    parts.iter().fold(0u128, |a, &b| a.wrapping_add(b))
+    let parts: Vec<ContentHash> =
+        turbonop_par::map_range(publics.len().div_ceil(STRETCH), 1, |k| {
+            let list = &publics[k * STRETCH..((k + 1) * STRETCH).min(publics.len())];
+            list.iter()
+                .fold(ContentHash::NONE, |sum, p| sum.with(public_id(p)))
+        });
+    parts.iter().fold(ContentHash::NONE, |a, &b| a.with(b))
 }
 
 /// One public's hash, a term of [`publics_hash`]'s sum.
-pub fn public_id(p: &turbonop_pdb_write::gsi::Public) -> Id {
+pub fn public_id(p: &turbonop_pdb_write::gsi::Public) -> ContentHash {
     let mut place = [0u8; 10];
     place[..4].copy_from_slice(&p.flags.to_le_bytes());
     place[4..6].copy_from_slice(&p.segment.to_le_bytes());
     place[6..].copy_from_slice(&p.offset.to_le_bytes());
-    stable_id(&[&p.name, &place])
+    ContentHash::of(&[&p.name, &place])
 }
 
 /// The GSI state in `side`, if it is the PDB at `pdb`'s (its GUID and age
@@ -401,7 +402,7 @@ fn put_module(out: &mut Vec<u8>, key: &[u8], m: &ModuleGsi) {
     }
 }
 
-fn put_shared(out: &mut Vec<u8>, h: Id, r: &SharedRecord) {
+fn put_shared(out: &mut Vec<u8>, h: ContentHash, r: &SharedRecord) {
     out.extend_from_slice(&h.to_le_bytes());
     for v in [r.offset, r.len, r.count] {
         out.extend_from_slice(&v.to_le_bytes());
@@ -419,13 +420,13 @@ fn read_module(r: &mut Reader<'_>) -> Option<(Vec<u8>, ModuleGsi)> {
         m.own.push((r.u32()?, r.u32()?));
     }
     for _ in 0..r.u32()? {
-        m.shared.push(r.u128()?);
+        m.shared.push(r.identity()?);
     }
     Some((key, m))
 }
 
-fn read_shared(r: &mut Reader<'_>) -> Option<(Id, SharedRecord)> {
-    let h = r.u128()?;
+fn read_shared(r: &mut Reader<'_>) -> Option<(ContentHash, SharedRecord)> {
+    let h = r.identity()?;
     Some((
         h,
         SharedRecord {
@@ -447,7 +448,7 @@ pub fn save_gsi_changes(
     key: PdbKey,
     g: &GsiState,
     modules: &[Vec<u8>],
-    shared: &[Id],
+    shared: &[ContentHash],
 ) -> std::io::Result<()> {
     let whole = || save_gsi(side, key, g);
     let Some(base_end) = side.read().and_then(|d| {
@@ -506,7 +507,7 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
     let mut g = GsiState {
         records_len: r.u32()?,
         live: r.u64()?,
-        publics: r.u128()?,
+        publics: r.identity()?,
         publics_bytes: r.u32()?,
         ..GsiState::default()
     };
@@ -559,7 +560,7 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
                 g.shared.insert(h, x);
             }
             (2, _) => {
-                let h = r.u128()?;
+                let h = r.identity()?;
                 g.shared.remove(&h);
             }
             _ => return None,
@@ -572,6 +573,7 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
 mod tests {
     use super::super::tests::side_dir;
     use super::*;
+    use crate::identity::numbered::hash;
 
     /// The GSI state reads back as written, only as the PDB's it is.
     #[test]
@@ -582,7 +584,7 @@ mod tests {
         let mut g = GsiState {
             records_len: 1000,
             live: 900,
-            publics: 77,
+            publics: hash(77),
             publics_bytes: 300,
             ..GsiState::default()
         };
@@ -591,11 +593,11 @@ mod tests {
             ModuleGsi {
                 index: ModuleId::new(3),
                 own: vec![(300, 20), (320, 24)],
-                shared: vec![5, 6],
+                shared: vec![hash(5), hash(6)],
             },
         );
         g.shared.insert(
-            5,
+            hash(5),
             SharedRecord {
                 offset: 344,
                 len: 16,
@@ -615,7 +617,7 @@ mod tests {
         let dir = side_dir("gsilog");
         let path = dir.join("p.gsi");
         let key = |age| PdbKey { guid: [4; 16], age };
-        let module = |index, own: Vec<(u32, u32)>, shared: Vec<Id>| ModuleGsi {
+        let module = |index, own: Vec<(u32, u32)>, shared: Vec<ContentHash>| ModuleGsi {
             index: ModuleId::new(index),
             own,
             shared,
@@ -628,16 +630,18 @@ mod tests {
         let mut g = GsiState {
             records_len: 100,
             live: 90,
-            publics: 1,
+            publics: hash(1),
             publics_bytes: 20,
             ..GsiState::default()
         };
         g.modules
-            .insert(b"a".to_vec(), module(0, vec![(20, 8)], vec![7]));
-        g.modules
-            .insert(b"b".to_vec(), module(1, vec![(28, 8)], vec![7, 9]));
-        g.shared.insert(7, record(36, 2));
-        g.shared.insert(9, record(44, 1));
+            .insert(b"a".to_vec(), module(0, vec![(20, 8)], vec![hash(7)]));
+        g.modules.insert(
+            b"b".to_vec(),
+            module(1, vec![(28, 8)], vec![hash(7), hash(9)]),
+        );
+        g.shared.insert(hash(7), record(36, 2));
+        g.shared.insert(hash(9), record(44, 1));
         save_gsi(&crate::ilk::write_side(&path), key(1), &g).unwrap();
         assert_eq!(
             load_gsi(&crate::ilk::read_side(&path), key(1)),
@@ -645,10 +649,10 @@ mod tests {
         );
         // Module b changed: no more 9, its own record moved.
         g.modules
-            .insert(b"b".to_vec(), module(1, vec![(100, 8)], vec![7]));
-        g.shared.remove(&9);
+            .insert(b"b".to_vec(), module(1, vec![(100, 8)], vec![hash(7)]));
+        g.shared.remove(&hash(9));
         g.modules.remove(b"a".as_slice());
-        g.shared.insert(7, record(36, 1));
+        g.shared.insert(hash(7), record(36, 1));
         g.records_len = 108;
         save_gsi_changes(
             &crate::ilk::write_side(&path),
@@ -656,7 +660,7 @@ mod tests {
             key(2),
             &g,
             &[b"a".to_vec(), b"b".to_vec()],
-            &[7, 9],
+            &[hash(7), hash(9)],
         )
         .unwrap();
         assert_eq!(

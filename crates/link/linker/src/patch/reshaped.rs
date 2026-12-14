@@ -14,7 +14,7 @@ use super::image::import_dlls;
 use super::last_link::LastLink;
 use super::objects::{Changes, RemovedInitializer, key_of};
 use super::walk::listed_by;
-use crate::identity::{Id, stable_id};
+use crate::identity::{ContentHash, ContributionId, NameHash, ObjectKey};
 use crate::incremental::{ObjectReferences, References, State, intersect};
 use crate::index::{List, SectionId};
 use crate::layout::Target;
@@ -31,7 +31,7 @@ pub(super) struct Reshaped {
     /// If it's the object added: the names it defines, its discarded
     /// COMDATs' aside. The other changed objects may refer to them, as they
     /// do in a full link.
-    pub added_names: Vec<Id>,
+    pub added_names: Vec<NameHash>,
 }
 
 /// A changed object, beside what the last link had of it.
@@ -45,7 +45,7 @@ struct Comparison<'a> {
     /// Whether it's the object added.
     added: bool,
     /// Its sections' identities.
-    sections: List<SectionId, Id>,
+    sections: List<SectionId, ContributionId>,
     /// Those of them that a full link would discard, of the object added.
     losing: List<SectionId, bool>,
 }
@@ -58,9 +58,9 @@ pub(super) fn compare(
     last: &LastLink<'_>,
     references: &mut References,
     path: &str,
-    key: Id,
+    key: ObjectKey,
     object: &Object,
-    added_names: &[Id],
+    added_names: &[NameHash],
 ) -> Result<Reshaped, Declined> {
     let added = last.inputs.added().is_some_and(|p| key_of(p) == key);
     if added && references.index_of(key).is_none() {
@@ -131,7 +131,7 @@ pub(super) fn compare(
             .map(|s| {
                 s.map(|s| object.sections[s].name(object))
                     .filter(|name| crate::incremental::is_initializer_piece(name))
-                    .map_or(0, |name| stable_id(&[name]))
+                    .map_or(NameHash::NONE, |name| NameHash::of(&[name]))
             })
             .collect(),
         sections: layouts,
@@ -165,7 +165,7 @@ fn add_entry(
     last: &LastLink<'_>,
     references: &mut References,
     path: &str,
-    key: Id,
+    key: ObjectKey,
     object: &Object,
 ) {
     let order = crate::n32(last.state.inputs.len());
@@ -211,8 +211,8 @@ impl Comparison<'_> {
     }
 
     /// The names it defines, its discarded COMDATs' aside, sorted.
-    fn names_defined(&self) -> Vec<Id> {
-        let mut names: Vec<Id> = self
+    fn names_defined(&self) -> Vec<NameHash> {
+        let mut names: Vec<NameHash> = self
             .object
             .symbols
             .iter()
@@ -223,7 +223,7 @@ impl Comparison<'_> {
                 SymbolKind::Common(_) => true,
                 _ => false,
             })
-            .map(|sym| stable_id(&[sym.name(self.object)]))
+            .map(|sym| NameHash::of(&[sym.name(self.object)]))
             .collect();
         names.sort_unstable();
         names.dedup();
@@ -237,9 +237,16 @@ impl Comparison<'_> {
     #[allow(clippy::type_complexity)]
     fn sections_gone(
         &self,
-        layouts: &[(Id, Id)],
-        forms: &[(Id, Id)],
-    ) -> Result<(Vec<Id>, Vec<RemovedInitializer>, Vec<Id>), Declined> {
+        layouts: &[(ContributionId, ContentHash)],
+        forms: &[(ContributionId, ContentHash)],
+    ) -> Result<
+        (
+            Vec<ContributionId>,
+            Vec<RemovedInitializer>,
+            Vec<ContributionId>,
+        ),
+        Declined,
+    > {
         let (path, was) = (self.path, self.was());
         let (mut removed, mut initializers, mut shifted) = (Vec::new(), Vec::new(), Vec::new());
         for (j, &(id, layout)) in was.sections.iter().enumerate() {
@@ -256,7 +263,7 @@ impl Comparison<'_> {
                 }
                 Err(_) if was.plain.get(j).copied().unwrap_or(false) => {
                     removed.push(id);
-                    if let Some(&name) = was.initializers.get(j).filter(|&&n| n != 0) {
+                    if let Some(&name) = was.initializers.get(j).filter(|&&n| n != NameHash::NONE) {
                         initializers.push(RemovedInitializer { section: id, name });
                     }
                 }
@@ -286,7 +293,7 @@ impl Comparison<'_> {
             };
             let name = sym.name(object);
             let defined = &self.was().defines;
-            if defined.binary_search(&stable_id(&[name])).is_err()
+            if defined.binary_search(&NameHash::of(&[name])).is_err()
                 && self.last.symbols.place(name).is_some()
             {
                 return Err(format!(
@@ -302,9 +309,9 @@ impl Comparison<'_> {
 
     /// The names it no longer defines (`defines`: those it does now), which
     /// no other object refers to or defines.
-    fn names_gone(&self, defines: &[Id]) -> Result<Vec<Id>, Declined> {
+    fn names_gone(&self, defines: &[NameHash]) -> Result<Vec<NameHash>, Declined> {
         let was = self.was().defines.iter().copied();
-        let gone: Vec<Id> = was.filter(|n| defines.binary_search(n).is_err()).collect();
+        let gone: Vec<NameHash> = was.filter(|n| defines.binary_search(n).is_err()).collect();
         let others = || {
             let objects = self.references.objects.iter().enumerate();
             objects.filter(|&(i, _)| i != self.at).map(|(_, o)| o)
@@ -385,14 +392,14 @@ impl Comparison<'_> {
     /// again, finds its member, and it's added to its DLL's tables if the
     /// image imports from that. Declines if it's anything else the image
     /// hasn't, but `added_names`.
-    fn refers_to_imports_anew(&self, added_names: &[Id]) -> Result<bool, Declined> {
+    fn refers_to_imports_anew(&self, added_names: &[NameHash]) -> Result<bool, Declined> {
         let mut imports = false;
         for sym in &self.object.symbols {
             if !matches!(sym.kind, SymbolKind::Undefined) {
                 continue;
             }
             let name = sym.name(self.object);
-            let id = stable_id(&[name]);
+            let id = NameHash::of(&[name]);
             let place = || self.last.symbols.place(name);
             if self.was().names.binary_search(&id).is_ok()
                 || place().is_some_and(|x| x.target != Target::None)
@@ -415,7 +422,7 @@ impl Comparison<'_> {
 
     /// Whether its references (`names`, now) may change the library walk,
     /// which the resolver itself is then to say.
-    fn walk_may_differ(&self, names: &[Id]) -> Result<bool, Declined> {
+    fn walk_may_differ(&self, names: &[NameHash]) -> Result<bool, Declined> {
         let Some((alone, imports)) = self.references.may_refer_to_if(self.at, names) else {
             return Ok(true);
         };
@@ -426,7 +433,7 @@ impl Comparison<'_> {
             let name = sym.name(self.object);
             if !alone.is_empty()
                 && matches!(sym.kind, SymbolKind::Undefined)
-                && alone.binary_search(&stable_id(&[name])).is_ok()
+                && alone.binary_search(&NameHash::of(&[name])).is_ok()
                 && listed_by(&self.last.state.libraries, name)? != 1
             {
                 differs = true;
@@ -443,10 +450,10 @@ impl Comparison<'_> {
     /// none anew, and refer to them first in the order the image has them:
     /// whether the link orders them by its references or by its libraries',
     /// the same order. Their slots in a DLL's table may change order.
-    fn imports_may_move(&self, names: &[Id], imports: &[Id]) -> Result<bool, Declined> {
+    fn imports_may_move(&self, names: &[NameHash], imports: &[NameHash]) -> Result<bool, Declined> {
         let dlls = import_dlls(self.last.image, &self.last.state)?;
         let order = self.was().order;
-        let earlier = |dll: &[Id]| {
+        let earlier = |dll: &[NameHash]| {
             let mut objects = self.references.objects.iter();
             objects.any(|o| o.order < order && intersect(&o.names, dll))
         };
@@ -465,7 +472,7 @@ impl Comparison<'_> {
         }
         // (The DLLs it's the first to import from: by its names then, and
         // now.)
-        let first = |names: &[Id]| -> Vec<usize> {
+        let first = |names: &[NameHash]| -> Vec<usize> {
             (0..dlls.len())
                 .filter(|&d| !earlier(&dlls[d]) && intersect(names, &dlls[d]))
                 .collect()
@@ -480,7 +487,7 @@ impl Comparison<'_> {
                 if !matches!(sym.kind, SymbolKind::Undefined) {
                     continue;
                 }
-                let id = stable_id(&[sym.name(self.object)]);
+                let id = NameHash::of(&[sym.name(self.object)]);
                 let dll = now.iter().find(|&&d| dlls[d].binary_search(&id).is_ok());
                 if let Some(&d) = dll.filter(|d| !seen.contains(d)) {
                     seen.push(d);
@@ -492,8 +499,8 @@ impl Comparison<'_> {
     }
 
     /// Each of `layouts`' sections, by index.
-    fn sections_of(&self, layouts: &[(Id, Id)]) -> Vec<Option<SectionId>> {
-        let of: turbonop_hash::Map<Id, SectionId> =
+    fn sections_of(&self, layouts: &[(ContributionId, ContentHash)]) -> Vec<Option<SectionId>> {
+        let of: turbonop_hash::Map<ContributionId, SectionId> =
             (self.sections.enumerate().rev().map(|(s, &id)| (id, s))).collect();
         layouts.iter().map(|(id, _)| of.get(id).copied()).collect()
     }
@@ -527,7 +534,7 @@ fn losing_comdats(
         if selection == Selection::Largest && image_size(name).is_none_or(|size| sec.size > size) {
             continue;
         }
-        let id = stable_id(&[name]);
+        let id = NameHash::of(&[name]);
         losing[k] = references
             .objects
             .iter()

@@ -132,6 +132,10 @@ pub struct Global {
     pub follows_leader: bool,
 }
 
+// (chrome.dll's link has millions.)
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Global>() == 56);
+
 /// The global that defines `g`: `g`, or where its aliases lead. An alias only
 /// if it is one of a cycle, which nothing defines; there are none once the
 /// symbols are resolved ([`Linker::end_alias_cycles`](super::Linker::end_alias_cycles)).
@@ -185,12 +189,6 @@ pub(super) fn ends_undefined(globals: &Globals, g: &Global) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// (A link has millions.)
-    #[test]
-    fn a_global_is_56_bytes() {
-        assert_eq!(size_of::<Global>(), 56);
-    }
 
     #[test]
     fn a_definition_is_where_aliases_lead() {

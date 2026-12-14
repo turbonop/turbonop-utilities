@@ -2,7 +2,7 @@
 //! state where it is in the file, with what patches changed since beside it.
 
 use crate::address::Rva;
-use crate::identity::Id;
+use crate::identity::ContributionId;
 use turbonop_hash::Map;
 
 /// One contribution's place in the last link.
@@ -23,7 +23,7 @@ pub struct Places(PlacesData);
 
 #[derive(Clone)]
 enum PlacesData {
-    Made(Vec<(Id, Place)>),
+    Made(Vec<(ContributionId, Place)>),
     /// The `n` places at `at` in `view` (each [`PLACE_BYTES`]), and those
     /// set since, by index; those added (`extra`, sorted: by index, `n` on)
     /// and those of the `n` removed (`gone`), kept apart (the state's
@@ -33,7 +33,7 @@ enum PlacesData {
         at: usize,
         n: usize,
         set: Map<usize, Place>,
-        extra: Vec<(Id, Place)>,
+        extra: Vec<(ContributionId, Place)>,
         gone: turbonop_hash::Set<usize>,
     },
 }
@@ -60,17 +60,17 @@ impl Eq for Places {}
 
 impl Places {
     /// The places, sorted (and each identity's first kept).
-    pub fn new(v: Vec<(Id, Place)>) -> Places {
+    pub fn new(v: Vec<(ContributionId, Place)>) -> Places {
         // (The identities are hashes, spread evenly: put in 256 parts by
         // their top bytes, in order, each part sorted on its own, stably,
         // on every core; the parts then in order. No merges, whose last
         // ones are a core's alone: on chrome.dll's 14 million, most of 7 s.)
         const PARTS: usize = 256;
-        let mut parts: Vec<Vec<(Id, Place)>> = (0..PARTS)
+        let mut parts: Vec<Vec<(ContributionId, Place)>> = (0..PARTS)
             .map(|_| Vec::with_capacity(v.len() / PARTS + v.len() / PARTS / 8 + 16))
             .collect();
         for p in v {
-            parts[(p.0 >> 120) as usize].push(p);
+            parts[usize::from(p.0.top_byte())].push(p);
         }
         turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
             for part in ps.iter_mut() {
@@ -110,7 +110,7 @@ impl Places {
         }
     }
 
-    fn extras(&self) -> &[(Id, Place)] {
+    fn extras(&self) -> &[(ContributionId, Place)] {
         match &self.0 {
             PlacesData::Made(_) => &[],
             PlacesData::Read { extra, .. } => extra,
@@ -132,11 +132,11 @@ impl Places {
 
     /// The overlay's places: those added since the file's, and those of
     /// its removed (identities).
-    pub fn overlay(&self) -> (Vec<(Id, Place)>, Vec<Id>) {
+    pub fn overlay(&self) -> (Vec<(ContributionId, Place)>, Vec<ContributionId>) {
         match &self.0 {
             PlacesData::Made(_) => (Vec::new(), Vec::new()),
             PlacesData::Read { extra, gone, .. } => {
-                let mut g: Vec<Id> = gone.iter().map(|&i| self.id_at(i)).collect();
+                let mut g: Vec<ContributionId> = gone.iter().map(|&i| self.id_at(i)).collect();
                 g.sort_unstable();
                 (extra.clone(), g)
             }
@@ -146,7 +146,11 @@ impl Places {
     /// The overlay's places applied: `extra` added (sorted), `gone`
     /// removed. `None` if one isn't the file's to remove, or one added
     /// is the file's.
-    pub(super) fn apply_overlay(&mut self, extra: Vec<(Id, Place)>, gone: &[Id]) -> Option<()> {
+    pub(super) fn apply_overlay(
+        &mut self,
+        extra: Vec<(ContributionId, Place)>,
+        gone: &[ContributionId],
+    ) -> Option<()> {
         let mut gone_at = turbonop_hash::Set::default();
         for id in gone {
             gone_at.insert(self.base_index(*id)?);
@@ -168,7 +172,7 @@ impl Places {
     }
 
     /// Where `id` is among the file's places (gone or not).
-    fn base_index(&self, id: Id) -> Option<usize> {
+    fn base_index(&self, id: ContributionId) -> Option<usize> {
         let (mut lo, mut hi) = (0, self.base_len());
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
@@ -182,24 +186,24 @@ impl Places {
     }
 
     /// Place `i`'s identity.
-    fn id_at(&self, i: usize) -> Id {
+    fn id_at(&self, i: usize) -> ContributionId {
         match &self.0 {
             PlacesData::Made(v) => v[i].0,
             PlacesData::Read { view, at, .. } => {
                 let e = at + PLACE_BYTES * i;
-                u128::from_le_bytes(view[e..e + 16].try_into().expect("16"))
+                ContributionId::from_le_bytes(view[e..e + 16].try_into().expect("16"))
             }
         }
     }
 
     /// Place `i`: its identity and place.
-    pub fn entry(&self, i: usize) -> (Id, Place) {
+    pub fn entry(&self, i: usize) -> (ContributionId, Place) {
         match &self.0 {
             PlacesData::Made(v) => v[i],
             PlacesData::Read { n, extra, .. } if i >= *n => extra[i - n],
             PlacesData::Read { view, at, set, .. } => {
                 let e = &view[at + PLACE_BYTES * i..at + PLACE_BYTES * (i + 1)];
-                let id = u128::from_le_bytes(e[..16].try_into().expect("16"));
+                let id = ContributionId::from_le_bytes(e[..16].try_into().expect("16"));
                 if let Some(p) = set.get(&i) {
                     return (id, *p);
                 }
@@ -218,7 +222,7 @@ impl Places {
 
     /// Every place, by identity (the file's but those removed, and those
     /// added, in order).
-    pub fn iter(&self) -> impl Iterator<Item = (Id, Place)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (ContributionId, Place)> + '_ {
         let n = self.base_len();
         let extra = self.extras();
         let mut i = 0usize;
@@ -247,7 +251,7 @@ impl Places {
 
     /// Where `id` is among the places, if it has one: the file's index, or
     /// past them, an added one's.
-    pub fn index_of(&self, id: Id) -> Option<usize> {
+    pub fn index_of(&self, id: ContributionId) -> Option<usize> {
         if let Some(i) = self.base_index(id) {
             return (!self.is_gone(i)).then_some(i);
         }
@@ -262,11 +266,11 @@ impl Places {
     /// sorted, then walked beside the places once (not a search each: on
     /// clang's 700,000, the searches' cache misses were most of a relink's
     /// preparation).
-    pub fn find(&self, ids: &[Id]) -> Vec<Option<Place>> {
-        let mut order: Vec<(Id, u32)> = ids
+    pub fn find(&self, ids: &[ContributionId]) -> Vec<Option<Place>> {
+        let mut order: Vec<(ContributionId, u32)> = ids
             .iter()
             .enumerate()
-            .filter(|&(_, &id)| id != 0)
+            .filter(|&(_, &id)| id != ContributionId::NONE)
             .map(|(i, &id)| (id, crate::n32(i)))
             .collect();
         turbonop_par::sort_by(&mut order, |a, b| a.0.cmp(&b.0));
@@ -281,12 +285,12 @@ impl Places {
         out
     }
 
-    pub fn get(&self, id: &Id) -> Option<Place> {
+    pub fn get(&self, id: &ContributionId) -> Option<Place> {
         self.index_of(*id).map(|i| self.entry(i).1)
     }
 
     /// Removes `id`'s place, if it has one (a read one's: in the overlay).
-    pub fn remove(&mut self, id: Id) {
+    pub fn remove(&mut self, id: ContributionId) {
         let Some(i) = self.index_of(id) else { return };
         match &mut self.0 {
             PlacesData::Made(v) => {
@@ -311,7 +315,7 @@ impl Places {
 
     /// Adds `id`'s place (or sets it, if it has one; a read one's added:
     /// in the overlay).
-    pub fn insert(&mut self, id: Id, place: Place) {
+    pub fn insert(&mut self, id: ContributionId, place: Place) {
         if self.index_of(id).is_some() {
             self.set(id, place);
             return;
@@ -337,7 +341,7 @@ impl Places {
     }
 
     /// Sets `id`'s place, if it has one.
-    pub fn set(&mut self, id: Id, place: Place) {
+    pub fn set(&mut self, id: ContributionId, place: Place) {
         let Some(i) = self.index_of(id) else { return };
         match &mut self.0 {
             PlacesData::Made(v) => v[i].1 = place,

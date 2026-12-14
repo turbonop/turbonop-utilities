@@ -284,7 +284,7 @@ pub fn gsi_state_of(
     publics_bytes: u32,
     buffers: &[Vec<u8>],
     modules: &[GsiModule],
-    publics: crate::identity::Id,
+    publics: crate::identity::ContentHash,
 ) -> crate::incremental::GsiState {
     use crate::incremental::{GsiState, ModuleGsi, SharedRecord};
     use turbonop_pdb_write::gsi;
@@ -314,7 +314,7 @@ pub fn gsi_state_of(
                 let len = crate::n32(rec.len());
                 end = end.max(at + len);
                 if gsi::deduplicated(rec) {
-                    let h = crate::identity::stable_id(&[rec]);
+                    let h = crate::identity::ContentHash::of(&[rec]);
                     st.shared.add_one(
                         h,
                         SharedRecord {

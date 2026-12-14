@@ -3,7 +3,7 @@
 
 use super::Declined;
 use crate::diagnostic::Diagnostic;
-use crate::identity::{Id, stable_id};
+use crate::identity::{NameHash, ObjectKey};
 use crate::incremental::Stamp;
 
 /// An import a patch adds to a DLL the image imports from (see
@@ -31,9 +31,9 @@ pub(super) struct NewImport {
 /// members a link might take, or the DLLs' order.
 pub(super) fn walk_the_same(
     config: &crate::config::Config,
-    objects: &[Id],
-    dlls: &[Vec<Id>],
-) -> Result<(crate::resolve::Resolved, Vec<NewImport>, Vec<Id>), Declined> {
+    objects: &[ObjectKey],
+    dlls: &[Vec<NameHash>],
+) -> Result<(crate::resolve::Resolved, Vec<NewImport>, Vec<ObjectKey>), Declined> {
     use crate::resolve::FileKind;
     let mut errors = Vec::new();
     let r = crate::resolve::resolve(config.clone(), &mut errors)
@@ -41,7 +41,7 @@ pub(super) fn walk_the_same(
     if errors.iter().any(Diagnostic::is_error) {
         return Err("its inputs don't resolve as a link's".into());
     }
-    let now: Vec<Id> = r
+    let now: Vec<ObjectKey> = r
         .files
         .iter()
         .filter(|f| matches!(f.kind, FileKind::Object { .. }))
@@ -67,15 +67,15 @@ pub(super) fn walk_the_same(
     }
     // (Those no longer taken, the rest in their order: the caller's to
     // remove.)
-    let gone_members: Vec<Id> = objects
+    let gone_members: Vec<ObjectKey> = objects
         .iter()
         .filter(|o| !now.contains(o))
         .copied()
         .collect();
     // (Each DLL's imports, in the order the link first takes one of each:
     // the regular ones, then the delay-loaded ones.)
-    let mut regular: Vec<(Vec<u8>, Vec<Id>)> = Vec::new();
-    let mut delayed: Vec<(Vec<u8>, Vec<Id>)> = Vec::new();
+    let mut regular: Vec<(Vec<u8>, Vec<NameHash>)> = Vec::new();
+    let mut delayed: Vec<(Vec<u8>, Vec<NameHash>)> = Vec::new();
     // (Each import, its DLL's place among the regular ones, its name, its
     // hint, its thunk's name (a function's), whether it's delay-loaded.)
     let mut imports: Vec<(NewImport, bool)> = Vec::new();
@@ -99,8 +99,10 @@ pub(super) fn walk_the_same(
             }
         };
         if let Some(n) = import.import_name() {
-            list[at].1.push(stable_id(&[n]));
-            list[at].1.push(stable_id(&[&[&b"__imp_"[..], n].concat()]));
+            list[at].1.push(NameHash::of(&[n]));
+            list[at]
+                .1
+                .push(NameHash::of(&[&[&b"__imp_"[..], n].concat()]));
             imports.push((
                 NewImport {
                     dll: at,
@@ -115,7 +117,7 @@ pub(super) fn walk_the_same(
             ));
         }
     }
-    let now: Vec<Vec<Id>> = regular
+    let now: Vec<Vec<NameHash>> = regular
         .into_iter()
         .chain(delayed)
         .map(|(_, mut names)| {
@@ -124,7 +126,7 @@ pub(super) fn walk_the_same(
             names
         })
         .collect();
-    let mut was: Vec<Vec<Id>> = dlls.to_vec();
+    let mut was: Vec<Vec<NameHash>> = dlls.to_vec();
     for d in &mut was {
         d.dedup();
     }
@@ -143,7 +145,7 @@ pub(super) fn walk_the_same(
             continue;
         }
         for (imp, delay) in &imports {
-            if imp.dll != d || *delay || w.binary_search(&stable_id(&[&imp.name])).is_ok() {
+            if imp.dll != d || *delay || w.binary_search(&NameHash::of(&[&imp.name])).is_ok() {
                 continue;
             }
             added.push(imp.clone());

@@ -3,7 +3,7 @@
 
 use super::modules::ModuleList;
 use super::{LastPdb, Making};
-use crate::identity::Id;
+use crate::identity::ContentHash;
 use crate::ilk::kind;
 use crate::incremental::{GsiState, KeptGlobals, ModuleGlobals, load_globals};
 use crate::patch::Declined;
@@ -30,11 +30,11 @@ pub(super) struct Globals {
 pub(super) enum State {
     /// The last state changed, and what of it did: the modules, and the records
     /// kept once.
-    Updated(Box<GsiState>, (Vec<Vec<u8>>, Vec<Id>)),
+    Updated(Box<GsiState>, (Vec<Vec<u8>>, Vec<ContentHash>)),
     /// To be known once they're written: the modules, and the publics' hash.
     Afresh {
         modules: Vec<GsiModule>,
-        publics: Id,
+        publics: ContentHash,
     },
 }
 
@@ -99,7 +99,7 @@ impl Globals {
         }
         // (What of the state changes: the changed modules, and the records
         // kept once that they had or have.)
-        let shared = |state: &GsiState| -> Vec<Id> {
+        let shared = |state: &GsiState| -> Vec<ContentHash> {
             let modules = fresh.iter().filter_map(|key| state.modules.get(key));
             modules.flat_map(|module| module.shared).collect()
         };

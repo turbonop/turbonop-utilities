@@ -114,3 +114,14 @@ pub fn sections_kept(object: &Object, kept: &[bool]) -> Vec<bool> {
         .map(|s| parents_kept(object, kept, s))
         .collect()
 }
+
+impl File {
+    /// Whether the file refers to global `g`, or defines it (an import is
+    /// taken to).
+    pub(super) fn refers_to(&self, g: u32) -> bool {
+        match &self.kind {
+            FileKind::Object { globals, .. } => globals.contains(&g),
+            FileKind::Import { .. } => true,
+        }
+    }
+}

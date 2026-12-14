@@ -528,4 +528,52 @@ impl Linker {
             }
         }
     }
+
+    /// Loads all of each library `/WHOLEARCHIVE` takes that isn't yet, the
+    /// inputs being added: those it takes are the options' first
+    /// `from_options`, then the directives'.
+    pub fn load_whole_archives(&mut self, from_options: usize) {
+        // A `/WHOLEARCHIVE` an object's directive gave: all of the libraries
+        // given, those read before it too.
+        let whole_archive = self.config.whole_archive.clone();
+        if whole_archive[from_options..].contains(&None) {
+            for lib in 0..self.libraries.len() {
+                if self.libraries[lib].default.is_none() {
+                    self.load_whole(lib);
+                }
+            }
+        }
+        // A `/WHOLEARCHIVE:lib` no input is: one, after them.
+        self.whole_taken.resize(whole_archive.len(), None);
+        for (k, w) in whole_archive.into_iter().enumerate() {
+            let Some(w) = w else { continue };
+            if self.whole_taken[k].is_some() {
+                continue;
+            }
+            match self.find_library(&w) {
+                Some(p) => {
+                    if let Some(reads) = &self.config.found.reads {
+                        reads.note(crate::reads::Read::WholeArchive {
+                            given: w.clone(),
+                            path: p.clone(),
+                        });
+                    }
+                    if let Some(lib) = self.add_library(p) {
+                        self.load_whole(lib);
+                    }
+                }
+                // (link.exe's LNK1356, the name with `.lib` if it has no
+                // extension.)
+                None => {
+                    self.errors.push(Diagnostic::error(
+                        Code::WHOLE_ARCHIVE_NOT_FOUND,
+                        format!(
+                            "/WHOLEARCHIVE names `{}', which isn't among the libraries",
+                            with_lib(&w)
+                        ),
+                    ));
+                }
+            }
+        }
+    }
 }

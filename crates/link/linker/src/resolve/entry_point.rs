@@ -1,9 +1,12 @@
 //! Where the program starts: the entry point, and the subsystem it implies.
 
 use super::Linker;
+use super::global::ends_undefined;
 use super::global::{COMMAND_LINE, Def, NONE, Synthetic};
 use super::names::undecorated;
+use super::{Ended, Step};
 use crate::config::Entry;
+use crate::config::Subsystem;
 use crate::diagnostic::{Code, Diagnostic};
 
 /// The symbol `/ENTRY:name` names: x86's `name` with the `_` before it
@@ -36,7 +39,6 @@ fn is_entry_match(symbol: &[u8], given: &[u8], x86: bool) -> bool {
 /// may name one). Its warnings join the link's; an image that needs `/ENTRY` is
 /// LNK1561.
 pub(super) fn entry_point(l: &mut Linker, mains: Mains) -> Result<Option<String>, Diagnostic> {
-    use crate::config::Subsystem;
     let x86 = l.config.target_machine().is_x86();
     let subsystem = l.config.subsystem;
     let dll = l.config.dll;
@@ -160,11 +162,11 @@ impl Mains {
     }
 
     /// The subsystem they say, if any is named.
-    pub fn subsystem(self) -> Option<crate::config::Subsystem> {
+    pub fn subsystem(self) -> Option<Subsystem> {
         if self.is_console() {
-            Some(crate::config::Subsystem::Console)
+            Some(Subsystem::Console)
         } else if self.is_windows() {
-            Some(crate::config::Subsystem::Windows)
+            Some(Subsystem::Windows)
         } else {
             None
         }
@@ -217,6 +219,143 @@ impl Linker {
                 ));
                 Err(errors)
             }
+        }
+    }
+}
+
+/// Where the program starts, as far as it's known.
+pub(super) struct Start {
+    /// The entry point's name, and its symbol.
+    name: Option<String>,
+    pub entry: Option<u32>,
+    /// What the link names of the functions a program starts in.
+    pub mains: Mains,
+}
+
+impl Linker {
+    /// Finds where the program starts by the options and what the objects
+    /// name, before the libraries are searched. No entry point where one is
+    /// needed ends the link.
+    pub fn find_start(&mut self) -> Step<Start> {
+        // (A WDM driver is a native image, whatever it defines.)
+        if self.config.driver.is_some_and(|d| d.wdm) {
+            self.config.subsystem.get_or_insert(Subsystem::Native);
+        }
+        let mains = Mains::named(self, false);
+        match entry_point(self, mains) {
+            Ok(name) => {
+                let entry = name.clone().map(|n| self.intern_owned(n));
+                Ok(Start { name, entry, mains })
+            }
+            Err(e) => {
+                self.errors.push(e);
+                Err(Ended)
+            }
+        }
+    }
+
+    /// Finds where the program starts by what the libraries' members name
+    /// too, if nothing the objects name says it (a DLL's is for Windows
+    /// then), and searches the libraries for it.
+    pub fn find_start_in_members(&mut self, start: &mut Start) {
+        let is_known = self.config.subsystem.is_some() || start.mains.subsystem().is_some();
+        if is_known || self.config.dll {
+            return;
+        }
+        start.mains = Mains::named(self, true);
+        // (Never an error: only a subsystem that's given has one.)
+        let found = entry_point(self, start.mains).unwrap_or_default();
+        if start.name.is_none()
+            && let Some(name) = found
+        {
+            let g = self.intern_owned(name.clone());
+            start.name = Some(name);
+            start.entry = Some(g);
+            self.want_for_command_line(g);
+            self.command_line_wants.push(g);
+            self.search_libraries();
+        }
+    }
+
+    /// Generates the `/GL` objects' code, if the link gets that far.
+    pub fn generate_code_from(&mut self, start: &mut Start) {
+        // (Matched first: what only it refers to is generated. One that is
+        // ambiguous is said after, as without code generation.)
+        if let Some(Ok(Some(matched))) = start.entry.map(|g| self.match_entry(g)) {
+            start.entry = Some(matched);
+        }
+        if !self.ends_before_code(start.entry) {
+            self.generate_code(start.entry);
+        }
+    }
+
+    /// The entry point's symbol, once everything is loaded. A name that
+    /// more than one symbol matches ends the link.
+    pub fn settle_entry(&mut self, start: &mut Start) -> Step {
+        match start.entry.map_or(Ok(None), |g| self.match_entry(g)) {
+            Ok(None) => {}
+            Ok(matched) => start.entry = matched,
+            Err(mut ambiguous) => {
+                self.errors.append(&mut ambiguous);
+                return Err(Ended);
+            }
+        }
+        Ok(())
+    }
+
+    /// Without `/SUBSYSTEM`, link.exe's inference: what the link names
+    /// (`main` or `wmain`: the console; `WinMain` or `wWinMain`: Windows),
+    /// then a DLL's (Windows, entry point or not). An EXE's can't be
+    /// inferred, which ends the link.
+    pub fn infer_subsystem(&mut self, mains: Mains) -> Step {
+        if self.config.subsystem.is_none() {
+            let windows_dll = self.config.dll.then_some(Subsystem::Windows);
+            self.config.subsystem = mains.subsystem().or(windows_dll);
+        }
+        if self.config.subsystem.is_some() {
+            return Ok(());
+        }
+        // (Without /ENTRY, it's the entry point that isn't known.)
+        self.stop_at(Some(if self.config.entry == Entry::Inferred {
+            no_entry_point()
+        } else {
+            Diagnostic::error(
+                Code::UNKNOWN_SUBSYSTEM,
+                "can't tell the subsystem: give /SUBSYSTEM",
+            )
+        }))
+    }
+
+    /// The warnings about an entry point: one that's exported too (LNK4216),
+    /// and an x86 DLL's that isn't `__stdcall` of three arguments (`_f@12`:
+    /// LNK4086, about the image).
+    pub fn say_entry_point(&mut self, start: &Start) {
+        if let Some(entry) = &start.name
+            && self.config.exports.iter().any(|e| e.name == *entry)
+        {
+            self.errors.push(Diagnostic::warning(
+                Code::ENTRY_POINT_EXPORTED,
+                format!("the entry point is exported too: {entry}"),
+            ));
+        }
+        if !self.config.target_machine().is_x86() || !self.config.is_entered_as_a_dll() {
+            return;
+        }
+        let entry = start.entry.map(|g| &self.globals[g as usize]);
+        if let Some(global) = entry.filter(|g| !ends_undefined(&self.globals, g))
+            && !global.name.ends_with(b"@12")
+        {
+            let warning = Diagnostic::warning(
+                Code::ENTRY_POINT_NOT_STDCALL,
+                format!(
+                    "the entry point '{}' should be __stdcall and take three arguments, as a DLL's does; loading the image may fail",
+                    String::from_utf8_lossy(global.name)
+                ),
+            );
+            self.errors.push(Diagnostic {
+                source: self.output_name(),
+                ..warning
+            });
         }
     }
 }

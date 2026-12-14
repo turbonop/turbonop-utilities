@@ -1,10 +1,11 @@
 //! `/GL` objects, and the code generated for them.
 
+use super::Linker;
 use super::file::{File, FileKind, GlObject};
 use super::global::{COMMAND_LINE, Def, Global, NONE};
 use super::input::LoadedKind;
 use super::library::member_file;
-use super::{Linker, SYNTHETIC};
+use super::linker_symbols::SYNTHETIC;
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::object::Object;

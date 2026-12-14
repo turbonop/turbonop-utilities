@@ -1,9 +1,10 @@
 //! Branches: where they are, and the thunks of those that can't reach.
 
 use super::Image;
+use crate::index::GlobalId;
 use crate::layout::{ChunkKind, Target};
 use crate::object::scn;
-use crate::resolve::{FileKind, NONE};
+use crate::resolve::FileKind;
 use turbonop_coff::relocation::arm64;
 use turbonop_hash::Map;
 
@@ -112,11 +113,8 @@ impl<'a> Image<'a> {
                     return (c, 0);
                 };
                 // (A global, or else a symbol of the object's own.)
-                let identity = |i: u32| match globals.get(i as usize) {
-                    Some(&g) if g != NONE => (true, g),
-                    _ => (false, i),
-                };
-                let mut targets: Vec<(bool, u32)> =
+                let identity = |i: u32| globals.get(i as usize).copied().flatten().ok_or(i);
+                let mut targets: Vec<Result<GlobalId, u32>> =
                     mine.iter().map(|&(_, symbol)| identity(symbol)).collect();
                 targets.sort_unstable();
                 targets.dedup();

@@ -6,7 +6,7 @@ use super::places::{Map, origin};
 use crate::config::Debug;
 use crate::layout::ChunkKind;
 use crate::object::{Selection, SymbolKind};
-use crate::resolve::{Def, FileKind, IdataPiece, NONE};
+use crate::resolve::{Def, FileKind, IdataPiece};
 use std::path::Path;
 
 /// The export object's place among the files, for the statics' order (no
@@ -167,9 +167,10 @@ impl Map<'_> {
             .comdat_leaders
             .get(parent as usize)
             .and_then(|&k| globals.get(k as usize))
-            .filter(|&&g| g != NONE)
-            .is_some_and(|&g| {
-                matches!(self.r.globals[g as usize].def,
+            .copied()
+            .flatten()
+            .is_some_and(|g| {
+                matches!(self.r.globals[g].def,
                     Def::Section { file, section, .. } if (file, section) != (f, parent))
             })
     }

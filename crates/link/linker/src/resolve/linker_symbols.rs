@@ -24,15 +24,15 @@ impl Linker {
     /// else does.
     pub fn name_linker_symbols(&mut self) {
         let image_base = self.intern_symbol(b"__ImageBase");
-        self.globals[image_base as usize].def = Def::Synthetic(Synthetic::ImageBase);
+        self.globals[image_base].def = Def::Synthetic(Synthetic::ImageBase);
         let volatile = self.intern_symbol(b"__volatile_metadata");
-        self.globals[volatile as usize].def = Def::Synthetic(Synthetic::VolatileMetadata);
+        self.globals[volatile].def = Def::Synthetic(Synthetic::VolatileMetadata);
         // What the linker defines when nothing else does (after the libraries
         // were searched: a library's definition wins, as the CRT's of
         // __guard_xfg_check_icall_fptr).
         for &name in SYNTHETIC {
             let g = self.intern_symbol(name);
-            self.globals[g as usize].optional = true;
+            self.globals[g].optional = true;
         }
         // x86's SafeSEH table and its count (the load configuration's), which
         // the layout makes (named alike on every machine: `___safe_se_...`).
@@ -42,7 +42,7 @@ impl Linker {
                 (b"___safe_se_handler_count", Synthetic::SafeSehCount),
             ] {
                 let g = self.intern(name);
-                self.globals[g as usize].def = Def::Synthetic(what);
+                self.globals[g].def = Def::Synthetic(what);
             }
         }
     }
@@ -52,7 +52,7 @@ impl Linker {
     pub fn define_linker_symbols(&mut self) {
         for &name in SYNTHETIC {
             if let Some(g) = self.names.get(&self.config.symbol(name)[..])
-                && self.globals[g as usize].def == Def::Undefined
+                && self.globals[g].def == Def::Undefined
             {
                 // (With /GUARD's kinds, the flags, and the tables the layout
                 // builds.)
@@ -60,7 +60,7 @@ impl Linker {
                     self.config.guard_tables()
                         || (self.config.guarded() && *symbol == GuardSymbol::Flags)
                 });
-                self.globals[g as usize].def =
+                self.globals[g].def =
                     Def::Synthetic(guard.map_or(Synthetic::Zero, Synthetic::Guard));
             }
         }
@@ -68,10 +68,10 @@ impl Linker {
         // object was compiled for it, as link.exe sets it.
         if !self.config.guarded()
             && let Some(g) = self.names.get(&self.config.symbol(b"__guard_flags")[..])
-            && self.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
+            && self.globals[g].def == Def::Synthetic(Synthetic::Zero)
             && super::instrumented(&self.config, &self.files)
         {
-            self.globals[g as usize].def = Def::Synthetic(Synthetic::Instrumented);
+            self.globals[g].def = Def::Synthetic(Synthetic::Instrumented);
         }
     }
 }

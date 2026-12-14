@@ -62,11 +62,8 @@ pub(super) fn safe_seh(r: &Resolved, section_chunks: &[Vec<u32>]) -> Option<Vec<
                         | SymbolKind::Defined { section, value },
                     ) => chunk_of(f, section).map(|c| (c, value)),
                     Some(SymbolKind::Undefined | SymbolKind::Weak { .. }) => {
-                        let g = globals
-                            .get(i)
-                            .copied()
-                            .filter(|&g| g != crate::resolve::NONE);
-                        match g.map(|g| r.globals[r.definition(g) as usize].def) {
+                        let g = globals.get(i).copied().flatten();
+                        match g.map(|g| r.globals[r.definition(g)].def) {
                             Some(Def::Section {
                                 file,
                                 section,

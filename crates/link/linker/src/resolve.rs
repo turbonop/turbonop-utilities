@@ -56,11 +56,12 @@ mod wanted;
 
 use crate::config::{Config, Subsystem};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::{GlobalId, List};
 pub use code_generation::{GeneratedCode, LTCG_FILE, Ltcg, LtcgView};
 use driver::win32_imports;
 pub use file::{File, FileKind, GlObject, IdataPiece, dll_stem, sections_kept};
 pub(crate) use global::definition;
-pub use global::{Def, Global, NONE, Synthetic};
+pub use global::{Def, Global, Globals, Referrer, Synthetic};
 pub use guard::{GuardSymbol, instrumented};
 pub use input::LoadedKind;
 pub(crate) use input::find_input;
@@ -80,23 +81,23 @@ use turbonop_hash::{Map, Set};
 struct Linker {
     config: Config,
     /// [`Resolved::commons`].
-    commons: Vec<u32>,
+    commons: Vec<GlobalId>,
     /// The exports' names, as objects' directives add exports.
     directives: crate::directives::Directives,
     /// What the command line wants: the `/INCLUDE`s, in order, then the
     /// entry point (link.exe reports these first when unresolved).
-    command_line_wants: Vec<u32>,
+    command_line_wants: Vec<GlobalId>,
     /// How far the search for the exports' symbols is.
     exports: wanted::ExportSearch,
     /// Each section name's (before any `$`) attribute sets so far, for
     /// LNK4078.
     section_attributes: Map<Vec<u8>, Vec<u32>>,
     files: Vec<File>,
-    globals: Vec<Global>,
+    globals: Globals,
     names: crate::global_names::GlobalNames,
     /// Each global's name's hash ([`turbonop_hash::name_hash`]), by
     /// global: for the libraries' indexes.
-    hashes: Vec<u32>,
+    hashes: List<GlobalId, u32>,
     libraries: Vec<Library>,
     /// The libraries' paths, lower case, so that each is searched once.
     library_paths: Set<String>,
@@ -132,7 +133,7 @@ struct Linker {
     /// Globals that may want a library's definition: every new global,
     /// until it is seen not to (a definition is never taken back, so a
     /// global dropped from here never needs one again).
-    pending: Vec<u32>,
+    pending: Vec<GlobalId>,
     /// The `.res` files, in order: their names and contents.
     resources: Vec<(String, &'static [u8])>,
     /// Link-time code generation, until the code is generated.
@@ -174,13 +175,13 @@ struct Linker {
 }
 
 impl Linker {
-    fn intern(&mut self, name: &'static [u8]) -> u32 {
+    fn intern(&mut self, name: &'static [u8]) -> GlobalId {
         self.intern_hashed(name, turbonop_hash::name_hash(name))
     }
 
     /// [`Linker::intern`] for the symbol C name `name` is on the target
     /// machine (x86's decorated: `___ImageBase`).
-    fn intern_symbol(&mut self, name: &[u8]) -> u32 {
+    fn intern_symbol(&mut self, name: &[u8]) -> GlobalId {
         let symbol = self.config.symbol(name);
         match self.names.get(&symbol[..]) {
             Some(g) => g,
@@ -189,13 +190,13 @@ impl Linker {
     }
 
     /// [`Linker::intern`] for a name made here.
-    fn intern_owned(&mut self, name: String) -> u32 {
+    fn intern_owned(&mut self, name: String) -> GlobalId {
         self.intern(Box::leak(name.into_bytes().into_boxed_slice()))
     }
 
     /// [`Linker::intern`], of a name whose hash is `hash` (worked out
     /// ahead, as its object was read).
-    fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> u32 {
+    fn intern_hashed(&mut self, name: &'static [u8], hash: u32) -> GlobalId {
         // (One lookup, whether it's new or not.)
         let (g, found) = self.names.get_or_insert(hash, name);
         if found {
@@ -216,7 +217,7 @@ impl Linker {
             name,
             def,
             weak: None,
-            referenced_by: NONE,
+            referenced_by: Referrer::NONE,
             optional: false,
             alternate: false,
             alias_only: false,
@@ -265,7 +266,7 @@ type Step<T = ()> = Result<T, Ended>;
 
 /// What the steps found that [`Resolved`] has.
 struct End {
-    entry: Option<u32>,
+    entry: Option<GlobalId>,
     creating_library_at: usize,
     times: Vec<(&'static str, Duration)>,
 }

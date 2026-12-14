@@ -1,6 +1,7 @@
 //! The pieces an image's sections are made of.
 
 use crate::config::Machine;
+use crate::index::GlobalId;
 use crate::own_code::{Code, OwnCode};
 
 /// One piece of an output section.
@@ -9,7 +10,7 @@ pub enum ChunkKind {
     /// An input section: file, 0-based section.
     Input(u32, u32),
     /// Common data: the global.
-    Common(u32),
+    Common(GlobalId),
     /// An import's thunk (`jmp [__imp_x]`): the import's file.
     Thunk(u32),
     /// The incremental layout's stubs (`jmp rel32`, five bytes each): what
@@ -37,7 +38,7 @@ pub enum ChunkKind {
     /// The debug directory (at the end of the `.rdata` group).
     DebugDirectory,
     /// A locally imported symbol's pointer (`__imp_x`, global `.0`).
-    LocalImport(u32),
+    LocalImport(GlobalId),
     /// The `coffgrp` debug data: every COFF group's address, size, name.
     CoffGroups,
     /// `/Brepro`'s debug data: its hash.

@@ -39,9 +39,7 @@ pub fn identities(r: &Resolved, l: &Layout) -> Vec<Id> {
                         .copied()
                         .unwrap_or(0),
                     // (A common symbol's, by its name.)
-                    ChunkKind::Common(g) => {
-                        stable_id(&[b"[common]", group, r.globals[g as usize].name])
-                    }
+                    ChunkKind::Common(g) => stable_id(&[b"[common]", group, r.globals[g].name]),
                     _ => {
                         let kind = kind_name(chunk.kind);
                         let n = ordinal.entry(kind.clone()).or_insert(0);
@@ -96,7 +94,7 @@ pub fn state(
     let stubs = Stubs::from_entries(
         l.stubs
             .iter()
-            .map(|(&g, &n)| (r.globals[g as usize].name, n))
+            .map(|(&g, &n)| (r.globals[g].name, n))
             .collect(),
     );
     let stub_room = l

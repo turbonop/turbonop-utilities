@@ -166,7 +166,7 @@ impl Ltcg for FakeBackEnd {
     ) -> Result<GeneratedCode, Vec<turbonop_linker::diagnostic::Diagnostic>> {
         // Before it: lib_f from the library member's stand-in, native_g
         // from the native library; late_h unheard of.
-        let def = |n: &str| link.globals[link.names.get(n.as_bytes()).unwrap() as usize].def;
+        let def = |n: &str| link.globals[link.names.get(n.as_bytes()).unwrap()].def;
         assert!(matches!(def("lib_f"), Def::Section { .. }));
         assert!(matches!(def("native_g"), Def::Section { .. }));
         assert!(!link.names.contains_key(&b"late_h"[..]));
@@ -254,11 +254,10 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
             .all(|n| !n.contains("main.obj") && !n.contains("libf.obj")),
         "{names:?}"
     );
-    let file_of =
-        |n: &str| match resolved.globals[resolved.names.get(n.as_bytes()).unwrap() as usize].def {
-            Def::Section { file, .. } => resolved.files[file as usize].name.clone(),
-            d => panic!("{n}: {d:?}"),
-        };
+    let file_of = |n: &str| match resolved.globals[resolved.names.get(n.as_bytes()).unwrap()].def {
+        Def::Section { file, .. } => resolved.files[file as usize].name.clone(),
+        d => panic!("{n}: {d:?}"),
+    };
     assert_eq!(file_of("main"), resolve::LTCG_FILE);
     assert_eq!(file_of("lib_f"), resolve::LTCG_FILE);
     assert!(file_of("native_g").ends_with("(g.obj)"));
@@ -266,7 +265,7 @@ fn a_librarys_gl_member_is_generated_with_the_rest() {
     // What the generated code left out is dropped: not unresolved, not
     // looked for in the libraries (as link.exe has it).
     assert_eq!(
-        resolved.globals[resolved.names.get(b"il_only").unwrap() as usize].def,
+        resolved.globals[resolved.names.get(b"il_only").unwrap()].def,
         Def::Dropped
     );
     // Where the generated object joined the link (its data is laid out
@@ -315,7 +314,7 @@ impl Ltcg for OneFunction {
     ) -> Result<GeneratedCode, Vec<turbonop_linker::diagnostic::Diagnostic>> {
         *self.entry.lock().unwrap() = link
             .entry
-            .map(|g| String::from_utf8_lossy(link.globals[g as usize].name).into_owned());
+            .map(|g| String::from_utf8_lossy(link.globals[g].name).into_owned());
         Ok(GeneratedCode {
             coff: Box::leak(object(&[0xC3], &[], &[("?f@@YAHXZ", 1)]).into_boxed_slice()),
             ..GeneratedCode::default()
@@ -535,7 +534,7 @@ impl Ltcg for Generated {
         &mut self,
         _: &LtcgView<'_>,
     ) -> Result<GeneratedCode, Vec<turbonop_linker::diagnostic::Diagnostic>> {
-        let place = |o: &Option<usize>| o.map_or(resolve::NONE, |o| self.places[o]);
+        let place = |o: &Option<usize>| o.map(|o| self.places[o]);
         Ok(GeneratedCode {
             coff: Box::leak(self.coff.clone().into_boxed_slice()),
             places: self.origins.iter().map(place).collect(),

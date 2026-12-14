@@ -92,7 +92,7 @@ impl Linker {
             let undefined = self.exports.is_missing(k)
                 || forwarded.is_none()
                     && (self.names.get(symbol.as_bytes()))
-                        .is_none_or(|g| ends_undefined(&self.globals, &self.globals[g as usize]));
+                        .is_none_or(|g| ends_undefined(&self.globals, &self.globals[g]));
             if !undefined {
                 continue;
             }

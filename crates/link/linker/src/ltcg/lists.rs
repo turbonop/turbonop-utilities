@@ -2,8 +2,9 @@
 //! dead ([`lists`]).
 
 use super::Opened;
+use crate::index::GlobalId;
 use crate::object::{Object, Selection, SymbolKind};
-use crate::resolve::{Def, FileKind, LtcgView, NONE};
+use crate::resolve::{Def, FileKind, LtcgView};
 use turbonop_c2::{Handle, Lists, PublicKind};
 use turbonop_hash::{Map, Set};
 
@@ -115,9 +116,9 @@ impl<'a> Il<'a> {
     }
 
     /// Global `g`'s definition, aliases followed, if it is the IL's.
-    fn winner(&self, g: u32) -> Option<Public> {
+    fn winner(&self, g: GlobalId) -> Option<Public> {
         let g = crate::resolve::definition(self.link.globals, g);
-        let Def::Section { file, section, .. } = self.link.globals[g as usize].def else {
+        let Def::Section { file, section, .. } = self.link.globals[g].def else {
             return None;
         };
         let &object = self.by_place.get(&file)?;
@@ -154,7 +155,7 @@ impl<'a> Il<'a> {
         let is_thunk = |name: &[u8]| {
             link.names.get(name).is_some_and(|g| {
                 let g = crate::resolve::definition(link.globals, g);
-                matches!(link.globals[g as usize].def, Def::ImportThunk(_))
+                matches!(link.globals[g].def, Def::ImportThunk(_))
             })
         };
         self.opened
@@ -198,8 +199,8 @@ impl<'a> Il<'a> {
 struct NativeObject<'a> {
     file: u32,
     object: &'a Object,
-    /// Each symbol's global ([`NONE`]: it has none).
-    globals: &'a [u32],
+    /// Each symbol's global, if it has one.
+    globals: &'a [Option<GlobalId>],
     /// Whether the link keeps each section (not another object's copy).
     kept: &'a [bool],
 }
@@ -210,8 +211,8 @@ impl NativeObject<'_> {
     }
 
     /// Symbol `k`'s global.
-    fn global(&self, k: usize) -> Option<u32> {
-        self.globals.get(k).copied().filter(|&g| g != NONE)
+    fn global(&self, k: usize) -> Option<GlobalId> {
+        self.globals.get(k).copied().flatten()
     }
 
     /// Symbol `k`'s section, if the symbol is the object's own.
@@ -229,9 +230,9 @@ struct Native {
     /// Each one's associative sections.
     children: Map<Section, Vec<u32>>,
     /// The globals each defines (those that won).
-    defines: Map<Section, Vec<u32>>,
+    defines: Map<Section, Vec<GlobalId>>,
     /// The globals each file has a copy of that lost.
-    lost: Map<u32, Vec<u32>>,
+    lost: Map<u32, Vec<GlobalId>>,
 }
 
 /// File `f`, if it is a native object (not a `/GL` object's stand-in, nor
@@ -400,15 +401,13 @@ impl<'a> Walk<'a> {
 
     /// What global `g` leads to (aliases followed): an IL definition (a
     /// root, if `from_native`), or a native section.
-    fn reach(&mut self, g: u32, from_native: bool) {
+    fn reach(&mut self, g: GlobalId, from_native: bool) {
         /// The longest chain of aliases followed.
         const CHAIN: usize = 64;
         let il = self.il;
         let mut t = g;
         for _ in 0..CHAIN {
-            let Some(global) = il.link.globals.get(t as usize) else {
-                return;
-            };
+            let global = &il.link.globals[t];
             // (A weak external not yet defined: its default.)
             if global.def == Def::Undefined
                 && let Some((f, k, _)) = global.weak
@@ -416,7 +415,7 @@ impl<'a> Walk<'a> {
                     il.link.files.get(f as usize).map(|f| &f.kind)
             {
                 match globals.get(k as usize) {
-                    Some(&n) if n != NONE && n != t => {
+                    Some(&Some(n)) if n != t => {
                         t = n;
                         continue;
                     }
@@ -449,8 +448,8 @@ impl<'a> Walk<'a> {
     }
 
     /// Roots the IL's copy of global `g`, if it has one.
-    fn root_copy(&mut self, g: u32) {
-        let name = self.il.link.globals[g as usize].name;
+    fn root_copy(&mut self, g: GlobalId) {
+        let name = self.il.link.globals[g].name;
         if let Some(&p) = self.il.first_definition.get(name) {
             self.root(p);
             self.work.push(Item::Il(p));
@@ -459,7 +458,7 @@ impl<'a> Walk<'a> {
 
     /// What a live native section leads to.
     fn walk_native(&mut self, (f, s): Section) {
-        fn all<K: std::hash::Hash + Eq>(m: &Map<K, Vec<u32>>, k: K) -> &[u32] {
+        fn all<K: std::hash::Hash + Eq, T>(m: &Map<K, Vec<T>>, k: K) -> &[T] {
             m.get(&k).map_or(&[], Vec::as_slice)
         }
         let native = self.native;

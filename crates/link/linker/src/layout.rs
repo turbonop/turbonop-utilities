@@ -22,6 +22,7 @@ mod safe_seh;
 mod section_names;
 
 use crate::config::Config;
+use crate::index::GlobalId;
 use crate::object::scn;
 use crate::resolve::{FileKind, Resolved};
 pub use addresses::{LARGEST_IMAGE, Pins, Target, align_up};
@@ -94,7 +95,7 @@ pub struct Layout {
     /// For each file's sections, its chunk (`u32::MAX`: not in the image).
     pub section_chunks: Vec<Vec<u32>>,
     /// For each common global, its chunk.
-    pub common_chunks: Map<u32, u32>,
+    pub common_chunks: Map<GlobalId, u32>,
     /// For each import file: its DLL's index and its position there.
     pub import_slots: Map<u32, (u32, u32)>,
     /// For each import file with a thunk, the thunk's chunk.
@@ -104,9 +105,9 @@ pub struct Layout {
     pub delay_code: Map<ChunkKind, u32>,
     /// The incremental layout's stub of each global defined in code (the
     /// stub's number in the [`ChunkKind::Stubs`] chunk).
-    pub stubs: Map<u32, u32>,
+    pub stubs: Map<GlobalId, u32>,
     /// Each locally imported `__imp_x` global's pointer chunk.
-    pub local_imports: Map<u32, u32>,
+    pub local_imports: Map<GlobalId, u32>,
     /// The DLLs imported from, in the import tables' order (by name).
     pub dlls: Vec<Dll>,
     /// The import directory's order: each DLL (its index in `dlls`) as
@@ -249,7 +250,7 @@ impl Laps {
 /// leader (which comes before it); then the mark again, without the folded
 /// copies (what only they referred to isn't kept, as link.exe doesn't keep
 /// it).
-fn live_sections(r: &Resolved, roots: &[u32], laps: &mut Laps) -> (Live, crate::icf::Folds) {
+fn live_sections(r: &Resolved, roots: &[GlobalId], laps: &mut Laps) -> (Live, crate::icf::Folds) {
     let graph = MarkGraph::new(r);
     laps.lap("mark's graph");
     let mut live = mark(r, &graph, roots, &crate::icf::Folds::default());
@@ -292,7 +293,7 @@ fn discard_linker_pieces(
 /// their sections; and the sections' addresses.
 pub fn layout(
     r: &Resolved,
-    roots: &[u32],
+    roots: &[GlobalId],
     exports: Option<crate::exports::ExportTable>,
     resources: Option<crate::resources::Rsrc>,
     order: &Map<(u32, u32), u32>,

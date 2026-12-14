@@ -1,9 +1,10 @@
 //! The search of the libraries for what is undefined.
 
 use super::Linker;
-use super::global::{Def, Global, NONE};
+use super::global::{Def, Global};
 use super::library::Searched;
 use super::prefetch::{Prefetch, PrefetchState, Session};
+use crate::index::{GlobalId, Place};
 use turbonop_hash::Set;
 
 /// The pending names' members in a library, as a walk starts: (position,
@@ -20,15 +21,15 @@ impl Linker {
     /// count.
     fn anything_undefined(&self) -> bool {
         self.globals.iter().any(|g| match g.def {
-            Def::Undefined => g.referenced_by != NONE || g.weak.is_some(),
-            Def::Alias(_) => g.alternate && g.referenced_by != NONE,
-            Def::Synthetic(_) => g.referenced_by != NONE,
+            Def::Undefined => g.referenced_by.is_some() || g.weak.is_some(),
+            Def::Alias(_) => g.alternate && g.referenced_by.is_some(),
+            Def::Synthetic(_) => g.referenced_by.is_some(),
             _ => false,
         }) || (self.load_config_wanted
             && self
                 .names
                 .get(&self.config.symbol(b"_load_config_used")[..])
-                .is_some_and(|g| self.globals[g as usize].def == Def::Undefined))
+                .is_some_and(|g| self.globals[g].def == Def::Undefined))
     }
 
     /// Whether `g` still wants a definition a library could give.
@@ -42,7 +43,7 @@ impl Linker {
                 // other objects refer to plainly (clang-cl's `??_E`
                 // destructors alias `??_G` so; Chromium's chrome.dll).
                 Some((_, _, 1 | 3)) => false,
-                _ => g.referenced_by != NONE || g.optional,
+                _ => g.referenced_by.is_some() || g.optional,
             },
             // (An /ALTERNATENAME's source is still looked for.)
             Def::Alias(_) => g.alternate,
@@ -152,14 +153,14 @@ impl Linker {
                 if cut_at_files != self.files.len() {
                     cut_at_files = self.files.len();
                     let mut pending = std::mem::take(&mut self.pending);
-                    pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
+                    pending.retain(|&g| Self::wanted(&self.globals[g]));
                     self.pending = pending;
                 }
                 // (Nothing named since its last walk, which left nothing to
                 // load: this one would find what that one did, all loaded.)
                 let library = &self.libraries[lib];
                 if library.looked_upto != 0
-                    && library.looked_upto as usize == self.globals.len()
+                    && library.looked_upto == self.globals.len()
                     && library.found.is_empty()
                 {
                     self.walks_skipped += 1;
@@ -175,7 +176,7 @@ impl Linker {
                 if self.libraries[lib].looked_upto == 0
                     && self.libraries[lib].index.built.len() * 4 < self.pending.len()
                 {
-                    let mut found: Vec<(u32, u64)> = self.libraries[lib]
+                    let mut found: Vec<(GlobalId, u64)> = self.libraries[lib]
                         .index
                         .built
                         .iter_hashed()
@@ -185,7 +186,7 @@ impl Linker {
                     found.sort_unstable();
                     let library = &mut self.libraries[lib];
                     library.found = found;
-                    library.looked_upto = crate::n32(self.globals.len());
+                    library.looked_upto = self.globals.len();
                 }
                 // Each pending name's member, if the library has it: looked
                 // up once (the walk takes them from here); not again for a
@@ -204,7 +205,7 @@ impl Linker {
                     let pending = &self.pending;
                     let mut hits: Vec<(u32, u64)> = Vec::new();
                     let cut = if pending.is_sorted_by(|a, b| a < b) {
-                        let cut = pending.partition_point(|&g| g < upto);
+                        let cut = pending.partition_point(|&g| g.index() < upto);
                         let old = &pending[..cut];
                         hits.extend(found.iter().filter_map(|&(g, m)| {
                             old.binary_search(&g).ok().map(|p| (crate::n32(p), m))
@@ -212,7 +213,7 @@ impl Linker {
                         cut
                     } else {
                         hits.extend(pending.iter().enumerate().filter_map(|(p, &g)| {
-                            (g < upto)
+                            (g.index() < upto)
                                 .then(|| found.binary_search_by_key(&g, |e| e.0).ok())
                                 .flatten()
                                 .map(|k| (crate::n32(p), found[k].1))
@@ -221,13 +222,11 @@ impl Linker {
                     };
                     let mut lookups = 0usize;
                     for (p, &g) in pending.iter().enumerate().skip(cut) {
-                        if g < upto {
+                        if g.index() < upto {
                             continue;
                         }
                         lookups += 1;
-                        if let Some(&m) =
-                            index.get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
-                        {
+                        if let Some(&m) = index.get_hashed(self.hashes[g], self.globals[g].name) {
                             hits.push((crate::n32(p), m));
                         }
                     }
@@ -255,7 +254,7 @@ impl Linker {
                     // loaded: none for the next walk.)
                     let library = &mut self.libraries[lib];
                     library.found.clear();
-                    library.looked_upto = crate::n32(self.globals.len());
+                    library.looked_upto = self.globals.len();
                     continue;
                 }
                 start();
@@ -286,14 +285,14 @@ impl Linker {
                 // (What the walk found and didn't load, for the next one;
                 // every name now looked up.)
                 let library = &mut self.libraries[lib];
-                let mut found: Vec<(u32, u64)> = hits
+                let mut found: Vec<(GlobalId, u64)> = hits
                     .into_iter()
                     .filter(|(_, m)| !library.loaded.contains(m))
                     .collect();
                 found.sort_unstable();
                 found.dedup_by_key(|e| e.0);
                 library.found = found;
-                library.looked_upto = crate::n32(self.globals.len());
+                library.looked_upto = self.globals.len();
             }
             if !loaded_any && !self.want_exports() && !self.resolve_aliases() {
                 // Once nothing more is needed, link.exe looks for the load
@@ -306,14 +305,14 @@ impl Linker {
                 let cookie = self
                     .names
                     .get(&self.config.symbol(b"__security_cookie")[..])
-                    .is_some_and(|g| self.globals[g as usize].def != Def::Undefined);
+                    .is_some_and(|g| self.globals[g].def != Def::Undefined);
                 if !self.load_config_wanted
                     && self.stand_ins.is_empty()
                     && (cookie || self.config.guarded())
                 {
                     self.load_config_wanted = true;
                     let g = self.intern_symbol(b"_load_config_used");
-                    let global = &mut self.globals[g as usize];
+                    let global = &mut self.globals[g];
                     global.optional = true;
                     if global.def == Def::Undefined {
                         self.pending.push(g);
@@ -337,7 +336,7 @@ impl Linker {
         members: &Members,
         prefetch: &Prefetch,
         loaded_any: &mut bool,
-    ) -> Vec<(u32, u64)> {
+    ) -> Vec<(GlobalId, u64)> {
         let mut logged = false;
         let mut hits = Vec::new();
         let mut next = 0;
@@ -361,7 +360,7 @@ impl Linker {
                 let g = self.pending[i];
                 self.walk_lookups += 1;
                 index
-                    .get_hashed(self.hashes[g as usize], self.globals[g as usize].name)
+                    .get_hashed(self.hashes[g], self.globals[g].name)
                     .copied()
             };
             let g = self.pending[i];
@@ -371,7 +370,7 @@ impl Linker {
                 continue;
             };
             hits.push((g, member));
-            if !Self::wanted(&self.globals[g as usize]) {
+            if !Self::wanted(&self.globals[g]) {
                 continue;
             }
             if self.libraries[lib].loaded.contains(&member) {
@@ -390,7 +389,7 @@ impl Linker {
                 }
                 self.log.push(format!(
                     "      Found {}",
-                    String::from_utf8_lossy(self.globals[g as usize].name)
+                    String::from_utf8_lossy(self.globals[g].name)
                 ));
             }
             self.libraries[lib].loaded.insert(member);

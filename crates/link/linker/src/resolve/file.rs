@@ -1,5 +1,6 @@
 //! The files of a link: objects, import objects, and `/GL` objects.
 
+use crate::index::GlobalId;
 use crate::object::{Object, Selection};
 use turbonop_coff_object::import_object::ImportObject;
 
@@ -56,9 +57,9 @@ pub enum FileKind {
     Object {
         /// The object.
         object: Object,
-        /// For each symbol record, the global it is (`NONE` for local
+        /// For each symbol record, the global it is (none for local
         /// symbols and auxiliary records).
-        globals: Vec<u32>,
+        globals: Vec<Option<GlobalId>>,
         /// For each section, whether it stays (a COMDAT that lost to
         /// another copy doesn't).
         kept: Vec<bool>,
@@ -68,9 +69,9 @@ pub enum FileKind {
         /// The import.
         import: ImportObject<'static>,
         /// The `__imp_` global (the import address table's entry).
-        address: u32,
+        address: GlobalId,
         /// The thunk's global (functions only): the name itself.
-        thunk: Option<u32>,
+        thunk: Option<GlobalId>,
         /// Whether it is delay-loaded (`/DELAYLOAD`).
         delay: bool,
     },
@@ -118,9 +119,9 @@ pub fn sections_kept(object: &Object, kept: &[bool]) -> Vec<bool> {
 impl File {
     /// Whether the file refers to global `g`, or defines it (an import is
     /// taken to).
-    pub(super) fn refers_to(&self, g: u32) -> bool {
+    pub(super) fn refers_to(&self, g: GlobalId) -> bool {
         match &self.kind {
-            FileKind::Object { globals, .. } => globals.contains(&g),
+            FileKind::Object { globals, .. } => globals.contains(&Some(g)),
             FileKind::Import { .. } => true,
         }
     }

@@ -3,6 +3,7 @@
 use super::Image;
 use super::chunks::put_entry;
 use crate::guard::Place;
+use crate::index::GlobalId;
 use crate::layout::{ChunkKind, Target, debug_data, debug_entries};
 use crate::resolve::Def;
 use turbonop_pe_image::debug_type;
@@ -20,10 +21,7 @@ impl Image<'_> {
         /// link.exe's export directory's time stamp.
         const STAMP: u32 = u32::MAX;
         if let Some(t) = &self.l.exports {
-            let target = |i: usize| match t.targets[i] {
-                u32::MAX => 0,
-                g => self.rva_of(g).unwrap_or(0),
-            };
+            let target = |i: usize| t.targets[i].and_then(|g| self.rva_of(g)).unwrap_or(0);
             t.directory.write(out, rva, &t.dll_name, STAMP, target);
         }
     }
@@ -66,8 +64,8 @@ impl Image<'_> {
     }
 
     /// Writes the pointer of the locally imported symbol `g` (a global).
-    pub(super) fn write_local_import(&self, g: u32, out: &mut [u8]) {
-        if let Def::LocalImport(t) = self.r.globals[g as usize].def {
+    pub(super) fn write_local_import(&self, g: GlobalId, out: &mut [u8]) {
+        if let Def::LocalImport(t) = self.r.globals[g].def {
             let address = match self.global(t) {
                 Target::Rva(r) => self.base + u64::from(r),
                 Target::Absolute(v) => v,

@@ -234,7 +234,7 @@ fn lacks_load_config(resolved: &Resolved) -> bool {
     let has_load_config = resolved
         .names
         .get(&resolved.config.symbol(b"_load_config_used")[..])
-        .is_some_and(|g| resolved.globals[g as usize].def != resolve::Def::Undefined);
+        .is_some_and(|g| resolved.globals[g].def != resolve::Def::Undefined);
     !has_load_config && resolved.config.is_for_windows()
 }
 

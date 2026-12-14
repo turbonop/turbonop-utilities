@@ -3,16 +3,18 @@
 use super::Linker;
 use super::code_generation::LTCG_FILE;
 use super::file::{File, FileKind, parents_kept};
-use super::global::{COMMAND_LINE, Def};
+use super::global::Def;
+use super::global::Referrer;
 use super::names::shown_symbol;
 use crate::diagnostic::{Code, Diagnostic, shown_name};
+use crate::index::GlobalId;
 use crate::object::{Choice, ComdatCopy, Object, Selection, SymbolKind};
 
 impl Linker {
     /// Defines global `g` as an import: over a common and an alias, as
     /// link.exe does; a duplicate where something else defines it.
-    pub fn define_import(&mut self, g: u32, def: Def, file: &str) {
-        let global = &mut self.globals[g as usize];
+    pub fn define_import(&mut self, g: GlobalId, def: Def, file: &str) {
+        let global = &mut self.globals[g];
         match global.def {
             Def::Undefined
             | Def::Dropped
@@ -28,7 +30,7 @@ impl Linker {
     // added, not yet one of `self`'s files.)
     pub fn define(
         &mut self,
-        g: u32,
+        g: GlobalId,
         place: u32,
         object: &Object,
         i: usize,
@@ -36,10 +38,10 @@ impl Linker {
         file_name: &str,
     ) {
         let s = &object.symbols[i];
-        let global = &mut self.globals[g as usize];
+        let global = &mut self.globals[g];
         // (No file, or only the command line.)
-        if global.referenced_by >= COMMAND_LINE {
-            global.referenced_by = place;
+        if global.referenced_by.of_file().is_none() {
+            global.referenced_by = Referrer::file(place);
         }
         global.alias_only = false;
         match s.kind {
@@ -136,8 +138,8 @@ impl Linker {
                                 if generated && follows_leader {
                                     // (With its section, as that was chosen.)
                                     if kept[section as usize] {
-                                        self.globals[g as usize].def = new;
-                                        self.globals[g as usize].follows_leader = true;
+                                        self.globals[g].def = new;
+                                        self.globals[g].follows_leader = true;
                                     }
                                     return;
                                 }
@@ -145,8 +147,8 @@ impl Linker {
                                     && !(selection == Selection::Largest && other_size >= size)
                                 {
                                     self.discard(file, other);
-                                    self.globals[g as usize].def = new;
-                                    self.globals[g as usize].follows_leader = false;
+                                    self.globals[g].def = new;
+                                    self.globals[g].follows_leader = false;
                                     return;
                                 }
                                 if defined_follows {
@@ -172,7 +174,7 @@ impl Linker {
                                     Choice::First => kept[section as usize] = false,
                                     Choice::Later => {
                                         self.discard(file, other);
-                                        self.globals[g as usize].def = new;
+                                        self.globals[g].def = new;
                                     }
                                     Choice::Duplicate => {
                                         self.duplicate(g, file_name);
@@ -229,13 +231,13 @@ impl Linker {
         }
     }
 
-    fn duplicate(&mut self, g: u32, file: &str) {
+    fn duplicate(&mut self, g: GlobalId, file: &str) {
         // (link.exe has stopped at a fatal error.)
         if self.errors.last().is_some_and(Diagnostic::is_fatal) {
             return;
         }
-        let name = shown_symbol(&String::from_utf8_lossy(self.globals[g as usize].name));
-        let first = match self.globals[g as usize].def {
+        let name = shown_symbol(&String::from_utf8_lossy(self.globals[g].name));
+        let first = match self.globals[g].def {
             Def::Section { file, .. }
             | Def::Common { file, .. }
             | Def::ImportAddress(file)

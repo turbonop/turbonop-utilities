@@ -98,7 +98,7 @@ fn a_librarys_pch_symbol_is_resolved_by_its_absolute_definition() {
     let resolved = resolve::resolve(config, &mut errors).unwrap_or_else(|| panic!("{errors:?}"));
     assert!(errors.iter().all(|e| !e.is_error()), "{errors:?}");
     let g = resolved.names.get(PCH_SYMBOL.as_bytes()).unwrap();
-    assert_eq!(resolved.globals[g as usize].def, Def::Absolute(0));
+    assert_eq!(resolved.globals[g].def, Def::Absolute(0));
     // @feat.00 stays out of the symbol table.
     assert!(!resolved.names.contains_key(&b"@feat.00"[..]));
     let _ = std::fs::remove_dir_all(&dir);

@@ -6,6 +6,7 @@ use super::input::{LoadedKind, load, map};
 use super::prefetch::Parsed;
 use crate::config::NoDefaultLib;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::GlobalId;
 use std::path::{Path, PathBuf};
 use turbonop_archive::Archive;
 use turbonop_hash::{Map, Set};
@@ -50,7 +51,7 @@ pub(super) struct Library {
     /// The names whose lookups loaded its members (their globals), with
     /// the members (their headers' offsets), in order: what a patch needs to know whether a name now another
     /// member's first would have taken another member.
-    pub found_by: Vec<(u32, u64)>,
+    pub found_by: Vec<(GlobalId, u64)>,
     /// Members parsed ahead and not loaded (yet): kept from walk to walk,
     /// so that none is parsed twice.
     pub parsed: Map<u64, Parsed>,
@@ -62,10 +63,10 @@ pub(super) struct Library {
     /// walk (every one pending then: a name not pending then isn't again,
     /// but as [`Linker::forget_lookups`] says): of them, only `found`'s
     /// are in it.
-    pub looked_upto: u32,
+    pub looked_upto: usize,
     /// The names its last walk found in it whose members weren't loaded,
     /// with those members, by global.
-    pub found: Vec<(u32, u64)>,
+    pub found: Vec<(GlobalId, u64)>,
 }
 
 /// The machine a library is for, as link.exe has it: that of the member of

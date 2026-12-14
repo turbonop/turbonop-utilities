@@ -109,7 +109,7 @@ pub(super) fn walk_the_same(
                         .to_owned(),
                     name: n.to_vec(),
                     hint: import.ordinal_or_hint,
-                    thunk: thunk.map(|g| r.globals[g as usize].name.to_vec()),
+                    thunk: thunk.map(|g| r.globals[g].name.to_vec()),
                 },
                 *delay,
             ));

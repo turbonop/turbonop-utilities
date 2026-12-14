@@ -21,6 +21,7 @@ mod thunks;
 use crate::config::{Config, Machine};
 use crate::diagnostic::Diagnostic;
 use crate::image_headers::ImageHeaders;
+use crate::index::GlobalId;
 use crate::layout::{Chunk, ChunkKind, Layout};
 use crate::object::scn;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -40,10 +41,10 @@ use turbonop_pe_image::tls;
 /// The global named `name` (as the image's machine decorates it), if it is
 /// defined: /FORCE:UNRESOLVED gives an undefined one an address, 0, and
 /// link.exe no directory.
-fn defined(r: &Resolved, name: &[u8]) -> Option<u32> {
+fn defined(r: &Resolved, name: &[u8]) -> Option<GlobalId> {
     r.names
         .get(&r.config.symbol(name)[..])
-        .filter(|&g| r.globals[g as usize].def != Def::Undefined)
+        .filter(|&g| r.globals[g].def != Def::Undefined)
 }
 
 /// What the writer needs to find targets.
@@ -180,7 +181,7 @@ impl<'a> Image<'a> {
             .filter_map(|g| match g.def {
                 Def::Alias(t) => {
                     let target = self.r.definition(t);
-                    Some((self.r.globals[target as usize].name, g.name))
+                    Some((self.r.globals[target].name, g.name))
                 }
                 _ => None,
             })
@@ -206,7 +207,7 @@ impl<'a> Image<'a> {
     }
 
     /// Writes the whole image.
-    pub fn write(&self, entry: Option<u32>) -> (Vec<u8>, Vec<Diagnostic>) {
+    pub fn write(&self, entry: Option<GlobalId>) -> (Vec<u8>, Vec<Diagnostic>) {
         let mut out = vec![0u8; self.l.file_size as usize];
         self.headers(&mut out, entry);
 

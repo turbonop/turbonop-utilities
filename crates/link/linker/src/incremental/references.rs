@@ -9,6 +9,7 @@ use super::objects::{
 use super::region::Reader;
 use crate::identity::{Id, stable_id};
 use crate::ilk::Side;
+use crate::index::{GlobalId, Place};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 
@@ -143,7 +144,7 @@ impl References {
         .collect();
         objects.sort_unstable_by_key(|o| o.key);
         // (A global's file, through its aliases.)
-        let file_of = |g: u32| match r.globals[r.definition(g) as usize].def {
+        let file_of = |g: GlobalId| match r.globals[r.definition(g)].def {
             Def::Section { file, .. }
             | Def::Common { file, .. }
             | Def::ImportAddress(file)
@@ -151,7 +152,8 @@ impl References {
             _ => None,
         };
         let mut members: Vec<Id> = turbonop_par::map_range(r.globals.len(), 4096, |g| {
-            let f = file_of(crate::n32(g))?;
+            let g = GlobalId::new(g);
+            let f = file_of(g)?;
             r.files
                 .get(f as usize)?
                 .library

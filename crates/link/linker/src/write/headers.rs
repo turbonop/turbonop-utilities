@@ -5,6 +5,7 @@ use super::{Image, defined};
 use crate::config::{Config, Machine, PAGE, Subsystem, WINDOWS_8};
 use crate::dos_stub::stub;
 use crate::image_headers::{DIRECTORIES, PE_OFFSET_AT, PE_SIGNATURE, optional_header_size};
+use crate::index::GlobalId;
 use crate::layout::{ChunkKind, OutputSection, align_up};
 use crate::link_exe;
 use crate::object::scn;
@@ -186,7 +187,7 @@ fn section_header(section: &OutputSection, virtual_size: u32) -> SectionHeader {
 impl Image<'_> {
     /// Writes the headers at the start of `out` (the checksum 0: it is the
     /// whole image's), the entry point the global `entry`.
-    pub(super) fn headers(&self, out: &mut [u8], entry: Option<u32>) {
+    pub(super) fn headers(&self, out: &mut [u8], entry: Option<GlobalId>) {
         let c: &Config = &self.r.config;
         let machine = c.machine.unwrap_or(Machine::DEFAULT);
         let is_64 = machine.is_64();
@@ -244,7 +245,7 @@ impl Image<'_> {
     /// The optional header, as a 64-bit image has it.
     fn optional_header(
         &self,
-        entry: Option<u32>,
+        entry: Option<GlobalId>,
         subsystem: Subsystem,
         os_version: (u16, u16),
         subsystem_version: (u16, u16),

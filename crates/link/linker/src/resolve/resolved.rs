@@ -1,7 +1,8 @@
 //! The link as resolved.
 
 use super::file::{File, FileKind, GlObject};
-use super::global::{Global, definition};
+use super::global::{Globals, definition};
+use crate::index::GlobalId;
 use std::path::PathBuf;
 use turbonop_hash::Map;
 
@@ -10,14 +11,14 @@ pub struct Resolved {
     /// The loaded files, in order (their place is their index).
     pub files: Vec<File>,
     /// The globals.
-    pub globals: Vec<Global>,
+    pub globals: Globals,
     /// The globals that were commons when first defined, in that order
     /// (some may be defined otherwise since, or be here twice).
-    pub commons: Vec<u32>,
+    pub commons: Vec<GlobalId>,
     /// Each name's global.
     pub names: crate::global_names::GlobalNames,
     /// The entry point's global, if there is one.
-    pub entry: Option<u32>,
+    pub entry: Option<GlobalId>,
     /// The configuration, with what the objects' directives added.
     pub config: crate::config::Settled,
     /// `/VERBOSE`'s lines.
@@ -55,7 +56,7 @@ pub struct Resolved {
     pub library_paths: Vec<PathBuf>,
     /// Each library's names whose lookups loaded its members (their
     /// globals), with the members (their headers' offsets), by its index.
-    pub library_found_by: Vec<Vec<(u32, u64)>>,
+    pub library_found_by: Vec<Vec<(GlobalId, u64)>>,
     /// Precompiled headers' records' hashes, made while symbols were
     /// resolved (see [`crate::warm`]): some, or all, or none.
     pub header_hashes: crate::warm::HeaderHashes,
@@ -122,7 +123,7 @@ impl Resolved {
     }
 
     /// The global that defines `g`, its aliases followed.
-    pub fn definition(&self, g: u32) -> u32 {
+    pub fn definition(&self, g: GlobalId) -> GlobalId {
         definition(&self.globals, g)
     }
 

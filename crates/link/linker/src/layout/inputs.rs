@@ -7,6 +7,7 @@ use super::groups::{Discarded, Groups};
 use super::live::{Live, kept_section, pdata_function};
 use super::section_names::dropped;
 use crate::icf::Folds;
+use crate::index::GlobalId;
 use crate::object::{Object, Selection, scn};
 use crate::own_code::OwnCode;
 use crate::resolve::{Def, FileKind, Resolved};
@@ -90,7 +91,7 @@ impl Fates {
         // (A common /OPT:REF discarded is one too: .bss still starts at its
         // alignment.)
         for &g in &r.commons {
-            if let Def::Common { size, .. } = r.globals[g as usize].def {
+            if let Def::Common { size, .. } = r.globals[g].def {
                 discarded.add(b".bss", COMMON_DATA, common_alignment(size));
             }
         }
@@ -367,10 +368,14 @@ impl Inputs {
 }
 
 /// Adds the commons that stay: each one's chunk.
-pub(super) fn add_commons(r: &Resolved, live: &Live, groups: &mut Groups<'_>) -> Map<u32, u32> {
+pub(super) fn add_commons(
+    r: &Resolved,
+    live: &Live,
+    groups: &mut Groups<'_>,
+) -> Map<GlobalId, u32> {
     let mut chunks = Map::default();
     for &g in &live.commons {
-        if let Def::Common { size, .. } = r.globals[g as usize].def {
+        if let Def::Common { size, .. } = r.globals[g].def {
             let chunk = Chunk {
                 uninitialized: true,
                 ..Chunk::new(ChunkKind::Common(g), common_alignment(size), size)
@@ -386,22 +391,26 @@ pub(super) fn add_commons(r: &Resolved, live: &Live, groups: &mut Groups<'_>) ->
 /// contribution). First in .text (`.text$il` before `.text$mn`), as
 /// link.exe's incremental linking table. (Not with /GUARD yet: its tables
 /// would list the stubs.)
-pub(super) fn add_stubs(r: &Resolved, inputs: &Inputs, groups: &mut Groups<'_>) -> Map<u32, u32> {
+pub(super) fn add_stubs(
+    r: &Resolved,
+    inputs: &Inputs,
+    groups: &mut Groups<'_>,
+) -> Map<GlobalId, u32> {
     /// `jmp rel32`.
     const STUB: u32 = 5;
     let config = &r.config;
-    let mut stubs: Map<u32, u32> = Map::default();
+    let mut stubs: Map<GlobalId, u32> = Map::default();
     if !config.incremental_layout() || config.guard_tables() {
         return stubs;
     }
-    for (g, global) in r.globals.iter().enumerate() {
+    for (g, global) in r.globals.enumerate() {
         if let Def::Section { file, section, .. } = global.def
             && inputs.chunk_of(file, section) != u32::MAX
             && let FileKind::Object { object, .. } = &r.files[file as usize].kind
             && object.sections[section as usize].characteristics & scn::MEM_EXECUTE != 0
         {
             let n = crate::n32(stubs.len());
-            stubs.insert(crate::n32(g), n);
+            stubs.insert(g, n);
         }
     }
     if !stubs.is_empty() {

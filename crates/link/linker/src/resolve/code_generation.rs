@@ -2,12 +2,13 @@
 
 use super::Linker;
 use super::file::{File, FileKind, GlObject};
-use super::global::{COMMAND_LINE, Def, Global, NONE};
+use super::global::{Def, Global, Globals, Referrer};
 use super::input::LoadedKind;
 use super::library::member_file;
 use super::linker_symbols::SYNTHETIC;
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::GlobalId;
 use crate::object::Object;
 use std::path::{Path, PathBuf};
 
@@ -44,9 +45,9 @@ pub struct GeneratedCode {
     /// The COFF object.
     pub coff: &'static [u8],
     /// For each of its symbol records, the place (in `link.files`) of the
-    /// `/GL` object its definition came from, or [`NONE`] (an empty list:
-    /// none known).
-    pub places: Vec<u32>,
+    /// `/GL` object its definition came from, if one did (an empty
+    /// list: none known).
+    pub places: Vec<Option<u32>>,
     /// Its sections (by index, 0-based) whose address the back end says
     /// is taken: the data `/OPT:ICF` must keep apart. The rest of its
     /// read-only data may fold (an empty list: none known, none folds).
@@ -58,11 +59,11 @@ pub struct LtcgView<'a> {
     /// The files (the stand-ins are those [`Ltcg::open`] made).
     pub files: &'a [File],
     /// The globals.
-    pub globals: &'a [Global],
+    pub globals: &'a Globals,
     /// Each name's global.
     pub names: &'a crate::global_names::GlobalNames,
     /// The entry point's global.
-    pub entry: Option<u32>,
+    pub entry: Option<GlobalId>,
     /// The configuration, the objects' directives in it.
     pub config: &'a Config,
 }
@@ -157,10 +158,10 @@ impl Linker {
     /// Whether the link ends at a symbol nothing defines, before any code is
     /// generated: what the objects refer to, `/GL` or not, as link.exe looks
     /// at it then. (Not what the linker itself defines later.)
-    pub fn ends_before_code(&self, entry: Option<u32>) -> bool {
+    pub fn ends_before_code(&self, entry: Option<GlobalId>) -> bool {
         let undefined = |g: &Global| {
             g.def == Def::Undefined
-                && g.referenced_by != NONE
+                && g.referenced_by.is_some()
                 && !g.optional
                 && !g.alias_only
                 && g.weak.is_none()
@@ -173,11 +174,11 @@ impl Linker {
                     .strip_prefix(b"__imp_")
                     .and_then(|x| self.names.get(x))
                     .is_some_and(|x| {
-                        let x = &self.globals[x as usize];
+                        let x = &self.globals[x];
                         x.def != Def::Undefined || x.weak.is_some()
                     })
         };
-        let entry_undefined = entry.is_some_and(|entry| undefined(&self.globals[entry as usize]));
+        let entry_undefined = entry.is_some_and(|entry| undefined(&self.globals[entry]));
         entry_undefined
             || (!self.config.force_unresolved
                 && self
@@ -189,7 +190,7 @@ impl Linker {
     /// Code generation, once the search is over: the stand-ins leave the
     /// link, the generated object joins it first (where link.exe lays it
     /// out), and the libraries are searched for what it refers to.
-    pub fn generate_code(&mut self, entry: Option<u32>) {
+    pub fn generate_code(&mut self, entry: Option<GlobalId>) {
         let Some(mut ltcg) = self.ltcg.take() else {
             return;
         };
@@ -227,7 +228,7 @@ impl Linker {
                 self.ltcg_origins = code
                     .places
                     .iter()
-                    .map(|&p| of_file.get(p as usize).copied().flatten())
+                    .map(|&p| of_file.get(p? as usize).copied().flatten())
                     .collect();
                 o
             }
@@ -252,8 +253,8 @@ impl Linker {
                 }
                 _ => {}
             }
-            if g.referenced_by != NONE && gone(g.referenced_by) {
-                g.referenced_by = NONE;
+            if g.referenced_by.of_file().is_some_and(gone) {
+                g.referenced_by = Referrer::NONE;
             }
             if g.weak.is_some_and(|(f, _, _)| gone(f)) {
                 g.weak = None;
@@ -265,12 +266,12 @@ impl Linker {
         self.loading_from = None;
         self.loading_member = None;
         self.add(LTCG_FILE.to_owned(), LoadedKind::Object(object));
-        let mut new_place = vec![NONE; self.files.len()];
-        new_place[generated] = 0;
+        let mut new_place = vec![None; self.files.len()];
+        new_place[generated] = Some(0);
         let mut next = 1;
         for (f, place) in new_place.iter_mut().enumerate().take(generated) {
             if !stand_in[f] {
-                *place = next;
+                *place = Some(next);
                 next += 1;
             }
         }
@@ -285,8 +286,8 @@ impl Linker {
                 after: new_place[..f as usize]
                     .iter()
                     .rev()
-                    .find(|&&p| p != NONE)
-                    .map_or(0, |&p| p),
+                    .find_map(|&p| p)
+                    .unwrap_or(0),
             })
             .collect();
         // (The export object's place: as many of the files left before it.)
@@ -304,23 +305,30 @@ impl Linker {
         // name it), as are the command line's names.
         for (place, file) in self.files.iter().enumerate() {
             if let FileKind::Object { globals, .. } = &file.kind {
-                for &g in globals {
-                    if g != NONE && self.globals[g as usize].referenced_by >= COMMAND_LINE {
-                        self.globals[g as usize].referenced_by = crate::n32(place);
+                for &g in globals.iter().flatten() {
+                    if self.globals[g].referenced_by.of_file().is_none() {
+                        self.globals[g].referenced_by = Referrer::file(crate::n32(place));
                     }
                 }
             }
         }
         self.want_named(entry);
-        self.pending = (0..crate::n32(self.globals.len())).collect();
+        self.pending = self.globals.places().collect();
         self.forget_lookups();
         self.search_libraries();
     }
 
-    /// Moves each file `f` to `new_place[f]` (`NONE`: it leaves the link),
+    /// Moves each file `f` to `new_place[f]` (none: it leaves the link),
     /// and what refers to it with it.
-    fn renumber_files(&mut self, new_place: &[u32]) {
-        let at = |f: u32| new_place.get(f as usize).copied().unwrap_or(NONE);
+    fn renumber_files(&mut self, new_place: &[Option<u32>]) {
+        // (Nothing is left that refers to one that leaves.)
+        let at = |f: u32| {
+            new_place
+                .get(f as usize)
+                .copied()
+                .flatten()
+                .unwrap_or(u32::MAX)
+        };
         for g in &mut self.globals {
             match &mut g.def {
                 Def::Section { file, .. }
@@ -329,8 +337,8 @@ impl Linker {
                 | Def::ImportThunk(file) => *file = at(*file),
                 _ => {}
             }
-            if g.referenced_by < COMMAND_LINE {
-                g.referenced_by = at(g.referenced_by);
+            if let Some(f) = g.referenced_by.of_file() {
+                g.referenced_by = Referrer::file(at(f));
             }
             if let Some((f, _, _)) = &mut g.weak {
                 *f = at(*f);
@@ -343,8 +351,7 @@ impl Linker {
         let mut order: Vec<(u32, usize)> = new_place
             .iter()
             .enumerate()
-            .filter(|&(_, &p)| p != NONE)
-            .map(|(f, &p)| (p, f))
+            .filter_map(|(f, &p)| Some((p?, f)))
             .collect();
         order.sort_unstable();
         self.files = order

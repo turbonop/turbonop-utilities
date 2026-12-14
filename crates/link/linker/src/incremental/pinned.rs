@@ -8,6 +8,7 @@ use super::state::{Contents, State, load};
 use super::this_link::{identities, object_contents, object_types};
 use crate::identity::Id;
 use crate::ilk::Side;
+use crate::index::GlobalId;
 use crate::layout::{ChunkKind, Layout};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
@@ -252,7 +253,7 @@ pub fn plan(r: &Resolved, l: &Layout, ids: &[Id], found: &[Option<Place>], last:
     let new_stubs = l
         .stubs
         .keys()
-        .filter(|&&g| !last.stubs.map().contains_key(r.globals[g as usize].name))
+        .filter(|&&g| !last.stubs.map().contains_key(r.globals[g].name))
         .count();
     if crate::n32(last.stubs.len() + new_stubs) > last.stub_room {
         fall_back(
@@ -306,11 +307,11 @@ fn pins(
             }
         }
     }
-    let mut globals: Vec<u32> = l.stubs.keys().copied().collect();
+    let mut globals: Vec<GlobalId> = l.stubs.keys().copied().collect();
     globals.sort_unstable();
     let had: Vec<Option<u32>> = globals
         .iter()
-        .map(|&g| last.stubs.map().get(r.globals[g as usize].name).copied())
+        .map(|&g| last.stubs.map().get(r.globals[g].name).copied())
         .collect();
     for (g, n) in globals.into_iter().zip(stub_numbers(&had)) {
         l.stubs.insert(g, n);

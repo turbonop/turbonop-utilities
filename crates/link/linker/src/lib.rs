@@ -35,6 +35,7 @@ mod ilk;
 mod image_headers;
 mod implib;
 mod incremental;
+mod index;
 pub mod inputs;
 mod layout;
 pub mod link;

@@ -370,12 +370,12 @@ fn codeview_guid_at(layout: &layout::Layout) -> Option<usize> {
 
 /// The export directory's plan, if the image exports anything; with
 /// `unresolved_too`, an export whose symbol is unresolved has none (its
-/// target `u32::MAX`), for the import library and export object of a link
+/// target none), for the import library and export object of a link
 /// that failed.
 pub(crate) fn export_table(
     config: &crate::config::Config,
     names: &crate::global_names::GlobalNames,
-    globals: &[resolve::Global],
+    globals: &resolve::Globals,
     path: &std::path::Path,
     unresolved_too: bool,
 ) -> Result<Option<exports::ExportTable>, Diagnostic> {
@@ -390,11 +390,11 @@ pub(crate) fn export_table(
         let f = exports::forwarder(e).map(str::to_owned);
         let target = exports::target(e);
         targets.push(if f.is_some() {
-            u32::MAX
+            None
         } else {
             match names.get(target.as_bytes()) {
-                Some(g) if globals[g as usize].def != resolve::Def::Undefined => g,
-                _ if unresolved_too => u32::MAX,
+                Some(g) if globals[g].def != resolve::Def::Undefined => Some(g),
+                _ if unresolved_too => None,
                 _ => {
                     return Err(Diagnostic::error(
                         Code::UNDEFINED_SYMBOLS,

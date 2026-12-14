@@ -28,8 +28,9 @@
 
 use crate::config::Subsystem;
 use crate::eh_continuation::{self, Continuations};
+use crate::index::{GlobalId, List};
 use crate::object::{Selection, SymbolKind, scn};
-use crate::resolve::{Def, FileKind, NONE, Resolved};
+use crate::resolve::{Def, FileKind, Resolved};
 
 /// The group (input section name) each table is in, as link.exe names it.
 pub const GROUPS: [&[u8]; 4] = [b".gfids", b".giats", b".gljmp", b".gehcont"];
@@ -108,7 +109,7 @@ pub fn tables(
     let mut t = Tables::default();
     let mut seen: [turbonop_hash::Set<Place>; 4] = Default::default();
     // Where global `g` is.
-    let global = |g: u32| match r.globals[r.definition(g) as usize].def {
+    let global = |g: GlobalId| match r.globals[r.definition(g)].def {
         Def::Section {
             file,
             section,
@@ -137,7 +138,7 @@ pub fn tables(
             };
             // Where the object's symbol `k` is.
             let place = |k: u32| match globals.get(k as usize) {
-                Some(&g) if g != NONE => global(g),
+                Some(&Some(g)) => global(g),
                 _ => match object.symbols.get(k as usize).map(|s| s.kind) {
                     Some(SymbolKind::Local { section, value }) => {
                         let c = chunk_of(crate::n32(f), section);
@@ -171,7 +172,7 @@ pub fn tables(
                     // (An import this image defines itself, LNK4217: the
                     // pointer taken is the function's.)
                     let local = match globals.get(k as usize) {
-                        Some(&g) if g != NONE => match r.globals[g as usize].def {
+                        Some(&Some(g)) => match r.globals[g].def {
                             Def::LocalImport(to) if which == 1 => global(to),
                             _ => None,
                         },
@@ -272,8 +273,8 @@ pub fn tables(
 }
 
 /// The exports that are functions, as globals, in the exports' order.
-fn exported_functions(r: &Resolved) -> Vec<u32> {
-    let exported: Vec<u32> = r
+fn exported_functions(r: &Resolved) -> Vec<GlobalId> {
+    let exported: Vec<GlobalId> = r
         .config
         .exports
         .iter()
@@ -281,11 +282,11 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
         .collect();
     // What each is an alias of, and the file that defines that: each such
     // file's symbols read once, however many it exports.
-    let mut wanted: turbonop_hash::Map<u32, turbonop_hash::Set<u32>> =
+    let mut wanted: turbonop_hash::Map<u32, turbonop_hash::Set<GlobalId>> =
         turbonop_hash::Map::default();
     for &g in &exported {
         let g = r.definition(g);
-        if let Def::Section { file, .. } = r.globals[g as usize].def {
+        if let Def::Section { file, .. } = r.globals[g].def {
             wanted.entry(file).or_default().insert(g);
         }
     }
@@ -298,7 +299,8 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
             continue;
         };
         for (s, g) in object.symbols.iter().zip(globals.iter()) {
-            if wanted.contains(g)
+            if let Some(g) = g
+                && wanted.contains(g)
                 && let SymbolKind::Defined { section, .. } = s.kind
                 && is_function(object, s.ty, section)
             {
@@ -311,7 +313,7 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
         .into_iter()
         .filter(|&g| {
             let g = r.definition(g);
-            functions.contains(&g) || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
+            functions.contains(&g) || matches!(r.globals[g].def, Def::ImportThunk(_))
         })
         .collect()
 }
@@ -333,7 +335,7 @@ fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
 fn unguarded(
     r: &Resolved,
     chunk_of: &(dyn Fn(u32, u32) -> u32 + Sync),
-    global: &(dyn Fn(u32) -> Option<Place> + Sync),
+    global: &(dyn Fn(GlobalId) -> Option<Place> + Sync),
 ) -> Vec<Place> {
     use turbonop_coff::relocation::{amd64, arm64, i386};
     // (ARM64's: an address made (`adrp`, `adr`, `add`) or stored; not a
@@ -370,34 +372,34 @@ fn unguarded(
     // import's thunk.
     // (A list for each stretch of files, not each file.)
     const STRETCH: usize = 64;
-    let defined: Vec<Vec<u32>> = turbonop_par::map_range(r.files.len().div_ceil(STRETCH), 1, |k| {
-        let mut mine = Vec::new();
-        for f in k * STRETCH..((k + 1) * STRETCH).min(r.files.len()) {
-            let FileKind::Object {
-                object, globals, ..
-            } = &r.files[f].kind
-            else {
-                continue;
-            };
-            for (k, sym) in object.symbols.iter().enumerate() {
-                if let SymbolKind::Defined { section, .. } = sym.kind
-                    && is_function(object, sym.ty, section)
-                    && let Some(&g) = globals.get(k)
-                    && g != NONE
-                    && matches!(r.globals[g as usize].def,
+    let defined: Vec<Vec<GlobalId>> =
+        turbonop_par::map_range(r.files.len().div_ceil(STRETCH), 1, |k| {
+            let mut mine = Vec::new();
+            for f in k * STRETCH..((k + 1) * STRETCH).min(r.files.len()) {
+                let FileKind::Object {
+                    object, globals, ..
+                } = &r.files[f].kind
+                else {
+                    continue;
+                };
+                for (k, sym) in object.symbols.iter().enumerate() {
+                    if let SymbolKind::Defined { section, .. } = sym.kind
+                        && is_function(object, sym.ty, section)
+                        && let Some(&Some(g)) = globals.get(k)
+                        && matches!(r.globals[g].def,
                     Def::Section { file, section: s, .. } if file as usize == f && s == section)
-                {
-                    mine.push(g);
+                    {
+                        mine.push(g);
+                    }
                 }
             }
-        }
-        mine
-    });
-    let mut function = vec![false; r.globals.len()];
+            mine
+        });
+    let mut function = List::from(vec![false; r.globals.len()]);
     for g in defined.into_iter().flatten() {
-        function[g as usize] = true;
+        function[g] = true;
     }
-    for (g, x) in r.globals.iter().enumerate() {
+    for (g, x) in r.globals.enumerate() {
         if matches!(x.def, Def::ImportThunk(_)) {
             function[g] = true;
         }
@@ -438,10 +440,10 @@ fn unguarded(
                 }
                 let k = rel.symbol_table_index.get();
                 let place = match globals.get(k as usize) {
-                    Some(&g) if g != NONE => {
+                    Some(&Some(g)) => {
                         let g = r.definition(g);
-                        match r.globals[g as usize].def {
-                            _ if !function[g as usize] => None,
+                        match r.globals[g].def {
+                            _ if !function[g] => None,
                             Def::Section {
                                 file,
                                 section,

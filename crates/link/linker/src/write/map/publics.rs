@@ -3,8 +3,9 @@
 use super::entry::{Entry, LINKER_DEFINED};
 use super::places::Map;
 use crate::image_headers::DELAY_LOAD_DESCRIPTOR;
+use crate::index::{GlobalId, List};
 use crate::layout::{ChunkKind, Target};
-use crate::resolve::{Def, FileKind, NONE, Synthetic};
+use crate::resolve::{Def, FileKind, Synthetic};
 
 /// The absolute symbols link.exe defines in every x64 image (listed whether
 /// or not anything refers to them), each 0 unless the link gives it a
@@ -63,7 +64,7 @@ impl Map<'_> {
         let load_config = machine.symbol(b"_load_config_used");
         if r.config.guarded()
             && let Some(g) = r.names.get(&load_config[..])
-            && r.globals[g as usize].def == Def::Undefined
+            && r.globals[g].def == Def::Undefined
         {
             publics.push(Entry::at_base(self.image.base, &load_config));
         }
@@ -71,11 +72,11 @@ impl Map<'_> {
         // object found by an index made once, not by a search of the
         // object's symbols for each one.)
         let symbol_of = symbols_of_globals(r);
-        let all: Vec<u32> = (0..crate::n32(r.globals.len())).collect();
+        let all: Vec<GlobalId> = r.globals.places().collect();
         publics.extend(turbonop_par::map_chunks(&all, 4096, |run| {
             let mut publics = Vec::new();
             for &g in run {
-                let name = r.globals[g as usize].name;
+                let name = r.globals[g].name;
                 if !absolutes.iter().any(|a| a == name) {
                     self.add_global(g, &symbol_of, &mut publics);
                 }
@@ -105,11 +106,11 @@ impl Map<'_> {
 
     /// Adds global `g`'s lines: where its definition is. (`symbol_of`:
     /// [`symbols_of_globals`].)
-    fn add_global(&self, g: u32, symbol_of: &[u32], publics: &mut Vec<Entry>) {
+    fn add_global(&self, g: GlobalId, symbol_of: &List<GlobalId, u32>, publics: &mut Vec<Entry>) {
         let (r, image) = (self.r, self.image);
-        let name = r.globals[g as usize].name;
+        let name = r.globals[g].name;
         let linker_defined = |rva: u32| self.at(rva, name.to_vec(), LINKER_DEFINED.into());
-        match r.globals[g as usize].def {
+        match r.globals[g].def {
             Def::Section { file, .. } => {
                 // An import library's own pieces: where turbonop-link's tables
                 // put them.
@@ -125,7 +126,7 @@ impl Map<'_> {
             // An alternate name: listed at what it names, as that.
             Def::Alias(_) => {
                 let t = r.definition(g);
-                match r.globals[t as usize].def {
+                match r.globals[t].def {
                     Def::Section { file, .. } if r.files[file as usize].idata.is_none() => {
                         let origin = |_| self.file_origin(file);
                         publics.extend(self.in_section(t, name, symbol_of, origin));
@@ -157,7 +158,7 @@ impl Map<'_> {
                 // (Only __ImageBase itself: not a function override's name,
                 // `f_$fo$`, which link.exe doesn't list.)
                 let own = r.config.target_machine().symbol(b"__ImageBase");
-                if r.globals[g as usize].referenced_by != NONE && name == own {
+                if r.globals[g].referenced_by.is_some() && name == own {
                     publics.push(Entry::at_base(image.base, name));
                 }
             }
@@ -179,16 +180,16 @@ impl Map<'_> {
     /// index), if it has one.
     fn in_section(
         &self,
-        g: u32,
+        g: GlobalId,
         name: &[u8],
-        symbol_of: &[u32],
+        symbol_of: &List<GlobalId, u32>,
         origin: impl FnOnce(Option<usize>) -> String,
     ) -> Option<Entry> {
         let Def::Section {
             file,
             section,
             value,
-        } = self.r.globals[g as usize].def
+        } = self.r.globals[g].def
         else {
             return None;
         };
@@ -199,8 +200,8 @@ impl Map<'_> {
         else {
             return None;
         };
-        let k = symbol_of[g as usize];
-        let k = (k != u32::MAX && globals.get(k as usize) == Some(&g)).then_some(k as usize);
+        let k = symbol_of[g];
+        let k = (k != u32::MAX && globals.get(k as usize) == Some(&Some(g))).then_some(k as usize);
         let rva = self.l.chunks[c as usize].rva.wrapping_add(value);
         let entry = self.at(rva, name.to_vec(), origin(k));
         let function = k
@@ -287,7 +288,7 @@ impl Map<'_> {
 /// Each global's symbol (its index) in the object that defines it, the
 /// first of its name there; `u32::MAX` for one no object's section
 /// defines. Made on every core.
-fn symbols_of_globals(r: &crate::resolve::Resolved) -> Vec<u32> {
+fn symbols_of_globals(r: &crate::resolve::Resolved) -> List<GlobalId, u32> {
     let files: Vec<u32> = (0..crate::n32(r.files.len())).collect();
     let found = turbonop_par::map(&files, 16, |&f| {
         let FileKind::Object { globals, .. } = &r.files[f as usize].kind else {
@@ -296,16 +297,13 @@ fn symbols_of_globals(r: &crate::resolve::Resolved) -> Vec<u32> {
         globals
             .iter()
             .enumerate()
-            .filter(|&(_, &g)| {
-                g != NONE
-                    && matches!(r.globals[g as usize].def, Def::Section { file, .. } if file == f)
-            })
-            .map(|(k, &g)| (g, crate::n32(k)))
+            .filter_map(|(k, &g)| Some((g?, crate::n32(k))))
+            .filter(|&(g, _)| matches!(r.globals[g].def, Def::Section { file, .. } if file == f))
             .collect::<Vec<_>>()
     });
-    let mut out = vec![u32::MAX; r.globals.len()];
+    let mut out = List::from(vec![u32::MAX; r.globals.len()]);
     for (g, k) in found.into_iter().flatten() {
-        let slot = &mut out[g as usize];
+        let slot = &mut out[g];
         if *slot == u32::MAX {
             *slot = k;
         }

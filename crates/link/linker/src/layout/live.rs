@@ -3,6 +3,7 @@
 use super::chunk::{Chunk, ChunkKind};
 use super::groups::Group;
 use super::section_names::{dropped, guard_tables_left_in, is_guard_table};
+use crate::index::GlobalId;
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, Resolved};
 use turbonop_hash::Map;
@@ -10,7 +11,7 @@ use turbonop_hash::Map;
 /// What is live: input sections, commons, imports, thunks.
 pub(super) struct Live {
     pub sections: Vec<Vec<bool>>,
-    pub commons: Vec<u32>,
+    pub commons: Vec<GlobalId>,
     pub imports: Vec<bool>,
     pub thunks: Vec<bool>,
 }
@@ -131,7 +132,7 @@ impl MarkGraph {
 pub(super) fn mark(
     r: &Resolved,
     graph: &MarkGraph,
-    roots: &[u32],
+    roots: &[GlobalId],
     folded: &crate::icf::Folds,
 ) -> Live {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -190,11 +191,11 @@ pub(super) fn mark(
             )
         })
     };
-    let global = |g: u32, next: &mut Vec<u32>, commons: &mut Vec<u32>| {
+    let global = |g: GlobalId, next: &mut Vec<u32>, commons: &mut Vec<GlobalId>| {
         let (mut g, mut helped) = (g, false);
         loop {
             g = r.definition(g);
-            match r.globals[g as usize].def {
+            match r.globals[g].def {
                 // (A locally imported symbol's pointer keeps what it
                 // points to, whose name is shorter: they end.)
                 Def::LocalImport(t) => g = t,
@@ -257,7 +258,7 @@ pub(super) fn mark(
         for rel in object.sections[s].relocations(object) {
             let k = rel.symbol_table_index.get() as usize;
             match globals.get(k) {
-                Some(&g) if g != crate::resolve::NONE => global(g, more, commons),
+                Some(&Some(g)) => global(g, more, commons),
                 _ => {
                     if let Some(sym) = object.symbols.get(k)
                         && let SymbolKind::Local { section, .. } = sym.kind
@@ -289,8 +290,8 @@ pub(super) fn mark(
     // __dyn_tls_init_callback); one file's from its last symbol to its
     // first. The code generated for /GL objects joins the link last, and so
     // do its commons.
-    let owner = |g: u32| -> (u32, u32) {
-        let Def::Common { file, .. } = r.globals[g as usize].def else {
+    let owner = |g: GlobalId| -> (u32, u32) {
+        let Def::Common { file, .. } = r.globals[g].def else {
             return (0, 0);
         };
         if r.files[file as usize].name == crate::resolve::LTCG_FILE {
@@ -305,15 +306,14 @@ pub(super) fn mark(
     // keeps them.)
     if !gc {
         commons.extend(
-            (r.commons.iter().copied())
-                .filter(|&g| matches!(r.globals[g as usize].def, Def::Common { .. })),
+            (r.commons.iter().copied()).filter(|&g| matches!(r.globals[g].def, Def::Common { .. })),
         );
     }
     // (Each one's place among its file's symbols.)
-    let mut symbol_of: Map<u32, usize> = Map::default();
+    let mut symbol_of: Map<GlobalId, usize> = Map::default();
     let mut definers: Vec<u32> = commons
         .iter()
-        .filter_map(|&g| match r.globals[g as usize].def {
+        .filter_map(|&g| match r.globals[g].def {
             Def::Common { file, .. } => Some(file),
             _ => None,
         })
@@ -329,7 +329,8 @@ pub(super) fn mark(
         };
         for (i, (s, &g)) in object.symbols.iter().zip(globals.iter()).enumerate() {
             if matches!(s.kind, SymbolKind::Common(_))
-                && matches!(r.globals.get(g as usize), Some(g) if matches!(g.def, Def::Common { file, .. } if file == f))
+                && let Some(g) = g
+                && matches!(r.globals[g].def, Def::Common { file, .. } if file == f)
             {
                 symbol_of.insert(g, i);
             }
@@ -431,7 +432,7 @@ pub(super) fn pdata_function(r: &Resolved, f: usize, s: usize) -> Option<(u32, u
         .find(|rel| rel.virtual_address.get() == 0)?;
     let k = rel.symbol_table_index.get() as usize;
     match globals.get(k) {
-        Some(&g) if g != crate::resolve::NONE => match r.globals[g as usize].def {
+        Some(&Some(g)) => match r.globals[g].def {
             Def::Section { file, section, .. } => Some((file, section)),
             _ => None,
         },

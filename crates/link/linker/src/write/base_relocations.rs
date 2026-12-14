@@ -120,7 +120,7 @@ impl<'a> Image<'a> {
         let mut extra = Vec::new();
         // The locally imported symbols' pointers.
         for (&g, &c) in &self.l.local_imports {
-            if let Def::LocalImport(t) = self.r.globals[g as usize].def
+            if let Def::LocalImport(t) = self.r.globals[g].def
                 && let Target::Rva(_) = self.global(t)
             {
                 extra.push((self.l.chunks[c as usize].rva, self.pointer_fixup()));

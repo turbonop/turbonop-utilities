@@ -12,11 +12,12 @@
 //! after that exports by a directive is too late: it isn't exported.
 
 use super::entry_point::entry_symbol;
-use super::global::COMMAND_LINE;
+use super::global::Referrer;
 use super::library::Searched;
-use super::{Def, Linker, NONE, shown_symbol, undecorated};
+use super::{Def, Linker, shown_symbol, undecorated};
 use crate::config::{Entry, Export};
 use crate::diagnostic::{Code, Diagnostic, member_name};
+use crate::index::{GlobalId, Place};
 use turbonop_hash::Map;
 
 /// The exports, as the search for what they name goes.
@@ -65,7 +66,7 @@ impl Linker {
     /// The entry point and the `/INCLUDE`s are wanted (by the command
     /// line, for messages); the exports are again, once the libraries were
     /// searched for the rest.
-    pub(super) fn want_named(&mut self, entry: Option<u32>) {
+    pub(super) fn want_named(&mut self, entry: Option<GlobalId>) {
         if let Some(g) = entry {
             self.want_for_command_line(g);
         }
@@ -86,10 +87,10 @@ impl Linker {
     }
 
     /// `g` is wanted by the command line, if by nothing else.
-    pub(super) fn want_for_command_line(&mut self, g: u32) {
-        let global = &mut self.globals[g as usize];
-        if global.referenced_by == NONE {
-            global.referenced_by = COMMAND_LINE;
+    pub(super) fn want_for_command_line(&mut self, g: GlobalId) {
+        let global = &mut self.globals[g];
+        if global.referenced_by.is_none() {
+            global.referenced_by = Referrer::COMMAND_LINE;
         }
     }
 
@@ -119,15 +120,15 @@ impl Linker {
             .map(|(_, e)| (e.name.clone(), crate::exports::target(e).to_owned()))
             .collect();
         targets.sort();
-        let names_before = crate::n32(self.globals.len());
+        let names_before = self.globals.len();
         // (Names there already, which nothing wanted: they may have been
         // dropped from those pending.)
         let mut again = Vec::new();
         for (_, target) in targets {
             let g = self.intern(Box::leak(target.into_bytes().into_boxed_slice()));
-            let wanted = Self::wanted(&self.globals[g as usize]);
+            let wanted = Self::wanted(&self.globals[g]);
             self.want_for_command_line(g);
-            if g < names_before && !wanted && Self::wanted(&self.globals[g as usize]) {
+            if g.index() < names_before && !wanted && Self::wanted(&self.globals[g]) {
                 again.push(g);
             }
         }
@@ -135,7 +136,7 @@ impl Linker {
             self.pending.extend(&again);
             self.forget_lookups();
         }
-        !again.is_empty() || names_before != crate::n32(self.globals.len())
+        !again.is_empty() || names_before != self.globals.len()
     }
 
     /// The exports a member loaded after they were looked up gave: none, as
@@ -207,7 +208,7 @@ impl Linker {
     /// it.
     fn defined_or_in_library(&mut self, symbol: &[u8]) -> bool {
         if let Some(g) = self.names.get(symbol)
-            && is_definition(&self.globals[g as usize].def)
+            && is_definition(&self.globals[g].def)
         {
             return true;
         }

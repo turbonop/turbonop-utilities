@@ -4,10 +4,11 @@ mod delay_load;
 
 use super::Image;
 use crate::image_headers::{DEBUG_ENTRY, IMPORT_DESCRIPTOR};
+use crate::index::{GlobalId, List};
 use crate::layout::{ChunkKind, Target};
 use crate::object::{Object, Section};
 use crate::own_code::OwnCode;
-use crate::resolve::{Def, FileKind, IdataPiece, NONE, Walked, dll_stem};
+use crate::resolve::{Def, FileKind, IdataPiece, Walked, dll_stem};
 use std::mem::offset_of;
 use turbonop_coff::StorageClass;
 use turbonop_coff::relocation::Types;
@@ -90,7 +91,7 @@ struct Lister<'i, 'a> {
     /// The linker's own code for the machine.
     own: &'static OwnCode,
     /// Whether each global symbol is a function.
-    functions: Vec<bool>,
+    functions: List<GlobalId, bool>,
     /// The address of each import's thunk, by its file.
     thunks: Map<u32, u32>,
     /// The address of the imports' names.
@@ -199,7 +200,7 @@ impl<'i, 'a> Lister<'i, 'a> {
     }
 
     /// An object's: its sections' in the image, in order.
-    fn object(&self, f: u32, object: &Object, globals: &[u32], list: &mut Vec<Fixup>) {
+    fn object(&self, f: u32, object: &Object, globals: &[Option<GlobalId>], list: &mut Vec<Fixup>) {
         let l = self.image.l;
         let Some(chunks) = l.section_chunks.get(f as usize) else {
             return;
@@ -220,7 +221,7 @@ impl<'i, 'a> Lister<'i, 'a> {
         &self,
         f: u32,
         object: &Object,
-        globals: &[u32],
+        globals: &[Option<GlobalId>],
         section: &Section,
         rva: u32,
         list: &mut Vec<Fixup>,
@@ -237,7 +238,7 @@ impl<'i, 'a> Lister<'i, 'a> {
             }
             let symbol = object.symbols.get(i as usize);
             let function = match globals.get(i as usize) {
-                Some(&g) if g != NONE => self.is_function(g),
+                Some(&Some(g)) => self.is_function(g),
                 _ => symbol.is_some_and(|symbol| is_function(symbol.ty)),
             };
             let label = symbol.is_some_and(|symbol| symbol.class == StorageClass::LABEL);
@@ -257,8 +258,8 @@ impl<'i, 'a> Lister<'i, 'a> {
     }
 
     /// Whether global symbol `g`'s definition is a function.
-    fn is_function(&self, g: u32) -> bool {
-        self.functions[self.image.r.definition(g) as usize]
+    fn is_function(&self, g: GlobalId) -> bool {
+        self.functions[self.image.r.definition(g)]
     }
 
     /// The pointers of the locally imported symbols (`__imp_x`, to `x`), by
@@ -266,7 +267,7 @@ impl<'i, 'a> Lister<'i, 'a> {
     fn local_imports(&self, list: &mut Vec<Fixup>) {
         let image = self.image;
         let pointers = image.l.local_imports.iter().filter_map(|(&g, &c)| {
-            let Def::LocalImport(symbol) = image.r.globals[g as usize].def else {
+            let Def::LocalImport(symbol) = image.r.globals[g].def else {
                 return None;
             };
             let Target::Rva(target) = image.global(symbol) else {
@@ -309,7 +310,7 @@ impl<'i, 'a> Lister<'i, 'a> {
 
 /// Whether each global symbol is a function: one that its definition's
 /// symbol says is one, or an import's thunk.
-fn functions(image: &Image<'_>) -> Vec<bool> {
+fn functions(image: &Image<'_>) -> List<GlobalId, bool> {
     let globals = &image.r.globals;
     let files: Vec<u32> = (0..crate::n32(image.r.files.len())).collect();
     let defined = turbonop_par::map(&files, 16, |&f| {
@@ -321,18 +322,17 @@ fn functions(image: &Image<'_>) -> Vec<bool> {
         else {
             return Vec::new();
         };
-        let functions = its.iter().zip(&object.symbols).filter(|&(&g, symbol)| {
-            g != NONE
-                && is_function(symbol.ty)
-                && matches!(globals[g as usize].def, Def::Section { file, .. } if file == f)
-        });
-        functions.map(|(&g, _)| g).collect()
+        let of_its = its.iter().zip(&object.symbols);
+        let of_its = of_its.filter_map(|(&g, symbol)| g.filter(|_| is_function(symbol.ty)));
+        of_its
+            .filter(|&g| matches!(globals[g].def, Def::Section { file, .. } if file == f))
+            .collect::<Vec<GlobalId>>()
     });
-    let mut functions: Vec<bool> = (globals.iter())
+    let mut functions: List<GlobalId, bool> = (globals.iter())
         .map(|global| matches!(global.def, Def::ImportThunk(_)))
         .collect();
     for g in defined.into_iter().flatten() {
-        functions[g as usize] = true;
+        functions[g] = true;
     }
     functions
 }

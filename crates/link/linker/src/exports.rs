@@ -3,6 +3,7 @@
 //! directory (`.edata`) that lists them.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::index::GlobalId;
 use std::fmt::Write as _;
 
 use crate::config::{Config, Export};
@@ -1075,8 +1076,8 @@ impl Directory {
 pub struct ExportTable {
     /// The directory.
     pub directory: Directory,
-    /// Per export: its global (`u32::MAX` for a forwarder).
-    pub targets: Vec<u32>,
+    /// Per export: its global (none for a forwarder).
+    pub targets: Vec<Option<GlobalId>>,
     /// The DLL's name.
     pub dll_name: String,
 }

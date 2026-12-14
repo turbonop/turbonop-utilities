@@ -1,9 +1,10 @@
 //! Where sections, symbols and imports are in the image.
 
 use super::Image;
+use crate::index::GlobalId;
 use crate::layout::{ChunkKind, Target};
 use crate::object::SymbolKind;
-use crate::resolve::{Def, FileKind, NONE, Synthetic};
+use crate::resolve::{Def, FileKind, Synthetic};
 
 impl<'a> Image<'a> {
     /// The first of the linker's own chunks of `kind` (not an input's,
@@ -36,9 +37,9 @@ impl<'a> Image<'a> {
     }
 
     /// Where global `g` is.
-    pub fn global(&self, g: u32) -> Target {
+    pub fn global(&self, g: GlobalId) -> Target {
         let g = self.r.definition(g);
-        match self.r.globals[g as usize].def {
+        match self.r.globals[g].def {
             Def::Section {
                 file,
                 section,
@@ -96,7 +97,7 @@ impl<'a> Image<'a> {
 
     /// Where global `g` is, and where code and data reach it: its stub's
     /// address, if it has one (for a patch's state).
-    pub fn global_place(&self, g: u32) -> (Target, Option<u32>) {
+    pub fn global_place(&self, g: GlobalId) -> (Target, Option<u32>) {
         let stub = self
             .l
             .stubs
@@ -109,8 +110,7 @@ impl<'a> Image<'a> {
     /// stub, if it has one (see [`Layout::stubs`](crate::layout::Layout::stubs)); else where it is.
     pub fn symbol_through_stub(&self, f: u32, i: u32) -> Target {
         if let FileKind::Object { globals, .. } = &self.r.files[f as usize].kind
-            && let Some(&g) = globals.get(i as usize)
-            && g != NONE
+            && let Some(&Some(g)) = globals.get(i as usize)
         {
             // (Through aliases, to the global defined.)
             let g = self.r.definition(g);
@@ -132,7 +132,7 @@ impl<'a> Image<'a> {
             return Target::None;
         };
         match globals.get(i as usize) {
-            Some(&g) if g != NONE => self.global(g),
+            Some(&Some(g)) => self.global(g),
             _ => match object.symbols.get(i as usize).map(|s| s.kind) {
                 Some(SymbolKind::Local { section, value }) => self
                     .section_rva(f, section)
@@ -166,7 +166,7 @@ impl<'a> Image<'a> {
 
     /// Where global `g` is, relative to the image base (`None` if
     /// nowhere or absolute).
-    pub fn rva_of(&self, g: u32) -> Option<u32> {
+    pub fn rva_of(&self, g: GlobalId) -> Option<u32> {
         match self.global(g) {
             Target::Rva(r) => Some(r),
             _ => None,

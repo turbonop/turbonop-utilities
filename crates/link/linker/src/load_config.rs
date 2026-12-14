@@ -80,7 +80,7 @@ fn place(r: &Resolved) -> Option<(u32, &Section, u32)> {
         file,
         section,
         value,
-    } = r.globals[r.definition(g) as usize].def
+    } = r.globals[r.definition(g)].def
     else {
         return None;
     };

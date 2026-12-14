@@ -119,7 +119,7 @@ pub fn library_layouts(r: &Resolved) -> Vec<LibraryLayout> {
                         let m = a.member_at_offset(offset)?;
                         let ordinal = ordinals.get(&offset).copied().unwrap_or(0);
                         Some((
-                            stable_id(&[r.globals[g as usize].name]),
+                            stable_id(&[r.globals[g].name]),
                             member_identity(&m.name, ordinal),
                         ))
                     })

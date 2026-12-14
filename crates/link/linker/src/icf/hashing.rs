@@ -1,8 +1,9 @@
 //! Each candidate's own parts, hashed, and the candidates it refers to.
 
 use super::candidates::Candidates;
+use crate::index::GlobalId;
 use crate::object::{Object, Section, Symbol, SymbolKind, scn};
-use crate::resolve::{Def, FileKind, NONE, Resolved};
+use crate::resolve::{Def, FileKind, Resolved};
 use std::hash::{BuildHasher, Hasher};
 
 /// A 128-bit digest.
@@ -13,7 +14,7 @@ pub(super) type Digest = (u64, u64);
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Target {
     Candidate(u32, u32),
-    Global(u32),
+    Global(GlobalId),
     Local(u32, u32, u32),
     Nowhere,
 }
@@ -259,7 +260,7 @@ impl File<'_> {
                 }
                 Target::Global(g) => {
                     h.u64(refers_to::GLOBAL);
-                    h.u64(u64::from(g));
+                    h.u64(u64::from(g.raw()));
                 }
                 // One of the copy's own associative sections (its
                 // .pdata's .xdata): by its place among them, the same
@@ -302,9 +303,9 @@ impl File<'_> {
             }
         };
         match globals.get(k as usize) {
-            Some(&g) if g != NONE => {
+            Some(&Some(g)) => {
                 let g = self.r.definition(g);
-                match self.r.globals[g as usize].def {
+                match self.r.globals[g].def {
                     Def::Section {
                         file,
                         section,

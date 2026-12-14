@@ -1,13 +1,41 @@
 //! Global symbols: what defines each one, and who refers to it.
 
 use super::guard::GuardSymbol;
+use crate::index::{GlobalId, List, Place};
 
-/// No global.
-pub const NONE: u32 = u32::MAX;
+/// The link's globals.
+pub type Globals = List<GlobalId, Global>;
 
-/// What refers to a global ([`Global::referenced_by`]) when no file does: the
-/// command line (an `/INCLUDE`, an export, the entry point).
-pub const COMMAND_LINE: u32 = u32::MAX - 1;
+/// What refers to a global, in 4 bytes: nothing, the command line (an
+/// `/INCLUDE`, an export, the entry point), or a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Referrer(u32);
+
+impl Referrer {
+    pub const NONE: Referrer = Referrer(u32::MAX);
+    pub const COMMAND_LINE: Referrer = Referrer(u32::MAX - 1);
+
+    /// File `f`.
+    pub fn file(f: u32) -> Referrer {
+        Referrer(f)
+    }
+
+    /// Whether anything does.
+    pub fn is_some(self) -> bool {
+        self != Referrer::NONE
+    }
+
+    /// Whether nothing does.
+    pub fn is_none(self) -> bool {
+        self == Referrer::NONE
+    }
+
+    /// The file, if one does (the first that refers to it, whatever else
+    /// does).
+    pub fn of_file(self) -> Option<u32> {
+        (self.0 < Referrer::COMMAND_LINE.0).then_some(self.0)
+    }
+}
 
 /// What defines a global.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,11 +70,11 @@ pub enum Def {
     ImportThunk(u32),
     /// Another global's definition (a weak external's default, an
     /// `/ALTERNATENAME`).
-    Alias(u32),
+    Alias(GlobalId),
     /// `__imp_x` for an `x` the image defines itself (link.exe's locally
     /// imported symbol, LNK4217): a pointer to global `x` the linker
     /// adds to `.rdata`.
-    LocalImport(u32),
+    LocalImport(GlobalId),
     /// Defined by a `/GL` object, but left out of the code generated for
     /// it (the back end was told it was dead, or found it so): not looked
     /// for in libraries and not unresolved, as link.exe has it; a section
@@ -87,9 +115,8 @@ pub struct Global {
     /// A weak external's default: the file and its symbol index, and the
     /// search characteristics (the first weak external of the name).
     pub weak: Option<(u32, u32, u32)>,
-    /// The first file that refers to it (for messages), [`COMMAND_LINE`] if
-    /// only that does, or [`NONE`].
-    pub referenced_by: u32,
+    /// The first file that refers to it (for messages), or what else does.
+    pub referenced_by: Referrer,
     /// Whether nothing is wrong if it stays undefined (`_load_config_used`:
     /// taken from a library if one has it).
     pub optional: bool,
@@ -108,17 +135,17 @@ pub struct Global {
 /// The global that defines `g`: `g`, or where its aliases lead. An alias only
 /// if it is one of a cycle, which nothing defines; there are none once the
 /// symbols are resolved ([`Linker::end_alias_cycles`](super::Linker::end_alias_cycles)).
-pub fn definition(globals: &[Global], g: u32) -> u32 {
+pub fn definition(globals: &Globals, g: GlobalId) -> GlobalId {
     // (`behind` goes one alias for every two: they meet only in a cycle.)
     let (mut at, mut behind) = (g, g);
     loop {
         for _ in 0..2 {
-            match globals[at as usize].def {
+            match globals[at].def {
                 Def::Alias(to) => at = to,
                 _ => return at,
             }
         }
-        if let Def::Alias(to) = globals[behind as usize].def {
+        if let Def::Alias(to) = globals[behind].def {
             behind = to;
         }
         if at == behind {
@@ -130,28 +157,27 @@ pub fn definition(globals: &[Global], g: u32) -> u32 {
 /// The globals `is` holds for, in order: found by every thread, for the
 /// passes over all of a large link's.
 pub(super) fn globals_where(
-    globals: &[Global],
-    is: impl Fn(u32, &Global) -> bool + Sync,
-) -> Vec<u32> {
+    globals: &Globals,
+    is: impl Fn(&Global) -> bool + Sync,
+) -> Vec<GlobalId> {
     const PIECE: usize = 1 << 14;
     turbonop_par::map_range(globals.len().div_ceil(PIECE), 1, |piece| {
         let start = piece * PIECE;
-        globals[start..]
-            .iter()
+        (start..)
+            .zip(&globals.as_slice()[start..])
             .take(PIECE)
-            .zip(crate::n32(start)..)
-            .filter(|&(g, i)| is(i, g))
-            .map(|(_, i)| i)
-            .collect::<Vec<u32>>()
+            .filter(|(_, g)| is(g))
+            .map(|(i, _)| GlobalId::new(i))
+            .collect::<Vec<_>>()
     })
     .concat()
 }
 
 /// Whether a symbol is undefined, or an alias that ends at one that is
 /// (once no alias leads back to itself).
-pub(super) fn ends_undefined(globals: &[Global], g: &Global) -> bool {
+pub(super) fn ends_undefined(globals: &Globals, g: &Global) -> bool {
     match g.def {
-        Def::Alias(to) => globals[definition(globals, to) as usize].def == Def::Undefined,
+        Def::Alias(to) => globals[definition(globals, to)].def == Def::Undefined,
         def => def == Def::Undefined,
     }
 }
@@ -160,14 +186,20 @@ pub(super) fn ends_undefined(globals: &[Global], g: &Global) -> bool {
 mod tests {
     use super::*;
 
+    /// (A link has millions.)
+    #[test]
+    fn a_global_is_56_bytes() {
+        assert_eq!(size_of::<Global>(), 56);
+    }
+
     #[test]
     fn a_definition_is_where_aliases_lead() {
-        let globals = |defs: &[Def]| -> Vec<Global> {
+        let globals = |defs: &[Def]| -> Globals {
             let of = |&def| Global {
                 name: b"f",
                 def,
                 weak: None,
-                referenced_by: NONE,
+                referenced_by: Referrer::NONE,
                 optional: false,
                 alternate: false,
                 alias_only: false,
@@ -176,20 +208,22 @@ mod tests {
             defs.iter().map(of).collect()
         };
         for length in [0, 1, 2, 3, 64, 65, 1000] {
-            let mut defs: Vec<Def> = (1..=length).map(Def::Alias).collect();
+            let mut defs: Vec<Def> = (1..=length).map(|g| Def::Alias(GlobalId::new(g))).collect();
             defs.push(Def::Absolute(1));
             let globals = globals(&defs);
-            for g in [0, length / 2, length] {
-                assert_eq!(definition(&globals, g), length);
+            for g in [0, length / 2, length].map(GlobalId::new) {
+                assert_eq!(definition(&globals, g).index(), length);
             }
         }
         // (Aliases of each other, and one that leads to them: one of them.)
         for cycle in 1..6 {
-            let mut defs: Vec<Def> = (0..cycle).map(|g| Def::Alias((g + 1) % cycle)).collect();
-            defs.push(Def::Alias(0));
+            let mut defs: Vec<Def> = (0..cycle)
+                .map(|g| Def::Alias(GlobalId::new((g + 1) % cycle)))
+                .collect();
+            defs.push(Def::Alias(GlobalId::new(0)));
             let globals = globals(&defs);
-            for g in 0..=cycle {
-                assert!(definition(&globals, g) < cycle);
+            for g in globals.places() {
+                assert!(definition(&globals, g).index() < cycle);
             }
         }
     }

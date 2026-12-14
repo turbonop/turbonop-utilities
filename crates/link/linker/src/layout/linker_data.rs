@@ -9,6 +9,7 @@ use super::inputs::Inputs;
 use super::safe_seh::safe_seh;
 use crate::config::{Config, Subsystem};
 use crate::image_headers::DEBUG_ENTRY;
+use crate::index::GlobalId;
 use crate::object::scn;
 use crate::resolve::{Def, Resolved};
 use turbonop_hash::Map;
@@ -108,7 +109,7 @@ pub(super) fn add_safe_seh(r: &Resolved, inputs: &Inputs, groups: &mut Groups<'_
 /// What [`add_debug_data`] added.
 pub(super) struct DebugData {
     /// Each locally imported `__imp_x` global's pointer chunk.
-    pub local_imports: Map<u32, u32>,
+    pub local_imports: Map<GlobalId, u32>,
     /// The COFF groups' chunk, to be sized once the groups are known.
     pub coff_groups: Option<u32>,
 }
@@ -133,9 +134,8 @@ pub(super) fn add_debug_data(r: &Resolved, pointer: u32, groups: &mut Groups<'_>
         groups.add(b".rdata", READ_ONLY_DATA, directory);
     }
     let mut local_imports = Map::default();
-    for (g, global) in r.globals.iter().enumerate() {
+    for (g, global) in r.globals.enumerate() {
         if let Def::LocalImport(_) = global.def {
-            let g = crate::n32(g);
             let chunk = Chunk::new(ChunkKind::LocalImport(g), pointer, pointer);
             local_imports.insert(g, groups.add(b".rdata", READ_ONLY_DATA, chunk));
         }

@@ -32,7 +32,7 @@ use turbonop_core::as_bytes;
 use turbonop_hash::Map;
 
 use crate::config::Config;
-use crate::resolve::{GeneratedCode, Ltcg, LtcgView, NONE};
+use crate::resolve::{GeneratedCode, Ltcg, LtcgView};
 use lists::lists;
 
 /// Where the back end is: `/TURBONOP:c2=<path>`, else `c2.dll` beside the
@@ -186,7 +186,7 @@ impl Ltcg for Host {
             .collect();
         let places = generated
             .files()
-            .map(|token| place.get(&token).copied().unwrap_or(NONE))
+            .map(|token| place.get(&token).copied())
             .collect();
         Ok(GeneratedCode {
             coff: leak(coff),

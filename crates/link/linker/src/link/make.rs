@@ -8,6 +8,7 @@ use crate::exports::ExportTable;
 use crate::identity::Id;
 use crate::ilk::{Ilk, kind};
 use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
+use crate::index::{GlobalId, Place};
 use crate::layout::Layout;
 use crate::output::Held;
 use crate::pdb::BuiltPdb;
@@ -39,7 +40,7 @@ pub(super) struct Making<'a> {
 
 /// What the layout is made of, beside the resolved inputs.
 pub(super) struct LayoutInputs {
-    pub roots: Vec<u32>,
+    pub roots: Vec<GlobalId>,
     pub exports: Option<ExportTable>,
     pub resources: Option<crate::resources::Rsrc>,
     pub order: super::layout_inputs::Order,
@@ -274,7 +275,8 @@ impl Making<'_> {
         let globals = &self.resolved.globals;
         let places: Vec<(&'static [u8], SymbolPlace)> =
             turbonop_par::map_range(globals.len(), 4096, |g| {
-                let (target, stub) = image.global_place(crate::n32(g));
+                let g = GlobalId::new(g);
+                let (target, stub) = image.global_place(g);
                 (globals[g].name, SymbolPlace { target, stub })
             });
         let (relocator, stubs) = image.relocator();

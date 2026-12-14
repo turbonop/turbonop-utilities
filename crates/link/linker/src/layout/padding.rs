@@ -56,7 +56,7 @@ pub(super) fn export_pads(r: &Resolved, inputs: &Inputs, n: u32) -> Map<u32, u32
     let mut pads = Map::default();
     for e in config.exports.iter().filter(|e| !e.data) {
         if let Some(g) = r.names.get(crate::exports::target(e).as_bytes())
-            && let Def::Section { file, section, .. } = r.globals[g as usize].def
+            && let Def::Section { file, section, .. } = r.globals[g].def
             && let FileKind::Object { object, .. } = &r.files[file as usize].kind
             && let Some(s) = object.sections.get(section as usize)
             && s.characteristics & scn::MEM_EXECUTE != 0

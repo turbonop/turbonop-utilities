@@ -679,6 +679,42 @@ fn generated_code_is_placed_as_its_comdats_are() {
     }
 }
 
+/// With `/GUARD:CF`, the functions generated code refers to aren't taken to
+/// be called through pointers, as those a native object compiled without
+/// `/guard:cf` refers to are: the generated object says itself whose
+/// addresses it takes.
+#[test]
+fn generated_code_is_no_unguarded_object() {
+    let call = || {
+        object(
+            &[0xE8, 0, 0, 0, 0, 0xC3],
+            &[(1, 1)],
+            &[("main", 1), ("f", 0)],
+        )
+    };
+    let function_count = |name: &str, main: Vec<u8>| {
+        let backend = Generated {
+            defines: |_| vec!["main"],
+            coff: call(),
+            origins: Vec::new(),
+            places: Vec::new(),
+        };
+        let names = [("f", 1), ("__guard_fids_count", 0)];
+        let f = object(&[0xC3], &[], &names);
+        let inputs = [("main.obj", main), ("f.obj", f)];
+        let dir = link_generated(name, &inputs, &["/GUARD:CF", "/MAP"], backend);
+        let map = std::fs::read_to_string(dir.join("out.map")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = map.lines().find(|l| l.contains("__guard_fids_count"));
+        // (` 0000:00000001       __guard_fids_count ...`)
+        let value = line.unwrap().trim().split([':', ' ']).nth(1).unwrap();
+        u32::from_str_radix(value, 16).unwrap()
+    };
+    // (The entry point, and `f` if it's called by a native object.)
+    assert_eq!(function_count("ltcg-guard-native", call()), 2);
+    assert_eq!(function_count("ltcg-guard-generated", il(1)), 1);
+}
+
 /// Each `/GL` object is a module of the PDB, named for it, with its own
 /// functions and debug information (its types as its functions name them),
 /// after the objects loaded before code generation; what no one object gave,

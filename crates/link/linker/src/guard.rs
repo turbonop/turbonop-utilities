@@ -403,6 +403,9 @@ fn unguarded(
         .files
         .iter()
         .enumerate()
+        // (Not the object generated for the /GL ones: it lists the functions
+        // whose address is taken, compiled with /guard:cf or not.)
+        .filter(|(_, f)| f.name != crate::resolve::LTCG_FILE)
         .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !guarded(object)))
         .map(|(i, _)| crate::n32(i))
         .collect();

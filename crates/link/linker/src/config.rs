@@ -947,6 +947,9 @@ pub struct Config {
     pub ltcg: bool,
     /// `/INCREMENTAL`; turbonop-link links fully, always.
     pub incremental: Option<bool>,
+    /// The switches `/CGTHREADS` and `/D2` give the compiler's back end for
+    /// `/GL` objects, in order.
+    pub back_end_switches: Vec<String>,
     /// `/KERNEL`: no volatile metadata unless it's asked for, never
     /// incremental, and LNK4257 for each object not compiled with
     /// `/kernel`.
@@ -1072,6 +1075,7 @@ impl Default for Config {
             function_pad_min: None,
             export_pad_min: None,
             emit_volatile_metadata: None,
+            back_end_switches: Vec::new(),
             coff_group_info: true,
             vc_feature: true,
             managed_image: None,
@@ -2013,7 +2017,6 @@ const IGNORED: &[&str] = &[
     "clrsupportlasterror",
     "clrthreadattribute",
     "clrunmanagedcodecheck",
-    "d2",
     "delaysign",
     "editandcontinue",
     "errorreport",
@@ -3037,6 +3040,7 @@ pub(crate) fn apply(
                     4271,
                     format!("/CGTHREADS takes 1 to 64 threads, not {n32}; using 4"),
                 )),
+                "cgthreads" => c.back_end_switches.push(format!("-cgthreads{n32}")),
                 "pdbpagesize" if ![4096, 8192, 16384, 32768].contains(&n32) => {
                     return d.push(Diagnostic::Fatal(
                         1399,
@@ -3054,6 +3058,12 @@ pub(crate) fn apply(
             }
             d.push(Diagnostic::Ignored(arg.to_string()));
         }
+        "d2" => (c.back_end_switches).extend(
+            value
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_owned),
+        ),
         _ if IGNORED.contains(&name) => d.push(Diagnostic::Ignored(arg.to_string())),
         // (A number link.exe can't read first: LNK1147.)
         _ if NUMBER_VALUED.contains(&name)

@@ -30,7 +30,7 @@ as they were found.
 |---|---|---|
 | Q1 | What to do, and in what order? | All of A and B, in whatever order is best. C where linking chrome.dll gains, or where some other link plausibly would |
 | Q2 | Split off crates? | Where the architecture gains from it. Planned: the compiler back end's interface (`c2`), and the relink engine once its cycles are gone |
-| Q3 | `/TURBONOP:check-patch`? | Out of the linker. `turbonop-equivalence`, which links both ways and compares, takes over the one test that uses it |
+| Q3 | `/TURBONOP:check-patch`? | Out of the linker, **done**. `turbonop-equivalence`'s fuzzer compares each patch with a full link; the linker's own tests (`tests/it/relinked_programs.rs`) do each relink both ways, as a patch and pinned, and compare the files |
 | Q4 | Options that `/GL` objects' code doesn't honour yet? | A warning for each, and a list in TODO.md; the easy ones done. (This register was wrong about `/GUARD:CF`, `/CETCOMPAT` and `/CGTHREADS`: they work, and give link.exe's images) |
 | Q5 | x86 and ARM64 `/GL` objects? | Refused clearly; supported later if wanted |
 | Q6 | Damaged or enormous input? | Never a panic, on any input. An error ends cleanly, **and leaves no output files** |
@@ -203,7 +203,7 @@ shared with the pinned relink (A4).
 `link_reporting_all` (1,477 lines) becomes a list of stages. Its middle, the
 schedule that makes the image, the PDB, the map, and the state at once, is
 on the critical path: it keeps exactly today's overlap, written as named
-tasks. The patch checker moves out first. Checks whose answer is known after
+tasks. The patch checker is out already. Checks whose answer is known after
 layout are made then, not after the image is written; the order of messages
 stays link.exe's.
 

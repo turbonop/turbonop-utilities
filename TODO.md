@@ -1484,18 +1484,6 @@ same but for the PDB's GUID, age, and name.
     would need patching in the DBI.
 - **ARM64EC and ARM64X images, and EBC's** (`/MACHINE`): refused as not
   supported yet.
-- **`/TURBONOP:check-patch` reports a difference where the patch is
-  equivalent** (found 2026-12-06 by the wide fuzz, seed 34, `/Gy` with
-  library units: toggle-import, add-function, change-function; plan in
-  `X:\fz\wide-gy\failures\seed-34-step-16\minimal.txt` on the
-  ThreadRipper). The check, against the pinned relink, finds a library
-  member's `.text$mn` and a stub's jump different (`Stubs+0x366`), and the
-  link falls back to a full one; the same plan without the check patches,
-  and the image is equivalent. Likely a function added or moved by an
-  earlier patch, reached through a stub in one and directly in the other,
-  beyond the case the check already declines ("a function a patch added,
-  reached without a stub"). The fuzzer counts it a failure. Also with
-  the linker from before #256 and #257.
 - **Edits undone link in full** (2026-12-14, tests/it/relinked_programs.rs): a function,
   an object or a library's member added back after a patch removed it isn't
   patched: the last image's names still have it ("a name added that the

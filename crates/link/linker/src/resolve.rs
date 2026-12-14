@@ -451,10 +451,6 @@ struct Library {
     /// [`File::member_ordinal`]), by offset: worked out once a member is
     /// loaded.
     ordinals: Option<Map<u64, u32>>,
-    /// Whether its members are of another machine than the target's
-    /// (its first member's, found when it is first searched): then it is
-    /// not searched (LNK4272), as link.exe skips it.
-    foreign: Option<bool>,
     /// The globals below this were looked up in its index by its last
     /// walk (every one pending then: a name not pending then isn't again,
     /// but as [`Linker::forget_lookups`] says): of them, only `found`'s
@@ -463,6 +459,16 @@ struct Library {
     /// The names its last walk found in it whose members weren't loaded,
     /// with those members, by global.
     found: Vec<(u32, u64)>,
+}
+
+/// The machine a library is for, as link.exe has it: that of the member of
+/// its first symbol, in its index's order (the second linker member's, by
+/// name). `None` if it has no index, or the member says none.
+fn library_machine(library: &Library) -> Option<turbonop_coff::Machine> {
+    let first = library.archive.symbols().first()?.member;
+    let member = library.archive.member_at_offset(first)?;
+    let at = library.path.display().to_string();
+    member_machine(member_bytes(&library.archive, &at, &member).ok()?)
 }
 
 /// The machine of an archive member: an object's, or an import object's
@@ -828,10 +834,6 @@ struct Linker {
     /// Whether `/FORCE` let a problem through (LNK4088 once the image is
     /// made): a multiply defined symbol's.
     forced: bool,
-    /// The libraries not searched, their members being of another machine
-    /// than the target's (LNK4272 once the link's errors are said), with that
-    /// machine; in order.
-    wrong_machine: Vec<(u32, turbonop_coff::Machine)>,
     /// `/DISALLOWLIB`'s libraries, each once.
     disallowed: Vec<Disallowed>,
     t_add: std::time::Duration,
@@ -889,8 +891,8 @@ impl Linker {
     fn add(&mut self, name: String, kind: LoadedKind) {
         // The target machine: `/MACHINE`, or the first file's. A file of
         // another: an object, LNK1112 (fatal); a library's member, skipped
-        // without a word, as link.exe does (LNK4272 is said of a library
-        // that isn't searched at all).
+        // without a word, as link.exe does (LNK4272 is only said of a library
+        // that gave the link nothing).
         let machine = match &kind {
             LoadedKind::Object(o) => Some(o.machine),
             LoadedKind::Import(i) => Some(i.machine),
@@ -1733,7 +1735,6 @@ impl Linker {
             ordinals: None,
             default: default.map(str::to_owned),
             unread: None,
-            foreign: None,
         });
         Ok(self.libraries.len() - 1)
     }
@@ -2256,35 +2257,6 @@ impl Linker {
                     let mut pending = std::mem::take(&mut self.pending);
                     pending.retain(|&g| Self::wanted(&self.globals[g as usize]));
                     self.pending = pending;
-                }
-                // (Searched for the first time, a name wanted (not only
-                // one the link looks for itself, `_load_config_used`): its
-                // machine, its first member's. Of another than the target's, it
-                // isn't searched: LNK4272.)
-                if self.libraries[lib].foreign.is_none()
-                    && self
-                        .pending
-                        .iter()
-                        .any(|&g| !self.globals[g as usize].optional)
-                {
-                    let library = &self.libraries[lib];
-                    let at = library.path.display().to_string();
-                    let m = library.archive.files().find_map(|m| {
-                        member_bytes(&library.archive, &at, &m)
-                            .ok()
-                            .and_then(member_machine)
-                    });
-                    let foreign = match (self.config.machine, m) {
-                        (Some(t), Some(m)) if !t.searches(m) => {
-                            self.wrong_machine.push((crate::n32(lib), m));
-                            true
-                        }
-                        _ => false,
-                    };
-                    self.libraries[lib].foreign = Some(foreign);
-                }
-                if self.libraries[lib].foreign == Some(true) {
-                    continue;
                 }
                 // (Nothing named since its last walk, which left nothing to
                 // load: this one would find what that one did, all loaded.)
@@ -3131,7 +3103,6 @@ pub fn resolve_with(
         disallowed: Vec::new(),
         mismatches: 0,
         forced: false,
-        wrong_machine: Vec::new(),
     };
     // (A PDB's: its objects' type and symbol records touched as they load,
     // while resolution leaves most processors idle. On 2 threads: faults
@@ -3942,20 +3913,40 @@ pub fn resolve_with(
             warning
         });
     }
-    // A library whose members were of another machine (skipped):
-    // LNK4272, after the unresolved symbols, as link.exe says it.
-    let target = l.config.machine.unwrap_or(crate::config::Machine::X64);
-    for &(lib, m) in &l.wrong_machine {
-        l.errors.push(LinkError {
-            code: 4272,
-            message: format!(
-                "a library for {}, in a link for {}",
-                crate::config::machine_name(m),
-                crate::config::machine_name(target.coff())
-            ),
-            warning: true,
-            source: Some(l.libraries[lib as usize].path.display().to_string()),
-        });
+    // A library whose members are of another machine: LNK4272, after the
+    // unresolved symbols, which it may be why of, as link.exe says it. (The
+    // library was searched, its members of that machine passed over: only one
+    // that gave the link nothing is said, told by its first symbol's member.
+    // A machine link.exe doesn't know ends the link there.)
+    if unresolved_count > 0 {
+        let target = l.config.machine.unwrap_or(crate::config::Machine::X64);
+        let gave: Set<u32> = l.files.iter().filter_map(|f| f.library).collect();
+        for (k, library) in l.libraries.iter().enumerate() {
+            if library.unread.is_some() || gave.contains(&crate::n32(k)) {
+                continue;
+            }
+            let Some(m) = library_machine(library).filter(|&m| !target.searches(m)) else {
+                continue;
+            };
+            if crate::config::Machine::of_coff(m).is_none() {
+                l.errors.push(LinkError::error(
+                    1113,
+                    format!("a library for machine 0x{:X}, which isn't known", m.0),
+                ));
+                errors.append(&mut l.errors);
+                return None;
+            }
+            l.errors.push(LinkError {
+                code: 4272,
+                message: format!(
+                    "a library for {}, in a link for {}",
+                    crate::config::machine_name(m),
+                    crate::config::machine_name(target.coff())
+                ),
+                warning: true,
+                source: Some(library.path.display().to_string()),
+            });
+        }
     }
     // Mismatches end the link (LNK1319), unless unresolved symbols end it
     // first (LNK1120, as link.exe reports it: the LNK1319 only with

@@ -10,7 +10,8 @@
 //!   big-endian member offsets.
 //! - **Microsoft**: like GNU, but there are two symbol tables named `/`
 //!   (the second, little-endian and sorted, indexes members by number), and
-//!   an optional `/<ECSYMBOLS>/` for ARM64EC.
+//!   an optional `/<ECSYMBOLS>/` for ARM64EC. The import libraries of some
+//!   Windows SDKs (10.0.22000 and 10.0.22621) have an `/<XFGHASHMAP>/` too.
 //! - **BSD** (and Darwin): names of the form `#1/<length>` are stored at
 //!   the start of the member's data; `__.SYMDEF` (or `__.SYMDEF SORTED`,
 //!   `__.SYMDEF_64`) is the symbol table.
@@ -120,6 +121,11 @@ pub enum MemberKind {
     SymbolTable,
     /// Microsoft's ARM64EC symbol table (`/<ECSYMBOLS>/`).
     EcSymbolTable,
+    /// The table of an import library's functions' type hashes, for Extended
+    /// Flow Guard (`/<XFGHASHMAP>/`): 12 bytes for each, its member's header
+    /// offset and its hash (both little-endian). `lib.exe` leaves it out of
+    /// the libraries it makes from one that has it.
+    XfgHashMap,
     /// The long-name table (`//`).
     LongNames,
 }
@@ -516,6 +522,7 @@ impl<'data> Archive<'data> {
             b"/" | b"/SYM64/" => (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0),
             b"//" => (MemberKind::LongNames, Cow::Borrowed(name_field), 0),
             b"/<ECSYMBOLS>/" => (MemberKind::EcSymbolTable, Cow::Borrowed(name_field), 0),
+            b"/<XFGHASHMAP>/" => (MemberKind::XfgHashMap, Cow::Borrowed(name_field), 0),
             b"__.SYMDEF" | b"__.SYMDEF SORTED" | b"__.SYMDEF_64" | b"__.SYMDEF_64 SORTED" => {
                 (MemberKind::SymbolTable, Cow::Borrowed(name_field), 0)
             }

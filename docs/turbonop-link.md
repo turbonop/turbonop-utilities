@@ -1318,8 +1318,12 @@ on these machines). What differs from x64, and how turbonop-link does it:
   default). The image's operating system and subsystem versions default
   to 6.2 (Windows 8's, ARM64's first), not 6.0.
 - **Hybrid libraries**: the toolset's ARM64 libraries are ARM64X ones,
-  their first members ARM64EC's. An ARM64 image searches a library led
-  by ARM64EC members (or of them only) without LNK4272, as link.exe does.
+  their first members ARM64EC's. An ARM64 image's link says no LNK4272
+  about a library led by ARM64EC members (or of them only), as link.exe's.
+  (On every machine, a library is searched whatever its members are for,
+  those of another machine passed over. LNK4272 is said once symbols are
+  undefined, about each library that gave the link nothing and whose first
+  symbol, by name, is in a member of another machine.)
 - **No volatile metadata** (`.rdata$voltmd` is x64's): the load
   configuration's pointer to it is 0 with no base relocation, and the map
   lists `__volatile_metadata` as an absolute 0 (whether anything refers

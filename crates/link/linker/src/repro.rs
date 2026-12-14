@@ -8,43 +8,13 @@
 //! writes, measured, is described in `docs/link-exe/repro.md`.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::paths::full_path;
+use crate::reads::{Read, Reads, key};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::args::Arg;
+use crate::args::{Arg, OptionName};
 use crate::config::Config;
-
-/// A file the link read, as a repro case needs to know it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Read {
-    /// One of the command line's inputs (an object, a library, a `.res`),
-    /// where it was opened: as named, or found in a library directory.
-    Input {
-        /// Its path, as opened.
-        path: PathBuf,
-    },
-    /// The library a `/WHOLEARCHIVE:given` names that no input is (added
-    /// after the inputs).
-    WholeArchive {
-        /// As the option names it.
-        given: String,
-        /// Where it was found.
-        path: PathBuf,
-    },
-    /// A default library (`/DEFAULTLIB:given`, or an object's directive),
-    /// found where libraries are searched for.
-    DefaultLib {
-        /// As named.
-        given: String,
-        /// Where it was found.
-        path: PathBuf,
-    },
-    /// A type server (a `/Zi` object's PDB), where it was found.
-    TypeServer {
-        /// Its path, as opened.
-        path: PathBuf,
-    },
-}
+use crate::options::LinkOption;
 
 impl Read {
     fn path(&self) -> &Path {
@@ -55,100 +25,6 @@ impl Read {
             | Read::TypeServer { path } => path,
         }
     }
-}
-
-/// The files a link read, in order, noted as it reads them (shared by the
-/// link's threads; a configuration's clones note into the same list).
-#[derive(Clone, Debug, Default)]
-pub struct Reads(Arc<Mutex<Vec<Read>>>);
-
-impl Reads {
-    /// Notes `read`.
-    pub fn note(&self, read: Read) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(read);
-    }
-
-    /// What was noted, in order.
-    pub fn all(&self) -> Vec<Read> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-/// How type servers are looked for: `/PDBMAP`'s maps, and where to note
-/// those read (a repro case's).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ServerLookup<'a> {
-    /// `/PDBMAP:from=to`s.
-    pub maps: &'a [(String, PathBuf)],
-    /// Where to note each type server read, if anywhere.
-    pub reads: Option<&'a Reads>,
-    /// The PDB the link writes: a type server may be beside it.
-    pub pdb: Option<&'a Path>,
-}
-
-impl ServerLookup<'_> {
-    /// Where to read a type server that would be at `path`: the `to` of
-    /// the first `/PDBMAP` whose `from` is `path` (as named or made full;
-    /// letters' case and `/` or `\` aside), else `path`.
-    pub fn mapped(&self, path: PathBuf) -> PathBuf {
-        if self.maps.is_empty() {
-            return path;
-        }
-        let named = key(&path.to_string_lossy());
-        let full = key(&full_path(&path));
-        self.maps
-            .iter()
-            .find(|(from, _)| {
-                let from = key(from);
-                from == named || from == full
-            })
-            .map_or(path, |(_, to)| to.clone())
-    }
-}
-
-/// A path's text compared as Windows compares names: lower case, `\`.
-fn key(path: &str) -> String {
-    path.replace('/', "\\").to_lowercase()
-}
-
-/// `path` made full as link.exe makes it (`GetFullPathNameW`: `.` and `..`
-/// resolved, separators made `\`, repeated ones folded).
-#[cfg(windows)]
-fn full_path(path: &Path) -> String {
-    std::path::absolute(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// `path` made full as link.exe would (elsewhere than Windows: `\` and
-/// `/` both separators, `.` and `..` resolved by their names alone).
-#[cfg(not(windows))]
-fn full_path(path: &Path) -> String {
-    let given = path.to_string_lossy().replace('\\', "/");
-    let whole = if given.starts_with('/') {
-        given
-    } else {
-        let cwd = std::env::current_dir().unwrap_or_default();
-        format!("{}/{given}", cwd.to_string_lossy())
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in whole.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    format!("/{}", parts.join("/"))
 }
 
 /// The file name at the end of `path`, after its last `\` or `/` (a
@@ -184,17 +60,25 @@ enum Kind {
     Kept,
 }
 
-fn kind(name: &str, value: Option<&str>) -> Kind {
+fn kind(name: &OptionName, value: Option<&str>) -> Kind {
+    use LinkOption as O;
     let named = value.is_some_and(|v| !v.is_empty());
-    match name {
-        "linkrepro" | "linkreprotarget" | "linkreprofullpathrsp" | "nolinkrepro" | "libpath" => {
-            Kind::Dropped
-        }
-        "def" | "natvis" | "sourcelink" | "manifestinput" | "stub" if named => Kind::Input,
+    let Some(option) = name.known() else {
+        return Kind::Kept;
+    };
+    match option {
+        O::LinkRepro
+        | O::LinkReproTarget
+        | O::LinkReproFullPathRsp
+        | O::NoLinkRepro
+        | O::LibPath => Kind::Dropped,
+        O::Def | O::Natvis | O::SourceLink | O::ManifestInput | O::Stub if named => Kind::Input,
         // (`@file`; `/BASE:@file,key`.)
-        "order" | "base" if value.is_some_and(|v| v.starts_with('@')) => Kind::Input,
-        "defaultlib" | "wholearchive" if named => Kind::Library,
-        "out" | "pdb" | "map" | "implib" | "ilk" | "manifestfile" | "pdbstripped" if named => {
+        O::Order | O::Base if value.is_some_and(|v| v.starts_with('@')) => Kind::Input,
+        O::DefaultLib | O::WholeArchive if named => Kind::Library,
+        O::Out | O::Pdb | O::Map | O::ImpLib | O::Ilk | O::ManifestFile | O::PdbStripped
+            if named =>
+        {
             Kind::Output
         }
         _ => Kind::Kept,
@@ -203,10 +87,10 @@ fn kind(name: &str, value: Option<&str>) -> Kind {
 
 /// An input option's file and what follows it: `/ORDER:@file`'s `file`,
 /// `/BASE:@file,key`'s `file` and `,key`.
-fn input_file(name: &str, value: &str) -> (String, String) {
-    match name {
-        "order" => (value[1..].to_owned(), String::new()),
-        "base" => {
+fn input_file(option: &OptionName, value: &str) -> (String, String) {
+    match option.known() {
+        Some(LinkOption::Order) => (value[1..].to_owned(), String::new()),
+        Some(LinkOption::Base) => {
             let rest = &value[1..];
             match rest.find(',') {
                 Some(at) => (rest[..at].to_owned(), rest[at..].to_owned()),
@@ -326,6 +210,7 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
             continue;
         };
         let v = value.as_deref().unwrap_or_default();
+        let shown = name.as_str();
         match kind(&name, value.as_deref()) {
             Kind::Dropped => {}
             Kind::Kept => rsp.push(word.clone()),
@@ -334,20 +219,20 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
                     "" => v.to_owned(),
                     f => f.to_owned(),
                 };
-                rsp.push(format!("/{name}:{}", here(&file)));
+                rsp.push(format!("/{shown}:{}", here(&file)));
             }
             Kind::Input => {
                 let (file, rest) = input_file(&name, v);
-                let at = if name == "order" || name == "base" {
+                let at = if name == LinkOption::Order || name == LinkOption::Base {
                     "@"
                 } else {
                     ""
                 };
                 if Path::new(&file).is_file() {
                     let copy = copies.add(Path::new(&file), file.clone());
-                    rsp.push(format!("/{name}:{at}{}{rest}", here(&copy)));
+                    rsp.push(format!("/{shown}:{at}{}{rest}", here(&copy)));
                     // (Without `/BASE`'s key: link.exe's.)
-                    full.push(format!("/{name}:{at}{}", full_path(Path::new(&file))));
+                    full.push(format!("/{shown}:{at}{}", full_path(Path::new(&file))));
                 } else {
                     rsp.push(word.clone());
                 }
@@ -355,8 +240,8 @@ pub fn case(words: &[String], reads: &[Read], with_maps: bool) -> Case {
             Kind::Library => match library(v) {
                 Some(path) => {
                     let copy = copies.add(&path, path.display().to_string());
-                    rsp.push(format!("/{name}:{}", here(&copy)));
-                    full.push(format!("/{name}:{}", full_path(&path)));
+                    rsp.push(format!("/{shown}:{}", here(&copy)));
+                    full.push(format!("/{shown}:{}", full_path(&path)));
                 }
                 None => rsp.push(word.clone()),
             },
@@ -448,7 +333,7 @@ fn cannot_open(dir: &Path) -> Diagnostic {
         Code::CANNOT_OPEN_REPRO_DIRECTORY,
         format!(
             "LINK_REPRO names what can't be opened: '{}'",
-            full_path(&dir.join("link.rsp"))
+            full_path(dir.join("link.rsp"))
         ),
     )
 }
@@ -503,7 +388,11 @@ impl Plan {
         if dir.is_none() && on_fail.is_none() && full_path_rsp.is_none() {
             return None;
         }
-        let reads = config.reads.get_or_insert_with(Reads::default).clone();
+        let reads = config
+            .found
+            .reads
+            .get_or_insert_with(Reads::default)
+            .clone();
         Some(Plan {
             words: config.words.clone(),
             dir,
@@ -604,8 +493,7 @@ fn guid() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let id =
-        crate::incremental::stable_id(&[&now.to_le_bytes(), &std::process::id().to_le_bytes()]);
+    let id = crate::identity::stable_id(&[&now.to_le_bytes(), &std::process::id().to_le_bytes()]);
     let h = format!("{id:032X}");
     format!(
         "{{{}-{}-{}-{}-{}}}",
@@ -663,7 +551,7 @@ mod tests {
     #[test]
     fn a_pdbmap_sends_a_server_to_its_copy() {
         let maps = [(r"c:\x\VC140.pdb".to_owned(), PathBuf::from(r".\vc140.pdb"))];
-        let l = ServerLookup {
+        let l = crate::reads::ServerLookup {
             maps: &maps,
             reads: None,
             pdb: None,

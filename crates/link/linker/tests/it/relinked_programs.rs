@@ -32,12 +32,16 @@ enum Item {
         id: u8,
         to: Vec<&'static str>,
     },
+    /// An uninitialized variable of `size` bytes.
+    Uninitialized { name: &'static str, size: usize },
 }
 
 impl Item {
     fn name(&self) -> &'static str {
         match self {
-            Item::Function { name, .. } | Item::Data { name, .. } => name,
+            Item::Function { name, .. }
+            | Item::Data { name, .. }
+            | Item::Uninitialized { name, .. } => name,
         }
     }
 }
@@ -131,6 +135,8 @@ fn object(items: &[Item]) -> Vec<u8> {
         name: &'static [u8],
         characteristics: u32,
         data: Vec<u8>,
+        /// The size of one without bytes.
+        uninitialized: usize,
         /// (Offset, the symbol's name or the section's index, type.)
         relocations: Vec<(usize, Result<&'static str, usize>, u16)>,
         /// The section it goes with (counted from 1), or its own symbol.
@@ -164,6 +170,7 @@ fn object(items: &[Item]) -> Vec<u8> {
                     name: b".text$mn",
                     characteristics: 0x6050_1020,
                     data: code,
+                    uninitialized: 0,
                     relocations,
                     with: Ok(name),
                 });
@@ -171,6 +178,7 @@ fn object(items: &[Item]) -> Vec<u8> {
                     name: b".xdata",
                     characteristics: 0x4030_1040,
                     data: vec![1, 0, 0, 0],
+                    uninitialized: 0,
                     relocations: Vec::new(),
                     with: Err(own + 1),
                 });
@@ -180,6 +188,7 @@ fn object(items: &[Item]) -> Vec<u8> {
                     name: b".pdata",
                     characteristics: 0x4030_1040,
                     data: entry,
+                    uninitialized: 0,
                     relocations: vec![
                         (0, Ok(name), ADDR32NB),
                         (4, Ok(name), ADDR32NB),
@@ -199,10 +208,19 @@ fn object(items: &[Item]) -> Vec<u8> {
                     name: b".data",
                     characteristics: 0xC040_1040,
                     data: bytes,
+                    uninitialized: 0,
                     relocations,
                     with: Ok(name),
                 });
             }
+            Item::Uninitialized { name, size } => sections.push(Section {
+                name: b".bss",
+                characteristics: 0xC040_1080,
+                data: Vec::new(),
+                uninitialized: *size,
+                relocations: Vec::new(),
+                with: Ok(name),
+            }),
         }
     }
     // The symbols: each section's (and its auxiliary record), then the
@@ -235,7 +253,7 @@ fn object(items: &[Item]) -> Vec<u8> {
         symbols.extend_from_slice(&[0; 4]);
         symbols.extend_from_slice(&n16(i + 1).to_le_bytes());
         symbols.extend_from_slice(&[0, 0, 3, 1]);
-        symbols.extend_from_slice(&n32(s.data.len()).to_le_bytes());
+        symbols.extend_from_slice(&n32(s.data.len() + s.uninitialized).to_le_bytes());
         symbols.extend_from_slice(&n16(s.relocations.len()).to_le_bytes());
         symbols.extend_from_slice(&[0; 6]);
         let (with, selection) = match s.with {
@@ -268,7 +286,9 @@ fn object(items: &[Item]) -> Vec<u8> {
             body.extend_from_slice(&n32(symbol_of(to)).to_le_bytes());
             body.extend_from_slice(&kind.to_le_bytes());
         }
-        for v in [0, 0, s.data.len(), data_at, relocations_at, 0] {
+        let size = s.data.len() + s.uninitialized;
+        let data_at = if s.data.is_empty() { 0 } else { data_at };
+        for v in [0, 0, size, data_at, relocations_at, 0] {
             headers.extend_from_slice(&n32(v).to_le_bytes());
         }
         headers.extend_from_slice(&n16(s.relocations.len()).to_le_bytes());
@@ -420,6 +440,12 @@ impl Image {
 /// reaches.
 fn check(dir: &Path, program: &Program, context: &str) {
     let image = Image::read(&dir.join("out.exe"));
+    let end = image.sections.iter().map(|s| s.2 + s.3).max();
+    assert_eq!(
+        end,
+        Some(n32(image.bytes.len())),
+        "{context}: the file's end"
+    );
     let publics = publics(&dir.join("out.pdb"));
     for w in image.functions.windows(2) {
         assert!(
@@ -435,7 +461,7 @@ fn check(dir: &Path, program: &Program, context: &str) {
         let item = find(program, name);
         let at = match item {
             Item::Function { .. } => image.through_stubs(at),
-            Item::Data { .. } => at,
+            Item::Data { .. } | Item::Uninitialized { .. } => at,
         };
         if let Some(&(_, before)) = placed.iter().find(|p| p.0 == name) {
             assert_eq!(before, at, "{context}: {name} is in two places");
@@ -488,6 +514,7 @@ fn check(dir: &Path, program: &Program, context: &str) {
                     left.push((t, u32::try_from(pointer - image.base).unwrap()));
                 }
             }
+            Item::Uninitialized { .. } => {}
         }
         let public: Vec<u32> = publics
             .iter()
@@ -851,6 +878,32 @@ fn functions_and_data_added_and_removed() {
                 removed,
                 Expect::Full("its base relocations moved"),
             ),
+        ],
+    );
+}
+
+/// Uninitialized data removed: that the file has no bytes of, and that
+/// starts in its section's last page in the file and goes on past it, where
+/// the next sections' bytes are (as far as the base relocations': each
+/// section has 64 KB of room).
+#[test]
+fn uninitialized_data_removed() {
+    let first = program();
+    let with = |names: &[&'static str]| {
+        edited(&first, "b.obj", |i| {
+            i[0] = function("two", 6, 40, &["one"], names);
+            i.extend(names.iter().map(|name| Item::Uninitialized {
+                name,
+                size: 0x18000,
+            }));
+        })
+    };
+    scenario(
+        "uninitialized",
+        &with(&["first", "second"]),
+        &[
+            ("that without bytes", with(&["first"]), Expect::Patch),
+            ("that with some", with(&[]), Expect::Patch),
         ],
     );
 }

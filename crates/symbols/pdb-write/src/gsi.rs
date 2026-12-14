@@ -783,24 +783,9 @@ pub struct PublicsMade {
     stream: Vec<u8>,
 }
 
-/// A lap's time, with `/TIME+`.
-fn lapper() -> impl FnMut(&str) {
-    let timing = crate::timing();
-    let mut last = std::time::Instant::now();
-    move |what: &str| {
-        if timing {
-            eprintln!(
-                "    gsi: {what}: {:.1} ms",
-                last.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        last = std::time::Instant::now();
-    }
-}
-
 /// The publics' part of the GSI for `publics`.
 pub fn publics_made(publics: Vec<Public>) -> PublicsMade {
-    let mut lap = lapper();
+    let mut lap = crate::laps("    gsi");
     // Publics by name (each name's records in a stable order).
     let publics = by_name(publics);
     lap("publics sorted");
@@ -851,7 +836,7 @@ pub fn build(publics: Vec<Public>, globals: &[Vec<u8>]) -> Built {
 
 /// [`build`], the publics' part made already.
 pub fn build_with(publics: PublicsMade, globals: &[Vec<u8>]) -> Built {
-    let mut lap = lapper();
+    let mut lap = crate::laps("    gsi");
     let PublicsMade {
         records: public_records,
         stream: publics_stream,

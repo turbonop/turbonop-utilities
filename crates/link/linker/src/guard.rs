@@ -31,36 +31,6 @@ use crate::eh_continuation::{self, Continuations};
 use crate::object::{Selection, SymbolKind, scn};
 use crate::resolve::{Def, FileKind, NONE, Resolved};
 
-/// What the `__guard_*` symbols link.exe defines are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Symbol {
-    /// A table's address (0 functions, 1 imports, 2 long jumps, 3 EH
-    /// continuations; 0 if it is empty).
-    Table(u8),
-    /// A table's count of entries.
-    Count(u8),
-    /// `__guard_flags`.
-    Flags,
-}
-
-impl Symbol {
-    /// The symbol a name is, with `/GUARD`'s tables.
-    pub fn of(name: &[u8]) -> Option<Symbol> {
-        Some(match name {
-            b"__guard_fids_table" => Symbol::Table(0),
-            b"__guard_fids_count" => Symbol::Count(0),
-            b"__guard_iat_table" => Symbol::Table(1),
-            b"__guard_iat_count" => Symbol::Count(1),
-            b"__guard_longjmp_table" => Symbol::Table(2),
-            b"__guard_longjmp_count" => Symbol::Count(2),
-            b"__guard_eh_cont_table" => Symbol::Table(3),
-            b"__guard_eh_cont_count" => Symbol::Count(3),
-            b"__guard_flags" => Symbol::Flags,
-            _ => return None,
-        })
-    }
-}
-
 /// The group (input section name) each table is in, as link.exe names it.
 pub const GROUPS: [&[u8]; 4] = [b".gfids", b".giats", b".gljmp", b".gehcont"];
 
@@ -138,27 +108,18 @@ pub fn tables(
     let mut t = Tables::default();
     let mut seen: [turbonop_hash::Set<Place>; 4] = Default::default();
     // Where global `g` is.
-    let global = |mut g: u32| -> Option<Place> {
-        for _ in 0..64 {
-            return match r.globals[g as usize].def {
-                Def::Alias(to) => {
-                    g = to;
-                    continue;
-                }
-                Def::Section {
-                    file,
-                    section,
-                    value,
-                } => {
-                    let c = chunk_of(file, section);
-                    (c != u32::MAX).then_some(Place::Chunk(c, value))
-                }
-                Def::ImportThunk(f) => thunk_of(f).map(|c| Place::Chunk(c, 0)),
-                Def::ImportAddress(f) => Some(Place::Slot(f)),
-                _ => None,
-            };
+    let global = |g: u32| match r.globals[r.definition(g) as usize].def {
+        Def::Section {
+            file,
+            section,
+            value,
+        } => {
+            let c = chunk_of(file, section);
+            (c != u32::MAX).then_some(Place::Chunk(c, value))
         }
-        None
+        Def::ImportThunk(f) => thunk_of(f).map(|c| Place::Chunk(c, 0)),
+        Def::ImportAddress(f) => Some(Place::Slot(f)),
+        _ => None,
     };
     // (Each file's tables' places found on every core, in order; then
     // each place's first kept, in order.)
@@ -322,17 +283,8 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
     // file's symbols read once, however many it exports.
     let mut wanted: turbonop_hash::Map<u32, turbonop_hash::Set<u32>> =
         turbonop_hash::Map::default();
-    let definition = |mut g: u32| {
-        for _ in 0..64 {
-            match r.globals[g as usize].def {
-                Def::Alias(to) => g = to,
-                _ => break,
-            }
-        }
-        g
-    };
     for &g in &exported {
-        let g = definition(g);
+        let g = r.definition(g);
         if let Def::Section { file, .. } = r.globals[g as usize].def {
             wanted.entry(file).or_default().insert(g);
         }
@@ -358,32 +310,16 @@ fn exported_functions(r: &Resolved) -> Vec<u32> {
     exported
         .into_iter()
         .filter(|&g| {
-            let g = definition(g);
+            let g = r.definition(g);
             functions.contains(&g) || matches!(r.globals[g as usize].def, Def::ImportThunk(_))
         })
         .collect()
 }
 
-/// Whether the image is "instrumented": an object was compiled with
-/// `/guard:cf`, or the image has exports (link.exe's own object of them,
-/// the `.exp`, says it was).
-pub fn instrumented(config: &crate::config::Config, files: &[crate::resolve::File]) -> bool {
-    !config.exports.is_empty()
-        || config.def.is_some()
-        || files
-            .iter()
-            .any(|f| matches!(&f.kind, FileKind::Object { object, .. } if guarded(object)))
-}
-
-/// Whether an object was compiled with `/guard:cf` (`@feat.00`'s 0x800).
-fn guarded(object: &crate::object::Object) -> bool {
-    object.feat_00.is_some_and(|x| x & 0x800 != 0)
-}
-
 /// Whether a symbol is defined as a function: typed one, in a code
 /// section.
 fn is_function(object: &crate::object::Object, ty: u16, section: u32) -> bool {
-    ty & 0x30 == 0x20
+    turbonop_coff::symbol_type::is_function(ty)
         && object
             .sections
             .get(section as usize)
@@ -423,7 +359,7 @@ fn unguarded(
         // (Not the object generated for the /GL ones: it lists the functions
         // whose address is taken, compiled with /guard:cf or not.)
         .filter(|(_, f)| f.name != crate::resolve::LTCG_FILE)
-        .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !guarded(object)))
+        .filter(|(_, f)| matches!(&f.kind, FileKind::Object { object, .. } if !object.is_guarded()))
         .map(|(i, _)| crate::n32(i))
         .collect();
     if files.is_empty() {
@@ -466,16 +402,6 @@ fn unguarded(
             function[g] = true;
         }
     }
-    // A global, its aliases followed.
-    let target = |mut g: u32| -> u32 {
-        for _ in 0..64 {
-            match r.globals[g as usize].def {
-                Def::Alias(to) => g = to,
-                _ => break,
-            }
-        }
-        g
-    };
     let is_comdat = |file: u32, section: u32| match &r.files[file as usize].kind {
         FileKind::Object { object, .. } => object
             .sections
@@ -513,7 +439,7 @@ fn unguarded(
                 let k = rel.symbol_table_index.get();
                 let place = match globals.get(k as usize) {
                     Some(&g) if g != NONE => {
-                        let g = target(g);
+                        let g = r.definition(g);
                         match r.globals[g as usize].def {
                             _ if !function[g as usize] => None,
                             Def::Section {
@@ -564,6 +490,7 @@ pub fn entry_size(t: &Tables) -> u32 {
 /// is the top nibble: link.exe's entry size less 4, also when it has no
 /// entries nor metadata (0 less 4).
 pub fn flags(r: &Resolved, t: &Tables) -> u32 {
+    use turbonop_pe_image::load_config::guard_flags as flag;
     let c = &r.config;
     let has_delay_loading = matches!(
         c.subsystem,
@@ -571,14 +498,20 @@ pub fn flags(r: &Resolved, t: &Tables) -> u32 {
     );
     let mut f = 0;
     for (there, flag) in [
-        (instrumented(c, &r.files), 0x100),
-        (c.guard_tables(), 0x400),
+        (
+            crate::resolve::instrumented(c, &r.files),
+            flag::CF_INSTRUMENTED,
+        ),
+        (c.guard_tables(), flag::CF_FUNCTION_TABLE_PRESENT),
         // (Delay loading, which only these images have, is protected.)
-        (c.guard_tables() && has_delay_loading, 0x3000),
-        (c.guard_cf, 0x4000),
-        (c.guard_longjmp, 0x0001_0000),
-        (c.guard_ehcont, 0x0040_0000),
-        (c.guard_memcpy, 0x0200_0000),
+        (
+            c.guard_tables() && has_delay_loading,
+            flag::PROTECT_DELAYLOAD_IAT | flag::DELAYLOAD_IAT_IN_ITS_OWN_SECTION,
+        ),
+        (c.guard_cf, flag::CF_EXPORT_SUPPRESSION_INFO_PRESENT),
+        (c.guard_longjmp, flag::CF_LONGJUMP_TABLE_PRESENT),
+        (c.guard_ehcont, flag::EH_CONTINUATION_TABLE_PRESENT),
+        (c.guard_memcpy, flag::MEMCPY_PRESENT),
     ] {
         if there {
             f |= flag;

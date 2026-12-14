@@ -1487,6 +1487,7 @@ dependencies = [
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pdb-write",
+ "turbonop-pe-image",
  "turbonop-process",
 ]
 

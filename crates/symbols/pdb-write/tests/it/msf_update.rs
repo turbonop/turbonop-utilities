@@ -466,6 +466,28 @@ fn an_update_names_old_streams_rightly() {
     assert_eq!(Msf::parse(&empty).unwrap().stream_count(), 0);
 }
 
+/// A damaged old file, its superblock's count of blocks or a stream's block
+/// past its end, is an error: not room asked for as many blocks as it says.
+#[test]
+fn an_update_of_a_damaged_file_is_an_error() {
+    let file = file_of(&[vec![], bytes(10, 1)], 4096);
+    let with = |at: usize, v: u32| {
+        let mut damaged = file.clone();
+        damaged[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        Update::new(&damaged, &[NewStream::Keep(1)]).err()
+    };
+    assert!(with(40, u32_at(&file, 40)).is_none());
+    for blocks in [u32_at(&file, 40) + 1, u32::MAX] {
+        assert!(matches!(with(40, blocks), Some(UpdateError::Old(_))));
+    }
+    // (The directory: the count of streams, their lengths, their blocks.)
+    let directory = u32_at(&file, u32_at(&file, 52) as usize * 4096) as usize * 4096;
+    for block in [u32_at(&file, 40), u32::MAX] {
+        let error = with(directory + 12, block);
+        assert!(matches!(error, Some(UpdateError::OutsideFile(1))));
+    }
+}
+
 /// A PDB updated as an incremental link would (its types appended to,
 /// their header rewritten; the info, DBI and types' hash streams new; the
 /// rest kept) holds the streams a full link of it writes.

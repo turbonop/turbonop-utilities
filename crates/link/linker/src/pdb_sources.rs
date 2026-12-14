@@ -43,7 +43,7 @@ pub fn read(sources: &[PdbSource]) -> Result<Vec<SourceFile>, Diagnostic> {
         let given = s.path.to_string_lossy().into_owned();
         SourceFile {
             kind: s.kind,
-            full: crate::pdb::full_path(&given),
+            full: crate::paths::full_path(&given),
             given,
             bytes: bytes.unwrap_or_default(),
         }
@@ -86,7 +86,10 @@ pub fn add(
         checksums.resize(checksums.len().next_multiple_of(4), 0);
         files.push(s.full.clone().into_bytes());
     }
-    linker.add_subsection(crate::pdb::sub::CHECKSUMS, &checksums);
+    linker.add_subsection(
+        turbonop_codeview::lines::subsection::DEBUG_S_FILECHKSMS,
+        &checksums,
+    );
     let mut streams = injected(&of(sources, PdbSourceKind::Natvis), names, time_stamp);
     let links = of(sources, PdbSourceKind::SourceLink);
     for (i, s) in links.iter().enumerate() {

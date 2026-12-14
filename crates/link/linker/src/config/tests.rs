@@ -1,4 +1,5 @@
 use super::*;
+use crate::args::Arg;
 use crate::args::split_words;
 use crate::diagnostic::{Code, Diagnostic};
 
@@ -204,11 +205,11 @@ fn export_grammar_is_link_exes() {
     let lnk4051 = Diagnostic::warning(Code::EXTRA_COMMA, "/EXPORT has a comma too many");
     let (c, d) = config("/EXPORT:f, /EXPORT:g,,");
     assert!(d.is_empty());
-    assert_eq!(c.export_messages, [lnk4051.clone(), lnk4051]);
+    assert_eq!(c.unsaid.exports, [lnk4051.clone(), lnk4051]);
     let (c, d) = config("/EXPORT:f,NONAME");
     assert!(d.is_empty());
     assert_eq!(
-        c.export_messages,
+        c.unsaid.exports,
         [Diagnostic::error(Code::BAD_EXPORT, "malformed export")]
     );
     assert!(matches!(
@@ -300,17 +301,17 @@ fn manifests() {
 fn ltcg_options() {
     let (c, d) = config("/LTCG /LTCG:STATUS /D2:-a /LTCGASMLIST /D2:-b");
     assert_eq!(d, []);
-    assert!(c.ltcg && c.ltcg_undone.is_empty());
+    assert!(c.ltcg && c.unsaid.ltcg.is_empty());
     assert_eq!(c.back_end_switches, ["-a", "-FAa", "-b"]);
     let (c, d) = config("/LTCG:incremental /LTCGOUT:x.iobj /USEPROFILE");
     assert_eq!(d, []);
     assert!(c.ltcg);
     let undone = ["/LTCG:incremental", "/LTCGOUT:x.iobj", "/USEPROFILE"];
-    assert_eq!(c.ltcg_undone, undone);
+    assert_eq!(c.unsaid.ltcg, undone);
     let (c, d) = config("/LTCG:OFF");
     assert_eq!(d, []);
     assert!(!c.ltcg);
-    assert_eq!(c.ltcg_undone, ["/LTCG:OFF"]);
+    assert_eq!(c.unsaid.ltcg, ["/LTCG:OFF"]);
     let (_, d) = config("/LTCGASMLIST:x");
     assert!(says(&d[..], Code::OPTION_SYNTAX), "{d:?}");
 }
@@ -352,11 +353,6 @@ fn diagnostics() {
     for o in ["/LTCG", "/ltcg:status", "/LTCG:NOSTATUS"] {
         let (c, d) = config(o);
         assert!(c.ltcg && d.is_empty(), "{o}: {d:?}");
-    }
-    // KNOWN is sorted and has no duplicates (a binary search could use it).
-    assert!(KNOWN.windows(2).all(|w| w[0] < w[1]), "KNOWN is sorted");
-    for name in IGNORED {
-        assert!(KNOWN.contains(name), "{name} is in KNOWN");
     }
 }
 
@@ -451,6 +447,18 @@ fn guardsym() {
             "syntax error in option 'GUARDSYM:f,E'".into()
         )]
     );
+}
+
+/// No incremental layout for an image with a checksum, whenever what asks
+/// for one is read (a directive's `/SUBSYSTEM:NATIVE` after the options).
+#[test]
+fn a_checksum_rules_out_the_incremental_layout() {
+    let mut c = clean("/DEBUG /TURBONOP:incremental");
+    assert!(c.incremental_layout());
+    let words = crate::args::directives(b"/SUBSYSTEM:NATIVE");
+    crate::directives::Directives::default().apply(&mut c, &words, &mut Vec::new());
+    assert!(c.needs_checksum() && !c.incremental_layout());
+    assert!(!clean("/DEBUG /RELEASE /TURBONOP:incremental").incremental_layout());
 }
 
 /// `/BASE:address[,size]`, and `/BASE:@file,key` (the key needed:

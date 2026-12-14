@@ -13,10 +13,11 @@ unless said otherwise).
 Options' values (each of link.exe's 220 options probed with no value, an empty
 one, words, numbers, and a comma list). An option that needs a value given
 none, or any but `/LINKREPRO`, `/LINKREPROTARGET` and `/LINKREPROFULLPATHRSP`
-given `/X:`, is LNK1146. A value to one of the 51 options that take none is
+given `/X:`, is LNK1146, and nothing after it is read. A value to one of the 51 options that take none is
 LNK4056, the option taken; a `:NO`-only option given another word, LNK1117.
-`/ALTERNATESOURCEFILES`, `/ARM64XSAMEADDRESS`, `/CLRHEADER`, `/FAILIFMISMATCH`
-and `/THROWINGNEW` are directives only (LNK4044 on the command line).
+`/FAILIFMISMATCH` and `/THROWINGNEW` are directives only (LNK4044 on the
+command line); `/ALTSOURCEFILES`, `/ARM64XSAMEADDRESS` and `/CLRHEADER`, for an
+x64 image, are neither's (LNK4044, and LNK4229 as directives).
 - Numbers are C's `strtoul`: blanks, a sign, `0x` hexadecimal, a leading `0`
   octal (`08` is LNK1147), the whole value read, wrapping to 64 bits (`/ALIGN`,
   `/FILEALIGN`, `/VERSION`'s parts and `/EXPORTPADMIN` to 32). After a `,`

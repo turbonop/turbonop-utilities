@@ -14,33 +14,50 @@ const TWO_GB: u64 = 1 << 31;
 /// The end of those link.exe lets an x86 image have that is.
 const X86_LARGE_ADDRESSES: u64 = 3 << 30;
 
-/// The first option the machine rules out (LNK1246), of those link.exe
-/// refuses as soon as it knows the machine: before an input after that
-/// one that can't be opened, and without resolving anything.
-pub(crate) fn refused_option(c: &Config) -> Option<Diagnostic> {
-    let machine = c.target_machine();
-    if c.safe_seh == Some(true) && !machine.is_x86() {
-        return Some(not_for_machine("/SAFESEH", machine));
+/// `/BASE:@file,key`: the base (and the largest size) the file gives the
+/// key; the default base if it has none (LNK4198). Whether the link goes
+/// on: not if the file can't be read (LNK1104). Once for a link: the
+/// command line's as it starts, a directive's once the objects are read.
+pub(crate) fn read_file(config: &mut Config, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    let Some((file, key)) = config.base_file.clone() else {
+        return true;
+    };
+    if std::mem::replace(&mut config.found.base_file_read, true) {
+        return true;
     }
-    if !machine.is_arm64() {
-        return None;
+    let Ok(text) = std::fs::read(&file) else {
+        let message = format!("cannot open file '{}'", file.display());
+        diagnostics.push(Diagnostic::error(Code::CANNOT_OPEN_FILE, message));
+        return false;
+    };
+    match base_of(&String::from_utf8_lossy(&text), &key) {
+        Some((base, max)) => {
+            config.base = Some(base);
+            config.base_max = max.or(config.base_max);
+        }
+        None => {
+            let message =
+                format!("no line for '{key}' in the base address file; using the default base");
+            let warning = Diagnostic::warning(Code::NO_BASE_FOR_KEY, message);
+            diagnostics.push(warning.about_as_given(&file.display().to_string()));
+        }
     }
-    // (Windows on ARM64 loads every image anywhere.)
-    if c.fixed == Some(true) {
-        Some(not_for_machine("/FIXED", machine))
-    } else if c.dynamic_base == Some(false) {
-        Some(not_for_machine("/DYNAMICBASE:NO", machine))
-    } else {
-        None
-    }
+    true
 }
 
-pub(crate) fn not_for_machine(option: &str, machine: Machine) -> Diagnostic {
-    let machine = crate::config::machine_name(machine.coff());
-    Diagnostic::error(
-        Code::OPTION_NOT_FOR_MACHINE,
-        format!("'{option}' can't be used with {machine}; remove '{option}'"),
-    )
+/// The base a file of bases (`/BASE:@file,key`) gives `key`: its first
+/// line `key address [size]` (`;` starts a comment; the key in any case;
+/// numbers as `strtoul` reads them), the address and the size.
+fn base_of(text: &str, key: &str) -> Option<(u64, Option<u64>)> {
+    text.lines().find_map(|line| {
+        let line = line.split(';').next().unwrap_or_default();
+        let mut words = line.split_whitespace();
+        if !words.next()?.eq_ignore_ascii_case(key) {
+            return None;
+        }
+        let base = crate::config::parse_number(words.next()?)?;
+        Some((base, words.next().and_then(crate::config::parse_number)))
+    })
 }
 
 /// The image's base, once the link is resolved: link.exe's messages about
@@ -48,7 +65,7 @@ pub(crate) fn not_for_machine(option: &str, machine: Machine) -> Diagnostic {
 pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
     let machine = c.target_machine();
     let mut said = Vec::new();
-    let base = crate::write::image_base(c);
+    let base = c.image_base();
     if machine.is_arm64() && base < FOUR_GB {
         said.push(Diagnostic::error(
             Code::IMAGE_BASE_TOO_LOW,
@@ -58,7 +75,7 @@ pub(crate) fn check(c: &Config) -> Vec<Diagnostic> {
         ));
         return said;
     }
-    let small_x64 = machine == Machine::X64 && c.large_address_aware == Some(false);
+    let small_x64 = machine == Machine::X64 && c.small_addresses();
     if machine == Machine::X64 && !small_x64 && base < FOUR_GB {
         said.push(Diagnostic::warning(Code::LOW_IMAGE_BASE,
             format!(
@@ -119,13 +136,13 @@ pub(crate) fn many_sections(sections: usize) -> Option<Diagnostic> {
 /// isn't below 2 GB, another in 64 bits.
 pub(crate) fn check_extent(c: &Config, size: u32) -> Option<Diagnostic> {
     let machine = c.target_machine();
-    let large = c.large_address_aware.unwrap_or(!machine.is_x86());
+    let large = c.large_addresses();
     let end = match (machine.is_x86(), large) {
         (true, true) => X86_LARGE_ADDRESSES,
         (_, false) => TWO_GB,
         (false, true) => u64::MAX,
     };
-    let base = crate::write::image_base(c);
+    let base = c.image_base();
     let fits = base
         .checked_add(u64::from(size))
         .is_some_and(|last| last <= end);
@@ -154,6 +171,37 @@ mod tests {
             .iter()
             .map(Diagnostic::number)
             .collect()
+    }
+
+    /// The base file is read once: the command line's base stands, or the
+    /// default one (LNK4198 once), when it is asked for again once the
+    /// objects are read.
+    #[test]
+    fn a_base_file_is_read_once() {
+        let path = std::env::temp_dir().join(format!("turbonop-bases-{}.txt", std::process::id()));
+        std::fs::write(&path, "; bases\nOne 0x160000000 0x2000\n").unwrap();
+        for (key, base, warnings) in [
+            ("one", (Some(0x1_6000_0000), Some(0x2000)), 0),
+            ("two", (None, None), 1),
+        ] {
+            let mut c = Config::default();
+            c.base_file = Some((path.clone(), key.to_owned()));
+            let mut said = Vec::new();
+            for _ in 0..2 {
+                assert!(read_file(&mut c, &mut said));
+                assert_eq!(
+                    ((c.base, c.base_max), said.len()),
+                    (base, warnings),
+                    "{key}"
+                );
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
+        let mut c = Config::default();
+        c.base_file = Some((path, "one".to_owned()));
+        let mut said = Vec::new();
+        assert!(!read_file(&mut c, &mut said));
+        assert!(said[0].is_error());
     }
 
     #[test]
@@ -190,9 +238,13 @@ mod tests {
     #[test]
     fn arm64_rules_out_a_fixed_image() {
         let mut c = config(Machine::Arm64, 0x1_4000_0000, None);
-        assert!(refused_option(&c).is_none());
+        assert!(crate::loading::refused_option(&c).is_none());
         c.dynamic_base = Some(false);
-        let said = |c: &Config| refused_option(c).map(|e| e.message).unwrap_or_default();
+        let said = |c: &Config| {
+            crate::loading::refused_option(c)
+                .map(|e| e.message)
+                .unwrap_or_default()
+        };
         assert!(said(&c).starts_with("'/DYNAMICBASE:NO' can't be used with ARM64"));
         c.fixed = Some(true);
         assert!(said(&c).starts_with("'/FIXED' can't be used with ARM64"));

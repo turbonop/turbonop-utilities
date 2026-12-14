@@ -18,14 +18,22 @@
 //! Still a first version: the back end's code-generation switches are
 //! `-GA` or `-GD`, and `-ThrowingNew`; no incremental LTCG, no PGO.
 
+mod lists;
+
+use crate::coff_records::{SECTION_HEADER, Section, Strings};
 use crate::diagnostic::{Code, Diagnostic};
+use crate::object::scn;
 use std::path::{Path, PathBuf};
 
-use turbonop_hash::{Map, Set};
+use turbonop_coff::StorageClass;
+use turbonop_coff::raw::{BigObjHeader, SymbolEx};
+use turbonop_core::as_bytes;
+use turbonop_hash::Map;
 
-use crate::c2::{Backend, IlObject, Lists};
+use crate::c2::{Backend, IlObject, kind};
 use crate::config::Config;
-use crate::resolve::{Def, FileKind, GeneratedCode, Ltcg, LtcgView, NONE};
+use crate::resolve::{GeneratedCode, Ltcg, LtcgView, NONE};
+use lists::lists;
 
 /// Where the back end is: `/TURBONOP:c2=<path>`, else `c2.dll` beside the
 /// `link.exe` (or `cl.exe`) found on `PATH`.
@@ -127,7 +135,7 @@ impl Ltcg for Host {
 
     fn generate(&mut self, link: &LtcgView<'_>) -> Result<GeneratedCode, Vec<Diagnostic>> {
         let err = |m: String| vec![Diagnostic::error(Code::CODE_GENERATION_FAILED, m)];
-        let (roots, imports, dead) = lists(&self.opened, link);
+        let lists = lists(&self.opened, link);
         let backend = self
             .backend
             .as_mut()
@@ -139,11 +147,6 @@ impl Ltcg for Host {
         if link.config.throwing_new {
             switches.push("-ThrowingNew");
         }
-        let lists = Lists {
-            roots: &roots,
-            imports: &imports,
-            dead: &dead,
-        };
         // (Said where link.exe says it, on the link's output; with
         // /LTCG:STATUS too: its progress meter isn't drawn.)
         crate::say("Compiling the /GL objects");
@@ -275,7 +278,7 @@ fn order_code(coff: &mut [u8], code_order: &[u32]) -> Vec<usize> {
     let key_of = |s: usize| ordered.get(s).copied().flatten();
     // (Only code moves: link.exe keeps the back end's order for data, across
     // the whole generated object.)
-    let is_code = |s: usize| u32_at(coff, headers_at + 40 * (s - 1) + 36) & 0x20 != 0;
+    let is_code = |s: usize| u32_at(coff, headers_at + 40 * (s - 1) + 36) & scn::CNT_CODE != 0;
     let keys: Vec<Option<usize>> = (0..=nsec)
         .map(|s| {
             let owner = if parent[s] != 0 && parent[s] != s {
@@ -343,458 +346,9 @@ fn order_code(coff: &mut [u8], code_order: &[u32]) -> Vec<usize> {
 }
 
 /// Whether a public of kind (`SymType`) `kind` is a definition its stand-in
-/// has: an external definition (2) or data (4). (1 is a reference, 8 a
-/// static.)
+/// has: an external definition or data.
 fn is_definition(kind: u32) -> bool {
-    matches!(kind, 2 | 4)
-}
-
-/// `CodeGen6`'s three lists, as link.exe makes them (docs/turbonop-link-c2.md),
-/// from one walk of what is reachable before code generation, across the
-/// native objects' sections and the IL's definitions (`RgISymRefs`):
-///
-/// - **The roots:** the IL definitions that a live native section names,
-///   or whose COMDAT a live native section has a copy of; and the entry
-///   point, the exports and the `/INCLUDE`s.
-/// - **The imports:** the IL's references that resolved to an import's
-///   thunk (a function imported without `__declspec(dllimport)`).
-/// - **The dead:** with `/OPT:REF`, the IL's COMDATs and data (kind 4)
-///   that won and that the walk doesn't reach.
-///
-/// The walk starts from the entry point, the exports and the `/INCLUDE`s,
-/// the native sections `/OPT:REF` keeps anyway (not COMDATs; every one
-/// without `/OPT:REF`), and the IL's definitions that aren't COMDATs. A
-/// live native section leads to what its relocations name and to its
-/// associative sections; an IL definition to what it refers to (a weak
-/// alias, kind 6, to its default). A handle no object lists leads nowhere,
-/// as link.exe's lists show.
-fn lists(opened: &[Opened], link: &LtcgView<'_>) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
-    use crate::object::{Selection, SymbolKind};
-
-    /// A step of the walk: an IL definition (object, public), or a native
-    /// object's section (file, section).
-    enum Item {
-        Il((usize, usize)),
-        Native(u32, u32),
-    }
-
-    let gc = link.config.gc_sections();
-    let by_place: Map<u32, usize> = opened
-        .iter()
-        .enumerate()
-        .map(|(k, o)| (o.place, k))
-        .collect();
-    // A global's definition, aliases followed: which object's which public,
-    // if it is the IL's.
-    let winner = |mut g: u32| -> Option<(usize, usize)> {
-        for _ in 0..64 {
-            match link.globals.get(g as usize)?.def {
-                Def::Alias(t) => g = t,
-                Def::Section { file, section, .. } => {
-                    let &k = by_place.get(&file)?;
-                    let i = usize::try_from(section).ok()?.checked_sub(1)?;
-                    return opened[k].defs.get(i).map(|&j| (k, j));
-                }
-                _ => return None,
-            }
-        }
-        None
-    };
-    let global = |name: &[u8]| link.names.get(name);
-    let handle = |(k, j): (usize, usize)| opened[k].object.publics[j].handle;
-    // Each name's first IL definition.
-    let mut first_def: Map<&[u8], (usize, usize)> = Map::default();
-    for (k, o) in opened.iter().enumerate() {
-        for &j in &o.defs {
-            first_def.entry(&o.object.publics[j].name).or_insert((k, j));
-        }
-    }
-    // (A definition refers to its own object's publics. Handles are unique
-    // within an object only: a reference's may be another object's too.)
-    let at: Vec<Map<u64, usize>> = opened
-        .iter()
-        .map(|o| {
-            let mut m = Map::default();
-            for (j, p) in o.object.publics.iter().enumerate() {
-                m.entry(p.handle).or_insert(j);
-            }
-            m
-        })
-        .collect();
-    let mut anywhere: Map<u64, Vec<(usize, usize)>> = Map::default();
-    for (k, o) in opened.iter().enumerate() {
-        for (j, p) in o.object.publics.iter().enumerate() {
-            anywhere.entry(p.handle).or_default().push((k, j));
-        }
-    }
-    // The native objects' sections: each one's associative sections, and
-    // the globals each defines.
-    let native = |f: usize| -> bool {
-        !by_place.contains_key(&crate::n32(f)) && link.files[f].idata.is_none()
-    };
-    let mut children: Map<(u32, u32), Vec<u32>> = Map::default();
-    let mut defines: Map<(u32, u32), Vec<u32>> = Map::default();
-    let mut lost: Map<u32, Vec<u32>> = Map::default();
-    for (f, file) in link.files.iter().enumerate() {
-        let FileKind::Object {
-            object,
-            globals,
-            kept,
-        } = &file.kind
-        else {
-            continue;
-        };
-        if !native(f) {
-            continue;
-        }
-        let fi = crate::n32(f);
-        for (s, sec) in object.sections.iter().enumerate() {
-            if let Some(Selection::Associative(parent)) = sec.comdat {
-                children
-                    .entry((fi, parent))
-                    .or_default()
-                    .push(crate::n32(s));
-            }
-        }
-        // Each copy it has: by section if it won, by file if it lost.
-        for (k, sym) in object.symbols.iter().enumerate() {
-            if let SymbolKind::Defined { section, .. } = sym.kind
-                && let Some(&g) = globals.get(k)
-                && g != NONE
-            {
-                if kept.get(section as usize).copied().unwrap_or(true) {
-                    defines.entry((fi, section)).or_default().push(g);
-                } else {
-                    lost.entry(fi).or_default().push(g);
-                }
-            }
-        }
-    }
-
-    let mut roots = Vec::new();
-    let mut rooted: Set<(usize, usize)> = Set::default();
-    let mut live: Set<(usize, usize)> = Set::default();
-    let mut live_native: Set<(u32, u32)> = Set::default();
-    let mut live_files: Set<u32> = Set::default();
-    let mut work: Vec<Item> = Vec::new();
-    // What global `g` leads to (aliases followed): an IL definition (a
-    // root, if `from_native`), or a native section.
-    let reach = |g: u32,
-                 from_native: bool,
-                 work: &mut Vec<Item>,
-                 roots: &mut Vec<u64>,
-                 rooted: &mut Set<(usize, usize)>| {
-        let mut t = g;
-        for _ in 0..64 {
-            let Some(x) = link.globals.get(t as usize) else {
-                return;
-            };
-            // (A weak external not yet defined: its default.)
-            if x.def == Def::Undefined
-                && let Some((f, k, _)) = x.weak
-                && let Some(FileKind::Object {
-                    object, globals, ..
-                }) = link.files.get(f as usize).map(|f| &f.kind)
-            {
-                match globals.get(k as usize) {
-                    Some(&n) if n != NONE && n != t => {
-                        t = n;
-                        continue;
-                    }
-                    _ => {
-                        if let Some(sym) = object.symbols.get(k as usize)
-                            && let SymbolKind::Local { section, .. } = sym.kind
-                            && native(f as usize)
-                        {
-                            work.push(Item::Native(f, section));
-                        }
-                        return;
-                    }
-                }
-            }
-            match Some(x.def) {
-                Some(Def::Alias(n) | Def::LocalImport(n)) => t = n,
-                Some(Def::Section { file, section, .. }) => {
-                    if by_place.contains_key(&file) {
-                        if let Some(d) = winner(t) {
-                            if from_native && rooted.insert(d) {
-                                roots.push(handle(d));
-                            }
-                            work.push(Item::Il(d));
-                        }
-                    } else if native(file as usize) {
-                        work.push(Item::Native(file, section));
-                    }
-                    return;
-                }
-                _ => return,
-            }
-        }
-    };
-    // The entry point, the exports, the /INCLUDEs.
-    let named: Vec<&str> = link
-        .config
-        .exports
-        .iter()
-        .map(crate::exports::target)
-        .chain(link.config.includes.iter().map(String::as_str))
-        .collect();
-    for g in link
-        .entry
-        .into_iter()
-        .chain(named.iter().filter_map(|n| global(n.as_bytes())))
-    {
-        reach(g, true, &mut work, &mut roots, &mut rooted);
-    }
-    // The native sections kept anyway, and the IL's non-COMDAT definitions.
-    for (f, file) in link.files.iter().enumerate() {
-        let FileKind::Object { object, kept, .. } = &file.kind else {
-            continue;
-        };
-        if !native(f) {
-            continue;
-        }
-        for (s, sec) in object.sections.iter().enumerate() {
-            if kept.get(s).copied().unwrap_or(true)
-                && sec.is_image(object)
-                && (!gc || sec.comdat.is_none())
-            {
-                work.push(Item::Native(crate::n32(f), crate::n32(s)));
-            }
-        }
-    }
-    for (k, o) in opened.iter().enumerate() {
-        for (j, p) in o.object.publics.iter().enumerate() {
-            // Statics and the definitions that aren't COMDATs. (Kind 4,
-            // data, the back end leaves out as it does a COMDAT: link.exe
-            // lists it with them.)
-            if p.kind == 8 || (p.kind == 2 && p.comdat.is_none()) {
-                work.push(Item::Il((k, j)));
-            }
-            // A weak alias's default (`??_E`'s `??_G`): the object refers
-            // to it, as a weak external's record does [obs: link.exe's
-            // dead list for llvm-min-tblgen, 3,655 names, matched].
-            if p.kind == 6
-                && let Some(default) = p.default.as_deref()
-            {
-                work.extend(
-                    o.defs
-                        .iter()
-                        .filter(|&&i| o.object.publics[i].name == default)
-                        .map(|&i| Item::Il((k, i))),
-                );
-                if let Some(d) = first_def.get(default) {
-                    work.push(Item::Il(*d));
-                }
-            }
-        }
-    }
-    while let Some(item) = work.pop() {
-        match item {
-            Item::Native(f, s) => {
-                if !live_native.insert((f, s)) {
-                    continue;
-                }
-                // A file's copies that lost to the IL's: the IL's are rooted
-                // once the file is in the image (as link.exe roots the
-                // IL's vtables and RTTI that a native member also has).
-                if live_files.insert(f) {
-                    for &g in lost.get(&f).map_or(&[][..], Vec::as_slice) {
-                        if let Some(&d) = first_def.get(link.globals[g as usize].name) {
-                            if rooted.insert(d) {
-                                roots.push(handle(d));
-                            }
-                            work.push(Item::Il(d));
-                        }
-                    }
-                }
-                let FileKind::Object {
-                    object, globals, ..
-                } = &link.files[f as usize].kind
-                else {
-                    continue;
-                };
-                let Some(sec) = object.sections.get(s as usize) else {
-                    continue;
-                };
-                for &c in children.get(&(f, s)).map_or(&[][..], Vec::as_slice) {
-                    work.push(Item::Native(f, c));
-                }
-                for rel in sec.relocations(object) {
-                    let k = rel.symbol_table_index.get() as usize;
-                    match globals.get(k) {
-                        Some(&g) if g != NONE => {
-                            reach(g, true, &mut work, &mut roots, &mut rooted);
-                        }
-                        _ => {
-                            if let Some(sym) = object.symbols.get(k)
-                                && let SymbolKind::Local { section, .. } = sym.kind
-                            {
-                                work.push(Item::Native(f, section));
-                            }
-                        }
-                    }
-                }
-                // A copy of a COMDAT the IL has too: the IL's is rooted (as
-                // link.exe roots it, whichever copy won).
-                for &g in defines.get(&(f, s)).map_or(&[][..], Vec::as_slice) {
-                    if let Some(&d) = first_def.get(link.globals[g as usize].name) {
-                        if rooted.insert(d) {
-                            roots.push(handle(d));
-                        }
-                        work.push(Item::Il(d));
-                    }
-                }
-            }
-            Item::Il(d) => {
-                if !live.insert(d) {
-                    continue;
-                }
-                // (Handle 0 refers to nothing: an empty field, as a throw's
-                // information has.)
-                for h in opened[d.0].object.publics[d.1]
-                    .refs
-                    .iter()
-                    .filter(|&&h| h != 0)
-                {
-                    // (Its own object's public; a definition's references
-                    // are also other objects' publics, the back end's
-                    // symbols being one per name.)
-                    let found: Vec<(usize, usize)> = match at[d.0].get(h) {
-                        Some(&j) => vec![(d.0, j)],
-                        // (Else the latest object opened by then that
-                        // lists it: the back end's handles are pointers,
-                        // which an object opened later may reuse.)
-                        None => anywhere
-                            .get(h)
-                            .and_then(|v| v.iter().rev().find(|&&(k, _)| k <= d.0))
-                            .copied()
-                            .into_iter()
-                            .collect(),
-                    };
-                    for r in found {
-                        let p = &opened[r.0].object.publics[r.1];
-                        let mut names = vec![&p.name[..]];
-                        match p.kind {
-                            // A reference: what it resolved to.
-                            1 => {}
-                            // A definition, and (a copy that lost) the copy
-                            // that won.
-                            2 | 4 => work.push(Item::Il(r)),
-                            8 => {
-                                work.push(Item::Il(r));
-                                names.clear();
-                            }
-                            // A weak alias: its default, this object's or the
-                            // copy that won.
-                            6 => {
-                                if let Some(default) = p.default.as_deref() {
-                                    let o = &opened[r.0];
-                                    work.extend(
-                                        o.defs
-                                            .iter()
-                                            .filter(|&&j| o.object.publics[j].name == default)
-                                            .map(|&j| Item::Il((r.0, j))),
-                                    );
-                                    names.push(default);
-                                }
-                            }
-                            // (Another kind: what it leads to isn't known.)
-                            _ => continue,
-                        }
-                        for name in names {
-                            if let Some(g) = global(name) {
-                                reach(g, false, &mut work, &mut roots, &mut rooted);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Also a root: a live IL definition that a native section refers to,
-    // live or not (as link.exe roots `SplitString`, which only a function
-    // nothing calls refers to, and the IL itself reaches; but not one the
-    // IL doesn't reach).
-    for (f, file) in link.files.iter().enumerate() {
-        let FileKind::Object {
-            object,
-            globals,
-            kept,
-        } = &file.kind
-        else {
-            continue;
-        };
-        if !native(f) {
-            continue;
-        }
-        for (s, sec) in object.sections.iter().enumerate() {
-            if !kept.get(s).copied().unwrap_or(true) || !sec.is_image(object) {
-                continue;
-            }
-            for rel in sec.relocations(object) {
-                if let Some(&g) = globals.get(rel.symbol_table_index.get() as usize)
-                    && g != NONE
-                    && let Some(d) = winner(g)
-                    && live.contains(&d)
-                    && rooted.insert(d)
-                {
-                    roots.push(handle(d));
-                }
-            }
-        }
-    }
-
-    // The imports called directly.
-    let mut imports = Vec::new();
-    for o in opened {
-        for p in o.object.publics.iter().filter(|p| p.kind == 1) {
-            let mut g = global(&p.name);
-            for _ in 0..64 {
-                match g.and_then(|g| link.globals.get(g as usize)).map(|g| g.def) {
-                    Some(Def::Alias(t)) => g = Some(t),
-                    Some(Def::ImportThunk(_)) => {
-                        imports.push(p.handle);
-                        break;
-                    }
-                    _ => break,
-                }
-            }
-        }
-    }
-
-    // The dead: the IL's COMDATs and data that aren't reached, each name's
-    // first IL copy (the copy that won, if the IL's won; else the IL's
-    // first, as link.exe lists the IL's copy of a COMDAT a native object
-    // won when nothing reaches it).
-    let mut dead = Vec::new();
-    if gc {
-        for (k, o) in opened.iter().enumerate() {
-            for &j in &o.defs {
-                let p = &o.object.publics[j];
-                let ours = match global(&p.name).and_then(winner) {
-                    Some(w) => w == (k, j),
-                    None => first_def.get(&p.name[..]) == Some(&(k, j)),
-                };
-                if p.kind != 8
-                    && (p.comdat.is_some() || p.kind == 4)
-                    && !live.contains(&(k, j))
-                    && ours
-                {
-                    dead.push(p.handle);
-                }
-            }
-        }
-    }
-    if link.config.time {
-        crate::tell(&format!(
-            "turbonop-link:   LTCG lists: {} roots, {} imports, {} dead",
-            roots.len(),
-            imports.len(),
-            dead.len()
-        ));
-    }
-    (roots, imports, dead)
+    matches!(kind, kind::DEFINITION | kind::DATA)
 }
 
 /// A COFF object standing in for a `/GL` object during the first
@@ -806,71 +360,65 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
     let defs: Vec<&crate::c2::Public> = object
         .publics
         .iter()
-        .filter(|p| matches!(p.kind, 2 | 4))
+        .filter(|p| is_definition(p.kind))
         .collect();
-    let refs: Vec<&crate::c2::Public> = object.publics.iter().filter(|p| p.kind == 1).collect();
+    let refs: Vec<&crate::c2::Public> = object
+        .publics
+        .iter()
+        .filter(|p| p.kind == kind::REFERENCE)
+        .collect();
     let nsec = 1 + defs.len();
-    let mut strings: Vec<u8> = vec![0; 4];
-    let name8 = |n: &[u8], strings: &mut Vec<u8>| -> [u8; 8] {
-        let mut r = [0u8; 8];
-        if n.len() <= 8 {
-            r[..n.len()].copy_from_slice(n);
-        } else {
-            // (Past 4 GB: refused at the end.)
-            let off = u32::try_from(strings.len()).unwrap_or(u32::MAX);
-            r[4..].copy_from_slice(&off.to_le_bytes());
-            strings.extend_from_slice(n);
-            strings.push(0);
-        }
-        r
-    };
-    const SYMBOL: usize = 20;
-    let mut symbols = Vec::new();
-    let put = |name: [u8; 8], section: u32, class: u8, aux: u8, symbols: &mut Vec<u8>| {
-        symbols.extend_from_slice(&name);
-        symbols.extend_from_slice(&0u32.to_le_bytes());
-        symbols.extend_from_slice(&section.to_le_bytes());
-        symbols.extend_from_slice(&0u16.to_le_bytes());
-        symbols.push(class);
-        symbols.push(aux);
+    let mut strings = Strings::new();
+    let mut symbols: Vec<u8> = Vec::new();
+    let put = |name: [u8; 8], section: usize, class: StorageClass, aux: u8, out: &mut Vec<u8>| {
+        out.extend_from_slice(as_bytes(&SymbolEx {
+            name,
+            value: 0.into(),
+            section_number: i32::try_from(section).unwrap_or(i32::MAX).into(),
+            kind: 0.into(),
+            storage_class: class.0,
+            number_of_aux_symbols: aux,
+        }));
     };
     // The directives' section, then one per definition (its section symbol
     // and its definition).
     let mut headers = Vec::new();
-    const HEADER: usize = 56;
-    let headers_size = HEADER + 40 * nsec;
-    let header = |name: &[u8; 8], size: u32, at: u32, chars: u32, headers: &mut Vec<u8>| {
-        headers.extend_from_slice(name);
-        for v in [0, 0, size, at, 0, 0] {
-            headers.extend_from_slice(&u32::to_le_bytes(v));
+    let headers_size = size_of::<BigObjHeader>() + SECTION_HEADER * nsec;
+    let header = |name: &[u8; 8], size: u32, at: u32, characteristics: u32, out: &mut Vec<u8>| {
+        Section {
+            name: *name,
+            size,
+            at,
+            relocations_at: 0,
+            relocations: 0,
+            characteristics,
         }
-        headers.extend_from_slice(&[0; 4]);
-        headers.extend_from_slice(&chars.to_le_bytes());
+        .write(out);
     };
     header(
         b".drectve",
         u32::try_from(object.directives.len()).ok()?,
         u32::try_from(headers_size).ok()?,
-        0x0010_0A00,
+        scn::LNK_INFO | scn::LNK_REMOVE | scn::aligned(1),
         &mut headers,
     );
     for (k, d) in defs.iter().enumerate() {
-        let section = crate::n32(k + 2);
+        let section = k + 2;
         let chars = if d.comdat.is_some() {
-            0x6050_1020
+            scn::CODE | scn::LNK_COMDAT | scn::aligned(16)
         } else {
-            0x6050_0020
+            scn::CODE | scn::aligned(16)
         };
         header(b".text$mn", 0, 0, chars, &mut headers);
         if let Some(selection) = d.comdat {
             put(
-                name8(b".text$mn", &mut strings),
+                strings.name(b".text$mn"),
                 section,
-                3,
+                StorageClass::STATIC,
                 1,
                 &mut symbols,
             );
-            let mut aux = [0u8; SYMBOL];
+            let mut aux = [0u8; size_of::<SymbolEx>()];
             // (No selection, or an associative section's, which names
             // another section that the stand-in hasn't: any copy.)
             aux[14] = if matches!(selection, 0 | 5) {
@@ -880,29 +428,43 @@ pub fn stand_in(object: &crate::c2::IlObject) -> Option<Vec<u8>> {
             };
             symbols.extend_from_slice(&aux);
         }
-        put(name8(&d.name, &mut strings), section, 2, 0, &mut symbols);
+        put(
+            strings.name(&d.name),
+            section,
+            StorageClass::EXTERNAL,
+            0,
+            &mut symbols,
+        );
     }
     for r in &refs {
-        put(name8(&r.name, &mut strings), 0, 2, 0, &mut symbols);
+        put(
+            strings.name(&r.name),
+            0,
+            StorageClass::EXTERNAL,
+            0,
+            &mut symbols,
+        );
     }
-    let total = u32::try_from(strings.len()).ok()?;
-    strings[..4].copy_from_slice(&total.to_le_bytes());
-    // ANON_OBJECT_HEADER_BIGOBJ: Sig1 0, Sig2 0xFFFF, Version 2, Machine,
-    // TimeDateStamp, ClassID, SizeOfData, Flags, MetaDataSize,
-    // MetaDataOffset, NumberOfSections, PointerToSymbolTable,
-    // NumberOfSymbols.
+    let strings = strings.finish()?;
     let symbols_at = headers_size + object.directives.len();
     let mut o = Vec::with_capacity(symbols_at + symbols.len() + strings.len());
-    for v in [0, 0xFFFF, 2, turbonop_coff::Machine::AMD64.0] {
-        o.extend_from_slice(&u16::to_le_bytes(v));
-    }
-    o.extend_from_slice(&0u32.to_le_bytes());
-    o.extend_from_slice(&turbonop_coff::BIGOBJ_CLASS_ID);
-    o.extend_from_slice(&[0u8; 16]);
-    for v in [nsec, symbols_at, symbols.len() / SYMBOL] {
-        o.extend_from_slice(&u32::try_from(v).ok()?.to_le_bytes());
-    }
-    debug_assert_eq!(o.len(), HEADER);
+    o.extend_from_slice(as_bytes(&BigObjHeader {
+        sig1: 0.into(),
+        sig2: 0xFFFF.into(),
+        version: 2.into(),
+        machine: turbonop_coff::Machine::AMD64.0.into(),
+        time_date_stamp: 0.into(),
+        class_id: turbonop_coff::BIGOBJ_CLASS_ID,
+        size_of_data: 0.into(),
+        flags: 0.into(),
+        meta_data_size: 0.into(),
+        meta_data_offset: 0.into(),
+        number_of_sections: u32::try_from(nsec).ok()?.into(),
+        pointer_to_symbol_table: u32::try_from(symbols_at).ok()?.into(),
+        number_of_symbols: u32::try_from(symbols.len() / size_of::<SymbolEx>())
+            .ok()?
+            .into(),
+    }));
     o.extend_from_slice(&headers);
     o.extend_from_slice(&object.directives);
     o.extend_from_slice(&symbols);

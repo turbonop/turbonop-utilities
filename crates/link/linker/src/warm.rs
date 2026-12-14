@@ -44,17 +44,17 @@ const SPAN: usize = 2 << 20;
 const PAGE: usize = 4096;
 
 impl Warm {
-    /// `threads` threads doing what's sent.
+    /// `threads` threads doing what's sent (as many as the system gives:
+    /// with none, what's sent isn't done, and nothing needs it to be).
     pub fn start(threads: usize) -> Warm {
         let headers: HeaderHashes = Arc::default();
         let mut sends = Vec::new();
         for _ in 0..threads.max(1) {
             let (send, take) = mpsc::channel::<Job>();
-            sends.push(send);
             let headers = Arc::clone(&headers);
             // (Detached: it ends once its `Warm` is gone and what was sent
             // is done.)
-            std::thread::spawn(move || {
+            let thread = std::thread::Builder::new().spawn(move || {
                 loop {
                     match take.recv() {
                         Ok(Job::Touch(bytes)) => {
@@ -73,8 +73,8 @@ impl Warm {
                             std::hint::black_box(sum);
                         }
                         Ok(Job::Header(section)) => {
-                            let recs = crate::pdb::type_records(section);
-                            let Some(sig) = crate::pdb::header_signature(&recs) else {
+                            let recs = crate::type_records::type_records(section);
+                            let Some(sig) = crate::type_records::header_signature(&recs) else {
                                 continue;
                             };
                             if let Ok(h) = turbonop_pdb_write::merge::hash_records(
@@ -89,6 +89,10 @@ impl Warm {
                     }
                 }
             });
+            if thread.is_err() {
+                break;
+            }
+            sends.push(send);
         }
         Warm {
             sends,
@@ -108,8 +112,15 @@ impl Warm {
             let at = bytes.as_ptr() as usize;
             let n = (SPAN - at % SPAN).min(bytes.len());
             let (piece, rest) = bytes.split_at(n);
-            let _ = self.sends[at / SPAN % self.sends.len()].send(Job::Touch(piece));
+            self.send(at / SPAN, Job::Touch(piece));
             bytes = rest;
+        }
+    }
+
+    /// `job` sent to a thread: the same one for the same `k`.
+    fn send(&self, k: usize, job: Job) {
+        if let Some(i) = k.checked_rem(self.sends.len()) {
+            let _ = self.sends[i].send(job);
         }
     }
 
@@ -143,8 +154,7 @@ impl Warm {
                 .is_some()
         {
             let at = std::ptr::from_ref(r) as usize;
-            let _ =
-                self.sends[at / SPAN % self.sends.len()].send(Job::TouchRelocations(relocations));
+            self.send(at / SPAN, Job::TouchRelocations(relocations));
         }
     }
 
@@ -155,7 +165,7 @@ impl Warm {
             let k = self
                 .next_header
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let _ = self.sends[k % self.sends.len()].send(Job::Header(section));
+            self.send(k, Job::Header(section));
         }
     }
 

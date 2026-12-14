@@ -11,11 +11,12 @@
 //! loaded for it), and where an export is unresolved. What a member loaded
 //! after that exports by a directive is too late: it isn't exported.
 
-use super::{
-    COMMAND_LINE, Def, Linker, NONE, entry_symbol, member_name, shown_symbol, undecorated,
-};
+use super::entry_point::entry_symbol;
+use super::global::COMMAND_LINE;
+use super::library::Searched;
+use super::{Def, Linker, NONE, shown_symbol, undecorated};
 use crate::config::{Entry, Export};
-use crate::diagnostic::{Code, Diagnostic};
+use crate::diagnostic::{Code, Diagnostic, member_name};
 use turbonop_hash::Map;
 
 /// The exports, as the search for what they name goes.
@@ -159,7 +160,7 @@ impl Linker {
     /// refers to it, as it does to what a directive exports.
     fn look_up_exports(&mut self) {
         let x86 = self.config.target_machine().is_x86();
-        let chosen = self.config.def_exports + self.config.option_exports;
+        let chosen = self.config.def_file.exports + self.config.found.option_exports;
         // (Those not found by their names: each one's index and the name.)
         let mut unfound: Vec<(usize, String)> = Vec::new();
         for k in 0..chosen.min(self.config.exports.len()) {
@@ -226,7 +227,7 @@ impl Linker {
             }
         }
         for searched in self.search_order() {
-            let super::Searched::Library(lib) = searched else {
+            let Searched::Library(lib) = searched else {
                 continue;
             };
             let library = &mut self.libraries[lib];

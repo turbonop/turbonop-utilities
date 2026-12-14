@@ -17,22 +17,16 @@
 //!   sorted;
 //! - an export given an ordinal (`@n`) is imported by it, as `NONAME`'s.
 
+use crate::coff_records::{self, FILE_HEADER, RELOCATION, SECTION_HEADER, Strings};
 use crate::config::Export;
+use crate::link_exe;
+use crate::object::scn;
+use turbonop_codeview::symbols::{LANGUAGE_LINK, kind};
 use turbonop_coff::relocation::{Types, amd64};
 use turbonop_coff::{Machine, StorageClass};
 
-/// `IMAGE_SCN_*` for the descriptors' sections.
-const ALIGN_1: u32 = 0x0010_0000;
-const ALIGN_2: u32 = 0x0020_0000;
-const ALIGN_4: u32 = 0x0030_0000;
-const ALIGN_8: u32 = 0x0040_0000;
-const DATA_RW: u32 = 0x0000_0040 | 0x4000_0000 | 0x8000_0000;
-/// `.debug$S`'s: initialized, discardable, read-only, on 1.
-const DEBUG: u32 = 0x0000_0040 | 0x0200_0000 | 0x4000_0000 | ALIGN_1;
-
-/// The descriptors' `@comp.id`: link.exe 14.52.37029's import library
-/// (product 0x101, build 37029).
-const COMP_ID: u32 = 0x0101_90A5;
+/// `.debug$S`'s characteristics.
+const DEBUG: u32 = scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE | scn::aligned(1);
 
 /// One member: its name, its data, the symbols it defines, and what the
 /// imports are ordered by (the imported name).
@@ -64,7 +58,7 @@ impl CoffBuilder {
             symbols: Vec::new(),
         };
         o.section(b".debug$S", DEBUG, debug_s(dll, machine), Vec::new());
-        o.symbol(b"@comp.id", COMP_ID, -1, STATIC);
+        o.symbol(b"@comp.id", link_exe::IMPORT_LIBRARY_COMP_ID, -1, STATIC);
         o
     }
 
@@ -85,79 +79,45 @@ impl CoffBuilder {
     }
 
     fn build(self) -> Vec<u8> {
-        let mut out = Vec::new();
-        let n = self.sections.len();
-        let headers = 20 + 40 * n;
-        let mut at = headers;
-        let mut placed = Vec::new();
+        let mut at = FILE_HEADER + SECTION_HEADER * self.sections.len();
+        let mut headers = Vec::new();
         // A section without relocations has as its pointer to them the
         // last relocations' before it (0 if none), as link.exe's.
-        let mut last_relocations = 0;
-        for (_, _, data, relocs) in &self.sections {
-            let raw = at;
+        let mut relocations_at = 0;
+        for (name, characteristics, data, relocations) in &self.sections {
+            let data_at = at;
             at += data.len();
-            if !relocs.is_empty() {
-                last_relocations = at;
+            if !relocations.is_empty() {
+                relocations_at = at;
             }
-            at += relocs.len() * 10;
-            placed.push((raw, last_relocations));
+            at += relocations.len() * RELOCATION;
+            let mut name8 = [0u8; 8];
+            name8[..name.len()].copy_from_slice(name);
+            coff_records::Section {
+                name: name8,
+                size: crate::n32(data.len()),
+                at: crate::n32(data_at),
+                relocations_at: crate::n32(relocations_at),
+                relocations: relocations.len(),
+                characteristics: *characteristics,
+            }
+            .write(&mut headers);
         }
-        let symtab = at;
-        out.extend_from_slice(&self.machine.0.to_le_bytes());
-        out.extend_from_slice(&(crate::n16(n)).to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(crate::n32(symtab)).to_le_bytes());
-        out.extend_from_slice(&(crate::n32(self.symbols.len())).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
-        let characteristics: u16 = if self.machine == Machine::I386 {
-            0x100
-        } else {
-            0
-        };
-        out.extend_from_slice(&characteristics.to_le_bytes());
-        for ((name, chars, data, relocs), (raw, rel)) in self.sections.iter().zip(&placed) {
-            let mut h = [0u8; 8];
-            h[..name.len()].copy_from_slice(name);
-            out.extend_from_slice(&h);
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(crate::n32(data.len())).to_le_bytes());
-            out.extend_from_slice(&(crate::n32(*raw)).to_le_bytes());
-            out.extend_from_slice(&(crate::n32(*rel)).to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(crate::n16(relocs.len())).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&chars.to_le_bytes());
-        }
-        for (_, _, data, relocs) in &self.sections {
+        let mut out = Vec::new();
+        let symbols = (at, self.symbols.len());
+        coff_records::file_header(&mut out, self.machine, self.sections.len(), 0, symbols);
+        out.extend_from_slice(&headers);
+        for (_, _, data, relocations) in &self.sections {
             out.extend_from_slice(data);
-            for &(va, sym, ty) in relocs {
-                out.extend_from_slice(&va.to_le_bytes());
-                out.extend_from_slice(&sym.to_le_bytes());
-                out.extend_from_slice(&ty.to_le_bytes());
+            for &(at, symbol, kind) in relocations {
+                coff_records::relocation(&mut out, at, symbol, kind);
             }
         }
-        let mut strings: Vec<u8> = Vec::new();
+        let mut strings = Strings::new();
         for (name, value, section, class) in &self.symbols {
-            if name.len() <= 8 {
-                let mut n = [0u8; 8];
-                n[..name.len()].copy_from_slice(name);
-                out.extend_from_slice(&n);
-            } else {
-                out.extend_from_slice(&0u32.to_le_bytes());
-                out.extend_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
-                strings.extend_from_slice(name);
-                strings.push(0);
-            }
-            out.extend_from_slice(&value.to_le_bytes());
-            out.extend_from_slice(&section.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.push(class.0);
-            out.push(0);
+            coff_records::symbol(&mut out, strings.name(name), *value, *section, *class);
         }
-        out.extend_from_slice(&(4 + crate::n32(strings.len())).to_le_bytes());
-        out.extend_from_slice(&strings);
+        out.extend(strings.finish().unwrap_or_default());
         out
     }
 }
@@ -170,16 +130,6 @@ const SECTION: StorageClass = StorageClass::SECTION;
 /// relocation types here).
 fn addr32nb(machine: Machine) -> u16 {
     Types::of(machine).map_or(amd64::ADDR32NB, Types::addr32nb)
-}
-
-/// CodeView's machine (`CV_CFL_*`) for `machine`.
-fn cv_machine(machine: Machine) -> u16 {
-    match machine {
-        Machine::I386 => 0x03,                                       // 80386
-        Machine::ARMNT => 0xF4,                                      // ARMNT
-        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => 0xF6, // ARM64
-        _ => 0xD0,                                                   // AMD64
-    }
 }
 
 /// A length-prefixed (Pascal) string, as the `_ST` records hold them.
@@ -202,14 +152,14 @@ fn debug_s(dll: &str, machine: Machine) -> Vec<u8> {
     };
     let mut b = 0u32.to_le_bytes().to_vec();
     pascal(&mut b, dll.as_bytes());
-    record(0x0009, &b);
-    let mut b = 7u32.to_le_bytes().to_vec();
-    b.extend_from_slice(&cv_machine(machine).to_le_bytes());
-    for v in [0u16, 0, 0, 14, 52, 37029] {
+    record(kind::S_OBJNAME_ST, &b);
+    let mut b = LANGUAGE_LINK.to_le_bytes().to_vec();
+    b.extend_from_slice(&link_exe::codeview_cpu(machine).to_le_bytes());
+    for v in [0, 0, 0, link_exe::MAJOR, link_exe::MINOR, link_exe::BUILD] {
         b.extend_from_slice(&v.to_le_bytes());
     }
     pascal(&mut b, b"Microsoft (R) LINK");
-    record(0x1013, &b);
+    record(kind::S_COMPILE2_ST, &b);
     out
 }
 
@@ -226,7 +176,7 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
     // Relocations to .idata$6 (the name), .idata$4 and .idata$5.
     o.section(
         b".idata$2",
-        ALIGN_4 | DATA_RW,
+        scn::aligned(4) | scn::DATA,
         vec![0; 20],
         vec![(12, 3, nb), (0, 4, nb), (16, 5, nb)],
     );
@@ -235,13 +185,13 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
     if name.len() % 2 == 1 {
         name.push(0);
     }
-    o.section(b".idata$6", ALIGN_2 | DATA_RW, name, Vec::new());
+    o.section(b".idata$6", scn::aligned(2) | scn::DATA, name, Vec::new());
     let descriptor = format!("__IMPORT_DESCRIPTOR_{lib}").into_bytes();
     o.symbol(&descriptor, 0, 2, EXTERNAL);
-    o.symbol(b".idata$2", 0xC000_0040, 2, SECTION);
+    o.symbol(b".idata$2", scn::DATA, 2, SECTION);
     o.symbol(b".idata$6", 0, 3, STATIC);
-    o.symbol(b".idata$4", 0xC000_0040, 0, SECTION);
-    o.symbol(b".idata$5", 0xC000_0040, 0, SECTION);
+    o.symbol(b".idata$4", scn::DATA, 0, SECTION);
+    o.symbol(b".idata$5", scn::DATA, 0, SECTION);
     o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 0, EXTERNAL);
     let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
     o.symbol(&thunk, 0, 0, EXTERNAL);
@@ -255,7 +205,12 @@ fn descriptor(dll: &str, machine: Machine) -> Member {
 
 fn null_descriptor(dll: &str, machine: Machine) -> Member {
     let mut o = CoffBuilder::new(machine, dll);
-    o.section(b".idata$3", ALIGN_4 | DATA_RW, vec![0; 20], Vec::new());
+    o.section(
+        b".idata$3",
+        scn::aligned(4) | scn::DATA,
+        vec![0; 20],
+        Vec::new(),
+    );
     o.symbol(b"__NULL_IMPORT_DESCRIPTOR", 0, 2, EXTERNAL);
     Member {
         name: dll.to_owned(),
@@ -268,10 +223,14 @@ fn null_descriptor(dll: &str, machine: Machine) -> Member {
 fn null_thunk(dll: &str, machine: Machine, is64: bool) -> Member {
     let lib = stem(dll);
     let width = if is64 { 8 } else { 4 };
-    let align = if is64 { ALIGN_8 } else { ALIGN_4 };
+    let align = if is64 {
+        scn::aligned(8)
+    } else {
+        scn::aligned(4)
+    };
     let mut o = CoffBuilder::new(machine, dll);
-    o.section(b".idata$5", align | DATA_RW, vec![0; width], Vec::new());
-    o.section(b".idata$4", align | DATA_RW, vec![0; width], Vec::new());
+    o.section(b".idata$5", align | scn::DATA, vec![0; width], Vec::new());
+    o.section(b".idata$4", align | scn::DATA, vec![0; width], Vec::new());
     let thunk = format!("\x7f{lib}_NULL_THUNK_DATA").into_bytes();
     o.symbol(&thunk, 0, 2, EXTERNAL);
     Member {

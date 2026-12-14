@@ -158,7 +158,7 @@ struct TypesAhead {
     ipi: msf::Placed,
     tpi_hash: Vec<u8>,
     ipi_hash: Vec<u8>,
-    writing: Option<std::thread::JoinHandle<()>>,
+    writing: Option<turbonop_par::Aside<'static, ()>>,
 }
 
 /// Waits for the thread: a PDB given up then has nobody writing into it.
@@ -252,7 +252,7 @@ impl Ahead {
         let types = std::mem::take(&mut merged.types.records);
         let ids = std::mem::take(&mut merged.ids.records);
         let writer = std::sync::Arc::clone(&self.writer);
-        let writing = std::thread::spawn(move || {
+        let writing = turbonop_par::aside(move || {
             if written.is_none() {
                 writer.write_freeing(tpi, &tpi_head, types);
             }
@@ -797,6 +797,20 @@ pub fn set_timing(on: bool) {
 /// Whether [`set_timing`] asked for the phases' times.
 pub(crate) fn timing() -> bool {
     TIMING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A function that prints the time since its last call, and what it was
+/// (a step of `what`), if [`set_timing`] asked for the times.
+pub(crate) fn laps(what: &'static str) -> impl FnMut(&str) {
+    let timing = timing();
+    let mut last = std::time::Instant::now();
+    move |step: &str| {
+        if timing {
+            let ms = last.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("{what}: {step}: {ms:.1} ms");
+        }
+        last = std::time::Instant::now();
+    }
 }
 
 /// Fixed streams' numbers.

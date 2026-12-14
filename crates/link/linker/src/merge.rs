@@ -37,12 +37,14 @@
 //!   `.rdata`.
 //! - A driver's import tables but the address table go to `INIT`.
 
-use crate::config::{Config, Merge};
+mod plan;
+pub use plan::plan;
+
+use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::object::scn;
 use crate::resolve::{FileKind, Resolved};
 use turbonop_coff_object::import_object::ImportType;
-use turbonop_hash::Map;
 
 /// The contents' kinds, weakest first.
 pub(crate) const CONTENTS: u32 =
@@ -68,17 +70,20 @@ const APART_INCREMENTAL: &[&str] = &[".idata", ".didat", ".00cfg", ".tls"];
 
 /// Sections link.exe makes whatever the inputs, and their attributes.
 const MADE: &[(&[u8], u32)] = &[
-    (b".rdata", 0x4000_0040),
-    (b".data", 0xC000_0040),
-    (b".bss", 0xC000_0080),
-    (b".pdata", 0x4000_0040),
-    (b".edata", 0x4000_0040),
-    (b".xdata", 0x4000_0040),
-    (b".gfids", 0x4000_0040),
-    (b".giats", 0x4000_0040),
-    (b".gljmp", 0x4000_0040),
-    (b".gehcont", 0x4000_0040),
-    (b".debug", 0x4200_0040),
+    (b".rdata", scn::READ_ONLY_DATA),
+    (b".data", scn::DATA),
+    (
+        b".bss",
+        scn::CNT_UNINITIALIZED_DATA | scn::MEM_READ | scn::MEM_WRITE,
+    ),
+    (b".pdata", scn::READ_ONLY_DATA),
+    (b".edata", scn::READ_ONLY_DATA),
+    (b".xdata", scn::READ_ONLY_DATA),
+    (b".gfids", scn::READ_ONLY_DATA),
+    (b".giats", scn::READ_ONLY_DATA),
+    (b".gljmp", scn::READ_ONLY_DATA),
+    (b".gehcont", scn::READ_ONLY_DATA),
+    (b".debug", scn::READ_ONLY_DATA | scn::MEM_DISCARDABLE),
 ];
 
 /// The attributes of the section of link.exe's own named `name`, if it
@@ -128,7 +133,7 @@ pub(crate) fn attributes_given(config: &Config, name: &[u8], characteristics: u3
 pub(crate) fn section_spoken_of(plan: &Plan, name: &[u8]) -> Option<u32> {
     match name {
         b".reloc" => None,
-        b".idata" | b".didat" => Some(0xC000_0040),
+        b".idata" | b".didat" => Some(scn::DATA),
         _ => plan
             .inputs
             .iter()
@@ -246,318 +251,6 @@ fn checked_names(config: &Config) -> Option<Diagnostic> {
     None
 }
 
-/// One section as the merges see it.
-struct Section {
-    /// Its attributes now (an image header's).
-    characteristics: u32,
-    /// Where it was merged, if it was.
-    into: Option<usize>,
-}
-
-/// Where section `at`'s merges take it: the section it ends in.
-fn terminal(sections: &[Section], mut at: usize) -> usize {
-    for _ in 0..=sections.len() {
-        match sections[at].into {
-            Some(next) => at = next,
-            None => break,
-        }
-    }
-    at
-}
-
-/// Whether section `from` was merged into `to`, perhaps by way of others.
-fn leads_to(sections: &[Section], from: usize, to: usize) -> bool {
-    let mut at = from;
-    for _ in 0..=sections.len() {
-        match sections[at].into {
-            Some(next) if next == to => return true,
-            Some(next) => at = next,
-            None => break,
-        }
-    }
-    false
-}
-
-/// LNK1145, about section `name`.
-fn circle(name: &[u8]) -> Diagnostic {
-    Diagnostic::error(
-        Code::MERGES_IN_A_CIRCLE,
-        format!(
-            "the /MERGE options go round in a circle at section '{}'",
-            String::from_utf8_lossy(name)
-        ),
-    )
-}
-
-/// The link's `/MERGE`s, carried out as link.exe does.
-pub fn plan(r: &Resolved) -> Plan {
-    let config = &r.config;
-    let mut plan = Plan::default();
-    if let Some(e) = checked_names(config) {
-        plan.diagnostics.push(e);
-        plan.fatal = true;
-        return plan;
-    }
-    plan.inputs = existing(r);
-    let mut names: Map<Vec<u8>, usize> = Map::default();
-    let mut sections: Vec<Section> = Vec::new();
-    for &(n, c) in MADE.iter().chain(&plan.inputs) {
-        match names.get(n) {
-            // (An input's attributes win over link.exe's own for a
-            // section it makes.)
-            Some(&i) => sections[i].characteristics = c,
-            None => {
-                names.insert(n.to_vec(), sections.len());
-                sections.push(Section {
-                    characteristics: c,
-                    into: None,
-                });
-            }
-        }
-    }
-    // (Section `name`'s attributes now, `/SECTION`'s too.)
-    let given_to = |names: &Map<Vec<u8>, usize>, sections: &[Section], name: &[u8]| {
-        let own = names.get(name).map_or(0, |&i| sections[i].characteristics);
-        attributes_given(config, name, own)
-    };
-    // (link.exe's own placings it doesn't make in this link.)
-    let mut apart: Vec<&str> = Vec::new();
-    let own = Merge {
-        from: ".xdata".to_owned(),
-        into: ".rdata".to_owned(),
-        by: None,
-    };
-    let given = config.merges.iter().map(|m| (m, true));
-    for (merge, given) in given.chain([(&own, false)]) {
-        let (a, b) = (
-            merge.from.as_bytes().to_vec(),
-            merge.into.as_bytes().to_vec(),
-        );
-        // (A directive's: about its object.)
-        let warning = |code: Code, message| match &merge.by {
-            Some(object) => Diagnostic::warning(code, message).about(object),
-            None => Diagnostic::warning(code, message),
-        };
-        let Some(&from) = names.get(&a) else {
-            continue;
-        };
-        if !given
-            && sections[from].into.is_none()
-            && given_to(&names, &sections, &a) != given_to(&names, &sections, &b)
-        {
-            apart.push(".xdata");
-            continue;
-        }
-        let to = match names.get(&b) {
-            Some(&to) => {
-                let (fc, tc) = (sections[from].characteristics, sections[to].characteristics);
-                // (link.exe's own merge says nothing of it.)
-                if given && fc != tc && !(fc == 0x4000_0040 && tc & scn::CNT_CODE != 0) {
-                    plan.diagnostics.push(warning(Code::MERGE_ATTRIBUTES_DIFFER,
-                        format!(
-                            "merging section '{}' ({fc:08X}) into '{}' ({tc:08X}), whose attributes it takes",
-                            String::from_utf8_lossy(&a),
-                            String::from_utf8_lossy(&b)
-                        ),
-                    ));
-                }
-                Some(to)
-            }
-            None => None,
-        };
-        if let Some(already) = sections[from].into {
-            if Some(already) != to {
-                let name = names
-                    .iter()
-                    .find(|(_, i)| **i == already)
-                    .map(|(n, _)| String::from_utf8_lossy(n).into_owned())
-                    .unwrap_or_default();
-                plan.diagnostics.push(warning(Code::MERGED_ALREADY,
-                    format!(
-                        "section '{}' isn't merged into '{}': an earlier /MERGE took it to '{name}'",
-                        String::from_utf8_lossy(&a),
-                        String::from_utf8_lossy(&b)
-                    ),
-                ));
-            }
-            continue;
-        }
-        let to = to.unwrap_or_else(|| {
-            sections.push(Section {
-                characteristics: sections[from].characteristics,
-                into: None,
-            });
-            names.insert(b.clone(), sections.len() - 1);
-            plan.made.push((b.clone(), sections[from].characteristics));
-            sections.len() - 1
-        });
-        let fc = sections[from].characteristics;
-        let tc = &mut sections[to].characteristics;
-        *tc = (*tc & !CONTENTS) | stronger_contents(*tc, fc);
-        sections[from].into = Some(to);
-        // (A cycle: the destination's way leads back.)
-        let mut at = to;
-        for _ in 0..=sections.len() {
-            if at == from {
-                plan.diagnostics.push(circle(&a));
-                plan.fatal = true;
-                return plan;
-            }
-            match sections[at].into {
-                Some(next) => at = next,
-                None => break,
-            }
-        }
-        if given {
-            plan.merges.push((a, b));
-        }
-    }
-    // (The incremental layout keeps apart what link.exe keeps apart in an
-    // incremental image: the imports, delay-load imports, load
-    // configuration's guard pointers, and the TLS template.)
-    if config.turbonop.incremental {
-        apart.extend(APART_INCREMENTAL);
-    }
-    if let (Some(&data), Some(&exports)) = (
-        names.get(b".rdata".as_slice()),
-        names.get(b".edata".as_slice()),
-    ) && sections[exports].into.is_some()
-        && leads_to(&sections, data, exports)
-    {
-        plan.diagnostics.push(circle(b".rdata"));
-        plan.fatal = true;
-        return plan;
-    }
-    let driver = config.driver.is_some();
-    // (Nor with `.rdata` merged into it.)
-    let has_read_only_data = match (
-        names.get(b".rdata".as_slice()),
-        names.get(b".edata".as_slice()),
-    ) {
-        (Some(&data), Some(&exports)) => terminal(&sections, data) == exports,
-        _ => false,
-    };
-    if driver
-        || has_read_only_data
-        || given_to(&names, &sections, b".edata") != given_to(&names, &sections, b".rdata")
-    {
-        apart.push(".edata");
-    }
-    // (The section `.rdata` was merged into, as it is without `/SECTION`;
-    // not where that one went in turn.)
-    let changeable = names.get(b".rdata".as_slice()).is_some_and(|&i| {
-        let direct = sections[i].into.unwrap_or(i);
-        sections[direct].characteristics & (scn::MEM_WRITE | scn::MEM_EXECUTE) != 0
-    });
-    let imports_apart = changeable && !config.turbonop.incremental;
-    if imports_apart {
-        apart.push(".idata");
-        if r.loads_imports(false) {
-            apart.push(".00cfg");
-        }
-    } else if driver {
-        plan.import_directory = Some(b"INIT".to_vec());
-    }
-    // (`.00cfg`, the guard pointers, goes where the imports do: in an image
-    // with `/GUARD`'s tables that loads none, it stays itself.)
-    let guard_pointers_stay = config.guard_tables() && !r.loads_imports(false);
-    if guard_pointers_stay {
-        apart.push(".00cfg");
-    }
-    // link.exe's own placings, after the command line's merges, each
-    // silent and changing no attributes: a section the command line merged
-    // stays where it went, but the TLS template's placing is of wherever
-    // `.tls` went (`/MERGE:.tls=.x` takes `.x` into `.rdata`). One that
-    // closes a cycle is LNK1145, for its source (`.rdata=.tls`: `.tls`;
-    // `.tls=.rdata`: `.rdata`).
-    {
-        let name_of = |names: &Map<Vec<u8>, usize>, i: usize| {
-            names
-                .iter()
-                .find(|(_, at)| **at == i)
-                .map(|(n, _)| n.clone())
-                .unwrap_or_default()
-        };
-        for &(a, b) in PLACED.iter().filter(|(a, _)| !apart.contains(a)) {
-            let (Some(&from), Some(&to)) = (names.get(a.as_bytes()), names.get(b.as_bytes()))
-            else {
-                continue;
-            };
-            let from = if a == ".tls" {
-                terminal(&sections, from)
-            } else if sections[from].into.is_some() {
-                continue;
-            } else {
-                from
-            };
-            if terminal(&sections, to) == from {
-                plan.diagnostics.push(circle(&name_of(&names, from)));
-                plan.fatal = true;
-                return plan;
-            }
-            sections[from].into = Some(to);
-            if a == ".tls" && Some(&from) != names.get(a.as_bytes()) {
-                let source = name_of(&names, from);
-                plan.unchanging.push(source.clone());
-                plan.merges.push((source, b.as_bytes().to_vec()));
-            }
-        }
-    }
-    // A merge of the command line's whose source no input has still
-    // names where such a section of the linker's goes.
-    let user = config
-        .merges
-        .iter()
-        .map(|m| (m.from.as_bytes().to_vec(), m.into.as_bytes().to_vec()));
-    for (a, b) in user {
-        if !names.contains_key(&a) && !plan.merges.iter().any(|(f, _)| *f == a) {
-            plan.merges.push((a, b));
-        }
-    }
-    // Uninitialized data (.bss) follows .data where it goes, unless
-    // either has become code, or .data went into .bss.
-    let code = |n: &[u8]| {
-        names
-            .get(n)
-            .is_some_and(|&i| sections[i].characteristics & scn::CNT_CODE != 0)
-    };
-    let bss_apart = code(b".data")
-        || code(b".bss")
-        || match (
-            names.get(b".data".as_slice()),
-            names.get(b".bss".as_slice()),
-        ) {
-            (Some(&d), Some(&b)) => terminal(&sections, d) == b,
-            _ => false,
-        }
-        || (given_to(&names, &sections, b".data") ^ given_to(&names, &sections, b".bss"))
-            & !CONTENTS
-            != 0;
-    let mut own: Vec<(&str, &str)> = PLACED
-        .iter()
-        .copied()
-        .chain([(".xdata", ".rdata")])
-        .filter(|(a, _)| !apart.contains(a))
-        .collect();
-    if imports_apart && r.loads_imports(false) {
-        own.push((".00cfg", ".idata"));
-    }
-    if !bss_apart {
-        own.push((".bss", ".data"));
-    }
-    for (a, b) in own {
-        if !plan.merges.iter().any(|(f, _)| f == a.as_bytes()) {
-            if a == ".bss" {
-                plan.bss_follows = Some(plan.merges.len());
-            }
-            plan.exports_placed |= a == ".edata";
-            plan.merges
-                .push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
-        }
-    }
-    plan
-}
-
 /// The merges a link with `config` makes whatever its inputs are: the
 /// command line's, then link.exe's own that it doesn't change. (What its
 /// sections' attributes change, only [`plan`] knows.)
@@ -571,7 +264,7 @@ pub(crate) fn usual(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
         .iter()
         .chain(&[(".xdata", ".rdata"), (".bss", ".data")]);
     for (a, b) in own {
-        let apart = config.turbonop.incremental && APART_INCREMENTAL.contains(a);
+        let apart = config.incremental_layout() && APART_INCREMENTAL.contains(a);
         if !apart && !merges.iter().any(|(f, _)| f == a.as_bytes()) {
             merges.push((a.as_bytes().to_vec(), b.as_bytes().to_vec()));
         }

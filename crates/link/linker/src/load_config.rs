@@ -6,12 +6,13 @@ use crate::config::{Config, WINDOWS_8};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::object::Section;
 use crate::resolve::{Def, FileKind, Resolved};
+use turbonop_pe_image::load_config::{Field, field};
 
 /// x86's `SEHandlerTable` and `SEHandlerCount`: where each is, and the
 /// linker's symbol whose address it must have.
-const HANDLER_FIELDS: [(u32, &[u8]); 2] = [
-    (0x40, b"___safe_se_handler_table"),
-    (0x44, b"___safe_se_handler_count"),
+const HANDLER_FIELDS: [(u16, &[u8]); 2] = [
+    (field::SE_HANDLER_TABLE.0, b"___safe_se_handler_table"),
+    (field::SE_HANDLER_COUNT.0, b"___safe_se_handler_count"),
 ];
 
 /// Where the fields the linker's options are about end: each option's last.
@@ -28,21 +29,28 @@ struct Ends {
     continuation_count: usize,
 }
 
-const ENDS_32: Ends = Ends {
-    dependent_load_flags: 0x38,
-    guard_flags: 0x5C,
-    address_taken_count: 0x70,
-    long_jump_count: 0x78,
-    continuation_count: 0xA8,
-};
+/// Where `field` ends, in a 64-bit image's load configuration or a 32-bit
+/// one's.
+const fn end(field: Field, is_64: bool) -> usize {
+    let (at_32, at_64, width) = field;
+    let at = if is_64 { at_64 } else { at_32 };
+    let width = match (width, is_64) {
+        (0, true) => 8,
+        (0, false) => 4,
+        (width, _) => width,
+    };
+    at as usize + width as usize
+}
 
-const ENDS_64: Ends = Ends {
-    dependent_load_flags: 0x50,
-    guard_flags: 0x94,
-    address_taken_count: 0xB0,
-    long_jump_count: 0xC0,
-    continuation_count: 0x118,
-};
+const fn ends(is_64: bool) -> Ends {
+    Ends {
+        dependent_load_flags: end(field::DEPENDENT_LOAD_FLAGS, is_64),
+        guard_flags: end(field::GUARD_FLAGS, is_64),
+        address_taken_count: end(field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_COUNT, is_64),
+        long_jump_count: end(field::GUARD_LONG_JUMP_TARGET_COUNT, is_64),
+        continuation_count: end(field::GUARD_EH_CONTINUATION_COUNT, is_64),
+    }
+}
 
 impl Ends {
     /// How much of the load configuration `config`'s options need.
@@ -67,25 +75,19 @@ impl Ends {
 /// The section `_load_config_used` is in: its file, the section, and where
 /// in it. `None` if no object's section has it.
 fn place(r: &Resolved) -> Option<(u32, &Section, u32)> {
-    let mut g = r.names.get(&r.config.symbol(b"_load_config_used")[..])?;
-    // (Through aliases, to what defines it.)
-    for _ in 0..64 {
-        match r.globals[g as usize].def {
-            Def::Alias(next) => g = next,
-            Def::Section {
-                file,
-                section,
-                value,
-            } => {
-                let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
-                    return None;
-                };
-                return Some((file, &object.sections[section as usize], value));
-            }
-            _ => return None,
-        }
-    }
-    None
+    let g = r.names.get(&r.config.symbol(b"_load_config_used")[..])?;
+    let Def::Section {
+        file,
+        section,
+        value,
+    } = r.globals[r.definition(g) as usize].def
+    else {
+        return None;
+    };
+    let FileKind::Object { object, .. } = &r.files[file as usize].kind else {
+        return None;
+    };
+    Some((file, &object.sections[section as usize], value))
 }
 
 /// LNK1329, about the object, if its load configuration can't be one: its
@@ -100,7 +102,7 @@ pub(crate) fn refused(r: &Resolved) -> Option<Diagnostic> {
     };
     let data = section.data(object).get(value as usize..).unwrap_or(&[]);
     let x86 = r.config.target_machine().is_x86();
-    let ends = if x86 { &ENDS_32 } else { &ENDS_64 };
+    let ends = ends(!x86);
     let windows_8 = r.config.app_container
         || (r.config.subsystem_version).is_some_and(|version| version >= WINDOWS_8);
     let size = data
@@ -130,9 +132,9 @@ pub(crate) fn without_handlers(r: &Resolved) -> Option<u32> {
         return None;
     };
     let relocations = section.relocations(object);
-    let refers = |&(field, name): &(u32, &[u8])| {
+    let refers = |&(field, name): &(u16, &[u8])| {
         relocations.iter().any(|relocation| {
-            relocation.virtual_address.get() == value + field
+            relocation.virtual_address.get() == value + u32::from(field)
                 && object
                     .symbols
                     .get(relocation.symbol_table_index.get() as usize)

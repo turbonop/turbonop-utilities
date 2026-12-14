@@ -34,7 +34,7 @@ fn classifies_options_and_inputs() {
     assert_eq!(
         Arg::parse("/OUT:a.exe"),
         Arg::Option {
-            name: "out".into(),
+            name: OptionName::of("out"),
             capitals: Capitals::of("OUT"),
             value: Some("a.exe".into())
         }
@@ -42,7 +42,7 @@ fn classifies_options_and_inputs() {
     assert_eq!(
         Arg::parse("-opt:REF,ICF"),
         Arg::Option {
-            name: "opt".into(),
+            name: OptionName::of("opt"),
             capitals: Capitals::of("opt"),
             value: Some("REF,ICF".into())
         }
@@ -51,7 +51,7 @@ fn classifies_options_and_inputs() {
     assert_eq!(
         Arg::parse(r"/LIBPATH:C:\lib"),
         Arg::Option {
-            name: "libpath".into(),
+            name: OptionName::of("libpath"),
             capitals: Capitals::of("LIBPATH"),
             value: Some(r"C:\lib".into())
         }
@@ -59,7 +59,7 @@ fn classifies_options_and_inputs() {
     assert_eq!(
         Arg::parse("/Debug"),
         Arg::Option {
-            name: "debug".into(),
+            name: OptionName::of("debug"),
             capitals: Capitals::of("Debug"),
             value: None
         }
@@ -68,7 +68,7 @@ fn classifies_options_and_inputs() {
     assert_eq!(
         Arg::parse("/out:"),
         Arg::Option {
-            name: "out".into(),
+            name: OptionName::of("out"),
             capitals: Capitals::of("out"),
             value: Some(String::new())
         }

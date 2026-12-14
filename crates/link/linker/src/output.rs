@@ -331,15 +331,11 @@ impl PartWriter {
             .min(MOST_WRITERS)
             .min(count);
         let failed: std::sync::Mutex<Option<io::Error>> = std::sync::Mutex::new(None);
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    if let Err(e) = self.work(which, &next, count, fill) {
-                        *failed
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
-                    }
-                });
+        turbonop_par::on_threads(workers, &|| {
+            if let Err(e) = self.work(which, &next, count, fill) {
+                *failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
             }
         });
         match failed
@@ -431,15 +427,11 @@ impl PartWriter {
                 }
             }
         };
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    if let Err(e) = work() {
-                        *failed
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
-                    }
-                });
+        turbonop_par::on_threads(workers, &|| {
+            if let Err(e) = work() {
+                *failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
             }
         });
         failed
@@ -514,7 +506,7 @@ impl Held {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
         let mut wanted: Vec<usize> = Vec::new();
-        let field = checksum.then(|| crate::write::checksum_offset(bytes));
+        let field = checksum.then(|| crate::checksum::checksum_offset(bytes));
         for r in keep.into_iter().chain(field.map(|f| f..f + 4)) {
             let (start, end) = (r.start.saturating_sub(1), (r.end + 1).min(bytes.len()));
             wanted.extend((start / HELD_PAGE)..end.div_ceil(HELD_PAGE));
@@ -537,7 +529,7 @@ impl Held {
             PartWriter::create(path, bytes.len().next_multiple_of(UNBUFFERED_ALIGN), PART)?;
         let (written, sum) = turbonop_par::join(
             || writer.write_from(bytes),
-            || field.map(|_| crate::write::checksum_sum(bytes)),
+            || field.map(|_| crate::checksum::checksum_sum(bytes)),
         );
         if let Err(e) = written {
             writer.abandon();
@@ -586,12 +578,12 @@ impl Held {
     /// beside them), its checksum's sum with them.
     pub fn patch(&mut self, at: usize, new: &[u8]) {
         let words = (at & !1)..((at + new.len() + 1) & !1).min(self.len);
-        let old = crate::write::checksum_words(&self.read(words.clone()));
+        let old = crate::checksum::checksum_words(&self.read(words.clone()));
         for (k, &b) in new.iter().enumerate() {
             let (page, i) = self.page(at + k);
             page[i] = b;
         }
-        let now = crate::write::checksum_words(&self.read(words));
+        let now = crate::checksum::checksum_words(&self.read(words));
         if let Some((_, sum)) = &mut self.checksum {
             *sum = *sum - old + now;
         }
@@ -603,7 +595,7 @@ impl Held {
     pub fn finish(mut self) -> io::Result<()> {
         use std::os::windows::fs::FileExt;
         if let Some((field, sum)) = self.checksum.take() {
-            let value = crate::write::checksum_folded(sum, self.len).to_le_bytes();
+            let value = crate::checksum::checksum_folded(sum, self.len).to_le_bytes();
             for (k, &b) in value.iter().enumerate() {
                 let (page, i) = self.page(field + k);
                 page[i] = b;
@@ -833,6 +825,34 @@ fn write_all_at(file: &std::fs::File, bytes: &[u8], at: u64) -> io::Result<()> {
     }
 }
 
+/// Whether a PDB may be written to `path`: not over a file that is
+/// something else, as link.exe refuses. (One whose start isn't written yet,
+/// as a link that was stopped leaves it, is written over.)
+pub(crate) fn may_write_over(path: &Path) -> bool {
+    use std::io::Read;
+    const MAGIC: &[u8] = b"Microsoft C/C++ ";
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut start = [0u8; MAGIC.len()];
+    match file.read_exact(&mut start) {
+        Ok(()) => start == MAGIC || start == [0; MAGIC.len()],
+        // (An empty file: nothing to lose.)
+        Err(_) => file.metadata().is_ok_and(|m| m.len() == 0),
+    }
+}
+
+/// link.exe's LNK1201, about the PDB (or stripped PDB) at `path`.
+pub(crate) fn cannot_write_pdb(path: &Path) -> crate::diagnostic::Diagnostic {
+    crate::diagnostic::Diagnostic::error(
+        crate::diagnostic::Code::CANNOT_WRITE_PDB,
+        format!(
+            "can't write the PDB '{}': is the disk full, the path wrong, or the file protected?",
+            crate::paths::full_path(path)
+        ),
+    )
+}
+
 #[cfg(test)]
 mod whole_tests {
     use super::*;
@@ -985,7 +1005,7 @@ mod tests {
         held.patch(at + 16, &new[16..]);
         held.finish().unwrap();
         bytes[at..at + 20].copy_from_slice(&new);
-        let sum = crate::write::checksum(bytes);
+        let sum = crate::checksum::checksum(bytes);
         bytes[0x80 + 88..0x80 + 92].copy_from_slice(&sum.to_le_bytes());
         assert!(std::fs::read(&p).unwrap() == bytes);
         let _ = std::fs::remove_dir_all(&dir);

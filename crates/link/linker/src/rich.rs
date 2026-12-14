@@ -4,12 +4,8 @@
 //! `link.exe` builds it (its `IMAGE::CbBuildProdidBlock`):
 //!
 //! - The list starts with the linker's own entry; each tool not seen yet is
-//!   put at the front, walking the inputs as link.exe's pass 2 does: the
-//!   command line's objects from the last to the first, then library by
-//!   library, each one's members from the last in the archive to the first
-//!   (link.exe makes the command line's modules in order, and a library's
-//!   in the order of their offsets, each put at the front of its list); so
-//!   the list is newest first, the linker last. An object without a
+//!   put at the front, walking the inputs as link.exe's pass 2 does
+//!   ([`Resolved::walk`]); so the list is newest first, the linker last. An object without a
 //!   `@comp.id` counts as 0, every import object as `0x00010000`.
 //! - The checksum: the stub's length, plus each of its bytes rotated left
 //!   by its offset (`e_lfanew` zero), plus each entry's ID rotated left by
@@ -18,36 +14,21 @@
 //!   `(checksum >> 5) % 3 + 1`, as many as fit in the headers without
 //!   making them larger.
 
-use crate::resolve::{FileKind, Resolved};
-
-/// link.exe 14.52.37029's own entry (product 0x102, build 37029): the
-/// linker whose output turbonop-link's is.
-pub const LINKER_COMP_ID: u32 = 0x0102_90A5;
-
-/// link.exe 14.52.37029's export object's entry (product 0x100): what it
-/// makes of an image's exports (its .edata, and the .exp file), seen
-/// before every input.
-pub const EXPORT_COMP_ID: u32 = 0x0100_90A5;
-
-/// link.exe 14.52.37029's cvtres's entry (product 0xFF): the object it
-/// makes of the `.res` files, seen before every input.
-pub const CVTRES_COMP_ID: u32 = 0x00FF_90A5;
-
-/// What each `.res` file but one counts as (product 0x97, build 0), an
-/// embedded manifest one of them.
-pub const MERGED_RES_COMP_ID: u32 = 0x0097_0000;
-
-/// What an import object counts as.
-pub(crate) const IMPORT: u32 = 0x0001_0000;
+use crate::image_headers::headers_size;
+use crate::link_exe::{
+    CVTRES_COMP_ID, EXPORT_COMP_ID, IMPORT_COMP_ID, LINKER_COMP_ID, MERGED_RES_COMP_ID,
+};
+use crate::resolve::{FileKind, Resolved, Walked};
 
 /// The DOS stub's length: where the Rich header starts.
-pub const STUB: u32 = 0x80;
+#[allow(clippy::cast_possible_truncation)]
+pub const STUB: u32 = crate::dos_stub::SIZE as u32;
 
 /// The Rich header's entries (ID, count), in their order.
 pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<(u32, u32)> {
     let id = |f: &crate::resolve::File| match &f.kind {
         FileKind::Object { object, .. } => object.comp_id.unwrap_or(0),
-        FileKind::Import { .. } => IMPORT,
+        FileKind::Import { .. } => IMPORT_COMP_ID,
     };
     let mut walk: Vec<u32> = Vec::new();
     // (Several .res files, an embedded manifest one of them: each but one
@@ -64,42 +45,17 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
     if !r.config.exports.is_empty() || r.config.def.is_some() {
         walk.push(EXPORT_COMP_ID);
     }
-    // The command line's objects, the last first, then the libraries as
-    // they are searched (the command line's first, each one's members the
-    // last first). Each /GL object counts as the code generated for it,
-    // where it was (as link.exe counts it).
+    // (Each /GL object counts as the code generated for it, where it was, as
+    // link.exe counts it; the object of that code doesn't.)
     let generated = |f: &crate::resolve::File| f.name == crate::resolve::LTCG_FILE;
     let generated_id = r.files.iter().find(|f| generated(f)).map(id);
-    let il = |library: Option<u32>| r.ltcg_objects.iter().filter(move |p| p.library == library);
-    let mut after = vec![0usize; r.files.len()];
-    for p in il(None) {
-        after[p.after as usize] += 1;
-    }
-    for (i, f) in r.files.iter().enumerate().rev() {
-        if let Some(g) = generated_id {
-            walk.extend(std::iter::repeat_n(g, after[i]));
+    walk.extend(r.walk().into_iter().filter_map(|walked| match walked {
+        Walked::Generated => generated_id,
+        Walked::File(f) => {
+            let file = &r.files[f as usize];
+            (!generated(file)).then(|| id(file))
         }
-        if f.library.is_none() && !generated(f) {
-            walk.push(id(f));
-        }
-    }
-    // (Each library's members, gathered once: not every file looked at
-    // for each library.)
-    let mut by_library: turbonop_hash::Map<u32, Vec<(Option<u64>, u32)>> =
-        turbonop_hash::Map::default();
-    for f in &r.files {
-        if let Some(lib) = f.library {
-            by_library.entry(lib).or_default().push((f.member, id(f)));
-        }
-    }
-    for &lib in &r.library_order {
-        let mut members = by_library.get(&lib).cloned().unwrap_or_default();
-        if let Some(g) = generated_id {
-            members.extend(il(Some(lib)).map(|p| (p.member, g)));
-        }
-        members.sort_by_key(|&(member, _)| std::cmp::Reverse(member));
-        walk.extend(members.into_iter().map(|(_, v)| v));
-    }
+    }));
     let mut seen: Vec<(u32, u32)> = Vec::new();
     for v in walk {
         match seen.iter_mut().find(|e| e.0 == v) {
@@ -138,16 +94,12 @@ pub fn padding(
 ) -> u32 {
     let wanted = (key >> 5) % 3 + 1;
     let rich = crate::n32(entries) * 8 + 0x18;
-    let optional: u32 = if is64 { 0xF0 } else { 0xE0 };
+    let used = stub + rich + crate::n32(headers_size(is64, sections));
     // The headers' end (less one), rounded down to the file alignment:
     // the aligned headers' size, less one alignment.
-    let end = optional + 0x17 + stub + crate::n32(sections) * 40 + rich;
+    let end = used - 1;
     let aligned = end - end % file_align.max(1);
-    let used = optional + stub + crate::n32(sections) * 40 + rich;
-    let room = (file_align + aligned)
-        .saturating_sub(used)
-        .saturating_sub(0x18)
-        / 8;
+    let room = (file_align + aligned).saturating_sub(used) / 8;
     wanted.min(room)
 }
 
@@ -164,7 +116,7 @@ pub fn write(out: &mut [u8], entries: &[(u32, u32)], key: u32) {
         out[at..at + 4].copy_from_slice(&v.to_le_bytes());
         at += 4;
     };
-    put(out, 0x536E_6144 ^ key); // "DanS"
+    put(out, u32::from_le_bytes(*b"DanS") ^ key);
     put(out, key);
     put(out, key);
     put(out, key);
@@ -172,6 +124,6 @@ pub fn write(out: &mut [u8], entries: &[(u32, u32)], key: u32) {
         put(out, id ^ key);
         put(out, count ^ key);
     }
-    put(out, 0x6863_6952); // "Rich"
+    put(out, u32::from_le_bytes(*b"Rich"));
     put(out, key);
 }

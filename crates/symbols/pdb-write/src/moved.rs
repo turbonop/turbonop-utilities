@@ -986,22 +986,6 @@ fn trampolines(records: &[u8], thunks: &Thunks<'_>, sections: &Sections) -> Vec<
     out
 }
 
-/// A function that prints the time since its last call, and what it
-/// was, if [`set_timing`](crate::set_timing) asked for the times.
-fn lapper() -> impl FnMut(&str) {
-    let timing = crate::timing();
-    let mut last = std::time::Instant::now();
-    move |what: &str| {
-        if timing {
-            eprintln!(
-                "    PDB rewrite: {what}: {:.1} ms",
-                last.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-        last = std::time::Instant::now();
-    }
-}
-
 fn truncated() -> turbonop_core::Error {
     turbonop_core::Error::new(turbonop_core::ErrorKind::Truncated, 0, "a stream")
 }
@@ -1360,7 +1344,7 @@ fn follow_record_moves(records: &mut [u8], record_moves: &[Vec<(u32, u32)>]) {
 /// not first, or in stretches that change length).
 #[allow(clippy::too_many_lines)]
 pub fn rewrite(old: &[u8], image: &MovedImage<'_>) -> Result<Rewritten, RewriteError> {
-    let mut lap = lapper();
+    let mut lap = crate::laps("    PDB rewrite");
     let read = |what: &'static str| move |e| RewriteError::Read(what, e);
     let pdb = turbonop_pdb::Pdb::parse(old).map_err(read("MSF"))?;
     let msf = pdb.msf();

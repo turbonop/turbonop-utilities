@@ -1,0 +1,156 @@
+//! What every MSF file has beside its streams: the superblock, the
+//! directory and its block map, the free block maps.
+
+use super::{MAGIC, TooLarge};
+
+/// How long the superblock is.
+pub const SUPERBLOCK_LEN: usize = 56;
+
+/// A directory's length of a nil stream: one that isn't there.
+pub const NIL: u32 = u32::MAX;
+
+/// The superblock's fields.
+pub struct Superblock {
+    pub block_size: u32,
+    /// Which free block map is the file's: 1 or 2.
+    pub free_map: u32,
+    pub num_blocks: u32,
+    /// The directory's length in bytes.
+    pub directory_len: usize,
+    /// The directory's block map's block.
+    pub map_block: u32,
+}
+
+impl Superblock {
+    pub fn bytes(&self) -> [u8; SUPERBLOCK_LEN] {
+        let mut out = [0u8; SUPERBLOCK_LEN];
+        out[..MAGIC.len()].copy_from_slice(MAGIC);
+        let fields = [
+            self.block_size,
+            self.free_map,
+            self.num_blocks,
+            crate::n32(self.directory_len),
+            0,
+            self.map_block,
+        ];
+        for (dst, v) in out[MAGIC.len()..].chunks_mut(4).zip(fields) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// A stream's length as the directory has it: under 4 GB, and not what
+/// says that a stream is nil.
+pub fn stream_len(len: usize) -> Result<u32, TooLarge> {
+    u32::try_from(len)
+        .ok()
+        .filter(|&n| n != NIL)
+        .ok_or_else(|| TooLarge("a stream over 4 GB".into()))
+}
+
+/// The directory of streams of `sizes` ([`stream_len`], or [`NIL`]) in
+/// `blocks`.
+pub fn directory(sizes: &[u32], blocks: &[Vec<u32>]) -> Result<Vec<u8>, TooLarge> {
+    let count = u32::try_from(sizes.len()).map_err(|_| TooLarge("too many streams".into()))?;
+    let total: usize = blocks.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(4 + 4 * sizes.len() + 4 * total);
+    out.extend_from_slice(&count.to_le_bytes());
+    for v in sizes.iter().chain(blocks.iter().flatten()) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// How many blocks the `directory` takes; an error if its block map, one
+/// block, can't list as many.
+pub fn directory_blocks(directory: &[u8], block_size: u32) -> Result<usize, TooLarge> {
+    let n = directory.len().div_ceil(block_size as usize);
+    if n * 4 > block_size as usize {
+        return Err(TooLarge(format!(
+            "the stream directory needs {n} blocks, more than a block of {block_size} bytes can list (a larger /PDBPAGESIZE)"
+        )));
+    }
+    Ok(n)
+}
+
+/// The directory's block map: its `blocks`, in order.
+pub fn block_map(blocks: &[u32]) -> Vec<u8> {
+    blocks.iter().flat_map(|b| b.to_le_bytes()).collect()
+}
+
+/// Whether `block` is one of either free block map's.
+pub fn is_free_map(block: u32, block_size: u32) -> bool {
+    matches!(block % block_size, 1 | 2)
+}
+
+/// The first block that a free block map's block `block` has a bit for
+/// (each byte 8 blocks).
+pub fn first_mapped(block: u32, block_size: u32) -> u32 {
+    (block / block_size) * block_size * 8
+}
+
+/// Fills `dst`, a free block map's block, of the blocks from `first`, in a
+/// file whose `blocks` are all used: a set bit is a free block, only those
+/// past the end.
+pub fn fill_all_used(first: u32, blocks: usize, dst: &mut [u8]) {
+    for (j, byte) in dst.iter_mut().enumerate() {
+        let from = first as usize + j * 8;
+        *byte = (0..8)
+            .filter(|bit| from + bit >= blocks)
+            .fold(0, |v, bit| v | 1 << bit);
+    }
+}
+
+/// Copies `bytes` from `at` into `dst`, a block, as many as it holds: how
+/// many (the rest is the caller's to clear).
+pub fn copy_block(bytes: &[u8], at: usize, dst: &mut [u8]) -> usize {
+    let n = (bytes.len() - at).min(dst.len());
+    dst[..n].copy_from_slice(&bytes[at..at + n]);
+    n
+}
+
+/// Hands out blocks: first those it may use again (in order), then new ones
+/// in order from a first one, but the free block maps'.
+pub struct Allocator {
+    pub reuse: std::vec::IntoIter<u32>,
+    pub next: u32,
+    pub block_size: u32,
+}
+
+impl Allocator {
+    pub fn one(&mut self) -> u32 {
+        if let Some(b) = self.reuse.next() {
+            return b;
+        }
+        while is_free_map(self.next, self.block_size) {
+            self.next += 1;
+        }
+        self.next += 1;
+        self.next - 1
+    }
+
+    pub fn many(&mut self, n: usize) -> Vec<u32> {
+        (0..n).map(|_| self.one()).collect()
+    }
+}
+
+/// How many blocks are filled at a time on a core.
+const BLOCKS_AT_ONCE: usize = 256;
+
+/// Fills `out`, blocks of `block_size` bytes, on every core: each by
+/// `fill`, given its place and its bytes.
+pub fn fill_blocks(out: &mut [u8], block_size: usize, fill: impl Fn(usize, &mut [u8]) + Sync) {
+    let mut parts: Vec<(usize, &mut [u8])> = out
+        .chunks_mut(BLOCKS_AT_ONCE * block_size)
+        .enumerate()
+        .map(|(i, c)| (i * BLOCKS_AT_ONCE, c))
+        .collect();
+    turbonop_par::for_each_chunk_mut(&mut parts, 1, |ps| {
+        for (first, dst) in ps.iter_mut() {
+            for (i, block) in dst.chunks_mut(block_size).enumerate() {
+                fill(*first + i, block);
+            }
+        }
+    });
+}

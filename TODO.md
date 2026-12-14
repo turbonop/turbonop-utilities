@@ -1710,6 +1710,13 @@ same but for the PDB's GUID, age, and name.
 - **lld's COFF tests** ([the results](docs/turbonop-link-lldtests.md),
   `apps/turbonop-link-lldtests`): the images that differ, compared with
   link.exe's; and the ARM64 and 32-bit x86 tests, not run yet.
+- **Directives not followed yet** (warned of and skipped): what
+  `/COFFSECTTOPDBSTRM` (a section's contents as a PDB stream),
+  `/DIDATOWNSECTION`, `/ENCPADSIZE`, `/HYBRIDDEFUPGRADE`, `/ICFSECTION`,
+  `/INCLUDECOFFSECTION`, `/NOCOMENTRY`, `/NOFUNCTIONPADSECTION`, and
+  `/NOILINKCOFFGRPPAD` do. (One small x64 program's image is the same with each of the others; its
+  PDB wasn't compared.) The options refused on the command line as not supported yet are
+  the last arm of `config::apply`'s match.
 - **hexcavator diff, sections of one name:** two `.foo` sections pair by
   name, so their contents are reported as differing when the images are
   the same.

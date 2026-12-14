@@ -2,7 +2,7 @@
 
 Tests: `map.rs` (in `crates/link/linker/tests/it` unless said otherwise).
 
-The map (`/MAP`, `crates/link/linker/src/map.rs`) is link.exe's, line for line,
+The map (`/MAP`, `crates/link/linker/src/write/map.rs`) is link.exe's, line for line,
 but the time stamp's (link.exe prints its date in local time; turbonop-link in
 UTC). CRLF lines: the output's stem, `Timestamp is`, `Preferred load address
 is`, then every section's groups but `.reloc`'s (`SSSS:OOOOOOOO LLLLLLLLH name

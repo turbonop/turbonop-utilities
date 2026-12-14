@@ -6,11 +6,12 @@
 use crate::diagnostic::{Code, Diagnostic};
 use std::path::Path;
 
-use crate::config::{Config, Subsystem};
+use crate::config::{Config, Machine, Subsystem};
 
 /// What link.exe says of `c`'s options for the image at `out`, the last of it
-/// fatal if two can't be combined. An option that has no effect is taken back.
-pub(crate) fn check(c: &mut Config, out: &Path) -> Vec<Diagnostic> {
+/// fatal if two can't be combined. ([`Config`] answers for an option that has
+/// no effect as if it weren't given.)
+pub(crate) fn check(c: &Config, out: &Path) -> Vec<Diagnostic> {
     if let Some(e) = refused_by_machine(c) {
         return vec![e];
     }
@@ -47,13 +48,11 @@ pub(crate) fn check(c: &mut Config, out: &Path) -> Vec<Diagnostic> {
     if c.ts_aware == Some(true)
         && let Some(other) = rules_out_ts_aware(c)
     {
-        c.ts_aware = None;
         no_effect("/TSAWARE", &other);
     }
     if c.large_address_aware == Some(false)
         && let Some(other) = rules_out_small_addresses(c)
     {
-        c.large_address_aware = None;
         no_effect("/LARGEADDRESSAWARE:NO", other);
     }
     said
@@ -88,7 +87,7 @@ fn refused_by_machine(c: &Config) -> Option<Diagnostic> {
     } else {
         return None;
     };
-    Some(crate::base_address::not_for_machine(refused, machine))
+    Some(crate::loading::not_for_machine(refused, machine))
 }
 
 /// The first option given that another rules out, and that other, in the
@@ -130,18 +129,14 @@ fn refused_together(c: &Config) -> Option<(&'static str, String)> {
         ];
         found = first(&options, "/APPCONTAINER".to_owned());
     }
-    if found.is_none()
-        && c.large_address_aware == Some(false)
-        && entropy == Some(true)
-        && rules_out_small_addresses(c).is_none()
-    {
+    if found.is_none() && c.small_addresses() && entropy == Some(true) {
         found = Some(("/LARGEADDRESSAWARE:NO", "/HIGHENTROPYVA".to_owned()));
     }
     found
 }
 
 /// What leaves `/TSAWARE` no effect, if anything does.
-fn rules_out_ts_aware(c: &Config) -> Option<String> {
+pub(crate) fn rules_out_ts_aware(c: &Config) -> Option<String> {
     if c.dll {
         Some("/DLL".to_owned())
     } else if c.driver.is_some() {
@@ -156,7 +151,7 @@ fn rules_out_ts_aware(c: &Config) -> Option<String> {
 /// What leaves `/LARGEADDRESSAWARE:NO` no effect, if anything does: a 64-bit
 /// DLL or driver, one with guard tables, and any ARM64 image use all of the
 /// address space.
-fn rules_out_small_addresses(c: &Config) -> Option<&'static str> {
+pub(crate) fn rules_out_small_addresses(c: &Config) -> Option<&'static str> {
     let machine = c.target_machine();
     if machine.is_x86() {
         None
@@ -171,6 +166,35 @@ fn rules_out_small_addresses(c: &Config) -> Option<&'static str> {
     }
 }
 
+/// The first option the machine rules out (LNK1246), of those link.exe
+/// refuses as soon as it knows the machine: before an input after that
+/// one that can't be opened, and without resolving anything.
+pub(crate) fn refused_option(c: &Config) -> Option<Diagnostic> {
+    let machine = c.target_machine();
+    if c.safe_seh == Some(true) && !machine.is_x86() {
+        return Some(not_for_machine("/SAFESEH", machine));
+    }
+    if !machine.is_arm64() {
+        return None;
+    }
+    // (Windows on ARM64 loads every image anywhere.)
+    if c.fixed == Some(true) {
+        Some(not_for_machine("/FIXED", machine))
+    } else if c.dynamic_base == Some(false) {
+        Some(not_for_machine("/DYNAMICBASE:NO", machine))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn not_for_machine(option: &str, machine: Machine) -> Diagnostic {
+    let machine = crate::config::machine_name(machine.coff());
+    Diagnostic::error(
+        Code::OPTION_NOT_FOR_MACHINE,
+        format!("'{option}' can't be used with {machine}; remove '{option}'"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,7 +207,7 @@ mod tests {
         let args = crate::args::command_line(words, None, None, &|p| std::fs::read(p)).unwrap();
         let mut c = crate::config::parse(&args, &mut Vec::new());
         c.machine = Some(machine);
-        let said = check(&mut c, Path::new("a.exe"));
+        let said = check(&c, Path::new("a.exe"));
         let said = said.into_iter().map(|e| (e.number(), e.message)).collect();
         (c, said)
     }
@@ -282,7 +306,17 @@ mod tests {
             let (c, said) = checked(machine, &format!("{line} {option}"));
             let said: Vec<_> = said.iter().map(pair).collect();
             assert_eq!(said, [(4075, option, other)], "{line} {option}");
-            assert_eq!((c.ts_aware, c.large_address_aware), (None, None), "{line}");
+            // (As if it weren't given.)
+            let without = checked(machine, line).0;
+            let settings = |c: &Config| {
+                (
+                    c.ts_aware(),
+                    c.large_addresses(),
+                    c.high_entropy_va(),
+                    c.image_base(),
+                )
+            };
+            assert_eq!(settings(&c), settings(&without), "{line}");
         }
         // (An x86 image is small unless it says otherwise.)
         assert_eq!(checked(Machine::X86, "/DLL /LARGEADDRESSAWARE:NO").1, []);

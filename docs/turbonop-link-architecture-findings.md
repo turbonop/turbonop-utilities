@@ -45,14 +45,14 @@ applies. Sizes: S is one small pull request, M a few, L a series.
 | | Proposal | Heat | Risk | Size | Needs |
 |---|---|---|---|---|---|
 | A1 | One diagnostic type, at the bottom (**done 2026-12-14** but for the audit of panics) | cold | low | M | |
-| A2 | Untie the modules | cold | low | M | A1 |
-| A3 | Make modules private, remove what is then dead | none | low | S | A2 |
-| A4 | State each rule once | mixed | medium | L | A2 |
+| A2 | Untie the modules (**done 2026-12-14**) | cold | low | M | A1 |
+| A3 | Make modules private, remove what is then dead (**done 2026-12-14**) | none | low | S | A2 |
+| A4 | State each rule once (**done 2026-12-14**) | mixed | medium | L | A2 |
 | A5 | Typed indices | hot | medium | L | A2 |
 | A6 | Platform constants and structures | mostly cold | low | M | |
 | A7 | One option table | cold | low | M | A1 |
 | A8 | Options as given, apart from settings in force | cold | medium | M | A1, A7 |
-| A9 | Take `relink` apart | warm | medium | L | A4, A5 |
+| A9 | Take `relink` apart (**done 2026-12-14**) | warm | medium | L | A4, A5 |
 | A10 | Take the driver apart | mixed | medium | M | A1, A2, A8 |
 | A11 | Take the other long functions apart | mixed | medium | L | A5 |
 | A12 | Split the large files | mixed | low | M | A9 to A11 |
@@ -66,7 +66,7 @@ name for each number; `command.rs` has the command line from its words to the
 exit code, with tests of `/WX`, `/IGNORE`, and the exit codes. An image past 2 GB
 or 65,534 sections is refused, where its addresses or numbers wrapped. A panic,
 if there is one after all, ends the link as LNK1000 and leaves no files. Left:
-the `Result<_, String>` of the relink (A9) and of the back end (A14). As it was:
+the `Result<_, String>` of the back end (A14). As it was:
 
 There were three models: `config::Diagnostic` (seven variants, turned
 into text by hand in two places), `resolve::LinkError`, and
@@ -82,6 +82,11 @@ declined, a PDB is damaged, or a disk is full, and callers have to guess.
   rules in it: exit codes, `/WX`, `/HELP`.
 
 ### A2. Untie the modules
+
+**Done (2026-12-14):** new small modules at the bottom (`checksum`, `identity`,
+`paths`, `output_paths`, `reads`, `subsections`, `type_records`, `dos_stub`,
+`export_files`). One cycle is left: `layout` and `write`, as the layout asks
+the writer where branches go (ARM64's islands). As it was:
 
 25 of the 35 modules depend on each other in a cycle. Almost every edge is
 one small item in the wrong place. Moving these leaves two small cycles:
@@ -102,12 +107,31 @@ link that fails). It should return what is to be done, and the driver do it.
 
 ### A3. Make modules private
 
+**Done (2026-12-14):** 12 modules are public, what the programs, the fuzzer and
+the tests use. The compiler found 19 unused functions, types, and fields. As it
+was:
+
 31 of 33 modules are `pub`, and outside users need about 15 items. With
 `pub(crate)` the compiler finds the dead code. Found by hand already: two
 unused functions in `layout` and `write`, two in `pdb-write`, and five
 leftover `let _ =`.
 
 ### A4. State each rule once
+
+**Done (2026-12-14):** following an alias
+(`Resolved::definition`; each loop took a chain of more than 64 for an undefined
+symbol), what may fold (`icf::may_fold`), the order of modules
+(`Resolved::walk`), the branches out of a section, a COFF group's start
+(`Layout::group_start`), the COFF objects the linker writes (`coff_records`), and
+with A6 and A7 the machine's CodeView number, function symbols, and the PE
+header. Left apart on purpose: relocating a section whole and as patches (hot, and
+different in kind; the second falls back on the first), and the map's empty
+groups, which link.exe places otherwise than its PDB does. With A9, a patch's
+alignment is the layout's (`Section::alignment`), its three searches for room one
+(`room_for`), and an address's section and place in the file one each
+(`section_at`, `bytes_in_file`). The pinned relink keeps its own test of whether a
+contribution stays, as it has the new layout's chunks to go by and a patch has
+none. Left for A11: the section contributions of the full PDB and of a patch's.
 
 The largest gain in correctness. Marked * are those that had drifted apart
 and caused a bug. The bug is fixed, but the repetition remains. Marked † are
@@ -157,6 +181,16 @@ asserted.
 
 ### A6. Platform constants and structures
 
+**Done (2026-12-14), but for what is said below:** the headers, the import and
+delay-load descriptors and the debug directory are written from the format
+crates' structures (`write/headers.rs`), and what reads or patches a finished
+image's headers finds every field through `image_headers.rs`. `link_exe.rs` has
+link.exe's version, its tools' `@comp.id`s, and the CPU a compiler record names.
+Symbol and leaf kinds, section and file characteristics, directory numbers,
+debug entry types, guard flags, the load configuration's fields, `@feat.00`'s
+bits, and the first type index are the format crates' constants. Left: machine
+code (below), and the PDB's own headers in `pdb-write`.
+
 As the plan says, one home for each family. What the audit adds:
 
 - The PE headers are written by position in `write::headers` although
@@ -173,6 +207,13 @@ our own assembler in a test.
 
 ### A7. One option table
 
+**Done (2026-12-14):** `options.rs` has the table: each option's name, which
+values it takes, and where it may be given. A parsed word holds the option, not
+its name, so every use is checked by the compiler, and what each option does is
+one exhaustive match in `config`. `/EXPORTARM64NATIVE` does both need and refuse
+a value, in link.exe too. Directives not followed yet are now warned of, where
+they were dropped in silence.
+
 Nine lists and a match of 790 lines describe the same options, and they
 disagree in places (`/EXPORTARM64NATIVE` both needs and refuses a value).
 Proposed: one table from an option's name to an enum, its value rule, and
@@ -180,6 +221,17 @@ where it is allowed, then one exhaustive match. The speed doesn't matter
 here: directives cost 0.1 s of CPU in all of chrome.dll's link.
 
 ### A8. Options as given, apart from settings in force
+
+**Done (2026-12-14):** `Resolved` has the configuration as `Settled`, which
+can be read but not changed, so that the compiler refuses what led to those
+two bugs. Nothing changes it after resolution: a directive's base file is read
+as resolution ends, and an option another leaves without effect is
+answered for by the functions for the settings in force
+(`Config::ts_aware`, `large_addresses`, `incremental_layout`), not taken back.
+What the `.def` file says, what the link finds out, and messages kept for later
+are structures of their own (`DefFile`, `Found`, `Unsaid`). Options aren't a
+type apart from settings: link.exe's directives change them while the
+inputs are read, and each rule about which counts needs both.
 
 `Config` is four things: what was asked for, what applies after defaults and
 directives, what `.def` files and directives added, and some of the link's
@@ -189,6 +241,19 @@ started, and two of the bugs fixed came from that. Proposed: `Options`
 the stage that owns it.
 
 ### A9. Take `relink` apart
+
+**Done (2026-12-14):** `patch::relink` is a page, and `patch/` has a module for
+each step: what the last link left (`last_link`), what changed (`changes`,
+`objects`, `reshaped`, `walk`, `removal`), where it goes (`place`), every byte to
+write (`plan`, with `base_relocations`, `counts`, and `function_table`), and the
+state after (`save`). Only `ImageWriter` writes, and only `LastImage::begin`, which
+the plan's end comes before, makes one. `Declined` and `Failed` are types.
+Compared with the linker before it over 216 relinks of 18 kinds of edit: the same
+images, messages, and exit codes. Doing it found three faults, all fixed:
+removing uninitialized data could write zeros over the next sections, or declined
+for nothing, and a patch's PDB had its publics in a random order.
+
+As it was:
 
 2,491 lines in one function, with a closure of 370 lines that changes three
 of its variables. It already has the right phases, marked by timing calls:
@@ -207,6 +272,13 @@ shared with the pinned relink (A4).
 
 ### A10. Take the driver apart
 
+**Done (2026-12-14):** `link::link_reporting_all` is a page: the stages in
+order, each ending the link with `?`. `link/start.rs`, `checks.rs`,
+`layout_inputs.rs`, `make.rs` (the schedule, `Making::all`, with the same overlap
+as before), `pdb_file.rs`, and `finish.rs` have them. What is said of the
+layout is said as soon as there is one, so that a link it ends doesn't make
+the image and the PDB first.
+
 `link_reporting_all` (1,477 lines) becomes a list of stages. Its middle, the
 schedule that makes the image, the PDB, the map, and the state at once, is
 on the critical path: it keeps exactly today's overlap, written as named
@@ -220,17 +292,30 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 
 | Function | Lines | Heat | Its parts |
 |---|---|---|---|
-| `map::map_body` | 795 | warm | groups, publics, statics, exports |
-| `ltcg::lists` | 428 | cold | roots, marking, imports, dead |
-| `resolve::resolve_with`, after the search | about 600 | cold | entry, exports, local imports, unresolved, summaries |
-| `pdb::build_patch` | 820 | warm | with A4's contributions |
-| `pdb::types_of` | 604 | warm | headers, servers, sources |
-| `layout::layout` | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
-| `icf::fold` | 646 | hot | scan, hash, sort, refine, leaders |
-| `pdb::build` | 1,383 | hot | its numbered steps |
-| `merge::finish_with`, `number` | 522, 460 | hot | reach, renumber, emit |
+| `map::map_body` (**done 2026-12-14**: `write/map/`) | 795 | warm | groups, publics, statics, exports |
+| `ltcg::lists` (**done 2026-12-14**: `ltcg/lists.rs`) | 428 | cold | roots, marking, imports, dead |
+| `resolve::resolve_with` (**done 2026-12-14**, all 987 lines: `Linker::run` is a page of its steps) | 987 | cold | entry, exports, local imports, unresolved, summaries |
+| `pdb::build_patch` (**done 2026-12-14**: `patch/pdb/`) | 820 | warm | with A4's contributions |
+| `pdb::types_of` (**done 2026-12-14**: `pdb/types/`) | 604 | warm | headers, servers, sources |
+| `layout::layout` (**done 2026-12-14**: a page of its steps, each in its module) | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
+| `Image::chunk` (**done 2026-12-14**: `write/{input,thunks,import_tables,linker_data}.rs`) | 569 | hot | relocations, code, tables |
+| `config::apply` (**done 2026-12-14**: `config/apply/`, `config/conflicts.rs`) | 990 | cold | an arm an option, values, conflicts |
+| `icf::fold` (**done 2026-12-14**: `icf/`) | 646 | hot | scan, hash, sort, refine, leaders |
+| `pdb::build` (**done 2026-12-14**: its steps, 450 lines, the rest in `pdb/`) | 1,383 | hot | its numbered steps |
+| `merge::finish_with`, `number` (**done 2026-12-14**: each a page of its steps, the rest in `merge/`) | 522, 460 | hot | reach, renumber, emit |
+| `merge::plan`, `Object::parse`, `Image::fixups` (**done 2026-12-14**: `merge/plan.rs`, `object/parse.rs`, `write/fixups.rs`) | 260, 277, 254 | cold, hot, cold | rules; sections and symbols; each kind of thing |
+
+**Done (2026-12-14).** Thirteen functions are still over 200 lines. Each has
+one subject, read from top to bottom: the options' (a line an option),
+`pdb::build`'s steps, the search, the marking, a module's stream. `c2.rs`'s two
+go with A14.
 
 ### A12. Split the large files
+
+**Done (2026-12-14):** no file of the linker or the PDB writer is over 1,600
+lines. Split: `patch`, `link`, `incremental`, `config`, `resolve`,
+`write`, `layout`, `pdb`, `pdb-write/merge`, and `pdb-write/msf` (one superblock,
+directory and free block map for its three writers).
 
 Nine files are over 2,000 lines. Each does hold several subjects, so each is
 worth splitting; none is split only for its length.

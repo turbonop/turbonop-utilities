@@ -13,14 +13,26 @@
 //! Windows x64 only: elsewhere `Backend::load` reports that LTCG isn't
 //! available.
 
+/// The kinds of publics (`SymType`).
+pub mod kind {
+    /// A reference.
+    pub const REFERENCE: u32 = 1;
+    /// An external definition.
+    pub const DEFINITION: u32 = 2;
+    /// Data.
+    pub const DATA: u32 = 4;
+    /// A weak alias (`??_E`, a vector deleting destructor, for its `??_G`).
+    pub const WEAK_ALIAS: u32 = 6;
+    /// A static.
+    pub const STATIC: u32 = 8;
+}
+
 /// One public of a `/GL` object, as the back end reports it.
 #[derive(Clone, Debug)]
 pub struct Public {
     /// Its name.
     pub name: Vec<u8>,
-    /// Its kind (`SymType`): 1 a reference, 2 an external definition, 4
-    /// data, 6 a weak alias (`??_E`, a vector deleting destructor, for
-    /// its `??_G`), 8 a static.
+    /// Its [`kind`].
     pub kind: u32,
     /// The back end's handle for it (what code generation's roots list).
     pub handle: u64,
@@ -31,7 +43,7 @@ pub struct Public {
     pub refs: Vec<u64>,
     /// Its size in bytes (`IPublicSym3::Size`; 0 for a reference).
     pub size: u32,
-    /// A weak alias's default (`SzNameDefaultSym`: kind 6).
+    /// A weak alias's default (`SzNameDefaultSym`).
     pub default: Option<Vec<u8>>,
 }
 
@@ -66,17 +78,17 @@ pub struct Generated {
 
 /// The three lists of handles code generation (`CodeGen6`) takes, as
 /// link.exe makes them (docs/turbonop-link-c2.md).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Lists<'a> {
+#[derive(Clone, Debug, Default)]
+pub struct Lists {
     /// The IL definitions something outside the IL refers to.
-    pub roots: &'a [u64],
+    pub roots: Vec<u64>,
     /// The IL's references that are imports called directly (a thunk's
     /// name, not `__imp_`): the back end calls them through the import
     /// address table instead.
-    pub imports: &'a [u64],
+    pub imports: Vec<u64>,
     /// With `/OPT:REF`, the IL's COMDAT definitions nothing reaches: the
     /// back end leaves them out.
-    pub dead: &'a [u64],
+    pub dead: Vec<u64>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -103,7 +115,7 @@ impl Backend {
         Err("unavailable".into())
     }
     /// Not available here.
-    pub fn generate(&mut self, _: &[&str], _: &Lists<'_>) -> Result<Generated, String> {
+    pub fn generate(&mut self, _: &[&str], _: &Lists) -> Result<Generated, String> {
         Err("unavailable".into())
     }
 }
@@ -880,19 +892,15 @@ mod imp {
 
         /// Generates code (`CodeGen6`) with the back end's `switches` and
         /// `lists`, and returns the generated object as a COFF file.
-        pub fn generate(
-            &mut self,
-            switches: &[&str],
-            lists: &Lists<'_>,
-        ) -> Result<Generated, String> {
+        pub fn generate(&mut self, switches: &[&str], lists: &Lists) -> Result<Generated, String> {
             let h10 = qi(self.h6, &IID_OBJ_HANDLER10)?;
             let switches: Vec<Vec<u16>> = switches.iter().map(wide).collect();
             let mut argv: Vec<*const u16> = switches.iter().map(Vec::as_ptr).collect();
             let handles =
                 |list: &[u64]| link_data(list.iter().flat_map(|r| r.to_le_bytes()).collect());
-            let roots_data = handles(lists.roots);
-            let imports_data = handles(lists.imports);
-            let dead_data = handles(lists.dead);
+            let roots_data = handles(&lists.roots);
+            let imports_data = handles(&lists.imports);
+            let dead_data = handles(&lists.dead);
             let (mut out1, mut out2, mut out3) = (
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),

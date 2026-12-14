@@ -293,7 +293,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 | Function | Lines | Heat | Its parts |
 |---|---|---|---|
 | `map::map_body` (**done 2026-12-14**: `write/map/`) | 795 | warm | groups, publics, statics, exports |
-| `ltcg::lists` | 428 | cold | roots, marking, imports, dead |
+| `ltcg::lists` (**done 2026-12-14**: `ltcg/lists.rs`) | 428 | cold | roots, marking, imports, dead |
 | `resolve::resolve_with` (**done 2026-12-14**, all 987 lines: `Linker::run` is a page of its steps) | 987 | cold | entry, exports, local imports, unresolved, summaries |
 | `pdb::build_patch` (**done 2026-12-14**: `patch/pdb/`) | 820 | warm | with A4's contributions |
 | `pdb::types_of` | 604 | warm | headers, servers, sources |

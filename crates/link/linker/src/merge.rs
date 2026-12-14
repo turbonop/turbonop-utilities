@@ -38,6 +38,7 @@
 use crate::config::{Config, Merge};
 use crate::object::scn;
 use crate::resolve::{FileKind, LinkError, Resolved};
+use turbonop_coff_object::import_object::ImportType;
 use turbonop_hash::Map;
 
 /// The contents' kinds, weakest first.
@@ -201,11 +202,12 @@ pub(crate) fn output_characteristics(name: &[u8], characteristics: u32, x86: boo
 
 /// The section names the inputs have (`$` suffixes aside), each with its
 /// first section's attributes, in the order the link meets them (the code
-/// generated for `/GL` objects, where it joined the link).
+/// generated for `/GL` objects, where it joined the link). An imported
+/// function has `.text`, its thunk's, used or not.
 pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
     let x86 = r.config.target_machine().is_x86();
     let mut seen: turbonop_hash::Set<&[u8]> = turbonop_hash::Set::default();
-    let mut all = Vec::new();
+    let mut all: Vec<(&[u8], u32)> = Vec::new();
     let first = r
         .files
         .first()
@@ -216,8 +218,14 @@ pub(crate) fn existing(r: &Resolved) -> Vec<(&'static [u8], u32)> {
         .min(files.len());
     let met = files[..join].iter().chain(generated).chain(&files[join..]);
     for file in met {
-        let FileKind::Object { object, .. } = &file.kind else {
-            continue;
+        let object = match &file.kind {
+            FileKind::Object { object, .. } => object,
+            FileKind::Import { import, .. } => {
+                if import.kind == ImportType::Code && seen.insert(b".text") {
+                    all.push((b".text", scn::CNT_CODE | scn::MEM_EXECUTE | scn::MEM_READ));
+                }
+                continue;
+            }
         };
         for &(name, characteristics) in &object.section_names {
             if seen.insert(name) {
@@ -406,7 +414,18 @@ pub fn plan(r: &Resolved) -> Plan {
         apart.extend(APART_INCREMENTAL);
     }
     let driver = config.driver.is_some();
-    if driver || given_to(&names, &sections, b".edata") != given_to(&names, &sections, b".rdata") {
+    // (Nor with `.rdata` merged into it.)
+    let has_read_only_data = match (
+        names.get(b".rdata".as_slice()),
+        names.get(b".edata".as_slice()),
+    ) {
+        (Some(&data), Some(&exports)) => terminal(&sections, data) == exports,
+        _ => false,
+    };
+    if driver
+        || has_read_only_data
+        || given_to(&names, &sections, b".edata") != given_to(&names, &sections, b".rdata")
+    {
         apart.push(".edata");
     }
     // (The section `.rdata` was merged into, as it is without `/SECTION`;
@@ -420,6 +439,12 @@ pub fn plan(r: &Resolved) -> Plan {
         apart.extend([".idata", ".00cfg"]);
     } else if driver {
         plan.import_directory = Some(b"INIT".to_vec());
+    }
+    // (`.00cfg`, the guard pointers, goes where the imports do: in an image
+    // with `/GUARD`'s tables that loads none, it stays itself.)
+    let guard_pointers_stay = config.guard_tables() && !r.loads_imports(false);
+    if guard_pointers_stay {
+        apart.push(".00cfg");
     }
     // link.exe's own placings, after the command line's merges, each
     // silent and changing no attributes: a section the command line merged
@@ -502,11 +527,7 @@ pub fn plan(r: &Resolved) -> Plan {
         .chain([(".xdata", ".rdata")])
         .filter(|(a, _)| !apart.contains(a))
         .collect();
-    // (`.00cfg`, the guard pointers, goes where the imports do: in an image
-    // with `/GUARD`'s tables that loads none, it stays itself.)
-    if config.guard_tables() && !r.loads_imports(false) {
-        own.retain(|(a, _)| *a != ".00cfg");
-    } else if imports_apart {
+    if imports_apart && !guard_pointers_stay {
         own.push((".00cfg", ".idata"));
     }
     if !bss_apart {

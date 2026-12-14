@@ -835,3 +835,83 @@ fn delay_loads_of_the_helpers_dlls_are_refused() {
     assert_eq!(d, [refused("ntdll.dll")]);
     assert!(c.delay_load.is_empty());
 }
+
+/// The options whose value is a list of words, each read; a word that
+/// isn't one of the option's is LNK1117 for the whole option, as
+/// link.exe 14.52 has it.
+#[test]
+fn lists_of_words() {
+    let c = clean("/SWAPRUN:CD,net /FORCE:multiple,UNRESOLVED,guardehcont");
+    assert!(c.swap_run_cd && c.swap_run_net);
+    assert!(c.force_multiple && c.force_unresolved && c.force_guard_ehcont);
+    let c = clean("/DELAY:nobind,unload,nobind /MAPINFO:pdata,exports");
+    assert!(c.delay_nobind && c.delay_unload && c.map_pdata && c.map_exports);
+    clean("/ERRORREPORT /ERRORREPORT:prompt,NONE,queue,send");
+    for line in [
+        "/SWAPRUN:cd,",
+        "/SWAPRUN:cd,foo",
+        "/FORCE:multiple,pdb",
+        "/DELAY:unload,sign",
+        "/MAPINFO:exports,fixups",
+        "/MAPINFO:lines",
+        "/ERRORREPORT:no",
+        "/ERRORREPORT:prompt,",
+        "/MANIFEST:EMBED,ID=2,ID=3",
+        "/OPT:ref,",
+        "/OPT:icf,5x",
+        "/OPT:icf,5,6",
+        "/OPT:noicf,5",
+        "/IGNORE:4001=3",
+        "/WX:4001,a=b",
+        "/ALTERNATENAME:a,c=b",
+        "/INCREMENTAL:foo",
+    ] {
+        let (_, d) = config(line);
+        assert!(
+            matches!(d[..], [Diagnostic::Fatal(1117, _)]),
+            "{line}: {d:?}"
+        );
+    }
+}
+
+/// `/OPT:ICF`'s iterations: the next word, or after `=`, where what
+/// follows is ignored (LNK4056).
+#[test]
+fn iterations_of_icf() {
+    for (line, n) in [
+        ("/OPT:icf,5,noref", 5),
+        ("/OPT:icf,5,icf,6,noref", 6),
+        ("/OPT:noref,icf=0x10", 16),
+        ("/OPT:noref,icf=-1", u64::MAX),
+    ] {
+        let c = clean(line);
+        assert_eq!((c.opt_icf, c.icf_iterations), (Some(true), Some(n)));
+        assert_eq!(c.opt_ref, Some(false), "{line}");
+    }
+    let (c, d) = config("/OPT:icf=3,noref");
+    assert!(
+        matches!(d[..], [Diagnostic::Warning(4056, _)]) && c.opt_ref.is_none(),
+        "{d:?}"
+    );
+}
+
+/// Values with more after them than the option reads (LNK4056), and one
+/// out of date (LNK4224): warnings.
+#[test]
+fn values_that_are_only_warned_of() {
+    for line in [
+        "/FUNCTIONPADMIN:6,2",
+        "/FUNCTIONPADMIN:6,",
+        "/EXPORTPADMIN:6,2",
+    ] {
+        let (c, d) = config(line);
+        assert!(
+            matches!(d[..], [Diagnostic::Warning(4056, _)]),
+            "{line}: {d:?}"
+        );
+        assert_eq!(c.function_pad_min.or(c.export_pad_min), Some(6), "{line}");
+    }
+    let (c, d) = config("/INCREMENTAL:yes");
+    assert!(matches!(d[..], [Diagnostic::Warning(4224, _)]), "{d:?}");
+    assert_eq!(c.incremental, Some(true));
+}

@@ -826,7 +826,7 @@ pub struct Config {
     /// `/OPT:ICF`; `None`: the default (as `/OPT:REF`).
     pub opt_icf: Option<bool>,
     /// `/OPT:ICF=n`'s iterations.
-    pub icf_iterations: Option<u32>,
+    pub icf_iterations: Option<u64>,
     /// `/OPT:LBR` or `/OPT:NOLBR` (see [`Config::long_branches_optimized`]).
     pub opt_lbr: Option<bool>,
     /// `/DEBUG`.
@@ -1519,6 +1519,13 @@ fn never_delay_loaded(dll: &str) -> bool {
     DLLS.iter().any(|d| d.eq_ignore_ascii_case(dll))
 }
 
+/// The words of an option's value that is a list of them, in lower case
+/// (an empty one without a value: no option takes that).
+fn words(value: Option<&str>) -> Vec<String> {
+    let value = value.unwrap_or_default();
+    value.split(',').map(str::to_ascii_lowercase).collect()
+}
+
 /// A number as link.exe 14.52 reads an option's: spaces and tabs first, a
 /// sign, then `0x` hexadecimal, `0` octal or decimal digits to the end, in
 /// 64 bits that wrap (`-1` is all ones; `/STACK:-4096` reserves
@@ -1779,7 +1786,6 @@ const YES_OR_NO: &[&str] = &[
     "emittoolversioninfo",
     "fixed",
     "highentropyva",
-    "incremental",
     "inferasanlibs",
     "largeaddressaware",
     "nxcompat",
@@ -2096,7 +2102,6 @@ const IGNORED: &[&str] = &[
     "clrunmanagedcodecheck",
     "delaysign",
     "editandcontinue",
-    "errorreport",
     "experimental",
     "idlout",
     "ignoreidl",
@@ -2671,6 +2676,7 @@ pub(crate) fn apply(
                 c.includes.push(v);
             }
         }
+        "alternatename" if value.is_some_and(|v| v.contains(',')) => bad(d),
         "alternatename" => match value.and_then(pair_of) {
             Some((from, to)) => c.add_alternate_name(from, to),
             None => bad(d),
@@ -2719,23 +2725,36 @@ pub(crate) fn apply(
         "noimplib" => c.no_implib = true,
         "noexp" => c.no_exp = true,
         "opt" => {
-            for p in need(d).unwrap_or_default().split(',') {
-                let p = p.to_ascii_lowercase();
-                match p.as_str() {
+            // (`ICF`'s iterations: `ICF=n`, what follows ignored, or the
+            // next word.)
+            let words = words(need(d).as_deref());
+            let mut words = words.iter().map(String::as_str).peekable();
+            while let Some(p) = words.next() {
+                match p {
                     "ref" => c.opt_ref = Some(true),
                     "noref" => c.opt_ref = Some(false),
-                    "icf" => c.opt_icf = Some(true),
+                    "icf" => {
+                        c.opt_icf = Some(true);
+                        if let Some(n) = words.peek().and_then(|w| parse_number(w)) {
+                            c.icf_iterations = Some(n);
+                            words.next();
+                        }
+                    }
                     "noicf" => c.opt_icf = Some(false),
                     "lbr" => c.opt_lbr = Some(true),
                     "nolbr" => c.opt_lbr = Some(false),
                     // Windows 98's alignment; nothing now.
                     "win98" | "nowin98" => {}
-                    _ => match p.strip_prefix("icf=").and_then(|n| n.parse().ok()) {
+                    _ => match p.strip_prefix("icf=").and_then(parse_number) {
                         Some(n) => {
                             c.opt_icf = Some(true);
                             c.icf_iterations = Some(n);
+                            if words.next().is_some() {
+                                extra(d);
+                            }
+                            return;
                         }
-                        None => bad(d),
+                        None => return bad(d),
                     },
                 }
             }
@@ -2785,13 +2804,16 @@ pub(crate) fn apply(
             }
         }
         "map" => c.map = Some(value.filter(|v| !v.is_empty()).map(PathBuf::from)),
-        "mapinfo" => match value.map(str::to_ascii_lowercase).as_deref() {
-            Some("exports") => c.map_exports = true,
-            Some("pdata") => c.map_pdata = true,
-            // Older link.exe's `LINES` and `FIXUPS`.
-            Some("lines" | "fixups") => d.push(Diagnostic::Ignored(arg.to_string())),
-            _ => bad(d),
-        },
+        // (Not older link.exes' `LINES` and `FIXUPS`.)
+        "mapinfo" => {
+            for word in words(value) {
+                match word.as_str() {
+                    "exports" => c.map_exports = true,
+                    "pdata" => c.map_pdata = true,
+                    _ => return bad(d),
+                }
+            }
+        }
         "order" => match value.and_then(|v| v.strip_prefix('@')) {
             Some(f) if !f.is_empty() => c.order = Some(f.into()),
             _ => bad(d),
@@ -2801,11 +2823,15 @@ pub(crate) fn apply(
                 c.delay_load.push(v);
             }
         }
-        "delay" => match value.map(str::to_ascii_lowercase).as_deref() {
-            Some("unload") => c.delay_unload = true,
-            Some("nobind") => c.delay_nobind = true,
-            _ => bad(d),
-        },
+        "delay" => {
+            for word in words(value) {
+                match word.as_str() {
+                    "unload" => c.delay_unload = true,
+                    "nobind" => c.delay_nobind = true,
+                    _ => return bad(d),
+                }
+            }
+        }
         // (A list: LNK1117; a number not 16 bits, LNK1147.)
         "dependentloadflag" => match value {
             Some(v) if v.contains(',') => bad(d),
@@ -2816,22 +2842,25 @@ pub(crate) fn apply(
         },
         // (A number wrapping to 32 bits, `-1` taken; after a `,`, the
         // rest ignored: LNK4056.)
-        "exportpadmin" => match value {
-            None => c.export_pad_min = Some(0),
-            Some(v) => {
-                let (v, more) = v.split_once(',').map_or((v, false), |(v, _)| (v, true));
-                match parse_number(v) {
-                    #[allow(clippy::cast_possible_truncation)]
-                    Some(n) => {
-                        c.export_pad_min = Some(n as u32);
-                        if more {
-                            extra(d);
-                        }
-                    }
-                    None => bad_number(d),
-                }
+        "exportpadmin" | "functionpadmin" => {
+            let (v, more) = match value {
+                Some(v) => v.split_once(',').map_or((v, false), |(v, _)| (v, true)),
+                None => ("0", false),
+            };
+            let Some(n) = parse_number(v) else {
+                return bad_number(d);
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let n = Some(n as u32);
+            if name == "exportpadmin" {
+                c.export_pad_min = n;
+            } else {
+                c.function_pad_min = n;
             }
-        },
+            if more {
+                extra(d);
+            }
+        }
         "emitvolatilemetadata" => flag!(c.emit_volatile_metadata),
         "emittoolversioninfo" => flag!(c.tool_version_info),
         "emitpogophaseinfo" | "nocoffgrpinfo" => c.coff_group_info = false,
@@ -2842,23 +2871,20 @@ pub(crate) fn apply(
             Some(v) if v.eq_ignore_ascii_case("mapfile") => c.pdb_inject_map = true,
             _ => bad(d),
         },
-        "functionpadmin" => match value {
-            None => c.function_pad_min = Some(0),
-            Some(v) => match parse_number(v).and_then(|n| u32::try_from(n).ok()) {
-                Some(n) => c.function_pad_min = Some(n),
-                None => bad_number(d),
-            },
-        },
         "safeseh" => match yes_no(value) {
             Some(b) => c.safe_seh = Some(b),
             None => bad(d),
         },
         "stub" => c.stub = need(d).map(PathBuf::from),
-        "swaprun" => match value.map(str::to_ascii_lowercase).as_deref() {
-            Some("cd") => c.swap_run_cd = true,
-            Some("net") => c.swap_run_net = true,
-            _ => bad(d),
-        },
+        "swaprun" => {
+            for word in words(value) {
+                match word.as_str() {
+                    "cd" => c.swap_run_cd = true,
+                    "net" => c.swap_run_net = true,
+                    _ => return bad(d),
+                }
+            }
+        }
         "release" => {
             no_value(d);
             c.release = true;
@@ -2867,18 +2893,30 @@ pub(crate) fn apply(
         // (A `,` in the name: LNK1117.)
         "wholearchive" if value.is_some_and(|v| v.contains(',')) => bad(d),
         "wholearchive" => c.whole_archive.push(value.map(str::to_owned)),
-        "force" => match value.map(str::to_ascii_lowercase).as_deref() {
-            None => {
-                c.force_multiple = true;
-                c.force_unresolved = true;
+        "force" if value.is_none() => {
+            c.force_multiple = true;
+            c.force_unresolved = true;
+        }
+        "force" => {
+            for word in words(value) {
+                match word.as_str() {
+                    "multiple" => c.force_multiple = true,
+                    "unresolved" => c.force_unresolved = true,
+                    // (Not a plain /FORCE's: link.exe 14.52's.)
+                    "guardehcont" => c.force_guard_ehcont = true,
+                    "pgorepro" => d.push(Diagnostic::Ignored(arg.to_string())),
+                    _ => return bad(d),
+                }
             }
-            Some("multiple") => c.force_multiple = true,
-            Some("unresolved") => c.force_unresolved = true,
-            // (Not a plain /FORCE's: link.exe 14.52's.)
-            Some("guardehcont") => c.force_guard_ehcont = true,
-            Some("pgorepro") => d.push(Diagnostic::Ignored(arg.to_string())),
-            Some(_) => bad(d),
-        },
+        }
+        // (Nothing is ever sent.)
+        "errorreport" if value.is_none() => {}
+        "errorreport" => {
+            let known = ["none", "prompt", "queue", "send"];
+            if !words(value).iter().all(|w| known.contains(&w.as_str())) {
+                bad(d);
+            }
+        }
         "manifest" => match value.map(str::to_ascii_lowercase).as_deref() {
             None => c.manifest = Manifest::SideBySide,
             Some("no") => c.manifest = Manifest::No,
@@ -2894,8 +2932,8 @@ pub(crate) fn apply(
                         .and_then(parse_number)
                         .and_then(|n| u16::try_from(n).ok())
                     {
-                        Some(n) => id = Some(n),
-                        None => return bad(d),
+                        Some(n) if id.is_none() => id = Some(n),
+                        _ => return bad(d),
                     }
                 }
                 c.manifest = Manifest::Embed { id };
@@ -2922,6 +2960,7 @@ pub(crate) fn apply(
             Some(p) => c.fail_if_mismatch.push(p),
             None => bad(d),
         },
+        "wx" | "ignore" if value.is_some_and(|v| v.contains('=')) => bad(d),
         "wx" => match value {
             None => c.warnings_as_errors = Some(Vec::new()),
             Some(v) if v.eq_ignore_ascii_case("no") => c.warnings_as_errors = None,
@@ -2991,6 +3030,14 @@ pub(crate) fn apply(
                     d.push(Diagnostic::NotYet(arg.to_string()));
                 }
             }
+        }
+        // (The link is incremental all the same.)
+        "incremental" if one_of(value, &["yes"]) => {
+            c.incremental = Some(true);
+            d.push(Diagnostic::Warning(
+                4224,
+                "'/INCREMENTAL:YES' is out of date: '/INCREMENTAL' says the same".into(),
+            ));
         }
         "incremental" => match yes_no(value) {
             Some(b) => c.incremental = Some(b),

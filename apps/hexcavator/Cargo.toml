@@ -49,7 +49,6 @@ turbonop-x86.workspace = true
 turbonop-arm64.workspace = true
 turbonop-isa.workspace = true
 turbonop-pdb.workspace = true
-turbonop-unwind.workspace = true
 turbonop-dwarf.workspace = true
 turbonop-demangle.workspace = true
 turbonop-image.workspace = true

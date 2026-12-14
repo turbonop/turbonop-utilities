@@ -120,6 +120,7 @@ pub mod exception;
 pub mod exports;
 pub mod extras;
 mod file;
+pub mod fpo;
 pub mod imports;
 pub mod load_config;
 pub mod model;

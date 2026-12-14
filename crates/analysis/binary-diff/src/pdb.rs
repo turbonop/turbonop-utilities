@@ -1461,7 +1461,7 @@ fn debug_texts(s: &Side<'_>) -> BTreeMap<&'static str, Vec<String>> {
         s.pdb.msf().stream(i).ok()
     };
     if let Some(d) = stream(dbg_stream::FPO) {
-        let v = turbonop_unwind::windows_x86::Fpo::parse(&d)
+        let v = turbonop_pe_image::fpo::Fpo::parse(&d)
             .iter()
             .map(|f| {
                 format!(
@@ -1481,28 +1481,32 @@ fn debug_texts(s: &Side<'_>) -> BTreeMap<&'static str, Vec<String>> {
         out.insert("FPO record", v);
     }
     if let Some(d) = stream(dbg_stream::NEW_FPO) {
-        let v = turbonop_unwind::windows_x86::FrameData::parse(&d)
+        // (Whole records only: 32 bytes each, with no base.)
+        let whole = &d[..d.len() / 32 * 32];
+        let v = turbonop_codeview::c13::FrameData::parse(whole)
+            .unwrap_or_default()
+            .frames
             .iter()
             .map(|f| {
                 let program = names
                     .as_ref()
-                    .and_then(|n| n.get(f.program))
+                    .and_then(|n| n.get(f.frame_func))
                     .map_or_else(
-                        || format!("#{}", f.program),
+                        || format!("#{}", f.frame_func),
                         |p| String::from_utf8_lossy(p).into_owned(),
                     );
                 format!(
                     "{}: size {:#x}, locals {}, params {}, max stack {}, prolog {}, saved {}, seh {}, eh {}, start {}, {program:?}",
-                    places.name(f.start),
-                    f.size,
-                    f.locals,
-                    f.params,
+                    places.name(f.rva_start),
+                    f.code_size,
+                    f.locals_size,
+                    f.params_size,
                     f.max_stack,
-                    f.prolog,
-                    f.saved_regs,
-                    f.has_seh,
-                    f.has_eh,
-                    f.is_function_start
+                    f.prolog_size,
+                    f.saved_regs_size,
+                    f.flags & 1 != 0,
+                    f.flags & 2 != 0,
+                    f.flags & 4 != 0
                 )
             })
             .collect();
@@ -1594,7 +1598,7 @@ fn debug_streams(a: &Side<'_>, b: &Side<'_>, o: &Options) -> Part {
         o.rows,
     );
     let (ta, tb) = (debug_texts(a), debug_texts(b));
-    let kinds: std::collections::BTreeSet<&str> = ta.keys().chain(tb.keys()).copied().collect();
+    let kinds: BTreeSet<&str> = ta.keys().chain(tb.keys()).copied().collect();
     for what in kinds {
         let (x, y) = (ta.get(what), tb.get(what));
         match (x, y) {
@@ -1709,7 +1713,9 @@ pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String>
         multiset_diff(&mut p, "string", &names_text(&sa), &names_text(&sb));
         parts.push(p);
     }
-    if o.wants("debug") {
+    // (Comparing for equivalence, the debug streams, which say where the
+    // layout put things, aren't compared unless asked for.)
+    if o.wants("debug") && !(o.equivalent && o.only.is_none()) {
         parts.push(debug_streams(&sa, &sb, o));
     }
     Ok(Report { kind: "pdb", parts })

@@ -42,6 +42,8 @@ use alloc::vec::Vec;
 
 use crate::{Error, Memory, Result};
 
+pub use turbonop_pe_image::fpo::Fpo;
+
 // (`CONTEXT` offsets: Edi 0x9C, Esi 0xA0, Ebx 0xA4, Edx 0xA8, Ecx 0xAC,
 // Eax 0xB0, Ebp 0xB4, Eip 0xB8, Esp 0xC4.)
 
@@ -57,51 +59,6 @@ pub struct Context {
     pub edx: u32,
     pub esi: u32,
     pub edi: u32,
-}
-
-/// An old-style FPO record (`FPO_DATA`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fpo {
-    /// The function's first byte (an RVA) and its size.
-    pub start: u32,
-    pub size: u32,
-    /// Locals and parameters, in dwords.
-    pub locals: u32,
-    pub params: u16,
-    /// The prolog's size in bytes, and how many registers it saves.
-    pub prolog: u8,
-    pub regs: u8,
-    pub has_seh: bool,
-    /// Whether the function sets up EBP as a frame pointer.
-    pub uses_bp: bool,
-    /// 0 FPO, 1 trap frame, 2 TSS, 3 standard (EBP) frame.
-    pub frame: u8,
-}
-
-impl Fpo {
-    /// Every 16-byte record of an FPO stream.
-    pub fn parse(stream: &[u8]) -> Vec<Fpo> {
-        stream
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .map(|r| {
-                let w = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
-                let bits = u16::from_le_bytes([r[14], r[15]]);
-                Fpo {
-                    start: w(0),
-                    size: w(4),
-                    locals: w(8),
-                    params: u16::from_le_bytes([r[12], r[13]]),
-                    prolog: (bits & 0xFF) as u8,
-                    regs: ((bits >> 8) & 7) as u8,
-                    has_seh: bits & 0x800 != 0,
-                    uses_bp: bits & 0x1000 != 0,
-                    frame: (bits >> 14) as u8,
-                }
-            })
-            .collect()
-    }
 }
 
 /// A FrameData record (`FRAMEDATA`): one block of a function's code.

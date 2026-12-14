@@ -10,7 +10,8 @@ use crate::ilk::{Ilk, kind};
 use crate::incremental::{self, Contents, GsiState, PdbKey, References, SymbolPlace};
 use crate::layout::Layout;
 use crate::output::Held;
-use crate::pdb::{BuiltPdb, TypeWork};
+use crate::pdb::BuiltPdb;
+use crate::pdb::types::TypeWork;
 use crate::resolve::Resolved;
 use crate::write::Image;
 use std::path::Path;
@@ -144,7 +145,7 @@ impl Making<'_> {
         let relink = last_pdb.is_some() && ilk.is_some_and(|f| f.has(kind::STATE));
         std::thread::scope(|scope| {
             let begin_types = |copied: Vec<bool>| {
-                scope.spawn(move || crate::pdb::types(resolved, last_pdb, &copied, ilk))
+                scope.spawn(move || crate::pdb::types::types(resolved, last_pdb, &copied, ilk))
             };
             let mut types = (debug && !relink).then(|| begin_types(Vec::new()));
             let mut layout =

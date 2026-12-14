@@ -18,6 +18,7 @@ mod image;
 mod last_link;
 mod objects;
 mod patcher;
+mod pdb;
 mod place;
 mod plan;
 mod removal;
@@ -176,7 +177,7 @@ pub fn relink(
     let stamp = crate::write::timestamp(config);
     let gsi = gsi_ahead.join().ok().flatten();
     laps.lap("the GSI's state waited for");
-    let mut built = crate::pdb::build_patch(
+    let mut built = pdb::build_patch(
         &files.iter().collect::<Vec<_>>(),
         changed,
         &plan.patcher,

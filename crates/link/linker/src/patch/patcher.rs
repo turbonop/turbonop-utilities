@@ -70,7 +70,7 @@ impl<'a> Patcher<'a> {
     /// Notes a name new to the image, of a symbol of type `ty`.
     pub(super) fn add_symbol(&mut self, name: &[u8], ty: u16) {
         self.added_symbols
-            .insert(name.to_vec(), crate::pdb::public_flags(ty));
+            .insert(name.to_vec(), crate::pdb::publics::public_flags(ty));
     }
 
     pub fn new(last: &'a State, syms: &'a SymbolTable) -> Patcher<'a> {

@@ -1,0 +1,441 @@
+//! Layer 3 on an image: its code as functions of blocks, lowered with
+//! their blocks in any order and their metadata regenerated, as an
+//! object's (docs/raising-images.md, "The layers, for images").
+//!
+//! An image's unwind information and exception-handling tables are its
+//! own data, reached through `.pdata`: pieces, as an object's `.pdata`
+//! and `.xdata` are sections, so layer 3 reads and regenerates them as it
+//! does an object's. Its debug information is in its PDB's module
+//! streams: each module's symbol records and C13 subsections are laid
+//! into the module as a `.debug$S` section ([`ImageFunctions::new`]), each
+//! address in a procedure's code a reference to the procedure's symbol
+//! (`SECREL` and `SECTION`, as an object relocates it). So functions are
+//! cut into blocks where an object's would be (at every address its
+//! debug information names in its code), a function whose records can't
+//! be rebuilt is kept in its order as an object's is, and lowering gives
+//! the map each procedure's records were rebuilt over
+//! ([`LoweredFunctions::procedures`]), for the PDB's rewrite
+//! ([`with_pdb_functions`](super::with_pdb_functions)). The `.debug$S`
+//! sections are the module's only while it is functions: lowering drops
+//! them.
+
+use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
+use turbonop_codeview::rebuild::CodeMap;
+use turbonop_codeview::symbol_refs::{self, Field};
+use turbonop_codeview::symbols::{SymbolIter, kind};
+use turbonop_isa::{Certainty, Part, Reference, Referent, Relation, SectionId, SymbolId};
+use turbonop_isa_code::{Data, DataField, DataReference};
+
+use crate::error::LowerError;
+use crate::function::{self, FunctionError, FunctionModule};
+use crate::module::{
+    Contents, Definition, FormatData, Module, Section, SectionFormat, SectionKind, SymbolFormat,
+};
+
+/// A PDB module's debug information, as its stream holds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleDebug {
+    /// The module's index in the DBI.
+    pub module: u16,
+    /// Its symbol records, after the stream's signature (so the first is
+    /// at stream offset 4).
+    pub symbols: Vec<u8>,
+    /// Its C13 subsections, each with its kind, length, and padding.
+    pub c13: Vec<u8>,
+}
+
+/// Each module's debug information in `pdb` (a module with no stream has
+/// none), read on every core.
+///
+/// # Errors
+///
+/// The DBI stream doesn't read.
+pub fn read_modules(pdb: &turbonop_pdb::Pdb<'_>) -> Result<Vec<ModuleDebug>, turbonop_core::Error> {
+    let dbi = pdb.dbi()?;
+    let modules: Vec<(usize, turbonop_pdb::dbi::Module<'_>)> =
+        dbi.modules().iter().copied().enumerate().collect();
+    let read = turbonop_par::map_balanced(&modules, 2, |(k, m)| {
+        let Ok(Some(stream)) = pdb.module_stream(m) else {
+            return None;
+        };
+        let mut c13 = Vec::new();
+        for (kind, data) in stream.subsections() {
+            turbonop_codeview::c13::push_subsection(&mut c13, kind, data);
+        }
+        Some(ModuleDebug {
+            module: u16::try_from(*k).unwrap_or(u16::MAX),
+            symbols: stream.symbol_bytes().to_vec(),
+            c13,
+        })
+    });
+    Ok(read.into_iter().flatten().collect())
+}
+
+/// An image's module raised to functions of blocks, with its PDB's
+/// modules' debug information as `.debug$S` sections.
+#[derive(Clone, Debug)]
+pub struct ImageFunctions<'data> {
+    /// The functions. Its module's first [`pieces`](Self::pieces)
+    /// sections are the image's; each after them is a PDB module's debug
+    /// information.
+    pub functions: FunctionModule<'data>,
+    /// How many of the module's sections are the image's pieces.
+    pub pieces: usize,
+    /// Each procedure in the `.debug$S` sections: its section, its
+    /// record's offset there, and its RVA in the image.
+    procedures: Vec<(SectionId, u32, u32)>,
+}
+
+/// An image's functions, lowered.
+#[derive(Clone, Debug)]
+pub struct LoweredFunctions<'data> {
+    /// What layer 3's lowering gives ([`FunctionModule::lower_with_metadata`]),
+    /// its module the image's pieces only: [`lower`](super::lower) makes
+    /// the image of it.
+    pub lowered: function::Lowered<'data>,
+    /// Each procedure whose records must be rebuilt: its old RVA, and the
+    /// map its code moved over (its function's, clipped to its length, or
+    /// joined from the functions it covers), sorted by RVA.
+    pub procedures: Vec<(u32, CodeMap)>,
+}
+
+impl<'data> ImageFunctions<'data> {
+    /// `module` (an image's, [`raise`](super::raise)d) as functions of
+    /// blocks ([`function::raise`]), with `debug` (its PDB's modules,
+    /// [`read_modules`]) laid in as `.debug$S` sections.
+    ///
+    /// # Errors
+    ///
+    /// [`FunctionError`]: as [`function::raise`].
+    pub fn new(
+        mut module: Module<'data>,
+        debug: &[ModuleDebug],
+    ) -> Result<ImageFunctions<'data>, FunctionError> {
+        let pieces = module.sections.len();
+        let procedures = lay_in(&mut module, debug);
+        let functions = function::raise(module)?;
+        Ok(ImageFunctions {
+            functions,
+            pieces,
+            procedures,
+        })
+    }
+
+    /// The functions lowered with their blocks in `orders` and their
+    /// metadata regenerated ([`FunctionModule::lower_with_metadata`]),
+    /// the `.debug$S` sections dropped, and each rebuilt procedure's map
+    /// by its RVA.
+    ///
+    /// # Errors
+    ///
+    /// [`LowerError`]: as [`FunctionModule::lower_with_metadata`]; or
+    /// lowering made a section (a new `.xdata`) that an image has no
+    /// piece for.
+    pub fn lower(&self, orders: &[Vec<usize>]) -> Result<LoweredFunctions<'data>, LowerError> {
+        let mut lowered = self.functions.lower_with_metadata(orders)?;
+        let sections = &mut lowered.module.sections;
+        if sections.len() != self.pieces + self.debug_sections()
+            || sections[self.pieces..]
+                .iter()
+                .any(|s| !matches!(s.format, SectionFormat::New))
+        {
+            return Err(LowerError::Format);
+        }
+        sections.truncate(self.pieces);
+        let mut procedures: Vec<(u32, CodeMap)> = lowered
+            .rebuilt
+            .iter()
+            .filter_map(|r| {
+                let k = self
+                    .procedures
+                    .binary_search_by_key(&(r.section, r.procedure), |p| (p.0, p.1))
+                    .ok()?;
+                Some((self.procedures[k].2, r.map.clone()))
+            })
+            .collect();
+        procedures.sort_by_key(|p| p.0);
+        Ok(LoweredFunctions {
+            lowered,
+            procedures,
+        })
+    }
+
+    /// The image as raised, lowered with every label layer 3 bound
+    /// (each block's): the image the PDB describes, and what
+    /// [`with_pdb_functions`](super::with_pdb_functions) maps from.
+    ///
+    /// # Errors
+    ///
+    /// [`LowerError`]: as [`lower`](super::lower).
+    pub fn lower_original(&self) -> Result<super::Lowered, LowerError> {
+        super::lower_pieces(&self.functions.module, self.pieces)
+    }
+
+    /// How many `.debug$S` sections were laid in.
+    fn debug_sections(&self) -> usize {
+        self.functions.module.sections.len() - self.pieces
+    }
+
+    /// Every function's original order.
+    pub fn identity(&self) -> Vec<Vec<usize>> {
+        self.functions.identity()
+    }
+}
+
+/// Where the pieces are: each one's RVA and size, by section order, and
+/// whether it holds code.
+struct Pieces {
+    starts: Vec<(u32, u32)>,
+    code: Vec<bool>,
+}
+
+impl Pieces {
+    /// The piece holding `rva`.
+    fn holding(&self, rva: u32) -> Option<usize> {
+        let k = self.starts.partition_point(|p| p.0 <= rva).checked_sub(1)?;
+        (rva < self.starts[k].0 + self.starts[k].1).then_some(k)
+    }
+}
+
+/// Lays each module's debug information into `module` as a `.debug$S`
+/// section: the signature, a symbols subsection holding its records, then
+/// its C13 subsections. Each address field in a procedure's records that
+/// is in the procedure's code (and its piece) becomes a reference to the
+/// symbol at the procedure's start (its offset a `SectionRelative`
+/// addend, its section a `SectionIndex`), as an object relocates it; each
+/// address in code of a record outside procedures (an assembler's label),
+/// one to the symbol before it in its piece; and each lines subsection's
+/// start, a reference to the symbol there. The
+/// procedures: (section, record offset, RVA), sorted.
+fn lay_in(module: &mut Module<'_>, debug: &[ModuleDebug]) -> Vec<(SectionId, u32, u32)> {
+    let FormatData::Pe(format) = &module.format else {
+        return Vec::new();
+    };
+    let section_rvas: Vec<u32> = format
+        .image
+        .sections
+        .iter()
+        .map(|s| s.virtual_address)
+        .collect();
+    let rva_of = |section: u16, offset: u32| -> Option<u32> {
+        section_rvas
+            .get(usize::from(section).checked_sub(1)?)?
+            .checked_add(offset)
+    };
+    let pieces = Pieces {
+        starts: module
+            .sections
+            .iter()
+            .map(|s| match &s.format {
+                SectionFormat::Pe(p) => (p.rva, p.size),
+                _ => (u32::MAX, 0),
+            })
+            .collect(),
+        code: module
+            .sections
+            .iter()
+            .map(|s| matches!(s.contents, Contents::Code(_)))
+            .collect(),
+    };
+    // The first symbol (by id) at each RVA that is at a label.
+    let mut at_rva: BTreeMap<u32, SymbolId> = BTreeMap::new();
+    for (k, s) in module.symbols.iter().enumerate() {
+        if let (Definition::Label { .. }, SymbolFormat::Pe(f)) = (&s.definition, &s.format) {
+            at_rva
+                .entry(f.rva)
+                .or_insert(SymbolId(u32::try_from(k).unwrap_or(u32::MAX)));
+        }
+    }
+    let laid = turbonop_par::map_balanced(debug, 2, |m| section_of(m, &rva_of, &pieces, &at_rva));
+    let mut procedures = Vec::new();
+    for (data, list) in laid {
+        let id = SectionId(u32::try_from(module.sections.len()).unwrap_or(u32::MAX));
+        procedures.extend(list.into_iter().map(|(at, rva)| (id, at, rva)));
+        module.sections.push(Section {
+            name: Cow::Borrowed(b".debug$S"),
+            kind: SectionKind::Debug,
+            alignment: 4,
+            flags: u64::from(
+                turbonop_coff::section_characteristics::CNT_INITIALIZED_DATA
+                    | turbonop_coff::section_characteristics::MEM_DISCARDABLE
+                    | turbonop_coff::section_characteristics::MEM_READ,
+            ),
+            contents: Contents::Data(data),
+            format: SectionFormat::New,
+        });
+    }
+    procedures.sort_unstable();
+    procedures
+}
+
+/// Where a symbols subsection's records start in the section laid in.
+const RECORDS: u32 = 12;
+
+/// One module's `.debug$S` section, and its procedures (record offset,
+/// RVA).
+fn section_of(
+    m: &ModuleDebug,
+    rva_of: &(impl Fn(u16, u32) -> Option<u32> + Sync),
+    pieces: &Pieces,
+    at_rva: &BTreeMap<u32, SymbolId>,
+) -> (Data<turbonop_isa_any::AnyField>, Vec<(u32, u32)>) {
+    let mut bytes = Vec::with_capacity(16 + m.symbols.len() + m.c13.len());
+    bytes.extend_from_slice(&turbonop_codeview::c13::CV_SIGNATURE_C13.to_le_bytes());
+    turbonop_codeview::c13::push_subsection(&mut bytes, 0xF1, &m.symbols);
+    let c13_at = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    bytes.extend_from_slice(&m.c13);
+    let mut references: Vec<DataReference<turbonop_isa_any::AnyField>> = Vec::new();
+    let mut procedures = Vec::new();
+    let mut reference = |bytes: &mut [u8], at: u32, section_at: u32, symbol, addend: i64| {
+        if (section_at as usize + 2) > bytes.len() {
+            return;
+        }
+        let Some(field) = bytes.get_mut(at as usize..at as usize + 4) else {
+            return;
+        };
+        // (The bytes hold the addend, as an object's do; the section 0.)
+        field.copy_from_slice(&i32::try_from(addend).unwrap_or(0).to_le_bytes());
+        bytes[section_at as usize..section_at as usize + 2].fill(0);
+        for (offset, width, relation, addend) in [
+            (at, 4, Relation::SectionRelative, addend),
+            (section_at, 2, Relation::SectionIndex, 0),
+        ] {
+            references.push(DataReference {
+                offset,
+                field: DataField::Width(width),
+                reference: Reference {
+                    referent: Referent::Symbol(symbol),
+                    addend,
+                    relation,
+                    part: Part::Whole,
+                    certainty: Certainty::Certain,
+                },
+            });
+        }
+    };
+    // The procedures' records: (start RVA, length, its symbol, its piece).
+    let mut open: Option<(u32, u32, Option<SymbolId>, Option<usize>)> = None;
+    let mut depth = 0usize;
+    let mut fields: Vec<(u32, u32)> = Vec::new();
+    for r in SymbolIter::new(&m.symbols, 0) {
+        let at = RECORDS + r.offset;
+        if depth == 0 && is_procedure(r.kind) {
+            let len = word(r.data, 12);
+            let rva = word(r.data, 28).and_then(|o| rva_of(half(r.data, 32)?, o));
+            open = match (len, rva) {
+                (Some(len), Some(rva)) => {
+                    procedures.push((at, rva));
+                    Some((rva, len, at_rva.get(&rva).copied(), pieces.holding(rva)))
+                }
+                _ => None,
+            };
+        }
+        if let Some((start, len, Some(symbol), piece)) = open {
+            fields.clear();
+            let _ = symbol_refs::fields(r.kind, r.data, |f| {
+                if let Field::Address { offset, section } = f {
+                    fields.push((offset, section));
+                }
+            });
+            for &(offset, section) in &fields {
+                let Some(rva) = word(r.data, offset as usize)
+                    .and_then(|o| rva_of(half(r.data, section as usize)?, o))
+                else {
+                    continue;
+                };
+                // (Its end too: a label after its last instruction.)
+                let end = start.saturating_add(len);
+                if start <= rva && (rva < end && pieces.holding(rva) == piece || rva == end) {
+                    reference(
+                        &mut bytes,
+                        at + 4 + offset,
+                        at + 4 + section,
+                        symbol,
+                        i64::from(rva - start),
+                    );
+                }
+            }
+        }
+        // A record outside procedures with an address in code (an
+        // assembler's label, most often): a reference to the symbol
+        // before it in its piece, as an object's names the label.
+        if depth == 0 && !is_procedure(r.kind) {
+            fields.clear();
+            let _ = symbol_refs::fields(r.kind, r.data, |f| {
+                if let Field::Address { offset, section } = f {
+                    fields.push((offset, section));
+                }
+            });
+            for &(offset, section) in &fields {
+                let Some(rva) = word(r.data, offset as usize)
+                    .and_then(|o| rva_of(half(r.data, section as usize)?, o))
+                else {
+                    continue;
+                };
+                let Some(piece) = pieces.holding(rva).filter(|&k| pieces.code[k]) else {
+                    continue;
+                };
+                let Some((&from, &symbol)) = at_rva.range(pieces.starts[piece].0..=rva).next_back()
+                else {
+                    continue;
+                };
+                reference(
+                    &mut bytes,
+                    at + 4 + offset,
+                    at + 4 + section,
+                    symbol,
+                    i64::from(rva - from),
+                );
+            }
+        }
+        if kind::opens_scope(r.kind) {
+            depth += 1;
+        } else if kind::closes_scope(r.kind) {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                open = None;
+            }
+        }
+    }
+    // Each lines subsection's start.
+    if let Ok(subsections) = turbonop_codeview::c13::subsections(&m.c13) {
+        let mut at = c13_at;
+        for s in subsections {
+            let len = u32::try_from(s.data.len()).unwrap_or(u32::MAX);
+            let data = at + 8;
+            if s.kind == 0xF2
+                && let Some(rva) = word(s.data, 0).and_then(|o| rva_of(half(s.data, 4)?, o))
+                && let Some(&symbol) = at_rva.get(&rva)
+            {
+                reference(&mut bytes, data, data + 4, symbol, 0);
+            }
+            at = data + len + (len.wrapping_neg() & 3);
+        }
+    }
+    references.sort_by_key(|r| r.offset);
+    (
+        Data {
+            bytes,
+            references,
+            labels: Vec::new(),
+        },
+        procedures,
+    )
+}
+
+/// Procedure records: `S_LPROC32`, `S_GPROC32`, their `_ID` and `_DPC`
+/// kinds.
+fn is_procedure(kind: u16) -> bool {
+    matches!(kind, 0x110F | 0x1110 | 0x1146 | 0x1147 | 0x1155 | 0x1156)
+}
+
+fn word(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn half(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}

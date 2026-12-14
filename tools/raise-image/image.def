@@ -1,0 +1,3 @@
+EXPORTS
+    by_ordinal @7 NONAME
+    forwarded = kernel32.GetTickCount

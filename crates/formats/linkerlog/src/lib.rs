@@ -18,6 +18,27 @@
 //! `LIBCMT.lib(gshandler.obj)` for a library member (library names as
 //! given, without their search paths). Lines the parser doesn't know are
 //! skipped; damaged logs give fewer facts, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers the facts above, from MSVC's `/VERBOSE` and the Unix linkers'
+//! logs listed. Leaves out: lines of a log it doesn't know (skipped), and
+//! the rest of what those logs print.
+//!
+//! No oracle test: a log is the linker's own output, so the evidence is
+//! logs the linkers wrote, read. The unit tests (`src/tests.rs`, CI):
+//! `a_real_log` (the `/VERBOSE` log `link.exe` wrote of
+//! testdata/linkerlog/main.exe: its loads, discards, and every member's
+//! explanation ending at `main.obj` or the linker's own references),
+//! `lld_why_extract_why_live_and_gc_sections` and
+//! `ld64_why_load_and_why_live` (testdata/linkmap's, from
+//! tools/linkmap/build.cmd: ld.lld and ld64.lld),
+//! `gnu_ld_map_members_and_gc_sections` (GNU ld's, as it writes them,
+//! inline), `parses_every_part`, `why_follows_references_back`, and the
+//! damage tests (`cycles_and_damage_end`, `unix_damage`). hexcavator's
+//! `tests/it/linkmap.rs` (CI, `why_members_and_symbols`) answers why from
+//! testdata/linkmap's logs. Damage: the `text` fuzz target, its fixed
+//! findings replayed by apps/fuzz's `regressions` test (CI).
 
 #![warn(missing_docs)]
 

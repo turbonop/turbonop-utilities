@@ -335,6 +335,28 @@ impl Collector {
     }
 }
 
+/// A machine's processors: its cores, and the logical processors they
+/// run (more than the cores with simultaneous multithreading).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cores {
+    /// The cores.
+    pub physical: usize,
+    /// The logical processors.
+    pub logical: usize,
+}
+
+/// This machine's processors, if the system says.
+pub fn cores() -> Option<Cores> {
+    #[cfg(target_os = "linux")]
+    return linux::sys::cores();
+    #[cfg(windows)]
+    return windows::sys::cores();
+    #[cfg(target_os = "macos")]
+    return macos::sys::cores();
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    None
+}
+
 /// Ends the process `key` at once (Windows' `TerminateProcess`; Unix's
 /// `SIGKILL`). It fails if no process has that key now.
 pub fn kill(key: Key) -> io::Result<()> {

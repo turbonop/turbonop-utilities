@@ -6,6 +6,30 @@
 //! Malformed modules give errors or fewer entries, never a panic.
 //!
 //! Decoding function bodies' instructions is `turbonop-wasm-isa`'s job.
+//!
+//! # Evidence
+//!
+//! Covers modules and objects of version 1: sections, imports, exports,
+//! globals, functions' bodies, data segments, names, and an object's
+//! `linking` and relocation sections. Leaves out: decoding instructions
+//! (`turbonop-wasm-isa`'s), DWARF (turbonop-dwarf's), writing modules, and
+//! WebAssembly objects on the common object view (not yet).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - llvm-readobj and llvm-objdump (LLVM 24): `tests/llvm.rs` (CI) checks
+//!   testdata/wasm/module.wasm's sections (`sections_match_llvm_readobj`)
+//!   and named functions' bodies (`functions_match_llvm_objdump`) against
+//!   their output beside it; turbonop-image's `wasm_sections_are_readobjs`
+//!   and hexcavator's `tests/it/readobj.rs` (`wasm_is_llvm_readobjs`)
+//!   check the views and dumps built on it (CI).
+//! - The unit tests (CI), on modules built in memory: parsed, damage
+//!   survived, debug identities, memory64, needed libraries, globals and
+//!   imports, an object's symbols, segments, and relocations
+//!   (`an_objects_symbols_segments_and_relocations`).
+//! - Damage: the `wasm` (`Module`'s tables, and every hexcavator command)
+//!   and `images` fuzz targets, their fixed findings replayed by
+//!   apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]
@@ -26,7 +50,7 @@ pub use linking::{
     relocation_has_addend, relocation_name,
 };
 
-use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{Error, ErrorKind, Result, leb128};
 
 /// The module's first four bytes.
 pub const MAGIC: &[u8; 4] = b"\0asm";
@@ -92,22 +116,10 @@ impl<'d> Reader<'d> {
         Some(b)
     }
 
+    /// A ULEB128 of at most ten bytes.
+    #[inline]
     fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= u64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-            if shift >= 70 {
-                return None;
-            }
-        }
+        leb128::read_unsigned_bounded(self.data, &mut self.pos, leb128::MAX_LEN_64).ok()
     }
 
     fn u32(&mut self) -> Option<u32> {
@@ -872,24 +884,7 @@ fn init_expr(r: &mut Reader<'_>) -> Option<Init> {
 
 /// A signed LEB128 (at most ten bytes).
 fn sleb(r: &mut Reader<'_>) -> Option<i64> {
-    let mut v: i64 = 0;
-    let mut shift = 0;
-    loop {
-        let b = r.u8()?;
-        if shift < 64 {
-            v |= i64::from(b & 0x7F) << shift;
-        }
-        shift += 7;
-        if b & 0x80 == 0 {
-            if shift < 64 && b & 0x40 != 0 {
-                v |= -1i64 << shift;
-            }
-            return Some(v);
-        }
-        if shift >= 70 {
-            return None;
-        }
-    }
+    leb128::read_signed_bounded(r.data, &mut r.pos, leb128::MAX_LEN_64).ok()
 }
 
 fn const_expr(r: &mut Reader<'_>) -> bool {

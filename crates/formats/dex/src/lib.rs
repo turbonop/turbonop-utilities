@@ -23,6 +23,24 @@
 //!
 //! Everything is read on demand from the borrowed bytes, and every read is
 //! checked: damaged data gives errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers DEX versions 035 to 041, and 041's containers. Leaves out: APKs
+//! and AABs, and optimized files (ODEX, VDEX, OAT).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - The Android SDK's `dexdump -a -d -f -h`: `tests/it/oracle.rs` (CI)
+//!   dumps d8's fixtures (testdata/dex, built by tools/dex/build.cmd), and
+//!   `tests/it/fixtures_handmade.rs` (CI) the hand-made ones (every
+//!   opcode, payload, debug opcode, value kind, and hidden-API flag, which
+//!   `tests/it/writer` writes), byte for byte as its committed output.
+//! - dexdump live, where there's an Android SDK and a JDK:
+//!   `tests/it/live.rs`, a container only d8 at large sizes writes; and, by
+//!   hand (ignored), d8's own jar, thousands of classes.
+//! - Each reader's parts: the unit tests.
+//! - Damage: `tests/it/hostile.rs` (CI), and the `dex` fuzz target.
 
 #![warn(missing_docs)]
 

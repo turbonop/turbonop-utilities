@@ -36,7 +36,7 @@ impl SectionFlags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Section<'data> {
     /// Its position among the image's sections (see
-    /// [`crate::Image::sections`]), from 0, whatever the format: a PE
+    /// [`crate::AnyImage::sections`]), from 0, whatever the format: a PE
     /// image's section number less one, as a Mach-O section's ordinal
     /// (`n_sect`) is; an ELF section's header index less one (the table's
     /// null section isn't one); a WebAssembly module's sections', then
@@ -45,8 +45,11 @@ pub struct Section<'data> {
     /// Its name (in a format's own encoding; for a Mach-O section, without
     /// its segment's).
     pub name: &'data [u8],
+    /// Its segment's name: a Mach-O section's (`__TEXT`); empty for every
+    /// other format's.
+    pub segment: &'data [u8],
     /// The section's address (see the crate documentation); 0 in objects.
-    pub addr: u64,
+    pub address: u64,
     /// The section's size in memory; for objects, its size.
     pub vm_size: u64,
     /// Where the section's data starts in the file.
@@ -62,14 +65,14 @@ pub struct Section<'data> {
 }
 
 impl Section<'_> {
-    /// Whether `addr` is within the section's memory extent.
-    pub fn contains(&self, addr: u64) -> bool {
-        addr >= self.addr && addr - self.addr < self.vm_size
+    /// Whether `address` is within the section's memory extent.
+    pub fn contains(&self, address: u64) -> bool {
+        address >= self.address && address - self.address < self.vm_size
     }
 
     /// The end of the section's memory extent, or `None` on overflow.
     pub fn end(&self) -> Option<u64> {
-        self.addr.checked_add(self.vm_size)
+        self.address.checked_add(self.vm_size)
     }
 }
 
@@ -77,11 +80,12 @@ impl Section<'_> {
 mod tests {
     use super::*;
 
-    fn section(addr: u64, vm_size: u64) -> Section<'static> {
+    fn section(address: u64, vm_size: u64) -> Section<'static> {
         Section {
             index: 0,
             name: b".text",
-            addr,
+            segment: b"",
+            address,
             vm_size,
             file_offset: 0,
             file_size: 0,

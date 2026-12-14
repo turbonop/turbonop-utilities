@@ -1204,12 +1204,19 @@ pub enum DebugInfo<'data> {
 }
 
 impl<'data> DebugInfo<'data> {
-    /// Parses `data`, detecting its format.
+    /// Parses `data`, detecting its format (a universal dSYM's image: the
+    /// host's architecture's, else the first).
     pub fn parse(data: &'data [u8]) -> Result<Self> {
+        Self::parse_with(data, turbonop_macho::SliceChoice::Host)
+    }
+
+    /// Parses `data`, detecting its format; of a universal dSYM, the image
+    /// `slice` chooses.
+    pub fn parse_with(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
         if turbonop_pdb::check(data).is_ok() {
             return pdb_backend::PdbInfo::parse(data).map(|p| DebugInfo::Pdb(Box::new(p)));
         }
-        match dwarf_backend::DwarfInfo::parse(data) {
+        match dwarf_backend::DwarfInfo::parse_with(data, slice) {
             Ok(d) => Ok(DebugInfo::Dwarf(Box::new(d))),
             // Neither: say what a PDB would have said (an old PDB, say).
             Err(_) => pdb_backend::PdbInfo::parse(data).map(|p| DebugInfo::Pdb(Box::new(p))),

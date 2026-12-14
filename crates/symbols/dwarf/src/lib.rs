@@ -23,7 +23,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use turbonop_core::Endian;
+use turbonop_core::{Endian, leb128};
 
 pub mod cfi;
 pub mod consts;
@@ -112,6 +112,10 @@ impl<'d> Sections<'d> {
     }
 }
 
+/// The longest LEB128 number [`Reader`] reads: ten bytes, and one of
+/// padding.
+const MAX_LEB128_LEN: usize = 11;
+
 /// A reading position in a section.
 #[derive(Clone, Copy, Debug)]
 pub struct Reader<'d> {
@@ -160,43 +164,17 @@ impl<'d> Reader<'d> {
         Some(v)
     }
 
+    /// An unsigned LEB128 of at most eleven bytes (bits past bit 63
+    /// dropped).
+    #[inline]
     pub fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= u64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-            if shift > 70 {
-                return None;
-            }
-        }
+        leb128::read_unsigned_bounded(self.data, &mut self.pos, MAX_LEB128_LEN).ok()
     }
 
+    /// A signed LEB128 of at most eleven bytes (bits past bit 63 dropped).
+    #[inline]
     pub fn sleb(&mut self) -> Option<i64> {
-        let mut v = 0i64;
-        let mut shift = 0u32;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= i64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                if shift < 64 && b & 0x40 != 0 {
-                    v |= -1i64 << shift;
-                }
-                return Some(v);
-            }
-            if shift > 70 {
-                return None;
-            }
-        }
+        leb128::read_signed_bounded(self.data, &mut self.pos, MAX_LEB128_LEN).ok()
     }
 
     /// A NUL-terminated string (without the NUL).

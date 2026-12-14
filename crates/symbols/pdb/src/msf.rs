@@ -201,6 +201,12 @@ impl<'data> Msf<'data> {
         self.block_size
     }
 
+    /// The file's length in bytes.
+    #[inline]
+    pub fn file_len(&self) -> u64 {
+        self.data.len()
+    }
+
     #[inline]
     pub fn stream_count(&self) -> usize {
         self.streams.len()
@@ -224,6 +230,34 @@ impl<'data> Msf<'data> {
             s.block_count as u64,
         )
         .ok()
+    }
+
+    /// Stream `index`'s blocks as runs that lie together in the file, in
+    /// order: (offset in the stream, offset in the file, length), the last
+    /// one cut at the stream's end.
+    pub fn stream_runs(&self, index: u32) -> Option<Vec<(u64, u64, u64)>> {
+        let size = u64::from(self.stream_size(index)?);
+        let blocks = self.stream_blocks(index)?;
+        let bs = u64::from(self.block_size);
+        let mut runs: Vec<(u64, u64, u64)> = Vec::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let at = i as u64 * bs;
+            if at >= size {
+                break;
+            }
+            let len = bs.min(size - at);
+            let file = u64::from(b.get()) * bs;
+            match runs.last_mut() {
+                Some(r) if r.1 + r.2 == file => r.2 += len,
+                _ => runs.push((at, file, len)),
+            }
+        }
+        Some(runs)
+    }
+
+    /// `len` bytes of the file at `offset`: borrowed when it is mapped.
+    pub fn file_bytes(&self, offset: u64, len: u64) -> Result<Cow<'data, [u8]>> {
+        self.data.get(offset, len)
     }
 
     /// The contents of stream `index`: borrowed from the file if its blocks

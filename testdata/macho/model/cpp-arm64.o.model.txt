@@ -1,0 +1,207 @@
+header magic=0xfeedfacf endian=Little cpu=Arm64 (0x100000c) subtype=0x0 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=2 type=Regular flags=0x80000400 reserved=0,0,0 bytes 988 crc32=b32dcf5a
+    relocation address=0x3c8 symbol=12 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x3c4 symbol=12 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x3a8 symbol=11 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x3a4 symbol=11 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x390 symbol=15 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x38c symbol=15 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x374 symbol=74 pcrel=0 length=2 type=ARM64_RELOC_GOT_LOAD_PAGEOFF12 (6)
+    relocation address=0x370 symbol=74 pcrel=1 length=2 type=ARM64_RELOC_GOT_LOAD_PAGE21 (5)
+    relocation address=0x2f4 symbol=4 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x27c symbol=5 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x278 symbol=5 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x260 symbol=10 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x25c symbol=10 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x244 symbol=4 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x210 symbol=12 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x20c symbol=12 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x1f8 symbol=11 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x1f4 symbol=11 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x1e4 symbol=5 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x1e0 symbol=5 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x1c8 symbol=10 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x1c4 symbol=10 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x1b0 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x1a8 symbol=9 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x1a4 symbol=9 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x190 symbol=67 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x184 symbol=66 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x17c symbol=68 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x174 symbol=63 pcrel=0 length=2 type=ARM64_RELOC_GOT_LOAD_PAGEOFF12 (6)
+    relocation address=0x170 symbol=63 pcrel=1 length=2 type=ARM64_RELOC_GOT_LOAD_PAGE21 (5)
+    relocation address=0x168 symbol=64 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x13c symbol=68 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x134 symbol=63 pcrel=0 length=2 type=ARM64_RELOC_GOT_LOAD_PAGEOFF12 (6)
+    relocation address=0x130 symbol=63 pcrel=1 length=2 type=ARM64_RELOC_GOT_LOAD_PAGE21 (5)
+    relocation address=0x128 symbol=64 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0xf0 symbol=6 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xec symbol=6 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xc0 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0xbc symbol=2 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xb8 symbol=2 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x84 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x80 symbol=2 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x7c symbol=2 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x48 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x44 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x40 symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x18 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x14 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x10 symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+  section "__TEXT","__StaticInit" addr=0x3dc align=2 type=Regular flags=0x80000400 reserved=0,0,0 bytes 132 crc32=c42c2754
+    relocation address=0x80 symbol=65 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x74 symbol=69 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x70 symbol=69 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x68 symbol=53 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x64 symbol=53 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x60 symbol=59 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x5c symbol=59 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x58 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x54 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x50 symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x44 symbol=71 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x3c symbol=69 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x38 symbol=69 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x30 symbol=53 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x2c symbol=53 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x1c symbol=5 pcrel=0 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGEOFF12 (9)
+    relocation address=0x18 symbol=5 pcrel=1 length=2 type=ARM64_RELOC_TLVP_LOAD_PAGE21 (8)
+    relocation address=0x10 symbol=73 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0xc symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x8 symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+  section "__TEXT","__gcc_except_tab" addr=0x460 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 24 crc32=e023a64a
+    relocation address=0x14 symbol=63 pcrel=1 length=2 type=ARM64_RELOC_POINTER_TO_GOT (7)
+  section "__TEXT","__literal16" addr=0x480 align=4 type=16ByteLiterals flags=0xe reserved=0,0,0 bytes 16 crc32=c82df712
+  section "__TEXT","__cstring" addr=0x490 align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 73 crc32=8c401903
+  section "__DATA","__common" addr=0x810 align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4
+  section "__DATA","__thread_bss" addr=0x814 align=2 type=ThreadLocalZerofill flags=0x12 reserved=0,0,0 zerofill 9
+  section "__DATA","__thread_vars" addr=0x4d9 align=0 type=ThreadLocalVariables flags=0x13 reserved=0,0,0 bytes 96 crc32=baf465ae
+    relocation address=0x58 symbol=38 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x48 symbol=72 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x40 symbol=24 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x30 symbol=72 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x28 symbol=23 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x18 symbol=72 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x10 symbol=20 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 symbol=72 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__DATA","__thread_data" addr=0x53c align=2 type=ThreadLocalRegular flags=0x11 reserved=0,0,0 bytes 4 crc32=bc93e7a5
+  section "__DATA","__bss" addr=0x820 align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4096
+  section "__DATA","__data" addr=0x540 align=3 type=Regular flags=0x0 reserved=0,0,0 bytes 40 crc32=50bdca60
+    relocation address=0x18 symbol=13 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x10 symbol=36 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x8 symbol=35 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 symbol=34 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__DATA","__mod_init_func" addr=0x568 align=3 type=ModInitFuncPointers flags=0x9 reserved=0,0,0 bytes 8 crc32=6522df69
+    relocation address=0x0 symbol=16 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__DATA","__const" addr=0x570 align=3 type=Regular flags=0x0 reserved=0,0,0 bytes 64 crc32=758d6336
+    relocation address=0x38 symbol=33 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x30 symbol=32 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x28 symbol=31 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x20 symbol=30 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x18 symbol=29 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x10 symbol=28 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x8 symbol=27 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 symbol=26 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__LD","__compact_unwind" addr=0x5b0 align=3 type=Regular flags=0x2000000 reserved=0,0,0 bytes 608 crc32=fddd4eed
+    relocation address=0x240 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x220 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x200 section=2 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x1e0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x1c0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x1a0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x180 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x160 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x140 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x120 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x118 section=3 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x110 symbol=70 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x100 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0xe0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0xc0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0xa0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x80 section=2 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x60 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x40 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x20 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+command 0x32 bytes 16 crc32=b72d5174
+command 0x2e bytes 152 crc32=14fc46db
+symtab
+dysymtab locals=0+42 external=42+21 undefined=63+12
+symbol 0 "ltmp0" name@915 type=0x0e sect=1 desc=0x0000 value=0x0
+symbol 1 "l_.str" name@260 type=0x0e sect=5 desc=0x0000 value=0x490
+symbol 2 "l_.str.1" name@884 type=0x0e sect=5 desc=0x0000 value=0x496
+symbol 3 "ltmp1" name@861 type=0x0e sect=2 desc=0x0000 value=0x3dc
+symbol 4 "___cxx_global_var_init.2" name@836 type=0x0e sect=2 desc=0x0000 value=0x3dc
+symbol 5 "_tls_counter" name@267 type=0x0e sect=8 desc=0x0000 value=0x4d9
+symbol 6 "__ZL6zeroes" name@248 type=0x0e sect=10 desc=0x0000 value=0x820
+symbol 7 "ltmp2" name@813 type=0x0e sect=3 desc=0x0000 value=0x460
+symbol 8 "GCC_except_table8" name@694 type=0x0e sect=3 desc=0x0000 value=0x460
+symbol 9 "l_switch.table._Z4jumpi" name@490 type=0x0e sect=13 desc=0x0000 value=0x570
+symbol 10 "___tls_guard" name@647 type=0x0e sect=8 desc=0x0000 value=0x521
+symbol 11 "_tls_plain" name@425 type=0x0e sect=8 desc=0x0000 value=0x4f1
+symbol 12 "_tls_zero" name@374 type=0x0e sect=8 desc=0x0000 value=0x509
+symbol 13 "__ZL11static_funci" name@540 type=0x0e sect=1 desc=0x0000 value=0x368
+symbol 14 "ltmp3" name@781 type=0x0e sect=4 desc=0x0000 value=0x480
+symbol 15 "lCPI15_0" name@921 type=0x0e sect=4 desc=0x0000 value=0x480
+symbol 16 "__GLOBAL__sub_I_tricky.cpp" name@327 type=0x0e sect=2 desc=0x0000 value=0x424
+symbol 17 "ltmp4" name@766 type=0x0e sect=5 desc=0x0000 value=0x490
+symbol 18 "ltmp5" name@751 type=0x0e sect=6 desc=0x0000 value=0x810
+symbol 19 "ltmp6" name@736 type=0x0e sect=7 desc=0x0000 value=0x814
+symbol 20 "_tls_counter$tlv$init" name@159 type=0x0e sect=7 desc=0x0000 value=0x814
+symbol 21 "ltmp7" name@721 type=0x0e sect=8 desc=0x0000 value=0x4d9
+symbol 22 "ltmp8" name@688 type=0x0e sect=9 desc=0x0000 value=0x53c
+symbol 23 "_tls_plain$tlv$init" name@200 type=0x0e sect=9 desc=0x0000 value=0x53c
+symbol 24 "_tls_zero$tlv$init" name@181 type=0x0e sect=7 desc=0x0000 value=0x818
+symbol 25 "ltmp9" name@673 type=0x0e sect=10 desc=0x0000 value=0x820
+symbol 26 "l_.str.3" name@804 type=0x0e sect=5 desc=0x0000 value=0x49f
+symbol 27 "l_.str.4" name@772 type=0x0e sect=5 desc=0x0000 value=0x4a1
+symbol 28 "l_.str.5" name@757 type=0x0e sect=5 desc=0x0000 value=0x4a4
+symbol 29 "l_.str.6" name@742 type=0x0e sect=5 desc=0x0000 value=0x4a8
+symbol 30 "l_.str.7" name@727 type=0x0e sect=5 desc=0x0000 value=0x4ad
+symbol 31 "l_.str.8" name@712 type=0x0e sect=5 desc=0x0000 value=0x4b3
+symbol 32 "l_.str.9" name@679 type=0x0e sect=5 desc=0x0000 value=0x4ba
+symbol 33 "l_.str.10" name@937 type=0x0e sect=5 desc=0x0000 value=0x4c2
+symbol 34 "l_.str.11" name@874 type=0x0e sect=5 desc=0x0000 value=0x4cb
+symbol 35 "l_.str.12" name@826 type=0x0e sect=5 desc=0x0000 value=0x4cf
+symbol 36 "l_.str.13" name@794 type=0x0e sect=5 desc=0x0000 value=0x4d3
+symbol 37 "ltmp10" name@930 type=0x0e sect=11 desc=0x0000 value=0x540
+symbol 38 "___tls_guard$tlv$init" name@220 type=0x0e sect=7 desc=0x0000 value=0x81c
+symbol 39 "ltmp11" name@867 type=0x0e sect=12 desc=0x0000 value=0x568
+symbol 40 "ltmp12" name@819 type=0x0e sect=13 desc=0x0000 value=0x570
+symbol 41 "ltmp13" name@787 type=0x0e sect=14 desc=0x0000 value=0x5b0
+symbol 42 "__Z10use_inlinei" name@523 type=0x0f sect=1 desc=0x0000 value=0xe8
+symbol 43 "__Z15use_weak_importv" name@14 type=0x0f sect=1 desc=0x0000 value=0x370
+symbol 44 "__Z2tmii" name@514 type=0x0f sect=1 desc=0x0000 value=0x348
+symbol 45 "__Z3vecDv4_f" name@620 type=0x0f sect=1 desc=0x0000 value=0x38c
+symbol 46 "__Z4jumpi" name@480 type=0x0f sect=1 desc=0x0000 value=0x19c
+symbol 47 "__Z7catcheri" name@467 type=0x0f sect=1 desc=0x0000 value=0x140
+symbol 48 "__Z7literald" name@660 type=0x0f sect=1 desc=0x0000 value=0xd8
+symbol 49 "__Z9may_throwi" name@452 type=0x0f sect=1 desc=0x0000 value=0x108
+symbol 50 "__Z9touch_tlsv" name@36 type=0x0f sect=1 desc=0x0000 value=0x1bc
+symbol 51 "__ZN7CounterC1Ev" name@102 type=0x0f sect=1 desc=0x0000 value=0x30
+symbol 52 "__ZN7CounterC2Ev" name@68 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 53 "__ZN7CounterD1Ev" name@85 type=0x0f sect=1 desc=0x0000 value=0x9c
+symbol 54 "__ZN7CounterD2Ev" name@51 type=0x0f sect=1 desc=0x0000 value=0x60
+symbol 55 "__ZTW11tls_counter" name@280 type=0x0f sect=1 desc=0x0000 value=0x24c
+symbol 56 "__ZTW8tls_zero" name@384 type=0x0f sect=1 desc=0x0000 value=0x3bc
+symbol 57 "__ZTW9tls_plain" name@436 type=0x0f sect=1 desc=0x0000 value=0x39c
+symbol 58 "_fp" name@354 type=0x0f sect=11 desc=0x0000 value=0x558
+symbol 59 "_global_counter" name@299 type=0x0f sect=6 desc=0x0000 value=0x810
+symbol 60 "_hidden_var" name@315 type=0x1f sect=11 desc=0x0000 value=0x564
+symbol 61 "_strs" name@242 type=0x0f sect=11 desc=0x0000 value=0x540
+symbol 62 "_weak_def" name@610 type=0x0f sect=11 desc=0x0080 value=0x560
+symbol 63 "__ZTIi" name@559 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 64 "___cxa_allocate_exception" name@399 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 65 "___cxa_atexit" name@145 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 66 "___cxa_begin_catch" name@566 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 67 "___cxa_end_catch" name@585 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 68 "___cxa_throw" name@1 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 69 "___dso_handle" name@633 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 70 "___gxx_personality_v0" name@893 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 71 "__tlv_atexit" name@132 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 72 "__tlv_bootstrap" name@358 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 73 "_printf" name@602 type=0x01 sect=0 desc=0x0000 value=0x0
+symbol 74 "_weak_import" name@119 type=0x01 sect=0 desc=0x0040 value=0x0

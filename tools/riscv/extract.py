@@ -1,4 +1,4 @@
-"""Writes crates/isa/riscv/src/tables.rs: RISC-V's instructions as LLVM's
+"""Writes crates/isa/riscv/src/generated/tables.rs: RISC-V's instructions as LLVM's
 TableGen describes them (`llvm-tblgen --dump-json` of
 llvm/lib/Target/RISCV/RISCV.td; see tools/tablegen/tablegen.py): those of
 the standard extensions (not vendors', not experimental ones) that LLVM's
@@ -52,6 +52,97 @@ class RiscV(tablegen.Extractor):
             or (name.startswith("x") and name != "xlen")
             or "vendor" in feature_record.lower()
         )
+
+    SYSTEM_REGISTERS = ["FFLAGS", "FRM"]
+
+    def memory_size(self, name):
+        """The scalar loads' and stores' sizes, by their names' widths
+        (`LW`, `C_SD`, `FLQ`, `AMOADD_W`, `LR_D`, `SC_Q`); vector ones'
+        aren't constant."""
+        import re
+
+        n = re.sub(r"^C_", "", name)
+        m = re.fullmatch(r"(?:L|S|FL|FS)([BHWDQ])U?(?:SP)?", n)
+        if not m:
+            m = re.fullmatch(r"(?:AMO[A-Z]+|LR|SC)_([BHWDQ])(?:_AQ|_RL|_AQ_RL)?", n)
+        if not m:
+            return 0
+        return {"B": 1, "H": 2, "W": 4, "D": 8, "Q": 16}[m.group(1)]
+
+    # What the integer instructions compute (their full forms: compressed
+    # ones are asked by them): (operation, a, b, computed in bits). Shifts
+    # by an immediate only (a register's amount is masked, as other
+    # instruction sets' aren't).
+    OPERATIONS_BY_NAME = {
+        "ADDI": ("Add", "rs1", "imm12", 0),
+        "ADDIW": ("Add", "rs1", "imm12", 32),
+        "ADD": ("Add", "rs1", "rs2", 0),
+        "ADDW": ("Add", "rs1", "rs2", 32),
+        "SUB": ("Subtract", "rs1", "rs2", 0),
+        "SUBW": ("Subtract", "rs1", "rs2", 32),
+        "ANDI": ("And", "rs1", "imm12", 0),
+        "AND": ("And", "rs1", "rs2", 0),
+        "ORI": ("Or", "rs1", "imm12", 0),
+        "OR": ("Or", "rs1", "rs2", 0),
+        "XORI": ("Xor", "rs1", "imm12", 0),
+        "XOR": ("Xor", "rs1", "rs2", 0),
+        "SLLI": ("ShiftLeft", "rs1", "shamt", 0),
+        "SLLIW": ("ShiftLeft", "rs1", "shamt", 32),
+        "SRLI": ("ShiftRightLogical", "rs1", "shamt", 0),
+        "SRAI": ("ShiftRightArithmetic", "rs1", "shamt", 0),
+        "SRAIW": ("ShiftRightArithmetic", "rs1", "shamt", 32),
+        "MUL": ("Multiply", "rs1", "rs2", 0),
+        "MULW": ("Multiply", "rs1", "rs2", 32),
+        # (`lui`: its 20 bits shifted into place, the 32 sign-extended.)
+        "LUI": ("Term", ("imm20", 12), None, 32),
+    }
+
+    def operation(self, name):
+        return self.OPERATIONS_BY_NAME.get(name)
+
+    def load_extension(self, name):
+        """The integer loads' (LB, LH, LW sign-extend; LBU, LHU, LWU
+        don't; LD is a register's width on RV64)."""
+        return {
+            "LB": "sign", "LH": "sign", "LW": "sign",
+            "LBU": "zero", "LHU": "zero", "LWU": "zero",
+            "LD": "full",
+        }.get(name)
+
+    def links(self, name):
+        """`jal` and `jalr` write the next instruction's address to rd."""
+        return ("rd", 0) if name in ("JAL", "JALR") else None
+
+    def jumps_to(self, name):
+        """`jalr`'s target: rs1 plus its offset."""
+        return ("Add", "rs1", "imm12") if name == "JALR" else None
+
+    def pc_relative(self, name):
+        """`auipc`: `pc + (imm20 << 12)`, the 32 bits sign-extended."""
+        return ("imm20", 12, 0, True) if name == "AUIPC" else None
+
+    def attributes(self, name):
+        """The atomic memory operations, LR, and SC are atomic and may
+        order (their aq and rl bits); fences order; the trap returns,
+        `wfi`, and the supervisor's fences are privileged."""
+        a = 0
+        if name.startswith(("AMO", "LR_", "SC_", "C_AMO")):
+            a |= 1 | 2
+        if name.startswith(("FENCE", "NTL", "C_NTL")) and not name.startswith("FENCE_I"):
+            a |= 2
+        if name in ("MRET", "SRET", "DRET", "MNRET", "WFI") or name.startswith(("SFENCE", "HFENCE", "HINVAL", "SINVAL")):
+            a |= 4
+        return a
+
+    def memory_operands(self, r, names):
+        """A memory access's base written alone: `rs1`, every RISC-V
+        memory instruction's (atomics' `(rs1)`, vector loads' and
+        stores')."""
+        # (Not the shadow stack's: its address is SSP's, rs1 what's pushed
+        # or checked.)
+        if r["AsmString"].lstrip("c.").startswith(("sspush", "sspopchk")):
+            return None
+        return (names.index("rs1"), None) if "rs1" in names else None
 
     def reg_of(self, name):
         """A register record's (file, number): X (GPRs, their FP views

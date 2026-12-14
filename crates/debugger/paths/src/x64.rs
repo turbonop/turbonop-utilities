@@ -5,7 +5,7 @@
 //! condition is.
 
 use turbonop_abi::{Abi, Preserved, regs};
-use turbonop_x86::{Instruction, Mnemonic, RegClass, Register};
+use turbonop_x86::{EncodedInstruction, Mnemonic, Register, RegisterClass};
 
 /// A set of the 16 general registers (by DWARF number's bit), or all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,11 +20,12 @@ pub struct Writes {
 /// are RAX).
 pub fn dwarf(r: Register) -> Option<u16> {
     match r.class() {
-        RegClass::Gpr64 | RegClass::Gpr32 | RegClass::Gpr16 | RegClass::Gpr8 => {
-            regs::x64::BY_ENCODING.get(usize::from(r.index())).copied()
-        }
+        RegisterClass::Gpr64
+        | RegisterClass::Gpr32
+        | RegisterClass::Gpr16
+        | RegisterClass::Gpr8 => regs::x64::BY_ENCODING.get(usize::from(r.index())).copied(),
         // AH, CH, DH, BH: RAX, RCX, RDX, RBX's.
-        RegClass::Gpr8High => regs::x64::BY_ENCODING
+        RegisterClass::Gpr8High => regs::x64::BY_ENCODING
             .get(usize::from(r.index() & 3))
             .copied(),
         _ => None,
@@ -39,13 +40,13 @@ fn bit(n: u16) -> u32 {
 /// registers and memory, explicit and implicit, checked against XED). A
 /// call writes, besides, what the convention lets a callee write: the
 /// volatile registers.
-pub fn writes(i: &Instruction, abi: Abi) -> Writes {
+pub fn writes(i: &EncodedInstruction, abi: Abi) -> Writes {
     let mut w = Writes {
         memory: i.writes_memory(),
         ..Writes::default()
     };
     // (Vector and other registers aren't these.)
-    for r in i.written_registers().iter() {
+    for r in i.written_registers().registers() {
         if let Some(n) = dwarf(r) {
             w.registers |= bit(n);
         }
@@ -170,7 +171,7 @@ pub enum FlagSetter {
 
 /// Whether `i` sets the flags, and how; None if it doesn't touch them.
 /// (`Some(None)`: it changes them in a way this doesn't describe.)
-pub fn flags(i: &Instruction) -> Option<Option<FlagSetter>> {
+pub fn flags(i: &EncodedInstruction) -> Option<Option<FlagSetter>> {
     use Mnemonic as M;
     match i.mnemonic() {
         M::Cmp => Some(Some(FlagSetter::Compare)),

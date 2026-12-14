@@ -12,6 +12,22 @@
 //! Only little-endian files are read (no big-endian LX was ever shipped).
 //! Damaged tables end early rather than fail; a table's entries are no
 //! more than its bytes allow.
+//!
+//! # Evidence
+//!
+//! Covers the LE and LX headers and the tables above. Leaves out:
+//! expanding iterated and compressed pages (`EXEPACK`, `EXEPACK2`: a page's
+//! data is as the file has it), big-endian files, decoding resources, and
+//! the code in the pages.
+//!
+//! No oracle test, and no file a tool wrote: testdata/legacy's sample.lx
+//! and sample-vxd.le are modules laid out here as the format says. The
+//! unit tests (`src/tests.rs`, CI) read them (`lx_module`, `le_vxd`),
+//! refuse what isn't LE or LX (`not_lx`), survive damage
+//! (`damage_does_not_panic`), and keep the samples current
+//! (`samples_are_current`). Damage: the `legacy` fuzz target (every table,
+//! every page's data and fixups, `info`, and `dump`), its fixed findings
+//! replayed by apps/fuzz's `regressions` test (CI).
 
 #![no_std]
 #![warn(missing_docs)]
@@ -25,6 +41,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_core::{u16_le_at, u32_le_at};
 use turbonop_mz::{MzFile, NewHeaderKind};
 
 /// An object's flags: readable.
@@ -346,13 +363,15 @@ impl<'d> Reader<'d> {
     }
 
     fn u16(&mut self) -> Option<u16> {
-        let b = self.bytes(2)?;
-        Some(u16::from_le_bytes([b[0], b[1]]))
+        let v = u16_le_at(self.data, self.pos)?;
+        self.pos += 2;
+        Some(v)
     }
 
     fn u32(&mut self) -> Option<u32> {
-        let b = self.bytes(4)?;
-        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let v = u32_le_at(self.data, self.pos)?;
+        self.pos += 4;
+        Some(v)
     }
 
     fn pascal(&mut self) -> Option<&'d [u8]> {

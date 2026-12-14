@@ -531,3 +531,19 @@ fn truncated() {
         let _ = parse(&text[..len]);
     }
 }
+
+/// A NUL ends its line (measured; the fuzzer's moduledef findings: names
+/// with a NUL, which no import object can hold, made the writers panic).
+#[test]
+fn nul_ends_the_line() {
+    let def = ok(
+        "LIBRARY fo\0o BASE=xyz\r\nEXPORTS\r\n  Ab\0 bogus words @x\r\n  \0Gh\r\n  Ef=In\0al\r\n",
+    );
+    assert_eq!(s(&def.file_name(b"out")), "fo.dll");
+    let names: Vec<String> = def.exports().iter().map(|e| s(e.name)).collect();
+    assert_eq!(names, ["Ab", "Ef"]);
+    let library =
+        crate::imports::ImportLibrary::lib_exe(&def, turbonop_coff::Machine::AMD64, b"out");
+    let members = library.members(crate::descriptors::Stamp::Brepro);
+    assert!(members.data.iter().all(|m| !m.is_empty()));
+}

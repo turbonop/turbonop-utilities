@@ -1,4 +1,4 @@
-//! The opcode-table types. `build.rs` compiles `tables/*.txt` into static
+//! The opcode-table types. `tools/isa-gen` compiles `tables/*.txt` into static
 //! arrays of these.
 
 /// Where an operand comes from.
@@ -143,7 +143,7 @@ pub(crate) struct OpSpec {
     pub size: Size,
     /// The memory size, for operands that can be memory.
     pub msize: Size,
-    /// For `Loc::Fixed`: the register, as `RegClass as u16` << 8 | index.
+    /// For `Loc::Fixed`: the register, as `RegisterClass as u16` << 8 | index.
     pub fixed: u16,
 }
 
@@ -188,7 +188,7 @@ pub(crate) enum Tuple {
     Dup,
 }
 
-/// Instruction attributes.
+/// EncodedInstruction attributes.
 pub(crate) mod attr {
     pub const LOCK: u32 = 1 << 0;
     /// F3 is shown as `rep`.
@@ -299,7 +299,15 @@ pub(crate) struct Entry {
     pub nf: u8,
     /// APX CCMP/CTEST: the source condition this entry is for.
     pub scc: u8,
+    /// Its ISA sets, by variant: an index into `ISA_ROWS` (`ISA_ROW`), and
+    /// `ISA_OFF` if one of them is off by default.
+    pub isa: u16,
 }
+
+/// `Entry::isa`'s index into `ISA_ROWS`.
+pub(crate) const ISA_ROW: u16 = 0x7FFF;
+/// `Entry::isa`: one of the form's ISA sets is off by default.
+pub(crate) const ISA_OFF: u16 = 0x8000;
 
 /// Opcode maps, in table order.
 pub(crate) mod map {
@@ -323,7 +331,11 @@ pub(crate) mod map {
     pub const EVEX7: usize = 17;
     pub const VEX7: usize = 18;
     pub const VEX5: usize = 19;
-    pub const COUNT: usize = 20;
+    /// One-byte opcodes as some CPUs decode them otherwise (the 8086's).
+    pub const ALT: usize = 20;
+    /// `0F` opcodes as some CPUs decode them otherwise.
+    pub const ALT0F: usize = 21;
+    pub const COUNT: usize = 22;
 }
 
 /// A form's access data: how its operands are accessed, its implicit
@@ -344,7 +356,7 @@ pub(crate) struct AccessSpec {
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImpKind {
-    /// Register `b` of class `a` (`RegClass as u8`).
+    /// Register `b` of class `a` (`RegisterClass as u8`).
     Reg,
     /// General-purpose register `a`, of the operand size.
     GprOs,

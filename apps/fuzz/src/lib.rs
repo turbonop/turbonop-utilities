@@ -9,6 +9,9 @@
 #![warn(missing_docs)]
 
 use std::path::{Path, PathBuf};
+use turbonop_image::ImageView;
+
+mod models;
 
 /// One target: what it reads, where its seeds come from, and how to run
 /// an input.
@@ -58,7 +61,7 @@ fn is_coff_object(p: &Path, d: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "obj") && !starts(d, b"MZ")
 }
 fn is_ltcg(_: &Path, d: &[u8]) -> bool {
-    turbonop_pe::ltcg::LtcgObject::is_ltcg(d)
+    turbonop_coff_object::ltcg::LtcgObject::is_ltcg(d)
 }
 fn is_archive(_: &Path, d: &[u8]) -> bool {
     starts(d, b"!<arch>\n") || starts(d, b"!<thin>\n")
@@ -88,7 +91,7 @@ fn is_clr(_: &Path, d: &[u8]) -> bool {
     // Managed PE images (a CLI header) and portable PDBs.
     starts(d, b"BSJB")
         || (starts(d, b"MZ")
-            && turbonop_pe::PeFile::parse_image(d).is_ok_and(|pe| pe.clr().is_some()))
+            && turbonop_pe_image::ImageFile::parse(d).is_ok_and(|pe| pe.clr().is_some()))
 }
 fn is_dex(_: &Path, d: &[u8]) -> bool {
     turbonop_dex::header::is_dex(d)
@@ -101,7 +104,7 @@ fn is_bitcode(p: &Path, d: &[u8]) -> bool {
         || starts(d, b"DIAG")
         || starts(d, b"RMRK")
         // Objects and archives with bitcode in them.
-        || (p.components().any(|c| c.as_os_str() == "bitcode") && !turbonop_bitcode::embedded::find(d).is_empty())
+        || (p.components().any(|c| c.as_os_str() == "bitcode") && !turbonop_bitcode_embedded::find(d).is_empty())
 }
 fn is_legacy(_: &Path, d: &[u8]) -> bool {
     turbonop_mz::MzFile::parse(d)
@@ -131,6 +134,30 @@ fn is_hxtrace(p: &Path, _: &[u8]) -> bool {
 }
 fn is_xml(p: &Path, _: &[u8]) -> bool {
     p.extension().is_some_and(|e| e == "xml")
+}
+fn is_object(p: &Path, d: &[u8]) -> bool {
+    is_coff_object(p, d) || is_elf(p, d) || is_macho(p, d) || is_archive(p, d) || is_bitcode(p, d)
+}
+fn is_image(p: &Path, d: &[u8]) -> bool {
+    is_pe(p, d) || is_elf(p, d) || is_macho(p, d) || is_wasm(p, d)
+}
+fn is_pe_or_coff(p: &Path, d: &[u8]) -> bool {
+    is_pe(p, d) || is_coff_object(p, d)
+}
+fn is_coff_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_coff_object(p, d) || is_archive(p, d)
+}
+fn is_elf_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_elf(p, d) || is_archive(p, d)
+}
+fn is_macho_or_archive(p: &Path, d: &[u8]) -> bool {
+    is_macho(p, d) || is_archive(p, d)
+}
+fn is_archive_or_text(p: &Path, d: &[u8]) -> bool {
+    is_archive(p, d) || is_text(p, d)
+}
+fn is_def(p: &Path, _: &[u8]) -> bool {
+    p.extension().is_some_and(|e| e == "def")
 }
 fn is_any(_: &Path, _: &[u8]) -> bool {
     true
@@ -181,7 +208,7 @@ const SIZE_SOURCES: &str = "sections,segments,symbols,rawsymbols,fullsymbols,com
 
 /// The format-independent view: everything it reads.
 fn image(data: &[u8]) {
-    let Ok(image) = turbonop_image::Image::parse(data) else {
+    let Ok(image) = turbonop_image::AnyImage::parse(data) else {
         return;
     };
     let _ = (
@@ -194,8 +221,8 @@ fn image(data: &[u8]) {
     );
     for s in image.sections() {
         // Its start, its whole extent, and one past it.
-        let _ = image.bytes_at(s.addr, s.vm_size.min(1 << 20));
-        let _ = image.bytes_at(s.addr.saturating_add(s.vm_size), 1);
+        let _ = image.bytes_at(s.address, s.vm_size.min(1 << 20));
+        let _ = image.bytes_at(s.address.saturating_add(s.vm_size), 1);
     }
 }
 
@@ -232,7 +259,7 @@ fn coff(data: &[u8], s: &Scratch) {
 }
 
 fn ltcg(data: &[u8], s: &Scratch) {
-    if let Ok(o) = turbonop_pe::ltcg::LtcgObject::parse(data) {
+    if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(data) {
         let _ = o.backend_args();
         let _ = o.compiler();
         let _ = o.globals();
@@ -300,7 +327,7 @@ fn elf(data: &[u8], s: &Scratch) {
 }
 
 fn macho(data: &[u8], s: &Scratch) {
-    if let Ok(m) = turbonop_macho::MachO::parse(data) {
+    if let Ok(m) = turbonop_macho_image::ImageFile::parse(data) {
         let _ = (m.objc(), m.fixups(), m.exports());
         let _ = (m.function_starts(), m.unwind_info(), m.code_signature());
         let _ = m.debug_map();
@@ -332,7 +359,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
     };
     let _ = analyze(data, &opts, None, &mut out);
     let module = |data: &[u8]| {
-        let Ok(bc) = turbonop_bitcode::Bitcode::parse(data) else {
+        let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
             return;
         };
         for m in &bc.modules {
@@ -345,8 +372,9 @@ fn bitcode(data: &[u8], s: &Scratch) {
             }
             for b in &m.bodies {
                 let _ = (b.subprogram(m), b.callees(), b.metadata(m).files());
-                for i in &b.instructions {
+                for (n, i) in b.instructions.iter().enumerate() {
                     let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
+                    let _ = (b.flow(n), b.successors(n).count());
                 }
             }
         }
@@ -355,7 +383,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
         }
     };
     module(data);
-    for e in turbonop_bitcode::embedded::find(data) {
+    for e in turbonop_bitcode_embedded::find(data) {
         module(e.data);
     }
     let _ = s;
@@ -364,7 +392,8 @@ fn bitcode(data: &[u8], s: &Scratch) {
 /// .NET metadata: every table, heap, name, signature, method body and its
 /// IL, custom attribute, resource, and portable PDB record.
 fn clr(data: &[u8], s: &Scratch) {
-    use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, il, pdb, signature};
+    use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, pdb, signature};
+    use turbonop_isa::{Format, Isa};
     fn metadata(md: &Metadata<'_>) {
         let enums = attributes::EnumTypes::of(md);
         let _ = (md.strings().iter().count(), md.blobs().iter().count());
@@ -433,8 +462,18 @@ fn clr(data: &[u8], s: &Scratch) {
         metadata(cli.metadata());
         for (_, b) in cli.method_bodies() {
             if let Ok(b) = b {
-                for i in il::decode(b.code).flatten() {
-                    let _ = cli.metadata().instruction_text(&i);
+                let (cil, names) = (
+                    turbonop_cil::Cil,
+                    turbonop_cil::MetadataNames(cli.metadata()),
+                );
+                let cx = cil.context(b.code, 0);
+                for (offset, i) in turbonop_cil::instructions(b.code).flatten() {
+                    let mut text = String::new();
+                    let syntax = turbonop_cil::Syntax::Il;
+                    cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                    let mut targets = 0;
+                    cil.table_targets(&cx, &i, u64::from(offset), &mut |_| targets += 1);
+                    let _ = (cil.flow(&cx, &i, u64::from(offset)), targets);
                 }
             }
         }
@@ -625,7 +664,7 @@ fn debug_map_object(data: &[u8], _: &Scratch) {
         include_bytes!("../../../testdata/macho/oso/oso-x86_64"),
     ];
     for image in IMAGES {
-        let Ok(m) = turbonop_macho::MachO::parse(image) else {
+        let Ok(m) = turbonop_macho_image::ImageFile::parse(image) else {
             continue;
         };
         for o in m.debug_map() {
@@ -762,7 +801,7 @@ fn core(data: &[u8], _: &Scratch) {
             c.pac_masks(),
         );
         for th in c.threads() {
-            let _ = th.note(turbonop_elf::coredump::NT_PRFPREG);
+            let _ = th.note(turbonop_elf::note_type::PRFPREG);
         }
     }
 }
@@ -854,10 +893,51 @@ fn x86(data: &[u8], _: &Scratch) {
     ] {
         let mut at = 0;
         while at < data.len().min(1 << 16) {
-            match turbonop_x86::decode(&data[at..], mode, at as u64) {
+            match turbonop_x86::decode(&data[at..], mode) {
                 Ok(i) => {
-                    let _ = turbonop_x86::format::to_string(&i);
-                    at += i.len().max(1);
+                    let _ = turbonop_x86::format::format(&i, at as u64);
+                    // (And what the traits ask of it.)
+                    let _ = (
+                        i.flow(at as u64),
+                        i.attributes(),
+                        i.register_accesses().count(),
+                    );
+                    let _ = i.memory_accesses(at as u64).count();
+                    // Its machine instruction encodes back to it, exactly;
+                    // edited (its last operand given the next bytes as an
+                    // immediate), it encodes or says why.
+                    use turbonop_isa::Encode as _;
+                    let x86 = turbonop_x86::X86::with_default_features(mode);
+                    let place = at as u64;
+                    let mut m = x86.machine_instruction(&(), &i, place, &turbonop_isa::Numeric);
+                    let mut out = [0u8; 15];
+                    let encoded =
+                        x86.encode(&(), &m, place, &turbonop_isa::Numeric, &mut out, |_| {});
+                    let len = i.len();
+                    assert!(
+                        encoded.is_ok_and(|e| e.len() == len) && out[..len] == data[at..at + len],
+                        "{mode:?} {:02x?}: encoded {encoded:?}",
+                        &data[at..at + len]
+                    );
+                    if let Some(n) = data.get(at + len..at + len + 8)
+                        && let Some(k) = m.operand_count().checked_sub(1)
+                    {
+                        let value =
+                            i64::from_le_bytes([n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]]);
+                        let edited = turbonop_x86::ImmediateOperand::new(value, n[0] & 0x0F);
+                        if m.set_operand(k, edited.into()).is_ok() {
+                            let _ = x86.encode(
+                                &(),
+                                &m,
+                                place,
+                                &turbonop_isa::Unresolved,
+                                &mut out,
+                                |_| {},
+                            );
+                            let _ = x86.lengths(&(), &m);
+                        }
+                    }
+                    at += len.max(1);
                 }
                 Err(_) => at += 1,
             }
@@ -868,10 +948,114 @@ fn x86(data: &[u8], _: &Scratch) {
 fn arm64(data: &[u8], _: &Scratch) {
     for (i, w) in data.as_chunks::<4>().0.iter().take(1 << 14).enumerate() {
         let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
-        if let Some(inst) = turbonop_arm64::decode(word, i as u64 * 4) {
-            let _ = turbonop_arm64::format(&inst);
+        if let Ok(inst) = turbonop_arm64::decode(word) {
+            let at = i as u64 * 4;
+            let _ = turbonop_arm64::format(&inst, at);
+            // (And what the traits ask of it.)
+            let _ = (
+                inst.flow(at),
+                inst.attributes(),
+                inst.register_accesses().count(),
+            );
+            let _ = (
+                inst.memory_accesses(at).count(),
+                turbonop_isa::Operands::operands(&turbonop_arm64::Arm64, &(), &inst, at).count(),
+                inst.detailed_operands(at).len(),
+            );
+            // Its machine instruction encodes back to it, exactly; edited
+            // (its first operand given the next word's bits as an
+            // immediate), it encodes or says why.
+            use turbonop_isa::Encode as _;
+            let arm64 = turbonop_arm64::Arm64;
+            let mut m = arm64.machine_instruction(&(), &inst, at, &turbonop_isa::Numeric);
+            let mut out = [0u8; 4];
+            let encoded = arm64.encode(&(), &m, at, &turbonop_isa::Numeric, &mut out, |_| {});
+            assert!(
+                encoded.is_ok() && out == *w,
+                "{word:08x}: encoded {encoded:?} {out:02x?}"
+            );
+            if let Some(n) = data.get(4 * i + 4..4 * i + 8)
+                && m.set_operand(
+                    0,
+                    turbonop_arm64::MachineOperand::Immediate(i64::from(i32::from_le_bytes([
+                        n[0], n[1], n[2], n[3],
+                    ]))),
+                )
+                .is_ok()
+            {
+                let _ = arm64.encode(&(), &m, at, &turbonop_isa::Numeric, &mut out, |_| {});
+            }
         }
         let _ = turbonop_arm64::explain(word);
+        let _ = turbonop_arm64::explain_encoding(word);
+    }
+}
+
+/// The A32 and T32 encoders: every instruction that decodes (A32 at each
+/// word, T32 at each halfword, in the IT blocks the bytes have) encodes
+/// back to its bytes, and canonically to bytes that decode to itself;
+/// moved, unresolved, and edited (its first operand given the next
+/// word's bits as an immediate), it encodes or says why.
+#[allow(clippy::cast_possible_truncation)]
+fn arm32_encode(data: &[u8], _: &Scratch) {
+    use turbonop_arm32::{A32, Encoding, MachineInstruction, MachineOperand, T32};
+    use turbonop_isa::{Encode, Numeric, Unresolved};
+    fn check<I: Encode<MachineInstruction = MachineInstruction>>(
+        isa: &I,
+        cx: &I::Context,
+        bytes: &[u8],
+        at: u64,
+        next: Option<&[u8]>,
+    ) {
+        let Ok(i) = isa.decode(cx, bytes, at) else {
+            return;
+        };
+        let m = isa.machine_instruction(cx, &i, at, &Numeric);
+        let mut out = [0u8; 4];
+        let e = isa
+            .encode(cx, &m, at, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{:02x?} doesn't encode back: {e}", I::bytes(&i)));
+        assert_eq!(I::bytes(&e), I::bytes(&i), "{m:?} encodes to other bytes");
+        let mut plain = m;
+        plain.set_encoding(Encoding::default());
+        let e = isa
+            .encode(cx, &plain, at, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{plain:?} doesn't encode canonically: {e}"));
+        let back = isa
+            .decode(cx, I::bytes(&e), at)
+            .map(|j| isa.machine_instruction(cx, &j, at, &Numeric));
+        assert_eq!(
+            back.ok(),
+            Some(plain),
+            "{plain:?}: canonically, another instruction"
+        );
+        let _ = isa.encode(
+            cx,
+            &m,
+            at.wrapping_add(0x10_0000),
+            &Numeric,
+            &mut out,
+            |_| {},
+        );
+        let _ = isa.encode(cx, &m, at, &Unresolved, &mut out, |_| {});
+        let _ = isa.lengths(cx, &m);
+        let mut edited = m;
+        if let Some(n) = next.and_then(|n| n.first_chunk::<4>()) {
+            let v = i64::from(i32::from_le_bytes(*n));
+            if edited.set_operand(0, MachineOperand::Immediate(v)).is_ok() {
+                let _ = isa.encode(cx, &edited, at, &Numeric, &mut out, |_| {});
+            }
+        }
+    }
+    let data = &data[..data.len().min(1 << 15)];
+    for (k, w) in data.as_chunks::<4>().0.iter().enumerate() {
+        let at = 0x1000_0000 + k as u64 * 4;
+        check(&A32, &(), w, at, data.get(4 * k + 4..));
+    }
+    let cx = turbonop_isa::Isa::context(&T32, data, 0x2000_0000);
+    for k in (0..data.len()).step_by(2) {
+        let at = 0x2000_0000 + k as u64;
+        check(&T32, &cx, &data[k..], at, data.get(k + 4..));
     }
 }
 
@@ -893,12 +1077,27 @@ fn arm32(data: &[u8], _: &Scratch) {
             let _ = turbonop_arm32::format::branch_target(&inst, at);
         }
     }
-    let _ = turbonop_code::sweep(turbonop_code::Arch::Arm, data, 1);
+    let _ = turbonop_isa_code::sweep(turbonop_isa_code::Arch::Arm, data, 1);
+}
+
+/// What `turbonop_isa`'s traits ask of `i` (at `address`), as `isa`
+/// decoded it.
+fn traits<I: turbonop_isa::Operands + turbonop_isa::Memory>(
+    isa: &I,
+    cx: &I::Context,
+    i: &I::EncodedInstruction,
+    address: u64,
+) {
+    let _ = (isa.flow(cx, i, address), isa.attributes(i));
+    let _ = isa.register_sets(cx, i, address);
+    let _ = isa.memory_accesses(cx, i, address).count();
+    let _ = isa.operands(cx, i, address).count();
 }
 
 /// The decoders generated from LLVM's TableGen records (RISC-V,
 /// LoongArch, PowerPC, MIPS and microMIPS), each in its configurations,
-/// with their formatters; and code read as each, its control flow.
+/// with their formatters and what the traits ask; and code read as each,
+/// its control flow.
 fn tablegen(data: &[u8], _: &Scratch) {
     let data = &data[..data.len().min(1 << 15)];
     // Each decoder over every offset (a halfword's: RISC-V's compressed
@@ -907,27 +1106,40 @@ fn tablegen(data: &[u8], _: &Scratch) {
     let at = |k: usize| u64::MAX.wrapping_sub(k as u64 * 2);
     for rv64 in [false, true] {
         let f = turbonop_riscv::Features::standard(rv64);
+        let isa = turbonop_riscv::RiscV {
+            features: f.clone(),
+        };
         for k in (0..data.len()).step_by(2) {
-            if let Some(i) = turbonop_riscv::decode(&data[k..], &f) {
+            if let Ok(i) = turbonop_riscv::decode(&data[k..], &f) {
                 let _ = turbonop_riscv::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
     for f in [
-        turbonop_loongarch::Features::la64(),
-        turbonop_loongarch::Features::la32(),
+        turbonop_loongarch::Features::standard(true),
+        turbonop_loongarch::Features::standard(false),
     ] {
+        let isa = turbonop_loongarch::LoongArch {
+            features: f.clone(),
+        };
         for k in (0..data.len()).step_by(4) {
-            if let Some(i) = turbonop_loongarch::decode(&data[k..], &f) {
+            if let Ok(i) = turbonop_loongarch::decode(&data[k..], &f) {
                 let _ = turbonop_loongarch::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
     for (ppc64, big) in [(true, true), (true, false), (false, true)] {
         let f = turbonop_powerpc::Features::standard(ppc64);
+        let isa = turbonop_powerpc::PowerPc {
+            features: f.clone(),
+            big_endian: big,
+        };
         for k in (0..data.len()).step_by(4) {
-            if let Some(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
+            if let Ok(i) = turbonop_powerpc::decode(&data[k..], big, &f) {
                 let _ = turbonop_powerpc::format::format(&i, at(k), &f);
+                traits(&isa, &(), &i, at(k));
             }
         }
     }
@@ -942,16 +1154,20 @@ fn tablegen(data: &[u8], _: &Scratch) {
     ] {
         let f = turbonop_mips::Features::from_elf(flags, mips64);
         for big in [true, false] {
+            let isa = turbonop_mips::Mips {
+                features: f.clone(),
+                big_endian: big,
+            };
             for k in (0..data.len()).step_by(step) {
-                if let Some(i) = turbonop_mips::decode(&data[k..], big, &f) {
+                if let Ok(i) = turbonop_mips::decode(&data[k..], big, &f) {
                     let _ = turbonop_mips::format::format(&i, at(k), &f);
-                    let _ = turbonop_mips::branch_target(&i, at(k));
+                    traits(&isa, &(), &i, at(k));
                 }
             }
         }
     }
     // Their code's flow, as each reads it.
-    use turbonop_code::{Arch, Mode};
+    use turbonop_isa_code::{Arch, Mode};
     for (arch, mode) in [
         (Arch::RiscV64, Mode::default()),
         (Arch::LoongArch64, Mode::default()),
@@ -965,7 +1181,368 @@ fn tablegen(data: &[u8], _: &Scratch) {
         ),
         (Arch::Mips64, Mode::endian(false)),
     ] {
-        let _ = turbonop_code::sweep_in(arch, mode, data, 0x1000);
+        let _ = turbonop_isa_code::sweep_in(arch, mode, data, 0x1000);
+    }
+}
+
+/// Bytes that decode encode back to themselves (exactly, at the same place,
+/// addresses as numbers), and encode elsewhere without panicking.
+fn round_trip<I: turbonop_isa::Encode<Context = ()>>(isa: &I, bytes: &[u8], at: u64) {
+    use turbonop_isa::Numeric;
+    let Ok(i) = isa.decode(&(), bytes, at) else {
+        return;
+    };
+    let m = isa.machine_instruction(&(), &i, at, &Numeric);
+    let mut out = [0u8; 16];
+    let e = isa
+        .encode(&(), &m, at, &Numeric, &mut out, |_| {})
+        .unwrap_or_else(|e| panic!("{:02x?} doesn't encode back: {e}", I::bytes(&i)));
+    assert_eq!(I::bytes(&e), I::bytes(&i), "{m:?} encodes to other bytes");
+    let _ = isa.encode(
+        &(),
+        &m,
+        at.wrapping_add(0x10_0000),
+        &Numeric,
+        &mut out,
+        |_| {},
+    );
+    let _ = isa.encode(&(), &m, at, &turbonop_isa::Unresolved, &mut out, |_| {});
+}
+
+/// Code's instructions, each with its place: decoded from the start of
+/// `data` (at most 64 KiB of it) as far as they decode.
+fn walk<I: turbonop_isa::Isa>(
+    isa: &I,
+    cx: &I::Context,
+    data: &[u8],
+    base: u64,
+    mut f: impl FnMut(&I::EncodedInstruction, &[u8], u64),
+) {
+    let data = &data[..data.len().min(64 << 10)];
+    let mut at = 0;
+    while at < data.len() {
+        let place = base.wrapping_add(at as u64);
+        let Ok(i) = isa.decode(cx, &data[at..], place) else {
+            at += 1;
+            continue;
+        };
+        let len = I::len(&i).max(1);
+        f(&i, &data[at..at + len.min(data.len() - at)], place);
+        at += len;
+    }
+}
+
+/// WebAssembly's encoder: every instruction of the bytes as a function's
+/// code encodes back to its bytes (its LEB128s at their widths), elsewhere
+/// and unresolved too; built again from its operands, it encodes
+/// canonically and decodes back to them.
+fn wasm_encode(data: &[u8], _: &Scratch) {
+    use turbonop_isa::{Encode, Isa, Numeric, Unresolved};
+    use turbonop_wasm_isa::{MachineInstruction, Wasm};
+    let base = 0x1000;
+    let cx = Wasm.context(&data[..data.len().min(64 << 10)], base);
+    let mut out = Vec::new();
+    walk(&Wasm, &cx, data, base, |i, bytes, place| {
+        if cx.bytes(i, place).is_none() {
+            // A long instruction the scan didn't reach (past the end, or
+            // a byte that didn't decode): its head only, which doesn't
+            // encode.
+            return;
+        }
+        let m = Wasm.machine_instruction(&cx, i, place, &Numeric);
+        out.clear();
+        out.resize(m.len().max(Wasm::MAX_LENGTH), 0);
+        let e = Wasm
+            .encode(&cx, &m, place, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(&out[..e.len()], bytes, "{m:?} encodes to other bytes");
+        let _ = Wasm.encode(
+            &cx,
+            &m,
+            place.wrapping_add(0x10_0000),
+            &Numeric,
+            &mut out,
+            |_| {},
+        );
+        let _ = Wasm.encode(&cx, &m, place, &Unresolved, &mut out, |_| {});
+        let operands = m.operands();
+        let c = MachineInstruction::new(m.opcode(), &operands)
+            .unwrap_or_else(|e| panic!("{m:?} doesn't build again: {e}"));
+        assert_eq!(c.operands(), operands, "{m:?}");
+        assert!(c.len() <= m.len(), "{m:?}: canonical {c:?} longer");
+        let mut back = c.clone();
+        back.set_encoding(&m.encoding());
+        assert_eq!(back.bytes(), m.bytes(), "{m:?}: its encoding chosen again");
+    });
+}
+
+/// Unwind information decoded to values and encoded back: x64
+/// `UNWIND_INFO` and ARM64 `.xdata` at every word of the input's first 64
+/// KB (and, in a PE image, every record its `.pdata` names), and every word
+/// as ARM64 packed unwind data. Each that decodes encodes back to its
+/// bytes; edited (epilogs moved, packed data as `.xdata`), each encodes and
+/// decodes to itself, or is refused.
+fn unwind_encode(data: &[u8], _: &Scratch) {
+    use turbonop_pe_image::exception::{
+        Arm64PackedUnwind, Arm64Unwind, RuntimeFunction, X64Unwind,
+    };
+    // (A record's bytes: up to 1 KB, its handler's data the rest.)
+    let record = |at: usize| &data[at..data.len().min(at + 1024)];
+    let mut x64 = Vec::new();
+    let mut arm64 = Vec::new();
+    for at in (0..data.len().min(64 << 10)).step_by(4) {
+        x64.push(at);
+        arm64.push(at);
+    }
+    if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
+        for entry in pe.runtime_functions().take(1 << 16) {
+            let (rva, x) = match entry.function {
+                RuntimeFunction::X64 { unwind, .. } => (unwind, true),
+                RuntimeFunction::Arm { unwind, .. } if unwind & 3 == 0 => {
+                    (turbonop_core::Rva(unwind), false)
+                }
+                RuntimeFunction::Arm { .. } => continue,
+            };
+            if let Some(at) = pe
+                .rva_to_offset(rva)
+                .and_then(|o| usize::try_from(o).ok())
+                .filter(|&o| o < data.len())
+            {
+                if x { x64.push(at) } else { arm64.push(at) }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for at in x64 {
+        let bytes = record(at);
+        let Ok(mut unwind) = X64Unwind::decode(bytes) else {
+            continue;
+        };
+        out.clear();
+        unwind
+            .encode(&mut out)
+            .unwrap_or_else(|e| panic!("x64 {bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(
+            Some(&out[..]),
+            bytes.get(..out.len()),
+            "x64 {unwind:?} encodes to other bytes"
+        );
+        // Its epilogs moved (version 2).
+        if let Some(epilogs) = &unwind.epilogs {
+            let length = 0x1000;
+            let starts: Vec<u32> = epilogs
+                .starts(length)
+                .iter()
+                .map(|s| s.wrapping_mul(7) % length)
+                .collect();
+            if unwind.set_epilog_starts(length, &starts).is_ok() {
+                out.clear();
+                if unwind.encode(&mut out).is_ok() {
+                    assert_eq!(X64Unwind::decode(&out).as_ref(), Ok(&unwind), "x64 moved");
+                }
+            }
+        }
+    }
+    for at in arm64 {
+        let bytes = record(at);
+        let Ok(mut unwind) = Arm64Unwind::decode(bytes) else {
+            continue;
+        };
+        out.clear();
+        unwind
+            .encode(&mut out)
+            .unwrap_or_else(|e| panic!("arm64 {bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(
+            Some(&out[..]),
+            bytes.get(..out.len()),
+            "arm64 {unwind:?} encodes to other bytes"
+        );
+        let _ = unwind.prolog_instructions();
+        // Its epilogs moved, and packed back into E where they can be.
+        if let Some(starts) = unwind.epilog_starts() {
+            let starts: Vec<u32> = starts
+                .iter()
+                .map(|s| s.0.wrapping_mul(3) & 0xF_FFFC)
+                .collect();
+            if unwind.set_epilog_start_offsets(&starts).is_ok() {
+                let _ = unwind.pack_single_epilog();
+                unwind.complete_layout();
+                out.clear();
+                if unwind.encode(&mut out).is_ok() {
+                    assert_eq!(
+                        Arm64Unwind::decode(&out).as_ref(),
+                        Ok(&unwind),
+                        "arm64 moved"
+                    );
+                }
+            }
+        }
+    }
+    for word in data.as_chunks::<4>().0.iter().take(1 << 16) {
+        let word = u32::from_le_bytes(*word);
+        let Some(packed) = Arm64PackedUnwind::decode(word) else {
+            continue;
+        };
+        assert_eq!(packed.encode(), Ok(word), "{packed:?}");
+        if let Ok(xdata) = packed.to_xdata() {
+            out.clear();
+            xdata
+                .encode(&mut out)
+                .unwrap_or_else(|e| panic!("{packed:?} as {xdata:?} doesn't encode: {e}"));
+            assert_eq!(
+                Arm64Unwind::decode(&out).as_ref(),
+                Ok(&xdata),
+                "{packed:?} as .xdata"
+            );
+        }
+    }
+}
+
+/// CIL's encoder: every instruction of the bytes as a method's code
+/// encodes back to its bytes (a `switch` its targets too), elsewhere and
+/// unresolved too; built again from its operand, it is the same.
+fn cil_encode(data: &[u8], _: &Scratch) {
+    use turbonop_cil::{Cil, MachineInstruction, OperandKind};
+    use turbonop_isa::{Encode, Isa, Numeric, Unresolved};
+    let base = 0x1000;
+    let cx = Cil.context(&data[..data.len().min(64 << 10)], base);
+    let mut out = Vec::new();
+    walk(&Cil, &cx, data, base, |i, bytes, place| {
+        if i.opcode().operand() == OperandKind::Switch && cx.switch_targets(place).is_none() {
+            // A switch the scan didn't find (out of its step): its targets
+            // unknown, it doesn't encode.
+            return;
+        }
+        let m = Cil.machine_instruction(&cx, i, place, &Numeric);
+        out.clear();
+        out.resize(bytes.len().max(Cil::MAX_LENGTH), 0);
+        let e = Cil
+            .encode(&cx, &m, place, &Numeric, &mut out, |_| {})
+            .unwrap_or_else(|e| panic!("{bytes:02x?} doesn't encode back: {e}"));
+        assert_eq!(
+            &out[..e.len() as usize],
+            bytes,
+            "{m:?} encodes to other bytes"
+        );
+        let _ = Cil.encode(
+            &cx,
+            &m,
+            place.wrapping_add(0x10_0000),
+            &Numeric,
+            &mut out,
+            |_| {},
+        );
+        let _ = Cil.encode(&cx, &m, place, &Unresolved, &mut out, |_| {});
+        let c = if m.opcode().operand() == OperandKind::Switch {
+            MachineInstruction::switch(m.targets())
+        } else {
+            MachineInstruction::new(m.opcode(), m.operand())
+                .unwrap_or_else(|e| panic!("{m:?} doesn't build again: {e}"))
+        };
+        assert_eq!(c, m, "built again");
+    });
+}
+
+/// The TableGen family's encoders: every instruction that decodes (in each
+/// configuration, at every offset) encodes back to its bytes; and machine
+/// instructions built from the bytes (an opcode, then operands) don't panic
+/// the encoder, and where they encode, decode back.
+fn tablegen_encode(data: &[u8], _: &Scratch) {
+    use turbonop_isa::{Encode, Numeric};
+    let data = &data[..data.len().min(1 << 14)];
+    let at = |k: usize| 0x1000_0000u64.wrapping_add(k as u64);
+    for rv64 in [false, true] {
+        let isa = turbonop_riscv::RiscV {
+            features: turbonop_riscv::Features::standard(rv64),
+        };
+        for k in (0..data.len()).step_by(2) {
+            round_trip(&isa, &data[k..], at(k));
+        }
+    }
+    for la64 in [false, true] {
+        let isa = turbonop_loongarch::LoongArch {
+            features: turbonop_loongarch::Features::standard(la64),
+        };
+        for k in (0..data.len()).step_by(4) {
+            round_trip(&isa, &data[k..], at(k));
+        }
+    }
+    for (ppc64, big) in [(true, true), (true, false), (false, true)] {
+        let isa = turbonop_powerpc::PowerPc {
+            features: turbonop_powerpc::Features::standard(ppc64),
+            big_endian: big,
+        };
+        for k in (0..data.len()).step_by(4) {
+            round_trip(&isa, &data[k..], at(k));
+        }
+    }
+    for (flags, mips64, step) in [
+        (0x7000_0000, false, 4),
+        (0x9000_0000, false, 4),
+        (0x808B_0000, true, 4),
+        (0x7200_0000, false, 2),
+        (0x9200_0000, false, 2),
+    ] {
+        for big in [true, false] {
+            let isa = turbonop_mips::Mips {
+                features: turbonop_mips::Features::from_elf(flags, mips64),
+                big_endian: big,
+            };
+            for k in (0..data.len()).step_by(step) {
+                round_trip(&isa, &data[k..], at(k));
+            }
+        }
+    }
+    // Machine instructions from the bytes: 2 for the opcode, then 9 per
+    // operand (a kind, and 8 for its value).
+    let isa = turbonop_riscv::RiscV {
+        features: turbonop_riscv::Features::standard(true),
+    };
+    for chunk in data.chunks(2 + 9 * 4) {
+        let Some((opcode, rest)) = chunk.split_first_chunk::<2>() else {
+            continue;
+        };
+        let Some(o) = turbonop_riscv::Opcode::from_index(u16::from_le_bytes(*opcode) % 2048) else {
+            continue;
+        };
+        let ops: Vec<turbonop_riscv::MachineOperand> = rest
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .map(|c| {
+                let v = i64::from_le_bytes([c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]]);
+                match c[0] % 4 {
+                    0 => turbonop_riscv::MachineOperand::Register(turbonop_riscv::Reg::new(
+                        c[1] % 4,
+                        c[2] % 40,
+                    )),
+                    1 => turbonop_riscv::MachineOperand::Immediate(v % 4096),
+                    2 => turbonop_riscv::MachineOperand::Immediate(v),
+                    _ => {
+                        turbonop_riscv::MachineOperand::Reference(turbonop_isa::Reference::address(
+                            turbonop_isa::Referent::Image,
+                            0x1000_0000 + v % 0x1000,
+                        ))
+                    }
+                }
+            })
+            .collect();
+        let Ok(m) = turbonop_riscv::MachineInstruction::new(o, &ops) else {
+            continue;
+        };
+        let mut out = [0u8; 4];
+        if let Ok(e) = isa.encode(&(), &m, 0x1000_0000, &Numeric, &mut out, |_| {}) {
+            let back = isa.machine_instruction(&(), &e, 0x1000_0000, &Numeric);
+            assert_eq!(
+                back.canonical(),
+                m.canonical(),
+                "{m:?} decodes back as {back:?}"
+            );
+        }
+        let _ = m.with_operand(
+            usize::from(chunk[0] % 4),
+            turbonop_riscv::MachineOperand::Immediate(1),
+        );
     }
 }
 
@@ -976,6 +1553,242 @@ fn query(data: &[u8], _: &Scratch) {
 
 fn sourcemap(data: &[u8], _: &Scratch) {
     let _ = turbonop_size::sourcemap::parse(data);
+}
+
+/// Exception-handling tables decoded to values and encoded back: at every
+/// byte of the input's first 16 KB, an FH3 `FuncInfo` and records, an FH4
+/// `FuncInfo4` and each FH4 table, and an SEH scope table; in a PE image,
+/// every function's tables its `.pdata` reaches, read whole. Each that
+/// decodes encodes back to its bytes. The bytes as code ranges and as
+/// scopes' pieces: a rebuilt IP-to-state map gives each range its state,
+/// and a rebuilt scope table puts each piece in its scope.
+fn eh_encode(data: &[u8], _: &Scratch) {
+    use turbonop_pe_image::eh_tables::{
+        EhReference, EhSource as _, EhTableError, Fh3CatchHandler, Fh3FuncInfo, Fh3IpState,
+        Fh3Tables, Fh3TryBlock, Fh4CatchHandler, Fh4FuncInfo, Fh4IpState, Fh4IpToState, Fh4Segment,
+        Fh4Tables, Fh4TryBlock, Fh4UnwindEntry, PlacedScope, ScopeTable, StateRange,
+        decode_fh3_records, encode_fh3_records, ip_to_state_transitions, state_at,
+    };
+    use turbonop_pe_image::exception::RuntimeFunction;
+
+    type Decode<T> = fn(&[u8]) -> Result<(T, usize), EhTableError>;
+    type Encode<'a> = &'a dyn Fn(&mut Vec<u8>) -> Result<Vec<EhReference>, EhTableError>;
+
+    fn same(bytes: &[u8], out: &[u8], what: &str) {
+        assert_eq!(
+            Some(out),
+            bytes.get(..out.len()),
+            "{what} {bytes:02x?} encodes to other bytes"
+        );
+    }
+    /// A table decoded with `decode` encodes back with `encode`.
+    fn table<T>(
+        bytes: &[u8],
+        what: &str,
+        decode: Decode<T>,
+        encode: fn(&T, &mut Vec<u8>) -> Result<Vec<EhReference>, EhTableError>,
+    ) {
+        if let Ok((value, len)) = decode(bytes) {
+            let mut out = Vec::new();
+            encode(&value, &mut out).unwrap_or_else(|e| panic!("{what} doesn't encode: {e}"));
+            assert_eq!(out.len(), len, "{what}'s length");
+            same(bytes, &out, what);
+        }
+    }
+    let mut out = Vec::new();
+    for at in 0..data.len().min(16 << 10) {
+        let bytes = &data[at..data.len().min(at + 4096)];
+        if let Ok(info) = Fh3FuncInfo::decode(bytes) {
+            out.clear();
+            info.encode(&mut out).expect("a FuncInfo encodes");
+            same(bytes, &out, "FuncInfo");
+        }
+        if let Ok(info) = Fh4FuncInfo::decode(bytes) {
+            out.clear();
+            info.encode(&mut out);
+            assert_eq!(out.len(), info.encoded_len());
+            same(bytes, &out, "FuncInfo4");
+        }
+        if let Ok(scopes) = ScopeTable::decode(bytes) {
+            out.clear();
+            scopes.encode(&mut out).expect("a scope table encodes");
+            same(bytes, &out, "a scope table");
+        }
+        table(
+            bytes,
+            "an FH4 unwind map",
+            Fh4UnwindEntry::decode_map,
+            |v, o| Fh4UnwindEntry::encode_map(v, o),
+        );
+        table(
+            bytes,
+            "an FH4 try block map",
+            Fh4TryBlock::decode_map,
+            |v, o| Fh4TryBlock::encode_map(v, o),
+        );
+        table(
+            bytes,
+            "an FH4 handler array",
+            Fh4CatchHandler::decode_array,
+            |v, o| Fh4CatchHandler::encode_array(v, o),
+        );
+        table(
+            bytes,
+            "an FH4 IP-to-state map",
+            Fh4IpState::decode_map,
+            |v, o| Fh4IpState::encode_map(v, o).map(|()| Vec::new()),
+        );
+        table(
+            bytes,
+            "an FH4 segment map",
+            Fh4Segment::decode_map,
+            |v, o| Fh4Segment::encode_map(v, o),
+        );
+        // FH3 records, as many as the first byte's low bits say.
+        if let Some((&n, rest)) = bytes.split_first() {
+            let n = u32::from(n & 7);
+            if let Ok(blocks) = decode_fh3_records::<Fh3TryBlock>(rest, n) {
+                out.clear();
+                encode_fh3_records(&blocks, &mut out).expect("try blocks encode");
+                same(rest, &out, "try blocks");
+            }
+            if let Ok(catches) = decode_fh3_records::<Fh3CatchHandler>(rest, n) {
+                out.clear();
+                encode_fh3_records(&catches, &mut out).expect("catches encode");
+                same(rest, &out, "catches");
+            }
+        }
+    }
+
+    // An image's functions' tables, read whole through `.pdata`.
+    if let Ok(pe) = turbonop_pe_image::ImageFile::parse(data) {
+        let word = |rva: u32| {
+            pe.bytes(turbonop_core::Rva(rva))
+                .and_then(|b| b.get(..4))
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let check = |place: turbonop_core::Rva, encode: Encode<'_>| {
+            let mut out = Vec::new();
+            encode(&mut out).unwrap_or_else(|e| panic!("a table at {place:?} doesn't encode: {e}"));
+            same(pe.bytes(place).unwrap_or(&[]), &out, "a table read whole");
+        };
+        for entry in pe.runtime_functions().take(1 << 14) {
+            let RuntimeFunction::X64 { unwind, .. } = entry.function else {
+                continue;
+            };
+            let Some(info) = pe.x64_unwind_info(unwind) else {
+                continue;
+            };
+            let Some(handler_data) = info.handler_data() else {
+                continue;
+            };
+            if let Some(b) = pe.bytes(handler_data)
+                && let Ok(scopes) = ScopeTable::decode(b)
+            {
+                check(handler_data, &|o| scopes.encode(o));
+            }
+            let Some(at) = word(handler_data.get()) else {
+                continue;
+            };
+            let at = turbonop_core::Rva(at);
+            if let Ok(t) = Fh3Tables::read(&pe, at) {
+                check(at, &|o| t.func_info.value.encode(o));
+                if let Some(m) = &t.unwind_map {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+                if let Some(m) = &t.try_block_map {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+                for m in t.handler_arrays.iter().flatten() {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+                if let Some(m) = &t.ip_to_state_map {
+                    check(m.place, &|o| encode_fh3_records::<Fh3IpState>(&m.value, o));
+                }
+                if let Some(m) = &t.exception_specification_types {
+                    check(m.place, &|o| encode_fh3_records(&m.value, o));
+                }
+            }
+            if let Ok(t) = Fh4Tables::read(&pe, at) {
+                check(at, &|o| Ok(t.func_info.value.encode(o)));
+                if let Some(m) = &t.unwind_map {
+                    check(m.place, &|o| Fh4UnwindEntry::encode_map(&m.value, o));
+                }
+                if let Some(m) = &t.try_block_map {
+                    check(m.place, &|o| Fh4TryBlock::encode_map(&m.value, o));
+                }
+                for m in &t.handler_arrays {
+                    check(m.place, &|o| Fh4CatchHandler::encode_array(&m.value, o));
+                }
+                let maps = match &t.ip_to_state {
+                    Fh4IpToState::Map(m) => std::slice::from_ref(m),
+                    Fh4IpToState::Separated { segment_map, maps } => {
+                        check(segment_map.place, &|o| {
+                            Fh4Segment::encode_map(&segment_map.value, o)
+                        });
+                        &maps[..]
+                    }
+                };
+                for m in maps {
+                    check(m.place, &|o| {
+                        Fh4IpState::encode_map(&m.value, o).map(|()| Vec::new())
+                    });
+                }
+            }
+        }
+    }
+
+    // The bytes as ranges of code and their states.
+    let ranges: Vec<StateRange> = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(4096)
+        .map(|&[a, b, length, state]| {
+            let start = u32::from(u16::from_le_bytes([a, b]));
+            StateRange {
+                start,
+                end: start + u32::from(length),
+                state: i32::from(state as i8),
+            }
+        })
+        .collect();
+    if let Ok(transitions) = ip_to_state_transitions(&ranges) {
+        assert!(
+            transitions
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 && w[0].1 != w[1].1),
+            "{transitions:?}"
+        );
+        for r in ranges.iter().filter(|r| r.start < r.end) {
+            for at in [r.start, r.end - 1] {
+                assert_eq!(state_at(transitions.iter().copied(), at), r.state, "{r:?}");
+            }
+        }
+    }
+    // And as scopes' pieces: each scope's handler is found in each of its
+    // pieces, behind only the scopes before it.
+    let scopes: Vec<PlacedScope> = ranges
+        .chunks(4)
+        .take(64)
+        .enumerate()
+        .map(|(i, pieces)| PlacedScope {
+            pieces: pieces.iter().map(|r| r.start..r.end).collect(),
+            handler: u32::try_from(i).unwrap_or(0),
+            jump_target: 0,
+        })
+        .collect();
+    let table = ScopeTable::from_pieces(&scopes).expect("a scope table");
+    for scope in &scopes {
+        for piece in scope.pieces.iter().filter(|p| p.start < p.end) {
+            assert!(
+                table
+                    .scopes_at(piece.start)
+                    .any(|s| s.handler == scope.handler),
+                "{piece:?} of {scope:?} in {table:?}"
+            );
+        }
+    }
 }
 
 /// The harness's own check (`turbonop-fuzz selftest`): an input's first
@@ -1006,6 +1819,237 @@ fn selftest(data: &[u8], _: &Scratch) {
         },
         _ => {}
     }
+}
+
+/// Runs `each` on `data`, or, for an archive, on each of its first
+/// members (the model targets' seeds include testdata's libraries).
+fn members_too(data: &[u8], s: &Scratch, each: fn(&[u8], &Scratch)) {
+    if turbonop_archive::Archive::is_archive(data) {
+        if let Ok(a) = turbonop_archive::Archive::parse(data) {
+            for m in a.files().take(256) {
+                each(m.data, s);
+            }
+        }
+    } else {
+        each(data, s);
+    }
+}
+
+fn coff_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::coff_model);
+}
+fn raise(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::raise);
+}
+fn elf_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::elf_model);
+}
+fn macho_model(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::macho_model);
+}
+fn object_view(data: &[u8], s: &Scratch) {
+    members_too(data, s, models::object_view);
+}
+
+/// Each `.debug$S` of a COFF object rebuilt over its functions' code
+/// moved: with every function's code where it was, and with seeded random
+/// permutations (each address taken as in its function's code). Neither
+/// may panic, and what is rebuilt must read again.
+fn codeview_rebuild_object(data: &[u8], _: &Scratch) {
+    use turbonop_codeview::c13;
+    use turbonop_codeview::lines::subsection;
+    use turbonop_codeview::rebuild::{self, CodeMap, MovedFunction, Piece};
+    use turbonop_codeview::symbols::kind as sk;
+    let Ok(object) = turbonop_coff_object::ObjectFile::parse(data) else {
+        return;
+    };
+    let secrel_kind = turbonop_coff::relocation::Types::of(object.machine())
+        .map(turbonop_coff::relocation::Types::secrel);
+    // Inlinees' files: clang lists them once, in the object's first
+    // `.debug$S`.
+    let mut inlinee_files: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    for section in object.sections().iter().take(64) {
+        let at = section.pointer_to_raw_data.get() as usize;
+        let size = section.size_of_raw_data.get() as usize;
+        if object.section_name(section) != b".debug$S" {
+            continue;
+        }
+        let Some(Ok(subsections)) = data
+            .get(at..at.saturating_add(size))
+            .map(c13::section_subsections)
+        else {
+            continue;
+        };
+        for s in subsections {
+            if s.kind == subsection::DEBUG_S_INLINEELINES
+                && let Ok(l) = c13::InlineeLines::parse(s.data)
+            {
+                for e in l.entries {
+                    inlinee_files.entry(e.inlinee).or_insert(e.file);
+                }
+            }
+        }
+    }
+    // (A xorshift generator, from the input.)
+    let mut state = data.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3)
+    }) | 1;
+    let mut below = |n: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        if n == 0 {
+            0
+        } else {
+            u32::try_from(state % u64::from(n)).unwrap_or(0)
+        }
+    };
+    for section in object.sections().iter().take(64) {
+        if object.section_name(section) != b".debug$S" {
+            continue;
+        }
+        let at = section.pointer_to_raw_data.get() as usize;
+        let size = section.size_of_raw_data.get() as usize;
+        let Some(bytes) = data.get(at..at.saturating_add(size)) else {
+            continue;
+        };
+        let Ok(subsections) = c13::section_subsections(bytes) else {
+            continue;
+        };
+        // SECREL relocations: the symbol each field is against.
+        let secrel: std::collections::HashMap<u32, u32> = object
+            .relocations(section)
+            .iter()
+            .filter(|r| secrel_kind == Some(r.kind.get()))
+            .map(|r| (r.virtual_address.get(), r.symbol_table_index.get()))
+            .collect();
+        // The procedures (their offsets, lengths, ends, and symbols), and
+        // the line tables (their offsets, code sizes, and symbols), in
+        // order.
+        let mut procedures: Vec<(u32, u32, u32, Option<u32>)> = Vec::new();
+        let mut lines: Vec<(u32, u32, Option<u32>)> = Vec::new();
+        let mut pos = 4u32;
+        for s in &subsections {
+            let data_at = pos.saturating_add(8);
+            match s.kind {
+                subsection::DEBUG_S_SYMBOLS => {
+                    if let Ok(records) = c13::symbol_records(s.data) {
+                        for (i, r) in records.iter().enumerate() {
+                            let procedure = matches!(
+                                r.kind,
+                                sk::S_GPROC32 | sk::S_LPROC32 | sk::S_GPROC32_ID | sk::S_LPROC32_ID
+                            );
+                            if procedure
+                                && let Some(end) = rebuild::function_end(&records, i)
+                                && let Some(last) = records.get(end - 1)
+                                && let Some(len) = turbonop_core::u32_le_at(r.data, 12)
+                            {
+                                let at = data_at.saturating_add(r.offset);
+                                let end = data_at
+                                    .saturating_add(last.offset)
+                                    .saturating_add(4)
+                                    .saturating_add(
+                                        u32::try_from(last.data.len()).unwrap_or(u32::MAX),
+                                    );
+                                procedures.push((
+                                    at,
+                                    len,
+                                    end,
+                                    secrel.get(&at.saturating_add(32)).copied(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                subsection::DEBUG_S_LINES => {
+                    if let Ok(l) = c13::Lines::parse(s.data) {
+                        lines.push((pos, l.code_size, secrel.get(&data_at).copied()));
+                    }
+                }
+                _ => {}
+            }
+            let len = u32::try_from(s.data.len()).unwrap_or(u32::MAX);
+            pos = data_at
+                .saturating_add(len)
+                .saturating_add(len.wrapping_neg() & 3);
+        }
+        procedures.truncate(64);
+        // Each procedure takes the line table of its symbol, else the next
+        // of its length.
+        let mut taken = vec![false; lines.len()];
+        let lines_of: Vec<Option<u32>> = procedures
+            .iter()
+            .map(|&(_, len, _, symbol)| {
+                let k = (0..lines.len())
+                    .find(|&k| !taken[k] && symbol.is_some() && lines[k].2 == symbol)
+                    .or_else(|| (0..lines.len()).find(|&k| !taken[k] && lines[k].1 == len))?;
+                taken[k] = true;
+                Some(lines[k].0)
+            })
+            .collect();
+        for round in 0..3 {
+            let maps: Vec<CodeMap> = procedures
+                .iter()
+                .map(|&(_, len, _, _)| {
+                    if round == 0 || len == 0 || len > 1 << 20 {
+                        return CodeMap::identity(len);
+                    }
+                    let mut cuts: Vec<u32> = (0..below(6)).map(|_| below(len)).collect();
+                    cuts.extend([0, len]);
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                    let mut order: Vec<(u32, u32)> =
+                        cuts.windows(2).map(|w| (w[0], w[1])).collect();
+                    for i in (2..order.len()).rev() {
+                        let j = 1 + below(u32::try_from(i).unwrap_or(u32::MAX)) as usize;
+                        order.swap(i, j);
+                    }
+                    let mut new = 0u32;
+                    let mut pieces = Vec::new();
+                    for (s, e) in order {
+                        pieces.push(Piece {
+                            old_start: s,
+                            new_start: new,
+                            len: e - s,
+                        });
+                        new += e - s + below(3);
+                    }
+                    CodeMap::new(len, new, pieces).unwrap_or_else(|_| CodeMap::identity(len))
+                })
+                .collect();
+            let functions: Vec<MovedFunction<'_>> = procedures
+                .iter()
+                .zip(&lines_of)
+                .zip(&maps)
+                .map(|((&(procedure, ..), &lines), map)| MovedFunction {
+                    procedure,
+                    lines,
+                    map,
+                })
+                .collect();
+            // An address is in its function's code if it is relocated against
+            // the function's symbol.
+            let in_code = |at: u32| {
+                procedures
+                    .iter()
+                    .find(|p| (p.0..p.2).contains(&at))
+                    .is_some_and(|p| p.3.is_some() && secrel.get(&at).copied() == p.3)
+            };
+            let result = rebuild::rebuild_debug_s(bytes, &functions, in_code, |inlinee| {
+                inlinee_files.get(&inlinee).copied()
+            });
+            if let Ok(rebuilt) = result {
+                assert!(
+                    c13::section_subsections(&rebuilt.bytes).is_ok(),
+                    "a rebuilt .debug$S that doesn't read"
+                );
+            }
+        }
+    }
+}
+
+fn codeview_rebuild(data: &[u8], s: &Scratch) {
+    members_too(data, s, codeview_rebuild_object);
 }
 
 /// The harness's self-test target (not in [`TARGETS`]).
@@ -1164,7 +2208,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "x86",
-        about: "the x86 decoder and formatter, in 16-, 32-, and 64-bit modes",
+        about: "the x86 decoder, formatter, and encoder, in 16-, 32-, and 64-bit modes",
         seeds: is_code,
         run: x86,
     },
@@ -1173,6 +2217,30 @@ pub const TARGETS: &[Target] = &[
         about: "the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS decoders and formatters, and their code's flow",
         seeds: is_code,
         run: tablegen,
+    },
+    Target {
+        name: "tablegen-encode",
+        about: "the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: exact round trips, and machine instructions from bytes",
+        seeds: is_code,
+        run: tablegen_encode,
+    },
+    Target {
+        name: "wasm-encode",
+        about: "the WebAssembly encoder: exact round trips, canonical encodings, encoding choices",
+        seeds: is_code,
+        run: wasm_encode,
+    },
+    Target {
+        name: "cil-encode",
+        about: "the CIL encoder: exact round trips (switch tables too), machine instructions built again",
+        seeds: is_code,
+        run: cil_encode,
+    },
+    Target {
+        name: "unwind-encode",
+        about: "x64 and ARM64 unwind information (and packed data): decoded and encoded back the same, edited and encoded",
+        seeds: is_pe_or_coff,
+        run: unwind_encode,
     },
     Target {
         name: "arm64",
@@ -1185,6 +2253,18 @@ pub const TARGETS: &[Target] = &[
         about: "the AArch32 (A32 and T32) decoder and formatter",
         seeds: is_code,
         run: arm32,
+    },
+    Target {
+        name: "arm32-encode",
+        about: "the AArch32 (A32 and T32) encoders: exact and canonical round trips; machine instructions moved, unresolved, and edited",
+        seeds: is_code,
+        run: arm32_encode,
+    },
+    Target {
+        name: "eh-encode",
+        about: "C++ EH (FH3, FH4) and SEH tables: decoded and encoded back the same; IP-to-state maps and scope tables rebuilt from ranges",
+        seeds: |p, d| is_pe(p, d) || is_coff_object(p, d),
+        run: eh_encode,
     },
     Target {
         name: "query",
@@ -1203,6 +2283,78 @@ pub const TARGETS: &[Target] = &[
         about: "DER from signatures: certificates, CMS SignedData (checked), code requirements",
         seeds: is_der,
         run: der,
+    },
+    Target {
+        name: "coff-model",
+        about: "the COFF object model and import objects: read, written back the same, laid out afresh, converted",
+        seeds: is_coff_or_archive,
+        run: coff_model,
+    },
+    Target {
+        name: "pe-model",
+        about: "the editable PE image: written back the same, laid out afresh, read back, laid out again the same",
+        seeds: is_pe,
+        run: models::pe_model,
+    },
+    Target {
+        name: "image-raise",
+        about: "x64 images raised into turbonop-raise's module from a FIXUP stream of their base relocations, and lowered",
+        seeds: is_pe,
+        run: models::image_raise,
+    },
+    Target {
+        name: "image-infer",
+        about: "x64 and ARM64 images raised without a FIXUP stream or a PDB (tier C: references inferred, data pinned), and lowered",
+        seeds: is_pe,
+        run: models::image_infer,
+    },
+    Target {
+        name: "raise",
+        about: "COFF objects raised into turbonop-raise's module, and lowered back the same",
+        seeds: is_coff_or_archive,
+        run: raise,
+    },
+    Target {
+        name: "codeview-rebuild",
+        about: "CodeView rebuilt over moved code: each .debug$S, its functions' code in place and permuted",
+        seeds: is_coff_or_archive,
+        run: codeview_rebuild,
+    },
+    Target {
+        name: "elf-model",
+        about: "the ELF object model: read, written back the same (as parts too), relocations encoded again, laid out afresh",
+        seeds: is_elf_or_archive,
+        run: elf_model,
+    },
+    Target {
+        name: "macho-model",
+        about: "the Mach-O object model: read, written back the same, laid out afresh, given LLVM's addresses",
+        seeds: is_macho_or_archive,
+        run: macho_model,
+    },
+    Target {
+        name: "object-view",
+        about: "the common object view, in place and of each model (which must agree), and AnyModel",
+        seeds: is_object,
+        run: object_view,
+    },
+    Target {
+        name: "images",
+        about: "PE, ELF, and Mach-O images and WebAssembly modules, by their own readers: every table",
+        seeds: is_image,
+        run: models::images,
+    },
+    Target {
+        name: "archive-write",
+        about: "the archive writers: archives read and written again, and built (every dialect) and read back",
+        seeds: is_archive_or_text,
+        run: models::archive_write,
+    },
+    Target {
+        name: "moduledef",
+        about: ".def files (lib.exe's and llvm-lib's grammars), their import libraries read back, export files",
+        seeds: is_def,
+        run: models::moduledef,
     },
     Target {
         name: "xz",

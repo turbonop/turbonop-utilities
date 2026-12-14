@@ -1,0 +1,84 @@
+header class=Elf64 endian=Little type=1 machine=EM_X86_64 version=1 entry=0x0 flags=0x0 shstrndx=28
+section 0 "" name@0 type=SHT_NULL flags=0x0 addr=0x0 link=0 info=0 align=0 entsize=0
+  nobits 0
+section 1 ".group" name@300 type=SHT_GROUP flags=0x0 addr=0x0 link=26 info=4 align=4 entsize=4
+  group flags=0x1 signature="_ZN7Derived1fEv" members=11,12
+section 2 ".group" name@300 type=SHT_GROUP flags=0x0 addr=0x0 link=26 info=3 align=4 entsize=4
+  group flags=0x1 signature="_ZN7DerivedD5Ev" members=13,14,15
+section 3 ".group" name@300 type=SHT_GROUP flags=0x0 addr=0x0 link=26 info=5 align=4 entsize=4
+  group flags=0x1 signature="_ZN3BoxIlE5countE" members=17
+section 4 ".group" name@300 type=SHT_GROUP flags=0x0 addr=0x0 link=26 info=15 align=4 entsize=4
+  group flags=0x1 signature="_ZTV7Derived" members=18,19
+section 5 ".group" name@300 type=SHT_GROUP flags=0x0 addr=0x0 link=26 info=11 align=4 entsize=4
+  group flags=0x1 signature="_ZGVZ7countervE1c" members=22
+section 6 ".group" name@300 type=SHT_GROUP flags=0x0 addr=0x0 link=26 info=12 align=4 entsize=4
+  group flags=0x1 signature="_ZZ7countervE1c" members=23
+section 7 ".text" name@32 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 112 crc32=c55afbc6
+section 8 ".rela.text" name@27 type=SHT_RELA flags=0x40 addr=0x0 link=26 info=7 align=8 entsize=24
+  relocation offset=0x13 type=R_X86_64_PC32 (2) symbol=11 addend=-4
+  relocation offset=0x1d type=R_X86_64_PC32 (2) symbol=12 addend=-4
+  relocation offset=0x33 type=R_X86_64_PC32 (2) symbol=11 addend=-4
+  relocation offset=0x3c type=R_X86_64_PLT32 (4) symbol=13 addend=-4
+  relocation offset=0x4b type=R_X86_64_PC32 (2) symbol=11 addend=-4
+  relocation offset=0x51 type=R_X86_64_PC32 (2) symbol=12 addend=-8
+  relocation offset=0x5a type=R_X86_64_PLT32 (4) symbol=14 addend=-4
+  relocation offset=0x64 type=R_X86_64_PC32 (2) symbol=12 addend=-4
+section 9 ".data" name@38 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 10 ".bss" name@44 type=SHT_NOBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  nobits 0
+section 11 ".text._ZN7Derived1fEv" name@54 type=SHT_PROGBITS flags=0x206 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 14 crc32=9d76f5aa
+section 12 ".rela.text._ZN7Derived1fEv" name@49 type=SHT_RELA flags=0x240 addr=0x0 link=26 info=11 align=8 entsize=24
+  relocation offset=0x6 type=R_X86_64_PC32 (2) symbol=5 addend=-4
+section 13 ".text._ZN7DerivedD2Ev" name@76 type=SHT_PROGBITS flags=0x206 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 5 crc32=6b53d981
+section 14 ".text._ZN7DerivedD0Ev" name@103 type=SHT_PROGBITS flags=0x206 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 14 crc32=63d068b8
+section 15 ".rela.text._ZN7DerivedD0Ev" name@98 type=SHT_RELA flags=0x240 addr=0x0 link=26 info=14 align=8 entsize=24
+  relocation offset=0xa type=R_X86_64_PLT32 (4) symbol=9 addend=-4
+section 16 ".text.startup" name@125 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 1 crc32=d06f7c87
+section 17 ".data._ZN3BoxIlE5countE" name@139 type=SHT_PROGBITS flags=0x203 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 4 crc32=99f8b879
+section 18 ".data.rel.ro.local._ZTV7Derived" name@168 type=SHT_PROGBITS flags=0x203 addr=0x0 link=0 info=0 align=8 entsize=0
+  bytes 40 crc32=e9ec3db1
+section 19 ".rela.data.rel.ro.local._ZTV7Derived" name@163 type=SHT_RELA flags=0x240 addr=0x0 link=26 info=18 align=8 entsize=24
+  relocation offset=0x10 type=R_X86_64_64 (1) symbol=7 addend=0
+  relocation offset=0x18 type=R_X86_64_64 (1) symbol=8 addend=0
+  relocation offset=0x20 type=R_X86_64_64 (1) symbol=4 addend=0
+section 20 ".data.rel.local" name@205 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=8 entsize=0
+  bytes 8 crc32=6522df69
+section 21 ".rela.data.rel.local" name@200 type=SHT_RELA flags=0x40 addr=0x0 link=26 info=20 align=8 entsize=24
+  relocation offset=0x0 type=R_X86_64_64 (1) symbol=15 addend=16
+section 22 ".bss._ZGVZ7countervE1c" name@221 type=SHT_NOBITS flags=0x203 addr=0x0 link=0 info=0 align=8 entsize=0
+  nobits 8
+section 23 ".bss._ZZ7countervE1c" name@244 type=SHT_NOBITS flags=0x203 addr=0x0 link=0 info=0 align=4 entsize=0
+  nobits 4
+section 24 ".note.GNU-stack" name@265 type=SHT_PROGBITS flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 25 ".note.gnu.property" name@281 type=SHT_NOTE flags=0x2 addr=0x0 link=0 info=0 align=8 entsize=0
+  bytes 32 crc32=f12f79c8
+section 26 ".symtab" name@1 type=SHT_SYMTAB flags=0x0 addr=0x0 link=27 info=4 align=8 entsize=24
+  symbol 0 "" name@0 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 1 "comdat.cpp" name@1 value=0x0 size=0 bind=LOCAL type=FILE visibility=DEFAULT other=0x0 shndx=65521
+  symbol 2 "_GLOBAL__sub_I__Z3useP4Base" name@12 value=0x0 size=1 bind=LOCAL type=FUNC visibility=DEFAULT other=0x0 shndx=16
+  symbol 3 "_ZN7DerivedD5Ev" name@40 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=2
+  symbol 4 "_ZN7Derived1fEv" name@56 value=0x0 size=14 bind=WEAK type=FUNC visibility=DEFAULT other=0x0 shndx=11
+  symbol 5 "_ZN3BoxIlE5countE" name@72 value=0x0 size=4 bind=10 type=OBJECT visibility=DEFAULT other=0x0 shndx=17
+  symbol 6 "_ZN7DerivedD2Ev" name@90 value=0x0 size=5 bind=WEAK type=FUNC visibility=DEFAULT other=0x0 shndx=13
+  symbol 7 "_ZN7DerivedD1Ev" name@106 value=0x0 size=5 bind=WEAK type=FUNC visibility=DEFAULT other=0x0 shndx=13
+  symbol 8 "_ZN7DerivedD0Ev" name@122 value=0x0 size=14 bind=WEAK type=FUNC visibility=DEFAULT other=0x0 shndx=14
+  symbol 9 "_ZdlPvm" name@138 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 10 "_Z3useP4Base" name@27 value=0x0 size=112 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=7
+  symbol 11 "_ZGVZ7countervE1c" name@146 value=0x0 size=8 bind=10 type=OBJECT visibility=DEFAULT other=0x0 shndx=22
+  symbol 12 "_ZZ7countervE1c" name@164 value=0x0 size=4 bind=10 type=OBJECT visibility=DEFAULT other=0x0 shndx=23
+  symbol 13 "__cxa_guard_acquire" name@180 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 14 "__cxa_guard_release" name@200 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 15 "_ZTV7Derived" name@220 value=0x0 size=40 bind=WEAK type=OBJECT visibility=DEFAULT other=0x0 shndx=18
+  symbol 16 "instance" name@233 value=0x0 size=8 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=20
+section 27 ".strtab" name@9 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 242 crc32=ed481ff8
+section 28 ".shstrtab" name@17 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 307 crc32=e72fc0f0

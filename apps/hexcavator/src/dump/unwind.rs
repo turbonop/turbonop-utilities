@@ -3,8 +3,8 @@
 use std::io::{self, Write};
 
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::exception::{PdataEntry, RuntimeFunction, X64UnwindCode, unwind_flags};
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::exception::{PdataEntry, RuntimeFunction, X64UnwindCode, unwind_flags};
 
 use crate::symbols::SymbolMap;
 
@@ -15,7 +15,7 @@ const X64_REGISTERS: [&str; 16] = [
 
 pub fn pdata(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
     table(out, file, false, symbols)
@@ -23,15 +23,15 @@ pub fn pdata(
 
 pub fn unwind_info(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
     table(out, file, true, symbols)
 }
 
 /// The symbol at `rva`, as dumpbin shows it: decorated, then undecorated.
-fn symbol_text(file: &PeFile<'_>, symbols: Option<&SymbolMap>, rva: u32) -> Option<String> {
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
+fn symbol_text(file: &ImageFile<'_>, symbols: Option<&SymbolMap>, rva: u32) -> Option<String> {
+    let base = file.optional_header().image_base().get();
     // (dumpbin names functions only with public symbols.)
     let name = symbols?.public_at(base.wrapping_add(u64::from(rva)))?;
     Some(match super::undecorate(name) {
@@ -42,7 +42,7 @@ fn symbol_text(file: &PeFile<'_>, symbols: Option<&SymbolMap>, rva: u32) -> Opti
 
 fn table(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     unwind: bool,
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
@@ -57,7 +57,7 @@ fn table(
             .iter()
             .any(|e| matches!(e.function, RuntimeFunction::Arm { .. }));
     let pdata_rva = file
-        .data_directory(turbonop_pe::consts::directory::EXCEPTION)
+        .data_directory(turbonop_pe_image::directory::EXCEPTION)
         .map_or(0, |d| d.virtual_address.get());
     if hybrid {
         writeln!(out, "\nFunction Table")?;
@@ -66,8 +66,8 @@ fn table(
     }
     // (32-bit ARM's table names functions by address, and dumpbin shows
     // no unwind codes for them.)
-    let armnt = file.machine() == turbonop_pe::consts::machine::ARMNT;
-    let base = file.optional_header().map_or(0, |h| h.image_base().get());
+    let armnt = file.machine() == turbonop_coff::Machine::ARMNT;
+    let base = file.optional_header().image_base().get();
     let mut current: Option<bool> = None;
     for entry in &entries {
         let x64 = matches!(entry.function, RuntimeFunction::X64 { .. });
@@ -164,7 +164,7 @@ fn table(
 
 fn x64_unwind(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     rva: Rva,
     symbols: Option<&SymbolMap>,
 ) -> io::Result<()> {
@@ -238,7 +238,7 @@ fn x64_unwind(
     }
     if let Some(handler) = info.handler() {
         // With symbols, dumpbin names the handler and decodes its data.
-        let base = file.optional_header().map_or(0, |h| h.image_base().get());
+        let base = file.optional_header().image_base().get();
         let name = symbols.and_then(|s| s.at(base.wrapping_add(u64::from(handler.get()))));
         match name {
             Some(name) => {
@@ -263,8 +263,12 @@ fn x64_unwind(
 }
 
 /// An object's `.pdata` section: raw entries, before relocation.
-pub fn object_pdata(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io::Result<()> {
-    use turbonop_pe::consts::machine;
+pub fn object_pdata(
+    out: &mut dyn Write,
+    file: &turbonop_coff_object::ObjectFile<'_>,
+    index: usize,
+) -> io::Result<()> {
+    use turbonop_coff::Machine;
     let section = &file.sections()[index];
     if !file.section_name(section).starts_with(b".pdata") {
         return Ok(());
@@ -276,7 +280,7 @@ pub fn object_pdata(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io:
     };
     let word = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
     match file.machine() {
-        machine::AMD64 => {
+        Machine::AMD64 => {
             let n = data.len() / 12;
             writeln!(out, "\nFunction Table #{} ({n})", index + 1)?;
             writeln!(out, "\n           Begin     End       Info\n")?;
@@ -291,7 +295,7 @@ pub fn object_pdata(out: &mut dyn Write, file: &PeFile<'_>, index: usize) -> io:
                 )?;
             }
         }
-        machine::ARM64 | machine::ARM64EC | machine::ARMNT => {
+        Machine::ARM64 | Machine::ARM64EC | Machine::ARMNT => {
             let n = data.len() / 8;
             writeln!(out, "\nFunction Table #{} ({n})", index + 1)?;
             writeln!(out, "\n           Begin    Packed Fragment\n")?;

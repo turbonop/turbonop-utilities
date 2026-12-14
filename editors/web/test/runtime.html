@@ -82,8 +82,11 @@
       }
     });
     p.stderr.on("data", (t) => (err += t, log("stderr: " + t)));
-    p.on("error", (e) => log("error: " + e));
-    p.on("exit", (c) => report({ exited: c, err }));
+    // (Its start's error, if it didn't start: in the report too, as CI
+    // shows only the report.)
+    let startError = null;
+    p.on("error", (e) => (startError = String(e && e.stack ? e.stack : e), log("error: " + e)));
+    p.on("exit", (c) => report({ exited: c, err, startError }));
     let id = 0;
     const ask = (args) =>
       new Promise((resolve) => {

@@ -1,0 +1,227 @@
+name: turbonop-lib release
+
+# turbonop-lib (apps/turbonop-lib) for Windows, x64 and ARM64, signed with Azure
+# Artifact Signing, each as a zip of turbonop-lib.exe, its license and
+# notices, and the guide (docs/turbonop-lib-guide.md), named by its target
+# triple (turbonop-lib-0.0.1-x86_64-pc-windows-msvc.zip, ...), with its
+# symbols beside it and SHA256SUMS, at
+# releases/download/turbonop-lib-v<version>/<name>. (Not releases/latest:
+# the repository's latest release may be another tool's.) The same model
+# as hexcavator-release.yml, without its other platforms, extension, web
+# version, and winget.
+#
+# - A tag turbonop-lib-v<version> (the version in apps/turbonop-lib/Cargo.toml)
+#   builds, tests, signs, and packages, then publishes the GitHub
+#   release. Signing waits for the release environment's approval.
+# - Run by hand (Actions > turbonop-lib release > Run workflow, or `gh
+#   workflow run turbonop-lib-release.yml --ref main`), it builds, tests, and
+#   packages, unsigned, as workflow artifacts only: a dry run. (Nothing
+#   else makes one: a dry run is any run that isn't a tag's.)
+
+on:
+  push:
+    tags: ["turbonop-lib-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turbonop-lib-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # A tag must name the version being built.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: v
+        shell: bash
+        run: |
+          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/turbonop-lib/Cargo.toml | head -n 1)
+          echo "turbonop-lib $cargo"
+          if [[ "$GITHUB_REF" == refs/tags/turbonop-lib-v* ]]; then
+            tag=${GITHUB_REF_NAME#turbonop-lib-v}
+            if [[ "$tag" != "$cargo" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME, but apps/turbonop-lib/Cargo.toml says $cargo"
+              exit 1
+            fi
+          fi
+          echo "version=$cargo" >> "$GITHUB_OUTPUT"
+
+  # Each built natively, its tests run there first (for the release's
+  # own target and profile), and its defaults checked against the
+  # runner's own lib.exe: with no options, lib.exe's archive, byte for
+  # byte (tools/turbonop-lib/defaults/archives.py; required on x64).
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, name: win32-x64, os: windows-latest, require: "--require lib" }
+          - { target: aarch64-pc-windows-msvc, name: win32-arm64, os: windows-11-arm, require: "" }
+    runs-on: ${{ matrix.os }}
+    env:
+      # The C runtime linked in, so that turbonop-lib needs no Visual C++
+      # redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo test --release --locked -p turbonop-lib --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p turbonop-lib --target ${{ matrix.target }}
+      - run: python tools/turbonop-lib/defaults/archives.py check --turbonop-lib target/${{ matrix.target }}/release/turbonop-lib.exe ${{ matrix.require }}
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir -p out/bin out/symbols
+          built=target/${{ matrix.target }}/release
+          cp "$built/turbonop-lib.exe" out/bin/
+          cp "$built/turbonop-lib.pdb" out/symbols/
+          # (It runs, and says what it is.)
+          out/bin/turbonop-lib.exe lib /?
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turbonop-lib-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
+  # Both programs, signed on x64 (the signing action doesn't run on ARM64
+  # runners; it signs ARM64 programs all the same), as hexcavator's are:
+  # see hexcavator-release.yml for the variables.
+  sign-windows:
+    if: startsWith(github.ref, 'refs/tags/turbonop-lib-v')
+    needs: build
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turbonop-lib-win32-x64
+          path: x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turbonop-lib-win32-arm64
+          path: arm64
+      - uses: ./.github/actions/sign-windows
+        with:
+          files: |
+            ${{ github.workspace }}\x64\bin\turbonop-lib.exe
+            ${{ github.workspace }}\arm64\bin\turbonop-lib.exe
+          description: turbonop-lib
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      # Both signatures checked, by hexcavator (which fails unless both
+      # verify).
+      - run: cargo run --release --locked -p hexcavator -- signature x64\bin\turbonop-lib.exe arm64\bin\turbonop-lib.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turbonop-lib-win32-x64
+          path: x64/
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turbonop-lib-win32-arm64
+          path: arm64/
+          overwrite: true
+
+  # The zips, the symbols, and their checksums: on a dry run, the
+  # workflow's artifact turbonop-lib-dist; on a tag, the release's assets.
+  package:
+    needs: [version, build, sign-windows]
+    # (After signing on a tag; on a dry run, signing is skipped.)
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turbonop-lib-win32-x64
+          path: built/x86_64-pc-windows-msvc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turbonop-lib-win32-arm64
+          path: built/aarch64-pc-windows-msvc
+      - name: Zips
+        run: |
+          mkdir -p dist
+          for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            base="turbonop-lib-$VERSION-$target"
+            mkdir -p "$base" "$base-symbols"
+            cp "built/$target/bin/turbonop-lib.exe" "$base/"
+            cp LICENSE NOTICE apps/turbonop-lib/THIRD_PARTY_NOTICES.txt docs/turbonop-lib-guide.md "$base/"
+            cp "built/$target/symbols/turbonop-lib.pdb" "$base-symbols/"
+            # (-X: no extra file attributes; the same zip from the same files.)
+            zip -qrX "dist/$base.zip" "$base"
+            zip -qrX "dist/$base-symbols.zip" "$base-symbols"
+          done
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: turbonop-lib-dist
+          path: dist/
+          if-no-files-found: error
+
+  # The release, published, with the zips, their checksums, and (once
+  # the repository is public) build provenance attestations.
+  release:
+    if: ${{ !cancelled() && needs.package.result == 'success' && startsWith(github.ref, 'refs/tags/turbonop-lib-v') }}
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      # (To read the pull requests the notes are drafted from.)
+      pull-requests: read
+    steps:
+      # The notes: what turbonop-lib is (its formats' status, from the
+      # guide), then the pull requests merged since the last release that
+      # change turbonop-lib (tools/release-notes.py); edited on the release
+      # afterwards, if need be.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 tools/release-notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: turbonop-lib-dist
+          path: dist
+      - run: cd dist && sha256sum -c SHA256SUMS
+      # (Attestations need a public repository, or GitHub Enterprise Cloud.)
+      - if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "turbonop-lib ${GITHUB_REF_NAME#turbonop-lib-v}" --notes-file "$RUNNER_TEMP/notes.md"

@@ -11,7 +11,7 @@ use core::fmt::Write as _;
 use turbonop_tablegen::Print;
 
 use crate::tables;
-use crate::{Csr, F, Features, Instruction, Operand, Reg, V, X};
+use crate::{Csr, EncodedInstruction, F, Features, Operand, Reg, V, X};
 
 const X_NAMES: [&str; 32] = [
     "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
@@ -76,9 +76,16 @@ pub fn reg_name(r: Reg) -> String {
 /// The instruction as LLVM's disassembler writes it, at `address`
 /// (branch targets are addresses), with `features` on (which names CSRs,
 /// and which aliases and full forms apply).
-pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
-    let full = crate::uncompress(i, features);
-    let mi = full.as_ref().unwrap_or(i);
+pub fn format(i: &EncodedInstruction, address: u64, features: &Features) -> String {
+    let mut d = crate::blank();
+    i.decoded_into(&mut d);
+    // (A compressed instruction as its full form.)
+    let full = if i.size() == 2 {
+        turbonop_tablegen::uncompress(&d, &features.0)
+    } else {
+        None
+    };
+    let mi = full.as_ref().unwrap_or(&d);
     let mut out = String::new();
     turbonop_tablegen::write(&mut out, mi, &features.0, |out, op, print, _| {
         print_operand(out, mi, op, print, address, features);
@@ -88,7 +95,7 @@ pub fn format(i: &Instruction, address: u64, features: &Features) -> String {
 
 fn print_operand(
     out: &mut String,
-    i: &Instruction,
+    i: &turbonop_tablegen::Instruction,
     op: usize,
     print: Print,
     address: u64,
@@ -105,7 +112,7 @@ fn print_operand(
         },
         Print::Branch => {
             let mut target = address.wrapping_add_signed(imm);
-            if !features.rv64() {
+            if !features.is_64_bit() {
                 target &= 0xFFFF_FFFF;
             }
             let _ = write!(out, "{target:#x}");
@@ -149,7 +156,7 @@ fn print_operand(
         Print::RegList => reg_list(out, imm),
         Print::StackAdj | Print::NegStackAdj => {
             let rlist = i.operands().first().and_then(|o| o.imm()).unwrap_or(4);
-            let mut adj = imm + stack_adj_base(rlist, features.rv64());
+            let mut adj = imm + stack_adj_base(rlist, features.is_64_bit());
             if print == Print::NegStackAdj {
                 adj = -adj;
             }
@@ -216,8 +223,10 @@ pub fn csr_name(number: i64, features: &Features) -> Option<&'static str> {
     let first = tables::CSRS.partition_point(|c| c.encoding < n);
     let range = tables::CSRS[first..].iter().take_while(|c| c.encoding == n);
     let ok = |c: &Csr| {
-        !(c.rv32_only && features.rv64())
-            && c.features.iter().all(|&f| features.has(usize::from(f)))
+        !(c.rv32_only && features.is_64_bit())
+            && c.features
+                .iter()
+                .all(|&f| features.has_index(usize::from(f)))
     };
     let specific = range.clone().any(|c| !c.features.is_empty() && ok(c));
     range

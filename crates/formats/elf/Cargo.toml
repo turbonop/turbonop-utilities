@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-elf"
-description = "ELF files (executables, shared objects, relocatable objects; 32- and 64-bit, either byte order): headers, segments, sections, symbols, notes"
+description = "ELF's definitions (machines, file kinds, section and segment types, symbol bindings and types, dynamic tags, flags, relocation types), its on-disk structures, and zero-copy reading of what every kind of ELF file shares: header, sections, symbols, notes, relocations, groups"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

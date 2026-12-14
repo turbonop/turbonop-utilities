@@ -6,7 +6,7 @@ use turbonop_global_alloc as _;
 use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_size::sources::{self, Inputs, Source};
 use turbonop_size::{pe, rollup, symbols};
 
@@ -15,7 +15,7 @@ fn main() {
     let t = Instant::now();
     let image_map = turbonop_mmap::Mmap::open(&args[1]).unwrap();
     let pdb_map = turbonop_mmap::Mmap::open(&args[2]).unwrap();
-    let image = Image::parse(&image_map).unwrap();
+    let image = AnyImage::parse(&image_map).unwrap();
     let debug = DebugInfo::parse(&pdb_map).unwrap();
     println!("open+parse   {:>8.3}s", t.elapsed().as_secs_f64());
     let t = Instant::now();

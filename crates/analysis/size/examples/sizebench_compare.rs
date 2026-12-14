@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_size::{pe, report};
 
 fn main() {
@@ -23,7 +23,7 @@ fn main() {
     let start = Instant::now();
     let image_map = turbonop_mmap::Mmap::open(std::path::Path::new(&args[0])).expect("image");
     let pdb_map = turbonop_mmap::Mmap::open(std::path::Path::new(&args[1])).expect("pdb");
-    let image = Image::parse(&image_map).expect("parse image");
+    let image = AnyImage::parse(&image_map).expect("parse image");
     let debug = DebugInfo::parse(&pdb_map).expect("parse pdb");
     if let Err(e) = pe::check(&image, &debug) {
         eprintln!("cannot analyze: {e}");

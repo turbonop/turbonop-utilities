@@ -1,0 +1,104 @@
+header magic=0xfeedfacf endian=Little cpu=Arm64 (0x100000c) subtype=0x0 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=2 type=Regular flags=0x80000400 reserved=0,0,0 bytes 312 crc32=ef5cc09e
+    relocation address=0x118 symbol=23 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x114 symbol=10 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x110 symbol=10 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x108 symbol=9 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x104 symbol=9 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x100 symbol=2 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xfc symbol=2 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xf0 symbol=20 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xec symbol=20 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xe8 section=20 pcrel=0 length=2 type=ARM64_RELOC_ADDEND (10)
+    relocation address=0xe8 symbol=18 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xe4 section=20 pcrel=0 length=2 type=ARM64_RELOC_ADDEND (10)
+    relocation address=0xe4 symbol=18 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xdc symbol=8 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xd8 symbol=8 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xd0 symbol=7 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xcc symbol=7 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xc4 symbol=2 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xbc symbol=2 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xb8 symbol=2 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xb0 symbol=6 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xac symbol=6 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xa4 symbol=5 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xa0 symbol=5 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x98 symbol=19 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x90 symbol=19 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x8c symbol=19 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x74 symbol=4 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x70 symbol=4 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x64 symbol=3 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x60 symbol=3 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x58 symbol=2 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x54 symbol=2 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x38 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x30 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x2c symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+  section "__DATA","__custom" addr=0x138 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 4 crc32=99f8b879
+  section "__DATA","__data" addr=0x140 align=3 type=Regular flags=0x0 reserved=0,0,0 bytes 12 crc32=69606981
+    relocation address=0x0 symbol=23 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__TEXT","__cstring" addr=0x14c align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 45 crc32=d2956676
+  section "__DATA","__bss" addr=0x9b8 align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4
+  section "__DATA","__common" addr=0x9bc align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 260
+  section "__DWARF","__debug_loc" addr=0x179 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 403 crc32=080cfd9d
+  section "__DWARF","__debug_abbrev" addr=0x30c align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 271 crc32=29984304
+  section "__DWARF","__debug_info" addr=0x41b align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 589 crc32=58ae30e7
+    relocation address=0x21d section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x201 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x1d5 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x1cc section=3 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x1a0 section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x18f section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x172 section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x161 section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x141 section=5 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x11e section=6 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x109 section=6 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0xe8 section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0xcb section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0xae section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x8a section=4 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x57 section=3 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x3b section=2 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x22 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__DWARF","__debug_str" addr=0x668 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 137 crc32=a4c99584
+  section "__DWARF","__apple_names" addr=0x6f1 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 256 crc32=db0c84e2
+  section "__DWARF","__apple_objc" addr=0x7f1 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 36 crc32=7a85154c
+  section "__DWARF","__apple_namespac" addr=0x815 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 36 crc32=7a85154c
+  section "__DWARF","__apple_types" addr=0x839 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 164 crc32=292c1541
+  section "__LD","__compact_unwind" addr=0x8e0 align=3 type=Regular flags=0x2000000 reserved=0,0,0 bytes 64 crc32=938360de
+    relocation address=0x20 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__DWARF","__debug_line" addr=0x920 align=0 type=Regular flags=0x2000000 reserved=0,0,0 bytes 150 crc32=f4205a01
+    relocation address=0x2f section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+command 0x32 bytes 16 crc32=b72d5174
+command 0x2e bytes 72 crc32=be51c739
+symtab
+dysymtab locals=0+17 external=17+6 undefined=23+1
+symbol 0 "ltmp0" name@181 type=0x0e sect=1 desc=0x0000 value=0x0
+symbol 1 "_big_zero.0" name@187 type=0x0e sect=5 desc=0x0000 value=0x9b8
+symbol 2 "_counter" name@22 type=0x0e sect=3 desc=0x0000 value=0x148
+symbol 3 "l_.str.6" name@97 type=0x0e sect=4 desc=0x0000 value=0x16d
+symbol 4 "l_.str.2" name@157 type=0x0e sect=4 desc=0x0000 value=0x155
+symbol 5 "l_.str.4" name@127 type=0x0e sect=4 desc=0x0000 value=0x162
+symbol 6 "l_.str" name@15 type=0x0e sect=4 desc=0x0000 value=0x14c
+symbol 7 "l_.str.7" name@82 type=0x0e sect=4 desc=0x0000 value=0x173
+symbol 8 "l_.str.3" name@142 type=0x0e sect=4 desc=0x0000 value=0x15e
+symbol 9 "l_.str.5" name@112 type=0x0e sect=4 desc=0x0000 value=0x168
+symbol 10 "l_.str.1" name@172 type=0x0e sect=4 desc=0x0000 value=0x14f
+symbol 11 "ltmp1" name@166 type=0x0e sect=2 desc=0x0000 value=0x138
+symbol 12 "ltmp2" name@151 type=0x0e sect=3 desc=0x0000 value=0x140
+symbol 13 "ltmp3" name@136 type=0x0e sect=4 desc=0x0000 value=0x14c
+symbol 14 "ltmp4" name@121 type=0x0e sect=5 desc=0x0000 value=0x9b8
+symbol 15 "ltmp5" name@106 type=0x0e sect=6 desc=0x0000 value=0x9bc
+symbol 16 "ltmp6" name@91 type=0x0e sect=15 desc=0x0000 value=0x8e0
+symbol 17 "_callback" name@57 type=0x0f sect=3 desc=0x0000 value=0x140
+symbol 18 "_common_array" name@1 type=0x0f sect=6 desc=0x0000 value=0x9bc
+symbol 19 "_common_sym" name@31 type=0x0f sect=6 desc=0x0000 value=0xabc
+symbol 20 "_custom" name@43 type=0x0f sect=2 desc=0x0000 value=0x138
+symbol 21 "_pick" name@51 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 22 "_scale" name@75 type=0x0f sect=1 desc=0x0000 value=0x128
+symbol 23 "_printf" name@67 type=0x01 sect=0 desc=0x0000 value=0x0

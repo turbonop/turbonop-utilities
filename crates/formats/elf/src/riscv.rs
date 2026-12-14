@@ -43,23 +43,9 @@ pub struct Attribute<'d> {
 /// The most attributes read.
 const MAX: usize = 1 << 12;
 
+/// A ULEB128 of at most eleven bytes.
 fn uleb(d: &[u8], at: &mut usize) -> Option<u64> {
-    let mut v = 0u64;
-    let mut shift = 0;
-    loop {
-        let b = *d.get(*at)?;
-        *at += 1;
-        if shift < 64 {
-            v |= u64::from(b & 0x7F) << shift;
-        }
-        if b & 0x80 == 0 {
-            return Some(v);
-        }
-        shift += 7;
-        if shift > 70 {
-            return None;
-        }
-    }
+    turbonop_core::leb128::read_unsigned_bounded(d, at, 11).ok()
 }
 
 fn ntbs<'d>(d: &'d [u8], at: &mut usize) -> Option<&'d [u8]> {
@@ -133,16 +119,17 @@ pub fn attributes(data: &[u8], endian: Endian) -> Vec<Attribute<'_>> {
     out
 }
 
-impl<'data> crate::ElfFile<'data> {
+impl<'data> crate::Elf<'data> {
     /// A RISC-V file's build attributes (none for another machine's, or
     /// a file without them).
     pub fn riscv_attributes(&self) -> Vec<Attribute<'data>> {
-        if self.header().machine != crate::consts::EM_RISCV {
+        if self.header().machine != crate::Machine::RISCV {
             return Vec::new();
         }
         self.sections()
-            .find(|s| s.kind == crate::consts::SHT_ARM_ATTRIBUTES)
-            .map(|s| attributes(self.section_data(&s), self.endian()))
+            .iter()
+            .find(|s| s.kind == crate::SectionType::ARM_ATTRIBUTES)
+            .map(|s| attributes(self.section_data(s), self.endian()))
             .unwrap_or_default()
     }
 

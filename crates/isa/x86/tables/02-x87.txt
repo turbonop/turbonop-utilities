@@ -1,157 +1,157 @@
 # x87 FPU instructions (D8-DF), Intel SDM Vol. 2, Tables A-7 to A-22.
 # STi is st(i) from ModRM.rm; "st" is the implicit top of stack.
 
-D8 /0 mem : fadd Md
-D8 /1 mem : fmul Md
-D8 /2 mem : fcom Md
-D8 /3 mem : fcomp Md
-D8 /4 mem : fsub Md
-D8 /5 mem : fsubr Md
-D8 /6 mem : fdiv Md
-D8 /7 mem : fdivr Md
-D8 /0 reg : fadd st,STi
-D8 /1 reg : fmul st,STi
-D8 /2 reg : fcom STi
-D8 /3 reg : fcomp STi
-D8 /4 reg : fsub st,STi
-D8 /5 reg : fsubr st,STi
-D8 /6 reg : fdiv st,STi
-D8 /7 reg : fdivr st,STi
+D8 /0 mem : fadd Md ; isa:X87
+D8 /1 mem : fmul Md ; isa:X87
+D8 /2 mem : fcom Md ; isa:X87
+D8 /3 mem : fcomp Md ; isa:X87
+D8 /4 mem : fsub Md ; isa:X87
+D8 /5 mem : fsubr Md ; isa:X87
+D8 /6 mem : fdiv Md ; isa:X87
+D8 /7 mem : fdivr Md ; isa:X87
+D8 /0 reg : fadd st,STi ; isa:X87
+D8 /1 reg : fmul st,STi ; isa:X87
+D8 /2 reg : fcom STi ; isa:X87
+D8 /3 reg : fcomp STi ; isa:X87
+D8 /4 reg : fsub st,STi ; isa:X87
+D8 /5 reg : fsubr st,STi ; isa:X87
+D8 /6 reg : fdiv st,STi ; isa:X87
+D8 /7 reg : fdivr st,STi ; isa:X87
 
-D9 /0 mem : fld Md
-D9 /2 mem : fst Md
-D9 /3 mem : fstp Md
-D9 /4 mem : fldenv M
-D9 /5 mem : fldcw Mw
-D9 /6 mem : fnstenv M
-D9 /7 mem : fnstcw Mw
-D9 /0 reg : fld STi
-D9 /1 reg : fxch STi
-D9 !D0 : fnop
-D9 !E0 : fchs
-D9 !E1 : fabs
-D9 !E4 : ftst
-D9 !E5 : fxam
-D9 !E8 : fld1
-D9 !E9 : fldl2t
-D9 !EA : fldl2e
-D9 !EB : fldpi
-D9 !EC : fldlg2
-D9 !ED : fldln2
-D9 !EE : fldz
-D9 !F0 : f2xm1
-D9 !F1 : fyl2x
-D9 !F2 : fptan
-D9 !F3 : fpatan
-D9 !F4 : fxtract
-D9 !F5 : fprem1
-D9 !F6 : fdecstp
-D9 !F7 : fincstp
-D9 !F8 : fprem
-D9 !F9 : fyl2xp1
-D9 !FA : fsqrt
-D9 !FB : fsincos
-D9 !FC : frndint
-D9 !FD : fscale
-D9 !FE : fsin
-D9 !FF : fcos
+D9 /0 mem : fld Md ; isa:X87
+D9 /2 mem : fst Md ; isa:X87
+D9 /3 mem : fstp Md ; isa:X87
+D9 /4 mem : fldenv M ; isa:X87
+D9 /5 mem : fldcw Mw ; isa:X87
+D9 /6 mem : fnstenv M ; isa:X87
+D9 /7 mem : fnstcw Mw ; isa:X87
+D9 /0 reg : fld STi ; isa:X87
+D9 /1 reg : fxch STi ; isa:X87
+D9 !D0 : fnop ; isa:X87
+D9 !E0 : fchs ; isa:X87
+D9 !E1 : fabs ; isa:X87
+D9 !E4 : ftst ; isa:X87
+D9 !E5 : fxam ; isa:X87
+D9 !E8 : fld1 ; isa:X87
+D9 !E9 : fldl2t ; isa:X87
+D9 !EA : fldl2e ; isa:X87
+D9 !EB : fldpi ; isa:X87
+D9 !EC : fldlg2 ; isa:X87
+D9 !ED : fldln2 ; isa:X87
+D9 !EE : fldz ; isa:X87
+D9 !F0 : f2xm1 ; isa:X87
+D9 !F1 : fyl2x ; isa:X87
+D9 !F2 : fptan ; isa:X87
+D9 !F3 : fpatan ; isa:X87
+D9 !F4 : fxtract ; isa:X87
+D9 !F5 : fprem1 ; isa:X87
+D9 !F6 : fdecstp ; isa:X87
+D9 !F7 : fincstp ; isa:X87
+D9 !F8 : fprem ; isa:X87
+D9 !F9 : fyl2xp1 ; isa:X87
+D9 !FA : fsqrt ; isa:X87
+D9 !FB : fsincos ; isa:X87
+D9 !FC : frndint ; isa:X87
+D9 !FD : fscale ; isa:X87
+D9 !FE : fsin ; isa:X87
+D9 !FF : fcos ; isa:X87
 
-DA /0 mem : fiadd Md
-DA /1 mem : fimul Md
-DA /2 mem : ficom Md
-DA /3 mem : ficomp Md
-DA /4 mem : fisub Md
-DA /5 mem : fisubr Md
-DA /6 mem : fidiv Md
-DA /7 mem : fidivr Md
-DA /0 reg : fcmovb st,STi
-DA /1 reg : fcmove st,STi
-DA /2 reg : fcmovbe st,STi
-DA /3 reg : fcmovu st,STi
-DA !E9 : fucompp
+DA /0 mem : fiadd Md ; isa:X87
+DA /1 mem : fimul Md ; isa:X87
+DA /2 mem : ficom Md ; isa:X87
+DA /3 mem : ficomp Md ; isa:X87
+DA /4 mem : fisub Md ; isa:X87
+DA /5 mem : fisubr Md ; isa:X87
+DA /6 mem : fidiv Md ; isa:X87
+DA /7 mem : fidivr Md ; isa:X87
+DA /0 reg : fcmovb st,STi ; isa:FCMOV
+DA /1 reg : fcmove st,STi ; isa:FCMOV
+DA /2 reg : fcmovbe st,STi ; isa:FCMOV
+DA /3 reg : fcmovu st,STi ; isa:FCMOV
+DA !E9 : fucompp ; isa:X87
 
-DB /0 mem : fild Md
-DB /1 mem : fisttp Md
-DB /2 mem : fist Md
-DB /3 mem : fistp Md
-DB /5 mem : fld Mt
-DB /7 mem : fstp Mt
-DB /0 reg : fcmovnb st,STi
-DB /1 reg : fcmovne st,STi
-DB /2 reg : fcmovnbe st,STi
-DB /3 reg : fcmovnu st,STi
-DB !E2 : fnclex
-DB !E3 : fninit
-DB /5 reg : fucomi st,STi
-DB /6 reg : fcomi st,STi
+DB /0 mem : fild Md ; isa:X87
+DB /1 mem : fisttp Md ; isa:SSE3X87
+DB /2 mem : fist Md ; isa:X87
+DB /3 mem : fistp Md ; isa:X87
+DB /5 mem : fld Mt ; isa:X87
+DB /7 mem : fstp Mt ; isa:X87
+DB /0 reg : fcmovnb st,STi ; isa:FCMOV
+DB /1 reg : fcmovne st,STi ; isa:FCMOV
+DB /2 reg : fcmovnbe st,STi ; isa:FCMOV
+DB /3 reg : fcmovnu st,STi ; isa:FCMOV
+DB !E2 : fnclex ; isa:X87
+DB !E3 : fninit ; isa:X87
+DB /5 reg : fucomi st,STi ; isa:FCOMI
+DB /6 reg : fcomi st,STi ; isa:FCOMI
 
-DC /0 mem : fadd Mq
-DC /1 mem : fmul Mq
-DC /2 mem : fcom Mq
-DC /3 mem : fcomp Mq
-DC /4 mem : fsub Mq
-DC /5 mem : fsubr Mq
-DC /6 mem : fdiv Mq
-DC /7 mem : fdivr Mq
-DC /0 reg : fadd STi,st
-DC /1 reg : fmul STi,st
-DC /4 reg : fsubr STi,st
-DC /5 reg : fsub STi,st
-DC /6 reg : fdivr STi,st
-DC /7 reg : fdiv STi,st
+DC /0 mem : fadd Mq ; isa:X87
+DC /1 mem : fmul Mq ; isa:X87
+DC /2 mem : fcom Mq ; isa:X87
+DC /3 mem : fcomp Mq ; isa:X87
+DC /4 mem : fsub Mq ; isa:X87
+DC /5 mem : fsubr Mq ; isa:X87
+DC /6 mem : fdiv Mq ; isa:X87
+DC /7 mem : fdivr Mq ; isa:X87
+DC /0 reg : fadd STi,st ; isa:X87
+DC /1 reg : fmul STi,st ; isa:X87
+DC /4 reg : fsubr STi,st ; isa:X87
+DC /5 reg : fsub STi,st ; isa:X87
+DC /6 reg : fdivr STi,st ; isa:X87
+DC /7 reg : fdiv STi,st ; isa:X87
 
-DD /0 mem : fld Mq
-DD /1 mem : fisttp Mq
-DD /2 mem : fst Mq
-DD /3 mem : fstp Mq
-DD /4 mem : frstor M
-DD /6 mem : fnsave M
-DD /7 mem : fnstsw Mw
-DD /0 reg : ffree STi
-DD /2 reg : fst STi
-DD /3 reg : fstp STi
-DD /4 reg : fucom STi
-DD /5 reg : fucomp STi
+DD /0 mem : fld Mq ; isa:X87
+DD /1 mem : fisttp Mq ; isa:SSE3X87
+DD /2 mem : fst Mq ; isa:X87
+DD /3 mem : fstp Mq ; isa:X87
+DD /4 mem : frstor M ; isa:X87
+DD /6 mem : fnsave M ; isa:X87
+DD /7 mem : fnstsw Mw ; isa:X87
+DD /0 reg : ffree STi ; isa:X87
+DD /2 reg : fst STi ; isa:X87
+DD /3 reg : fstp STi ; isa:X87
+DD /4 reg : fucom STi ; isa:X87
+DD /5 reg : fucomp STi ; isa:X87
 
-DE /0 mem : fiadd Mw
-DE /1 mem : fimul Mw
-DE /2 mem : ficom Mw
-DE /3 mem : ficomp Mw
-DE /4 mem : fisub Mw
-DE /5 mem : fisubr Mw
-DE /6 mem : fidiv Mw
-DE /7 mem : fidivr Mw
-DE /0 reg : faddp STi,st
-DE /1 reg : fmulp STi,st
-DE !D9 : fcompp
-DE /4 reg : fsubrp STi,st
-DE /5 reg : fsubp STi,st
-DE /6 reg : fdivrp STi,st
-DE /7 reg : fdivp STi,st
+DE /0 mem : fiadd Mw ; isa:X87
+DE /1 mem : fimul Mw ; isa:X87
+DE /2 mem : ficom Mw ; isa:X87
+DE /3 mem : ficomp Mw ; isa:X87
+DE /4 mem : fisub Mw ; isa:X87
+DE /5 mem : fisubr Mw ; isa:X87
+DE /6 mem : fidiv Mw ; isa:X87
+DE /7 mem : fidivr Mw ; isa:X87
+DE /0 reg : faddp STi,st ; isa:X87
+DE /1 reg : fmulp STi,st ; isa:X87
+DE !D9 : fcompp ; isa:X87
+DE /4 reg : fsubrp STi,st ; isa:X87
+DE /5 reg : fsubp STi,st ; isa:X87
+DE /6 reg : fdivrp STi,st ; isa:X87
+DE /7 reg : fdivp STi,st ; isa:X87
 
-DF /0 mem : fild Mw
-DF /1 mem : fisttp Mw
-DF /2 mem : fist Mw
-DF /3 mem : fistp Mw
-DF /4 mem : fbld Mt
-DF /5 mem : fild Mq
-DF /6 mem : fbstp Mt
-DF /7 mem : fistp Mq
-DF !E0 : fnstsw ax
-DF /0 reg : ffreep STi
-DF /5 reg : fucomip st,STi
-DF /6 reg : fcomip st,STi
+DF /0 mem : fild Mw ; isa:X87
+DF /1 mem : fisttp Mw ; isa:SSE3X87
+DF /2 mem : fist Mw ; isa:X87
+DF /3 mem : fistp Mw ; isa:X87
+DF /4 mem : fbld Mt ; isa:X87
+DF /5 mem : fild Mq ; isa:X87
+DF /6 mem : fbstp Mt ; isa:X87
+DF /7 mem : fistp Mq ; isa:X87
+DF !E0 : fnstsw ax ; isa:X87
+DF /0 reg : ffreep STi ; isa:X87
+DF /5 reg : fucomip st,STi ; isa:FCOMI
+DF /6 reg : fcomip st,STi ; isa:FCOMI
 
 # Undocumented aliases and obsolete 8087/287 instructions, which dumpbin
 # also decodes.
-D9 /3 reg : fstp1 STi
-DB !E0 : feni
-DB !E1 : fdisi
-DB !E4 : fsetpm
-DC /2 reg : fcom2 STi
-DC /3 reg : fcomp3 STi
-DD /1 reg : fxch4 STi
-DE /2 reg : fcomp5 STi
-DF /1 reg : fxch7 STi
-DF /2 reg : fstp8 STi
-DF /3 reg : fstp9 STi
+D9 /3 reg : fstp1 STi ; isa:X87
+DB !E0 : feni ; isa:X87
+DB !E1 : fdisi ; isa:X87
+DB !E4 : fsetpm ; isa:X87
+DC /2 reg : fcom2 STi ; isa:X87
+DC /3 reg : fcomp3 STi ; isa:X87
+DD /1 reg : fxch4 STi ; isa:X87
+DE /2 reg : fcomp5 STi ; isa:X87
+DF /1 reg : fxch7 STi ; isa:X87
+DF /2 reg : fstp8 STi ; isa:X87
+DF /3 reg : fstp9 STi ; isa:X87

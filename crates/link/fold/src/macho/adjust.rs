@@ -32,7 +32,7 @@ use std::ops::Range;
 
 use turbonop_dwarf::consts::{DW_AT_HIGH_PC, DW_AT_LOW_PC, DW_AT_STMT_LIST};
 use turbonop_dwarf::{Abbrevs, Sections, Unit, Value};
-use turbonop_macho_object::{Contents, Object, Relocation};
+use turbonop_macho_object::{Contents, Object, Relocation, SectionId};
 
 use crate::dwarf::line::{self, Row, Table};
 
@@ -185,7 +185,7 @@ impl Plan {
         let sec = |name: &[u8]| -> &[u8] {
             by_name
                 .get(name)
-                .and_then(|&i| o.section(i))
+                .and_then(|&i| o.section(SectionId(i as u32)))
                 .and_then(|s| s.bytes())
                 .unwrap_or(&[])
         };
@@ -530,7 +530,10 @@ pub fn line_round_trip(o: &Object<'_>) -> Result<Option<Programs>, &'static str>
     };
     let rows: Vec<&[Row]> = seqs.iter().map(|(s, _)| s.rows.as_slice()).collect();
     let (program, _) = line::encode(&t.params, &rows, turbonop_core::Endian::Little)?;
-    let old = o.section(*li).and_then(|s| s.bytes()).unwrap_or(&[]);
+    let old = o
+        .section(SectionId(*li as u32))
+        .and_then(|s| s.bytes())
+        .unwrap_or(&[]);
     Ok(Some((old[t.program.clone()].to_vec(), program)))
 }
 

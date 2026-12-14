@@ -1,6 +1,6 @@
 //! Bounds-checked access to byte slices using target-derived offsets.
 
-use crate::{Error, ErrorKind, Pod, Result, U16Le, U32Le, U64Le, from_bytes, slice_from_bytes};
+use crate::{Endian, Error, ErrorKind, Pod, Result, from_bytes, leb128, slice_from_bytes};
 
 /// Converts a target-derived `u64` to a host `usize`, or fails with
 /// [`ErrorKind::Overflow`] if it does not fit on this host.
@@ -186,28 +186,163 @@ impl<'a> Reader<'a> {
         self.read::<u8>().copied()
     }
 
-    /// Reads a little-endian `u16`.
+    /// Reads a signed byte.
     #[inline]
-    pub fn u16_le(&mut self) -> Result<u16> {
-        self.read::<U16Le>().map(|v| v.get())
+    pub fn i8(&mut self) -> Result<i8> {
+        self.u8().map(u8::cast_signed)
     }
 
-    /// Reads a little-endian `u32`.
+    /// Reads a LEB128 number with `decode`, mapping its failure to an
+    /// [`Error`] at the number's start; a failed read does not advance.
     #[inline]
-    pub fn u32_le(&mut self) -> Result<u32> {
-        self.read::<U32Le>().map(|v| v.get())
+    fn leb128<T>(
+        &mut self,
+        decode: impl FnOnce(&[u8], &mut usize) -> core::result::Result<T, leb128::DecodeError>,
+        what: &'static str,
+    ) -> Result<T> {
+        let mut at = self.pos;
+        match decode(self.data, &mut at) {
+            Ok(v) => {
+                self.pos = at;
+                Ok(v)
+            }
+            Err(e) => Err(self.error(
+                match e {
+                    leb128::DecodeError::Truncated => ErrorKind::Truncated,
+                    leb128::DecodeError::TooLong | leb128::DecodeError::Overflow => {
+                        ErrorKind::Malformed
+                    }
+                },
+                what,
+            )),
+        }
     }
 
-    /// Reads a little-endian `u64`.
+    /// Reads an unsigned LEB128 number of any length, dropping bits past
+    /// bit 63 (see [`leb128::read_unsigned`]).
     #[inline]
-    pub fn u64_le(&mut self) -> Result<u64> {
-        self.read::<U64Le>().map(|v| v.get())
+    pub fn unsigned_leb128(&mut self) -> Result<u64> {
+        self.leb128(leb128::read_unsigned, "unsigned LEB128")
     }
+
+    /// Reads a signed LEB128 number of any length, dropping bits past bit
+    /// 63 (see [`leb128::read_signed`]).
+    #[inline]
+    pub fn signed_leb128(&mut self) -> Result<i64> {
+        self.leb128(leb128::read_signed, "signed LEB128")
+    }
+
+    /// Reads an unsigned LEB128 number of at most `max_len` bytes, dropping
+    /// bits past bit 63 (see [`leb128::read_unsigned_bounded`]).
+    #[inline]
+    pub fn unsigned_leb128_bounded(&mut self, max_len: usize) -> Result<u64> {
+        self.leb128(
+            |d, at| leb128::read_unsigned_bounded(d, at, max_len),
+            "unsigned LEB128",
+        )
+    }
+
+    /// Reads a signed LEB128 number of at most `max_len` bytes, dropping
+    /// bits past bit 63 (see [`leb128::read_signed_bounded`]).
+    #[inline]
+    pub fn signed_leb128_bounded(&mut self, max_len: usize) -> Result<i64> {
+        self.leb128(
+            |d, at| leb128::read_signed_bounded(d, at, max_len),
+            "signed LEB128",
+        )
+    }
+
+    /// Reads a strict 32-bit unsigned LEB128 number (see
+    /// [`leb128::read_u32`]).
+    #[inline]
+    pub fn u32_leb128(&mut self) -> Result<u32> {
+        self.leb128(leb128::read_u32, "u32 LEB128")
+    }
+
+    /// Reads a strict 32-bit signed LEB128 number (see
+    /// [`leb128::read_i32`]).
+    #[inline]
+    pub fn i32_leb128(&mut self) -> Result<i32> {
+        self.leb128(leb128::read_i32, "i32 LEB128")
+    }
+
+    /// Reads a strict 64-bit unsigned LEB128 number (see
+    /// [`leb128::read_u64`]).
+    #[inline]
+    pub fn u64_leb128(&mut self) -> Result<u64> {
+        self.leb128(leb128::read_u64, "u64 LEB128")
+    }
+
+    /// Reads a strict 64-bit signed LEB128 number (see
+    /// [`leb128::read_i64`]).
+    #[inline]
+    pub fn i64_leb128(&mut self) -> Result<i64> {
+        self.leb128(leb128::read_i64, "i64 LEB128")
+    }
+}
+
+macro_rules! integers {
+    ($($int:ident: $n:literal, $fixed_le:ident, $fixed_be:ident, $runtime:ident,
+        $le:ident, $be:ident, $at_le:ident, $at_be:ident, $at:ident;)*) => {
+        impl Reader<'_> {$(
+            #[doc = concat!("Reads a little-endian `", stringify!($int), "`.")]
+            #[inline]
+            pub fn $le(&mut self) -> Result<$int> {
+                self.read::<crate::$fixed_le>().map(|v| v.get())
+            }
+
+            #[doc = concat!("Reads a big-endian `", stringify!($int), "`.")]
+            #[inline]
+            pub fn $be(&mut self) -> Result<$int> {
+                self.read::<crate::$fixed_be>().map(|v| v.get())
+            }
+
+            #[doc = concat!("Reads a `", stringify!($int), "` in `endian` byte order.")]
+            #[inline]
+            pub fn $int(&mut self, endian: Endian) -> Result<$int> {
+                self.read::<crate::$runtime>().map(|v| v.get(endian))
+            }
+        )*}
+
+        $(
+            #[doc = concat!("The little-endian `", stringify!($int), "` at `data[at..]`, or `None` if the data ends first.")]
+            #[inline]
+            pub fn $at_le(data: &[u8], at: usize) -> Option<$int> {
+                Some(<$int>::from_le_bytes(*data.get(at..)?.first_chunk::<$n>()?))
+            }
+
+            #[doc = concat!("The big-endian `", stringify!($int), "` at `data[at..]`, or `None` if the data ends first.")]
+            #[inline]
+            pub fn $at_be(data: &[u8], at: usize) -> Option<$int> {
+                Some(<$int>::from_be_bytes(*data.get(at..)?.first_chunk::<$n>()?))
+            }
+
+            #[doc = concat!("The `", stringify!($int), "` at `data[at..]` in `endian` byte order, or `None` if the data ends first.")]
+            #[inline]
+            pub fn $at(data: &[u8], at: usize, endian: Endian) -> Option<$int> {
+                let bytes = *data.get(at..)?.first_chunk::<$n>()?;
+                Some(match endian {
+                    Endian::Little => <$int>::from_le_bytes(bytes),
+                    Endian::Big => <$int>::from_be_bytes(bytes),
+                })
+            }
+        )*
+    };
+}
+
+integers! {
+    u16: 2, U16Le, U16Be, U16E, u16_le, u16_be, u16_le_at, u16_be_at, u16_at;
+    u32: 4, U32Le, U32Be, U32E, u32_le, u32_be, u32_le_at, u32_be_at, u32_at;
+    u64: 8, U64Le, U64Be, U64E, u64_le, u64_be, u64_le_at, u64_be_at, u64_at;
+    i16: 2, I16Le, I16Be, I16E, i16_le, i16_be, i16_le_at, i16_be_at, i16_at;
+    i32: 4, I32Le, I32Be, I32E, i32_le, i32_be, i32_le_at, i32_be_at, i32_at;
+    i64: 8, I64Le, I64Be, I64E, i64_le, i64_be, i64_le_at, i64_be_at, i64_at;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::U16Le;
 
     #[test]
     fn free_functions_check_bounds() {

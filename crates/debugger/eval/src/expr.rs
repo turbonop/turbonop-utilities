@@ -7,7 +7,7 @@
 //! capture, the caller's values `DW_OP_entry_value` asks for) makes the
 //! piece unavailable, with the reason; nothing is guessed.
 
-use turbonop_core::Endian;
+use turbonop_core::{Endian, leb128};
 
 use crate::Unavailable;
 
@@ -101,37 +101,12 @@ impl Ops<'_> {
         Ok((v << shift).cast_signed() >> shift)
     }
 
-    fn uleb(&mut self) -> Result<u64, Unavailable> {
-        let mut v = 0u64;
-        let mut shift = 0;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= u64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                return Ok(v);
-            }
-        }
+    fn unsigned_leb128(&mut self) -> Result<u64, Unavailable> {
+        leb128::read_unsigned(self.e, &mut self.at).map_err(|_| Unavailable::Malformed)
     }
 
-    fn sleb(&mut self) -> Result<i64, Unavailable> {
-        let mut v = 0i64;
-        let mut shift = 0;
-        loop {
-            let b = self.u8()?;
-            if shift < 64 {
-                v |= i64::from(b & 0x7F) << shift;
-            }
-            shift += 7;
-            if b & 0x80 == 0 {
-                if shift < 64 && b & 0x40 != 0 {
-                    v |= -1 << shift;
-                }
-                return Ok(v);
-            }
-        }
+    fn signed_leb128(&mut self) -> Result<i64, Unavailable> {
+        leb128::read_signed(self.e, &mut self.at).map_err(|_| Unavailable::Malformed)
     }
 
     fn done(&self) -> bool {
@@ -185,8 +160,8 @@ pub fn evaluate(
             0x0d => stack.push(ops.signed(4)?.cast_unsigned()),
             0x0e => stack.push(ops.fixed(8)?),
             0x0f => stack.push(ops.signed(8)?.cast_unsigned()),
-            0x10 => stack.push(ops.uleb()?),
-            0x11 => stack.push(ops.sleb()?.cast_unsigned()),
+            0x10 => stack.push(ops.unsigned_leb128()?),
+            0x11 => stack.push(ops.signed_leb128()?.cast_unsigned()),
             0x12 => {
                 let v = *stack.last().ok_or(Unavailable::Malformed)?;
                 stack.push(v);
@@ -262,7 +237,7 @@ pub fn evaluate(
             }
             0x23 => {
                 let a = pop(&mut stack)?;
-                stack.push(a.wrapping_add(ops.uleb()?));
+                stack.push(a.wrapping_add(ops.unsigned_leb128()?));
             }
             0x28 | 0x2f => {
                 let off = ops.signed(2)?;
@@ -278,26 +253,32 @@ pub fn evaluate(
             0x30..=0x4f => stack.push(u64::from(op - 0x30)),
             0x50..=0x6f => special = Some(Loc::Register(u16::from(op - 0x50))),
             0x70..=0x8f => {
-                let off = ops.sleb()?;
+                let off = ops.signed_leb128()?;
                 let r = frame.register(u16::from(op - 0x70))?;
                 stack.push(r.wrapping_add_signed(off));
             }
             0x90 => {
-                let n = u16::try_from(ops.uleb()?).map_err(|_| Unavailable::Malformed)?;
+                let n =
+                    u16::try_from(ops.unsigned_leb128()?).map_err(|_| Unavailable::Malformed)?;
                 special = Some(Loc::Register(n));
             }
             0x91 => {
-                let off = ops.sleb()?;
+                let off = ops.signed_leb128()?;
                 stack.push(frame.frame_base()?.wrapping_add_signed(off));
             }
             0x92 => {
-                let n = u16::try_from(ops.uleb()?).map_err(|_| Unavailable::Malformed)?;
-                let off = ops.sleb()?;
+                let n =
+                    u16::try_from(ops.unsigned_leb128()?).map_err(|_| Unavailable::Malformed)?;
+                let off = ops.signed_leb128()?;
                 stack.push(frame.register(n)?.wrapping_add_signed(off));
             }
             0x93 | 0x9d => {
-                let size = ops.uleb()?;
-                let bit_offset = if op == 0x9d { ops.uleb()? } else { 0 };
+                let size = ops.unsigned_leb128()?;
+                let bit_offset = if op == 0x9d {
+                    ops.unsigned_leb128()?
+                } else {
+                    0
+                };
                 let size = if op == 0x9d { size.div_ceil(8) } else { size };
                 let loc = match special.take() {
                     Some(l) => l,
@@ -320,7 +301,8 @@ pub fn evaluate(
             0x96 => {}
             0x9c => stack.push(frame.cfa()?),
             0x9e => {
-                let len = usize::try_from(ops.uleb()?).map_err(|_| Unavailable::Malformed)?;
+                let len =
+                    usize::try_from(ops.unsigned_leb128()?).map_err(|_| Unavailable::Malformed)?;
                 let b = expr
                     .get(ops.at..ops.at.saturating_add(len))
                     .ok_or(Unavailable::Malformed)?
@@ -334,7 +316,8 @@ pub fn evaluate(
             }
             // DW_OP_entry_value, DW_OP_GNU_entry_value: the caller's.
             0xa3 | 0xf3 => {
-                let len = usize::try_from(ops.uleb()?).map_err(|_| Unavailable::Malformed)?;
+                let len =
+                    usize::try_from(ops.unsigned_leb128()?).map_err(|_| Unavailable::Malformed)?;
                 let sub = expr
                     .get(ops.at..ops.at.saturating_add(len))
                     .ok_or(Unavailable::Malformed)?;

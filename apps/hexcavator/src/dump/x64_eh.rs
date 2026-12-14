@@ -6,13 +6,13 @@
 use std::io::{self, Write};
 
 use turbonop_core::Rva;
-use turbonop_pe::PeFile;
-use turbonop_pe::eh4::{Continuation4, Handler4, TryBlock4, UnwindEntry4};
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::eh4::{Continuation4, Handler4, TryBlock4, UnwindEntry4};
 
 /// Writes the data for `handler` (by name) at `data`.
 pub fn handler_data(
     out: &mut dyn Write,
-    file: &PeFile<'_>,
+    file: &ImageFile<'_>,
     handler: &str,
     data: Rva,
 ) -> io::Result<()> {
@@ -42,7 +42,7 @@ pub fn handler_data(
 }
 
 struct Bytes<'a, 'data> {
-    file: &'a PeFile<'data>,
+    file: &'a ImageFile<'data>,
 }
 
 impl Bytes<'_, '_> {

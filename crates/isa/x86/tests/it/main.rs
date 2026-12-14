@@ -7,5 +7,8 @@ mod access;
 mod access_cases;
 mod api;
 mod apx;
+mod cpu;
+mod encode;
 mod forms;
 mod golden;
+mod isa;

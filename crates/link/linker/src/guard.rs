@@ -479,7 +479,17 @@ fn unguarded(
             .is_some_and(|s| s.comdat.is_some()),
         FileKind::Import { .. } => false,
     };
-    let at_start = |chunk: u32| (chunk != u32::MAX).then_some(Place::Chunk(chunk, 0));
+    // A function `value` into a section: a COMDAT's start. (Most are there
+    // already: only for the others is the section looked at.)
+    let function_at = |file: u32, section: u32, value: u32| {
+        let c = chunk_of(file, section);
+        let at = if value != 0 && is_comdat(file, section) {
+            0
+        } else {
+            value
+        };
+        (c != u32::MAX).then_some(Place::Chunk(c, at))
+    };
     let found: Vec<Vec<Place>> = turbonop_par::map(&files, 1, |&f| {
         let FileKind::Object {
             object, globals, ..
@@ -502,9 +512,11 @@ fn unguarded(
                         let g = target(g);
                         match r.globals[g as usize].def {
                             _ if !function[g as usize] => None,
-                            Def::Section { file, section, .. } if is_comdat(file, section) => {
-                                at_start(chunk_of(file, section))
-                            }
+                            Def::Section {
+                                file,
+                                section,
+                                value,
+                            } => function_at(file, section, value),
                             _ => global(g),
                         }
                     }
@@ -513,12 +525,7 @@ fn unguarded(
                             SymbolKind::Local { section, value }
                                 if is_function(object, sym.ty, section) =>
                             {
-                                let c = chunk_of(f, section);
-                                if is_comdat(f, section) {
-                                    at_start(c)
-                                } else {
-                                    (c != u32::MAX).then_some(Place::Chunk(c, value))
-                                }
+                                function_at(f, section, value)
                             }
                             _ => None,
                         },

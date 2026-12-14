@@ -3223,37 +3223,43 @@ const GUARD_TARGET_ALIGN: u32 = 16;
 /// at its start is a matter of its alignment; for others, how far past
 /// [`GUARD_TARGET_ALIGN`] they are, by chunk.
 fn align_guard_targets(guard: &crate::guard::Tables, chunks: &mut [Chunk]) -> Map<u32, u32> {
-    const NONE: u8 = u8::MAX;
-    const SEVERAL: u8 = NONE - 1;
-    let mut offsets = Map::default();
-    if guard.functions.is_empty() {
-        return offsets;
-    }
-    // (Each chunk's targets' offsets, less what's a whole alignment.)
-    let mut past = vec![NONE; chunks.len()];
-    for p in &guard.functions {
-        if let crate::guard::Place::Chunk(c, offset) = *p {
-            let mine = (offset % GUARD_TARGET_ALIGN) as u8;
-            let all = &mut past[c as usize];
-            *all = match *all {
-                NONE => mine,
-                others if others == mine => mine,
-                _ => SEVERAL,
-            };
+    let targets = || {
+        guard.functions.iter().filter_map(|p| match *p {
+            crate::guard::Place::Chunk(c, offset) => Some((c, offset % GUARD_TARGET_ALIGN)),
+            crate::guard::Place::Slot(_) => None,
+        })
+    };
+    let can_move = |chunk: &Chunk| matches!(chunk.kind, ChunkKind::Thunk(_) | ChunkKind::Input(..));
+    // The chunks with a target off the alignment, few: how far past it all
+    // their targets are, if that's the same for each.
+    let mut past: Map<u32, Option<u32>> = Map::default();
+    for (c, offset) in targets().filter(|&(_, offset)| offset != 0) {
+        let all = past.entry(c).or_insert(Some(offset));
+        if *all != Some(offset) {
+            *all = None;
         }
     }
-    for (c, chunk) in chunks.iter_mut().enumerate() {
-        let past = past[c];
-        if past >= SEVERAL || !matches!(chunk.kind, ChunkKind::Thunk(_) | ChunkKind::Input(..)) {
+    for (c, _) in targets().filter(|&(_, offset)| offset == 0) {
+        if !past.is_empty()
+            && let Some(all) = past.get_mut(&c)
+        {
+            *all = None;
             continue;
         }
-        if past == 0 {
+        let chunk = &mut chunks[c as usize];
+        if can_move(chunk) {
             chunk.align = chunk.align.max(GUARD_TARGET_ALIGN);
-        } else if chunk.align < GUARD_TARGET_ALIGN && u32::from(past) % chunk.align == 0 {
-            offsets.insert(crate::n32(c), u32::from(past));
         }
     }
-    offsets
+    past.into_iter()
+        .filter_map(|(c, past)| {
+            let (chunk, past) = (&chunks[c as usize], past?);
+            (can_move(chunk)
+                && chunk.align < GUARD_TARGET_ALIGN
+                && past.is_multiple_of(chunk.align))
+            .then_some((c, past))
+        })
+        .collect()
 }
 
 /// Each input chunk's places that a base relocation patches (an address,

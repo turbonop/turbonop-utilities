@@ -15,8 +15,12 @@
 //! them ([`Imports`]).
 
 use rustc_hash::FxHashSet;
+use turbonop_image::ImageView;
 
 use crate::recommend::{MIN_SAVING, Recommendation};
+use turbonop_elf::{
+    DynamicTag, Machine, SectionType, SymbolBinding, SymbolType, SymbolVisibility, section_index,
+};
 
 /// An exported symbol, and what it costs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,20 +67,18 @@ pub struct Exports<'d> {
 }
 
 /// The JUMP_SLOT relocation type of `machine`.
-fn jump_slot_type(machine: u16) -> Option<u32> {
-    use turbonop_elf::consts::*;
+fn jump_slot_type(machine: Machine) -> Option<u32> {
+    use turbonop_elf::relocation::*;
     Some(match machine {
-        EM_X86_64 | EM_386 => 7,
-        EM_AARCH64 => 1026,
-        EM_ARM => 22,
-        EM_RISCV => 5,
-        EM_PPC64 => 21,
+        Machine::X86_64 => x86_64::R_X86_64_JUMP_SLOT,
+        Machine::I386 => i386::R_386_JUMP_SLOT,
+        Machine::AARCH64 => aarch64::R_AARCH64_JUMP_SLOT,
+        Machine::ARM => arm::R_ARM_JUMP_SLOT,
+        Machine::RISCV => riscv::R_RISCV_JUMP_SLOT,
+        Machine::PPC64 => ppc64::R_PPC64_JMP_SLOT,
         _ => return None,
     })
 }
-
-/// `STB_GNU_UNIQUE`: a vague-linkage object every library shares.
-const STB_GNU_UNIQUE: u8 = 10;
 
 /// Symbols every ELF shared object defines that its linker makes, which
 /// hiding the rest leaves (or which aren't API either way).
@@ -95,12 +97,14 @@ fn linker_defined(name: &[u8]) -> bool {
 
 /// An image's exports, if it's an ELF shared object (or PIE) with a
 /// dynamic symbol table, or a Mach-O image with an exports trie.
-pub fn exports<'d>(image: &turbonop_image::Image<'d>) -> Option<Exports<'d>> {
-    if let Some(elf) = image.elf() {
-        return elf_exports(elf);
+pub fn exports<'d>(image: &turbonop_image::AnyImage<'d>) -> Option<Exports<'d>> {
+    if image.elf().is_some() {
+        // (An object has no dynamic symbols to export.)
+        return image.elf_image().and_then(elf_exports);
     }
-    if let Some(m) = image.macho() {
-        return macho_exports(m);
+    if image.macho().is_some() {
+        // (An object has no exports trie.)
+        return image.macho_image().and_then(macho_exports);
     }
     if let Some(pe) = image.pe() {
         return pe_exports(image, pe);
@@ -112,16 +116,16 @@ pub fn exports<'d>(image: &turbonop_image::Image<'d>) -> Option<Exports<'d>> {
 /// name's pointer and ordinal table entries, and its name (forwarders
 /// aside: another DLL's).
 fn pe_exports<'d>(
-    image: &turbonop_image::Image<'d>,
-    pe: &turbonop_pe::PeFile<'d>,
+    image: &turbonop_image::AnyImage<'d>,
+    pe: &turbonop_pe_image::ImageFile<'d>,
 ) -> Option<Exports<'d>> {
-    use turbonop_pe::exports::ExportTarget;
+    use turbonop_pe_image::exports::ExportTarget;
     let table = pe.exports()?;
     let code: Vec<(u64, u64)> = image
         .sections()
         .iter()
         .filter(|s| s.flags.contains(turbonop_image::SectionFlags::CODE))
-        .filter_map(|s| Some((s.addr, s.end()?)))
+        .filter_map(|s| Some((s.address, s.end()?)))
         .collect();
     let list = table
         .iter()
@@ -150,14 +154,11 @@ fn pe_exports<'d>(
     })
 }
 
-fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
-    use turbonop_elf::consts::*;
-    if elf.is_object() {
-        return None;
-    }
-    let sections: Vec<_> = elf.sections().collect();
-    let dynsym = sections.iter().find(|s| s.kind == SHT_DYNSYM)?;
-    let symbols = elf.symbols(dynsym);
+fn elf_exports<'d>(image: &turbonop_elf_image::ImageFile<'d>) -> Option<Exports<'d>> {
+    let elf = image.elf();
+    let sections = elf.sections();
+    let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
+    let symbols = elf.symbols_in(dynsym);
     let word: u64 = if elf.class() == turbonop_elf::Class::Elf64 {
         8
     } else {
@@ -170,19 +171,23 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
     };
     let defined = symbols
         .iter()
-        .filter(|s| s.shndx != u32::from(SHN_UNDEF))
+        .filter(|s| s.shndx != section_index::UNDEF)
         .count() as u64;
-    let size_of = |kind: u32| {
+    let size_of = |kind: SectionType| {
         sections
             .iter()
             .find(|s| s.kind == kind)
             .map_or(0, |s| s.size)
     };
-    let versym = if size_of(SHT_GNU_VERSYM) > 0 { 2 } else { 0 };
+    let versym = if size_of(SectionType::GNU_VERSYM) > 0 {
+        2
+    } else {
+        0
+    };
     // Each defined symbol's share of .gnu.hash (its chain word, and the
     // buckets and Bloom filter among them); each symbol's of .hash.
-    let gnu_hash = size_of(SHT_GNU_HASH);
-    let sysv_hash = size_of(SHT_HASH);
+    let gnu_hash = size_of(SectionType::GNU_HASH);
+    let sysv_hash = size_of(SectionType::HASH);
     let share = |total: u64, count: u64| total.checked_div(count).unwrap_or(0);
     let hash = share(gnu_hash, defined) + share(sysv_hash, symbols.len() as u64);
     // The library's calls to its own exported functions: JUMP_SLOT
@@ -192,22 +197,24 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
     if let Some(jump) = jump_slot_type(elf.header().machine) {
         let plt_size: u64 = sections
             .iter()
-            .filter(|s| s.kind == SHT_PROGBITS && (s.name == b".plt" || s.name == b".plt.sec"))
+            .filter(|s| {
+                s.kind == SectionType::PROGBITS && (s.name == b".plt" || s.name == b".plt.sec")
+            })
             .map(|s| s.size)
             .sum();
         let mut slots: Vec<(u32, u64)> = Vec::new();
         for s in sections
             .iter()
-            .filter(|s| (s.kind == SHT_RELA || s.kind == SHT_REL) && s.is_alloc())
+            .filter(|s| (s.kind == SectionType::RELA || s.kind == SectionType::REL) && s.is_alloc())
         {
             let rel = if s.entsize != 0 {
                 s.entsize
-            } else if s.kind == SHT_RELA {
+            } else if s.kind == SectionType::RELA {
                 3 * word
             } else {
                 2 * word
             };
-            for r in elf.relocations(s) {
+            for r in elf.relocations_in(s) {
                 if r.kind == jump {
                     slots.push((r.symbol, rel));
                 }
@@ -218,7 +225,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
             let Some(s) = symbols.get(sym as usize) else {
                 continue;
             };
-            if s.shndx != u32::from(SHN_UNDEF) && s.visibility == STV_DEFAULT {
+            if s.shndx != section_index::UNDEF && s.visibility == SymbolVisibility::DEFAULT {
                 *plt_of.entry(sym).or_default() += plt_share + word + rel;
             }
         }
@@ -226,29 +233,35 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
     let list = symbols
         .iter()
         .filter(|s| {
-            s.shndx != u32::from(SHN_UNDEF)
-                && matches!(s.bind, STB_GLOBAL | STB_WEAK | STB_GNU_UNIQUE)
-                && matches!(s.visibility, STV_DEFAULT | STV_PROTECTED)
+            s.shndx != section_index::UNDEF
+                && matches!(
+                    s.bind,
+                    SymbolBinding::GLOBAL | SymbolBinding::WEAK | SymbolBinding::GNU_UNIQUE
+                )
+                && matches!(
+                    s.visibility,
+                    SymbolVisibility::DEFAULT | SymbolVisibility::PROTECTED
+                )
                 && !s.name.is_empty()
                 && !linker_defined(s.name)
         })
         .map(|s| {
-            let function = matches!(s.kind, STT_FUNC | 10);
+            let function = matches!(s.kind, SymbolType::FUNC | SymbolType::GNU_IFUNC);
             Export {
                 name: s.name,
                 table: entry + s.name.len() as u64 + 1 + versym + hash,
                 plt: plt_of.get(&(s.index as u32)).copied().unwrap_or(0),
                 function,
                 ordinal: None,
-                vague: function && s.bind == STB_WEAK && s.name.starts_with(b"_Z"),
+                vague: function && s.bind == SymbolBinding::WEAK && s.name.starts_with(b"_Z"),
             }
         })
         .collect();
-    let name = elf
-        .dynamic()
+    let dynamic = image.dynamic();
+    let name = dynamic
         .iter()
-        .find(|d| d.tag == DT_SONAME)
-        .and_then(|d| dynstr(elf, &sections, d.value));
+        .find(|d| d.tag == DynamicTag::SONAME)
+        .and_then(|d| dynstr(elf, sections, d.value));
     Some(Exports {
         exporter: Exporter::ElfShared,
         name,
@@ -258,7 +271,7 @@ fn elf_exports<'d>(elf: &turbonop_elf::ElfFile<'d>) -> Option<Exports<'d>> {
 
 /// The string at `offset` in the dynamic string table.
 fn dynstr<'d>(
-    elf: &turbonop_elf::ElfFile<'d>,
+    elf: &turbonop_elf::Elf<'d>,
     sections: &[turbonop_elf::Section<'d>],
     offset: u64,
 ) -> Option<&'d [u8]> {
@@ -267,16 +280,16 @@ fn dynstr<'d>(
     Some(&data[..data.iter().position(|&b| b == 0)?])
 }
 
-fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
-    use turbonop_macho::consts::*;
-    use turbonop_macho::fixups::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION;
+fn macho_exports<'d>(m: &turbonop_macho_image::ImageFile<'d>) -> Option<Exports<'d>> {
+    use turbonop_macho::{FileType, nlist, section_flags};
+    use turbonop_macho_image::fixups::EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION;
     let trie = m.export_trie();
     if trie.is_empty() {
         return None;
     }
     let exporter = match m.header().filetype {
-        MH_EXECUTE => Exporter::MachOExecutable,
-        MH_DYLIB | MH_BUNDLE => Exporter::MachOLibrary,
+        FileType::EXECUTE => Exporter::MachOExecutable,
+        FileType::DYLIB | FileType::BUNDLE => Exporter::MachOLibrary,
         _ => return None,
     };
     let exports = m.exports();
@@ -284,13 +297,18 @@ fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
     let names: rustc_hash::FxHashMap<&[u8], (&'d [u8], u8)> = m
         .symbols()
         .into_iter()
-        .filter(|s| s.is_section_defined() && s.n_type & N_EXT != 0)
+        .filter(|s| s.is_section_defined() && s.n_type & nlist::N_EXT != 0)
         .map(|s| (s.name, (s.name, s.n_sect)))
         .collect();
     let code: FxHashSet<u8> = m
         .sections()
         .iter()
-        .filter(|s| s.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0)
+        .filter(|s| {
+            s.flags
+                & (section_flags::S_ATTR_PURE_INSTRUCTIONS
+                    | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+                != 0
+        })
         .filter_map(|s| u8::try_from(s.index + 1).ok())
         .collect();
     let share = trie.len() as u64 / exports.len().max(1) as u64;
@@ -312,28 +330,11 @@ fn macho_exports<'d>(m: &turbonop_macho::MachO<'d>) -> Option<Exports<'d>> {
             })
         })
         .collect();
-    let name = m
-        .load_commands()
-        .iter()
-        .find(|c| c.cmd == LC_ID_DYLIB)
-        .and_then(|c| {
-            let off = usize::try_from(read32(m, c.data, 8)?).ok()?;
-            let s = c.data.get(off..)?;
-            Some(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())])
-        });
+    let name = m.install_name();
     Some(Exports {
         exporter,
         name,
         list,
-    })
-}
-
-fn read32(m: &turbonop_macho::MachO<'_>, d: &[u8], at: usize) -> Option<u32> {
-    let b: [u8; 4] = d.get(at..at + 4)?.try_into().ok()?;
-    Some(if m.header().endian == turbonop_core::Endian::Big {
-        u32::from_be_bytes(b)
-    } else {
-        u32::from_le_bytes(b)
     })
 }
 
@@ -352,7 +353,7 @@ pub struct Imports {
 /// undefined symbols, if it loads that image (`DT_NEEDED`, a Mach-O
 /// dylib command), or any image when `name` is `None`.
 pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
-    let image = turbonop_image::Image::parse(data).ok()?;
+    let image = turbonop_image::AnyImage::parse(data).ok()?;
     let base = |p: &[u8]| -> Vec<u8> {
         p.rsplit(|&c| c == b'/' || c == b'\\')
             .next()
@@ -360,35 +361,34 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
             .to_vec()
     };
     if let Some(elf) = image.elf() {
-        use turbonop_elf::consts::*;
-        let sections: Vec<_> = elf.sections().collect();
+        let sections = elf.sections();
         if let Some(want) = name {
-            let needed = elf
-                .dynamic()
+            // (An object needs none.)
+            let needed = image
+                .libraries()
                 .iter()
-                .filter(|d| d.tag == DT_NEEDED)
-                .filter_map(|d| dynstr(elf, &sections, d.value))
-                .any(|n| n == want || base(n) == base(want));
+                .any(|l| l.name == want || base(l.name) == base(want));
             if !needed {
                 return None;
             }
         }
-        let dynsym = sections.iter().find(|s| s.kind == SHT_DYNSYM)?;
+        let dynsym = sections.iter().find(|s| s.kind == SectionType::DYNSYM)?;
         return Some(
-            elf.symbols(dynsym)
+            elf.symbols_in(dynsym)
                 .into_iter()
-                .filter(|s| s.shndx == u32::from(SHN_UNDEF) && !s.name.is_empty())
+                .filter(|s| s.shndx == section_index::UNDEF && !s.name.is_empty())
                 .map(|s| s.name.to_vec())
                 .collect(),
         );
     }
     if let Some(m) = image.macho() {
-        use turbonop_macho::consts::*;
+        use turbonop_macho::{SymbolType, nlist};
         if let Some(want) = name {
-            let loads = m
-                .dylibs()
+            // (An object links nothing.)
+            let loads = image
+                .libraries()
                 .iter()
-                .any(|d| d.name == want || base(d.name) == base(want));
+                .any(|l| l.name == want || base(l.name) == base(want));
             if !loads {
                 return None;
             }
@@ -396,7 +396,11 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
         return Some(
             m.symbols()
                 .into_iter()
-                .filter(|s| !s.is_stab() && s.n_type & N_TYPE == N_UNDF && s.n_type & N_EXT != 0)
+                .filter(|s| {
+                    !s.is_stab()
+                        && SymbolType::from_n_type(s.n_type) == SymbolType::UNDF
+                        && s.n_type & nlist::N_EXT != 0
+                })
                 .filter(|s| !s.name.is_empty())
                 .map(|s| s.name.to_vec())
                 .collect(),
@@ -405,7 +409,7 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
     if let Some(pe) = image.pe() {
         // Its imports of the DLL (delay-loaded too), by name, or by
         // ordinal (`#n`).
-        use turbonop_pe::imports::ImportName;
+        use turbonop_pe_image::imports::ImportName;
         let wanted =
             |dll: &[u8]| name.is_none_or(|want| base(dll).eq_ignore_ascii_case(&base(want)));
         let mut out = Vec::new();

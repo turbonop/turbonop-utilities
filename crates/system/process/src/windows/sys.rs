@@ -75,6 +75,11 @@ unsafe extern "system" {
 
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
+    fn GetLogicalProcessorInformationEx(
+        relationship: u32,
+        buffer: *mut c_void,
+        len: *mut u32,
+    ) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn QueryFullProcessImageNameW(
         process: Handle,
@@ -626,4 +631,24 @@ pub(crate) fn suspend(key: Key, suspend: bool) -> io::Result<()> {
         return Err(status_error(status));
     }
     Ok(())
+}
+
+/// The machine's cores (`GetLogicalProcessorInformationEx`'s
+/// `RelationProcessorCore` entries).
+pub(crate) fn cores() -> Option<crate::Cores> {
+    let mut len = 0u32;
+    // SAFETY: no buffer, its length 0: the length needed is written to `len`.
+    unsafe { GetLogicalProcessorInformationEx(0, std::ptr::null_mut(), &raw mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; len as usize];
+    // SAFETY: a buffer of `len` bytes.
+    let ok =
+        unsafe { GetLogicalProcessorInformationEx(0, buffer.as_mut_ptr().cast(), &raw mut len) };
+    if ok == 0 {
+        return None;
+    }
+    buffer.truncate(len as usize);
+    Some(super::cores_in(&buffer))
 }

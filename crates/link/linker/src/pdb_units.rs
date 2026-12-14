@@ -1,0 +1,182 @@
+//! What each of a PDB's objects' modules is made of.
+//!
+//! Most are one of the link's files. The object generated for `/GL` objects
+//! is several: link.exe gives each `/GL` object a module of its own, with its
+//! functions and its debug information (the back end writes each one's types,
+//! source files and strings in sections of its own), where the generated code
+//! joined the link; and what is no one object's (the data, which the back end
+//! puts together) the module `* CIL *`, after every object's.
+
+use crate::object::{Object, Section, SymbolKind};
+use crate::resolve::{File, FileKind, GlObject, LTCG_FILE, Resolved};
+
+/// One module's object, or a part of the generated object's.
+pub struct Unit<'a> {
+    /// The link's file it is, or is a part of.
+    pub file: &'a File,
+    /// That file's place in the link ([`Resolved::files`]).
+    pub index: usize,
+    part: Part<'a>,
+}
+
+/// How much of its file a unit is.
+enum Part<'a> {
+    /// All of it.
+    Whole,
+    /// A `/GL` object's: these sections of the generated object, in order.
+    Of(&'a GlObject, Vec<u32>),
+    /// The generated object's sections no one `/GL` object gave.
+    Shared(Vec<u32>),
+}
+
+impl<'a> Unit<'a> {
+    /// All of `file`, the link's file `index`.
+    pub fn whole(index: usize, file: &'a File) -> Self {
+        Self {
+            file,
+            index,
+            part: Part::Whole,
+        }
+    }
+
+    /// Its object's name in the link: what messages name it by, and its
+    /// module is named for.
+    pub fn name(&self) -> &'a str {
+        match self.part {
+            Part::Of(object, _) => &object.name,
+            Part::Whole | Part::Shared(_) => &self.file.name,
+        }
+    }
+
+    /// Whether its object is a library's member.
+    pub fn is_member(&self) -> bool {
+        match self.part {
+            Part::Of(object, _) => object.library.is_some(),
+            Part::Whole | Part::Shared(_) => self.file.library.is_some(),
+        }
+    }
+
+    /// Its module's name and object name; `None` for an import, which has no
+    /// module of its own.
+    pub fn module_key(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        match (&self.part, &self.file.kind) {
+            (_, FileKind::Import { .. }) => None,
+            (Part::Shared(_), _) => Some((b"* CIL *".to_vec(), Vec::new())),
+            (Part::Whole | Part::Of(..), _) => Some(crate::pdb::module_key(self.name())),
+        }
+    }
+
+    /// Its sections, by their places in `object` (its file's), in order.
+    pub fn sections<'o>(&'o self, object: &'o Object) -> impl Iterator<Item = usize> + 'o {
+        let some = match &self.part {
+            Part::Whole => None,
+            Part::Of(_, sections) | Part::Shared(sections) => Some(sections),
+        };
+        let count = some.map_or(object.sections.len(), Vec::len);
+        (0..count).map(move |k| some.map_or(k, |s| s[k] as usize))
+    }
+
+    /// The first of its sections named `name`.
+    pub fn section_named<'o>(&'o self, object: &'o Object, name: &[u8]) -> Option<&'o Section> {
+        self.sections(object)
+            .map(|s| &object.sections[s])
+            .find(|s| s.name(object) == name)
+    }
+}
+
+/// A link's units, in their modules' order.
+pub struct Units<'a> {
+    /// Each unit.
+    pub list: Vec<Unit<'a>>,
+    /// How many come before the export object's module.
+    pub before_exports: usize,
+    /// For the generated object, if there is one: each of its sections'
+    /// unit.
+    pub of_generated: Vec<u32>,
+}
+
+impl<'a> Units<'a> {
+    /// `r`'s: its files in order, with the generated object's parts where it
+    /// joined the link, and what they share last.
+    pub fn of(r: &'a Resolved) -> Self {
+        let mut units = Self {
+            list: Vec::with_capacity(r.files.len() + r.ltcg_objects.len()),
+            before_exports: 0,
+            of_generated: Vec::new(),
+        };
+        let generated = r
+            .files
+            .iter()
+            .position(|f| f.name == LTCG_FILE)
+            .and_then(|g| match &r.files[g].kind {
+                FileKind::Object { object, .. } => Some((g, object)),
+                FileKind::Import { .. } => None,
+            });
+        let (mut parts, mut shared) = (vec![Vec::new(); r.ltcg_objects.len()], Vec::new());
+        let mut origins = Vec::new();
+        if let Some((_, object)) = generated {
+            origins = section_origins(object, &r.ltcg_origins);
+            for (s, origin) in origins.iter().enumerate() {
+                origin
+                    .and_then(|o| parts.get_mut(o as usize))
+                    .unwrap_or(&mut shared)
+                    .push(crate::n32(s));
+            }
+        }
+        let count = r.files.len();
+        let join = (r.ltcg_join as usize).min(count);
+        let exports = (r.export_object_at as usize).min(count);
+        let mut first_part = 0;
+        for f in 0..=count {
+            if f == exports {
+                units.before_exports = units.list.len();
+            }
+            if let Some((g, _)) = generated
+                && f == join
+            {
+                first_part = units.list.len();
+                let objects = r.ltcg_objects.iter().zip(std::mem::take(&mut parts));
+                units.list.extend(objects.map(|(object, sections)| Unit {
+                    file: &r.files[g],
+                    index: g,
+                    part: Part::Of(object, sections),
+                }));
+            }
+            if f < count && generated.is_none_or(|(g, _)| g != f) {
+                units.list.push(Unit::whole(f, &r.files[f]));
+            }
+        }
+        if let Some((g, _)) = generated {
+            let last = units.list.len();
+            units.list.push(Unit {
+                file: &r.files[g],
+                index: g,
+                part: Part::Shared(shared),
+            });
+            units.of_generated = origins
+                .into_iter()
+                .map(|o| crate::n32(o.map_or(last, |o| first_part + o as usize)))
+                .collect();
+        }
+        units
+    }
+}
+
+/// For each of the generated object's sections, the `/GL` object it came
+/// from: its section symbol's (`origins`: each symbol record's).
+fn section_origins(object: &Object, origins: &[Option<u32>]) -> Vec<Option<u32>> {
+    let mut of = vec![None; object.sections.len()];
+    let mut seen = vec![false; object.sections.len()];
+    for (k, symbol) in object.symbols.iter().enumerate() {
+        let SymbolKind::Local { section, value: 0 } = symbol.kind else {
+            continue;
+        };
+        let s = section as usize;
+        if symbol.aux == 0 || seen.get(s).copied().unwrap_or(true) {
+            continue;
+        }
+        seen[s] = true;
+        of[s] = origins.get(k).copied().flatten();
+    }
+    of
+}

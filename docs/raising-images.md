@@ -1,0 +1,1110 @@
+# Raising PE images, and lowering them back
+
+The design for step 8.6 of [raising.md](raising.md#plan): raising a
+linked PE image (an `.exe` or `.dll`, with its PDB) into the same module
+that objects raise into, transforming it, and lowering it back to an
+image and a PDB that are correct for the new layout.
+
+Read [raising.md](raising.md) first. This uses its terms (*raise*,
+*lower*, *module*, the layers), its module and its functions of blocks,
+and its unwind, EH, and CodeView regeneration. What follows is what
+images add.
+
+## What is different about images
+
+An object says where every address is: each one has a relocation. An
+image has been linked, so most of that is gone:
+
+- **Absolute addresses** keep a trace: a base relocation names each
+  site, but not what it points at. Where two things meet (the end of one
+  array, the start of the next), the target is ambiguous.
+- **PC-relative operands** in code are found by decoding. The site is
+  certain on x64; on ARM64, an `ADRP` must be paired with the
+  instruction that completes it.
+- **Image-relative words** (RVAs) in data leave no trace at all, unless
+  they belong to a table the format defines (`.pdata`, the EH tables,
+  the load config's tables, exports, resources, the debug directory).
+  MSVC's x64 switch tables and RTTI are made of them.
+- **The linker made things** that no object had: the import and export
+  directories, base relocations, the guard tables, the debug directory's
+  entries, ARM64 range thunks, the headers. Lowering must make them
+  again, for the new layout.
+- **The PDB describes the old layout.** Every address in it changes.
+
+The FIXUP stream fills most of that gap.
+
+## Where the references come from
+
+Raising an image has three tiers, by what it is given. Every reference
+says how it was found, as its `Certainty`: `Certain` or `Inferred`.
+
+| Tier | Given | References | What can move |
+|---|---|---|---|
+| **A** | the image, its PDB, and the PDB's `/DEBUGTYPE:FIXUP` stream | all `Certain`: the FIXUP stream, plus the tables the format defines | anything |
+| **B** | the image and its PDB, no FIXUP stream | `Certain` where the format or the decoder says so; `Inferred` where we chose a target or found an RVA in data | code, when every reference into it is accounted for; data stays where it was |
+| **C** | the image alone | as B, with function bounds from `.pdata`, exports, and the guard tables, and no pieces for data | code inside functions; data stays where it was |
+
+**v1 is tier A** (decided; see [Decisions](#decisions)).
+Tiers B and C come after, scored against tier A's truth.
+
+### Tier A: the FIXUP stream
+
+The stream ([rtti-strip.md](rtti-strip.md#the-fixup-stream)) is in the
+PDB, in the DBI optional debug header's slot 2. It has one 12-byte
+record per relocation the linker applied:
+`u16 type, u16 flags, u32 site_rva, u32 target_rva`.
+
+- **The type is a COFF relocation type**, so the object path's
+  relocation maps read it, unchanged.
+- **The target is the symbol, not the symbol plus addend.** That is what
+  makes it certain: `array + 8` and `next_array` differ even when they
+  are the same address. The addend comes from the bytes at the site.
+  With the target known, every type's value gives it exactly:
+  - `ADDR64`, `ADDR32`: value − image base − target;
+  - `ADDR32NB`: value − target;
+  - `REL32_n`, `BRANCH26`, ...: from the decoded field, as for objects;
+  - `SECREL`: value − (target − its section's start);
+  - ARM64 `PAGEBASE_REL21` with its `PAGEOFFSET_12A`/`12L`: the pair
+    gives the full address, and the addend is that minus the target.
+- **The flags** say whether the target is a function (`0x8000`) or a
+  `LABEL` symbol (`0x4000`).
+
+**What the stream covers.** Measured on link.exe 14.52's
+(testdata/fixup: x64, ARM64, and x64 with LTCG; `turbonop-pdb`'s
+`tests/fixup.rs`):
+
+- every relocation of every non-discardable input section, code and data
+  alike: `.pdata`, `.xdata`, EH tables, `.CRT$X*`, the load config, TLS;
+- what the linker made for imports (descriptors, the IAT, thunks),
+  delay-load imports, and local imports;
+- the guard CF function table and the EH continuation table, every
+  entry;
+- of the debug directory, only the CodeView entry's data.
+
+So every base relocation and every `.pdata` field is a record's, and
+LTCG changes none of this. turbonop-link's stream matches: PR #352 made
+its types, sites, and order link.exe's on x64, ARM64, and x86, and
+PR #355 made it name the guard tables' entries, as link.exe's does.
+
+**What it does not cover,** and where raising gets each instead:
+
+| Missing from FIXUP | Raised from |
+|---|---|
+| the guard tables' flags | the load config's tables, parsed: each entry a reference with its flags |
+| the export directory | exports, parsed |
+| `.rsrc` | the resource tree, parsed: each data entry's RVA a reference |
+| the debug directory's other entries (POGO, VC feature, repro, ex-DLL-characteristics) | the debug directory, parsed |
+| the SafeSEH table, volatile metadata | the load config, parsed |
+| ARM64 range thunks | decoded: a branch to a thunk becomes a branch to the thunk's target, and lowering makes thunks again |
+| relocations inside sections that ICF folded away | none needed: only the leader is in the image |
+| the base relocation table | it is derived; see [lowering](#lowering-a-module-to-an-image) |
+| label differences inside one section (clang's jump tables) | none in objects either; layer 3's jump-table recognition, as `Relation::Difference` references, as for objects |
+
+**The cross-check.** A tier A raise fails, and says where, when:
+
+- a base relocation's site has no `ADDR64`/`ADDR32` reference;
+- a reference's site doesn't hold the value its target and addend give;
+- a decoded PC-relative operand has no reference;
+- a parsed table's entry disagrees with a FIXUP record at the same site.
+
+So the FIXUP stream and the format's own tables vouch for each other,
+and a missing record is found rather than guessed.
+
+### Tier B: inference with a PDB
+
+- **Sites:**
+  - base relocations give every absolute address's site, `Certain`;
+  - decoded RIP-relative operands, and ARM64 `ADRP` pairs that
+    `turbonop-xref`'s register tracking completes, give PC-relative
+    sites, `Certain` for x64's and `Inferred` for an `ADRP` paired
+    across blocks;
+  - the format's tables give their RVAs, `Certain`;
+  - MSVC's x64 switch tables (`[base + index*4 + table]` with `base =
+    __ImageBase`) give their RVAs, as `turbonop-verify` reads them,
+    `Inferred`.
+- **Targets:** the PDB's contributions, procedures, publics, and data
+  symbols name the piece a value lands in. A value at a boundary (one
+  piece's end, the next one's start) takes the piece a decoded access
+  implies, and is `Inferred`.
+- **What can't be found:** an RVA held in data that no table defines.
+  So in tier B, **data keeps its RVA** (it is pinned), and code moves
+  only when every reference into it is accounted for. A function that a
+  value in pinned data might point into is pinned too.
+- **Scored against tier A:** we build programs with the FIXUP stream,
+  raise them both ways, and report for each kind of site the references
+  tier B found, missed, and got wrong. Tier B ships when those numbers
+  are measured, not before.
+
+Tier C is tier B without the PDB: functions from `.pdata`, exports, the
+guard CF table, and the entry point; no pieces for data, so all of it is
+pinned.
+
+## The layers, for images
+
+The same layers as objects. Each boundary is its own round trip.
+
+| Layer | What it holds | Raise up to it | Lower back down |
+|---|---|---|---|
+| **0. Bytes** | the image file; the PDB file | — | — |
+| **1. Format model** | the editable PE image (new; below), and the PDB's streams (`turbonop-pdb`) | parse | write; byte-exact |
+| **2. Module** (`turbonop-raise`) | pieces of code and data, each with its references; symbols at labels; the image's own data; the derived tables, as references to be regenerated | split the image into pieces; read references from FIXUP and the tables; disassemble code with a symbolizer that answers from them | lay the pieces out; assemble; derive the tables; build the format model |
+| **3. Functions of blocks** | as for objects | as for objects, with `.pdata`, `.xdata`, EH tables, and CodeView read from the image and PDB | as for objects; then the PDB, rebuilt for the new layout |
+| **4. Semantics IR** (later) | | | |
+
+### Layer 1: the editable PE image
+
+A new editable model, in `turbonop-pe-image` (which today only reads,
+and whose docs already promise one). It is built apart from
+turbonop-link's `Layout` and `Image`.
+
+- **What it holds:**
+  - the DOS header and stub, and the Rich header, as bytes;
+  - the file and optional headers, as values;
+  - the data directories, as (RVA, size);
+  - the section table, with each section's bytes;
+  - the padding between sections, and each section's tail, as bytes;
+  - the certificate table and the overlay, as bytes.
+- **What it writes:** the same bytes, given the same values. Given new
+  values, it lays sections out by the file and section alignments, and
+  recomputes the checksum.
+- **Its check:** every PE we have round-trips byte for byte (testdata,
+  System32, the Windows SDK's and the toolchains' binaries), in
+  parallel. A fuzz target does the same on arbitrary bytes.
+
+### Layer 2: the module, for images
+
+Raising an image gives the same `Module` that objects give, so every
+transform written for objects works on images.
+
+- **Pieces are the object sections the image was linked from.** The
+  PDB's section contributions name each one: its module, RVA, size, and
+  characteristics. Each becomes a module `Section`. Its
+  `SectionFormat::Pe` records:
+  - its output section, and its place there;
+  - its original RVA;
+  - its contributing module (the object or library member);
+  - its grouped-section name (`.CRT$XCU`, `.text$mn`), where the POGO
+    debug entry's COFF groups give one. Lowering keeps grouped sections
+    sorted by their `$` suffix, as the linker did.
+
+  So an image raised in tier A looks like its objects' sections, already
+  resolved against each other. Bytes that no contribution covers (the
+  linker's own: import thunks, range thunks, padding) become pieces of
+  their own, by what they are.
+- **Symbols** come from the PDB: publics, procedures, and global and
+  static data, each bound to a label in its piece. A reference's target
+  with no symbol gets a label of its own (`Referent::Label`).
+- **References** are those of [the tiers above](#where-the-references-come-from).
+  isa/core already has what images need (`Referent::Image` for
+  `__ImageBase`, `Relation::ImageRelative`, `Relation::Difference`),
+  except one new relation:
+  - `FileOffset`: the debug directory's `PointerToRawData`.
+- **The image's own data** goes in `FormatData::Pe`: the DOS stub, the
+  Rich header, header values that aren't derived (subsystem, versions,
+  DLL characteristics, stack and heap sizes, time stamp), the output
+  sections' names, order, characteristics, and fill byte, and the
+  overlay.
+
+### Carried and derived
+
+Each of the image's tables is one of two kinds, and the split decides
+most of lowering:
+
+- **Carried:** data with references, in a piece, moved like any data.
+  It needs nothing at lowering but its references patched. These are:
+  - the import directory, lookup tables, IAT, and hint/name entries;
+  - the delay-load descriptors and their tables;
+  - the export directory, address table, and name tables;
+  - `.rsrc`;
+  - the load config (the CRT's `_load_config_used`) and the TLS
+    directory (`_tls_used`);
+  - the debug directory, and its CodeView entry's data;
+  - `.xdata` and the EH tables (regenerated by layer 3 when blocks
+    move, as for objects).
+- **Derived:** computed from the module at lowering:
+  - the headers' sizes, bases, entry point, and data directories;
+  - the base relocations, from every `Address` reference;
+  - `.pdata`, sorted by start (layer 3 regenerates its entries);
+  - the guard tables, sorted, from their entries' references and flags;
+  - the SafeSEH table and volatile metadata, sorted;
+  - the POGO entry's COFF groups, from the pieces' placement;
+  - ARM64 range thunks, for branches out of reach;
+  - the `/Brepro` hash and time stamps, by link.exe's rule (which
+    turbonop-link already follows);
+  - the checksum.
+
+**The identity check covers derivation.** Raise, then lower with nothing
+moved, and each derived table must equal the original. That holds in
+every tier, so it runs on images with no PDB too (System32): if our base
+relocations are the original's, every absolute address was found.
+
+## Lowering a module to an image
+
+1. **Order** the pieces: the original order unless a transform changed
+   it. Pinned pieces keep their RVAs. Grouped sections stay sorted.
+2. **Lay out:** assign each piece an RVA by its output section and
+   alignment, padding with the section's fill byte (`CC` for code). Code
+   is assembled across the whole image, because every reference
+   resolves now; branches relax from their original lengths, as for
+   objects, and ARM64 branches that no longer reach get range thunks.
+3. **Patch** every reference's field: the address, RVA, section offset,
+   or file offset that its target's new place gives.
+4. **Derive** the tables above.
+5. **Build** the format model, and write it.
+6. **The PDB:** see [below](#the-pdb).
+7. **The certificate** no longer matches. It is dropped, and the driver
+   warns that a signed image was lowered changed. Raising alone never
+   warns.
+
+The image layout is our own, in `turbonop-raise`. It uses nothing from
+turbonop-link. The leaf pieces it needs (base relocation blocks, the
+checksum) are small and are written again in `turbonop-pe-image`; turbonop-link may adopt them later only if that costs it
+nothing, measured.
+
+## The PDB
+
+The PDB must describe the new layout, so that debuggers, dbghelp, and
+our own tools see lines, locals, inline frames, and stacks at the moved
+addresses. Two ways:
+
+- **Rewrite** (decided). Every stream with an address in it is rebuilt
+  over a `CodeMap` from old addresses to new ones, given by the labels:
+  - module streams: symbols through `turbonop_codeview::rebuild_symbols`
+    (8.4), and their C13 lines;
+  - the DBI's section contributions, section map, and section headers;
+  - publics (their address map re-sorted) and globals;
+  - FPO and frame data, for x86;
+  - a new FIXUP stream, from the module's references, so the output can
+    be raised again in tier A, and transforms compose.
+
+  Types, IDs, names, and named streams (`/natvis`, source link) are
+  unchanged and carried over, copied block for block into a new MSF
+  file with no dead blocks (`turbonop-pdb-write`'s `msf::compact`). This is the same regeneration
+  as objects, so it is tested the same way.
+- **OMAP** (decided against). Keep the PDB as it is, and add the `OMAP_TO_SRC` and
+  `OMAP_FROM_SRC` streams and the original section headers. It is
+  small and fast, and dbghelp and WinDbg apply it. But our own reader,
+  symbolizer, and debugger don't (nothing here applies OMAP today), a
+  re-raise would see the old addresses, and an S_BLOCK32 widened by
+  layer 3 can't be said in OMAP.
+
+**The PDB's identity:** the rewritten PDB and its image get a new GUID
+(derived from the new image, so it is reproducible), with age 1
+(decided). Keeping the old GUID would give two different PDBs one
+name on a symbol server.
+
+## Images we won't raise yet
+
+Each is refused with a clear reason, never raised wrong:
+
+- **ARM64EC and ARM64X**: the hybrid code map, the second `.pdata`
+  table, and DVRT ARM64X fixups. They come after x64 and ARM64. We have
+  no hybrid test images yet, and turbonop-link can't make them.
+- **`/clr` and IL-only images**: raised as pinned bytes at most.
+- **x86**, until x86's EH tables are values and SafeSEH and FPO
+  regeneration exist. It comes after x64 and ARM64, before hybrids.
+- **XFG**: the hash before each function moves with it, as part of the
+  function's piece. That needs the piece to start at the hash, which
+  the PDB's contribution does; it is checked, not assumed.
+- **Images with a dynamic relocation table** other than ARM64X's
+  (function overrides, guard RF): pinned, until we model them.
+
+## Checks
+
+- **Layer 1:** every PE round-trips byte for byte, as above.
+- **Identity:** raise, lower with nothing moved, and the image is
+  byte-identical, and the PDB too where nothing in it changed. Over:
+  - testdata's images;
+  - programs we build with `/DEBUGTYPE:CV,FIXUP`, with link.exe and
+    turbonop-link, x64 and ARM64, with `/guard:cf`, `/guard:ehcont`,
+    C++ EH, SEH, delay loads, TLS, resources, LTCG, and Rust;
+  - in tiers B and C, System32 and the SDK's binaries (read only: what
+    they hold is checked here and never leaves this PC).
+- **Two roads, one image.** The strongest check: shuffle the objects
+  with a seed and link them with turbonop-link; and separately, link
+  them, raise the image, and shuffle it with the same seed. The two
+  images must be byte-identical, and the two PDBs equal by
+  `turbonop-verify`. Raising an image and raising its objects then agree
+  exactly.
+- **Spread.** Lower with padding between every pair of pieces (fixed,
+  then seeded random), so every address changes, and run the program's
+  tests. A reference raising missed points at the wrong place, and the
+  program fails. This is what scores tiers B and C in practice.
+- **Shuffled programs run:** the workspace's own tools (turbonop-link
+  linking its test corpus), C++ programs that throw and catch, SEH
+  programs that fault and recover. Only programs we built ourselves;
+  never System32's, never the corpus's.
+- **Equivalence by name:** `turbonop-verify compare-images` between the
+  original and the lowered image, each with its PDB. It pairs
+  contributions by name and compares their bytes modulo addresses, and
+  compares imports, exports, initializers, TLS callbacks, load config,
+  guard tables, and unwind information.
+- **Debug information:** every line, local, and inline frame the
+  original's PDB gives at an address, the new PDB gives at the moved
+  address; our unwinder walks every block's stack the same; WinDbg and
+  dbghelp agree.
+- **Tier B's score:** found, missed, and wrong references against tier
+  A's truth, per kind of site, over the programs above.
+- **Fuzz:** an `image-raise` target: arbitrary bytes as an image, and
+  raising must not panic. (Run on a machine we are allowed to fuzz on,
+  never the laptop.)
+- **Throughput:** raise and lower per MB of image, every core busy:
+  pieces raise in parallel, functions assemble in parallel, the derived
+  tables sort in parallel, and the PDB's module streams rebuild in
+  parallel. The yardstick is turbonop-link's time to link the same
+  program from its objects; raising and lowering should beat it.
+
+## Plan
+
+In order. Each step is a PR, merged after green CI. Agent time, with the
+real bottlenecks named.
+
+| # | Piece | Agent time | What gates it |
+|---|---|---|---|
+| 8.6.0 | The FIXUP stream: a reader in `turbonop-pdb`; fixtures built with `/DEBUGTYPE:CV,FIXUP` by link.exe and turbonop-link (x64, ARM64; `/guard:cf`, EH, delay loads, TLS, LTCG, Rust); link.exe's coverage measured (rtti-strip's phase 0); turbonop-link's stream made machine-correct and equal to link.exe's where it differs | 1 day | what link.exe's stream holds under LTCG and on ARM64 — **done** |
+| 8.6.1 | Layer 1: the editable PE image in `turbonop-pe-image`; the byte-exact round trip over every PE we have; a fuzz target | 1 day | odd images: overlays, unaligned sections, data in the headers — **done** |
+| 8.6.2 | Layer 2, tier A, x64: pieces from contributions, symbols from the PDB, references from FIXUP and the tables, the cross-check; lowering with layout, assembly, and derived tables; the identity check | 2–3 days | reproducing link.exe's padding, fill, and table order exactly — **done**, see *As built, 8.6.2* below |
+| 8.6.3 | The PDB rewritten for the new layout, with a new FIXUP stream; the spread check; `compare-images` | 2 days | publics' address map; section contributions under ICF — **done**, see *As built, 8.6.3* below |
+| 8.6.4 | Layer 3 on images, and `turbonop-shuffle` on images within functions: the two-roads check, shuffled programs running; then ARM64, with range thunks | 2 days | 8.5; ARM64 thunk placement — **done**, see *As built, 8.6.4* below (x64, then ARM64) |
+| 8.6.5 | Tiers B and C: inference without FIXUP, pinned data, scored against tier A; the identity check over System32 | 2–3 days | `ADRP` pairs across blocks; RVAs in data no table defines — **done** (raising, scoring, the identity check; moving is next), see *As built, 8.6.5* below |
+| 8.6.6 | x86: SafeSEH, FPO and frame data, x86 EH tables as values | 2 days | x86 EH tables |
+| 8.6.7 | ARM64EC and ARM64X | 3 days | hybrid test images; DVRT ARM64X fixups as values |
+
+Shuffling across functions (8.5b) applies to images as soon as it works
+for objects: in an image it means moving blocks between pieces, which
+the layout already allows.
+
+## As built, 8.6.2
+
+`turbonop_raise::pe` raises an x64 image in tier A and lowers it back.
+`pe::Debug::read` takes what raising needs from the PDB (the FIXUP
+stream, the section contributions, the modules' names, the publics, and
+the modules' procedures and data), reading the module streams in
+parallel. `pe::raise` makes the module; `pe::lower` makes the image.
+The `image` example raises and lowers images given on its command line,
+reports what it found and how fast, and explains any difference; with
+`--spread N` it runs the move check.
+
+**Raising.**
+
+- **Pieces** are the section contributions, each a module `Section`
+  with `SectionFormat::Pe`: its output section, original RVA, module,
+  POGO group name, and, for a sorted table, its stride. Bytes no
+  contribution covers become pieces of their own, unless they are the
+  section's fill byte and exactly the padding the next piece's
+  alignment asks for. Such gaps are always data, even in code: in every
+  image tried they were `CC` that turbonop-link put before an import
+  thunk aligned beyond its contribution's alignment. A piece is
+  zero-fill where the file holds none of it, or where it is
+  uninitialized data with no references and all zeros.
+- **Symbols:** `__ImageBase`, then the PDB's publics, procedures, and
+  data, each at its place. Every FIXUP target with no symbol there gets
+  a nameless local symbol (`SymbolKind::Target`, with the record's
+  flags), not a `Referent::Label`: the code raiser and the resolver it
+  shares with objects name what they refer to by symbol. Code pieces
+  take a range of label numbers as long as they are, so pieces raise in
+  parallel and still number labels the same way every time.
+- **References** come from FIXUP. Each record's addend is read from the
+  image: the field's value, less what the relocation would make of the
+  target alone, at the field's width. The piece's bytes then hold the
+  addend, as an object's would, so code raises through the same
+  symbolizer as objects' code. The tables FIXUP doesn't cover are
+  parsed: each debug directory entry's `AddressOfRawData` and
+  `PointerToRawData` (the new `Relation::FileOffset`), the POGO
+  groups' starts and sizes (a size is a `Difference` from the group's
+  start), the export directory and its tables, the resource tree's data
+  entries, and the guard tables' entries. Where FIXUP covers one of
+  these fields too, the two must agree.
+- **The cross-check** fails the raise, naming the RVA, when a base
+  relocation has no `ADDR64` reference at its site, when an `ADDR64`
+  reference has no base relocation, when a field doesn't hold its
+  target plus addend, when two fields overlap, or when a code piece
+  has a RIP-relative operand with no reference.
+- **Carried and derived** as above: `.reloc` is an output section of
+  its own made from `Address` references; `.pdata` and the guard tables
+  are pieces sorted by their first word (a guard table's entries may be
+  5 bytes, with padding after them); the data directories are ranges
+  between symbols; the headers' sizes and the checksum (where the
+  original had one) are computed. The certificate is dropped when the
+  sections change.
+
+**Lowering** lays the pieces out with each output section's fill byte,
+assembles code at its original instruction lengths, patches every
+reference, sorts the sorted tables, derives the tables, and writes
+through `model::Image`. Pieces lower and patch in parallel, each thread
+taking pieces as it finishes (code is a few contiguous pieces of many,
+and an equal share up front left one thread with all of it).
+
+**Identity.** Byte-identical, raised and lowered:
+
+| Image | Linker | Pieces | Instructions | Data references |
+|---|---|---|---|---|
+| testdata/fixup/fixup-x64.exe | link.exe | 446 | 1,607 | 540 |
+| testdata/fixup/fixup-x64-ltcg.exe | link.exe, LTCG | 446 | 1,619 | 544 |
+| testdata/raise-image/image.dll (exports, a forwarder, an ordinal-only export, resources, TLS, EH, `/guard:cf`) | link.exe | 283 | 1,086 | 430 |
+| testdata/raise-image/image-tnl.dll, the same objects | turbonop-link | 325 | 1,086 | 430 |
+| testdata/raise-image/fixup-tnl.exe (`/guard:ehcont`, delay loads) | turbonop-link | 494 | 1,607 | 540 |
+| hexcavator.exe, release (19 MB, Rust), not committed | link.exe | 92,110 | 2,686,327 | 320,509 |
+| the same | turbonop-link | 102,638 | 2,686,327 | 320,509 |
+
+tools/raise-image/build.cmd builds testdata/raise-image (registered in
+tools/fixtures.py).
+
+**The move check** (tests/it/spread.rs, and the example's `--spread`):
+every code piece gets 1, 16, or 4096 bytes of `CC` before it; the
+module lowers; the moved image is raised again from a PDB moved to
+match (records, contributions, symbols), and every FIXUP field's addend,
+every contribution's POGO group, every contribution's bytes outside its
+fields, the entry point, and every data directory but `.reloc`'s and
+the certificate's must be what they were, moved. All the images above
+pass, hexcavator.exe's 478,908 records included. The moved images are
+never run here, and their PDBs aren't rewritten (8.6.3 does both).
+
+**Throughput**, release, 8 threads, on hexcavator.exe (19 MB): the PDB
+read in 25 ms, raised in 0.79 s (24 MB/s), lowered in 85 ms
+(220 MB/s). Raising is the bottleneck, and within it the code
+symbolizer shared with objects: about 4 s of CPU for 2.7 million
+instructions, 1.5 µs each, spread across the cores; the rest of raising
+is about 150 ms, mostly on one thread (the references sorted and handed
+to their pieces, the symbols' places). Lowering is copying and
+patching, every core busy.
+
+**Refused,** each with its reason, never raised wrong:
+
+- any machine but x64 (ARM64 is 8.6.4, x86 8.6.6), and a PDB of
+  another machine;
+- no FIXUP stream (tier A only; tiers B and C are 8.6.5);
+- `/clr` and IL-only images; ARM64EC and ARM64X (hybrid metadata);
+  dynamic value relocation tables; XFG;
+- base relocations that aren't an output section of their own (link.exe
+  records no contribution there; turbonop-link records one, exactly the
+  table, which is accepted), or of a type other than `DIR64` and
+  `HIGHLOW`;
+- and, at an RVA, an image that doesn't add up: contributions outside
+  their section or overlapping, a record of an unknown type, a site or
+  target outside every piece, a site in bytes the file doesn't hold, a
+  target inside a sorted table, fields that overlap, a value outside the
+  image, the cross-check's failures above, a table field FIXUP gives
+  differently, or a data directory that ends outside every piece.
+
+**Not done here:** the PDB isn't rewritten for a moved image (done in
+8.6.3, below); branches aren't relaxed, as code keeps its
+instruction lengths; gaps in code sections are data, so a gap that held
+real code would have its RIP-relative operands unchecked (none of the
+images above has one); an `image-raise` fuzz target raises arbitrary
+images from a FIXUP stream made of their own base relocations, and is
+smoke-run by CI only.
+
+## As built, 8.6.3
+
+`turbonop_raise::pe::with_pdb` takes the original image, the lowered
+one, and the original PDB, and gives the image and a PDB that
+describes its layout. The rewriting itself is
+`turbonop_pdb_write::moved`, which knows nothing of modules: it takes
+an `AddressMap` from old RVAs to new ones, the new section headers,
+the GUID and age, and the FIXUP records, and gives the new PDB.
+The `image` example's `--pdb` runs the checks below; `--time` gives
+the rewrite's phases.
+
+**The address map** comes from the labels. The module is lowered once
+as raised (the original layout) and once as changed, and each original
+piece is cut at its labels; each cut is a stretch from its old RVA to
+its new one. Neighbours that moved together are joined (hexcavator.exe:
+17,253 stretches). A sorted table whose entries moved is mapped entry
+by entry, and `.reloc` is one stretch from the old table to the new.
+An address in no stretch keeps its distance from the stretch after it
+(or, past the last, from the last's end); a range's end maps to the
+end of the stretch it ends in, so a size covers what it covered.
+
+**What is rewritten** (every stream that holds an address, and only
+those):
+
+- module streams, in parallel: each symbol record's addresses, and the
+  C13 lines and the other C13 subsections' addresses. Where a function
+  moved in pieces, its records go through
+  `turbonop_codeview::rebuild_symbols` and its lines through
+  `rebuild_lines`, over a `CodeMap` for that function; otherwise an
+  address in the function moves by the function's distance. Lowering
+  never moves a function in pieces yet, so that path is tested with a
+  synthetic map (pdb-write's tests/it/moved.rs). `S_SECTION` takes its
+  RVA from the new headers, and its length grows by what the section
+  grew (link.exe's `.reloc` length isn't the section's virtual size);
+- the DBI: the age, each module's contribution, the section
+  contributions (moved, then sorted), the section map's lengths, and
+  the stream index of a FIXUP stream it didn't have;
+- the section headers stream; FPO and new FPO data, where present;
+- the symbol records stream (publics, globals, and the references
+  that point into module streams), and the publics' address map,
+  re-sorted;
+- a new FIXUP stream in link.exe's record format: each old record moved
+  to its reference's new site and target, in the old order and with
+  the old flags (link.exe's order is by input section, and its flags
+  aren't derivable from the target), then any code relocation no old
+  record had.
+
+Types, IDs, names, and named streams are kept as they were.
+
+**The file** is made again whole by `msf::compact`, on every core: the
+old file's live blocks in their old order, each kept stream's copied
+block for block, a rewritten stream in its old blocks' places (those
+it needs beyond them after its last), a new stream after all of them,
+then the directory and its block map. Stream 0 (the directory before
+last, which MSVC counts as free) is emptied, and the free block map
+frees only what is past the file. So the file has no dead blocks, and
+is no larger than it needs to be. (`msf::Update`, which writes only
+what changed over the old file, stays for turbonop-link's incremental
+links; it leaves the old blocks dead, and grew hexcavator.exe's PDB
+from 190 MB to 297 MB here.)
+
+**The identity:** the new GUID is `content_guid` over the new image
+with its RSDS GUID, age, and checksum zeroed, so it is reproducible;
+the age is 1. The RSDS entry, the info stream, the DBI, and
+`/src/headerblock` all carry them. Rewriting a PDB for an image that
+didn't move changes only those bytes: the info stream (the GUID and
+age) on every image above, and the DBI's age where it wasn't 1 already
+(image.dll); hexcavator.exe's PDB has 1 stream of 692 changed. The
+FIXUP stream comes out byte-identical. A PDB with no dead blocks
+(turbonop-link's: image-tnl.pdb, fixup-tnl.pdb) comes out the same
+bytes, the whole file, but for the identity's bytes. link.exe's PDBs
+hold dead blocks (blocks 3 to 6 and 10, the last block, and stream 0's
+block: 7 in fixup-x64.pdb and in hexcavator.exe's), which the new file
+leaves out, so every block after them moves down: fixup-x64.pdb goes
+from 782,336 bytes to 753,664, hexcavator.exe's from 189,698,048 to
+189,669,376. Its streams are the same bytes but the identity's.
+
+**The checks** (tests/it/pe.rs, tests/it/rewrite.rs, and the example),
+on the five fixtures in 8.6.2's table with every code piece spread by
+1, 16, and 4096 bytes, and on hexcavator.exe (link.exe's) spread by 16:
+
+- `compare-images` reports the original and moved images equivalent,
+  for every image but hexcavator.exe (below);
+- every public, procedure, and line is at its moved address, read back
+  from the new PDB; and our symbolizer (`FunctionTable::from_pdb`)
+  gives the same function, offset, and line at each function's start
+  and each line's address as it gives at the old address in the old
+  PDB;
+- the new FIXUP stream raises the moved image again in tier A, and it
+  lowers byte-identical;
+- the moved programs run and print what the originals print:
+  fixup-x64.exe, fixup-x64-ltcg.exe, and fixup-tnl.exe (with and
+  without arguments, the SEH path), and image.dll and image-tnl.dll
+  through a host that calls their exports (EH, TLS, an ordinal-only
+  export, exported data, resources, the forwarder);
+- `hexcavator symbolize` on the moved fixup-x64.exe finds the new PDB by
+  its GUID and gives the same functions and lines as on the original.
+
+| Image | Publics | Procedures | Lines | Addresses symbolized | FIXUP records |
+|---|---|---|---|---|---|
+| fixup-x64.exe | 312 | 81 | 538 | 583 | 791 |
+| fixup-x64-ltcg.exe | 312 | 83 | 549 | 583 | 793 |
+| image.dll | 213 | 63 | 354 | 381 | 562 |
+| image-tnl.dll | 203 | 63 | 354 | 377 | 545 |
+| fixup-tnl.exe | 293 | 81 | 538 | 559 | 791 |
+| hexcavator.exe, link.exe | 59,509 | 14,474 | 185,745 | 217,089 | 478,908 |
+
+hexcavator.exe, moved by 16, ran 18 of its commands (`dump`, `pdb`,
+`size`, `checksec`, `xref`, `types`, `diff`, `symbolize`, and others)
+with output identical to the original's. Its 1,260,788 addresses
+moved; 547 streams were written and 145 kept. `compare-images` finds
+885 differences, all in `.rdata` contributions: LLVM's jump tables,
+whose entries are `REL32` FIXUP records in data. Lowering patches them
+right (the move check's addends hold, and the program runs), but
+`compare-images` only follows PC-relative operands in code; teaching
+it data `REL32` is a change to turbonop-link's verifier, left for
+later.
+
+**Throughput**, release, 8 threads, on hexcavator.exe (190 MB PDB):
+`with_pdb` takes about 74 ms, about 2.6 GB/s of PDB (the PDB read is
+27–38 ms, the raise 740 ms, the lowering 100 ms). Of that: the address
+map 15 ms, on one thread; the FIXUP stream 10–14 ms; the module
+streams, symbol records, and publics together 21–29 ms, every core
+busy; the DBI 4 ms; the other streams 4 ms; the file made 10 ms, every
+core busy (it was 25–30 ms under `msf::Update`, which copied the old
+file and then wrote 107 MB more); and the image's GUID and checksum
+about 10 ms. The bottlenecks are the serial address map, the FIXUP
+stream's serial ordering pass, and the DBI on one thread.
+
+**Refused,** each with its reason: an OMAP PDB or one with the
+original section headers; PDATA, XDATA, or exception debug streams;
+C11 lines; incremental-link thunks in the publics; a FIXUP record
+whose reference the lowered module no longer has; and, where a
+function moved in pieces, a record `rebuild_symbols` doesn't support
+(for example `S_DEFRANGE_GLOBALSYM_ON_ENTRY`, in the LTCG PDB).
+
+**Not done here:** branches still aren't relaxed and functions don't
+move in pieces, so the rebuild path is exercised only by the synthetic
+test; dbghelp wasn't tried on the moved images (our symbolizer was);
+`compare-images` and data `REL32`, above.
+
+## As built, 8.6.4
+
+`turbonop_raise::pe::ImageFunctions` raises an image's module (8.6.2)
+to functions of blocks, as `function::raise` raises an object's, and
+lowers them in any order. `turbonop-shuffle` takes an image (with its
+PDB, by default beside it) as it takes objects:
+
+    turbonop-shuffle --seed N --out <dir> [--moves FILE] [-v] <image> [--pdb <its PDB>]
+
+and writes the shuffled image and its PDB to `<dir>` under their names.
+`--seed 0` (`--identity`) gives the image's bytes. `check` takes the
+original image, the shuffled one, and the moves file, as for a link.
+x64 first; ARM64 followed (*ARM64*, below).
+
+**What an image's functions are made of:**
+
+- *Functions*: the image's symbols that start one (the PDB's procedures,
+  and its publics marked as functions) and `.pdata`, as an object's
+  function symbols and `.pdata` are; each piece is a COMDAT's section.
+- *Unwind and EH data* are the image's own `.pdata`, `.xdata`, and EH
+  tables, raised as data with their references (tier A); a function's
+  are found as an object's are, through `.pdata`. Regenerating them is
+  8.5's: what grows is appended to the piece, as an object's is.
+- *Debug information* is the PDB's module streams. Each module's is laid
+  into the module as a `.debug$S` section of its own (its symbols as one
+  `0xF1` subsection, then its C13 subsections), and each address in it
+  that is in a function's code becomes the reference an object's
+  relocation would be: a procedure's own addresses, its end included,
+  relative to the symbol at its start; an assembler's labels outside
+  procedures relative to the symbol before them; a lines subsection's
+  start, to the symbol there. So the blocks split where an object's
+  would (at every label MASM's `S_LABEL32` names, too), and 8.5's
+  rebuild of `.debug$S` gives each moved procedure's code map. Those
+  maps go to the PDB rewrite (8.6.3), which rebuilds each moved
+  procedure's records and lines over its map rather than over the
+  address map's stretches (which can't say where code was inserted
+  after a function's last old byte). The `.debug$S` sections are
+  dropped before the image is lowered.
+- *The seed* is per function, from its contents (its blocks' count,
+  each block's length, items, and terminator), not its place, for
+  objects too: the same function shuffles the same way raised from its
+  object or from the image. (Objects' shuffles changed with this:
+  object seeds were by index.)
+
+**What the image raise learned:**
+
+- An empty section the PDB doesn't list (an object's empty `.text$mn`,
+  aligned to 16) still aligns what follows it. A contribution whose
+  padding reaches past its own alignment now takes the least alignment
+  (up to 16) that the padding reaches, rather than leaving the padding
+  as a piece of its own; otherwise a function after one that grew is
+  placed 4 bytes off the link's placement.
+- The PDB's section contributions are moved as their pieces moved:
+  each piece's new place and size from the lowering (a shuffled
+  function's contribution grows by the jumps it gained). A piece whose
+  bytes changed, beyond the fields a linker relocates and their
+  addends, has its contribution's CRCs made 0, as a linker leaves them
+  when it doesn't know them: they are the CRCs of the object's bytes
+  before relocation, which the image doesn't hold.
+- The image's identity: an image lowered unchanged keeps its GUID and
+  age (seed 0 gives the same bytes). A changed one built with `/Brepro`
+  gets link.exe's own: the SHA-256 of the image with its time stamps
+  (the file header's, each debug entry's, the export directory's) and
+  the RSDS GUID and age set to `0xFF`, the repro entry's 36 bytes and
+  the checksum zeroed; the hash is the repro entry, its bytes 28–31 the
+  time stamps, its first 16 the GUID, and the age is 1. So an image
+  shuffled from its objects and linked again and the same image
+  shuffled as an image get the same identity. Without `/Brepro`, the
+  content GUID of 8.6.3.
+
+**Two roads, one image.** Road 1 shuffles the objects and libraries
+with seed S and links them with turbonop-link; road 2 links the
+originals with `/DEBUGTYPE:CV,FIXUP`, raises the image, and shuffles it
+with seed S. tools/shuffle's programs (`eh.cpp` with FH4 and FH3,
+`seh.c`; `/O2 /Zi` and `/Od /Z7`), linked with `/NODEFAULTLIB` and the
+CRT's libraries by path (so road 1 shuffles them too), `/Brepro`,
+`/OPT:REF`, `/OPT:NOICF`, for seeds 1, 2, and 3:
+
+| Program | Functions moved (seeds 1, 2, 3) | Images |
+|---|---|---|
+| eh, `/O2`, FH4 | 427, 437, 438 | byte-identical |
+| eh, `/O2`, FH3 | 394, 403, 404 | byte-identical |
+| eh, `/Od`, FH4 | 455, 465, 463 | byte-identical |
+| eh, `/Od`, FH3 | 422, 432, 430 | byte-identical |
+| seh, `/O2` | 374, 387, 384 | byte-identical |
+| seh, `/Od` | 377, 391, 386 | byte-identical |
+
+All 18 images are byte-identical, headers, GUID, and time stamps
+included, and every function road 2 moved, road 1 moved the same way.
+The PDBs, compared by content (`compare-images`, with road 1 linked
+again with its shuffled program object where the original was, so the
+module's name is the same, and the libraries' type-server PDBs beside
+the shuffled libraries), differ in four things, 5 to 16 per program:
+
+- the linker's record of the PDB's path: each road writes its own;
+- 1 to 4 line blocks, of MASM modules (`strncmp`, `strlen`, `chkstk`,
+  `amdsecgs`) whose lines start before the procedure: road 1 keeps the
+  block's old code size; road 2 gives the new one;
+- 2 to 7 funclets (`catch`, `filt`, `fin`) whose `S_LABEL32` or
+  `S_CALLSITEINFO` names an address in its parent's code, or the
+  parent's end where the next function starts: road 1's object knows
+  which function the relocation names; road 2 takes the address map's
+  word for it, and the end of one function is the start of the next.
+
+Rust's `panic.rs` (`-O0` and `-O2`, its libraries and `msvcrt.lib`'s by
+path) doesn't reach one image: 24 to 45 KB differ. The cause is two
+functions of `core` (`Display::fmt` for `Wtf8` and for `char`) with
+LLVM jump tables in `.rdata`: in the object each entry is a `REL32` to
+the function's symbol plus an addend, a distance to code no label
+describes, so road 1 keeps the function in order; the image's FIXUP
+records name the targets themselves, so road 2 moves it. Every other
+function of the 253 road 2 moved, road 1 moved the same way. There is
+no clang-cl on this machine, so clang's builds weren't tried.
+
+**Shuffled programs run.** Every shuffled program above prints what its
+original prints, and `check` finds no difference: tools/shuffle's six
+programs linked by turbonop-link (seeds 1–3) and five linked by
+link.exe (seeds 1 and 2; the same functions move, as the seeds are by
+content), 21,720 to 25,764 instructions each unwound the same and with
+the same lines and inline frames; Rust's `panic.rs` (`-O0`, `-O2`, by
+both linkers, seeds 1 and 2), 19,398 to 30,912 instructions. With seed
+0, every image comes out the same bytes. hexcavator.exe (release, 20.1
+MB, its PDB 190 MB, linked by turbonop-link with
+`/DEBUGTYPE:CV,FIXUP`): 35,420 functions, 21,490 moved, 8,284 lexical
+blocks widened; `check` unwinds 2,176,770 instructions the same, with
+the same lines, and the shuffled program's `dump`, `pdb`, `size`,
+`checksec`, `symbolize`, `xref`, `info`, and `diff` print what the
+original's do. Seed 2: 21,648 moved, 126 kept for chained unwind
+information, 2,176,539 instructions unwound the same.
+
+**`compare-images`** (turbonop-verify) now reads a distance in data as
+what it names: a word whose difference from the datum's start, from
+the last such word's table, from itself, or from a word before it,
+names the same thing in both images (LLVM's jump tables for COFF, each
+entry its target's distance from the table). hexcavator.exe spread by
+16 (8.6.3's check) was 885 differences; it is now equivalent, with
+34,479 such entries matched.
+
+**Throughput**, release, every core allowed, on hexcavator.exe (20.1 MB
+image, 190 MB PDB), seed 2: 162 s, about 0.12 MB/s of image; seed 0
+(nothing moved, the same bytes out): 72 s. Of seed 2's 162 s: the PDB
+read 0.05 s; the raise 0.8 s; the raise to functions 4.8 s (the
+`.debug$S` sections laid in, on every core, then 8.5's raise); the
+image lowered as raised (the address map's original) 8.1 s; the
+orders 34 s; 8.5's lowering with its metadata 81 s; the image lowered
+15 s; the PDB rewritten 1.1 s. Keeping the functions with chained
+unwind information before the first lowering, rather than after a
+pass that finds them, halved the lowering (it was 159 s): every pass
+lowers the whole module. The bottlenecks, likely (measured by step,
+not profiled): 8.5's lowering and its `placements`, which run over
+the image as one module of 35,420 functions, assembling every code
+piece's layout more than once (for the orders' placements, for the
+old layout, for the new) and materializing every data section's bytes
+(the PDB's module streams among them) on one thread; and the image
+lowering of a module whose code carries every block's label (15 s,
+against 0.1 s for the image as raised).
+
+**Refused,** each with its reason: an image without a FIXUP stream;
+ARM64EC and ARM64X (8.6.7); anything 8.5
+refuses for an object (a function is kept in order, with its reason:
+chained unwind information, a prolog that would move, CodeView records
+the rebuild doesn't support, ...).
+
+**Not done here:** clang builds; the funclet and MASM line differences
+above; running shuffled ARM64 programs (checked statically only);
+turbonop-link's FIXUP and PDB records of thunks (TODO.md).
+
+### ARM64
+
+ARM64 images raise and shuffle as x64's do, from the same FIXUP stream
+(`/DEBUGTYPE:CV,FIXUP`, link.exe's or turbonop-link's):
+
+- *References.* `BRANCH26`, `BRANCH19`, and `BRANCH14` are branches to
+  their targets. An `ADRP` (`PAGEBASE_REL21`) and the `ADD` or load
+  that completes it (`PAGEOFFSET_12A`, `PAGEOFFSET_12L`) are two
+  references to one target, each with its part of the addend.
+  `SECREL` to a thread-local is from the TLS template's start, as for
+  x64.
+- *Fill and tables.* Code's fill is 0. `.pdata` entries are 8 bytes:
+  packed unwind data, or an RVA of `.xdata`. Where 8.5 turns a packed
+  entry into an `.xdata` record, the record goes where the link would
+  put it. Non-COMDAT code's record goes at the end of its object's
+  non-COMDAT `.xdata` piece at once. The others' go after the object's
+  other `.xdata` pieces, in order.
+- *Range-extension thunks.* Under `/DEBUG`, once the code is 32 KB,
+  link.exe and turbonop-link leave room after each piece of code that
+  branches out of itself: 12 bytes for each place it branches to. A
+  thunk is `adrp x16; add x16, x16, #lo12; br x16`. The raise finds the
+  rooms from the FIXUP stream's branches and the bytes after each
+  piece (zeros, or thunks to those places). It drops them, with
+  link.exe's `* Linker *` contributions there. A branch to a thunk
+  becomes a branch to the thunk's target.
+
+  Lowering makes the rooms again, by the same rule, after every piece
+  of code. That includes the linker's own code, such as delay-load
+  thunks. It puts a thunk in the room for each branch that no longer
+  reaches. An image that had no room (code under 32 KB) gets rooms
+  once a change makes its code 32 KB.
+- *Groups.* A COFF group's first piece is aligned to its most aligned
+  piece's alignment, as both linkers place it (the CRT's `memcpy` in
+  `.text$mn$21`, aligned to 64). The groups come from the image's POGO
+  debug entry.
+- *Functions' blocks.* Two things that split blocks differently in an
+  image than in the object are fixed:
+  - A local symbol that nothing refers to no longer starts a block. An
+    example is a compiler's `$LN` mark in a literal pool.
+  - A branch to a function's entry is no longer read as one of the
+    function's tables, so callers' tail calls into it don't count.
+
+  With both, the same function shuffles the same way from its object
+  and from the image.
+
+**The PDB, with thunks.** The rewrite keeps each linker's style:
+
+- link.exe lists each thunk's `ADRP` and `ADD` in FIXUP, and a branch
+  through a thunk as a branch to the thunk. It also lists an
+  `S_TRAMPOLINE` (branch island) for each thunk in `* Linker *`, by
+  target, and a `* Linker *` contribution for each room.
+- turbonop-link lists none of these, and a branch to its final target
+  (TODO.md).
+
+The rewrite writes the new thunks' records only where the old PDB had
+them:
+
+- the old thunks' FIXUP records are replaced by the new thunks';
+- the `S_TRAMPOLINE` records are written again for the new thunks;
+- the rooms' contributions are written for the new rooms.
+
+The old thunks' records that find nothing, and the new thunks' that
+nothing found, are counted apart from the records a transform added
+or dropped (`FixupCounts::thunks_added`, `thunks_dropped`). link.exe's
+PDB whose globals stream is empty, or a header alone (no module has
+globals), now reads as an empty hash (`turbonop-pdb`).
+
+**Fixtures** (testdata/raise-image, `tools/fixtures.py raise-image-arm64`,
+which needs the MSVC ARM64 cross tools and llvm-mc):
+
+- `image-arm64.dll`, `image.cpp` built for ARM64 and linked by link.exe;
+  `image-arm64-tnl.dll`, the same objects linked by turbonop-link.
+- `fixup-arm64-tnl.exe`: testdata/fixup's program, linked by
+  turbonop-link.
+- `thunk-arm64.exe` and `thunk-arm64-tnl.exe`, by each linker. They are
+  assembled by llvm-mc from `thunk-near.s`, `thunk-filler.s`, and
+  `thunk-far.s`: 36 KB of `nop`s between `tbz`, `tbnz`, `cbz`, and `b`
+  and their targets, in both directions. So `BRANCH14` needs thunks
+  each way, and `BRANCH19` and `BRANCH26` don't.
+
+Each fixture, and fixup-arm64.exe, does all of the following:
+
+- it lowers to its own bytes;
+- moved by 1, 16, and 4096 bytes before every code piece, it raises
+  again the same, reference by reference;
+- its PDB rewritten is equivalent by `compare-images`, raises again from
+  its new FIXUP stream, and lowers to the same bytes;
+- seed 0 gives the same image.
+
+image-arm64, image-arm64-tnl, fixup-arm64, and fixup-arm64-tnl were
+raised to functions and shuffled with seeds 1 and 2. Each shuffled
+image, with its rewritten PDB, raises again and lowers to the same
+bytes. image-arm64
+moved 34 and 32 functions, and `check` unwound 910 and 895 of their
+instructions the same. fixup-arm64-tnl moved 41 and 42, and `check`
+unwound 1,535 and 1,554 instructions the same. The thunk images shuffle
+(2 of 4 functions moved), but `check` can't follow them: llvm-mc writes
+no CodeView procedures, so it has no functions to compare.
+
+**Two roads, one image, ARM64.** tools/shuffle/roads.py builds the same
+six programs for ARM64 (`vcvarsall amd64_arm64`): the CRT's libraries
+by path, `libcpmt.lib` among them, linked by link.exe and by
+turbonop-link. The table gives the functions moved for seeds 1, 2, and
+3:
+
+| Program | Functions moved (seeds 1, 2, 3) | Images |
+|---|---|---|
+| eh, `/O2`, FH4 | 432, 433, 428 | byte-identical |
+| eh, `/O2`, FH3 | 432, 433, 428 | byte-identical |
+| eh, `/Od`, FH4 | 450, 455, 445 | byte-identical |
+| eh, `/Od`, FH3 | 450, 455, 445 | byte-identical |
+| seh, `/O2` | 408, 412, 404 | byte-identical |
+| seh, `/Od` | 412, 413, 407 | byte-identical |
+
+All 24 images (seeds 0–3) are byte-identical, and seed 0 gives each
+original's bytes. This machine doesn't run ARM64 code, so the shuffled
+programs are checked statically. Every road 2 image, from link.exe's
+link and from turbonop-link's (36), passes `check`. Each check covered
+388 to 436 moved functions and 20,476 to 22,028 instructions. Every
+instruction unwound the same, with the same lines and inline frames: 0
+differences. The x64 builds, run again with this change, still give 24
+of 24 one image. Their 36 checks show 0 differences, and their 36 runs
+print what the originals print.
+
+**Throughput**, release, on the 0.2 MB programs: road 2's shuffle takes
+0.14 to 0.19 s (about 1.0–1.1 MB/s of image), and seed 0 takes 0.05 to
+0.07 s (not profiled at this size). The thunk fixtures' PDB rewrite
+takes 0.1 to 0.2 ms.
+
+**The driver warns** when it lowers an Authenticode-signed image
+changed (a security directory that isn't empty):
+
+    turbonop-shuffle: warning: <image> was Authenticode-signed; its signature would be invalid for the shuffled image, so its certificate was dropped (sign the new image again)
+
+It doesn't warn on a raise alone, or on seed 0, which lowers the same
+bytes and keeps the certificate. A test signs `image-arm64.dll` with a
+fake `WIN_CERTIFICATE`: seed 1 drops the certificate and warns, and
+seed 0 keeps it.
+
+## As built, 8.6.5
+
+Tiers B and C raise and lower images without a FIXUP stream:
+`pe::infer` (crates/analysis/raise/src/pe/infer.rs) makes FIXUP-shaped
+records from the image (and, in tier B, the PDB's contributions and
+symbols), each with a confidence and a source, and `pe::raise_inferred`
+raises them through tier A's own path (`raise_with`), every inferred
+reference marked `Certainty::Inferred`. Nothing new is lowered: the same
+lowering, the same derived tables. `pe::score` compares an inference with
+tier A's references (`pe::references`), and the `infer` example prints the
+scores, or, with `--identity <directory>...`, raises and lowers every PE
+file under the directories in tier C on every core.
+
+**Where the references come from**, each with its confidence:
+
+| Source | What it gives | Confidence |
+|---|---|---|
+| base relocations | `ADDR64` (and `HIGHLOW`) sites, their values' targets | certain; one of two at a boundary between data pieces |
+| `.pdata` | each function's begin, end, unwind information | certain |
+| unwind information | chained entries; handlers; handler data by the handler's name (`__C_specific_handler`'s scope tables, FH3 and FH4 tables) | certain |
+| imports, delay imports | descriptors, lookup tables, unbound IATs | certain |
+| guard tables | every entry of the CF, IAT, long-jump and EH-continuation tables | certain |
+| RTTI and throw information | type descriptors (a base relocation's site followed by `.?A`), complete object locators (signature 1, their own RVA), class hierarchies, catchable types, throw information | likely |
+| x64 operands | RIP-relative displacements, `rel32` branches out of their piece | certain in code; one of two at a data boundary |
+| x64 image-base operands | `[base + index*4 + T]` after `lea base, [__ImageBase]` | likely |
+| x64 switch tables | the entries of those tables, each a case label | likely |
+| ARM64 operands | `B`/`BL`, `B.cond`/`CBZ`/`TBZ`, `ADR`, `ADRP` with every `ADD` or load/store that completes it, followed through the piece's branches (register copies followed; a write, a call or a return ends the search) | certain; likely across a branch target, when an `ADRP` of another page completes it too, for an unpaired `ADRP` or code not reached |
+| thread-local operands | x64: an offset (`mov r32, imm32` or a displacement) added to the block found from `_tls_index`, `gs:[58h]` and the array; ARM64: `ADD ..., LSL #12` and its low 12 bits on the block found from `[x18, #58h]` | likely |
+| range-extension thunks (ARM64) | the thunk rooms tier A finds, found from the inferred records: references inside a room dropped, a branch to a thunk named by the thunk's final target | as the branch |
+
+Certain means the place the field names is proved (the bytes and a
+format say so). Which piece is named is the cuts': in tier C, a
+reference into a function that starts no piece names the piece before it
+plus an offset. Data the references don't fully explain stays where it
+is: a code piece whose operands don't all account for themselves is kept
+as data (pinned), as are data spans found inside code (switch tables).
+
+**Tier C's pieces**: code sections cut at `.pdata` begins (abutting
+entries merged), the entry point, exports, guard CF entries, and direct
+call targets (x64 `call rel32`, ARM64 `BL`) decoded from the `.pdata`
+functions on every core; data sections at the data directories', guard
+tables' and TLS template's bounds. One module, `* Image *`; exports name
+publics.
+
+**Scores against tier A** on the fixtures with FIXUP (all byte-identical
+in both tiers; same = same target and addend, place = the same address
+named another way, other = the same address in another piece, label =
+a branch to a label tier A names otherwise):
+
+| Image | Tier | Tier A's | Same | Place | Other | Label | Missed | Wrong | False positives | Certain (right) | One of two (right) | Likely (right) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fixup-x64.exe (and fixup-tnl.exe) | B | 900 | 890 | 6 | 4 | 0 | 0 | 0 | 0 | 570 (570) | 159 (155) | 61 (61) |
+| fixup-x64.exe (and fixup-tnl.exe) | C | 900 | 882 | 16 | 1 | 1 | 0 | 0 | 0 | 721 (720) | 7 (7) | 61 (61) |
+| fixup-x64-ltcg.exe | B | 902 | 892 | 6 | 4 | 0 | 0 | 0 | 0 | 574 (574) | 157 (153) | 61 (61) |
+| fixup-x64-ltcg.exe | C | 902 | 884 | 17 | 0 | 1 | 0 | 0 | 0 | 720 (720) | 10 (10) | 61 (61) |
+| image.dll, image-tnl.dll | B | 653 | 647 | 2 | 3 | 1 | 0 | 0 | 0 | 399 (399) | 92 (89) | 52 (52) |
+| image.dll, image-tnl.dll | C | 653 | 638 | 14 | 0 | 1 | 0 | 0 | 0 | 486 (486) | 5 (5) | 52 (52) |
+| fixup-arm64.exe (and -tnl) | B | 976 | 959 | 12 | 5 | 0 | 0 | 0 | 0 | 533 (533) | 268 (263) | 67 (67) |
+| fixup-arm64.exe (and -tnl) | C | 976 | 941 | 24 | 10 | 1 | 0 | 0 | 0 | 741 (725) | 48 (48) | 84 (84) |
+| image-arm64.dll (and -tnl) | B | 694 | 687 | 2 | 5 | 0 | 0 | 0 | 0 | 365 (365) | 157 (152) | 65 (65) |
+| image-arm64.dll (and -tnl) | C | 694 | 667 | 16 | 11 | 0 | 0 | 0 | 0 | 486 (469) | 21 (21) | 86 (86) |
+| thunk-arm64.exe (and -tnl) | B | 38 | 37 | 1 | 0 | 0 | 0 | 0 | 0 | 16 (16) | 0 | 0 |
+| thunk-arm64.exe (and -tnl) | C | 38 | 34 | 3 | 0 | 1 | 0 | 0 | 0 | 13 (13) | 0 | 2 (2) |
+
+Nothing is missed, nothing is wrong and nothing is made up in any
+fixture, in either tier (before the gaps below were closed: 2 missed in
+each x64 image, 11 missed and up to 3 wrong in each ARM64 image, 5 wrong
+and 6 false positives in the thunk images). "Right" is naming tier A's
+place; the certain references that name another place in tier C are
+branches and operands into a function that starts no piece of tier C's
+cuts (it names the piece before plus an offset: the same address), and
+one of two names tier A's place 96-98% of the time in tier B. The gaps
+closed:
+
+- `SECREL` (TLS) operands in code (the x64 misses): the thread-local
+  chains above.
+- `ADRP` completions farther than 32 words or across blocks (the ARM64
+  misses and wrongs): the search follows the piece's control flow, as
+  far as 4,096 instructions.
+- Range-extension thunks (the thunk images' wrongs and false
+  positives): rooms found from the inferred records, so tiers B and C
+  name the final target as tier A does.
+
+A test (tests/it/infer.rs) holds these: tiers B and C lower all eleven
+fixtures to themselves; tier B's certain references name tier A's
+place; 90% or more found and at most 2% missed in every image; no wrong
+reference and no false positive in the x64 images. The `image-infer`
+fuzz target raises arbitrary bytes in tier C.
+
+**The identity check over this PC's system directory** (tier C, every
+PE file under it, release, 8 threads, read only, nothing run): 21,751
+files, 9,870 images, 8,878.5 MB, in 258 s (34.5 MB/s, reading included;
+the time is the large images'). Raised and lowered: 1,569 images, **all
+1,569 byte-identical (4,996.0 MB)**, 99.0 M references inferred, 6.4 M
+code pieces. Refused, each with its reason:
+
+| Count | Refused because |
+|---|---|
+| 4,880 | a dynamic value relocation table (ARM64X, hot patching, retpoline: their fixups aren't values yet) |
+| 3,281 | x86 (8.6.6) |
+| 126 | `/clr` or IL-only (a COM descriptor) |
+| 14 | XFG (the function hashes aren't modelled) |
+
+The first run failed 32 images; each cause, fixed:
+
+| Count | Failed because | The cause, and the fix |
+|---|---|---|
+| 17 | a reference's target inside a table lowering sorts | a POGO group's bounds inside `.pdata` or a guard table (a field naming a place inside a sorted table, or its end): named from the piece holding it rather than from an entry, which moves |
+| 8 | a reference's target in no piece | resource-only DLLs whose POGO group ends past their sections, or past the image: named from the last piece before it, plus an offset |
+| 5 | a site not holding its target plus an addend in the image | a 32-bit image's far pointer, a `HIGHLOW` in a 64-bit image (the base's low 32 bits), a `DIR64` of a constant far outside the image: an absolute value outside the image names the image's base (or, for `HIGHLOW`, the place its low 32 bits name), likely |
+| 2 | an `ADDR64` with no mapping | hypervisor images based at 2^63 or above (the base read as signed) |
+
+Along the way two images that lowered differently (24 bytes, a TLS
+offset in code kept as data, named from its section rather than the TLS
+template) were fixed, and the tier C pieces of `.pdata` entries that
+abut were merged only when the second is a part of the first (x64
+chained unwind information; ARM64 packed fragments, or unwind data with
+no prolog).
+
+Lowering learned other linkers' habits on the way, all carried as the
+original had them: section sizes counted in the file (not in memory) in
+the optional header's code and data sizes, or neither rule (counts kept
+where every section is as big as it was); bytes past a section's size in
+memory up to its size in the file (`PADDINGXX`); a base relocation
+section longer than its blocks; and a base relocation table in other
+blocks but saying the same (the original's kept).
+
+**Speed** (release): the fixtures infer in 0.2–0.5 ms, raise in
+0.4–3.8 ms and lower in 0.1–0.4 ms. A 3.1 MB DLL with 13,546 code pieces
+infers 141,136 references in 33 ms, raises in 149 ms and lowers in 21
+ms. Inference decodes every code piece on every core
+(`turbonop_par::map_balanced`), and the identity check runs one image per
+core.
+
+**Not done in 8.6.5** (TODO.md): moving with tiers B and C — lowering
+keeps pinned pieces at their RVAs (`PieceFormat::pinned`), and
+`turbonop-shuffle` on images without a FIXUP stream is the next PR.
+
+## Decisions
+
+Decided (2026-12-12), all of them:
+
+1. **v1 is tier A:** images raise from the FIXUP stream and the PDB,
+   every reference certain. Tiers B and C come after, scored against
+   tier A, with data pinned.
+2. **turbonop-link's FIXUP stream** is fixed to be machine-correct (it
+   writes amd64 relocation types for ARM64 and x86 thunks and delay
+   loads today) and matched to link.exe's. It is written only under
+   `/DEBUGTYPE:FIXUP`, so links without it don't change by a
+   nanosecond. The fix is its own PR, changing as little of
+   turbonop-link as it can (other work on the linker is under way).
+5. **The lowered PDB gets a new GUID** derived from the new image, age 1.
+6. **The certificate is dropped** when an image is lowered changed.
+   Raising a signed image is fine and says nothing (raising for
+   analysis is expected); the driver warns when it is asked to lower,
+   changed, an image that was signed.
+7. **Order after x64:** ARM64, then x86, then ARM64EC and ARM64X.
+
+3. **The PDB is rewritten, never given OMAP.** The lowered PDB is clean:
+   every stream says the new layout.
+4. **The editable PE image lives in `turbonop-pe-image`,** and lowering's
+   layout in `turbonop-raise`, sharing no code with turbonop-link, for
+   now. Consolidating the linker and the lowerer is for later, once
+   images work.
+
+The plan (8.6.0–8.6.7) is approved.

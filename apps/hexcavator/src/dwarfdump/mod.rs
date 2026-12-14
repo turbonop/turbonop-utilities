@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
+use turbonop_image::ImageView;
 
 use turbonop_core::Arch;
 use turbonop_dwarf::consts::*;
@@ -124,7 +125,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     if args.is_empty() {
         ereport!("{USAGE}");
         return ExitCode::from(2);
@@ -136,7 +137,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match dump(&o) {
+    match dump(&o, slice) {
         Ok((text, None)) => crate::out::print(text.as_bytes()),
         Ok((text, Some(mut spill))) => {
             // The rest of what was written as it went: and whether all of
@@ -174,20 +175,21 @@ const SPILL_AT: usize = 1 << 20;
 
 /// The file holding the DWARF to show: `-debug`'s, the file itself if it
 /// has DWARF, or its debug file.
-fn open(o: &Options) -> Result<(String, Mmap, Mmap), String> {
+fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap, Mmap), String> {
     let file = o.file.as_deref().unwrap_or_default();
     let image = Mmap::open(file).map_err(|e| format!("{file}: {e}"))?;
     if let Some(d) = &o.debug {
         let map = Mmap::open(d).map_err(|e| format!("{d}: {e}"))?;
         return Ok((d.clone(), image, map));
     }
-    if turbonop_debuginfo::dwarf_backend::DwarfInfo::parse(&image).is_ok() {
+    if turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(&image, slice).is_ok() {
         let again = Mmap::open(file).map_err(|e| format!("{file}: {e}"))?;
         return Ok((file.to_string(), image, again));
     }
-    let parsed = turbonop_image::Image::parse(&image).map_err(|e| format!("{file}: {e}"))?;
-    let (path, map) =
-        turbonop_program::find_debug(Path::new(file), &parsed, None).map_err(|e| e.to_string())?;
+    let parsed =
+        turbonop_image::AnyImage::parse_with(&image, slice).map_err(|e| format!("{file}: {e}"))?;
+    let (path, map) = turbonop_program::find_debug(Path::new(file), &parsed, None, slice)
+        .map_err(|e| e.to_string())?;
     if turbonop_pdb::check(&map).is_ok() {
         return Err(format!("{}: a PDB (see hexcavator pdb)", path.display()));
     }
@@ -196,26 +198,33 @@ fn open(o: &Options) -> Result<(String, Mmap, Mmap), String> {
 
 /// The dump's text: what is left of it, if some was written as it went
 /// (`Spill`), or all of it.
-fn dump(o: &Options) -> Result<(String, Option<Spill>), String> {
-    let (path, image, debug) = match open(o) {
+fn dump(
+    o: &Options,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<(String, Option<Spill>), String> {
+    let (path, image, debug) = match open(o, slice) {
         Ok(found) => found,
-        Err(e) => return debug_map(o, e).map(|text| (text, None)),
+        Err(e) => return debug_map(o, e, slice).map(|text| (text, None)),
     };
     let spill = Spill {
         out: crate::out::stdout(),
         error: None,
     };
-    dump_one(o, &path, &image, &debug, Some(spill))
+    dump_one(o, &path, &image, &debug, Some(spill), slice)
 }
 
 /// A Mach-O image without a dSYM: each object file of its debug map,
 /// dumped in turn (as llvm-dwarfdump dumps each of several files).
-fn debug_map(o: &Options, why: String) -> Result<String, String> {
+fn debug_map(
+    o: &Options,
+    why: String,
+    slice: turbonop_macho::SliceChoice,
+) -> Result<String, String> {
     let file = o.file.as_deref().unwrap_or_default();
     if o.debug.is_some() {
         return Err(why);
     }
-    let Ok(opened) = turbonop_program::Opened::open(Path::new(file), None) else {
+    let Ok(opened) = turbonop_program::Opened::open_with(Path::new(file), None, slice) else {
         return Err(why);
     };
     if !opened.is_debug_map() {
@@ -224,7 +233,7 @@ fn debug_map(o: &Options, why: String) -> Result<String, String> {
     let mut out = String::new();
     for (name, data) in opened.debug_map_files() {
         // (Each in full: an error in a later file shows nothing.)
-        out.push_str(&dump_one(o, &name, data, data, None)?.0);
+        out.push_str(&dump_one(o, &name, data, data, None, slice)?.0);
     }
     Ok(out)
 }
@@ -235,8 +244,9 @@ fn dump_one(
     image: &[u8],
     debug: &[u8],
     spill: Option<Spill>,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<(String, Option<Spill>), String> {
-    let info = turbonop_debuginfo::dwarf_backend::DwarfInfo::parse(debug)
+    let info = turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(debug, slice)
         .map_err(|e| format!("{path}: {e}"))?;
     let s = info.sections();
     let mut d = Dumper {
@@ -281,9 +291,9 @@ fn dump_one(
     if o.frames {
         // (Call frame information is the image's, not the debug file's,
         // unless the debug file has .debug_frame.)
-        d.frames(image);
+        d.frames(image, slice);
         if !std::ptr::eq(image.as_ptr(), debug.as_ptr()) {
-            d.frames(debug);
+            d.frames(debug, slice);
         }
     }
     Ok((d.out, d.spill))
@@ -1452,8 +1462,8 @@ impl<'d> Dumper<'d> {
 
     // ------------------------------------------------------------- frames
 
-    fn frames(&mut self, data: &[u8]) {
-        let Ok(image) = turbonop_image::Image::parse(data) else {
+    fn frames(&mut self, data: &[u8], slice: turbonop_macho::SliceChoice) {
+        let Ok(image) = turbonop_image::AnyImage::parse_with(data, slice) else {
             return;
         };
         for s in image.sections() {
@@ -1480,7 +1490,7 @@ impl<'d> Dumper<'d> {
                 data: bytes,
                 kind,
                 endian: image.endian(),
-                address: s.addr.wrapping_add(image.image_base()),
+                address: s.address.wrapping_add(image.image_base()),
                 address_size: image.arch().pointer_size().unwrap_or(8),
                 text_base: None,
                 data_base: None,

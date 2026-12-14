@@ -1,0 +1,2 @@
+# run.py's outputs go to its --work directory; funclets/run.cmd's here.
+/funclets/out/

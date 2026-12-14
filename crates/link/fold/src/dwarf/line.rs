@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 
+use turbonop_core::leb128;
 use turbonop_dwarf::Reader;
 
 /// A line table's header fields that the program depends on.
@@ -253,22 +254,6 @@ pub(crate) fn decode(
     Ok(out)
 }
 
-fn uleb(out: &mut Vec<u8>, v: u64) {
-    crate::elf::put_uleb(out, v);
-}
-
-fn sleb(out: &mut Vec<u8>, mut v: i64) {
-    loop {
-        let b = (v & 0x7F) as u8;
-        v >>= 7;
-        let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0);
-        out.push(if done { b } else { b | 0x80 });
-        if done {
-            return;
-        }
-    }
-}
-
 /// `MCDwarfLineAddr::encode`: a line delta (`None`: the end of the
 /// sequence) and an address delta (in units of the minimum instruction
 /// length).
@@ -279,7 +264,7 @@ fn advance(p: &Params, line: Option<i64>, addr: u64, out: &mut Vec<u8>) {
             out.push(8);
         } else if addr != 0 {
             out.push(2);
-            uleb(out, addr);
+            leb128::write_unsigned(out, addr);
         }
         out.extend_from_slice(&[0, 1, 1]);
         return;
@@ -291,7 +276,7 @@ fn advance(p: &Params, line: Option<i64>, addr: u64, out: &mut Vec<u8>) {
     let mut need_copy = false;
     if temp >= range || temp + opcode_base > 255 || temp < 0 {
         out.push(3);
-        sleb(out, line);
+        leb128::write_signed(out, line);
         line = 0;
         temp = -base;
         need_copy = true;
@@ -315,7 +300,7 @@ fn advance(p: &Params, line: Option<i64>, addr: u64, out: &mut Vec<u8>) {
         }
     }
     out.push(2);
-    uleb(out, addr);
+    leb128::write_unsigned(out, addr);
     if need_copy {
         out.push(1);
     } else {
@@ -373,23 +358,23 @@ pub(crate) fn encode(
             }
             if row.file != last.file {
                 out.push(4);
-                uleb(&mut out, row.file);
+                leb128::write_unsigned(&mut out, row.file);
             }
             if row.column != last.column {
                 out.push(5);
-                uleb(&mut out, row.column);
+                leb128::write_unsigned(&mut out, row.column);
             }
             if row.discriminator != 0 && p.version >= 4 {
                 let mut d = Vec::new();
-                uleb(&mut d, row.discriminator);
+                leb128::write_unsigned(&mut d, row.discriminator);
                 out.push(0);
-                uleb(&mut out, d.len() as u64 + 1);
+                leb128::write_unsigned(&mut out, d.len() as u64 + 1);
                 out.push(4);
                 out.extend_from_slice(&d);
             }
             if row.isa != last.isa {
                 out.push(12);
-                uleb(&mut out, row.isa);
+                leb128::write_unsigned(&mut out, row.isa);
             }
             if row.is_stmt != last.is_stmt {
                 out.push(6);

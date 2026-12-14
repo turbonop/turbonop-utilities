@@ -1,5 +1,7 @@
 //! Data parallelism: work over a slice split across every core, in order,
-//! with scoped threads (no pool, no dependencies). Below a size where
+//! on a pool of threads kept for the process (rayon's: a thread made and
+//! ended for each piece of work cost a link of chrome.dll 5,300 threads,
+//! and seconds of CPU in their starts and exits). Below a size where
 //! threads cost more than they save, the work runs on the caller's thread.
 
 #[cfg(test)]
@@ -9,6 +11,80 @@ use std::num::NonZero;
 use std::sync::OnceLock;
 
 static THREADS: OnceLock<usize> = OnceLock::new();
+
+std::thread_local! {
+    static INHERITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A value each worker thread this crate starts has while it works: the
+/// starting thread's. For a caller that needs to know, on a worker, which
+/// of its operations the work is for (turbonop-lib's panic guard names the
+/// catch a panic belongs to by it). 0 unless [`with_inherited`] set it.
+pub fn inherited() -> u64 {
+    INHERITED.with(std::cell::Cell::get)
+}
+
+/// `f`, with [`inherited`] `value` on this thread (and so on the workers
+/// it starts) until `f` returns or unwinds.
+pub fn with_inherited<R>(value: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INHERITED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(INHERITED.with(|c| c.replace(value)));
+    f()
+}
+
+/// The pool: [`configured`]'s threads, made the first time work is split.
+static POOL: OnceLock<rayon_core::ThreadPool> = OnceLock::new();
+
+fn pool() -> &'static rayon_core::ThreadPool {
+    POOL.get_or_init(|| {
+        rayon_core::ThreadPoolBuilder::new()
+            .num_threads(configured())
+            .thread_name(|i| format!("turbonop-par {i}"))
+            .build()
+            .expect("a thread pool")
+    })
+}
+
+/// `f` run once on each of the pool's threads (none if the pool hasn't
+/// been made: nothing has run on it), and on the caller's: to give back
+/// what a step kept on each thread (a scratch buffer's room) once it ends.
+pub fn on_every_thread(f: impl Fn() + Sync) {
+    f();
+    if let Some(pool) = POOL.get() {
+        pool.broadcast(|_| f());
+    }
+}
+
+/// `f` run on the caller's thread now, and once on each of the pool's threads
+/// as each next has nothing else to do: nothing waits for a thread in the
+/// middle of other work (another step's, run at once with the caller's).
+pub fn on_every_thread_soon(f: fn()) {
+    f();
+    if let Some(pool) = POOL.get() {
+        pool.spawn_broadcast(move |_| f());
+    }
+}
+
+/// Each of `tasks` run on the pool, each inheriting [`inherited`]; their
+/// results in order. A task's panic is passed on once all have ended.
+fn run_all<R: Send, F: FnOnce() -> R + Send>(tasks: Vec<F>) -> Vec<R> {
+    let value = inherited();
+    let mut slots: Vec<Option<R>> = (0..tasks.len()).map(|_| None).collect();
+    pool().in_place_scope(|scope| {
+        for (task, slot) in tasks.into_iter().zip(slots.iter_mut()) {
+            scope.spawn(move |_| *slot = Some(with_inherited(value, task)));
+        }
+    });
+    slots
+        .into_iter()
+        .map(|r| r.expect("each task ran"))
+        .collect()
+}
 
 /// Sets how many threads work is split across (a program's `-j`), before
 /// anything has asked; 1 runs everything on the caller's thread, with no
@@ -32,16 +108,31 @@ pub fn threads() -> usize {
 /// The threads [`threads`] gives without a limit.
 pub fn configured() -> usize {
     *THREADS.get_or_init(|| {
-        std::env::var("TURBONOP_THREADS")
-            .ok()
+        let from_env = if IGNORE_ENVIRONMENT.load(std::sync::atomic::Ordering::Relaxed) {
+            None
+        } else {
+            std::env::var("TURBONOP_THREADS").ok()
+        };
+        from_env
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&n| n > 0)
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, NonZero::get))
     })
 }
 
+/// Whether `TURBONOP_THREADS` is ignored ([`ignore_environment`]).
+static IGNORE_ENVIRONMENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// From now on `TURBONOP_THREADS` is ignored: for a program that takes no
+/// environment variables of its own (a linker, a librarian), whose threads
+/// are its options' or the machine's.
+pub fn ignore_environment() {
+    IGNORE_ENVIRONMENT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The most threads, for now (0: no limit): a program sharing the machine
-/// with others (see turbolib's slots) changes it as it goes. Work already
+/// with others (see turbonop-lib's slots) changes it as it goes. Work already
 /// split keeps its threads.
 pub fn set_limit(n: usize) {
     LIMIT.store(n, std::sync::atomic::Ordering::Relaxed);
@@ -62,7 +153,45 @@ fn chunk(len: usize, min: usize) -> Option<usize> {
 /// `f` of each item, in order; split across the threads when there are
 /// at least twice `min` items.
 pub fn map<T: Sync, R: Send>(items: &[T], min: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    map_chunks(items, min, |part| part.iter().map(&f).collect())
+    use rayon::prelude::*;
+    let Some(size) = chunk(items.len(), min) else {
+        return items.iter().map(f).collect();
+    };
+    let value = inherited();
+    in_place(items.len(), |out| {
+        items
+            .par_iter()
+            .with_min_len(size)
+            .map_init(Inheriting::new(value), |_, x| f(x))
+            .collect_into_vec(out);
+    })
+}
+
+/// A result of `len` items, each written where it goes by the thread that
+/// made it (rayon's indexed collect: no part made on each thread and
+/// copied after, on one, as each was: on chrome.dll's link, a gigabyte of
+/// parts made and given back, scattered among the threads' heaps).
+fn in_place<R: Send>(len: usize, fill: impl FnOnce(&mut Vec<R>) + Send) -> Vec<R> {
+    let mut out = Vec::with_capacity(len);
+    pool().install(|| fill(&mut out));
+    out
+}
+
+/// [`inherited`]'s value on a worker for one piece of work, restored when
+/// it ends (a piece taken while a worker waits runs within another).
+struct Inheriting(u64);
+
+impl Inheriting {
+    /// What makes one for each piece of work: `value` set.
+    fn new(value: u64) -> impl Fn() -> Inheriting + Sync + Send {
+        move || Inheriting(INHERITED.with(|c| c.replace(value)))
+    }
+}
+
+impl Drop for Inheriting {
+    fn drop(&mut self) {
+        INHERITED.with(|c| c.set(self.0));
+    }
 }
 
 /// `f` of each item of `items` (taken: for work that consumes them), in
@@ -82,37 +211,72 @@ pub fn map_into<T: Send, R: Send>(
     }
     parts.reverse();
     let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = parts
+    run_all(
+        parts
             .into_iter()
-            .map(|part| scope.spawn(move || part.into_iter().map(f).collect::<Vec<R>>()))
-            .collect();
-        let mut out = Vec::new();
-        for h in handles {
-            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        }
-        out
-    })
+            .map(|part| move || part.into_iter().map(f).collect::<Vec<R>>())
+            .collect(),
+    )
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// `f` of each index of `0..len`, in order; split across the threads when
 /// there are at least twice `min` of them.
 pub fn map_range<R: Send>(len: usize, min: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    use rayon::prelude::*;
     let Some(size) = chunk(len, min) else {
         return (0..len).map(f).collect();
     };
-    let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..len)
-            .step_by(size)
-            .map(|at| scope.spawn(move || (at..len.min(at + size)).map(f).collect::<Vec<R>>()))
-            .collect();
-        let mut out = Vec::with_capacity(len);
-        for h in handles {
-            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        }
-        out
+    let value = inherited();
+    in_place(len, |out| {
+        (0..len)
+            .into_par_iter()
+            .with_min_len(size)
+            .map_init(Inheriting::new(value), |_, i| f(i))
+            .collect_into_vec(out);
     })
+}
+
+/// The items of `items` that `keep` keeps (given each one's place), in
+/// order: counted by stretches on every core, then each stretch's written
+/// where it goes in the one result (no list made for each stretch and
+/// joined after, on one thread). `keep` is asked twice of each.
+pub fn kept<T: Copy + Send + Sync>(items: &[T], keep: impl Fn(usize) -> bool + Sync) -> Vec<T> {
+    use rayon::prelude::*;
+    const STRETCH: usize = 1 << 16;
+    let stretch = |c: usize| c * STRETCH..((c + 1) * STRETCH).min(items.len());
+    let stretches = items.len().div_ceil(STRETCH);
+    let counts: Vec<usize> = map_range(stretches, 1, |c| stretch(c).filter(|&i| keep(i)).count());
+    let n: usize = counts.iter().sum();
+    let Some(&first) = items.first() else {
+        return Vec::new();
+    };
+    // (Made whole first, on every core: its pages touched there, not on
+    // one thread.)
+    let mut out = in_place(n, |out| {
+        rayon::iter::repeat_n(first, n).collect_into_vec(out);
+    });
+    let mut parts: Vec<(usize, &mut [T])> = Vec::with_capacity(stretches);
+    let mut rest: &mut [T] = &mut out;
+    for (c, &k) in counts.iter().enumerate() {
+        let (mine, tail) = std::mem::take(&mut rest).split_at_mut(k);
+        parts.push((c, mine));
+        rest = tail;
+    }
+    for_each_chunk_mut(&mut parts, 1, |ps| {
+        for (c, dst) in ps.iter_mut() {
+            let mut at = 0;
+            for i in stretch(*c) {
+                if keep(i) {
+                    dst[at] = items[i];
+                    at += 1;
+                }
+            }
+        }
+    });
+    out
 }
 
 /// `f` of each chunk of `items` (each chunk's results in order, the
@@ -127,17 +291,12 @@ pub fn map_chunks<T: Sync, R: Send>(
         return f(items);
     };
     let f = &f;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(size)
-            .map(|part| scope.spawn(move || f(part)))
-            .collect();
-        let mut out = Vec::with_capacity(items.len());
-        for h in handles {
-            out.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        }
-        out
-    })
+    let parts = run_all(items.chunks(size).map(|part| move || f(part)).collect());
+    let mut out = Vec::with_capacity(items.len());
+    for part in parts {
+        out.extend(part);
+    }
+    out
 }
 
 /// `f` of each item, in order, for items whose costs differ widely (one
@@ -157,10 +316,10 @@ pub fn map_balanced<T: Sync, R: Send>(
     }
     let next = AtomicUsize::new(0);
     let (f, next) = (&f, &next);
-    let done: Vec<Vec<(usize, Vec<R>)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
+    let done: Vec<Vec<(usize, Vec<R>)>> = run_all(
+        (0..threads)
             .map(|_| {
-                scope.spawn(move || {
+                move || {
                     let mut mine = Vec::new();
                     loop {
                         let b = next.fetch_add(1, Ordering::Relaxed);
@@ -174,14 +333,10 @@ pub fn map_balanced<T: Sync, R: Send>(
                         mine.push((b, part.iter().map(f).collect()));
                     }
                     mine
-                })
+                }
             })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
+            .collect(),
+    );
     let mut parts: Vec<Option<Vec<R>>> = (0..batches).map(|_| None).collect();
     for (b, part) in done.into_iter().flatten() {
         parts[b] = Some(part);
@@ -211,23 +366,19 @@ pub fn map_costed<R: Send>(
     order.sort_by_key(|&i| std::cmp::Reverse(cost(i)));
     let next = AtomicUsize::new(0);
     let (f, next, order) = (&f, &next, &order);
-    let done: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
+    let done: Vec<Vec<(usize, R)>> = run_all(
+        (0..threads)
             .map(|_| {
-                scope.spawn(move || {
+                move || {
                     let mut mine = Vec::new();
                     while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                         mine.push((i, f(i)));
                     }
                     mine
-                })
+                }
             })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
+            .collect(),
+    );
     let mut slots: Vec<Option<R>> = (0..len).map(|_| None).collect();
     for (i, r) in done.into_iter().flatten() {
         slots[i] = Some(r);
@@ -242,11 +393,7 @@ pub fn for_each_chunk_mut<T: Send>(items: &mut [T], min: usize, f: impl Fn(&mut 
         return;
     };
     let f = &f;
-    std::thread::scope(|scope| {
-        for part in items.chunks_mut(size) {
-            scope.spawn(move || f(part));
-        }
-    });
+    run_all(items.chunks_mut(size).map(|part| move || f(part)).collect());
 }
 
 /// Sorts `v` stably by `cmp`, on every core: each chunk sorted on its
@@ -264,32 +411,28 @@ pub fn sort_by<T: Send>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Orderi
         runs.push(v.split_off(at));
     }
     runs.reverse();
-    std::thread::scope(|scope| {
-        for run in &mut runs {
-            scope.spawn(move || run.sort_by(cmp));
-        }
-    });
+    run_all(
+        runs.iter_mut()
+            .map(|run| move || run.sort_by(cmp))
+            .collect(),
+    );
     while runs.len() > 1 {
         let mut pairs = Vec::with_capacity(runs.len().div_ceil(2));
         let mut it = runs.into_iter();
         while let Some(a) = it.next() {
             pairs.push((a, it.next()));
         }
-        runs = std::thread::scope(|scope| {
-            let handles: Vec<_> = pairs
+        runs = run_all(
+            pairs
                 .into_iter()
                 .map(|(a, b)| {
-                    scope.spawn(move || match b {
+                    move || match b {
                         Some(b) => merge(a, b, cmp),
                         None => a,
-                    })
+                    }
                 })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
-        });
+                .collect(),
+        );
     }
     *v = runs.pop().unwrap_or_default();
 }
@@ -340,14 +483,19 @@ pub fn traverse<T: Send, A: Send>(
         }
         return vec![acc];
     }
-    /// The queue, how many threads wait on it, and whether all is done.
+    /// The queue, how many threads have started on it and how many of
+    /// those wait on it, and whether all is done. (Started, not all: on a
+    /// pool kept busy by other work, some may start only after the rest
+    /// are done, and then find nothing.)
     struct Queue<T> {
         items: Vec<T>,
+        started: usize,
         waiting: usize,
         done: bool,
     }
     let queue = Mutex::new(Queue {
         items: roots,
+        started: 0,
         waiting: 0,
         done: false,
     });
@@ -371,6 +519,13 @@ pub fn traverse<T: Send, A: Send>(
         let _guard = OnPanic(&queue, &wake);
         let mut acc = new_acc();
         let mut stack: Vec<T> = Vec::new();
+        {
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            if q.done {
+                return acc;
+            }
+            q.started += 1;
+        }
         loop {
             while let Some(x) = stack.pop() {
                 visit(x, &mut stack, &mut acc);
@@ -399,14 +554,18 @@ pub fn traverse<T: Send, A: Send>(
                     return acc;
                 }
                 if !q.items.is_empty() {
-                    let take = q.items.len().div_ceil(2);
+                    // At most KEEP: a thread taking more than it may keep
+                    // would hand the rest straight back, under the lock,
+                    // after its next visit (with a million roots queued,
+                    // the threads did little but move them back and forth).
+                    let take = q.items.len().div_ceil(2).min(KEEP);
                     let from = q.items.len() - take;
                     stack.extend(q.items.drain(from..));
                     queued.store(q.items.len(), Ordering::Relaxed);
                     break;
                 }
                 q.waiting += 1;
-                if q.waiting == threads {
+                if q.waiting == q.started {
                     q.done = true;
                     wake.notify_all();
                     return acc;
@@ -417,14 +576,17 @@ pub fn traverse<T: Send, A: Send>(
         }
     };
     let work = &work;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
-        let mut all = vec![work()];
-        for h in handles {
-            all.push(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+    let value = inherited();
+    let mut others: Vec<Option<A>> = (1..threads).map(|_| None).collect();
+    let mine = pool().in_place_scope(|scope| {
+        for slot in &mut others {
+            scope.spawn(move |_| *slot = Some(with_inherited(value, work)));
         }
-        all
-    })
+        work()
+    });
+    let mut all = vec![mine];
+    all.extend(others.into_iter().map(|r| r.expect("each worker ran")));
+    all
 }
 
 /// `a` and `b`, run at once.
@@ -432,20 +594,198 @@ pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> 
     if threads() < 2 {
         return (a(), b());
     }
-    std::thread::scope(|scope| {
-        let a = scope.spawn(a);
-        let b = b();
-        (a.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), b)
-    })
+    let value = inherited();
+    let mut first = None;
+    let slot = &mut first;
+    let b = pool().in_place_scope(|scope| {
+        scope.spawn(move |_| *slot = Some(with_inherited(value, a)));
+        b()
+    });
+    (first.expect("a ran"), b)
+}
+
+/// Work begun on the pool while its caller goes on ([`spawn`]): its result
+/// from [`Task::join`]. Dropped, it is called off if no thread has begun
+/// it, else waited for (so that nothing it reads is read after).
+pub struct Task<R> {
+    shared: std::sync::Arc<TaskShared<R>>,
+}
+
+struct TaskShared<R> {
+    state: std::sync::Mutex<TaskState<R>>,
+    done: std::sync::Condvar,
+}
+
+/// A task's work, boxed.
+type Work<R> = Box<dyn FnOnce() -> R + Send>;
+
+enum TaskState<R> {
+    /// Not begun: the work.
+    Waiting(Work<R>),
+    /// Begun on a pool thread.
+    Running,
+    /// Ended there: its result, or its panic.
+    Done(std::thread::Result<R>),
+    /// Joined, or called off.
+    Gone,
+}
+
+impl<R> TaskShared<R> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TaskState<R>> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The work, if no one has taken it yet (running where it's taken).
+    fn take(&self) -> Option<Work<R>> {
+        let mut state = self.lock();
+        match std::mem::replace(&mut *state, TaskState::Running) {
+            TaskState::Waiting(work) => Some(work),
+            other => {
+                *state = other;
+                None
+            }
+        }
+    }
+
+    /// Waits until the work has ended, and takes what it ended with (none
+    /// if it never began or was taken already).
+    fn wait(&self) -> Option<std::thread::Result<R>> {
+        let mut state = self.lock();
+        loop {
+            match std::mem::replace(&mut *state, TaskState::Gone) {
+                TaskState::Running => {
+                    *state = TaskState::Running;
+                    state = self
+                        .done
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                TaskState::Done(r) => return Some(r),
+                TaskState::Waiting(_) | TaskState::Gone => return None,
+            }
+        }
+    }
+}
+
+/// Begins `work` on the pool, inheriting [`inherited`], and returns at once:
+/// for work whose result is wanted later (a library's index, when the
+/// library is first searched), without a thread made for it. Joining
+/// ([`Task::join`]) runs the work on the joining thread if no pool thread
+/// has begun it, so a join never waits for a free pool thread (a pool
+/// thread may join). With one thread ([`set_threads`]), the work runs only
+/// when joined.
+pub fn spawn<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> Task<R> {
+    let value = inherited();
+    let shared = std::sync::Arc::new(TaskShared {
+        state: std::sync::Mutex::new(TaskState::Waiting(Box::new(move || {
+            with_inherited(value, work)
+        }))),
+        done: std::sync::Condvar::new(),
+    });
+    if threads() >= 2 {
+        let theirs = std::sync::Arc::clone(&shared);
+        pool().spawn(move || {
+            if let Some(work) = theirs.take() {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                *theirs.lock() = TaskState::Done(r);
+                theirs.done.notify_all();
+            }
+        });
+    }
+    Task { shared }
+}
+
+impl<R> Task<R> {
+    /// The work's result: waited for, or the work run here if no thread
+    /// has begun it. Its panic is passed on.
+    pub fn join(self) -> R {
+        if let Some(work) = self.shared.take() {
+            *self.shared.lock() = TaskState::Gone;
+            return work();
+        }
+        match self.shared.wait() {
+            Some(Ok(r)) => r,
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            None => unreachable!("a task's result is taken once, by its join"),
+        }
+    }
+}
+
+impl<R> Drop for Task<R> {
+    fn drop(&mut self) {
+        // (Called off if not begun; else, if running, waited for.)
+        let mut state = self.shared.lock();
+        if matches!(*state, TaskState::Waiting(_)) {
+            *state = TaskState::Gone;
+            return;
+        }
+        drop(state);
+        let _ = self.shared.wait();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Held by each test that sets the thread limit, or depends on it
+    /// staying put (the limit is the process's: tests run at once).
+    static LIMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn limit_lock() -> std::sync::MutexGuard<'static, ()> {
+        LIMIT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// [`kept`] keeps what a filter would, in order, across stretches and
+    /// at none.
+    #[test]
+    fn kept_keeps_in_order() {
+        for len in [0usize, 1, 5, (1 << 16) - 1, 1 << 16, (1 << 16) * 3 + 17] {
+            let items: Vec<u64> = (0..len as u64).map(|i| i * 3).collect();
+            let keep = |i: usize| i % 7 == 2 || i.is_multiple_of(65536);
+            let want: Vec<u64> = items
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| keep(i))
+                .map(|(_, &x)| x)
+                .collect();
+            assert_eq!(kept(&items, keep), want, "{len}");
+            assert!(kept(&items, |_| false).is_empty());
+            assert_eq!(kept(&items, |_| true), items);
+        }
+    }
+
+    /// Every worker has the starting thread's [`inherited`] value, the
+    /// caller's is restored after (and after a panic), and nested values
+    /// reach nested workers.
+    #[test]
+    fn workers_inherit_the_value() {
+        let items: Vec<u32> = (0..4096).collect();
+        assert_eq!(inherited(), 0);
+        let seen = with_inherited(7, || map(&items, 1, |_| inherited()));
+        assert!(seen.iter().all(|&v| v == 7));
+        assert_eq!(inherited(), 0);
+        let nested = with_inherited(3, || {
+            join(
+                || with_inherited(9, || map(&items, 1, |_| inherited())),
+                inherited,
+            )
+        });
+        assert!(nested.0.iter().all(|&v| v == 9));
+        assert_eq!(nested.1, 3);
+        let r = std::panic::catch_unwind(|| with_inherited(5, || panic!("unwound")));
+        assert!(r.is_err());
+        assert_eq!(inherited(), 0);
+    }
+
     #[test]
     fn traverse_visits_everything_reachable_once() {
         use std::sync::atomic::{AtomicBool, Ordering};
+        let _limit = limit_lock();
         // A graph: i leads to 2i+1 and 2i+2 (a binary tree) and to i/3,
         // below 200_000; from roots 0 and 7.
         let n = 200_000usize;
@@ -491,6 +831,7 @@ mod tests {
 
     #[test]
     fn in_order() {
+        let _limit = limit_lock();
         let items: Vec<u32> = (0..10_000).collect();
         assert_eq!(
             map(&items, 10, |x| x * 2),
@@ -544,5 +885,52 @@ mod tests {
         want.sort_by_key(|p| p.0);
         sort_by(&mut pairs, |a, b| a.0.cmp(&b.0));
         assert_eq!(pairs, want);
+    }
+
+    /// A spawned task's result comes back from its join, whether a pool
+    /// thread ran it or the joining thread did; its panic is passed on.
+    #[test]
+    fn a_task_gives_its_result() {
+        let _limit = limit_lock();
+        for limit in [0, 1] {
+            set_limit(limit);
+            let tasks: Vec<Task<u64>> = (0..64u64).map(|i| spawn(move || (0..=i).sum())).collect();
+            for (i, t) in (0u64..).zip(tasks) {
+                assert_eq!(t.join(), i * (i + 1) / 2);
+            }
+        }
+        set_limit(0);
+        let t = spawn(|| -> u32 { panic!("the task's panic") });
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.join()))
+            .expect_err("the join panics");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the task's panic"));
+    }
+
+    /// A task dropped before any thread begins it never runs; one dropped
+    /// while it runs is waited for.
+    #[test]
+    fn a_dropped_task_is_called_off_or_waited_for() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let _limit = limit_lock();
+        set_limit(1);
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let r = std::sync::Arc::clone(&ran);
+        drop(spawn(move || r.store(true, SeqCst)));
+        assert!(!ran.load(SeqCst));
+        set_limit(0);
+        if threads() < 2 {
+            return;
+        }
+        let (started, has_started) = std::sync::mpsc::channel();
+        let finished = std::sync::Arc::new(AtomicBool::new(false));
+        let f = std::sync::Arc::clone(&finished);
+        let t = spawn(move || {
+            let _ = started.send(());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            f.store(true, SeqCst);
+        });
+        has_started.recv().expect("the task began");
+        drop(t);
+        assert!(finished.load(SeqCst));
     }
 }

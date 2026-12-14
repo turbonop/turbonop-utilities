@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::Image;
+use turbonop_image::AnyImage;
 use turbonop_size::rangemap::RangeMap;
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{self, Inputs, Source};
@@ -62,7 +62,7 @@ fn every_byte_is_labeled_once() {
     let corpus = corpus();
     assert!(corpus.len() >= 15, "{}", corpus.len());
     for (name, image_data, pdb_data) in &corpus {
-        let image = Image::parse(image_data).unwrap();
+        let image = AnyImage::parse(image_data).unwrap();
         let debug = DebugInfo::parse(pdb_data).unwrap();
         let model = pe::model(&image, &debug).unwrap();
         let syms = symbols::build(&image, &debug, &model).unwrap();
@@ -101,7 +101,7 @@ fn every_byte_is_labeled_once() {
 #[test]
 fn compilands_and_groups_agree_with_the_model() {
     for (name, image_data, pdb_data) in &corpus() {
-        let image = Image::parse(image_data).unwrap();
+        let image = AnyImage::parse(image_data).unwrap();
         let debug = DebugInfo::parse(pdb_data).unwrap();
         let model = pe::model(&image, &debug).unwrap();
         let inputs = Inputs {
@@ -152,7 +152,7 @@ fn compilands_and_groups_agree_with_the_model() {
 #[test]
 fn a_diff_against_itself_is_empty() {
     let (name, image_data, pdb_data) = &corpus()[0];
-    let image = Image::parse(image_data).unwrap();
+    let image = AnyImage::parse(image_data).unwrap();
     let debug = DebugInfo::parse(pdb_data).unwrap();
     let model = pe::model(&image, &debug).unwrap();
     let inputs = Inputs {
@@ -185,7 +185,7 @@ fn a_diff_against_itself_is_empty() {
 fn exception_data_is_charged_to_its_function() {
     let mut checked = 0;
     for (name, image_data, pdb_data) in &corpus() {
-        let image = Image::parse(image_data).unwrap();
+        let image = AnyImage::parse(image_data).unwrap();
         let debug = DebugInfo::parse(pdb_data).unwrap();
         let model = pe::model(&image, &debug).unwrap();
         let syms = symbols::build(&image, &debug, &model).unwrap();

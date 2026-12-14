@@ -3,14 +3,16 @@
  *
  * Reads lines of `<mode> <hex bytes>` (mode 64 or 32) and writes, for each,
  *
- *     <mode> <hex> | <iclass> <length> | r=<regs> | w=<regs> | m=<r><w> | f=<read>/<written>/<undefined>
+ *     <mode> <hex> | <iclass> <length> | r=<regs> | w=<regs> | m=<r><w> | f=<read>/<written>/<undefined> | isa=<set>
  *
  * Registers are XED's names, in lowercase, widened to the largest enclosing
  * register (al and eax are rax; xmm0 is zmm0), sorted and comma-separated;
  * reads include the registers that form memory addresses. `m` says whether
  * any memory operand (explicit or implicit, like the stack) is read and
  * written ("-" for neither). Flags are hexadecimal EFLAGS masks, the
- * written mask including the undefined one. Lines XED can't decode end in
+ * written mask including the undefined one. The ISA set is XED's (the
+ * oracle for the opcode tables' `isa:` attributes, tests/it/cpu.rs).
+ * Lines XED can't decode end in
  * `| error <name>`.
  *
  * XED (https://github.com/intelxed/xed) is Apache-2.0. Build and run it with
@@ -141,7 +143,8 @@ int main(void) {
             fw = xed_simple_flag_get_written_flag_set(rf)->flat;
             fu = xed_simple_flag_get_undefined_flag_set(rf)->flat;
         }
-        printf(" | f=%x/%x/%x\n", fr, fw | fu, fu);
+        printf(" | f=%x/%x/%x | isa=%s\n", fr, fw | fu, fu,
+               xed_isa_set_enum_t2str(xed_decoded_inst_get_isa_set(&xedd)));
     }
     return 0;
 }

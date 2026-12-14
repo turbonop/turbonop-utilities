@@ -4,7 +4,7 @@ description = "Zero-copy, host-independent byte-level primitives"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
 authors.workspace = true
 repository.workspace = true
 
@@ -13,6 +13,12 @@ workspace = true
 
 [dependencies]
 memchr.workspace = true
+turbonop-par = { workspace = true, optional = true }
+
+[features]
+# Large inputs (CRC-32s, string tables) worked on every core (turbonop-par,
+# std).
+parallel = ["dep:turbonop-par"]
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true

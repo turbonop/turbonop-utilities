@@ -351,3 +351,23 @@ pub(crate) fn signal(key: Key, signal: Signal) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+/// The machine's cores, from each online processor's
+/// `/sys/devices/system/cpu/cpuN/topology/thread_siblings_list`.
+pub(crate) fn cores() -> Option<crate::Cores> {
+    let mut lists = Vec::new();
+    for entry in std::fs::read_dir("/sys/devices/system/cpu").ok()?.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name
+            .strip_prefix("cpu")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        if let Ok(l) = std::fs::read_to_string(entry.path().join("topology/thread_siblings_list")) {
+            lists.push(l);
+        }
+    }
+    (!lists.is_empty()).then(|| super::cores_of(&lists))
+}

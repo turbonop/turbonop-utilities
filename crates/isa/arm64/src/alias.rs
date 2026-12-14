@@ -146,7 +146,7 @@ pub(crate) fn sve_move_mask_preferred(imm13: u64) -> bool {
 }
 
 /// `SysOp`: which kind of operation a SYS instruction performs. The
-/// values match the constants `build.rs` substitutes: 0 SYS, 1 AT, 2 DC,
+/// values match the constants `tools/isa-gen` substitutes: 0 SYS, 1 AT, 2 DC,
 /// 3 IC, 4 TLBI.
 pub(crate) fn sys_op(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
     match (crn, crm) {
@@ -155,7 +155,7 @@ pub(crate) fn sys_op(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
             (0, 8, 0..=3) | (0, 9, 0..=1) | (4 | 6, 8, 0..=1) | (4, 8, 4..=7) => 1,
             _ => 0,
         },
-        // Instruction cache.
+        // EncodedInstruction cache.
         (7, 1) if op1 == 0 && op2 == 0 => 3,
         (7, 5) if (op1 == 0 && op2 == 0) || (op1 == 3 && op2 == 1) => 3,
         // Data cache.
@@ -175,5 +175,16 @@ pub(crate) fn sys_op(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
         // TLB maintenance.
         (8 | 9, _) if matches!(op1, 0 | 4 | 6) => 4,
         _ => 0,
+    }
+}
+
+/// `SysOp128`: which kind of operation a SYSP instruction performs, as
+/// [`sys_op`] numbers them (and `tools/isa-gen` substitutes): 0 SYSP, 5
+/// TLBIP (TLB maintenance, as TLBI's).
+pub(crate) fn sys_op128(op1: u64, crn: u64, crm: u64, op2: u64) -> i64 {
+    if sys_op(op1, crn, crm, op2) == 4 {
+        5
+    } else {
+        0
     }
 }

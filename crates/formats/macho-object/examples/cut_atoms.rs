@@ -18,6 +18,9 @@
 //!
 //!     cargo run --release -p turbonop-macho-object --example cut_atoms -- -weak <dir, .o, or .a>...
 
+// (Section indexes: an object has at most 255 sections, `n_sect`'s.)
+#![allow(clippy::cast_possible_truncation)]
+
 use turbonop_global_alloc as _;
 
 use std::collections::BTreeMap;
@@ -25,19 +28,20 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use turbonop_archive::Archive;
-use turbonop_macho_object::{Object, ehframe, reloc};
+use turbonop_macho_object::{Object, SectionId, SymbolId, eh_frame, relocation};
 
-/// `N_ALT_ENTRY` (`n_desc`): a label inside the atom before it.
-const N_ALT_ENTRY: u16 = 0x0200;
-/// `N_WEAK_DEF` (`n_desc`): a weak definition.
-const N_WEAK_DEF: u16 = 0x0080;
+// (`n_desc`'s `N_ALT_ENTRY`: a label inside the atom before it;
+// `N_WEAK_DEF`: a weak definition.)
+use turbonop_macho::nlist::{N_ALT_ENTRY, N_WEAK_DEF};
 
 /// The ranges to cut for the atoms at `starts` (section index, offset):
 /// the atoms, their compact unwind entries, their FDEs.
-fn atom_cuts(o: &Object<'_>, starts: &[(usize, u64)]) -> Vec<(usize, Vec<Range<u64>>)> {
+fn atom_cuts(o: &Object<'_>, starts: &[(usize, u64)]) -> Vec<(SectionId, Vec<Range<u64>>)> {
     let mut cuts: BTreeMap<usize, Vec<Range<u64>>> = BTreeMap::new();
     for &(i, start) in starts {
-        let Some(s) = o.section(i) else { continue };
+        let Some(s) = o.section(SectionId(i as u32)) else {
+            continue;
+        };
         let ordinal = i + 1;
         let end = o
             .symbols
@@ -55,7 +59,7 @@ fn atom_cuts(o: &Object<'_>, starts: &[(usize, u64)]) -> Vec<(usize, Vec<Range<u
     // The addresses cut, for the unwind information.
     let cut_at = |a: u64| {
         cuts.iter().any(|(&i, rs)| {
-            let base = o.section(i).map_or(0, |s| s.addr);
+            let base = o.section(SectionId(i as u32)).map_or(0, |s| s.addr);
             rs.iter().any(|r| a >= base + r.start && a < base + r.end)
         })
     };
@@ -74,7 +78,7 @@ fn atom_cuts(o: &Object<'_>, starts: &[(usize, u64)]) -> Vec<(usize, Vec<Range<u
                         .filter(|t| t.in_section())
                         .map(|t| t.n_value)
                 } else {
-                    o.local_address(i, k)
+                    o.local_address(SectionId(i as u32), k)
                 };
                 if function.is_some_and(cut_at) {
                     more.push((i, at..at + entry));
@@ -85,12 +89,12 @@ fn atom_cuts(o: &Object<'_>, starts: &[(usize, u64)]) -> Vec<(usize, Vec<Range<u
             && s.name() == b"__eh_frame"
             && let Some(pointers) = s
                 .bytes()
-                .and_then(|b| ehframe::pointers(b, o.is_64(), o.endian()))
+                .and_then(|b| eh_frame::pointers(b, o.is_64(), o.endian()))
         {
             let b = s.bytes().unwrap_or(&[]);
             for p in pointers {
-                if p.kind != ehframe::PointerKind::PcBegin
-                    || p.encoding & 0x70 != ehframe::DW_EH_PE_PCREL
+                if p.kind != eh_frame::PointerKind::PcBegin
+                    || p.encoding & 0x70 != eh_frame::DW_EH_PE_PCREL
                 {
                     continue;
                 }
@@ -114,7 +118,7 @@ fn atom_cuts(o: &Object<'_>, starts: &[(usize, u64)]) -> Vec<(usize, Vec<Range<u
         .map(|(i, mut rs)| {
             rs.sort_by_key(|r| r.start);
             rs.dedup();
-            (i, rs)
+            (SectionId(i as u32), rs)
         })
         .collect()
 }
@@ -128,15 +132,16 @@ fn cut(o: &mut Object<'_>, starts: &[(usize, u64)]) -> Result<turbonop_macho_obj
     // starts, as LLVM puts them; the other orphans go.
     let mut keep = vec![true; o.symbols.len()];
     for &(k, at) in &report.orphaned_symbols {
-        let s = &mut o.symbols[k as usize];
+        let s = &mut o.symbols[k.index()];
         let section_start = o_section_addr(&o_addrs, s.n_sect);
         if s.name.starts_with(b"ltmp") && !s.is_external() && Some(at) == section_start {
             s.n_value = at;
         } else {
-            keep[k as usize] = false;
+            keep[k.index()] = false;
         }
     }
-    o.retain_symbols(&keep);
+    o.remove_symbols(|id: SymbolId, _| !keep[id.index()])
+        .map_err(|e| e.to_string())?;
     Ok(report)
 }
 
@@ -157,7 +162,7 @@ fn oracle(path: &str, reference: &str, names: &[String]) -> Result<(), String> {
             .find(|s| s.in_section() && s.name.as_ref() == n.as_bytes())
             .ok_or_else(|| format!("{path}: no symbol {n}"))?;
         let i = usize::from(s.n_sect) - 1;
-        let base = o.section(i).map_or(0, |s| s.addr);
+        let base = o.section(SectionId(i as u32)).map_or(0, |s| s.addr);
         starts.push((i, s.n_value - base));
     }
     let report = cut(&mut o, &starts)?;
@@ -242,7 +247,7 @@ fn smoke_object(name: &str, data: &[u8], r: &mut Report) {
     else {
         return;
     };
-    let base = o.section(text).map_or(0, |s| s.addr);
+    let base = o.section(SectionId(text as u32)).map_or(0, |s| s.addr);
     let mut starts: Vec<(usize, u64)> = o
         .symbols
         .iter()
@@ -306,12 +311,14 @@ fn smoke_object(name: &str, data: &[u8], r: &mut Report) {
     let cputype = back.header.cputype;
     for (i, s) in back.sections().enumerate() {
         for (k, rel) in s.relocations.iter().enumerate() {
-            if !reloc::names_section(cputype, rel) || report.dangling.contains(&(i, k)) {
+            if !relocation::names_section(cputype, rel)
+                || report.dangling.contains(&(SectionId(i as u32), k))
+            {
                 continue;
             }
-            if let Some(a) = back.local_address(i, k) {
+            if let Some(a) = back.local_address(SectionId(i as u32), k) {
                 r.checked_relocations += 1;
-                let t = back.section(rel.symbolnum as usize - 1);
+                let t = back.section(SectionId(rel.symbolnum - 1));
                 if !t.is_some_and(|t| a >= t.addr && a <= t.addr + t.size()) {
                     r.failures.push(format!(
                         "{name}: section {i} relocation {k}: {a:#x} outside its target"
@@ -325,7 +332,7 @@ fn smoke_object(name: &str, data: &[u8], r: &mut Report) {
             continue;
         }
         r.checked_symbols += 1;
-        let t = back.section(usize::from(s.n_sect) - 1);
+        let t = back.section(SectionId(u32::from(s.n_sect) - 1));
         if !t.is_some_and(|t| s.n_value >= t.addr && s.n_value <= t.addr + t.size()) {
             r.failures.push(format!(
                 "{name}: symbol {k} at {:#x} outside its section",
@@ -368,7 +375,7 @@ fn smoke(path: &Path) -> Report {
                     .zip(usize::try_from(a.size).ok())
                     .and_then(|(o, s)| data.get(o..o.checked_add(s)?));
                 if let Some(image) = image {
-                    let arch = turbonop_macho::arch_name(a.cputype, a.cpusubtype);
+                    let arch = a.cputype.arch_name(a.cpusubtype);
                     smoke_image(&format!("{name}[{arch}]"), image, &mut r);
                 }
             }

@@ -20,6 +20,20 @@
 //! Multi-disk (split and spanned) archives are refused: their parts aren't
 //! in one buffer. Everything is read from the borrowed bytes and every
 //! read is checked: damaged archives give errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers APPNOTE 6.3.10's records, and stored and deflated entries. Leaves
+//! out: other compression methods, decryption, and multi-disk archives.
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - Python's `zipfile`: `tests/it/fixtures.rs` (CI) reads the archives it
+//!   wrote (testdata/zip, by tools/zip/make.py).
+//! - The machine's JDK, where there is one: every entry of its JARs, JMODs,
+//!   and source archive read, its CRC-32 right (`tests/it/jdk.rs`).
+//! - Each reader's parts, and records built by hand: the unit tests.
+//! - Damage: `tests/it/fixtures.rs` (CI), and the `zip` fuzz target.
 
 #![warn(missing_docs)]
 

@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use crate::Image;
+use turbonop_elf::{SectionType, section_index};
 
 /// What an [`ImportSlot`] holds the address of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,7 +20,7 @@ pub enum Imported<'data> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImportSlot<'data> {
     /// Where the slot is.
-    pub addr: u64,
+    pub address: u64,
     /// Its width in bytes.
     pub width: u8,
     /// The library it's from, if the format says (PE's DLL, Mach-O's
@@ -50,39 +50,17 @@ impl<'data> ImportSlot<'data> {
     }
 }
 
-impl<'data> Image<'data> {
-    /// The slots its loader fills with other modules' addresses, by
-    /// address (each once): what [`Image::pointer_slots`] has no target
-    /// for, named. Objects have none.
-    pub fn import_slots(&self) -> Vec<ImportSlot<'data>> {
-        let mut out = match self {
-            Image::Pe(pe) => pe_slots(pe),
-            Image::Elf(elf) => elf_slots(elf),
-            Image::MachO(m) => macho_slots(m),
-            // (A module's imports are functions and globals by index, not
-            // slots in its memory.)
-            Image::Wasm(_) => Vec::new(),
-        };
-        out.sort_by_key(|s| s.addr);
-        out.dedup_by_key(|s| s.addr);
-        out
-    }
+/// Import slots by address, each once.
+pub(crate) fn finish(mut slots: Vec<ImportSlot<'_>>) -> Vec<ImportSlot<'_>> {
+    slots.sort_by_key(|s| s.address);
+    slots.dedup_by_key(|s| s.address);
+    slots
 }
 
-fn pe_slots<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImportSlot<'data>> {
-    use turbonop_pe::imports::ImportName;
+pub(crate) fn pe_slots<'data>(pe: &turbonop_pe_image::ImageFile<'data>) -> Vec<ImportSlot<'data>> {
+    use turbonop_pe_image::imports::ImportName;
     let mut out = Vec::new();
-    if pe.kind() == turbonop_pe::FileKind::Object {
-        return out;
-    }
-    let width = if pe
-        .optional_header()
-        .is_some_and(turbonop_pe::OptionalHeader::is_64)
-    {
-        8
-    } else {
-        4
-    };
+    let width = if pe.optional_header().is_64() { 8 } else { 4 };
     let imported = |i: ImportName<'data>| match i {
         ImportName::Name { name, .. } => Imported::Name(name),
         ImportName::Ordinal(o) => Imported::Ordinal(o),
@@ -90,7 +68,7 @@ fn pe_slots<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImportSlot<'data>> {
     for dll in pe.imports() {
         for t in dll.thunks() {
             out.push(ImportSlot {
-                addr: u64::from(t.iat_rva.0),
+                address: u64::from(t.iat_rva.0),
                 width,
                 library: Some(dll.name),
                 imported: imported(t.import),
@@ -101,7 +79,7 @@ fn pe_slots<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImportSlot<'data>> {
     for dll in pe.delay_imports() {
         for t in dll.thunks() {
             out.push(ImportSlot {
-                addr: u64::from(t.iat_rva.0),
+                address: u64::from(t.iat_rva.0),
                 width,
                 library: Some(dll.name),
                 imported: imported(t.import),
@@ -112,27 +90,26 @@ fn pe_slots<'data>(pe: &turbonop_pe::PeFile<'data>) -> Vec<ImportSlot<'data>> {
     out
 }
 
-fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>> {
-    use turbonop_elf::consts::{SHN_UNDEF, SHT_REL, SHT_RELA};
+pub(crate) fn elf_slots<'data>(
+    image: &turbonop_elf_image::ImageFile<'data>,
+) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
-    if elf.is_object() {
-        return out;
-    }
+    let elf = image.elf();
     let width = match elf.class() {
         turbonop_elf::Class::Elf32 => 4,
         turbonop_elf::Class::Elf64 => 8,
     };
     let machine = elf.header().machine;
-    let sections: Vec<_> = elf.sections().collect();
+    let sections = elf.sections();
     for s in sections
         .iter()
-        .filter(|s| s.is_alloc() && (s.kind == SHT_REL || s.kind == SHT_RELA))
+        .filter(|s| s.is_alloc() && (s.kind == SectionType::REL || s.kind == SectionType::RELA))
     {
         let symbols = sections
             .get(s.link as usize)
-            .map(|t| elf.symbols(t))
+            .map(|t| elf.symbols_in(t))
             .unwrap_or_default();
-        for r in elf.relocations(s) {
+        for r in elf.relocations_in(s) {
             if turbonop_elf::address_relocation(machine, r.kind)
                 != Some(turbonop_elf::AddressRelocation::Symbol)
             {
@@ -140,10 +117,10 @@ fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>
             }
             if let Some(sym) = symbols
                 .get(r.symbol as usize)
-                .filter(|sym| sym.shndx == u32::from(SHN_UNDEF) && !sym.name.is_empty())
+                .filter(|sym| sym.shndx == section_index::UNDEF && !sym.name.is_empty())
             {
                 out.push(ImportSlot {
-                    addr: r.offset,
+                    address: r.offset,
                     width,
                     library: None,
                     imported: Imported::Name(sym.name),
@@ -155,14 +132,13 @@ fn elf_slots<'data>(elf: &turbonop_elf::ElfFile<'data>) -> Vec<ImportSlot<'data>
     out
 }
 
-fn macho_slots<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImportSlot<'data>> {
+pub(crate) fn macho_slots<'data>(
+    m: &turbonop_macho_image::ImageFile<'data>,
+) -> Vec<ImportSlot<'data>> {
     let mut out = Vec::new();
-    if m.is_object() {
-        return out;
-    }
     let dylibs = m.dylibs();
     for f in m.fixups() {
-        let turbonop_macho::FixupKind::Bind {
+        let turbonop_macho_image::FixupKind::Bind {
             symbol, library, ..
         } = f.kind
         else {
@@ -179,7 +155,7 @@ fn macho_slots<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<ImportSlot<'data>
             .and_then(|i| dylibs.get(i))
             .map(|d| d.name);
         out.push(ImportSlot {
-            addr: f.addr,
+            address: f.address,
             width: f.width,
             library,
             imported: Imported::Name(symbol),

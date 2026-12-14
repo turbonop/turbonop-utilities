@@ -1,0 +1,47 @@
+header magic=0xfeedfacf endian=Little cpu=Arm64 (0x100000c) subtype=0x0 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=2 type=Regular flags=0x80000400 reserved=0,0,0 bytes 248 crc32=ddb01a44
+    relocation address=0xc8 symbol=12 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0xc4 symbol=12 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0xa0 symbol=15 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x9c symbol=4 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x98 symbol=4 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x88 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x84 symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x7c symbol=3 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x78 symbol=3 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x5c symbol=10 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x50 symbol=2 pcrel=1 length=2 type=ARM64_RELOC_BRANCH26 (2)
+    relocation address=0x2c symbol=13 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x28 symbol=13 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+    relocation address=0x20 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x18 symbol=1 pcrel=0 length=2 type=ARM64_RELOC_PAGEOFF12 (4)
+    relocation address=0x14 symbol=1 pcrel=1 length=2 type=ARM64_RELOC_PAGE21 (3)
+  section "__DATA","__data" addr=0xf8 align=3 type=Regular flags=0x0 reserved=0,0,0 bytes 40 crc32=dcf974ff
+    relocation address=0x20 symbol=8 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x18 symbol=7 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+  section "__TEXT","__cstring" addr=0x120 align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 17 crc32=aefd9b39
+  section "__LD","__compact_unwind" addr=0x138 align=3 type=Regular flags=0x2000000 reserved=0,0,0 bytes 128 crc32=c6b7f565
+    relocation address=0x60 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x40 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x20 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+    relocation address=0x0 section=1 pcrel=0 length=3 type=ARM64_RELOC_UNSIGNED (0)
+command 0x32 bytes 16 crc32=b72d5174
+symtab
+dysymtab locals=0+10 external=10+5 undefined=15+1
+symbol 0 "ltmp0" name@119 type=0x0e sect=1 desc=0x0000 value=0x0
+symbol 1 "_counter" name@28 type=0x0e sect=2 desc=0x0000 value=0x108
+symbol 2 "_helper" name@37 type=0x0e sect=1 desc=0x0000 value=0xb8
+symbol 3 "_names" name@14 type=0x0e sect=2 desc=0x0000 value=0x110
+symbol 4 "l_.str" name@21 type=0x0e sect=3 desc=0x0000 value=0x120
+symbol 5 "ltmp1" name@104 type=0x0e sect=2 desc=0x0000 value=0xf8
+symbol 6 "ltmp2" name@89 type=0x0e sect=3 desc=0x0000 value=0x120
+symbol 7 "l_.str.1" name@110 type=0x0e sect=3 desc=0x0000 value=0x126
+symbol 8 "l_.str.2" name@95 type=0x0e sect=3 desc=0x0000 value=0x12c
+symbol 9 "ltmp3" name@83 type=0x0e sect=4 desc=0x0000 value=0x138
+symbol 10 "_first" name@1 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 11 "_last" name@8 type=0x0f sect=1 desc=0x0000 value=0x3c
+symbol 12 "_other_var" name@45 type=0x0f sect=2 desc=0x0000 value=0xf8
+symbol 13 "_other_wide" name@71 type=0x0f sect=2 desc=0x0000 value=0x100
+symbol 14 "_scale" name@64 type=0x0f sect=1 desc=0x0000 value=0xd8
+symbol 15 "_printf" name@56 type=0x01 sect=0 desc=0x0000 value=0x0

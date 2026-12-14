@@ -17,7 +17,7 @@ rem   mr.jar                  a multi-release JAR: mr\base and old\, and
 rem                           mr\17 under META-INF/versions/17;
 rem   *.class.javap.txt       javap -v -p of each class (and of the JAR's
 rem                           module-info.class), UTF-8, which
-rem                           crates/formats/java/tests/oracle.rs reproduces.
+rem                           crates/formats/java/tests/it/oracle.rs reproduces.
 setlocal
 rem (Run from R:, the repository mapped: see ..\neutral.cmd.)
 if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)

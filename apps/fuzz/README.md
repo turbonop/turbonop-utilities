@@ -9,11 +9,23 @@ It is in-house and runs on stable Rust, with no dependencies.
     cargo run --release -p turbonop-fuzz -- selftest
     cargo run --release -p turbonop-fuzz -- run all -seconds 600
     cargo run --release -p turbonop-fuzz -- replay pdb fuzz-findings/pdb-0123456789abcdef.bin
+    cargo run --release -p turbonop-fuzz -- minimize pdb fuzz-findings/pdb-0123456789abcdef.bin
 
 Run it from the repository: its seeds are the files under `testdata`, each
 seeding the targets that read its kind (PE images, COFF objects, archives,
-ELF, Mach-O, WebAssembly, LLVM bitcode, PDBs, text), and its findings go to
+ELF, Mach-O, WebAssembly, LLVM bitcode, PDBs, text), and the module
+definitions under `tools/coff/archives/def`; its findings go to
 `fuzz-findings/`.
+
+## Findings, fixed
+
+`minimize` shrinks a finding that panics (in this process, under the cap):
+spans of bytes removed, ever smaller, then zeroed, while it panics in the
+same place with the same message (its digits aside), into `<file>.min`.
+Each fixed finding goes under `testdata/fuzz/<target>/`, shrunk where it
+panicked; the `regressions` test replays every one, as `replay` does
+(capped and timed), and fails if one does again. They seed the fuzzer
+too.
 
 ## How it works
 
@@ -36,6 +48,21 @@ a finding**: one, run unguarded, once grew to 71 GB.
 
 `selftest` checks the supervisor catches each kind of failure, with a
 target that fails on purpose.
+
+## The same inputs each time
+
+A batch's mutations come from the run's seed and the batch's number. A
+run prints its seed (one of its own, unless `-seed` gives one), so that
+it can be run again; and blind, with a seed and a count of batches for
+each target (`-batches`, rather than `-seconds`), it tries the same
+inputs every time:
+
+    cargo run --release -p turbonop-fuzz -- run all -seed 1 -batches 3 -batch 500
+
+CI's `fuzz-smoke` runs so, so that it fails only on what a change does
+(to the code, or to the seeds under `testdata`), never on a bug it
+happened upon this time; the nightly run, guided, with a seed of its own,
+looks further.
 
 ## Coverage
 
@@ -72,5 +99,23 @@ Without it, mutation is blind (but much faster per input).
 | `demangle` | the MSVC, Itanium, and Rust demanglers |
 | `x86` | the decoder and formatter in 16-, 32-, and 64-bit modes |
 | `arm64` | the decoder, formatter, and explainer |
+| `arm32-encode` | the A32 and T32 encoders: every instruction that decodes (T32 in the IT blocks the bytes have) encodes back to its bytes, and canonically to bytes that decode to itself; moved, unresolved, and edited machine instructions don't panic |
+| `eh-encode` | C++ EH and SEH tables (an FH3 `FuncInfo` and records, an FH4 `FuncInfo4` and each FH4 table, a scope table at every byte of the first 16 KB, and every function's tables a PE image's `.pdata` reaches, read whole): each that decodes encodes back to its bytes; the bytes as code ranges, a rebuilt IP-to-state map gives each its state, and as scopes' pieces, a rebuilt scope table puts each in its scope |
+| `tablegen-encode` | the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: every instruction that decodes encodes back to its bytes; machine instructions built from the bytes don't panic, and decode back where they encode |
+| `wasm-encode` | the WebAssembly encoder: the bytes as a function's code, every instruction that decodes encodes back to its bytes (each LEB128 at its width), elsewhere and unresolved without panicking; built again from its operands, canonical (no longer), the same operands, and its encoding choices give its bytes again |
+| `cil-encode` | the CIL encoder: the bytes as a method's code, every instruction that decodes encodes back to its bytes (a `switch`'s table too), elsewhere and unresolved without panicking; built again from its operand, the same machine instruction |
+| `unwind-encode` | x64 `UNWIND_INFO` and ARM64 `.xdata` (at every word of the first 64 KB, and every record a PE image's `.pdata` names) and ARM64 packed unwind data (every word): each that decodes encodes back to its bytes; with its epilogs moved, or packed data as `.xdata`, it encodes and decodes to itself, or is refused |
 | `query` | the query language's parser |
 | `sourcemap` | source maps (JSON) |
+| `coff-model` | the COFF object model (each member of an archive too): written back unchanged, the same bytes; as a skeleton, the same; laid out afresh, read back the same and written the same again; to the other header and back, the fresh layout's bytes; import objects read, written, and read back the same |
+| `pe-model` | the editable PE image (`turbonop_pe_image::model`): written back unchanged, the same bytes; laid out afresh, read back, written the same again, and laid out again unchanged |
+| `image-raise` | x64 PE images raised into `turbonop-raise`'s module, from a PDB made of the image (each section a contribution, each base relocation an `ADDR64` FIXUP record): never a panic; one that raises, lowered, or refused with a reason |
+| `image-infer` | x64 and ARM64 PE images raised without a FIXUP stream or a PDB (tier C: references inferred from the image, unprovable data pinned): never a panic; one that raises, lowered, or refused with a reason |
+| `raise` | COFF objects (each member of an archive too) raised into `turbonop-raise`'s module: never a panic; one that raises, lowered, the same bytes |
+| `codeview-rebuild` | each `.debug$S` of a COFF object (each member of an archive too) rebuilt by `turbonop_codeview::rebuild` over its functions' code: in place, and permuted by seeded random maps with bytes inserted; it must not panic, and what it rebuilds must read again |
+| `elf-model` | the ELF object model: written back unchanged, the same bytes, as parts too; relocations decoded and encoded again, the same; laid out afresh, read back the same, written the same again |
+| `macho-model` | the Mach-O object model (each object of a universal file): written back unchanged, the same; laid out afresh, read back the same, written the same again; given LLVM's addresses, written and read |
+| `object-view` | the common object view of a file read in place and of its model, which must say the same (sections, contents, symbols, relocations, groups); `AnyObject::parse_any`, `AnyModel` |
+| `images` | PE, ELF, and Mach-O images and WebAssembly modules by their own readers (not `hexcavator`): every table read on demand |
+| `archive-write` | the archive writers: an archive taken apart and written again by each Unix archiver and Microsoft's, read back the same; archives built from the input as a recipe (members, fields, symbols) in every dialect and by each tool's conventions (thin, with and without an index), read back to the same members and index |
+| `moduledef` | `.def` files by `lib.exe`'s grammar and `llvm-lib`'s; the import libraries each tool makes of them, read back (each import object the definition's import, the index what the members define); the export file |

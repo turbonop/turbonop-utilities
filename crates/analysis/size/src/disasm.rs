@@ -15,6 +15,7 @@
 //! (data in a function's range, such as a literal pool, can follow).
 
 use crate::rangemap::{DualMap, Label};
+use turbonop_image::ImageView;
 
 /// Charges what `refs` refer to, where `map` labels nothing yet, to whoever
 /// `map` gives the referring instruction: each referenced address to the
@@ -186,15 +187,13 @@ impl Names<'_> {
     }
 }
 
-impl turbonop_x86::format::Symbols for Names<'_> {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.name(address)
-    }
-}
-
-impl turbonop_arm64::Symbols for Names<'_> {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.name(address)
+impl turbonop_isa::Names for Names<'_> {
+    fn address(&self, a: u64, out: &mut dyn turbonop_isa::TokenSink) -> bool {
+        let Some(name) = self.name(a) else {
+            return false;
+        };
+        out.token(turbonop_isa::TokenKind::Name, name);
+        true
     }
 }
 
@@ -202,15 +201,17 @@ impl turbonop_arm64::Symbols for Names<'_> {
 /// and literal targets.
 struct Targets(std::cell::RefCell<Vec<u64>>);
 
-impl turbonop_arm64::Symbols for Targets {
-    fn name_at(&self, address: u64) -> Option<&str> {
-        self.0.borrow_mut().push(address);
-        None
+impl turbonop_isa::Names for Targets {
+    fn address(&self, a: u64, _: &mut dyn turbonop_isa::TokenSink) -> bool {
+        self.0.borrow_mut().push(a);
+        false
     }
 }
 
-/// How control moves: turbonop-code's, which builds the blocks.
-pub use turbonop_code::{Block, Edge, Flow};
+/// How control moves: turbonop-flow's, which builds the blocks.
+pub use turbonop_flow::{Block, Edge};
+/// How control leaves an instruction: turbonop-isa-code's.
+pub use turbonop_isa_code::Flow;
 
 /// How the labels of a listing are named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,14 +278,14 @@ fn riscv_features(f: &Function<'_>) -> turbonop_riscv::Features {
 
 /// How an image's code is read: its byte order, and, for a MIPS ELF
 /// image, its flags.
-pub fn code_mode(image: &turbonop_image::Image<'_>) -> turbonop_code::Mode {
-    turbonop_code::Mode {
+pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mode {
+    turbonop_isa_code::Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image
             .elf()
-            .filter(|e| e.header().machine == turbonop_elf::consts::EM_MIPS)
+            .filter(|e| e.header().machine == turbonop_elf::Machine::MIPS)
             .map(|e| e.header().flags),
-        mips_gp: image.elf().and_then(turbonop_elf::ElfFile::mips_gp),
+        mips_gp: image.elf().and_then(turbonop_elf::Elf::mips_gp),
     }
 }
 
@@ -297,9 +298,9 @@ fn mips_features(f: &Function<'_>) -> turbonop_mips::Features {
 /// The LoongArch features a listing decodes with: LA64's or LA32's.
 fn loongarch_features(isa: Arch) -> turbonop_loongarch::Features {
     if isa == Arch::LoongArch64 {
-        turbonop_loongarch::Features::la64()
+        turbonop_loongarch::Features::standard(true)
     } else {
-        turbonop_loongarch::Features::la32()
+        turbonop_loongarch::Features::standard(false)
     }
 }
 
@@ -310,14 +311,14 @@ fn loongarch_features(isa: Arch) -> turbonop_loongarch::Features {
 /// the rest is kept as bytes.
 pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
     enum Inst {
-        X86(turbonop_x86::Instruction),
-        Arm64(turbonop_arm64::Instruction),
+        X86(turbonop_x86::EncodedInstruction),
+        Arm64(turbonop_arm64::EncodedInstruction),
         /// With the condition an IT block gives it.
-        Arm32(turbonop_arm32::Instruction, Option<u32>),
-        RiscV(turbonop_riscv::Instruction),
-        LoongArch(turbonop_loongarch::Instruction),
-        PowerPc(turbonop_powerpc::Instruction),
-        Mips(turbonop_mips::Instruction),
+        Arm32(turbonop_arm32::EncodedInstruction, Option<u32>),
+        RiscV(turbonop_riscv::EncodedInstruction),
+        LoongArch(turbonop_loongarch::EncodedInstruction),
+        PowerPc(turbonop_powerpc::EncodedInstruction),
+        Mips(turbonop_mips::EncodedInstruction),
     }
     struct Decoded {
         pc: u64,
@@ -341,14 +342,14 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             } else {
                 turbonop_x86::Mode::Bits64
             };
+            let x86 = turbonop_x86::X86::new(mode, turbonop_x86::Features::default());
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode, pc) else {
+                let Ok(i) = turbonop_x86::decode(&f.code[rest..], mode) else {
                     break;
                 };
-                let insn = turbonop_code::decode(f.isa, &f.code[rest..], pc);
-                let flow = insn.map_or(Flow::Next, |c| c.flow);
-                let target = i.branch_target();
+                let flow = Flow::of(turbonop_isa::Isa::flow(&x86, &(), &i, pc));
+                let target = i.branch_target(pc);
                 insts.push(Decoded {
                     pc,
                     len: i.len(),
@@ -365,16 +366,15 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             for w in f.code.as_chunks::<4>().0 {
                 let pc = f.address + rest as u64;
                 let word = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
-                let Some(i) = turbonop_arm64::decode(word, pc) else {
+                let Ok(i) = turbonop_arm64::decode(word) else {
                     break;
                 };
                 // The formatter's own targets: branches' and literals'.
                 let record = Targets(Default::default());
-                turbonop_arm64::format_with(&i, &record);
+                turbonop_arm64::format_with(&i, pc, &record);
                 let named = record.0.into_inner();
-                let insn = turbonop_code::decode(Arch::Arm64, w, pc);
-                let flow = insn.map_or(Flow::Next, |c| c.flow);
-                let target = insn.and_then(|c| c.target);
+                let arm64_flow = turbonop_isa::Isa::flow(&turbonop_arm64::Arm64, &(), &i, pc);
+                let (flow, target) = (Flow::of(arm64_flow), arm64_flow.direct_target());
                 insts.push(Decoded {
                     pc,
                     len: 4,
@@ -394,22 +394,29 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                 .data
                 .and_then(|d| usize::try_from(d.checked_sub(f.address)?).ok())
                 .map_or(f.code.len(), |d| d.min(f.code.len()));
+            // (IT blocks are followed here, below: each instruction is
+            // decoded as if outside one.)
+            let outside = turbonop_arm32::Context::new();
             while rest < stop {
+                use turbonop_isa::Isa;
                 let pc = f.address + rest as u64;
-                let Some(c) = turbonop_code::decode_arm32(&f.code[rest..], pc, f.thumb) else {
-                    break;
-                };
                 let bytes = &f.code[rest..];
-                let i = if f.thumb {
-                    let first = u16::from_le_bytes([bytes[0], bytes[1]]);
-                    let second = (c.len == 4).then(|| u16::from_le_bytes([bytes[2], bytes[3]]));
-                    turbonop_arm32::decode_t32(first, second)
+                let decoded = if f.thumb {
+                    turbonop_arm32::T32
+                        .decode(&outside, bytes, pc)
+                        .map(|i| (i, turbonop_arm32::T32.flow(&outside, &i, pc)))
                 } else {
-                    turbonop_arm32::decode_a32(u32::from_le_bytes([
-                        bytes[0], bytes[1], bytes[2], bytes[3],
-                    ]))
+                    turbonop_arm32::A32
+                        .decode(&(), bytes, pc)
+                        .map(|i| (i, turbonop_arm32::A32.flow(&(), &i, pc)))
                 };
-                let Some(i) = i else { break };
+                let Ok((i, arm32_flow)) = decoded else { break };
+                let c = turbonop_isa_code::InstructionFlow {
+                    address: pc,
+                    len: i.size(),
+                    flow: Flow::of(arm32_flow),
+                    target: arm32_flow.direct_target(),
+                };
                 let cond = if it.is_empty() {
                     None
                 } else {
@@ -421,13 +428,13 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                     (Some(k), Flow::Jump | Flow::Return) if k < 14 => Flow::Branch,
                     (_, flow) => flow,
                 };
-                if i.encoding.name() == "IT_T1" {
+                if i.opcode() == turbonop_arm32::opcodes::IT_T1 {
                     let field = |name: &str| {
-                        i.encoding
+                        i.encoding()
                             .fields()
                             .iter()
                             .find(|x| x.0 == name)
-                            .map_or(0, |x| (i.word >> x.2) & ((1 << (x.1 - x.2 + 1)) - 1))
+                            .map_or(0, |x| (i.word() >> x.2) & ((1 << (x.1 - x.2 + 1)) - 1))
                     };
                     it = turbonop_arm32::format::it_conditions(field("firstcond"), field("mask"))
                         .collect();
@@ -448,30 +455,32 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let features = riscv_features(f);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_riscv::decode(&f.code[rest..], &features) else {
+                let Ok(i) = turbonop_riscv::decode(&f.code[rest..], &features) else {
                     break;
                 };
-                let (flow, target) = turbonop_code::riscv_flow(&i, pc, &features);
+                let flow = i.flow(pc, &features);
+                let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
-                    len: usize::from(i.size),
+                    len: usize::from(i.size()),
                     inst: Inst::RiscV(i),
                     flow,
                     target,
                     named: target.into_iter().collect(),
                     delayed: false,
                 });
-                rest += usize::from(i.size);
+                rest += usize::from(i.size());
             }
         }
         Arch::LoongArch32 | Arch::LoongArch64 => {
             let features = loongarch_features(f.isa);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_loongarch::decode(&f.code[rest..], &features) else {
+                let Ok(i) = turbonop_loongarch::decode(&f.code[rest..], &features) else {
                     break;
                 };
-                let (flow, target) = turbonop_code::loongarch_flow(&i, pc);
+                let flow = i.flow(pc);
+                let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
                     len: 4,
@@ -488,32 +497,33 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             let features = turbonop_powerpc::Features::standard(f.isa == Arch::PowerPc64);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_powerpc::decode(&f.code[rest..], f.big_endian, &features)
+                let Ok(i) = turbonop_powerpc::decode(&f.code[rest..], f.big_endian, &features)
                 else {
                     break;
                 };
-                let (flow, target) = turbonop_code::powerpc_flow(&i, pc, &features);
+                let flow = i.flow(pc, &features);
+                let (flow, target) = (Flow::of(flow), flow.direct_target());
                 insts.push(Decoded {
                     pc,
-                    len: usize::from(i.size),
+                    len: usize::from(i.size()),
                     inst: Inst::PowerPc(i),
                     flow,
                     target,
                     named: target.into_iter().collect(),
                     delayed: false,
                 });
-                rest += usize::from(i.size);
+                rest += usize::from(i.size());
             }
         }
         Arch::Mips | Arch::Mips64 => {
             let features = mips_features(f);
             while rest < f.code.len() {
                 let pc = f.address + rest as u64;
-                let Some(i) = turbonop_mips::decode(&f.code[rest..], f.big_endian, &features)
-                else {
+                let Ok(i) = turbonop_mips::decode(&f.code[rest..], f.big_endian, &features) else {
                     break;
                 };
-                let (flow, target) = turbonop_code::mips_flow(&i, pc);
+                let mips_flow = i.flow(pc);
+                let (flow, target) = (Flow::of(mips_flow), mips_flow.direct_target());
                 let len = turbonop_mips::size(&i);
                 insts.push(Decoded {
                     pc,
@@ -522,7 +532,7 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
                     flow,
                     target,
                     named: target.into_iter().collect(),
-                    delayed: turbonop_mips::has_delay_slot(&i),
+                    delayed: mips_flow.delay != turbonop_isa::Delay::None,
                 });
                 rest += len;
             }
@@ -532,10 +542,10 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
     }
     let starts_inst =
         |t: &u64| *t >= f.address && *t < end && insts.binary_search_by_key(t, |i| i.pc).is_ok();
-    // The blocks (turbonop-code's), and where they start.
-    let mut insns: Vec<turbonop_code::Insn> = insts
+    // The blocks (turbonop-flow's), and where they start.
+    let mut insns: Vec<turbonop_isa_code::InstructionFlow> = insts
         .iter()
-        .map(|d| turbonop_code::Insn {
+        .map(|d| turbonop_isa_code::InstructionFlow {
             address: d.pc,
             len: u8::try_from(d.len).unwrap_or(u8::MAX),
             flow: d.flow,
@@ -544,9 +554,9 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
         .collect();
     // (A delayed branch takes effect after its delay slot.)
     let delayed: Vec<bool> = insts.iter().map(|d| d.delayed).collect();
-    turbonop_code::delay_slots(&mut insns, &delayed);
-    let branched = turbonop_code::branch_targets(&insns);
-    let blocks = turbonop_code::blocks(&insns);
+    turbonop_isa_code::delay_slots(&mut insns, &delayed);
+    let branched = turbonop_flow::branch_targets(&insns);
+    let blocks = turbonop_flow::blocks(&insns);
     let starts: Vec<u64> = blocks.iter().map(|b| insns[b.first].address).collect();
     // Labels, numbered in address order (bloaty's from 0, blocks' from 1).
     let mut labeled: Vec<u64> = match style {
@@ -586,12 +596,8 @@ pub fn decode(f: &Function<'_>, style: Labels) -> Listing {
             symbols: &f.symbols,
         };
         let text = match &d.inst {
-            Inst::X86(i) => {
-                let mut s = String::new();
-                turbonop_x86::format::format_with(i, &mut s, &names);
-                s
-            }
-            Inst::Arm64(i) => turbonop_arm64::format_with(i, &names),
+            Inst::X86(i) => turbonop_x86::format::format_with(i, d.pc, &names),
+            Inst::Arm64(i) => turbonop_arm64::format_with(i, d.pc, &names),
             Inst::RiscV(i) => {
                 let mut s = turbonop_riscv::format::format(i, d.pc, &riscv_features(f));
                 // (The target by its label or symbol, where it has one.)
@@ -727,7 +733,7 @@ pub fn references_in_image(
     // (Its callers' code is x86-64's and ARM64's: little-endian.)
     turbonop_xref::scan_image(
         arch,
-        turbonop_code::Mode::default(),
+        turbonop_isa_code::Mode::default(),
         code,
         address,
         image_base,
@@ -933,30 +939,23 @@ mod tests {
         assert_eq!(l.blocks.len(), 1);
         assert_eq!(l.blocks[0].successors, [(0, Edge::Jump)]);
         // ARM64: conditional, test, and compare branches; calls; returns.
-        assert_eq!(turbonop_code::arm64_flow("B_only_condbranch"), Flow::Branch);
-        assert_eq!(turbonop_code::arm64_flow("CBZ_64_compbranch"), Flow::Branch);
-        assert_eq!(
-            turbonop_code::arm64_flow("TBNZ_only_testbranch"),
-            Flow::Branch
-        );
-        assert_eq!(turbonop_code::arm64_flow("B_only_branch_imm"), Flow::Jump);
-        assert_eq!(turbonop_code::arm64_flow("BR_64_branch_reg"), Flow::Jump);
-        assert_eq!(turbonop_code::arm64_flow("BRAA_64P_branch_reg"), Flow::Jump);
-        assert_eq!(turbonop_code::arm64_flow("BL_only_branch_imm"), Flow::Call);
-        assert_eq!(
-            turbonop_code::arm64_flow("BLRAAZ_64_branch_reg"),
-            Flow::Call
-        );
-        assert_eq!(
-            turbonop_code::arm64_flow("RET_64R_branch_reg"),
-            Flow::Return
-        );
-        assert_eq!(
-            turbonop_code::arm64_flow("RETAA_64E_branch_reg"),
-            Flow::Return
-        );
-        assert_eq!(turbonop_code::arm64_flow("BRK_EX_exception"), Flow::Stop);
-        assert_eq!(turbonop_code::arm64_flow("ADD_64_addsub_imm"), Flow::Next);
+        let arm64 = |w: u32| {
+            turbonop_isa_code::decode(Arch::Arm64, &w.to_le_bytes(), 0x1000)
+                .unwrap()
+                .flow
+        };
+        assert_eq!(arm64(0x5400_0040), Flow::Branch); // b.eq
+        assert_eq!(arm64(0xB400_0040), Flow::Branch); // cbz x0
+        assert_eq!(arm64(0x3700_0040), Flow::Branch); // tbnz w0, #0
+        assert_eq!(arm64(0x1400_0002), Flow::Jump); // b
+        assert_eq!(arm64(0xD61F_0200), Flow::Jump); // br x16
+        assert_eq!(arm64(0xD71F_0A11), Flow::Jump); // braa x16, x17
+        assert_eq!(arm64(0x9400_0004), Flow::Call); // bl
+        assert_eq!(arm64(0xD63F_0A1F), Flow::Call); // blraaz x16
+        assert_eq!(arm64(0xD65F_03C0), Flow::Return); // ret
+        assert_eq!(arm64(0xD65F_0BFF), Flow::Return); // retaa
+        assert_eq!(arm64(0xD420_0000), Flow::Stop); // brk #0
+        assert_eq!(arm64(0x9100_0420), Flow::Next); // add x0, x1, #1
     }
 
     #[test]
@@ -1044,7 +1043,7 @@ mod tests {
         let got = refs(Arch::Arm64, &code, 0);
         assert_eq!(got, [(16, 0x10008), (28, 0x10008), (32, 0x10010)]);
         // An undecodable word ends the function.
-        assert!(turbonop_arm64::decode(0xFFFF_FFFF, 0).is_none());
+        assert!(turbonop_arm64::decode(0xFFFF_FFFF).is_err());
         assert_eq!(
             refs(
                 Arch::Arm64,

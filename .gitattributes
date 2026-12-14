@@ -14,3 +14,15 @@ tools/coff/imports/*.def -text
 tools/coff/archives/def/*.def text eol=crlf
 # Embedded and hashed into testdata/clr/Sample.dll as committed (CRLF).
 tools/clr/*.txt -text
+# Generated decode tables (tools/isa-gen, tools/<isa>/extract.py): collapsed in
+# reviews and diffs on GitHub.
+crates/isa/*/src/generated/** linguist-generated=true
+# Compared byte for byte with what the real archivers wrote.
+testdata/turbonop-lib/defaults/*/* -text
+testdata/turbonop-lib/winrt/*.lib -text
+testdata/turbonop-lib/funclets/* -text
+# The object models' goldens (their dumps too), compared byte for byte.
+testdata/elf/model/* -text
+testdata/macho/model/* -text
+# The fuzzer's fixed findings, replayed as they are.
+testdata/fuzz/** -text

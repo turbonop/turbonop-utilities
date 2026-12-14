@@ -207,5 +207,38 @@ pub(crate) fn unicode_string_in(buf: &[u8], base: u64) -> Option<String> {
     buf.get(start..start.checked_add(len & !1)?).map(utf16)
 }
 
+/// The processor cores in `GetLogicalProcessorInformationEx`'s answer
+/// for `RelationProcessorCore` (`SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX`
+/// entries, one per core, each `Size` bytes): the cores, and the logical
+/// processors their group masks hold.
+pub(crate) fn cores_in(buffer: &[u8]) -> crate::Cores {
+    /// `RelationProcessorCore`.
+    const CORE: u32 = 0;
+    let mut cores = crate::Cores {
+        physical: 0,
+        logical: 0,
+    };
+    let mut at = 0usize;
+    while let (Some(relationship), Some(size)) = (u32_at(buffer, at), u32_at(buffer, at + 4)) {
+        let size = size as usize;
+        if size < 8 || buffer.len() - at < size {
+            break;
+        }
+        if relationship == CORE {
+            cores.physical += 1;
+            // (`PROCESSOR_RELATIONSHIP`: `GroupCount` at 30, then each
+            // `GROUP_AFFINITY`, 16 bytes, its `Mask` first.)
+            let groups = u16_at(buffer, at + 30).unwrap_or(0) as usize;
+            for g in 0..groups {
+                if let Some(mask) = u64_at(buffer, at + 32 + 16 * g) {
+                    cores.logical += mask.count_ones() as usize;
+                }
+            }
+        }
+        at += size;
+    }
+    cores
+}
+
 #[cfg(test)]
 mod tests;

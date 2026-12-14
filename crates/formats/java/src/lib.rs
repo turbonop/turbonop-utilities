@@ -19,6 +19,27 @@
 //!
 //! Everything is read from the borrowed bytes and every read is checked:
 //! damaged input gives errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Covers class files of every version, and JARs. Leaves out: checking a
+//! signed JAR's digests, JMODs' own sections, and the runtime image
+//! (jimage).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - JDK 21's `javap -v -p`: `tests/it/oracle.rs` (CI) writes every fixture
+//!   class (testdata/java, built by tools/java/build.cmd) as it does, line
+//!   for line against its committed output; where there's a JDK 21,
+//!   `tests/it/jdk.rs` compares a sample of the JDK's own classes with its
+//!   javap, live, and `tests/it/built.rs` the classes built here.
+//! - What javac doesn't write: `tests/it/built.rs` (CI), classes built a
+//!   byte at a time and read back.
+//! - The machine's JDK, where there is one: every class read with no
+//!   errors (`tests/it/jdk.rs`).
+//! - JARs: `tests/it/jar.rs` (CI), against what the fixtures were built of.
+//! - Damage: `tests/it/hostile.rs` (CI), and the `java` and `zip` fuzz
+//!   targets.
 
 #![warn(missing_docs)]
 

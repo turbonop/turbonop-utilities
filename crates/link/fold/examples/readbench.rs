@@ -12,8 +12,8 @@ fn main() {
         let t = Instant::now();
         let objects: Vec<_> = members
             .iter()
-            .filter_map(|m| match turbonop_coff::File::parse(m.data) {
-                Ok(turbonop_coff::File::Object(o)) => Some(o),
+            .filter_map(|m| match turbonop_coff_object::File::parse(m.data) {
+                Ok(turbonop_coff_object::File::Object(o)) => Some(o),
                 _ => None,
             })
             .collect();
@@ -21,7 +21,7 @@ fn main() {
         let t = Instant::now();
         let mut units = 0;
         for o in &objects {
-            if let Ok(f) = turbonop_fold::rewrite::units::find(o) {
+            if let Ok(f) = turbonop_fold::coff::rewrite::units::find(o) {
                 units += f.units.len();
             }
         }

@@ -1915,7 +1915,7 @@ impl Linker {
                     wanted::ambiguous(&given, &found).into_iter().collect();
                 errors.push(LinkError::error(
                     1152,
-                    "some undecorated names match no symbol".to_owned(),
+                    "an undecorated name must match just one symbol".to_owned(),
                 ));
                 Err(errors)
             }

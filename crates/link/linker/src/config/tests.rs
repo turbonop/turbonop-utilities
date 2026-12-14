@@ -597,6 +597,20 @@ fn option_numbers_as_link_exe_checks_them() {
     );
 }
 
+/// `/DEBUG:FASTLINK` is a full link, with LNK4315, as link.exe 14.52 has it.
+#[test]
+fn fastlink_is_a_full_link() {
+    let (c, d) = config("/DEBUG:FASTLINK");
+    assert_eq!(
+        d,
+        [Diagnostic::Warning(
+            4315,
+            "/DEBUG:FASTLINK isn't available; linking with /DEBUG:FULL".to_owned(),
+        )]
+    );
+    assert_ne!(c.debug, Debug::None);
+}
+
 /// `/KERNEL` rules `/INCREMENTAL` out before anything else does, and
 /// `/DEBUG` doesn't imply it.
 #[test]

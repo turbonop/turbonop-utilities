@@ -12139,6 +12139,22 @@ fn the_entry_point_is_link_exes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `/ENTRY:f` with more than one symbol it could be ends the link: LNK4022,
+/// an LNK4002 for each, and LNK1152, as link.exe 14.52 says them, `/FORCE`
+/// or not.
+#[test]
+fn an_ambiguous_entry_point_ends_the_link() {
+    let dir = scratch("entry-ambiguous");
+    let two = object(&[0xC3], &[], &[Sym("?f@@YAXXZ", 1), Sym("?f@@YAXH@Z", 1)]);
+    std::fs::write(dir.join("two.obj"), two).unwrap();
+    for force in [&[][..], &["/FORCE"]] {
+        let options = ["/NODEFAULTLIB", "/ENTRY:f", "/SUBSYSTEM:CONSOLE", "two.obj"];
+        let (codes, image) = said(&dir, &[&options[..], force].concat());
+        assert_eq!((codes, image), (vec![4022, 4002, 4002, 1152], None));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What only refers to `main` and its like says the subsystem and the entry
 /// point too, as link.exe 14.52 has it, and, if the objects name none, what
 /// the libraries' members do.

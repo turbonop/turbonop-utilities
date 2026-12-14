@@ -775,3 +775,53 @@ fn each_gl_object_is_a_module_of_the_pdb() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A link with an undefined symbol ends before any code is generated
+/// (the stand-in back end would panic): LNK2001 for each, native objects'
+/// too, about the object that refers to it, then the entry point no option
+/// names; with `/FORCE`, code is generated all the same, unless the entry
+/// point is the undefined one.
+#[test]
+fn an_undefined_symbol_ends_the_link_before_code_is_generated() {
+    let dir = std::env::temp_dir().join(format!("turbonop-link-ltcg-ends-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.obj"), il(1)).unwrap();
+    let calls = object(
+        &[0xE8, 0, 0, 0, 0, 0xC3],
+        &[(1, 1)],
+        &[("first_f", 1), ("nowhere", 0)],
+    );
+    std::fs::write(dir.join("first.obj"), calls).unwrap();
+    for (options, last) in [
+        (&["/ENTRY:main"][..], None),
+        (&[][..], Some("mainCRTStartup")),
+        (&["/FORCE", "/ENTRY:none"][..], None),
+    ] {
+        let argv = ["/LTCG", "/SUBSYSTEM:CONSOLE", "/NODEFAULTLIB"]
+            .iter()
+            .chain(options)
+            .map(|&o| o.to_owned());
+        let words = args::command_line(argv, None, None, &|f| std::fs::read(f)).unwrap();
+        let mut config = config::parse(&words, &mut Vec::new());
+        config.inputs = ["first.obj", "main.obj"]
+            .map(|f| dir.join(f).display().to_string())
+            .to_vec();
+        config.out = Some(dir.join("out.exe"));
+        let mut errors = Vec::new();
+        let backend = Box::new(FakeBackEnd::default());
+        assert!(resolve::resolve_with(config, Some(backend), &mut errors).is_none());
+        let said: Vec<(u32, &str)> = errors
+            .iter()
+            .map(|e| (e.code, e.message.rsplit(' ').next().unwrap()))
+            .collect();
+        let mut want = vec![(2001, "nowhere"), (2001, "lib_f")];
+        if options.contains(&"/ENTRY:none") {
+            want.insert(0, (2001, "none"));
+        }
+        want.extend(last.map(|entry| (2001, entry)));
+        want.push((1120, "symbols"));
+        assert_eq!(said, want, "{options:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

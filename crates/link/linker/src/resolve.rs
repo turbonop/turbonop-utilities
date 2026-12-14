@@ -1895,6 +1895,38 @@ impl Linker {
         }
     }
 
+    /// Whether the link ends at a symbol nothing defines, before any code is
+    /// generated: what the objects refer to, `/GL` or not, as link.exe looks
+    /// at it then. (Not what the linker itself defines later.)
+    fn ends_before_code(&self, entry: Option<u32>) -> bool {
+        let undefined = |g: &Global| {
+            g.def == Def::Undefined
+                && g.referenced_by != NONE
+                && !g.optional
+                && !g.alias_only
+                && g.weak.is_none()
+        };
+        let defined_later = |g: &Global| {
+            SYNTHETIC
+                .iter()
+                .any(|name| self.config.symbol(name)[..] == *g.name)
+                || g.name
+                    .strip_prefix(b"__imp_")
+                    .and_then(|x| self.names.get(x))
+                    .is_some_and(|x| {
+                        let x = &self.globals[x as usize];
+                        x.def != Def::Undefined || x.weak.is_some()
+                    })
+        };
+        let entry_undefined = entry.is_some_and(|entry| undefined(&self.globals[entry as usize]));
+        entry_undefined
+            || (!self.config.force_unresolved
+                && self
+                    .globals
+                    .iter()
+                    .any(|g| undefined(g) && !defined_later(g)))
+    }
+
     /// Code generation, once the search is over: the stand-ins leave the
     /// link, the generated object joins it first (where link.exe lays it
     /// out), and the libraries are searched for what it refers to.
@@ -3290,7 +3322,9 @@ pub fn resolve_with(
         if let Some(Ok(Some(matched))) = entry.map(|g| l.match_entry(g)) {
             entry = Some(matched);
         }
-        l.generate_code(entry);
+        if !l.ends_before_code(entry) {
+            l.generate_code(entry);
+        }
         times.push(("  code generation, and the search after it", lap.elapsed()));
         lap = std::time::Instant::now();
     }
@@ -3608,10 +3642,16 @@ pub fn resolve_with(
     // refers to it LNK2001, or the link if none does; then the rest.)
     let wanted: Set<u32> = l.command_line_wants.iter().copied().collect();
     let is_reported: Set<u32> = reported.iter().copied().collect();
-    let order: Vec<u32> = (l.command_line_wants.iter().copied())
+    let mut order: Vec<u32> = (l.command_line_wants.iter().copied())
         .filter(|g| is_reported.contains(g))
         .chain(reported.iter().copied().filter(|g| !wanted.contains(g)))
         .collect();
+    // (An entry point no option names is said last.)
+    if l.config.entry == Entry::Inferred
+        && let Some(at) = order.iter().position(|&g| Some(g) == entry)
+    {
+        order[at..].rotate_left(1);
+    }
     // (Each symbol's hint, after its lines.)
     let hints = hints::Hints::of(
         &l,
@@ -3645,7 +3685,9 @@ pub fn resolve_with(
         // LNK2019 if a function refers to it (named as link.exe names
         // it), LNK2001 if not; about the file that refers to it, or
         // the link (an /INCLUDE, the entry point).
-        let (code, message) = match referring_function(&l, g.referenced_by, i) {
+        // (Never with `/GL` objects whose code wasn't generated.)
+        let by = Some(g.referenced_by).filter(|_| l.stand_ins.is_empty());
+        let (code, message) = match by.and_then(|by| referring_function(&l, by, i)) {
             Some(f) => (
                 2019,
                 format!("undefined symbol {symbol}, used by function {f}"),
@@ -3910,6 +3952,15 @@ pub fn resolve_with(
                 Err(e) => errors.push(e),
             }
         }
+        return None;
+    }
+    if !l.stand_ins.is_empty() {
+        // (Skipped for an undefined symbol or another error, which ended the
+        // link above: never an image without that code.)
+        errors.push(LinkError::error(
+            1000,
+            "internal error: the /GL objects' code wasn't generated".to_owned(),
+        ));
         return None;
     }
     if no_code_generation {

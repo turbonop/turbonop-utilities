@@ -11,11 +11,12 @@
 //! loaded for it), and where an export is unresolved. What a member loaded
 //! after that exports by a directive is too late: it isn't exported.
 
-use super::{
-    COMMAND_LINE, Def, Linker, NONE, entry_symbol, member_name, shown_symbol, undecorated,
-};
+use super::entry_point::entry_symbol;
+use super::global::COMMAND_LINE;
+use super::library::Searched;
+use super::{Def, Linker, NONE, shown_symbol, undecorated};
 use crate::config::{Entry, Export};
-use crate::diagnostic::{Code, Diagnostic};
+use crate::diagnostic::{Code, Diagnostic, member_name};
 use turbonop_hash::Map;
 
 /// The exports, as the search for what they name goes.
@@ -226,7 +227,7 @@ impl Linker {
             }
         }
         for searched in self.search_order() {
-            let super::Searched::Library(lib) = searched else {
+            let Searched::Library(lib) = searched else {
                 continue;
             };
             let library = &mut self.libraries[lib];

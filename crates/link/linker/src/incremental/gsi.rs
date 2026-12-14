@@ -6,6 +6,7 @@ use crate::identity::{Id, stable_id};
 use crate::ilk::Side;
 use std::path::Path;
 use turbonop_hash::Map;
+use turbonop_pdb_write::dbi::ModuleId;
 
 /// The GSI side file's first bytes (and its format's version).
 const GSI_MAGIC: &[u8; 8] = b"TNGSI004";
@@ -39,7 +40,7 @@ struct GsiBase {
     modules: Vec<u32>,
     /// Each module's key and number, read with its place (in the
     /// background, where the state is read ahead).
-    keys: Vec<(Box<[u8]>, u16)>,
+    keys: Vec<(Box<[u8]>, ModuleId)>,
     shared_at: usize,
     shared_n: usize,
 }
@@ -55,7 +56,7 @@ impl std::fmt::Debug for GsiBase {
 
 impl GsiBase {
     /// Module `i`'s key and number (its lists not read).
-    fn module_index(&self, i: usize) -> Option<(Vec<u8>, u16)> {
+    fn module_index(&self, i: usize) -> Option<(Vec<u8>, ModuleId)> {
         let (k, n) = self.keys.get(i)?;
         Some((k.to_vec(), *n))
     }
@@ -169,8 +170,8 @@ impl GsiModules {
     }
 
     /// Every module's key and number.
-    pub fn indices(&self) -> Vec<(Vec<u8>, u16)> {
-        let mut out: Vec<(Vec<u8>, u16)> = self
+    pub fn indices(&self) -> Vec<(Vec<u8>, ModuleId)> {
+        let mut out: Vec<(Vec<u8>, ModuleId)> = self
             .base
             .iter()
             .flat_map(|b| (0..b.modules.len()).filter_map(|i| b.module_index(i)))
@@ -282,7 +283,7 @@ impl Eq for GsiShared {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleGsi {
     /// Its number (its references' module is it plus one).
-    pub index: u16,
+    pub index: ModuleId,
     /// Its records of its own: each one's offset and length.
     pub own: Vec<(u32, u32)>,
     /// Its records kept once, by their bytes' hash.
@@ -388,7 +389,7 @@ fn gsi_header(key: PdbKey, g: &GsiState, base_end: u64) -> [u8; GSI_HEAD] {
 fn put_module(out: &mut Vec<u8>, key: &[u8], m: &ModuleGsi) {
     out.extend_from_slice(&crate::n32(key.len()).to_le_bytes());
     out.extend_from_slice(key);
-    out.extend_from_slice(&u32::from(m.index).to_le_bytes());
+    out.extend_from_slice(&u32::from(m.index.raw()).to_le_bytes());
     out.extend_from_slice(&crate::n32(m.own.len()).to_le_bytes());
     for &(o, n) in &m.own {
         out.extend_from_slice(&o.to_le_bytes());
@@ -409,7 +410,7 @@ fn put_shared(out: &mut Vec<u8>, h: Id, r: &SharedRecord) {
 
 fn read_module(r: &mut Reader<'_>) -> Option<(Vec<u8>, ModuleGsi)> {
     let key = r.bytes()?.to_vec();
-    let index = u16::try_from(r.u32()?).ok()?;
+    let index = ModuleId::from_raw(u16::try_from(r.u32()?).ok()?);
     let mut m = ModuleGsi {
         index,
         ..ModuleGsi::default()
@@ -518,7 +519,8 @@ pub fn load_gsi(side: &Side, key: PdbKey) -> Option<GsiState> {
     for _ in 0..n {
         modules.push(u32::try_from(at(&r)).ok()?);
         let key: Box<[u8]> = r.bytes()?.into();
-        keys.push((key, u16::try_from(r.u32()?).ok()?));
+        let module = ModuleId::from_raw(u16::try_from(r.u32()?).ok()?);
+        keys.push((key, module));
         let own = r.u32()? as usize;
         r.data = r.data.get(8 * own..)?;
         let shared = r.u32()? as usize;
@@ -587,7 +589,7 @@ mod tests {
         g.modules.insert(
             b"a.obj\0a.obj".to_vec(),
             ModuleGsi {
-                index: 3,
+                index: ModuleId::new(3),
                 own: vec![(300, 20), (320, 24)],
                 shared: vec![5, 6],
             },
@@ -613,8 +615,11 @@ mod tests {
         let dir = side_dir("gsilog");
         let path = dir.join("p.gsi");
         let key = |age| PdbKey { guid: [4; 16], age };
-        let module =
-            |index, own: Vec<(u32, u32)>, shared: Vec<Id>| ModuleGsi { index, own, shared };
+        let module = |index, own: Vec<(u32, u32)>, shared: Vec<Id>| ModuleGsi {
+            index: ModuleId::new(index),
+            own,
+            shared,
+        };
         let record = |offset, count| SharedRecord {
             offset,
             len: 8,

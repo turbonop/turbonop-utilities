@@ -1,6 +1,7 @@
 //! A PDB without its private symbols ([`strip`]): what link.exe's
 //! `/PDBSTRIPPED` writes beside the PDB, to be given to others.
 
+use crate::dbi::ModuleId;
 use crate::dbi::{self, Contrib, ModuleInfo};
 use crate::gsi::Public;
 use crate::merge::MergedIndex;
@@ -61,7 +62,7 @@ pub fn strip(pdb: &Pdb<'_>, block_size: u32) -> Result<Written, String> {
             if let Some(full) = pdb.module_stream(m).map_err(text)? {
                 let functions = local_functions(full.symbol_bytes());
                 if !functions.is_empty() {
-                    let module = crate::n16(m.index);
+                    let module = ModuleId::new(m.index);
                     stream.add_symbols(
                         &functions,
                         &|_, _| MergedIndex::NONE,

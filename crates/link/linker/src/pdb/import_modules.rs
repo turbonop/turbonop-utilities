@@ -4,7 +4,6 @@
 //! records.
 
 use super::linker_modules::{compile3, import_symbols, objname, thunk_name, thunk_symbols};
-use super::modules::NO_MODULE;
 use crate::index::{ChunkId, DllId, FileId, List};
 use crate::layout::{ChunkKind, Dll, Layout};
 use crate::link_exe;
@@ -14,7 +13,7 @@ use crate::write::Image;
 use turbonop_codeview::symbols::cpu;
 use turbonop_hash::Map;
 use turbonop_pdb_write::StreamBytes;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
 use turbonop_pdb_write::module::ModuleStream;
 
 /// Which module each of the image's imports and DLLs is in. They come after
@@ -29,7 +28,7 @@ pub struct ImportModules<'a> {
     /// The null import descriptor's object.
     pub null_descriptor: Option<FileId>,
     /// Each DLL's module.
-    pub of_dll: List<DllId, u16>,
+    pub of_dll: List<DllId, ModuleId>,
     /// The DLLs whose modules are made here, in order.
     made: Vec<DllId>,
     /// The first `Import:` module's number.
@@ -51,7 +50,7 @@ pub struct Pieces {
 
 /// Where a module's first thunk is: the module, then the section and the
 /// offset.
-pub type FirstThunk = (usize, (u16, u32));
+pub type FirstThunk = (ModuleId, (u16, u32));
 
 impl<'a> ImportModules<'a> {
     /// Those of a PDB whose first `objects` modules are the objects', each
@@ -59,7 +58,7 @@ impl<'a> ImportModules<'a> {
     pub fn number(
         r: &'a Resolved,
         l: &'a Layout,
-        module_of: &List<FileId, Option<u16>>,
+        module_of: &List<FileId, Option<ModuleId>>,
         objects: usize,
     ) -> Self {
         let (pieces, null_descriptor) = pieces(r, l, module_of);
@@ -74,13 +73,13 @@ impl<'a> ImportModules<'a> {
         }
         order.extend(l.dlls.places().filter(|&d| !listed[d]));
         // (Those made here in that order too.)
-        let mut of_dll = l.dlls.filled(NO_MODULE);
+        let mut of_dll = l.dlls.filled(ModuleId::NONE);
         let mut made = Vec::new();
         for d in order {
             let its_object = pieces[d].descriptor.and_then(|f| module_of[f]);
             of_dll[d] = its_object.unwrap_or_else(|| {
                 made.push(d);
-                crate::n16(objects + made.len() - 1)
+                ModuleId::new(objects + made.len() - 1)
             });
         }
         let (groups, group_of) = groups(r, l.dlls.len());
@@ -98,14 +97,14 @@ impl<'a> ImportModules<'a> {
     }
 
     /// `* Linker *`'s number: the last.
-    pub fn linker(&self) -> u16 {
-        crate::n16(self.first_group + self.groups.len())
+    pub fn linker(&self) -> ModuleId {
+        ModuleId::new(self.first_group + self.groups.len())
     }
 
     /// Import `f`'s module. (A thunk that is no DLL's: `* Linker *`'s.)
-    pub fn of_import(&self, f: FileId) -> u16 {
+    pub fn of_import(&self, f: FileId) -> ModuleId {
         let group = self.group_of.get(&f);
-        group.map_or_else(|| self.linker(), |&g| crate::n16(self.first_group + g))
+        group.map_or_else(|| self.linker(), |&g| ModuleId::new(self.first_group + g))
     }
 
     /// DLL `d`'s objects.
@@ -169,7 +168,7 @@ impl<'a> ImportModules<'a> {
     ) -> ((ModuleInfo, Option<StreamBytes>), Option<FirstThunk>) {
         let l = self.l;
         let imports = &self.groups[g];
-        let module = crate::n16(self.first_group + g);
+        let module = ModuleId::new(self.first_group + g);
         let mut s = ModuleStream::default();
         let mut first_thunk = None;
         for f in imports {
@@ -181,7 +180,7 @@ impl<'a> ImportModules<'a> {
                 let Some(&c) = c else { return };
                 let chunk = &l.chunks[c];
                 let place = image.section_offset(chunk.rva);
-                first_thunk.get_or_insert((usize::from(module), place));
+                first_thunk.get_or_insert((module, place));
                 let size = u16::try_from(chunk.size).unwrap_or(0);
                 thunk_symbols(&mut s, place, size, name, module);
             };
@@ -236,7 +235,7 @@ fn dll_of(r: &Resolved, f: FileId) -> &[u8] {
 fn pieces(
     r: &Resolved,
     l: &Layout,
-    module_of: &List<FileId, Option<u16>>,
+    module_of: &List<FileId, Option<ModuleId>>,
 ) -> (List<DllId, Pieces>, Option<FileId>) {
     let mut of_stem: Map<Vec<u8>, Pieces> = Map::default();
     let mut null_descriptor = None;

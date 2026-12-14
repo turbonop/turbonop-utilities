@@ -7,7 +7,7 @@ use crate::address::Rva;
 use crate::patch::Declined;
 use crate::patch::patcher::Patcher;
 use turbonop_hash::Set;
-use turbonop_pdb_write::dbi::Contrib;
+use turbonop_pdb_write::dbi::{Contrib, ModuleId};
 
 /// What a section of a module gives the image.
 #[derive(Clone, Copy)]
@@ -15,7 +15,7 @@ pub(super) struct Contributed {
     pub rva: Rva,
     pub size: u32,
     pub characteristics: u32,
-    pub module: u16,
+    pub module: ModuleId,
     /// Its contents' checksum (see [`crate::pdb::modules::data_crcs`]; an
     /// incremental link folds nothing).
     pub data_crc: u32,
@@ -47,7 +47,7 @@ pub(super) fn now(
     last: &LastPdb<'_>,
     fresh: &FreshModules,
 ) -> Result<Vec<Contrib>, Declined> {
-    let is_fresh = |c: &Contrib| fresh.modules.contains_key(&usize::from(c.module));
+    let is_fresh = |c: &Contrib| fresh.modules.contains_key(&c.module);
     let was = last.dbi.section_contribs().map_err(|e| e.to_string())?;
     let changed = was.iter().map(|c| {
         let mut c = Contrib::from(c);
@@ -91,7 +91,7 @@ pub(super) fn now(
 /// the tables' terminators after them.
 fn add_import_entries(
     patcher: &Patcher<'_>,
-    modules: &[usize],
+    modules: &[ModuleId],
     contribs: &mut Vec<Contrib>,
 ) -> Result<(), Declined> {
     /// An entry's size: patches add imports to 64-bit images alone.
@@ -108,7 +108,7 @@ fn add_import_entries(
         let its = imports.filter(|(import, _)| import.table == table.addresses);
         added.extend(its.map(|(import, &module)| Contrib {
             offset: first.offset + ENTRY * import.entry,
-            module: crate::n16(module),
+            module,
             ..first
         }));
     }

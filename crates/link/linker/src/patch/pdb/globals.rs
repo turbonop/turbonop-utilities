@@ -11,6 +11,7 @@ use crate::pdb::gsi_changes::{PublicsChange, publics_delta, publics_moved, updat
 use crate::pdb::modules::set_module;
 use crate::pdb::publics::{GsiModule, Public};
 use turbonop_pdb_write::GsiUpdate;
+use turbonop_pdb_write::dbi::ModuleId;
 
 /// What a patch's PDB has of them, and what the next patch needs.
 pub(super) struct Globals {
@@ -90,9 +91,9 @@ impl Globals {
             .collect();
         let mut fresh = Vec::new();
         for (i, key) in module_keys.iter().enumerate() {
-            if let Some(&buffer) = modules.globals_of.get(&i) {
+            if let Some(&buffer) = modules.globals_of.get(&ModuleId::new(i)) {
                 numbers.retain(|module| module.0 != *key);
-                numbers.push((key.clone(), crate::n16(i), Some(Some(buffer))));
+                numbers.push((key.clone(), ModuleId::new(i), Some(Some(buffer))));
                 fresh.push(key.clone());
             }
         }
@@ -138,7 +139,7 @@ impl Globals {
 /// they were.
 fn of_modules(modules: &ModuleList, keys: &[Vec<u8>], state: &GsiState) -> Vec<ModuleGlobals> {
     let of = |(i, key): (usize, &Vec<u8>)| {
-        let fresh = modules.globals_of.get(&i);
+        let fresh = modules.globals_of.get(&ModuleId::new(i));
         (fresh.is_some() || state.modules.contains_key(key)).then(|| ModuleGlobals {
             key: key.clone(),
             records: fresh.map_or_else(Vec::new, |&buffer| modules.globals[buffer].clone()),
@@ -158,7 +159,7 @@ fn every_module(
     let mut numbers: Vec<GsiModule> = Vec::new();
     let mut buffers: Vec<Vec<u8>> = Vec::new();
     for (i, key) in keys.into_iter().enumerate() {
-        let records = match modules.globals_of.get(&i) {
+        let records = match modules.globals_of.get(&ModuleId::new(i)) {
             Some(&buffer) => &modules.globals[buffer][..],
             None => kept.get(&key).unwrap_or_default(),
         };
@@ -166,8 +167,8 @@ fn every_module(
             continue;
         }
         let mut records = records.to_vec();
-        set_module(&mut records, crate::n16(i));
-        numbers.push((key, crate::n16(i), Some(Some(buffers.len()))));
+        set_module(&mut records, ModuleId::new(i));
+        numbers.push((key, ModuleId::new(i), Some(Some(buffers.len()))));
         buffers.push(records);
     }
     (numbers, buffers)

@@ -4,6 +4,55 @@
 
 use crate::streams::StringTable;
 
+/// A module, by its place among the PDB's.
+///
+/// (The section contributions have it so, from 0; the symbols' references
+/// and the types' source lines count from 1: [`ModuleId::number`].)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModuleId(u16);
+
+impl ModuleId {
+    /// No module.
+    pub const NONE: ModuleId = ModuleId(u16::MAX);
+
+    /// The module at `place`.
+    pub fn new(place: usize) -> ModuleId {
+        ModuleId(crate::n16(place))
+    }
+
+    /// The module numbered `raw` from 0, as a file has it.
+    pub const fn from_raw(raw: u16) -> ModuleId {
+        ModuleId(raw)
+    }
+
+    /// Its number from 0, for a file.
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+
+    /// Its number from 1; 0 for none.
+    pub const fn number(self) -> u16 {
+        self.0.wrapping_add(1)
+    }
+
+    /// Its place.
+    pub const fn place(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The one before it.
+    #[must_use]
+    pub const fn before(self) -> ModuleId {
+        ModuleId(self.0 - 1)
+    }
+
+    /// The one after it.
+    #[must_use]
+    pub const fn next(self) -> ModuleId {
+        ModuleId(self.0.saturating_add(1))
+    }
+}
+
 /// A section contribution (`SectionContrib`, 28 bytes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Contrib {
@@ -15,8 +64,7 @@ pub struct Contrib {
     pub size: u32,
     /// The input section's characteristics.
     pub characteristics: u32,
-    /// The module (0-based; `0xFFFF` for none).
-    pub module: u16,
+    pub module: ModuleId,
     /// The contents' CRC (0 if not computed).
     pub data_crc: u32,
     /// The relocations' CRC.
@@ -30,7 +78,7 @@ impl Contrib {
         offset: 0,
         size: u32::MAX,
         characteristics: 0,
-        module: 0xFFFF,
+        module: ModuleId::NONE,
         data_crc: 0,
         reloc_crc: 0,
     };
@@ -42,7 +90,7 @@ impl Contrib {
         b[4..8].copy_from_slice(&self.offset.to_le_bytes());
         b[8..12].copy_from_slice(&self.size.to_le_bytes());
         b[12..16].copy_from_slice(&self.characteristics.to_le_bytes());
-        b[16..18].copy_from_slice(&self.module.to_le_bytes());
+        b[16..18].copy_from_slice(&self.module.raw().to_le_bytes());
         b[20..24].copy_from_slice(&self.data_crc.to_le_bytes());
         b[24..28].copy_from_slice(&self.reloc_crc.to_le_bytes());
         b
@@ -56,7 +104,7 @@ impl From<&turbonop_pdb::dbi::SectionContrib> for Contrib {
             offset: c.offset.get().cast_unsigned(),
             size: c.size.get().cast_unsigned(),
             characteristics: c.characteristics.get(),
-            module: c.module_index.get(),
+            module: ModuleId::from_raw(c.module_index.get()),
             data_crc: c.data_crc.get(),
             reloc_crc: c.reloc_crc.get(),
         }

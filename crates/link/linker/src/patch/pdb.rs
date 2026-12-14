@@ -31,7 +31,7 @@ use turbonop_coff::raw::SectionHeader;
 use turbonop_hash::Map;
 use turbonop_pdb::Pdb;
 use turbonop_pdb::dbi::DbiStream;
-use turbonop_pdb_write::dbi::{KeptFiles, debug_stream};
+use turbonop_pdb_write::dbi::{KeptFiles, ModuleId, debug_stream};
 use turbonop_pdb_write::merge::{Merged, MergedIndex, SourceIndex};
 use turbonop_pdb_write::{Input, StreamBytes, StringTable};
 
@@ -271,7 +271,7 @@ struct LastPdb<'p> {
     dbi: DbiStream<'p>,
     key: PdbKey,
     /// Its modules, by name and object.
-    by_name: Map<(Vec<u8>, Vec<u8>), usize>,
+    by_name: Map<(Vec<u8>, Vec<u8>), ModuleId>,
     /// Their keys in the state.
     keys: ModuleKeys,
 }
@@ -291,7 +291,7 @@ impl<'p> LastPdb<'p> {
         };
         let modules = dbi.modules().iter().enumerate();
         let by_name = modules
-            .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), i))
+            .map(|(i, m)| ((m.name.to_vec(), m.object_name.to_vec()), ModuleId::new(i)))
             .collect();
         let keys = ModuleKeys::of(dbi.modules().iter().map(|m| (m.name, m.object_name)));
         Ok(LastPdb {
@@ -305,10 +305,10 @@ impl<'p> LastPdb<'p> {
 
     /// Its file info kept whole, if the fresh modules name the files that they
     /// did: the others' lists needn't be read.
-    fn file_info(&self, fresh: &FreshModules, removed: Option<usize>) -> Option<KeptFiles> {
+    fn file_info(&self, fresh: &FreshModules, removed: Option<ModuleId>) -> Option<KeptFiles> {
         let counts = self.dbi.module_file_counts().ok()?;
-        let same = |i: usize, now: &turbonop_pdb_write::dbi::ModuleFiles| {
-            let was = self.dbi.module_files(i);
+        let same = |i: ModuleId, now: &turbonop_pdb_write::dbi::ModuleFiles| {
+            let was = self.dbi.module_files(i.place());
             was.is_ok_and(|was| was.len() == now.len() && was.iter().zip(now).all(|(a, b)| *a == b))
         };
         let whole = counts.len() == self.dbi.modules().len() && removed.is_none();
@@ -333,7 +333,7 @@ fn carried_over(table: turbonop_pdb::names::StringTable<'_>) -> StringTable {
 
 /// The last PDB's module of the object that this link no longer has, if there's
 /// one: of the command line, or a library's member.
-fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<usize>, Declined> {
+fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<ModuleId>, Declined> {
     let found = if let Some(path) = making.last.inputs.removed() {
         last.by_name.get(&module_key(path)).copied()
     } else if let Some(member) = making.removed_member {
@@ -342,7 +342,7 @@ fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<usiz
     } else {
         None
     };
-    let module = found.and_then(|i| last.dbi.modules().get(i));
+    let module = found.and_then(|i| last.dbi.modules().get(i.place()));
     if module.is_some_and(|m| last.keys.is_repeated(m.name, m.object_name)) {
         return Err("the removed object's name is another's too".into());
     }
@@ -351,9 +351,9 @@ fn removed_module(making: &Making<'_>, last: &LastPdb<'_>) -> Result<Option<usiz
 
 /// The module of the library's member `member`: the one whose name, library,
 /// and place among that library's members of its name give its key.
-fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: Id) -> Option<usize> {
+fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: Id) -> Option<ModuleId> {
     let mut seen: Map<(&[u8], &[u8]), u32> = Map::default();
-    last.dbi.modules().iter().position(|m| {
+    let place = last.dbi.modules().iter().position(|m| {
         let count = seen.entry((m.name, m.object_name)).or_insert(0);
         let ordinal = *count;
         *count += 1;
@@ -365,7 +365,8 @@ fn member_module(link: &LastLink<'_>, last: &LastPdb<'_>, member: Id) -> Option<
             let name = format!("{library}({})", String::from_utf8_lossy(m.name));
             crate::incremental::key_of(&name, Some(crate::n32(l)), Some(ordinal)) == member
         })
-    })
+    });
+    place.map(ModuleId::new)
 }
 
 /// The last PDB's section headers, the sections that grew as large as they are

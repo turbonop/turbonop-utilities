@@ -9,7 +9,7 @@ use super::import_modules::{FirstThunk, ImportModules};
 use super::linker_modules::{
     DELAY_NAME_CHARACTERISTICS, IMPORT_NAME_CHARACTERISTICS, THUNK_CHARACTERISTICS, aligned,
 };
-use super::modules::{NO_MODULE, data_crcs};
+use super::modules::data_crcs;
 use super::numbering::ObjectModules;
 use crate::image_headers::{DELAY_LOAD_DESCRIPTOR, IMPORT_DESCRIPTOR};
 use crate::index::{ChunkId, DelayDllId, DllId, FileId, SectionId};
@@ -18,7 +18,7 @@ use crate::object::{Section, scn};
 use crate::resolve::{FileKind, Resolved};
 use turbonop_hash::Map;
 use turbonop_pdb_write::StreamBytes;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
 
 /// Uninitialized data's characteristics in its contribution, but for its
 /// alignment: a COMDAT.
@@ -30,7 +30,7 @@ struct Piece {
     /// Its offset in the chunk.
     at: u32,
     size: u32,
-    module: u16,
+    module: ModuleId,
     characteristics: u32,
 }
 
@@ -136,7 +136,7 @@ impl Contributors<'_> {
                 let module = self.objects.of_section(self.r, f, s);
                 let characteristics = object.sections[s].characteristics;
                 (
-                    module.unwrap_or(NO_MODULE),
+                    module.unwrap_or(ModuleId::NONE),
                     aligned(characteristics, chunk.align),
                 )
             }
@@ -214,7 +214,7 @@ impl Contributors<'_> {
     }
 
     /// Delay-loaded DLL `d`'s module: its first import loaded's.
-    fn delay_module(&self, d: DelayDllId) -> u16 {
+    fn delay_module(&self, d: DelayDllId) -> ModuleId {
         let first = self.l.delay_first_loaded.get(d);
         first.map_or_else(|| self.imports.linker(), |&f| self.imports.of_import(f))
     }
@@ -255,7 +255,7 @@ impl Contributors<'_> {
         out.push(Piece {
             at: size * crate::n32(table.len()),
             size,
-            module: its_object.or(dll_module).unwrap_or(NO_MODULE),
+            module: its_object.or(dll_module).unwrap_or(ModuleId::NONE),
             characteristics: self.characteristics(terminator, name, self.pointers()),
         });
     }
@@ -358,16 +358,16 @@ pub fn set_first(
 ) {
     for &(module, place) in first_thunks {
         let at = contribs.partition_point(|c| (c.section, c.offset) < place);
-        if let Some((info, _)) = modules.get_mut(module)
+        if let Some((info, _)) = modules.get_mut(module.place())
             && let Some(c) = contribs.get(at)
-            && usize::from(c.module) == module
+            && c.module == module
         {
             info.first = *c;
         }
     }
     for c in contribs {
         if c.characteristics & scn::CNT_CODE != 0
-            && let Some((info, _)) = modules.get_mut(usize::from(c.module))
+            && let Some((info, _)) = modules.get_mut(c.module.place())
             && info.first.section == Contrib::NONE.section
         {
             info.first = *c;

@@ -4,11 +4,12 @@
 
 use turbonop_codeview::types::leaf;
 use turbonop_pdb_write::StringTable;
+use turbonop_pdb_write::dbi::ModuleId;
 use turbonop_pdb_write::merge::{Merged, SourceLine};
 
 /// Adds the source lines of `merged` to its ids, their files' names put in
 /// `names`; `source_module`: each type source's module.
-pub fn add(merged: &mut Merged, names: &mut StringTable, source_module: &[u16]) {
+pub fn add(merged: &mut Merged, names: &mut StringTable, source_module: &[ModuleId]) {
     /// A record's size.
     const SIZE: usize = 20;
     let lines = std::mem::take(&mut merged.src_lines);
@@ -27,7 +28,10 @@ pub fn add(merged: &mut Merged, names: &mut StringTable, source_module: &[u16]) 
         source,
     } in lines
     {
-        let module = source_module.get(source as usize).copied().unwrap_or(0);
+        let module = source_module
+            .get(source as usize)
+            .copied()
+            .unwrap_or_default();
         let name = match &last {
             Some((r, name)) if *r == file => *name,
             _ => {
@@ -43,7 +47,7 @@ pub fn add(merged: &mut Merged, names: &mut StringTable, source_module: &[u16]) 
         n[4..8].copy_from_slice(&udt.to_le_bytes());
         n[8..12].copy_from_slice(&name.to_le_bytes());
         n[12..16].copy_from_slice(&line.to_le_bytes());
-        n[16..18].copy_from_slice(&module.wrapping_add(1).to_le_bytes());
+        n[16..18].copy_from_slice(&module.number().to_le_bytes());
         n[18..20].copy_from_slice(&[0xF2, 0xF1]);
         ids.offsets.push(crate::n32(ids.records.len()));
         ids.hashes.push(turbonop_pdb_write::streams::type_hash(&n));

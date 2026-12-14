@@ -13,6 +13,7 @@ use crate::pdb_units::Units;
 use crate::resolve::Resolved;
 use turbonop_codeview::lines::subsection;
 use turbonop_hash::Map;
+use turbonop_pdb_write::dbi::ModuleId;
 
 /// A module's name and its object's.
 pub type ModuleKey = (Vec<u8>, Vec<u8>);
@@ -23,15 +24,15 @@ pub struct ObjectModules {
     /// merged.
     pub lead: List<UnitId, UnitId>,
     /// Each unit's module; none for an import.
-    pub of_unit: List<UnitId, Option<u16>>,
+    pub of_unit: List<UnitId, Option<ModuleId>>,
     /// Each file's: the generated object's, what no one `/GL` object gave's.
-    pub of_file: List<FileId, Option<u16>>,
+    pub of_file: List<FileId, Option<ModuleId>>,
     /// For the generated object, if there is one: each of its sections'
     /// unit.
     of_generated: List<SectionId, UnitId>,
     /// The export object's module, where link.exe loads the object: if the
     /// image exports anything.
-    pub export: Option<u16>,
+    pub export: Option<ModuleId>,
 }
 
 impl ObjectModules {
@@ -56,12 +57,12 @@ impl ObjectModules {
                 .iter()
                 .any(|c| c.kind == ChunkKind::Exports && c.size != 0);
         let mut export = None;
-        let mut next = 0u16;
-        let mut of_unit: List<UnitId, Option<u16>> = vec![None; n].into();
+        let mut next = ModuleId::new(0);
+        let mut of_unit: List<UnitId, Option<ModuleId>> = vec![None; n].into();
         for u in 0..=n {
             if u == units.before_exports && exports {
                 export = Some(next);
-                next = next.saturating_add(1);
+                next = next.next();
             }
             let u = UnitId::new(u);
             if keys.get(u).is_none_or(Option::is_none) {
@@ -69,7 +70,7 @@ impl ObjectModules {
             }
             of_unit[u] = if lead[u] == u {
                 let m = next;
-                next = next.saturating_add(1);
+                next = next.next();
                 Some(m)
             } else {
                 of_unit[lead[u]]
@@ -89,7 +90,7 @@ impl ObjectModules {
     }
 
     /// File `f`'s section `s`'s module.
-    pub fn of_section(&self, r: &Resolved, f: FileId, s: SectionId) -> Option<u16> {
+    pub fn of_section(&self, r: &Resolved, f: FileId, s: SectionId) -> Option<ModuleId> {
         if !self.of_generated.is_empty() && r.files[f].name == crate::resolve::LTCG_FILE {
             return self.of_unit[*self.of_generated.get(s)?];
         }
@@ -97,12 +98,12 @@ impl ObjectModules {
     }
 
     /// Each of `sources` type sources' module: its first object's (`types`,
-    /// by unit); `u16::MAX` for one that none has.
-    pub fn of_sources(&self, types: &List<UnitId, Types>, sources: usize) -> Vec<u16> {
-        let mut modules = vec![u16::MAX; sources];
+    /// by unit); `ModuleId::NONE` for one that none has.
+    pub fn of_sources(&self, types: &List<UnitId, Types>, sources: usize) -> Vec<ModuleId> {
+        let mut modules = vec![ModuleId::NONE; sources];
         for (t, module) in types.iter().zip(&self.of_unit) {
             if let (Types::Source(s) | Types::Server(s), Some(m)) = (t, module)
-                && modules[*s] == u16::MAX
+                && modules[*s] == ModuleId::NONE
             {
                 modules[*s] = *m;
             }

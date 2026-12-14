@@ -20,7 +20,7 @@ use crate::pdb_units::Unit;
 use crate::resolve::Resolved;
 use crate::write::Patch;
 use turbonop_codeview::lines::subsection;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
 use turbonop_pdb_write::merge::{IndexMap, MergedIndex};
 use turbonop_pdb_write::module::ModuleStream;
 use turbonop_pdb_write::{Ahead, StreamBytes, StringTable};
@@ -72,7 +72,7 @@ impl Builder<'_> {
     /// Unit `u`'s module, `m`, the same as the last link's: its stream kept,
     /// its globals the last link's, its module's number now; if they aren't
     /// kept, its symbols run through again for them.
-    fn copied(&self, u: UnitId, m: u16, (om, ms): &LastModule<'_>) -> Option<Built> {
+    fn copied(&self, u: UnitId, m: ModuleId, (om, ms): &LastModule<'_>) -> Option<Built> {
         let h = om.header;
         let old = om
             .stream()
@@ -203,7 +203,7 @@ impl Gatherer<'_> {
     /// Adds the export object's module, if it's the next.
     fn export_object(&mut self, builder: &Builder<'_>, done: &mut Gathered) {
         let export = builder.modules.export;
-        if export.is_some_and(|e| usize::from(e) == done.modules.len()) {
+        if export.is_some_and(|e| e.place() == done.modules.len()) {
             let module = export_object_module(self.r, self.l, self.names);
             done.modules.push(module);
             done.kept.push(None);
@@ -216,7 +216,7 @@ impl Gatherer<'_> {
         &mut self,
         builder: &Builder<'_>,
         u: UnitId,
-        m: u16,
+        m: ModuleId,
         built: Option<Built>,
         module_keys: &mut ModuleKeys,
         done: &mut Gathered,

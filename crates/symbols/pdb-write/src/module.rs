@@ -4,6 +4,7 @@
 //! constants at file scope; `S_PROCREF`s for its procedures), as link.exe
 //! (and LLVM, in lld's `PDB.cpp`) route them.
 
+use crate::dbi::ModuleId;
 use crate::merge::{MergedIndex, SourceIndex};
 use turbonop_codeview::symbol_refs;
 use turbonop_codeview::symbols::kind::*;
@@ -125,7 +126,7 @@ impl ModuleStream {
 
     /// Adds the symbol records `data` (a `DEBUG_S_SYMBOLS` subsection's),
     /// with `map` renumbering a type (`false`) or id (`true`) index, for
-    /// module `module` (0-based). Whether they were all added: one that
+    /// module `module`. Whether they were all added: one that
     /// runs past the end of `data`, or is too short to be one, isn't, nor
     /// is anything after it.
     pub fn add_symbols(
@@ -133,7 +134,7 @@ impl ModuleStream {
         data: &[u8],
         map: &dyn Fn(SourceIndex, bool) -> MergedIndex,
         func_type: &dyn Fn(MergedIndex) -> MergedIndex,
-        module: u16,
+        module: ModuleId,
     ) -> bool {
         self.add_symbols_patched(data, &|_, _| {}, map, func_type, module, &|_| true)
     }
@@ -148,7 +149,7 @@ impl ModuleStream {
         patch: &dyn Fn(usize, &mut [u8]),
         map: &dyn Fn(SourceIndex, bool) -> MergedIndex,
         func_type: &dyn Fn(MergedIndex) -> MergedIndex,
-        module: u16,
+        module: ModuleId,
         typedef_kept: &dyn Fn(&[u8]) -> bool,
     ) -> bool {
         let mut at = 0usize;
@@ -458,7 +459,7 @@ fn st_to_sz(kind: u16, rec: &[u8]) -> Option<Vec<u8>> {
 
 /// `S_PROCREF` (or `S_LPROCREF`) for a procedure record `rec` at `offset`
 /// in module `module`'s stream, added to `out`.
-fn procref(rec: &[u8], kind: u16, offset: u32, module: u16, out: &mut Vec<u8>) {
+fn procref(rec: &[u8], kind: u16, offset: u32, module: ModuleId, out: &mut Vec<u8>) {
     let body = &rec[4..];
     let r = turbonop_codeview::SymbolRecord {
         offset: 0,
@@ -477,7 +478,7 @@ fn procref(rec: &[u8], kind: u16, offset: u32, module: u16, out: &mut Vec<u8>) {
     out.extend_from_slice(&refkind.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes()); // SUC of the name
     out.extend_from_slice(&offset.to_le_bytes());
-    out.extend_from_slice(&(module + 1).to_le_bytes());
+    out.extend_from_slice(&module.number().to_le_bytes());
     out.extend_from_slice(name);
     out.resize(start + n, 0);
 }
@@ -514,7 +515,12 @@ mod tests {
         let unknown = record(0x1200, &[0; 4]);
         let mut module = ModuleStream::default();
         let symbols = [&value[..], &global, &unknown].concat();
-        module.add_symbols(&symbols, &|_, _| panic!("no index"), &|t| t, 1);
+        module.add_symbols(
+            &symbols,
+            &|_, _| panic!("no index"),
+            &|t| t,
+            ModuleId::new(1),
+        );
         assert_eq!(module.unknown_kinds, [0x1200]);
         assert!(module.symbols.ends_with(&symbols));
     }
@@ -527,7 +533,12 @@ mod tests {
     /// `records` added: the module, and whether all of them are in it.
     fn added(records: &[&[u8]]) -> (ModuleStream, bool) {
         let mut module = ModuleStream::default();
-        let whole = module.add_symbols(&records.concat(), &|t, _| MergedIndex::same(t), &|t| t, 0);
+        let whole = module.add_symbols(
+            &records.concat(),
+            &|t, _| MergedIndex::same(t),
+            &|t| t,
+            ModuleId::new(0),
+        );
         (module, whole)
     }
 

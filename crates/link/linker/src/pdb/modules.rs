@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::kind as symbol_kind;
 use turbonop_pdb_write::StringTable;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
 use turbonop_pdb_write::merge::{IndexMap, MergedIndex, SourceIndex};
 use turbonop_pdb_write::module::ModuleStream;
 
@@ -95,12 +95,9 @@ pub fn object_debug(
     }
 }
 
-/// The module number of what is in none.
-pub const NO_MODULE: u16 = u16::MAX;
-
 /// The most modules a PDB can have: each is known by a 16-bit number, and
 /// its stream by another, beside the PDB's other streams (under 32).
-pub const MOST_MODULES: usize = NO_MODULE as usize - 32;
+pub const MOST_MODULES: usize = ModuleId::NONE.place() - 32;
 
 /// LNK1318, if `count` modules are more than a PDB can have.
 pub fn too_many_modules(count: usize) -> Option<Diagnostic> {
@@ -285,10 +282,10 @@ fn string_at(strings: &[u8], at: u32) -> &[u8] {
 
 /// A module's first contribution, as its entry among the modules gives it:
 /// of `contribs`, the first of its code's, if it has any.
-pub fn first_contribution(contribs: &[Contrib], module: usize) -> Contrib {
+pub fn first_contribution(contribs: &[Contrib], module: ModuleId) -> Contrib {
     contribs
         .iter()
-        .find(|c| usize::from(c.module) == module && c.characteristics & scn::CNT_CODE != 0)
+        .find(|c| c.module == module && c.characteristics & scn::CNT_CODE != 0)
         .copied()
         .unwrap_or(Contrib::NONE)
 }
@@ -366,7 +363,7 @@ pub fn module_built(
     d: &Patched<'_>,
     map: &IndexMap,
     func_type: &(dyn Fn(MergedIndex) -> MergedIndex + Sync),
-    m: u16,
+    m: ModuleId,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
     // (Built in buffers of its own, their room made once from its
@@ -382,7 +379,7 @@ fn module_built_in(
     d: &Patched<'_>,
     map: &IndexMap,
     func_type: &(dyn Fn(MergedIndex) -> MergedIndex + Sync),
-    m: u16,
+    m: ModuleId,
     typedef_kept: &dyn Fn(&[u8]) -> bool,
 ) -> Built {
     let mut strings = Vec::new();
@@ -862,8 +859,8 @@ impl ModuleKeys {
 }
 
 /// `globals` (a module's, whole records) with each reference's module
-/// (S_PROCREF, S_DATAREF, S_LPROCREF: 1-based) set to `m + 1`.
-pub fn set_module(globals: &mut [u8], m: u16) {
+/// (S_PROCREF, S_DATAREF, S_LPROCREF) set to `m`.
+pub fn set_module(globals: &mut [u8], m: ModuleId) {
     let mut at = 0usize;
     while at + 4 <= globals.len() {
         let len = usize::from(u16::from_le_bytes([globals[at], globals[at + 1]]));
@@ -875,7 +872,7 @@ pub fn set_module(globals: &mut [u8], m: u16) {
         if matches!(kind, symbol_kind::S_PROCREF..=symbol_kind::S_LPROCREF)
             && at + 14 <= globals.len()
         {
-            globals[at + 12..at + 14].copy_from_slice(&(m + 1).to_le_bytes());
+            globals[at + 12..at + 14].copy_from_slice(&m.number().to_le_bytes());
         }
         at += 2 + len;
     }

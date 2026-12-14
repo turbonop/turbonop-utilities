@@ -13,7 +13,7 @@ use std::path::Path;
 use turbonop_codeview::lines::subsection;
 use turbonop_codeview::symbols::{LANGUAGE_LINK, kind as symbol_kind};
 use turbonop_pdb_write::StringTable;
-use turbonop_pdb_write::dbi::{Contrib, ModuleInfo};
+use turbonop_pdb_write::dbi::{Contrib, ModuleId, ModuleInfo};
 use turbonop_pdb_write::merge::MergedIndex;
 use turbonop_pdb_write::module::ModuleStream;
 
@@ -152,7 +152,7 @@ pub fn thunk_symbols(
     (segment, offset): (u16, u32),
     size: u16,
     name: &[u8],
-    module: u16,
+    module: ModuleId,
 ) {
     let mut b = Vec::new();
     for _ in 0..3 {

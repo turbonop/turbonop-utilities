@@ -8,6 +8,7 @@ use crate::object::SymbolKind;
 use crate::resolve::{Def, FileKind, Resolved};
 use crate::write::Image;
 use std::sync::atomic::{AtomicBool, Ordering};
+use turbonop_pdb_write::dbi::ModuleId;
 
 /// A public, its name borrowed from the (lasting) inputs where it can be.
 pub type Public = turbonop_pdb_write::gsi::Public<'static>;
@@ -273,7 +274,7 @@ pub fn image_publics(
 /// A module's globals for the GSI: its key, its number, and where its
 /// globals are: `None`, where they are in the last PDB; else the buffer of
 /// the link's globals that holds them, if any.
-pub type GsiModule = (Vec<u8>, u16, Option<Option<usize>>);
+pub type GsiModule = (Vec<u8>, ModuleId, Option<Option<usize>>);
 
 /// The GSI state of globals and publics made afresh: where each module's
 /// globals landed (`offsets`, each record's, in `buffers`' order), after

@@ -453,7 +453,7 @@ pub fn build(
         sym_bytes: linker.sym_bytes(),
         c13_bytes: linker.c13_bytes(),
         files: linker_files.into(),
-        first: first_contribution(&contribs, usize::from(imports.linker())),
+        first: first_contribution(&contribs, imports.linker()),
         pdb_path_ni: ec_names.insert(pdb_abs.to_string_lossy().as_bytes()),
         ..ModuleInfo::default()
     };

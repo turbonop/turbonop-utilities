@@ -1817,6 +1817,8 @@ dependencies = [
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",
+ "turbonop-cil",
+ "turbonop-clr",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",

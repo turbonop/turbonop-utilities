@@ -292,12 +292,12 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 
 | Function | Lines | Heat | Its parts |
 |---|---|---|---|
-| `map::map_body` | 795 | warm | groups, publics, statics, exports |
+| `map::map_body` (**done 2026-12-14**: `write/map/`) | 795 | warm | groups, publics, statics, exports |
 | `ltcg::lists` | 428 | cold | roots, marking, imports, dead |
 | `resolve::resolve_with` (**done 2026-12-14**, all 987 lines: `Linker::run` is a page of its steps) | 987 | cold | entry, exports, local imports, unresolved, summaries |
 | `pdb::build_patch` (**done 2026-12-14**: `patch/pdb/`) | 820 | warm | with A4's contributions |
 | `pdb::types_of` | 604 | warm | headers, servers, sources |
-| `layout::layout` | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
+| `layout::layout` (**done 2026-12-14**: a page of its steps, each in its module) | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
 | `icf::fold` | 646 | hot | scan, hash, sort, refine, leaders |
 | `pdb::build` | 1,383 | hot | its numbered steps |
 | `merge::finish_with`, `number` | 522, 460 | hot | reach, renumber, emit |
@@ -305,7 +305,7 @@ Coldest first. 32 functions are over 200 lines, 12 over 500.
 ### A12. Split the large files
 
 **Done so far (2026-12-14):** `patch`, `link`, `incremental`, `config`, `resolve`,
-`write`, and `layout` and `pdb`, whose main functions are left for A11.
+`write`, `layout`, and `pdb`, whose main functions are left for A11.
 
 Nine files are over 2,000 lines. Each does hold several subjects, so each is
 worth splitting; none is split only for its length.

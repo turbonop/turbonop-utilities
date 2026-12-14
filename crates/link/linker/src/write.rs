@@ -9,7 +9,6 @@ mod coff_groups;
 mod fixups;
 mod function_table;
 mod headers;
-#[path = "map.rs"]
 mod map;
 mod patches;
 mod places;
@@ -62,13 +61,7 @@ pub struct Image<'a> {
     relocator: Relocator,
     /// The link's time stamp: taken once, for every place that holds it.
     stamp: u32,
-    /// Each object's associative sections, if a map asks for them.
-    children: std::sync::OnceLock<Vec<Children>>,
 }
-
-/// An object's associative sections, once asked for: each with the one it
-/// goes with, (parent, child), in order.
-type Children = std::sync::OnceLock<Vec<(u32, u32)>>;
 
 impl<'a> Image<'a> {
     /// The image to write.
@@ -150,7 +143,6 @@ impl<'a> Image<'a> {
             stubs,
             relocator,
             stamp: timestamp(&r.config),
-            children: std::sync::OnceLock::new(),
         }
     }
 

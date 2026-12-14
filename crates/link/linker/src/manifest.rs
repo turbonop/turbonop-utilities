@@ -11,7 +11,7 @@
 //! fragment in their place, or none with `/MANIFESTUAC:NO`), then each
 //! dependency (each once, the command line's first), CRLF line ends.
 //! With `/MANIFESTINPUT`s, link.exe has `mt.exe` merge them with its own
-//! manifest and embeds what `mt.exe` writes; turbolink runs `mt.exe` the
+//! manifest and embeds what `mt.exe` writes; turbonop-link runs `mt.exe` the
 //! same way (`/MANIFESTINPUT` needs `/MANIFEST:EMBED`, LNK1220).
 
 use std::path::{Path, PathBuf};
@@ -71,26 +71,27 @@ pub fn make(c: &Config, out: &Path) -> Result<Option<Resource>, LinkError> {
         code,
         message,
         warning: false,
+        source: None,
     };
     let choice = choice(c);
     if !c.manifest_inputs.is_empty() && !matches!(choice, Manifest::Embed { .. }) {
         return Err(error(
             1220,
-            "'MANIFESTINPUT' requires '/MANIFEST:EMBED' specification".into(),
+            "/MANIFESTINPUT only works with /MANIFEST:EMBED".into(),
         ));
     }
     match choice {
         Manifest::No => Ok(None),
         Manifest::SideBySide => {
             let path = c.manifest_file.clone().unwrap_or_else(|| beside(out));
-            std::fs::write(&path, xml(c))
+            crate::output::write_whole(&path, &xml(c))
                 .map_err(|e| error(1104, format!("cannot open file '{}': {e}", path.display())))?;
             Ok(None)
         }
         Manifest::Embed { id } => {
             let mut data = xml(c);
             if !c.manifest_inputs.is_empty() {
-                data = merge(&c.manifest_inputs, &data).map_err(|m| error(1327, m))?;
+                data = merge(&c.manifest_inputs, &data)?;
             }
             Ok(Some(Resource {
                 ty: Id::Number(24),
@@ -113,18 +114,20 @@ fn beside(out: &Path) -> PathBuf {
 }
 
 /// What `mt.exe` makes of the `inputs` and `ours` merged, run as link.exe
-/// runs it: `mt.exe /nologo /out:merged /manifest inputs... ours`.
-fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
+/// runs it: `mt.exe /nologo /out:merged /manifest inputs... ours`. LNK1158
+/// if it can't be run, LNK1327 if it fails.
+fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, LinkError> {
+    let failed = |m: String| LinkError::error(1327, m);
     let dir = std::env::temp_dir();
     let tag = format!(
-        "turbolink-{}-{:?}",
+        "turbonop-link-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     );
     let ours_path = dir.join(format!("{tag}-ours.manifest"));
     let merged = dir.join(format!("{tag}-merged.manifest"));
     std::fs::write(&ours_path, ours)
-        .map_err(|e| format!("cannot write '{}': {e}", ours_path.display()))?;
+        .map_err(|e| failed(format!("cannot write '{}': {e}", ours_path.display())))?;
     let run = std::process::Command::new("mt.exe")
         .arg("/nologo")
         .arg(format!("/out:{}", merged.display()))
@@ -134,12 +137,15 @@ fn merge(inputs: &[PathBuf], ours: &[u8]) -> Result<Vec<u8>, String> {
         .output();
     let _ = std::fs::remove_file(&ours_path);
     let result = match run {
-        Ok(o) if o.status.success() => std::fs::read(&merged).map_err(|e| e.to_string()),
-        Ok(o) => Err(format!(
-            "failure during running mt.exe: {}",
+        Ok(o) if o.status.success() => std::fs::read(&merged).map_err(|e| failed(e.to_string())),
+        Ok(o) => Err(failed(format!(
+            "mt.exe failed: {}",
             String::from_utf8_lossy(&o.stdout).trim()
+        ))),
+        Err(e) => Err(LinkError::error(
+            1158,
+            format!("mt.exe couldn't be run: {e}"),
         )),
-        Err(e) => Err(format!("failure during running mt.exe: {e}")),
     };
     let _ = std::fs::remove_file(&merged);
     result

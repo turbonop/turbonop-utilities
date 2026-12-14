@@ -488,3 +488,89 @@ fn x64_non_pie_code_s_absolute_addresses() {
         ]
     );
 }
+
+/// The generic sweep: an address computed into an argument register is
+/// reported when the call clobbers it; after the call, the register holds
+/// nothing known (no stale reference from it).
+#[test]
+fn riscv_calls_clobber_arguments() {
+    let words: [u32; 4] = [
+        0x0000_1517, // 1000: auipc a0, 1 -> 0x2000 (an upper part)
+        0x0105_0513, // 1004: addi a0, a0, 16 -> 0x2010
+        0x00c0_00ef, // 1008: jal ra, 0x1014 (a call, a0 its argument)
+        0x0085_3583, // 100c: ld a1, 8(a0): a0 the call's result
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(
+        refs(Arch::RiscV64, &code, 0x1000),
+        [
+            (0x1004, 0x2010, Via::AddressOf),
+            (0x1008, 0x1014, Via::Call)
+        ]
+    );
+}
+
+/// The generic sweep: an object's address one instruction names (`lea`):
+/// its fields' accesses are the object's, its address's reference the
+/// one; past a return, a register holds nothing known (a funclet's code
+/// after it).
+#[test]
+fn x86_64_objects_fields_and_returns() {
+    let code = [
+        0x48, 0x8D, 0x0D, 0x00, 0x01, 0x00, 0x00, // 1000: lea rcx, [rip+100h] -> 1107
+        0x48, 0x8B, 0x41, 0x08, // 1007: mov rax, [rcx+8]: the object's
+        0xC3, // 100b: ret
+        0x48, 0x8B, 0x41, 0x10, // 100c: mov rax, [rcx+10h]: rcx unknown
+    ];
+    assert_eq!(
+        refs(Arch::X64, &code, 0x1000),
+        [(0x1000, 0x1107, Via::AddressOf)]
+    );
+}
+
+/// The instructions whose bits hold an address's parts: a PC-relative
+/// upper part and its completion, an absolute one's (`lui`) and the load
+/// that completes it.
+#[test]
+fn riscv_address_parts() {
+    let words: [u32; 4] = [
+        0x0000_1517, // 1000: auipc a0, 1
+        0x0105_0513, // 1004: addi a0, a0, 16 -> 0x2010
+        0x0002_05b7, // 1008: lui a1, 0x20 -> 0x20000
+        0x0085_b603, // 100c: ld a2, 8(a1) -> 0x20008
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (mut out, mut parts) = (Vec::new(), Vec::new());
+    assert!(crate::scan_parts(
+        Arch::RiscV64,
+        Mode::default(),
+        &code,
+        0x1000,
+        None,
+        0,
+        &Memory::NONE,
+        &mut out,
+        &mut parts,
+    ));
+    let got: Vec<(u64, u64, Via)> = out.iter().map(|r| (r.from, r.to, r.via)).collect();
+    assert_eq!(
+        got,
+        [
+            (0x1004, 0x2010, Via::AddressOf),
+            (0x100c, 0x2_0008, Via::Address)
+        ]
+    );
+    let parts: Vec<(u64, u64, bool)> = parts
+        .iter()
+        .map(|p| (p.instruction, p.to, p.relative))
+        .collect();
+    // (auipc's and its addi's, from the PC; lui's, a constant's.)
+    assert_eq!(
+        parts,
+        [
+            (0x1000, 0x2010, true),
+            (0x1004, 0x2010, true),
+            (0x1008, 0x2_0008, false)
+        ]
+    );
+}

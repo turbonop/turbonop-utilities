@@ -20,7 +20,7 @@ fn main() {
     let start = std::time::Instant::now();
     let (mut at, mut count, mut invalid) = (0usize, 0u64, 0u64);
     while at < code.len() {
-        match decode(&code[at..], Mode::Bits64, at as u64) {
+        match decode(&code[at..], Mode::Bits64) {
             Ok(i) => {
                 at += i.len().max(1);
                 count += 1;

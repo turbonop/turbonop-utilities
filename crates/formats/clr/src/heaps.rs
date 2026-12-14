@@ -71,13 +71,13 @@ impl<'d> StringsHeap<'d> {
     }
 
     /// The string at `index` as text (invalid UTF-8 replaced).
-    pub fn get_str(&self, index: StringIndex) -> Result<Cow<'d, str>> {
+    pub fn string(&self, index: StringIndex) -> Result<Cow<'d, str>> {
         Ok(String::from_utf8_lossy(self.get(index)?))
     }
 
     /// The string at `index` as text, or `""` if the index is bad.
     pub fn text(&self, index: StringIndex) -> Cow<'d, str> {
-        self.get_str(index).unwrap_or(Cow::Borrowed(""))
+        self.string(index).unwrap_or(Cow::Borrowed(""))
     }
 
     /// Every string: its offset and bytes, in heap order (offset 0, the
@@ -324,7 +324,7 @@ mod tests {
         let all: Vec<_> = h.iter().collect();
         assert_eq!(all, [(0, &b""[..]), (1, b"Foo"), (5, b"Bar"), (9, b"Baz")]);
         assert_eq!(
-            StringsHeap::new(b"\xff\0").get_str(StringIndex(0)).unwrap(),
+            StringsHeap::new(b"\xff\0").string(StringIndex(0)).unwrap(),
             "\u{fffd}"
         );
         // No heap: only the empty string.

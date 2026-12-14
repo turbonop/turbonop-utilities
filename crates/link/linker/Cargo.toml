@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-linker"
-description = "turbolink's engine: a fast PE/COFF linker, a drop-in for link.exe"
+description = "turbonop-link's engine: a fast PE/COFF linker, a drop-in for link.exe"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,10 +15,15 @@ turbonop-core.workspace = true
 turbonop-hash.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
+turbonop-process.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pdb-write.workspace = true
-turbonop-pe.workspace = true
+turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 sha2.workspace = true
+ruzstd.workspace = true
+turbonop-demangle.workspace = true
+memchr.workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true

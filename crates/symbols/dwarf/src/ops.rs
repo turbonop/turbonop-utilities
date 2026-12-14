@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use turbonop_core::Endian;
 
 use crate::Reader;
-use crate::consts::*;
+use crate::*;
 
 /// One operand of an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

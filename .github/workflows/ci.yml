@@ -35,6 +35,30 @@ jobs:
       # (Every test binary at once: see apps/xtask.)
       - run: cargo xtask test
 
+  # turbonop-lib's promise: with no options, the archive the tool it replaces
+  # writes, byte for byte. `cargo xtask test` compares turbonop-lib's with the
+  # committed archives on every runner (apps/turbonop-lib/src/defaults.rs);
+  # here the runner's own lib.exe (/Brepro), and GNU ar and ranlib (D),
+  # make them again too, and turbonop-lib's must be theirs
+  # (tools/turbonop-lib/defaults/archives.py; a missing tool fails the job).
+  turbonop-lib-defaults:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: python
+            require: lib
+          - os: ubuntu-latest
+            python: python3
+            require: ar ranlib
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --release -p turbonop-lib
+      - run: ${{ matrix.python }} tools/turbonop-lib/defaults/archives.py check --turbonop-lib target/release/turbonop-lib --require ${{ matrix.require }}
+
   # Hosts without memory mapping (WebAssembly) read files into memory
   # instead; check that everything still builds for one.
   wasm:
@@ -43,6 +67,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # (The release's notes, as hexcavator-release.yml drafts them.)
       - run: python3 tools/release-notes.py --self-test
+      # (The generated decode tables are what their sources make.)
+      - run: cargo run --release --manifest-path tools/isa-gen/Cargo.toml -- --check
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: rustup target add wasm32-wasip1 wasm32-wasip1-threads
       - run: cargo clippy --workspace --target wasm32-wasip1
@@ -58,7 +84,7 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: rustup toolchain install stable --profile minimal
@@ -86,15 +112,18 @@ jobs:
       - run: cargo fetch
       - run: cargo xtask test --target x86_64-unknown-linux-musl
 
-  # The fuzzer: its self-test (each kind of failure caught), then two
-  # minutes over every target (blind; the nightly run is guided).
+  # The fuzzer: its self-test (each kind of failure caught), then three
+  # batches of every target, blind, with a fixed seed: the same inputs each
+  # run, so that it fails on what a change does, not on a bug it happened
+  # upon (the nightly run, guided, with a seed of its own, looks further).
+  # (-seconds: a cap, should the runner be slow.)
   fuzz-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo build --release -p turbonop-fuzz
       - run: target/release/turbonop-fuzz selftest
-      - run: target/release/turbonop-fuzz run all -seconds 120 -batch 500
+      - run: target/release/turbonop-fuzz run all -seed 1 -batches 3 -batch 500 -seconds 600
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,7 +140,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: cargo build --release -p hexcavator
@@ -140,7 +169,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: cargo build --release -p stackrabbit
@@ -164,7 +193,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: cargo build --release -p procupine

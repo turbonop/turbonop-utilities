@@ -15,7 +15,7 @@
 //!   order mark before it).
 //!
 //! The time stamps are 0xFFFFFFFF, as link.exe's. What can't be link.exe's
-//! bytes: the linker's path in `S_ENVBLOCK` (turbolink's own).
+//! bytes: the linker's path in `S_ENVBLOCK` (turbonop-link's own).
 
 use crate::config::Export;
 use crate::exports::Directory;
@@ -32,25 +32,22 @@ pub struct Inputs<'a> {
     /// What the `.def` file says to link with (` /DLL /OUT:x.dll` for
     /// `LIBRARY x`, ` /OUT:x.exe` for `NAME x`): `.drectve`'s.
     pub directives: Option<&'a str>,
-    /// The machine (its `IMAGE_FILE_MACHINE_` number) and CodeView's.
-    pub machine: u16,
+    /// The machine (and through it CodeView's).
+    pub machine: turbonop_coff::Machine,
     /// The `.def` file and its contents, if the exports came from one.
     pub def: Option<(&'a std::path::Path, &'a [u8])>,
     /// The directory the link ran in, and the linker's path.
     pub cwd: &'a str,
     pub exe: &'a str,
     /// The exports given an ordinal (`@n`), by exported name.
-    pub ordinals_given: &'a [String],
+    pub ordinals_given: &'a turbonop_hash::Set<&'a str>,
 }
 
 /// The `.exp` object for `dir`.
 pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let exports = &dir.exports;
-    // Exports by their names (what `EXPORTAS` exports as aside): the order
-    // of the strings and of the exports' symbols.
-    let mut by_own_name: Vec<usize> = (0..exports.len()).collect();
-    by_own_name.sort_by(|&a, &b| exports[a].name.cmp(&exports[b].name));
-    let internal = |e: &Export| -> String { e.internal.clone().unwrap_or_else(|| e.name.clone()) };
+    let by_own_name = by_own_name(exports);
+    let internal = |e: &Export| -> String { crate::exports::target(e).to_owned() };
 
     // .edata: the directory, at 0, with no addresses yet.
     let mut edata = vec![0u8; dir.size as usize];
@@ -58,7 +55,6 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     // The addresses the relocations fill are 0 in the object.
     let functions_at = 40u32;
     let names_at = functions_at + dir.functions * 4;
-    let ordinals_at = names_at + crate::n32(dir.names.len()) * 4;
     for at in [12usize, 28, 32, 36] {
         edata[at..at + 4].fill(0);
     }
@@ -80,47 +76,57 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let externals: Vec<(String, Option<u32>)> = by_own_name
         .iter()
         .map(|&i| match forwarder_at[i] {
-            Some(at) => (exports[i].name.clone(), Some(at)),
+            Some(at) => (crate::exports::import_symbol(&exports[i]), Some(at)),
             None => (internal(&exports[i]), None),
         })
         .collect();
     // Symbol indices: 0 @comp.id, 1 @feat.00, 2 .edata, 3 .debug$S, then
-    // szName, rgpv, rgszName, rgwOrd, the names, then the externals.
-    let local_names = ["szName", "rgpv", "rgszName", "rgwOrd"];
+    // szName, rgpv, rgszName, rgwOrd (those there are: no export by name,
+    // no rgszName or rgwOrd; no exports, no rgpv), the names, then the
+    // externals.
+    let local_names: Vec<&str> = ["szName", "rgpv", "rgszName", "rgwOrd"]
+        .into_iter()
+        .filter(|n| statics.iter().any(|(s, _)| s == n))
+        .collect();
+    // (`statics`: .edata, the tables, then the names, then the forwarders'
+    // strings, which are among the externals here.)
+    let tables = 1 + local_names.len();
+    let names = &statics[tables..tables + dir.names.len()];
     let local_index =
         |n: &str| 4 + crate::n32(local_names.iter().position(|&x| x == n).unwrap_or(0));
+    // (The names' places, by their symbols' names, `$N` and the ordinal.)
+    let mut name_at: turbonop_hash::Map<&str, u32> = turbonop_hash::Map::default();
+    for (k, (s, _)) in names.iter().enumerate() {
+        name_at.entry(s).or_insert(crate::n32(k));
+    }
     let name_symbol = |ordinal: u16| {
         let n = format!("$N{ordinal:05}");
-        4 + 4
-            + crate::n32(
-                statics
-                    .iter()
-                    .skip(5)
-                    .position(|(s, _)| *s == n)
-                    .unwrap_or(0),
-            )
+        4 + crate::n32(local_names.len()) + name_at.get(n.as_str()).copied().unwrap_or(0)
     };
-    let first_external = 8 + crate::n32(statics.len() - 5);
-    let external_index = |i: usize| {
-        first_external + crate::n32(by_own_name.iter().position(|&j| j == i).unwrap_or(0))
-    };
+    let first_external = 4 + crate::n32(local_names.len() + names.len());
 
     // .edata's relocations: the directory's four addresses, then each export
     // (by name): its address, then its name's.
-    let mut relocations: Vec<(u32, u32)> = vec![
-        (12, local_index("szName")),
-        (28, local_index("rgpv")),
-        (32, local_index("rgszName")),
-        (36, local_index("rgwOrd")),
-    ];
+    let mut relocations: Vec<(u32, u32)> = local_names
+        .iter()
+        .map(|&n| {
+            let at = match n {
+                "szName" => 12,
+                "rgpv" => 28,
+                "rgszName" => 32,
+                _ => 36,
+            };
+            (at, local_index(n))
+        })
+        .collect();
     // (As link.exe orders them: by export, by the exports' names, its slot
     // to its symbol, and if it has a name, the next name pointer (by the
     // table's order, sorted by exported name) to its string's symbol.)
     let mut k = 0usize;
-    for &i in &by_own_name {
+    for (place, &i) in by_own_name.iter().enumerate() {
         let e = &exports[i];
         let slot = u32::from(e.ordinal.unwrap_or(dir.base) - dir.base);
-        relocations.push((crate::n32(eat(slot)), external_index(i)));
+        relocations.push((crate::n32(eat(slot)), first_external + crate::n32(place)));
         if !e.noname
             && let Some(&(_, j)) = dir.names.get(k)
         {
@@ -131,21 +137,26 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
             k += 1;
         }
     }
-    let _ = ordinals_at;
+    // (More than a section's header can count: a first one counts them all,
+    // itself too.)
+    const MOST: usize = 0xFFFF;
+    const NRELOC_OVFL: u32 = 0x0100_0000;
+    let overflow = relocations.len() >= MOST;
+    let relocation_count = relocations.len() + usize::from(overflow);
 
     // .debug$S.
-    let debug = debug_s(dir, x, &by_own_name, &internal);
+    let debug = debug_information(dir, x).section();
     // .drectve.
     let drectve = x
         .directives
         .map(|d| [&[0xEF, 0xBB, 0xBF][..], d.as_bytes()].concat());
     let sections: u16 = if drectve.is_some() { 3 } else { 2 };
 
-    // The file: header, three section headers, .edata and its relocations,
-    // .debug$S, .drectve, the symbols (on 4 bytes), the strings.
+    // The file: header, three section headers, .edata and its relocations
+    // (on 2 bytes), .debug$S, .drectve, the symbols (on 4 bytes), the strings.
     let edata_at = 20 + 40 * usize::from(sections);
-    let relocations_at = edata_at + edata.len();
-    let debug_at = relocations_at + 10 * relocations.len();
+    let relocations_at = (edata_at + edata.len()).next_multiple_of(2);
+    let debug_at = relocations_at + 10 * relocation_count;
     let drectve_at = debug_at + debug.len();
     // (A NUL after .drectve that its size doesn't count, as link.exe's.)
     let symbols_at = drectve
@@ -176,11 +187,11 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     symbol(&mut symbols, name8("@feat.00"), 0x810, -1, 3);
     symbol(&mut symbols, name8(".edata"), 0, 1, 3);
     symbol(&mut symbols, name8(".debug$S"), 0, 2, 3);
-    for n in local_names {
+    for &n in &local_names {
         let offset = statics.iter().find(|(s, _)| s == n).map_or(0, |&(_, o)| o);
         symbol(&mut symbols, name8(n), offset, 1, 3);
     }
-    for (n, offset) in statics.iter().skip(5) {
+    for (n, offset) in names {
         symbol(&mut symbols, name8(n), *offset, 1, 3);
     }
     for (n, forwarder) in &externals {
@@ -192,12 +203,19 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     let count = crate::n32(symbols.len() / 18);
 
     let mut out = Vec::new();
-    out.extend_from_slice(&x.machine.to_le_bytes());
+    out.extend_from_slice(&x.machine.0.to_le_bytes());
     out.extend_from_slice(&sections.to_le_bytes());
     out.extend_from_slice(&u32::MAX.to_le_bytes());
     out.extend_from_slice(&crate::n32(symbols_at).to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&[0; 2]);
+    // (x86's: IMAGE_FILE_32BIT_MACHINE, as link.exe's.)
+    let characteristics: u16 = if x.machine == turbonop_coff::Machine::I386 {
+        0x100
+    } else {
+        0
+    };
+    out.extend_from_slice(&characteristics.to_le_bytes());
     let header = |out: &mut Vec<u8>,
                   name: &[u8; 8],
                   size: usize,
@@ -221,8 +239,8 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         edata.len(),
         edata_at,
         relocations_at,
-        relocations.len(),
-        0x4000_0040,
+        relocation_count,
+        0x4000_0040 | if overflow { NRELOC_OVFL } else { 0 },
     );
     header(
         &mut out,
@@ -245,12 +263,21 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
         );
     }
     out.extend_from_slice(&edata);
-    let addr32nb: u16 = match x.machine {
-        0x8664 => 3,
-        0x014C => 7,
-        0xAA64 => 2,
-        _ => 3,
+    out.resize(relocations_at, 0);
+    // (x64's for ARM64EC: its exports' tables are x64's.)
+    let addr32nb: u16 = {
+        use turbonop_coff::Machine;
+        use turbonop_coff::relocation::{amd64, arm64, i386};
+        match x.machine {
+            Machine::I386 => i386::DIR32NB,
+            Machine::ARM64 => arm64::ADDR32NB,
+            _ => amd64::ADDR32NB,
+        }
     };
+    if overflow {
+        out.extend_from_slice(&crate::n32(relocation_count).to_le_bytes());
+        out.extend_from_slice(&[0; 6]);
+    }
     for (at, sym) in relocations {
         out.extend_from_slice(&at.to_le_bytes());
         out.extend_from_slice(&sym.to_le_bytes());
@@ -267,24 +294,73 @@ pub fn write(dir: &Directory, x: &Inputs<'_>) -> Vec<u8> {
     out
 }
 
-/// The `.debug$S` section: the symbols subsection, and with a `.def` file
-/// its checksum and its name.
-fn debug_s(
-    dir: &Directory,
-    x: &Inputs<'_>,
-    by_own_name: &[usize],
-    internal: &dyn Fn(&Export) -> String,
-) -> Vec<u8> {
+/// The exports by their names (what `EXPORTAS` exports as aside): the order
+/// of the strings, of the exports' symbols, and of their `S_EXPORT`s.
+fn by_own_name(exports: &[Export]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..exports.len()).collect();
+    // (Decorated as their imports' symbols: x86's `@f@8` before `_a@4`.)
+    order.sort_by_cached_key(|&i| crate::exports::import_symbol(&exports[i]));
+    order
+}
+
+/// The export object's debug information, which is also what the PDB has
+/// of it (its module's).
+pub struct DebugInformation {
+    /// Its symbol records: each one's kind and what follows it.
+    pub symbols: Vec<(u16, Vec<u8>)>,
+    /// The `.def` file's path and its contents' SHA-256, if there is one.
+    pub def: Option<(String, [u8; 32])>,
+}
+
+impl DebugInformation {
+    /// The `.debug$S` section: the symbols subsection, and with a `.def`
+    /// file its checksum and its name.
+    fn section(&self) -> Vec<u8> {
+        let mut symbols = Vec::new();
+        for (kind, body) in &self.symbols {
+            let body = turbonop_pdb_write::module::fitting(body);
+            symbols.extend_from_slice(&crate::n16(body.len() + 2).to_le_bytes());
+            symbols.extend_from_slice(&kind.to_le_bytes());
+            symbols.extend_from_slice(&body);
+        }
+        let mut out = 4u32.to_le_bytes().to_vec();
+        // (Each subsection on 4 bytes; nothing after the last.)
+        let subsection = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&crate::n32(body.len()).to_le_bytes());
+            out.extend_from_slice(body);
+        };
+        subsection(&mut out, 0xF1, &symbols);
+        if let Some((path, hash)) = &self.def {
+            // (The name's offset in the strings.)
+            subsection(&mut out, 0xF4, &checksum(1, hash));
+            let mut b = vec![0u8];
+            b.extend_from_slice(path.as_bytes());
+            b.push(0);
+            subsection(&mut out, 0xF3, &b);
+        }
+        out
+    }
+}
+
+/// The checksums' entry of a file whose name is at `name` in the strings
+/// and whose contents' SHA-256 is `hash`.
+pub fn checksum(name: u32, hash: &[u8; 32]) -> Vec<u8> {
+    let mut b = name.to_le_bytes().to_vec();
+    b.push(32);
+    b.push(3); // SHA-256
+    b.extend_from_slice(hash);
+    b.resize(b.len().next_multiple_of(4), 0);
+    b
+}
+
+/// The debug information of the `.exp` object for `dir`.
+pub fn debug_information(dir: &Directory, x: &Inputs<'_>) -> DebugInformation {
     let mut symbols = Vec::new();
-    let mut record = |kind: u16, body: &[u8]| {
-        symbols.extend_from_slice(
-            &u16::try_from(body.len() + 2)
-                .unwrap_or(u16::MAX)
-                .to_le_bytes(),
-        );
-        symbols.extend_from_slice(&kind.to_le_bytes());
-        symbols.extend_from_slice(body);
-    };
+    let mut record = |kind: u16, body: &[u8]| symbols.push((kind, body.to_vec()));
     // S_OBJNAME: signature 0, the .exp's name.
     let mut b = 0u32.to_le_bytes().to_vec();
     b.extend_from_slice(x.path.display().to_string().as_bytes());
@@ -292,9 +368,10 @@ fn debug_s(
     record(0x1101, &b);
     // S_COMPILE3: LINK, the machine, version 0.0.0.0 / 14.52.37029.0.
     let mut b = vec![0x07, 0x00, 0x08, 0x00];
+    // (CodeView's CPU, `CV_CFL_*`.)
     let cv_machine: u16 = match x.machine {
-        0x014C => 0x03,
-        0xAA64 => 0xF6,
+        turbonop_coff::Machine::I386 => 0x03,
+        turbonop_coff::Machine::ARM64 => 0xF6,
         _ => 0xD0,
     };
     b.extend_from_slice(&cv_machine.to_le_bytes());
@@ -314,9 +391,12 @@ fn debug_s(
     b.push(0);
     record(0x113D, &b);
     // S_EXPORT per export, by name (not EXPORTAS's): ordinal, flags, the symbol.
-    for &i in by_own_name {
+    for i in by_own_name(&dir.exports) {
         let e = &dir.exports[i];
         let mut flags = 0u16;
+        if e.constant {
+            flags |= 1;
+        }
         if e.data {
             flags |= 2;
         }
@@ -326,10 +406,7 @@ fn debug_s(
         if e.noname {
             flags |= 8;
         }
-        if x.ordinals_given
-            .iter()
-            .any(|n| n == crate::exports::exported_name(e))
-        {
+        if x.ordinals_given.contains(crate::exports::exported_name(e)) {
             flags |= 0x10;
         }
         // A forwarder: flagged, by its own name.
@@ -338,9 +415,9 @@ fn debug_s(
             flags |= 0x20;
         }
         let name = if forwarded {
-            e.name.clone()
+            crate::exports::import_symbol(e)
         } else {
-            internal(e)
+            crate::exports::target(e).to_owned()
         };
         let mut b = e.ordinal.unwrap_or(0).to_le_bytes().to_vec();
         b.extend_from_slice(&flags.to_le_bytes());
@@ -348,32 +425,12 @@ fn debug_s(
         b.push(0);
         record(0x1138, &b);
     }
-    let mut out = 4u32.to_le_bytes().to_vec();
-    // (Each subsection on 4 bytes; nothing after the last.)
-    let subsection = |out: &mut Vec<u8>, kind: u32, body: &[u8]| {
-        while !out.len().is_multiple_of(4) {
-            out.push(0);
-        }
-        out.extend_from_slice(&kind.to_le_bytes());
-        out.extend_from_slice(&crate::n32(body.len()).to_le_bytes());
-        out.extend_from_slice(body);
-    };
-    subsection(&mut out, 0xF1, &symbols);
-    if let Some((path, contents)) = x.def {
+    let def = x.def.map(|(path, contents)| {
         use sha2::Digest;
-        let hash = sha2::Sha256::digest(contents);
-        let mut b = 1u32.to_le_bytes().to_vec(); // the name's offset in the strings
-        b.push(32);
-        b.push(3); // SHA-256
-        b.extend_from_slice(&hash);
-        while !b.len().is_multiple_of(4) {
-            b.push(0);
-        }
-        subsection(&mut out, 0xF4, &b);
-        let mut b = vec![0u8];
-        b.extend_from_slice(path.display().to_string().as_bytes());
-        b.push(0);
-        subsection(&mut out, 0xF3, &b);
-    }
-    out
+        (
+            path.display().to_string(),
+            sha2::Sha256::digest(contents).into(),
+        )
+    });
+    DebugInformation { symbols, def }
 }

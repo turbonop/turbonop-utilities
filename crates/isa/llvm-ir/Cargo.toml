@@ -1,0 +1,21 @@
+[package]
+name = "turbonop-llvm-ir"
+description = "LLVM IR, decoded from bitcode's record stream: modules (types, attributes, globals, functions, aliases, ifuncs, comdats, constants, metadata and debug information) and every function body's instructions, in turbonop-isa's vocabulary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-bitcode.workspace = true
+turbonop-isa.workspace = true
+turbonop-par.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

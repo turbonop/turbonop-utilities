@@ -21,7 +21,7 @@
 use crate::resolve::{FileKind, Resolved};
 
 /// link.exe 14.52.37029's own entry (product 0x102, build 37029): the
-/// linker whose output turbolink's is.
+/// linker whose output turbonop-link's is.
 pub const LINKER_COMP_ID: u32 = 0x0102_90A5;
 
 /// link.exe 14.52.37029's export object's entry (product 0x100): what it
@@ -38,7 +38,7 @@ pub const CVTRES_COMP_ID: u32 = 0x00FF_90A5;
 pub const RES_BESIDE_MANIFEST_COMP_ID: u32 = 0x0097_0000;
 
 /// What an import object counts as.
-const IMPORT: u32 = 0x0001_0000;
+pub(crate) const IMPORT: u32 = 0x0001_0000;
 
 /// The DOS stub's length: where the Rich header starts.
 pub const STUB: u32 = 0x80;
@@ -60,16 +60,45 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
         ));
         walk.push(CVTRES_COMP_ID);
     }
-    if !r.config.exports.is_empty() {
+    // Any export table, even a .def's empty one, comes from an export object.
+    if !r.config.exports.is_empty() || r.config.def.is_some() {
         walk.push(EXPORT_COMP_ID);
     }
-    walk.extend(r.files.iter().rev().filter(|f| f.library.is_none()).map(id));
-    // The libraries as they are searched: the command line's first.
+    // The command line's objects, the last first, then the libraries as
+    // they are searched (the command line's first, each one's members the
+    // last first). Each /GL object counts as the code generated for it,
+    // where it was (as link.exe counts it).
+    let generated = |f: &crate::resolve::File| f.name == crate::resolve::LTCG_FILE;
+    let generated_id = r.files.iter().find(|f| generated(f)).map(id);
+    let il = |library: Option<u32>| r.ltcg_objects.iter().filter(move |p| p.library == library);
+    let mut after = vec![0usize; r.files.len()];
+    for p in il(None) {
+        after[p.after as usize] += 1;
+    }
+    for (i, f) in r.files.iter().enumerate().rev() {
+        if let Some(g) = generated_id {
+            walk.extend(std::iter::repeat_n(g, after[i]));
+        }
+        if f.library.is_none() && !generated(f) {
+            walk.push(id(f));
+        }
+    }
+    // (Each library's members, gathered once: not every file looked at
+    // for each library.)
+    let mut by_library: turbonop_hash::Map<u32, Vec<(Option<u64>, u32)>> =
+        turbonop_hash::Map::default();
+    for f in &r.files {
+        if let Some(lib) = f.library {
+            by_library.entry(lib).or_default().push((f.member, id(f)));
+        }
+    }
     for &lib in &r.library_order {
-        let mut members: Vec<&crate::resolve::File> =
-            r.files.iter().filter(|f| f.library == Some(lib)).collect();
-        members.sort_by_key(|f| std::cmp::Reverse(f.member));
-        walk.extend(members.into_iter().map(id));
+        let mut members = by_library.get(&lib).cloned().unwrap_or_default();
+        if let Some(g) = generated_id {
+            members.extend(il(Some(lib)).map(|p| (p.member, g)));
+        }
+        members.sort_by_key(|&(member, _)| std::cmp::Reverse(member));
+        walk.extend(members.into_iter().map(|(_, v)| v));
     }
     let mut seen: Vec<(u32, u32)> = Vec::new();
     for v in walk {
@@ -83,10 +112,11 @@ pub fn entries(r: &Resolved, resources: Option<&crate::resources::Rsrc>) -> Vec<
     seen
 }
 
-/// The checksum of the stub (`dos`, its `e_lfanew` zero) and `entries`.
+/// The checksum of the stub (`dos`, as given: link.exe's own with its
+/// `e_lfanew` zero; padded to 8 bytes) and `entries`.
 pub fn key(dos: &[u8], entries: &[(u32, u32)]) -> u32 {
-    let mut k = STUB;
-    for (i, &b) in dos.iter().enumerate().take(STUB as usize) {
+    let mut k = crate::n32(dos.len());
+    for (i, &b) in dos.iter().enumerate() {
         k = k.wrapping_add(u32::from(b).rotate_left(crate::n32(i)));
     }
     for &(id, count) in entries {
@@ -95,17 +125,25 @@ pub fn key(dos: &[u8], entries: &[(u32, u32)]) -> u32 {
     k
 }
 
-/// How many empty entries of padding follow, for `entries` entries in
-/// headers with `sections` section headers, aligned to `file_align`.
-pub fn padding(key: u32, entries: usize, sections: usize, is64: bool, file_align: u32) -> u32 {
+/// How many empty entries of padding follow, for `entries` entries after
+/// a stub of `stub` bytes in headers with `sections` section headers,
+/// aligned to `file_align`.
+pub fn padding(
+    key: u32,
+    stub: u32,
+    entries: usize,
+    sections: usize,
+    is64: bool,
+    file_align: u32,
+) -> u32 {
     let wanted = (key >> 5) % 3 + 1;
     let rich = crate::n32(entries) * 8 + 0x18;
     let optional: u32 = if is64 { 0xF0 } else { 0xE0 };
     // The headers' end (less one), rounded down to the file alignment:
     // the aligned headers' size, less one alignment.
-    let end = optional + 0x17 + STUB + crate::n32(sections) * 40 + rich;
+    let end = optional + 0x17 + stub + crate::n32(sections) * 40 + rich;
     let aligned = end - end % file_align.max(1);
-    let used = optional + STUB + crate::n32(sections) * 40 + rich;
+    let used = optional + stub + crate::n32(sections) * 40 + rich;
     let room = (file_align + aligned)
         .saturating_sub(used)
         .saturating_sub(0x18)
@@ -113,12 +151,13 @@ pub fn padding(key: u32, entries: usize, sections: usize, is64: bool, file_align
     wanted.min(room)
 }
 
-/// The PE header's offset after a Rich header of `entries` and `padding`.
-pub fn pe_offset(entries: usize, padding: u32) -> u32 {
-    STUB + (crate::n32(entries) + padding) * 8 + 0x18
+/// The PE header's offset after a stub of `stub` bytes and a Rich header
+/// of `entries` and `padding`.
+pub fn pe_offset(stub: u32, entries: usize, padding: u32) -> u32 {
+    stub + (crate::n32(entries) + padding) * 8 + 0x18
 }
 
-/// Writes the Rich header at the start of `out` (offset 0x80 of the file).
+/// Writes the Rich header at the start of `out` (after the stub).
 pub fn write(out: &mut [u8], entries: &[(u32, u32)], key: u32) {
     let mut at = 0;
     let mut put = |out: &mut [u8], v: u32| {

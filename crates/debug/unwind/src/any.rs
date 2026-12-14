@@ -29,7 +29,7 @@ use alloc::vec::Vec;
 
 use turbonop_core::Arch;
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry as CfiEntry};
-use turbonop_image::{Image, Section};
+use turbonop_image::{AnyImage, ImageView, UnwindKind, UnwindTable};
 
 use crate::dwarf_cfi::{self, Frame, Registers, Target};
 use crate::{Error, Memory, Result};
@@ -106,7 +106,7 @@ pub fn registers_of(arch: Arch) -> Option<(u16, u16)> {
 /// If the image has no unwind data for the PC (and it isn't a leaf), the
 /// data is bad, or the stack can't be read.
 pub fn unwind(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
     bias: u64,
     caller: bool,
     registers: &mut Registers,
@@ -125,25 +125,19 @@ pub fn unwind(
     } else {
         address
     };
-    if let Some(pe) = image.pe()
-        && let Some(u) = pdata(image, pe, bias, lookup, registers, memory)?
-    {
-        return Ok(with_pc(u, pc_register, registers));
-    }
-    if image.macho().is_some()
-        && let Some(u) = compact(image, bias, lookup, registers, memory)?
-    {
-        return Ok(with_pc(u, pc_register, registers));
-    }
-    if arch == Arch::Arm
-        && image.elf().is_some()
-        && let Some(u) = exidx(image, lookup, registers, memory)?
-    {
-        return Ok(with_pc(u, pc_register, registers));
-    }
+    // (Each of the image's tables, in the order an unwinder tries them.)
     let mut found = None;
-    for kind in [CfiKind::EhFrame, CfiKind::DebugFrame] {
-        found = dwarf(image, kind, lookup, None, registers, memory)?;
+    for table in image.unwind_tables() {
+        found = match table.kind {
+            UnwindKind::Pdata => match image.pe() {
+                Some(pe) => pdata(image, pe, bias, lookup, registers, memory)?,
+                None => None,
+            },
+            UnwindKind::CompactUnwind => compact(image, table, bias, lookup, registers, memory)?,
+            UnwindKind::ArmExidx => exidx(image, table, lookup, registers, memory)?,
+            UnwindKind::EhFrame => dwarf(image, table, lookup, None, registers, memory)?,
+            UnwindKind::DebugFrame => dwarf(image, table, lookup, None, registers, memory)?,
+        };
         if found.is_some() {
             break;
         }
@@ -153,7 +147,7 @@ pub fn unwind(
         // A PE image's code that no `.pdata` entry covers is a leaf; so is
         // RISC-V, LoongArch, PowerPC, and MIPS code without CFI (its
         // return address in `ra`, or the link register).
-        None if (image.pe().is_some() && matches!(arch, Arch::X64 | Arch::Arm64 | Arch::Arm))
+        None if (image.coff().is_some() && matches!(arch, Arch::X64 | Arch::Arm64 | Arch::Arm))
             || matches!(
                 arch,
                 Arch::RiscV32
@@ -254,14 +248,14 @@ const X64_DWARF: [u16; 16] = [0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 
 
 /// The frame by the `.pdata` entry covering `rva`, if one does.
 fn pdata(
-    image: &Image<'_>,
-    pe: &turbonop_pe::PeFile<'_>,
+    image: &AnyImage<'_>,
+    pe: &turbonop_pe_image::ImageFile<'_>,
     bias: u64,
     rva: u64,
     registers: &mut Registers,
     memory: &dyn Memory,
 ) -> Result<Option<Unwound>> {
-    use turbonop_pe::consts::directory::EXCEPTION;
+    use turbonop_pe_image::directory::EXCEPTION;
     let Some(dir) = pe.data_directory(EXCEPTION) else {
         return Ok(None);
     };
@@ -397,28 +391,22 @@ fn pdata(
 /// The frame by the compact unwind encoding for `address`, if the image
 /// has one (or the FDE it sends to).
 fn compact(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
+    table: &UnwindTable<'_>,
     bias: u64,
     address: u64,
     registers: &mut Registers,
     memory: &dyn Memory,
 ) -> Result<Option<Unwound>> {
     use crate::apple_compact::{self as c, Step};
-    let Some(m) = image.macho() else {
-        return Ok(None);
-    };
-    let Some(info) = section(image, b"__unwind_info")
-        .and_then(|s| section_bytes(image, &s))
-        .and_then(|d| turbonop_macho::unwind_info::UnwindInfo::parse(d, image.endian()))
+    let Some(info) =
+        turbonop_macho_image::unwind_info::UnwindInfo::parse(table.data, image.endian())
     else {
         return Ok(None);
     };
-    // (Its offsets are from the image's base: `__TEXT`'s address.)
-    let base = m
-        .segments()
-        .iter()
-        .find(|s| s.fileoff == 0 && s.filesize > 0)
-        .map_or(0, |s| s.vmaddr);
+    // (Its offsets are from the image's base: `__TEXT`'s address, where its
+    // first byte is mapped.)
+    let base = image.mapping().map_or(0, |m| m.file_address);
     let Some(offset) = address
         .checked_sub(base)
         .and_then(|o| u32::try_from(o).ok())
@@ -441,14 +429,17 @@ fn compact(
             method: Method::Compact,
             frame,
         })),
-        Step::Dwarf { eh_frame_offset } => dwarf(
-            image,
-            CfiKind::EhFrame,
-            address,
-            Some(u64::from(eh_frame_offset)),
-            registers,
-            memory,
-        ),
+        Step::Dwarf { eh_frame_offset } => match image.unwind_table(UnwindKind::EhFrame) {
+            Some(eh_frame) => dwarf(
+                image,
+                eh_frame,
+                address,
+                Some(u64::from(eh_frame_offset)),
+                registers,
+                memory,
+            ),
+            None => Ok(None),
+        },
         // (No unwind information: an ARM64 leaf's return address is in
         // LR.)
         Step::None if image.arch() == Arch::Arm64 => leaf(Arch::Arm64, registers, memory).map(Some),
@@ -460,21 +451,16 @@ fn compact(
 
 /// The frame by the `.ARM.exidx` entry covering `address`, if one does.
 fn exidx(
-    image: &Image<'_>,
+    image: &AnyImage<'_>,
+    table: &UnwindTable<'_>,
     address: u64,
     registers: &mut Registers,
     memory: &dyn Memory,
 ) -> Result<Option<Unwound>> {
     use crate::arm_ehabi;
-    let Some(s) = section(image, b".ARM.exidx") else {
-        return Ok(None);
-    };
-    let Some(data) = section_bytes(image, &s) else {
-        return Ok(None);
-    };
     let index = arm_ehabi::Exidx {
-        data,
-        address: s.addr,
+        data: table.data,
+        address: table.address,
         endian: image.endian(),
     };
     let Some(i) = index.lookup(address) else {
@@ -492,7 +478,7 @@ fn exidx(
 }
 
 /// The image's bytes, as [`Memory`] at its own addresses.
-struct ImageMemory<'a, 'd>(&'a Image<'d>);
+struct ImageMemory<'a, 'd>(&'a AnyImage<'d>);
 
 impl Memory for ImageMemory<'_, '_> {
     fn read(&self, address: u64, buf: &mut [u8]) -> bool {
@@ -508,44 +494,23 @@ impl Memory for ImageMemory<'_, '_> {
 
 // ----------------------------------------------------------------- DWARF
 
-/// The section of the image named `name` (`.eh_frame`, or Mach-O's
-/// `__eh_frame`).
-fn section<'d>(image: &Image<'d>, name: &[u8]) -> Option<Section<'d>> {
-    image.sections().into_iter().find(|s| s.name == name)
-}
-
-/// A section's bytes in the file (a debug section isn't loaded).
-fn section_bytes<'d>(image: &Image<'d>, s: &Section<'d>) -> Option<&'d [u8]> {
-    let start = usize::try_from(s.file_offset).ok()?;
-    let len = if s.vm_size > 0 {
-        s.file_size.min(s.vm_size)
-    } else {
-        s.file_size
-    };
-    let len = usize::try_from(len).ok()?;
-    image.data().get(start..start.checked_add(len)?)
-}
-
-/// The frame by the FDE (in the image's CFI of `kind`) covering
-/// `address`, or the one at `offset`, if there is one.
+/// The frame by the FDE (in `table`, the image's call frame information)
+/// covering `address`, or the one at `offset`, if there is one.
 fn dwarf(
-    image: &Image<'_>,
-    kind: CfiKind,
+    image: &AnyImage<'_>,
+    table: &UnwindTable<'_>,
     address: u64,
     offset: Option<u64>,
     registers: &mut Registers,
     memory: &dyn Memory,
 ) -> Result<Option<Unwound>> {
-    let names: &[&[u8]] = match kind {
-        CfiKind::EhFrame => &[b".eh_frame", b"__eh_frame"],
-        CfiKind::DebugFrame => &[b".debug_frame", b"__debug_frame"],
+    let kind = match table.kind {
+        UnwindKind::EhFrame => CfiKind::EhFrame,
+        UnwindKind::DebugFrame => CfiKind::DebugFrame,
+        // (Not call frame information.)
+        UnwindKind::Pdata | UnwindKind::CompactUnwind | UnwindKind::ArmExidx => return Ok(None),
     };
-    let Some(s) = names.iter().find_map(|n| section(image, n)) else {
-        return Ok(None);
-    };
-    let Some(data) = section_bytes(image, &s) else {
-        return Ok(None);
-    };
+    let data = table.data;
     let arch = image.arch();
     let Some((_, sp)) = registers_of(arch) else {
         return Ok(None);
@@ -555,7 +520,7 @@ fn dwarf(
         data,
         kind,
         endian: image.endian(),
-        address: s.addr,
+        address: table.address,
         address_size,
         text_base: None,
         data_base: None,

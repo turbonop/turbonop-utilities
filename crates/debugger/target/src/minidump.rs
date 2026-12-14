@@ -214,20 +214,24 @@ fn identity(
     let path = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
     let darwin = os.is_some_and(Os::is_darwin);
     let elf = matches!(os, Some(Os::Linux | Os::Android));
-    match m.code_view() {
+    match m.codeview() {
         Some(CodeView::Elf { build_id }) => (
             Some(ImageId::BuildId(build_id.to_vec())),
             Some(DebugId::BuildId(build_id.to_vec())),
         ),
-        Some(CodeView::Pdb70 { guid, .. }) if darwin => {
+        Some(CodeView::Rsds { guid, .. }) if darwin => {
             let uuid = uuid_of_guid(guid);
             (Some(ImageId::Uuid(uuid)), Some(DebugId::Uuid(uuid)))
         }
-        Some(CodeView::Pdb70 { guid, .. }) if elf => (
+        Some(CodeView::Rsds { guid, .. }) if elf => (
             Some(ImageId::BuildId(guid.to_vec())),
             Some(DebugId::BuildId(guid.to_vec())),
         ),
-        Some(CodeView::Pdb70 { guid, age, name }) => (
+        Some(CodeView::Rsds {
+            guid,
+            age,
+            path: name,
+        }) => (
             pe_id(m),
             Some(DebugId::Pdb {
                 guid,
@@ -235,10 +239,11 @@ fn identity(
                 path: path(name),
             }),
         ),
-        Some(CodeView::Pdb20 {
+        Some(CodeView::Nb10 {
             signature,
             age,
-            name,
+            path: name,
+            ..
         }) => (
             pe_id(m),
             Some(DebugId::Pdb20 {

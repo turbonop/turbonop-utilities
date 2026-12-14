@@ -3,40 +3,95 @@
 //! the export tries of the libraries they name (and the libraries those
 //! re-export).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use turbonop_macho::MachO;
-use turbonop_macho::consts::*;
+use std::borrow::Cow;
+use std::cell::OnceCell;
+
+use turbonop_image::{AnyImage, ImageView, LibraryKind};
+use turbonop_macho::FileType;
 
 use crate::search::Reject;
-use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
+use crate::{
+    Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
+};
 
 /// The most binds read, and re-exports followed deep.
 const MAX_BINDS: usize = 1 << 20;
 const MAX_REEXPORT_DEPTH: usize = 8;
-/// `MH_EXECUTE`.
-const MH_EXECUTE: u32 = 2;
 
-fn parsed<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<MachO<'c>> {
-    MachO::parse(ctx.loaded.get(m)?.as_ref()?.data()).ok()
+/// What the search reads of a Mach-O file, each when first asked for.
+#[derive(Default)]
+pub(crate) struct File {
+    links: OnceCell<Links>,
+    exports: OnceCell<Exports>,
 }
 
-pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
-    parsed(ctx, m).is_some_and(|i| i.header().filetype == MH_EXECUTE)
+/// The names a Mach-O image's exports trie exports, and how many entries
+/// it has.
+#[derive(Default)]
+struct Exports {
+    names: HashSet<Vec<u8>>,
+    count: usize,
 }
 
-/// What module `m` links: its dylibs, each with the symbols bound from it.
-pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
-    let Some(image) = parsed(ctx, m) else {
-        return Vec::new();
+impl Exports {
+    fn read(image: Option<&AnyImage<'_>>) -> Exports {
+        // (An image's: a universal file's slice may be anything.)
+        let list = image
+            .filter(|i| i.macho_image().is_some())
+            .map(ImageView::exports)
+            .unwrap_or_default();
+        Exports {
+            count: list.len(),
+            names: list
+                .into_iter()
+                .filter_map(|e| e.name.map(Cow::into_owned))
+                .collect(),
+        }
+    }
+}
+
+/// Where a Mach-O file's libraries are looked for, and how it loads (none,
+/// an object's).
+#[derive(Default)]
+struct Links {
+    /// Its run paths (`LC_RPATH`).
+    rpaths: Vec<String>,
+    /// Whether it is an executable.
+    executable: bool,
+}
+
+impl Links {
+    fn read(image: Option<&AnyImage<'_>>) -> Links {
+        let Some(macho) = image.and_then(AnyImage::macho_image) else {
+            return Links::default();
+        };
+        Links {
+            rpaths: macho
+                .rpaths()
+                .into_iter()
+                .map(|r| String::from_utf8_lossy(r).into_owned())
+                .collect(),
+            executable: macho.header().filetype == FileType::EXECUTE,
+        }
+    }
+}
+
+/// What `image` (a Mach-O image: none, of anything else) links: its
+/// dylibs, each with the symbols bound from it, and its flat-namespace
+/// binds (any library's).
+fn binds(image: Option<&AnyImage<'_>>) -> (Vec<Wanted>, Vec<Import>) {
+    let Some((image, macho)) = image.and_then(|i| Some((i, i.macho_image()?))) else {
+        return (Vec::new(), Vec::new());
     };
-    let dylibs = image.dylibs();
-    let mut imports: Vec<Vec<Import>> = vec![Vec::new(); dylibs.len()];
-    let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); dylibs.len()];
+    let libraries = image.libraries();
+    let mut imports: Vec<Vec<Import>> = vec![Vec::new(); libraries.len()];
+    let mut seen: Vec<HashSet<Vec<u8>>> = vec![HashSet::new(); libraries.len()];
     let mut flat = Vec::new();
-    for f in image.fixups().into_iter().take(MAX_BINDS) {
-        let turbonop_macho::FixupKind::Bind {
+    for f in macho.fixups().into_iter().take(MAX_BINDS) {
+        let turbonop_macho_image::FixupKind::Bind {
             symbol,
             library,
             weak,
@@ -52,8 +107,9 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             weak,
             status: ImportStatus::Unchecked,
         };
+        // (Ordinals count the libraries from 1.)
         match usize::try_from(library) {
-            Ok(k) if k >= 1 && k <= dylibs.len() => {
+            Ok(k) if k >= 1 && k <= libraries.len() => {
                 if seen[k - 1].insert(symbol.to_vec()) {
                     imports[k - 1].push(import());
                 }
@@ -63,21 +119,55 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             _ => {}
         }
     }
-    let out: Vec<Wanted> = dylibs
+    let wanted = libraries
         .iter()
         .zip(imports)
-        .map(|(d, imports)| Wanted {
-            name: String::from_utf8_lossy(d.name).into_owned(),
-            kind: match d.cmd {
-                LC_LOAD_WEAK_DYLIB => DepKind::WeakDylib,
-                LC_REEXPORT_DYLIB => DepKind::ReexportDylib,
-                LC_LAZY_LOAD_DYLIB => DepKind::LazyDylib,
-                LC_LOAD_UPWARD_DYLIB => DepKind::UpwardDylib,
-                _ => DepKind::Dylib,
+        .map(|(l, imports)| Wanted {
+            name: String::from_utf8_lossy(l.name).into_owned(),
+            kind: match l.kind {
+                LibraryKind::Weak => DepKind::WeakDylib,
+                LibraryKind::Reexport => DepKind::ReexportDylib,
+                LibraryKind::Lazy => DepKind::LazyDylib,
+                LibraryKind::Upward => DepKind::UpwardDylib,
+                // (PE's and WebAssembly's kinds aren't a Mach-O image's.)
+                LibraryKind::Needed | LibraryKind::DelayLoad | LibraryKind::ImportModule => {
+                    DepKind::Dylib
+                }
             },
             imports,
         })
         .collect();
+    (wanted, flat)
+}
+
+/// What module `m` links, if it was read (read now, if it wasn't yet).
+fn file<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<&'c Links> {
+    let loaded = ctx.loaded.get(m)?.as_ref()?;
+    match &loaded.file {
+        ModuleFile::MachO(f) => Some(f.links.get_or_init(|| Links::read(loaded.image().as_ref()))),
+        ModuleFile::Pe | ModuleFile::Elf(_) | ModuleFile::Wasm => None,
+    }
+}
+
+/// Module `m`'s exports, if it was read (read now, if they weren't yet).
+fn exports<'c>(ctx: &'c Ctx<'_>, m: usize) -> Option<&'c Exports> {
+    let loaded = ctx.loaded.get(m)?.as_ref()?;
+    match &loaded.file {
+        ModuleFile::MachO(f) => Some(
+            f.exports
+                .get_or_init(|| Exports::read(loaded.image().as_ref())),
+        ),
+        ModuleFile::Pe | ModuleFile::Elf(_) | ModuleFile::Wasm => None,
+    }
+}
+
+pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
+    file(ctx, m).is_some_and(|f| f.executable)
+}
+
+/// What module `m` links: its dylibs, each with the symbols bound from it.
+pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
+    let (out, flat) = binds(ctx.loaded[m].as_ref().and_then(Loaded::image).as_ref());
     ctx.graph.modules[m].unresolved = flat;
     out
 }
@@ -133,10 +223,9 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
         let mut at = Some(loader);
         let mut steps = 0;
         while let Some(o) = at {
-            if let Some(image) = parsed(ctx, o) {
-                for r in image.rpaths() {
-                    let r = String::from_utf8_lossy(r).into_owned();
-                    if let Some((dir, _)) = expand(ctx, o, &r) {
+            if let Some(f) = file(ctx, o) {
+                for r in &f.rpaths {
+                    if let Some((dir, _)) = expand(ctx, o, r) {
                         candidates.push((dir.join(rest), Found::Rpath));
                     }
                 }
@@ -197,30 +286,11 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKi
     })
 }
 
-/// Each module's exported names (read once).
-fn exports<'e>(
-    ctx: &Ctx<'_>,
-    cache: &'e mut HashMap<usize, HashSet<Vec<u8>>>,
-    m: usize,
-) -> &'e HashSet<Vec<u8>> {
-    cache.entry(m).or_insert_with(|| {
-        parsed(ctx, m)
-            .map(|i| i.exports().into_iter().map(|e| e.name).collect())
-            .unwrap_or_default()
-    })
-}
-
 /// Whether module `m` (or a library it re-exports) exports `symbol`;
 /// `None` if that can't be told (a library not read).
-fn exported(
-    ctx: &Ctx<'_>,
-    cache: &mut HashMap<usize, HashSet<Vec<u8>>>,
-    m: usize,
-    symbol: &[u8],
-    depth: usize,
-) -> Option<bool> {
+fn exported(ctx: &Ctx<'_>, m: usize, symbol: &[u8], depth: usize) -> Option<bool> {
     ctx.loaded[m].as_ref()?;
-    if exports(ctx, cache, m).contains(symbol) {
+    if exports(ctx, m).is_some_and(|e| e.names.contains(symbol)) {
         return Some(true);
     }
     if depth >= MAX_REEXPORT_DEPTH {
@@ -234,7 +304,7 @@ fn exported(
         .collect();
     let mut unknown = false;
     for r in reexported {
-        match exported(ctx, cache, r, symbol, depth + 1) {
+        match exported(ctx, r, symbol, depth + 1) {
             Some(true) => return Some(true),
             None => unknown = true,
             Some(false) => {}
@@ -245,19 +315,18 @@ fn exported(
 
 /// Checks binds against the libraries they name.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
-    let mut cache = HashMap::new();
     for m in 0..ctx.graph.modules.len() {
         if ctx.loaded[m].is_none() {
             continue;
         }
-        let count = parsed(ctx, m).map_or(0, |i| i.exports().len());
+        let count = exports(ctx, m).map_or(0, |e| e.count);
         ctx.graph.modules[m].exports = count;
         for d in 0..ctx.graph.modules[m].deps.len() {
             let target = ctx.graph.modules[m].deps[d].module;
             let mut imports = std::mem::take(&mut ctx.graph.modules[m].deps[d].imports);
             for i in &mut imports {
                 let Some(name) = &i.name else { continue };
-                i.status = match exported(ctx, &mut cache, target, name.as_bytes(), 0) {
+                i.status = match exported(ctx, target, name.as_bytes(), 0) {
                     Some(true) => ImportStatus::Found,
                     Some(false) => ImportStatus::Missing,
                     None => ImportStatus::Unchecked,
@@ -272,7 +341,7 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
             let Some(name) = &i.name else { continue };
             let found = all
                 .iter()
-                .any(|&o| exported(ctx, &mut cache, o, name.as_bytes(), 0) == Some(true));
+                .any(|&o| exported(ctx, o, name.as_bytes(), 0) == Some(true));
             i.status = if found {
                 ImportStatus::Found
             } else {

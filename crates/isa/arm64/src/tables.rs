@@ -1,6 +1,9 @@
-//! Types for the generated decode tables (see `build.rs`).
+//! Types for the generated decode tables (see `tools/isa-gen/src/arm64.rs`).
 
 #![allow(clippy::unreadable_literal)]
+
+use crate::access::{Element, Register};
+use crate::operand::{Arrangement, Condition, Predication, ShiftKind};
 
 /// Bits of the instruction word, or literal bits.
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +60,7 @@ pub(crate) struct Encoding {
     /// For aliases: when to prefer the alias ([`Encoding::prefer`]): the
     /// same.
     pub prefer: u16,
-    /// The template compiled (see build.rs's `tokens`): the mnemonic and
+    /// The template compiled (see tools/isa-gen's `tokens`): the mnemonic and
     /// the operands ([`Encoding::mnem`], [`Encoding::ops`]: indexes into
     /// `TOK_LISTS`), and the condition operand folded into the mnemonic (a
     /// symbol, or `NONE`).
@@ -79,6 +82,38 @@ pub(crate) struct Encoding {
     pub post_index: bool,
     /// Which of Microsoft's formatting rules applies (a [`rule`] constant).
     pub rule: u8,
+    /// What its symbols' values depend on of the encoding (a [`special`]
+    /// constant, and [`special::LEFT_SHIFT`]).
+    pub special: u8,
+    /// Bits of its register fields that no symbol reads, which encoding
+    /// sets (the zero register's 31, as LLVM has them).
+    pub defaults: u32,
+}
+
+/// What format.rs's `special_value` makes of an encoding's symbols that
+/// depends on the encoding (tools/isa-gen's `encoding_special`).
+pub(crate) mod special {
+    /// Nothing.
+    pub const NONE: u8 = 0;
+    /// UBFX, SBFX, BFXIL: `<lsb>` is immr, `<width>` imms + 1 - immr.
+    pub const EXTRACT: u8 = 1;
+    /// UBFIZ, SBFIZ, BFI, BFC: `<lsb>` is -immr modulo the size,
+    /// `<width>` imms + 1.
+    pub const INSERT: u8 = 2;
+    /// LSL (immediate, UBFM): `<shift>` is -immr modulo the size.
+    pub const LSL_UBFM: u8 = 3;
+    /// MOV (wide immediate, MOVZ): `<imm>` is imm16 shifted by hw.
+    pub const MOVZ: u8 = 4;
+    /// MOV (inverted wide immediate, MOVN): its inverse.
+    pub const MOVN: u8 = 5;
+    /// SVE DUP (indexed): `<imm>` is above tsz's lowest set bit.
+    pub const DUP_INDEX: u8 = 6;
+    /// ZERO { <mask> }.
+    pub const ZERO_ZA: u8 = 7;
+    /// The kind's bits.
+    pub const KIND: u8 = 0x0F;
+    /// SVE's left shifts by immediate (as opposed to right shifts).
+    pub const LEFT_SHIFT: u8 = 0x80;
 }
 
 /// What an encoding reads and writes, and its operands (apart from
@@ -88,20 +123,47 @@ pub(crate) struct Semantics {
     pub record: u16,
     /// Its operands, as src/operand.rs evaluates them.
     pub operands: &'static [OpSpec],
+    /// Its mnemonic's symbols that are operands of its machine
+    /// instructions (`B.<cond>`'s condition), after `operands`.
+    pub mnemonic: &'static [OpSpec],
 }
 
-/// An operand of an encoding (build.rs's `operand_specs`): its kind (an
+impl Semantics {
+    /// Its operands, then its mnemonic's.
+    #[inline]
+    pub fn specs(&self) -> impl Iterator<Item = &'static OpSpec> + Clone + use<> {
+        self.operands.iter().chain(self.mnemonic.iter())
+    }
+
+    /// How many [`Semantics::specs`] it has.
+    #[inline]
+    pub fn spec_count(&self) -> usize {
+        self.operands.len() + self.mnemonic.len()
+    }
+
+    /// The spec at `k` of [`Semantics::specs`].
+    #[inline]
+    pub fn spec(&self, k: usize) -> Option<&'static OpSpec> {
+        self.operands
+            .get(k)
+            .or_else(|| self.mnemonic.get(k.wrapping_sub(self.operands.len())))
+    }
+}
+
+/// An operand of an encoding (tools/isa-gen's `operand_specs`): its kind (an
 /// [`opk`] constant), its access (1 read, 2 write; for memory, 1 load, 2
 /// store), and its parts: each a [`role`], a symbol (or `NONE`), and
 /// literal text.
 pub(crate) struct OpSpec {
     pub kind: u8,
     pub access: u8,
-    pub parts: &'static [(u8, u16, &'static str)],
+    /// Each a role, a symbol (or `NONE`), and a literal (an index into
+    /// `TEXTS`, or `NONE`).
+    pub parts: &'static [(u8, u16, u16)],
 }
 
-/// Operand kinds (build.rs's `opk`).
-#[allow(dead_code, reason = "the full set build.rs uses")]
+/// Operand kinds (tools/isa-gen's `opk`).
+#[allow(dead_code, reason = "the full set tools/isa-gen uses")]
 pub(crate) mod opk {
     pub const REG: u8 = 0;
     pub const LIST: u8 = 1;
@@ -117,8 +179,8 @@ pub(crate) mod opk {
     pub const NAME: u8 = 11;
 }
 
-/// The roles of an operand's parts (build.rs's `role`).
-#[allow(dead_code, reason = "the full set build.rs uses")]
+/// The roles of an operand's parts (tools/isa-gen's `role`).
+#[allow(dead_code, reason = "the full set tools/isa-gen uses")]
 pub(crate) mod role {
     pub const REG: u8 = 0;
     pub const PREFIX: u8 = 1;
@@ -159,7 +221,7 @@ pub(crate) struct RegClass {
     pub firsts: &'static [u8],
 }
 
-/// Register files (build.rs's `FILES`, in the same order).
+/// Register files (tools/isa-gen's `FILES`, in the same order).
 pub(crate) mod file {
     /// General-purpose, 64-bit (31 is the zero register).
     pub const X: u8 = 0;
@@ -186,7 +248,7 @@ pub(crate) struct LlvmOperand {
 }
 
 /// What an LLVM record reads and writes: its register operands, its
-/// implicit registers (`RegSet` bits), and [`flag`]s.
+/// implicit registers (`RegisterSet` bits), and [`flag`]s.
 pub(crate) struct Record {
     #[allow(dead_code, reason = "for tools and debugging")]
     pub name: &'static str,
@@ -196,7 +258,7 @@ pub(crate) struct Record {
     pub uses: u128,
 }
 
-/// Record flags (build.rs's `ACCESS_FLAGS`, in the same order).
+/// Record flags (tools/isa-gen's `ACCESS_FLAGS`, in the same order).
 pub(crate) mod flag {
     pub const LOAD: u32 = 1 << 0;
     pub const STORE: u32 = 1 << 1;
@@ -217,7 +279,7 @@ pub(crate) mod flag {
     pub const MSRIMM: u32 = 1 << 13;
 }
 
-/// Microsoft's formatting rules for particular encodings (build.rs's
+/// Microsoft's formatting rules for particular encodings (tools/isa-gen's
 /// `ms_rule`; see format.rs's `render_parts`).
 pub(crate) mod rule {
     /// None.
@@ -248,7 +310,7 @@ pub(crate) fn ms_mnemonic(e: &Encoding) -> Option<&'static str> {
 }
 
 /// Where Microsoft's disassembler prefers an alias differently from ARM
-/// (build.rs's `ms_preference`).
+/// (tools/isa-gen's `ms_preference`).
 pub(crate) mod ms {
     /// As ARM's description says.
     pub const ARM: u8 = 0;
@@ -305,8 +367,9 @@ pub(crate) fn toks(i: u16) -> &'static [Tok] {
 
 /// A table row: the mask and value it matches over the table's key, the
 /// result text, for computed results ("UInt(H:L:M)") the bits and
-/// `mul * bits + add`, and for results shown as they are, the text shown
-/// and whether it is a default (see build.rs's `shown_as_is`).
+/// `mul * bits + add`, for results shown as they are, the text shown and
+/// whether it is a default (see tools/isa-gen's `shown_as_is`), and the
+/// result as a [`Text`] (an index into `TEXTS`).
 pub(crate) type Row = (
     u64,
     u64,
@@ -315,7 +378,69 @@ pub(crate) type Row = (
     i64,
     i64,
     Option<(&'static str, bool)>,
+    u16,
 );
+
+/// A text of the tables (a table's result, a template's literal, a
+/// symbol's `implicit=` or `spec=`), and everything src/operand.rs reads
+/// from it, worked out by tools/isa-gen (`text_code`): nothing parses text
+/// at run time.
+pub(crate) struct Text {
+    /// The text (for formatting, and names).
+    #[allow(dead_code, reason = "for tools and debugging")]
+    pub text: &'static str,
+    /// As a number (`16`, `#-8`, `0x10`).
+    pub number: Option<i64>,
+    /// As a floating-point number, after any `#`s (a literal's `#0.0`).
+    pub float: Option<f64>,
+    /// As one after one `#` (a table's `#0.5`).
+    pub hash_float: Option<f64>,
+    /// Its first letter, in upper case (a register's prefix), or 0.
+    pub letter: u8,
+    /// As an arrangement (`16B`, `S`).
+    pub arrangement: Option<Arrangement>,
+    /// As a shift or extend and its amount (`LSL`, `LSL #8`).
+    pub shift: Option<(ShiftKind, u8)>,
+    /// As a condition (`EQ`, `CS|HS`).
+    pub condition: Option<Condition>,
+    /// As a predicate's qualifier (`M`, `Z`).
+    pub predication: Predication,
+    /// As a small decimal number (a tile's).
+    pub small: Option<u8>,
+    /// A vector group's size (`VGx2`: 2), or 0.
+    pub vgx: u8,
+    /// A register a template names (`ZT0`, `X16`).
+    pub register: Option<Register>,
+    /// `LSL|UXTW`: its two texts (indexes into `TEXTS`): LSL where the
+    /// stack pointer is involved, the other otherwise.
+    pub alternatives: Option<(u16, u16)>,
+    /// [`text_flag`]s.
+    pub flags: u8,
+    /// As a name operand (an index into `NAME_TEXTS`), or `NONE`.
+    pub name: u16,
+}
+
+/// What a [`Text`] is beyond its values.
+pub(crate) mod text_flag {
+    /// `RESERVED` or `[absent]`: no value.
+    pub const ABSENT: u8 = 1 << 0;
+    /// `RESERVED`: no valid value.
+    pub const RESERVED: u8 = 1 << 1;
+    /// `[present]`.
+    pub const PRESENT: u8 = 1 << 2;
+    /// `#uimm4`, `#imm`: a value with no name (its field's number).
+    pub const UNNAMED: u8 = 1 << 3;
+    /// `V`: vertical.
+    pub const VERTICAL: u8 = 1 << 4;
+    /// A decimal integer (what `str::parse` takes).
+    pub const INTEGER: u8 = 1 << 5;
+}
+
+/// The text at `i` (none for `NONE`).
+#[inline]
+pub(crate) fn text(i: u16) -> Option<&'static Text> {
+    TEXTS.get(usize::from(i))
+}
 
 /// A table mapping field values to text: the first row matching the key
 /// (the table's columns side by side).
@@ -374,13 +499,63 @@ pub(crate) struct Symbol {
     /// Its LLVM operand's register class (an index into `REG_CLASSES`),
     /// or 255.
     pub class: u8,
+    /// The bits of the word its value depends on: its fields', its
+    /// table's key's, its condition's (what src/encode.rs solves for).
+    pub owned: u32,
+    /// With [`attr::MEMEXT`]: the log2 of the access's size in bytes (a
+    /// register offset's shift).
+    pub memory_extend: u8,
+    /// A symbol with no bits: the text it shows (`implicit=`, `spec=`; an
+    /// index into `TEXTS`), or `NONE`.
+    pub implicit: u16,
+}
+
+/// A register's prefix in a template (`<Vd>`'s `v`): how a symbol of
+/// [`Kind::Reg`] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Prefix {
+    /// None: a lane index.
+    None,
+    B,
+    H,
+    S,
+    D,
+    Q,
+    V,
+    Z,
+    P,
+    /// A ZA tile's number.
+    Za,
+    /// A system instruction's `C<n>`.
+    C,
+}
+
+impl Prefix {
+    /// As the formatter writes it.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Prefix::None => "",
+            Prefix::B => "b",
+            Prefix::H => "h",
+            Prefix::S => "s",
+            Prefix::D => "d",
+            Prefix::Q => "q",
+            Prefix::V => "v",
+            Prefix::Z => "z",
+            Prefix::P => "p",
+            Prefix::Za => "za",
+            Prefix::C => "C",
+        }
+    }
 }
 
 /// How a symbol without a table shows (worked out from its display name by
-/// build.rs's `symbol_kind`).
+/// tools/isa-gen's `symbol_kind`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kind {
-    /// The second register of a pair, `<X(t+1)>` (64-bit if true).
+    /// The second register of a pair, `<X(t+1)>`, `<Xt2>` (64-bit if
+    /// true): the next register after the field's, or the zero register
+    /// after 30 and 31 (SYSP's `xzr, xzr`).
     Pair(bool),
     /// A general-purpose register where 31 is the stack pointer.
     GprSp(bool),
@@ -388,7 +563,7 @@ pub(crate) enum Kind {
     Gpr(bool),
     /// A register or number shown as this prefix and the decimal number
     /// (`v`, `z`, `p`, `za`, `C`; nothing for lane indexes).
-    Reg(&'static str),
+    Reg(Prefix),
     /// A predicate-as-counter register (`pn8` for 0 with `pn8`).
     Pn,
     /// A register number after a `<R>` or `<V>` prefix symbol.
@@ -405,6 +580,40 @@ pub(crate) enum Kind {
     SysReg,
     /// Any other number: an immediate.
     Imm,
+    /// SVE's floating-point constant: one bit choosing one of two values.
+    FloatPair(FloatPair),
+}
+
+/// What an SVE floating-point constant's bit chooses between (LLVM's
+/// `sve_fpimm_half_one`, `sve_fpimm_zero_one`, `sve_fpimm_half_two`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FloatPair {
+    /// 0.5 or 1.0 (FADD, FSUB, FSUBR).
+    HalfOne,
+    /// 0.0 or 1.0 (FMAX, FMIN, FMAXNM, FMINNM).
+    ZeroOne,
+    /// 0.5 or 2.0 (FMUL).
+    HalfTwo,
+}
+
+impl FloatPair {
+    /// The value bit `bit` (0 or 1) chooses.
+    #[inline]
+    pub fn value(self, bit: u64) -> f64 {
+        match (self, bit & 1 != 0) {
+            (FloatPair::HalfOne | FloatPair::HalfTwo, false) => 0.5,
+            (FloatPair::ZeroOne, false) => 0.0,
+            (FloatPair::HalfOne | FloatPair::ZeroOne, true) => 1.0,
+            (FloatPair::HalfTwo, true) => 2.0,
+        }
+    }
+}
+
+/// The second register of a pair whose first is `first`: the next, or the
+/// zero register (31) after 30 and 31.
+#[inline]
+pub(crate) fn pair_second(first: u64) -> u64 {
+    (first + 1).min(31)
 }
 
 impl Symbol {
@@ -456,17 +665,11 @@ impl Symbol {
     pub fn has(&self, a: u32) -> bool {
         self.flags & a != 0
     }
-
-    /// The value of attribute `key=value`.
-    pub fn attr(&self, key: &str) -> Option<&'static str> {
-        self.attrs()
-            .split(' ')
-            .find_map(|x| x.strip_prefix(key)?.strip_prefix('='))
-    }
 }
 
-/// The attributes the formatter tests, as flags (build.rs's `ATTR_FLAGS`,
+/// The attributes the formatter tests, as flags (tools/isa-gen's `ATTR_FLAGS`,
 /// in the same order): an attribute `a` or `a=value`.
+#[allow(dead_code, reason = "the full set tools/isa-gen uses")]
 pub(crate) mod attr {
     pub const ORIMM: u32 = 1 << 0;
     pub const LSLSP: u32 = 1 << 1;
@@ -483,12 +686,29 @@ pub(crate) mod attr {
     pub const MULT16: u32 = 1 << 12;
     pub const DUPINDEX: u32 = 1 << 13;
     pub const ADD: u32 = 1 << 14;
-    /// Not an attribute: build.rs sets it where format.rs's `special` may
+    /// Not an attribute: tools/isa-gen sets it where format.rs's `special` may
     /// apply.
     pub const MAY_SPECIAL: u32 = 1 << 15;
+    /// Not attributes: the display names operand.rs tests. `<cond>` or
+    /// `<invcond>`.
+    pub const CONDITION: u32 = 1 << 16;
+    /// `<mask>`.
+    pub const MASK: u32 = 1 << 17;
+    /// `<amount>`.
+    pub const AMOUNT: u32 = 1 << 18;
+    /// `<imm>`.
+    pub const IMM: u32 = 1 << 19;
+    /// `<lsb>`.
+    pub const LSB: u32 = 1 << 20;
+    /// `<width>`.
+    pub const WIDTH: u32 = 1 << 21;
+    /// `<shift>`.
+    pub const SHIFT: u32 = 1 << 22;
+    /// Its implicit text is a `spec=` (shown in lower case).
+    pub const SPEC: u32 = 1 << 23;
 }
 
-include!(concat!(env!("OUT_DIR"), "/tables.rs"));
+include!("generated/tables.rs");
 
 impl Encoding {
     /// Its name (`ADD_32_addsub_imm`).
@@ -547,7 +767,7 @@ fn holds(i: u16, w: u32) -> bool {
 }
 
 // (The large tables are in chunks, which rustc type-checks in seconds
-// where one array takes minutes: see build.rs's `chunked`.)
+// where one array takes minutes: see tools/isa-gen's `chunked`.)
 
 /// The encoding at `i`.
 #[inline]
@@ -597,4 +817,18 @@ pub(crate) const fn record_count() -> usize {
 #[allow(dead_code, reason = "for tests and tools")]
 pub(crate) const fn symbol_count() -> usize {
     SYMBOLS_LEN
+}
+
+/// The encodings of `opcode` (an encoding in parts is one opcode; its
+/// parts are adjacent).
+#[inline]
+pub(crate) fn encoding_range(opcode: crate::Opcode) -> core::ops::Range<usize> {
+    let k = usize::from(opcode.0);
+    let first = OPCODE_FIRST
+        .get(k)
+        .map_or(ENCODINGS_LEN, |&f| usize::from(f));
+    let end = OPCODE_FIRST
+        .get(k + 1)
+        .map_or(ENCODINGS_LEN, |&f| usize::from(f));
+    first..end.max(first)
 }

@@ -74,7 +74,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     })
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], slice: turbonop_macho::SliceChoice) -> ExitCode {
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -82,7 +82,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match about(&o) {
+    match about(&o, slice) {
         Ok(text) => crate::out::print(text.as_bytes()),
         Err(e) => {
             ereport!("hexcavator about: {e}");
@@ -165,9 +165,11 @@ fn source_line(
     debug: &DebugInfo<'_>,
     files: &[&std::path::Path],
     addr: u64,
+    slice: turbonop_macho::SliceChoice,
 ) -> Option<(String, u32)> {
     let lines =
-        turbonop_program::cache::remember(files, "source lines", || debug.source_lines()).ok()?;
+        turbonop_program::cache::remember(files, slice, "source lines", || debug.source_lines())
+            .ok()?;
     let i = lines.spans.partition_point(|s| s.addr <= addr);
     let span = i
         .checked_sub(1)
@@ -310,8 +312,8 @@ fn similar<'s>(symbols: &'s [Symbol], name: &str, n: usize) -> Vec<&'s str> {
     out
 }
 
-fn about(o: &Options) -> Result<String, String> {
-    let (text, v) = report(&o.image, o.pdb.as_deref(), &o.name)?;
+fn about(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<String, String> {
+    let (text, v) = report(&o.image, o.pdb.as_deref(), &o.name, slice)?;
     Ok(if o.json {
         let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
         s.push('\n');
@@ -327,8 +329,9 @@ pub(crate) fn report(
     image: &std::path::Path,
     pdb: Option<&std::path::Path>,
     name: &str,
+    slice: turbonop_macho::SliceChoice,
 ) -> Result<(String, Value), String> {
-    let opened = turbonop_program::Opened::open(image, pdb)?;
+    let opened = turbonop_program::Opened::open_with(image, pdb, slice)?;
     let program = opened.program()?;
     let symbols = program.symbols()?;
     let model = program.model()?;
@@ -337,7 +340,7 @@ pub(crate) fn report(
     files.extend(opened.split_paths());
     let found = find(symbols, name);
     let v = match found.first() {
-        Some(&main) => present(&found, main, symbols, model, debug, &files),
+        Some(&main) => present(&found, main, symbols, model, debug, &files, slice),
         None => missing(name, symbols, debug),
     };
     Ok((text(&v), v))
@@ -351,6 +354,7 @@ fn present(
     model: &Model,
     debug: &DebugInfo<'_>,
     files: &[&std::path::Path],
+    slice: turbonop_macho::SliceChoice,
 ) -> Value {
     let code = is_code(main.kind);
     // Identical code folding: the symbol whose bytes these are, and the
@@ -396,7 +400,7 @@ fn present(
             })
         })
         .collect();
-    let source = source_line(debug, files, main.addr);
+    let source = source_line(debug, files, main.addr, slice);
     let inlined: Vec<Value> = if code {
         inlined_into(debug, main.addr)
             .into_iter()

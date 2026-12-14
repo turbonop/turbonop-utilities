@@ -59,9 +59,22 @@ fn disasm_with_pdb_matches_dumpbin_snapshot() {
     let expected = normalize(&expected);
     let actual = normalize(&String::from_utf8(actual.stdout).unwrap());
     for (i, (e, a)) in expected.iter().zip(&actual).enumerate() {
+        if e != a && dumpbin_lacks(e, a) {
+            continue;
+        }
         assert_eq!(e, a, "line {}", i + 1);
     }
     assert_eq!(expected.len(), actual.len());
+}
+
+/// Whether `actual` is `expected`, bytes the snapshot's dumpbin left
+/// undecoded, followed by the instruction we decode them as. The
+/// snapshot shows `F1` bare; dumpbin 14.52 knows `int1` and `ud2` but
+/// not `ud1` (`0F B9`) or `ud0` (`0F FF`).
+fn dumpbin_lacks(expected: &str, actual: &str) -> bool {
+    actual
+        .strip_prefix(expected)
+        .is_some_and(|rest| matches!(rest.trim(), "int1" | "salc" | "ud0" | "ud1"))
 }
 
 /// `/unwindinfo` with the image's PDB: function and handler names, and the

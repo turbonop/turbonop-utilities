@@ -36,7 +36,7 @@ impl X86Frames {
         for d in &frame_data {
             if d.program != 0
                 && !programs.contains_key(&d.program)
-                && let Some(text) = names.as_ref().and_then(|n| n.get_str(d.program))
+                && let Some(text) = names.as_ref().and_then(|n| n.string(d.program))
             {
                 programs.insert(d.program, text.as_bytes().to_vec());
             }

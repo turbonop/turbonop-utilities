@@ -1,0 +1,103 @@
+header class=Elf64 endian=Little type=1 machine=EM_X86_64 version=1 entry=0x0 flags=0x0 shstrndx=21
+section 0 "" name@0 type=SHT_NULL flags=0x0 addr=0x0 link=0 info=0 align=0 entsize=0
+  nobits 0
+section 1 ".text" name@32 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 267 crc32=7c4bb049
+section 2 ".rela.text" name@27 type=SHT_RELA flags=0x40 addr=0x0 link=19 info=1 align=8 entsize=24
+  relocation offset=0x19 type=R_X86_64_PC32 (2) symbol=3 addend=4
+  relocation offset=0x30 type=R_X86_64_PC32 (2) symbol=7 addend=-4
+  relocation offset=0x42 type=R_X86_64_PC32 (2) symbol=15 addend=-4
+  relocation offset=0x48 type=R_X86_64_PC32 (2) symbol=16 addend=-4
+  relocation offset=0x52 type=R_X86_64_PC32 (2) symbol=17 addend=-4
+  relocation offset=0x5b type=R_X86_64_PC32 (2) symbol=17 addend=-4
+  relocation offset=0x62 type=R_X86_64_PC32 (2) symbol=3 addend=4
+  relocation offset=0x78 type=R_X86_64_PC32 (2) symbol=12 addend=-4
+  relocation offset=0x8c type=R_X86_64_TPOFF32 (23) symbol=20 addend=0
+  relocation offset=0x92 type=R_X86_64_PC32 (2) symbol=21 addend=-4
+  relocation offset=0xaa type=R_X86_64_PLT32 (4) symbol=13 addend=-4
+  relocation offset=0xb2 type=R_X86_64_TPOFF32 (23) symbol=22 addend=0
+  relocation offset=0xc2 type=R_X86_64_PC32 (2) symbol=23 addend=-4
+  relocation offset=0xd1 type=R_X86_64_PC32 (2) symbol=24 addend=-4
+  relocation offset=0xed type=R_X86_64_PC32 (2) symbol=11 addend=28
+  relocation offset=0x106 type=R_X86_64_PC32 (2) symbol=24 addend=-4
+  relocation offset=0x7d type=R_X86_64_PLT32 (4) symbol=18 addend=-4
+  relocation offset=0xf9 type=R_X86_64_PLT32 (4) symbol=18 addend=-4
+section 3 ".data" name@38 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 16 crc32=220d9217
+section 4 ".bss" name@44 type=SHT_NOBITS flags=0x3 addr=0x0 link=0 info=0 align=1 entsize=0
+  nobits 0
+section 5 ".rodata.str1.1" name@49 type=SHT_PROGBITS flags=0x32 addr=0x0 link=0 info=0 align=1 entsize=1
+  bytes 31 crc32=0966da0f
+section 6 ".rodata" name@69 type=SHT_PROGBITS flags=0x2 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 48 crc32=b1362c2f
+section 7 ".rela.rodata" name@64 type=SHT_RELA flags=0x40 addr=0x0 link=19 info=6 align=8 entsize=24
+  relocation offset=0x0 type=R_X86_64_PC32 (2) symbol=2 addend=96
+  relocation offset=0x4 type=R_X86_64_PC32 (2) symbol=2 addend=116
+  relocation offset=0x8 type=R_X86_64_PC32 (2) symbol=2 addend=144
+  relocation offset=0xc type=R_X86_64_PC32 (2) symbol=2 addend=172
+  relocation offset=0x10 type=R_X86_64_PC32 (2) symbol=2 addend=208
+  relocation offset=0x14 type=R_X86_64_PC32 (2) symbol=2 addend=84
+  relocation offset=0x18 type=R_X86_64_PC32 (2) symbol=2 addend=104
+section 8 ".text.startup" name@82 type=SHT_PROGBITS flags=0x6 addr=0x0 link=0 info=0 align=16 entsize=0
+  bytes 12 crc32=757bf9c7
+section 9 ".rela.text.startup" name@77 type=SHT_RELA flags=0x40 addr=0x0 link=19 info=8 align=8 entsize=24
+  relocation offset=0x6 type=R_X86_64_PC32 (2) symbol=3 addend=3
+section 10 ".init_array" name@101 type=SHT_INIT_ARRAY flags=0x3 addr=0x0 link=0 info=0 align=8 entsize=8
+  bytes 8 crc32=6522df69
+section 11 ".rela.init_array" name@96 type=SHT_RELA flags=0x40 addr=0x0 link=19 info=10 align=8 entsize=24
+  relocation offset=0x0 type=R_X86_64_64 (1) symbol=9 addend=0
+section 12 ".data.rel.ro.local" name@118 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=32 entsize=0
+  bytes 72 crc32=0fc2bb52
+section 13 ".rela.data.rel.ro.local" name@113 type=SHT_RELA flags=0x40 addr=0x0 link=19 info=12 align=8 entsize=24
+  relocation offset=0x0 type=R_X86_64_64 (1) symbol=14 addend=0
+  relocation offset=0x8 type=R_X86_64_64 (1) symbol=13 addend=0
+  relocation offset=0x10 type=R_X86_64_64 (1) symbol=2 addend=16
+  relocation offset=0x20 type=R_X86_64_64 (1) symbol=6 addend=5
+  relocation offset=0x28 type=R_X86_64_64 (1) symbol=6 addend=0
+  relocation offset=0x30 type=R_X86_64_64 (1) symbol=6 addend=11
+  relocation offset=0x38 type=R_X86_64_64 (1) symbol=6 addend=17
+  relocation offset=0x40 type=R_X86_64_64 (1) symbol=6 addend=23
+section 14 ".custom_data" name@137 type=SHT_PROGBITS flags=0x3 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 4 crc32=f645581d
+section 15 ".tbss" name@150 type=SHT_NOBITS flags=0x403 addr=0x0 link=0 info=0 align=4 entsize=0
+  nobits 4
+section 16 ".tdata" name@156 type=SHT_PROGBITS flags=0x403 addr=0x0 link=0 info=0 align=4 entsize=0
+  bytes 4 crc32=bc93e7a5
+section 17 ".note.GNU-stack" name@163 type=SHT_PROGBITS flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 0 crc32=00000000
+section 18 ".note.gnu.property" name@179 type=SHT_NOTE flags=0x2 addr=0x0 link=0 info=0 align=8 entsize=0
+  bytes 32 crc32=f12f79c8
+section 19 ".symtab" name@1 type=SHT_SYMTAB flags=0x0 addr=0x0 link=20 info=13 align=8 entsize=24
+  symbol 0 "" name@0 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 1 "objects.c" name@1 value=0x0 size=0 bind=LOCAL type=FILE visibility=DEFAULT other=0x0 shndx=65521
+  symbol 2 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=1
+  symbol 3 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=3
+  symbol 4 "helper" name@11 value=0x10 size=14 bind=LOCAL type=FUNC visibility=DEFAULT other=0x0 shndx=1
+  symbol 5 "file_local" name@18 value=0x8 size=4 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=3
+  symbol 6 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=5
+  symbol 7 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=6
+  symbol 8 "names" name@29 value=0x20 size=40 bind=LOCAL type=OBJECT visibility=DEFAULT other=0x0 shndx=12
+  symbol 9 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=8
+  symbol 10 "startup" name@35 value=0x0 size=12 bind=LOCAL type=FUNC visibility=DEFAULT other=0x0 shndx=8
+  symbol 11 "" name@0 value=0x0 size=0 bind=LOCAL type=SECTION visibility=DEFAULT other=0x0 shndx=12
+  symbol 12 ".LC0" name@43 value=0x0 size=0 bind=LOCAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=5
+  symbol 13 "weak_function" name@48 value=0x0 size=8 bind=WEAK type=FUNC visibility=DEFAULT other=0x0 shndx=1
+  symbol 14 "pick" name@62 value=0x20 size=221 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=1
+  symbol 15 "weak_data" name@67 value=0x0 size=4 bind=WEAK type=OBJECT visibility=DEFAULT other=0x0 shndx=3
+  symbol 16 "in_custom_section" name@77 value=0x0 size=4 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=14
+  symbol 17 "zeroed" name@95 value=0x4 size=4 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=65522
+  symbol 18 "external_function" name@102 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 19 "_GLOBAL_OFFSET_TABLE_" name@120 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 20 "per_thread" name@142 value=0x0 size=4 bind=GLOBAL type=TLS visibility=DEFAULT other=0x0 shndx=16
+  symbol 21 "external_data" name@153 value=0x0 size=0 bind=GLOBAL type=NOTYPE visibility=DEFAULT other=0x0 shndx=0
+  symbol 22 "per_thread_zero" name@167 value=0x0 size=4 bind=GLOBAL type=TLS visibility=DEFAULT other=0x0 shndx=15
+  symbol 23 "hidden_symbol" name@183 value=0x4 size=4 bind=GLOBAL type=OBJECT visibility=HIDDEN other=0x2 shndx=3
+  symbol 24 "initialized" name@197 value=0xc size=4 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=3
+  symbol 25 "alias_target" name@209 value=0x100 size=11 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=1
+  symbol 26 "alias" name@222 value=0x100 size=11 bind=GLOBAL type=FUNC visibility=DEFAULT other=0x0 shndx=1
+  symbol 27 "table" name@228 value=0x0 size=24 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=12
+  symbol 28 "constant" name@234 value=0x20 size=16 bind=GLOBAL type=OBJECT visibility=DEFAULT other=0x0 shndx=6
+section 20 ".strtab" name@9 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 243 crc32=98b9adbb
+section 21 ".shstrtab" name@17 type=SHT_STRTAB flags=0x0 addr=0x0 link=0 info=0 align=1 entsize=0
+  bytes 198 crc32=092eacde

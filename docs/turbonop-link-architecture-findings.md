@@ -1,0 +1,362 @@
+# turbonop-link: the audit's findings
+
+What phase 1 of [the architecture plan](turbonop-link-architecture.md) found,
+and what I propose to do about it. Every module of the linker and of
+`pdb-write` was read in full twice, by two readers who hadn't seen each
+other's notes. Figures are of 2026-12-13.
+
+**Status:** waiting for your review. Nothing below is started, except the
+bugs, which were fixed as they were found.
+
+## In short
+
+- **The design is sound; the packaging isn't.** The algorithms, the data
+  layouts, and the order of the work need no change. What hurts is size
+  (one function of 2,491 lines), a knot of modules, and numbers without
+  types or names.
+- **Most of the bugs came from two causes:** one rule written in two
+  places that drifted apart (A4 lists 17 such rules), and state changed
+  after it should have been settled. These deserve the effort first.
+- **Most of the work is in cold code,** where clarity costs nothing. The hot
+  part is small and known: the symbol search, marking, ICF, writing
+  sections, and the PDB's modules and types.
+- **The tests were weaker than they looked.** The gate compared the linker
+  only with itself. Comparing its small programs with link.exe's results,
+  by hand, found differences in all three machines' images or PDBs.
+
+## What I need from you
+
+Each has a recommendation. Approving them all is enough to start.
+
+| | Question | I recommend |
+|---|---|---|
+| Q1 | Which of the proposals below, and in what order? | All of A and B, in the order given; C only where a measurement shows a gain |
+| Q2 | Should crates be split off? | Two: the compiler back end's interface (`c2`), and the relink engine after its cycles are gone. The rest stays one crate |
+| Q3 | `/TURBONOP:check-patch` (325 lines that compare a patch with a full link): keep it? | Keep it, moved out of the driver: the fuzzer depends on it |
+| Q4 | Options that should reach the back end with `/GL` but don't (`/GUARD:CF`, `/CETCOMPAT`, `/CGTHREADS`, PGO): until they work, what? | A warning for each. A security option that silently does nothing is the worst outcome |
+| Q5 | Only x64 `/GL` objects are supported. x86 and ARM64? | Refuse them clearly (done); support them later if you want them |
+| Q6 | Damaged or enormous input: what must never happen? | A panic. Every limit becomes a message |
+| Q7 | Documents: one per reader? | Yes: see B6 |
+
+## A. Structure
+
+Ranked by value against risk. "Heat" is how much a full link runs the code:
+**hot** means every step is measured, **cold** means only the identity gate
+applies. Sizes: S is one small pull request, M a few, L a series.
+
+| | Proposal | Heat | Risk | Size | Needs |
+|---|---|---|---|---|---|
+| A1 | One diagnostic type, at the bottom | cold | low | M | |
+| A2 | Untie the modules | cold | low | M | A1 |
+| A3 | Make modules private, remove what is then dead | none | low | S | A2 |
+| A4 | State each rule once | mixed | medium | L | A2 |
+| A5 | Typed indices | hot | medium | L | A2 |
+| A6 | Platform constants and structures | mostly cold | low | M | |
+| A7 | One option table | cold | low | M | A1 |
+| A8 | Options as given, apart from settings in force | cold | medium | M | A1, A7 |
+| A9 | Take `relink` apart | warm | medium | L | A4, A5 |
+| A10 | Take the driver apart | mixed | medium | M | A1, A2, A8 |
+| A11 | Take the other long functions apart | mixed | medium | L | A5 |
+| A12 | Split the large files | mixed | low | M | A9 to A11 |
+| A13 | One table of facts for each machine | warm | low | M | A6 |
+| A14 | The back end's interface, checked by the compiler | cold | low | M | |
+
+### A1. One diagnostic type
+
+There are three models today: `config::Diagnostic` (seven variants, turned
+into text by hand in two places), `resolve::LinkError`, and
+`Result<_, String>` (63 places). A string can't say whether a patch was
+declined, a PDB is damaged, or a disk is full, and callers have to guess.
+
+- A `diagnostic` module with nothing below it: the code, the severity, the
+  text, and what it is about.
+- Message codes get names. The text stays at the place that says it.
+- `/WX` (stated three times), "is it fatal?" (five times), and the exit code
+  (in the application) each once.
+- The application's `run` moves into the linker, so that tests can reach the
+  rules in it: exit codes, `/WX`, `/HELP`.
+
+### A2. Untie the modules
+
+25 of the 35 modules depend on each other in a cycle. Almost every edge is
+one small item in the wrong place. Moving these leaves two small cycles:
+
+| Item | From | To |
+|---|---|---|
+| `LinkError`, the shown names | `resolve` | `diagnostic` |
+| `output_path`, export and import-library writing | `link` | `exports`, or a new `outputs` |
+| the image checksum | `write` | a module of its own |
+| `stable_id` and the other hashes | `incremental`, `merge`, `warm` | one hash module that says what each must be |
+| `member_ordinals` | `incremental` | beside the archive reader |
+| `type_records`, `header_signature` | `pdb` | codeview |
+| `ServerLookup` (`/PDBMAP`) | `repro` | the type servers' module |
+| symbol to address, branch enumeration | `write` | below `layout` and `write` |
+
+Resolution also writes files today (an empty image, the import library of a
+link that fails). It should return what is to be done, and the driver do it.
+
+### A3. Make modules private
+
+31 of 33 modules are `pub`, and outside users need about 15 items. With
+`pub(crate)` the compiler finds the dead code. Found by hand already: two
+unused functions in `layout` and `write`, two in `pdb-write`, and five
+leftover `let _ =`.
+
+### A4. State each rule once
+
+The largest gain in correctness. Marked * are those that had drifted apart
+and caused a bug. The bug is fixed, but the repetition remains. Marked † are
+those that disagree today, where I haven't shown that it matters.
+
+| Rule | Stated in |
+|---|---|
+| the COFF groups' extent * | `layout`, `write::coff_groups`, `map_body` |
+| section contributions * | `pdb::build`, `pdb::build_patch` |
+| a patch's room, alignment, and library stamps * | `patch`, the pinned relink |
+| which sections may fold † | `icf`, twice |
+| following an alias (16 loops that stop after 64) * | nine modules |
+| whether a symbol is a function (two different tests) † | 11 places |
+| an export's target * | `exports`, `guard` |
+| the order of modules † | `rich`, `write::fixup_file_order` |
+| CodeView's CPU number † | `implib`, `exp`, `pdb` |
+| default section merges | `layout`, `merge` |
+| relocating a section | `write::relocated`, `relocation_patches_into` |
+| the walk over branches | `write`, twice |
+| the walk over base relocations | `patch`, three times |
+| the section holding an address | 10 places in `patch` |
+| reading the PE header by hand | 7 places in `patch`, 3 elsewhere |
+| writing a COFF object by hand | `implib`, `exp`, `c2`, `ltcg` |
+| a temporary file renamed into place | `output`, five times |
+
+The first to do are `Resolved::definition(global)` and
+`Resolved::place_of(file, symbol)`: they replace most of the alias loops and
+ten copies of "where is this symbol". They are hot, so they are measured.
+
+### A5. Typed indices
+
+Decided already; the audit says where they matter. `(u32, u32)` appears 94
+times with at least eight meanings. In this order, each its own pull
+request, each measured:
+
+1. file, section, global, and symbol;
+2. chunk, output section, DLL;
+3. address (RVA) and file offset;
+4. the type merge's: an object's own index, the merged index, and the
+   winner's number. This is the easiest place to mix two up today;
+5. PDB streams, modules, and blocks;
+6. the relink's `Id`, one `u128` with six meanings.
+
+"None" (`u32::MAX`, sometimes 0, once `u32::MAX - 1`) becomes part of the
+type, still in four bytes. The sizes of `Global`, `Symbol`, and `Chunk` are
+asserted.
+
+### A6. Platform constants and structures
+
+As the plan says, one home for each family. What the audit adds:
+
+- The PE headers are written by position in `write::headers` although
+  `turbonop-pe-image` has the structures. The PDB's headers, likewise, in
+  `pdb-write` and `turbonop-pdb`.
+- Most frequent: the first type index (0x1000, about 40 times in the merge),
+  symbol and leaf kinds, 0x3C (18 times), section characteristics, data
+  directory numbers, debug directory types.
+- link.exe's version and product numbers are in four files: one place.
+
+Machine code written as raw words (the delay-load thunks) is platform code,
+not a constant: each word gets its instruction beside it, checked against
+our own assembler in a test.
+
+### A7. One option table
+
+Nine lists and a match of 790 lines describe the same options, and they
+disagree in places (`/EXPORTARM64NATIVE` both needs and refuses a value).
+Proposed: one table from an option's name to an enum, its value rule, and
+where it is allowed, then one exhaustive match. The speed doesn't matter
+here: directives cost 0.1 s of CPU in all of chrome.dll's link.
+
+### A8. Options as given, apart from settings in force
+
+`Config` is four things: what was asked for, what applies after defaults and
+directives, what `.def` files and directives added, and some of the link's
+own state. It is changed in nine places, two of them after resolution has
+started, and two of the bugs fixed came from that. Proposed: `Options`
+(never changed), `Settings` (made once, then fixed), and the rest moved to
+the stage that owns it.
+
+### A9. Take `relink` apart
+
+2,491 lines in one function, with a closure of 370 lines that changes three
+of its variables. It already has the right phases, marked by timing calls:
+
+1. read what the last link left;
+2. see what changed;
+3. decide whether it can be patched, with a typed reason if not;
+4. plan every byte to write;
+5. write;
+6. save the state.
+
+Each becomes a function over a struct. Steps 1 to 4 write nothing, and the
+types enforce it, so a declined patch can't leave a half-written image.
+"Declined" and "failed" become different types. The placement rules are
+shared with the pinned relink (A4).
+
+### A10. Take the driver apart
+
+`link_reporting_all` (1,477 lines) becomes a list of stages. Its middle, the
+schedule that makes the image, the PDB, the map, and the state at once, is
+on the critical path: it keeps exactly today's overlap, written as named
+tasks. The patch checker moves out first. Checks whose answer is known after
+layout are made then, not after the image is written; the order of messages
+stays link.exe's.
+
+### A11. The other long functions
+
+Coldest first. 32 functions are over 200 lines, 12 over 500.
+
+| Function | Lines | Heat | Its parts |
+|---|---|---|---|
+| `map::map_body` | 795 | warm | groups, publics, statics, exports |
+| `ltcg::lists` | 428 | cold | roots, marking, imports, dead |
+| `resolve::resolve_with`, after the search | about 600 | cold | entry, exports, local imports, unresolved, summaries |
+| `pdb::build_patch` | 820 | warm | with A4's contributions |
+| `pdb::types_of` | 604 | warm | headers, servers, sources |
+| `layout::layout` | 1,888 | hot only in its first third | marking, chunks, import tables, delay loading, sections, addresses |
+| `icf::fold` | 646 | hot | scan, hash, sort, refine, leaders |
+| `pdb::build` | 1,383 | hot | its numbered steps |
+| `merge::finish_with`, `number` | 522, 460 | hot | reach, renumber, emit |
+
+### A12. Split the large files
+
+Nine files are over 2,000 lines. Each does hold several subjects, so each is
+worth splitting; none is split only for its length.
+
+| File | Lines | Parts |
+|---|---|---|
+| `incremental` | 5,620 | identities, state, plan, known hashes, globals, symbols, references, type servers, GSI |
+| `pdb` | 5,422 | type sources, module streams, the linker's own modules, publics, contributions, GSI, full build, patch |
+| `patch` | 4,316 | headers, imports, relocations, removal, placing, the stages of A9 |
+| `resolve` | 4,174 | symbols, libraries, the search, entry point, unresolved symbols |
+| `layout` | 3,941 | live, chunks, import tables, delay loading, sections, addresses, ARM64 thunks, incremental room |
+| `write` | 3,743 | relocating, where things are, chunks, headers, fixups, debug patches |
+| `pdb-write/merge` | 2,964 | records, hashing, numbering, reach, emit, definitions |
+| `config` | 2,877 | options (A7), settings (A8) |
+| `link` | 2,029 | falls below by A10 |
+
+`msf` (1,623 lines) also deserves it: it has three writers with three copies
+of the superblock, free-block map, and directory code. `moved` isn't the
+linker's. `object`, `inputs`, `merge`, `global_names`, `ilk`, `repro`,
+`args`, and `fixed_tie_sort` are good as they are.
+
+### A13. One table of facts for each machine
+
+Tests for x64, x86, and ARM64 run all through `layout`, `write`, and `pdb`.
+A constant table for each machine would hold the pointer's size, the thunk
+and its size, relocation kinds, branch reach, and the CodeView CPU. New
+machines then have one place to fill in.
+
+### A14. The back end's interface
+
+`c2` calls about 60 methods by bare slot number, each with its own function
+type and `unsafe` block. A wrong number is undefined behaviour, and nothing
+would say so. Each interface becomes a structure of function pointers with
+one safe wrapper per method, used by the linker and by `ltcg-probe`, in a
+crate of its own. Then the rest of the linker can forbid `unsafe` code.
+Nothing of the back end is ever released; whether doing so lowers peak
+commit is to be measured.
+
+## B. Tests, tools, and documents
+
+In this order, before the structure moves:
+
+| | What | Why |
+|---|---|---|
+| B1 | **Compare with link.exe, automatically.** Small committed inputs through both linkers, in CI on Windows; `turbonop-lib` already does this with `lib.exe` | The largest gap. It would have caught most of what was found by hand |
+| B2 | **Fuzz targets:** an object into a link, a library, directives, `.def`, `.res`, and `.ilk` | Every panic on damaged input found this week would have been found by one. `.ilk` matters most: it is trusted to patch an image |
+| B3 | **Split `rules.rs`** (13,077 lines, 174 tests) by subject, with one shared module of object, library, PE, and PDB helpers | Three sets of builders today. Two helpers are started by exact test name, and must be renamed with care: a wrong name runs 0 tests and passes |
+| B4 | **Test runners fail on any message the test didn't name** | They drop what the command line's parser says. A misspelt option passes, and the test checks the default |
+| B5 | **The gates cover more:** a `/GL` DLL with exports and `/DEBUG`, a driver's `PAGE` sections, a Rust program, a relink that can't patch; outputs that must exist are named | None of these is covered, and bugs were found in the first two |
+| B6 | **Documents by reader:** what it is and how to use it; link.exe's rules by subject, each naming its test; the relink design; the back end; speed; and plans apart | `turbonop-link.md` is 1,538 lines and contradicts itself. `incremental.md` and `speed.md` are half logbook |
+| B7 | **CI:** superseded runs cancelled; the Rust version pinned; a release workflow for the linker | A new compiler release can turn main red by itself |
+| B8 | **Comments:** about 25 documentation comments sit on the wrong item; measurements and history move to the documents | Cheap, and they mislead |
+
+Also: each message code keeps a test that names it. Eight of 99 had none;
+they have one now.
+
+## C. Speed
+
+Possible gains seen on the way. Each is tried alone, measured, and dropped
+if it doesn't show.
+
+| | What | Where |
+|---|---|---|
+| C1 | The addresses are assigned three to five times in a link, each time for the whole image | `layout` |
+| C2 | A pinned relink hashes every object's types twice, and the second is used only for a message | `incremental` |
+| C3 | `/Brepro` copies the whole image (473 MB for chrome.dll) to blank a few fields before hashing | `write` |
+| C4 | The index of where things are is built three times, on one thread | `write` |
+| C5 | Resources are built twice, and once more for each piece written | `write` |
+| C6 | One search runs alone after the PDB is done (the unordered function table) | `write` |
+| C7 | Reading the whole image to find its imports in a relink; several searches that grow with the square of the objects | `patch` |
+| C8 | `/ORDER`'s sort repeats a lookup for every comparison | `layout` |
+| C9 | `/TURBONOP:threads` doesn't limit the output's writers | `output` |
+
+**Open:** the bug fixes since #366 made the symbol stage slower on
+chrome.dll, by about 0.1 s of 13.8 s. Later work won that back in total, but
+the cause isn't found. It will be before restructuring starts.
+
+## Bugs
+
+Over a hundred suspected bugs were examined. Those confirmed were fixed in
+#366, #368 to #375, #378, and the pull request after it, each with a test, and compared with link.exe
+wherever it could settle the matter. The worst were wrong images with no
+message: overflowing 32-bit addresses, the wrong one of two COMDATs, and
+relinks that kept old code or lost types.
+
+### Known and not fixed
+
+Differences from link.exe, all rare:
+
+| | What |
+|---|---|
+| B32 | A 32-bit address in an x64 object's debug information isn't refused |
+| B33 | A whole import library with no import used: link.exe sometimes keeps its empty directory |
+| B37 | Unsupported machines get a message without a number |
+| B40, B41 | Messages of a link that fails on exports come in another order |
+| B57 | A weak external that says "don't search libraries" is more lenient here |
+| B68 | A symbol naming a type its object doesn't have is fatal in link.exe, "no type" here |
+
+Robustness, to be done with A1 (Q6):
+
+- PDB streams and type records over 4 GB panic.
+- An output under 8 MB is written over the old file, its first page last. A
+  link killed at that moment leaves a file that is plainly no image or
+  library, not the old one. Keeping the old one was tried: the rename costs
+  0.4 ms, 1% of a small program's link.
+- The relink state has no checksum over its regions. The cost must be
+  measured first.
+- ARM64 branch islands give up after eight rounds. The branch still out of
+  reach is then refused, but the message doesn't say why.
+
+## Not worth doing
+
+So that nobody tries them again:
+
+- **More crates** for resolve, layout, writing, and the PDB. They share
+  tables in hot loops, and a crate boundary costs inlining.
+- **Checked arithmetic everywhere.** Overflow is checked at the few places
+  where input sizes enter.
+- **Merging the full link and the patch into one path.** Only their rules
+  should be shared: the patch is fast because it doesn't do the rest.
+- **A faster option parser.** See A7.
+
+## The proposed order
+
+1. The open slowdown found, then B1 to B5: the net under everything else.
+2. A1 to A3, then A6 and A7: cold, and everything later is easier for it.
+3. A4's hot helpers and A5: each step measured.
+4. A8 to A10, then A11 from the coldest down, each file split (A12) as its
+   functions come apart.
+5. A13, A14, C, and B6 to B8 between the others, whenever the ThreadRipper
+   is measuring something else.
+
+After each group, the linker is measured against the pinned baseline, as the
+plan says.

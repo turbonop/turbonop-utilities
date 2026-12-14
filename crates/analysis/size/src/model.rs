@@ -11,7 +11,7 @@ use turbonop_hash::Map as HashMap;
 
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_image::{Image, Kind, SectionFlags};
+use turbonop_image::{AnyImage, FileType, ImageView, SectionFlags};
 
 use crate::pe::Unsupported;
 use crate::range::Range;
@@ -22,21 +22,21 @@ use crate::{Compiland, Library, Model, NO_GROUP, Piece, Section, Size};
 /// DWARF, as MinGW builds one, and a COFF object's, its CodeView read as
 /// a PDB, too) from its sections and its debug information's
 /// contributions.
-pub fn model(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
-    if image.pe().is_some() && image.kind() != Kind::Object && debug.pdb().is_some() {
+pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
+    if image.pe().is_some() && image.kind() != FileType::Object && debug.pdb().is_some() {
         return crate::pe::model(image, debug);
     }
     build(image, debug)
 }
 
 /// Checks that `image` and `debug` can be analyzed together.
-pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
+pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
     if let Some(pe) = image.pe() {
-        if debug.pdb().is_some() && image.kind() != Kind::Object {
+        if debug.pdb().is_some() && image.kind() != FileType::Object {
             return crate::pe::check(image, debug);
         }
         if pe
-            .data_directory(turbonop_pe::consts::directory::COM_DESCRIPTOR)
+            .data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
             .is_some()
         {
             return Err(Unsupported::Managed);
@@ -53,25 +53,23 @@ pub fn check(image: &Image<'_>, debug: &DebugInfo<'_>) -> std::result::Result<()
 /// The sections' names: a Mach-O section's with its segment's
 /// (`__TEXT,__text`, as bloaty and Apple's tools name them), others' as
 /// they are; duplicates numbered.
-fn section_names(image: &Image<'_>) -> Vec<String> {
-    let mut names: Vec<String> = match image.macho() {
-        Some(m) => m
-            .sections()
-            .iter()
-            .map(|s| {
+fn section_names(image: &AnyImage<'_>) -> Vec<String> {
+    let macho = image.format() == turbonop_image::Format::MachO;
+    let mut names: Vec<String> = image
+        .sections()
+        .iter()
+        .map(|s| {
+            if macho {
                 format!(
                     "{},{}",
-                    String::from_utf8_lossy(s.segname),
-                    String::from_utf8_lossy(s.sectname)
+                    String::from_utf8_lossy(s.segment),
+                    String::from_utf8_lossy(s.name)
                 )
-            })
-            .collect(),
-        None => image
-            .sections()
-            .iter()
-            .map(|s| String::from_utf8_lossy(s.name).into_owned())
-            .collect(),
-    };
+            } else {
+                String::from_utf8_lossy(s.name).into_owned()
+            }
+        })
+        .collect();
     let mut seen: HashMap<String, u32> = HashMap::default();
     for n in &mut names {
         let count = seen.entry(n.clone()).or_insert(0);
@@ -127,9 +125,9 @@ fn wasm_bss(sections: &[Section], debug: &DebugInfo<'_>) -> Result<Option<Sectio
 }
 
 /// Builds the model of a non-PE image from its sections and `debug`.
-pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
+pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     let names = section_names(image);
-    let linked = image.kind() != Kind::Object;
+    let linked = image.kind() != FileType::Object;
     // (An object's sections at 0 aren't laid out, but a WebAssembly
     // object's code is at its offsets, from 0, as a module's is.)
     let wasm = image.wasm().is_some();
@@ -140,11 +138,11 @@ pub fn build(image: &Image<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
         .filter(|(s, _)| {
             s.vm_size > 0
                 && !s.flags.contains(SectionFlags::NOT_LOADED)
-                && (linked || s.addr != 0 || (wasm && s.flags.contains(SectionFlags::CODE)))
+                && (linked || s.address != 0 || (wasm && s.flags.contains(SectionFlags::CODE)))
         })
         .map(|(s, name)| Section {
             name,
-            addr: s.addr,
+            addr: s.address,
             size: Size::new(s.file_size.min(s.vm_size), s.vm_size),
             vm_padding: 0,
             characteristics: s.raw_flags,
@@ -232,7 +230,7 @@ mod tests {
     #[test]
     fn elf_sections_and_compile_units() {
         let data = testdata("elf/dwarf5-x86_64-linux-gnu");
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let debug = DebugInfo::parse(&data).unwrap();
         check(&image, &debug).unwrap();
         let m = model(&image, &debug).unwrap();
@@ -274,7 +272,7 @@ mod tests {
     #[test]
     fn macho_sections_are_named_by_segment() {
         let data = testdata("macho/program-arm64");
-        let image = Image::parse(&data).unwrap();
+        let image = AnyImage::parse(&data).unwrap();
         let dsym = testdata("macho/program-arm64.dwarf");
         let debug = DebugInfo::parse(&dsym).unwrap();
         check(&image, &debug).unwrap();

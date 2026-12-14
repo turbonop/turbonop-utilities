@@ -174,7 +174,16 @@ def main():
     dom = render(page(init, samples, script), os.path.join(shots, "filter.png") if shots else None)
     rows = rows_of(dom)
     check(any(n == name for _, _, n in rows), f"the filter shows {name}")
-    check(all("nomatch" in c for c, _, n in rows if n != name), "ancestors dimmed")
+    # (Each row dimmed unless it matches, by model.js's matchesFilter: not
+    # only this process can, as another's command line may hold its PID.)
+    procs = {p["id"]: p for s in samples for p in s["added"]}
+    text = str(me)
+
+    def matches(p):
+        return str(p.get("pid")) == text or any(text in (p.get(k) or "").lower() for k in ("name", "user", "path", "commandLine"))
+
+    dimmed_right = all(("nomatch" in c) != matches(procs[i]) for c, i, _ in rows if i in procs)
+    check(dimmed_right, "the rows that don't match dimmed (this one's ancestors)")
 
     # Selected (a click): the details, with its command line; then Delete
     # posts a kill of it.

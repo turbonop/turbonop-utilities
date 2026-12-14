@@ -3,8 +3,10 @@
 
 use std::io::{self, Write};
 
-use turbonop_pe::consts::{debug_type, machine};
-use turbonop_pe::{CodeView, PeFile};
+use turbonop_coff::Machine;
+use turbonop_pe_image::CodeView;
+use turbonop_pe_image::ImageFile;
+use turbonop_pe_image::debug_type;
 
 /// dumpbin's short name for each debug entry type.
 fn type_name(kind: u32) -> Option<&'static str> {
@@ -58,7 +60,7 @@ fn pogo_kind(signature: u32) -> Option<&'static str> {
     })
 }
 
-pub fn directories(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+pub fn directories(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
     let entries: Vec<_> = file.debug_entries().collect();
     if entries.is_empty() {
         return Ok(());
@@ -98,6 +100,7 @@ pub fn directories(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
                     "    Format: NB10, {signature:X}, {age}, {}",
                     String::from_utf8_lossy(path)
                 )?,
+                CodeView::Elf { .. } => write!(out, "    Format: LEpB")?,
                 CodeView::Other { signature } => {
                     write!(out, "    Format: {}", String::from_utf8_lossy(&signature))?;
                 }
@@ -142,9 +145,9 @@ pub fn directories(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
     Ok(())
 }
 
-fn ex_dll_characteristics(out: &mut dyn Write, file: &PeFile<'_>, flags: u32) -> io::Result<()> {
+fn ex_dll_characteristics(out: &mut dyn Write, file: &ImageFile<'_>, flags: u32) -> io::Result<()> {
     let forward_cfi = match file.machine() {
-        machine::ARM64 | machine::ARM64EC | machine::ARM64X => "Branch Target Indentification",
+        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => "Branch Target Indentification",
         _ => "Indirect Branch Tracking",
     };
     let names: [(u32, &str); 8] = [
@@ -170,7 +173,7 @@ fn ex_dll_characteristics(out: &mut dyn Write, file: &PeFile<'_>, flags: u32) ->
 /// doesn't decode them): each group the linker laid out, by name, with its
 /// address, size, and section. link.exe writes the entry for every image
 /// it links (not only PGO's), so it says how link.exe laid out the image.
-pub fn coff_groups(out: &mut dyn Write, file: &PeFile<'_>) -> io::Result<()> {
+pub fn coff_groups(out: &mut dyn Write, file: &ImageFile<'_>) -> io::Result<()> {
     for entry in file.debug_entries() {
         let Some(pogo) = entry.pogo() else { continue };
         let groups: Vec<_> = pogo.groups().collect();

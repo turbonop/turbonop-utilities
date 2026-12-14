@@ -65,16 +65,20 @@ pub fn parse_res(data: &'static [u8]) -> Result<Vec<Resource>, String> {
         }
         Ok(Id::Name(s))
     };
-    while at + 8 <= data.len() {
+    while at < data.len() {
         let size = u32_at(at)? as usize;
-        let header = u32_at(at + 4)? as usize;
+        // (The header's size: nothing but 0 matters, as cvtres reads it.
+        // The data is after what the header holds, whatever it says.)
+        if u32_at(at + 4)? == 0 {
+            return Err("a resource without a header".to_owned());
+        }
         let mut o = at + 8;
         let ty = id_at(&mut o)?;
         let name = id_at(&mut o)?;
         o = (o + 3) & !3;
         // DataVersion, MemoryFlags, LanguageId, Version, Characteristics.
         let language = u16_at(o + 6)?;
-        let start = at + header;
+        let start = o + 16;
         let body = data
             .get(start..start + size)
             .ok_or("a resource's data past the end")?;
@@ -111,38 +115,37 @@ pub struct Rsrc {
     pub res_beside_manifest: u32,
 }
 
-/// The order of entries in a directory: names (by their upper-case
-/// code units, as the loader compares them) before numbers (ascending).
-fn key(id: &Id) -> (u8, Vec<u16>, u16) {
-    match id {
-        Id::Name(s) => (
-            0,
-            s.iter()
-                .map(|&c| {
-                    if (u16::from(b'a')..=u16::from(b'z')).contains(&c) {
-                        c - 32
-                    } else {
-                        c
-                    }
-                })
-                .collect(),
-            0,
-        ),
-        Id::Number(n) => (1, Vec::new(), *n),
-    }
-}
-
-/// Plans `.rsrc` for `resources` (an error for two of one type, name, and
-/// language, which `link.exe` refuses: CVT1100).
+/// Plans `.rsrc` for `resources`, in each directory by [`Id`]'s order
+/// (names by their code units as they are, two that differ in case apart,
+/// as link.exe has them). An error for two of one type, name, and language,
+/// which `link.exe` refuses (CVT1100), and for what a section can't hold.
 pub fn plan(mut resources: Vec<Resource>) -> Result<Rsrc, String> {
+    /// The most entries of a kind in a directory, and the longest name.
+    const MOST: usize = 0xFFFF;
+    let long = |id: &Id| matches!(id, Id::Name(s) if s.len() > MOST);
+    if resources.iter().any(|r| long(&r.ty) || long(&r.name)) {
+        return Err(format!("a resource's name is over {MOST} characters long"));
+    }
+    // (The directory's share, at most: three tables and entries, two names.)
+    let total: u64 = resources
+        .iter()
+        .map(|r| {
+            let name = |id: &Id| match id {
+                Id::Name(s) => 2 + 2 * s.len() as u64,
+                Id::Number(_) => 0,
+            };
+            3 * (16 + 8) + 16 + name(&r.ty) + name(&r.name) + r.data.len() as u64 + 16
+        })
+        .sum();
+    if total > u64::from(u32::MAX) {
+        return Err("the resources are over 4 GB together".to_owned());
+    }
     let mut at = 0u32;
     for r in &mut resources {
         r.converted = at;
         at = (at + crate::n32(r.data.len()) + 7) & !7;
     }
-    resources.sort_by(|a, b| {
-        (key(&a.ty), key(&a.name), a.language).cmp(&(key(&b.ty), key(&b.name), b.language))
-    });
+    resources.sort_by(|a, b| (&a.ty, &a.name, a.language).cmp(&(&b.ty, &b.name, b.language)));
     for w in resources.windows(2) {
         if w[0].ty == w[1].ty && w[0].name == w[1].name && w[0].language == w[1].language {
             return Err(format!(
@@ -152,6 +155,17 @@ pub fn plan(mut resources: Vec<Resource>) -> Result<Rsrc, String> {
         }
     }
     let t = Tree::of(&resources);
+    let full = |ids: &mut dyn Iterator<Item = &Id>| {
+        let (names, numbers): (Vec<&Id>, Vec<&Id>) = ids.partition(|i| matches!(i, Id::Name(_)));
+        names.len().max(numbers.len()) > MOST
+    };
+    if full(&mut t.types.iter().map(|x| &x.0))
+        || t.types
+            .iter()
+            .any(|(_, names)| full(&mut names.iter().map(|x| &x.0)))
+    {
+        return Err(format!("a resource directory has over {MOST} entries"));
+    }
     let size = t.data_end(&resources);
     let directory_size = t.data_start();
     Ok(Rsrc {
@@ -380,6 +394,82 @@ mod tests {
         Id::Name(s.encode_utf16().collect())
     }
 
+    /// A file cut short, or an entry that says it has no header, is an
+    /// error (and ends: each entry moves on); the header's size otherwise
+    /// means nothing, as cvtres 14.52 reads it.
+    /// Names that differ in case are apart, each with all its languages, by
+    /// their code units as they are: as link.exe 14.52 has them.
+    #[test]
+    fn names_are_in_the_order_of_their_code_units() {
+        let resource = |n: &str, language: u16| Resource {
+            ty: Id::Number(10),
+            name: name(n),
+            language,
+            data: b"data",
+            source: 0,
+            converted: 0,
+        };
+        let plan = plan(vec![
+            resource("a", 1031),
+            resource("a", 1036),
+            resource("A", 1033),
+            resource("b", 1033),
+            resource("Z", 1033),
+        ])
+        .unwrap();
+        let names: Vec<_> = Tree::of(&plan.resources).types[0]
+            .1
+            .iter()
+            .map(|(n, languages)| (n.clone(), languages.len()))
+            .collect();
+        let expected = [("A", 1), ("Z", 1), ("a", 2), ("b", 1)];
+        assert_eq!(names, expected.map(|(n, count)| (name(n), count)));
+    }
+
+    #[test]
+    fn a_name_too_long_is_refused() {
+        let long = Resource {
+            ty: Id::Number(10),
+            name: Id::Name(vec![0x61; 0x1_0000]),
+            language: 0,
+            data: b"",
+            source: 0,
+            converted: 0,
+        };
+        assert!(plan(vec![long]).is_err());
+    }
+
+    #[test]
+    fn damaged_res_files_are_refused() {
+        let parse = |data: &[u8]| parse_res(Box::leak(data.to_vec().into_boxed_slice()));
+        let mut good = Vec::new();
+        entry(&mut good, &Id::Number(0), &Id::Number(0), 0, b"");
+        let first = good.len();
+        entry(&mut good, &Id::Number(10), &Id::Number(1), 0x409, b"abcd");
+        let resources = parse(&good).unwrap();
+        assert_eq!(resources.len(), 1);
+        // Cut anywhere but between the two.
+        for n in (1..good.len()).filter(|&n| n != first) {
+            assert!(parse(&good[..n]).is_err(), "its first {n} bytes");
+        }
+        // No header: zeros after it, few or many.
+        for zeros in [8, 12, 64] {
+            let data = [&good[..], &vec![0; zeros]].concat();
+            assert!(parse(&data).is_err(), "{zeros} zeros after it");
+        }
+        let with = |at: usize, v: u32| {
+            let mut data = good.clone();
+            data[first + at..first + at + 4].copy_from_slice(&v.to_le_bytes());
+            parse(&data)
+        };
+        for header in [8, 28, 36, u32::MAX] {
+            assert_eq!(with(4, header).unwrap(), resources, "header {header}");
+        }
+        for size in [5, 400, 0xFFFF_FFF0, u32::MAX] {
+            assert!(with(0, size).is_err(), "size {size:#x}");
+        }
+    }
+
     #[test]
     fn res_files_to_a_tree() {
         let mut res = Vec::new();
@@ -424,6 +514,5 @@ mod tests {
         let mut twice = parsed.clone();
         twice.push(parsed[0].clone());
         assert!(plan(twice).is_err());
-        assert!(parse_res(b"\x10\0\0\0").is_ok());
     }
 }

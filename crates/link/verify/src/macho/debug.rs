@@ -14,7 +14,7 @@ use turbonop_dwarf::consts::{DW_AT_HIGH_PC, DW_AT_LOW_PC, DW_AT_STMT_LIST};
 use turbonop_dwarf::{Abbrevs, Sections, Unit, Value};
 use turbonop_macho_object::{Object, Section};
 
-use super::{atom_keys, split};
+use super::library::{atom_keys, split};
 use crate::report::{Report, show};
 
 /// What an object's addresses name: atoms by key, and sections' ends.

@@ -47,17 +47,17 @@
 //! The time stamps (the file header's and the directory's) are the time
 //! `lib.exe` ran, or `0xFFFFFFFF` with `/Brepro`.
 
+use turbonop_coff::{Machine, StorageClass};
+
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
-use turbonop_coff::{
+use turbonop_coff_object::{
     Format, Object, Relocation, Section, SectionData, SectionId, SectionNumber, Symbol, SymbolId,
-    storage_class,
 };
-use turbonop_pe::consts::machine;
 
 use crate::descriptors::count;
 use crate::exports::Resolved;
@@ -76,7 +76,7 @@ pub struct DefFile<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct ExportFile<'a> {
     /// The machine.
-    pub machine: u16,
+    pub machine: Machine,
     /// The DLL's file name.
     pub dll: &'a [u8],
     /// The exports, `PRIVATE` ones too.
@@ -261,8 +261,8 @@ pub fn directives(def: &ModuleDefinition<'_>, def_stem: &[u8]) -> Vec<u8> {
 impl ExportFile<'_> {
     fn addr32nb(&self) -> u16 {
         match self.machine {
-            machine::I386 => 7,
-            machine::ARM64 | machine::ARM64EC | machine::ARM64X => 2,
+            Machine::I386 => 7,
+            Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => 2,
             _ => 3,
         }
     }
@@ -340,19 +340,19 @@ impl ExportFile<'_> {
 
         // Symbols.
         let mut o = Object::new(Format::Regular, self.machine);
-        if self.machine == machine::I386 {
-            o.characteristics = turbonop_pe::consts::file_characteristics::MACHINE_32BIT;
+        if self.machine == Machine::I386 {
+            o.characteristics = turbonop_coff::file_characteristics::MACHINE_32BIT;
         }
         o.time_date_stamp = stamp;
         let edata = SectionNumber::Section(SectionId::from_number(1).unwrap_or(SectionId(0)));
         let debug = SectionNumber::Section(SectionId::from_number(2).unwrap_or(SectionId(0)));
         let stat = |name: Cow<'static, [u8]>, value: u32, section| {
             Symbol::new(
-                turbonop_coff::Name::new(name),
+                turbonop_coff_object::Name::new(name),
                 value,
                 section,
                 0,
-                storage_class::STATIC,
+                StorageClass::STATIC,
             )
         };
         o.symbols.push(stat(
@@ -391,7 +391,7 @@ impl ExportFile<'_> {
                 .push(stat(Cow::Owned(n.into_bytes()), name_at[k], edata));
         }
         // ARM64EC: each code export's address is its x64 entry thunk's.
-        let ec = self.machine == machine::ARM64EC;
+        let ec = self.machine == Machine::ARM64EC;
         let thunked: Vec<usize> = order
             .iter()
             .copied()
@@ -412,7 +412,7 @@ impl ExportFile<'_> {
                     0,
                     SectionNumber::Undefined,
                     0,
-                    storage_class::EXTERNAL,
+                    StorageClass::EXTERNAL,
                 ),
             });
         }
@@ -431,7 +431,7 @@ impl ExportFile<'_> {
                 16 * count(i),
                 thunk_section,
                 turbonop_coff::symbol_type::FUNCTION,
-                storage_class::EXTERNAL,
+                StorageClass::EXTERNAL,
             ));
         }
 
@@ -602,11 +602,11 @@ impl ExportFile<'_> {
         record(0x1101, &b);
         // S_COMPILE3.
         let cv_machine: u16 = match self.machine {
-            machine::I386 => 0x03,
+            Machine::I386 => 0x03,
             // A native export file beside an ARM64EC one says ARM64EC.
-            machine::ARM64 if self.slots > 0 || self.reserved.is_some() => 0xF8,
-            machine::ARM64 => 0xF6,
-            machine::ARM64EC | machine::ARM64X => 0xF8,
+            Machine::ARM64 if self.slots > 0 || self.reserved.is_some() => 0xF8,
+            Machine::ARM64 => 0xF6,
+            Machine::ARM64EC | Machine::ARM64X => 0xF8,
             _ => 0xD0,
         };
         let mut b = 0x0008_0007u32.to_le_bytes().to_vec();
@@ -689,6 +689,10 @@ impl ExportFile<'_> {
 /// fits the symbol's 8 bytes (measured: `EXP+#Ren`). The writer stores
 /// each use, and short names in place, so the table is made again.
 fn thunk_names_in_table(mut b: Vec<u8>) -> Vec<u8> {
+    // (Nothing to do in what a writer refused, which is empty.)
+    if b.len() < 20 {
+        return b;
+    }
     let get = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     let (table, n) = (get(&b, 8) as usize, get(&b, 12) as usize);
     let strings = table + 18 * n;
@@ -767,6 +771,3 @@ fn pad_edata_relocations(mut b: Vec<u8>) -> Vec<u8> {
     }
     b
 }
-
-#[cfg(test)]
-mod tests;

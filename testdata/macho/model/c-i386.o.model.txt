@@ -1,0 +1,65 @@
+header magic=0xfeedface endian=Little cpu=X86 (0x7) subtype=0x3 type=Relocatable flags=0x2000 reserved=0
+segment "" vmaddr=0x0 maxprot=0x7 initprot=0x7 flags=0x0
+  section "__TEXT","__text" addr=0x0 align=4 type=Regular flags=0x80000400 reserved=0,0,0 bytes 270 crc32=5501bae7
+    relocation address=0xfd scattered value=0x118 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xeb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0xf5 scattered value=0x110 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xeb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0xa9 scattered value=0x15d pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x9e scattered value=0x120 pcrel=0 length=2 type=GENERIC_RELOC_SECTDIFF (2)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x98 scattered value=0x159 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x8d symbol=8 pcrel=1 length=2 type=GENERIC_RELOC_VANILLA (0)
+    relocation address=0x86 scattered value=0x128 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x80 scattered value=0x12f pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x7a scattered value=0x148 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x6f scattered value=0x128 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x66 scattered value=0x128 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x5c scattered value=0x13e pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x56 scattered value=0x153 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x49 scattered value=0x135 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x43 scattered value=0x14d pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x3b scattered value=0x1dc pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x32 scattered value=0x1dc pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x2a scattered value=0x12c pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+    relocation address=0x24 scattered value=0x142 pcrel=0 length=2 type=GENERIC_RELOC_LOCAL_SECTDIFF (4)
+    relocation address=0x0 scattered value=0xb pcrel=0 length=2 type=GENERIC_RELOC_PAIR (1)
+  section "__TEXT","__literal8" addr=0x110 align=3 type=8ByteLiterals flags=0x4 reserved=0,0,0 bytes 16 crc32=1db5a445
+  section "__DATA","__custom" addr=0x120 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 4 crc32=99f8b879
+  section "__DATA","__data" addr=0x124 align=2 type=Regular flags=0x0 reserved=0,0,0 bytes 8 crc32=77977087
+    relocation address=0x0 symbol=8 pcrel=0 length=2 type=GENERIC_RELOC_VANILLA (0)
+  section "__TEXT","__cstring" addr=0x12c align=0 type=CStringLiterals flags=0x2 reserved=0,0,0 bytes 45 crc32=d2956676
+  section "__DATA","__bss" addr=0x1dc align=2 type=ZeroFill flags=0x1 reserved=0,0,0 zerofill 4
+  section "__IMPORT","__pointers" addr=0x159 align=0 type=NonLazySymbolPointers flags=0x6 reserved=0,0,0 bytes 8 crc32=6522df69
+  section "__LD","__compact_unwind" addr=0x164 align=2 type=Regular flags=0x2000000 reserved=0,0,0 bytes 40 crc32=947503cb
+    relocation address=0x14 section=1 pcrel=0 length=2 type=GENERIC_RELOC_VANILLA (0)
+    relocation address=0x0 section=1 pcrel=0 length=2 type=GENERIC_RELOC_VANILLA (0)
+  section "__TEXT","__eh_frame" addr=0x18c align=2 type=Coalesced flags=0x6800000b reserved=0,0,0 bytes 80 crc32=64346501
+command 0x24 bytes 8 crc32=a56e9dcf
+command 0x29 bytes 8 crc32=9ad831a2
+symtab
+dysymtab locals=0+2 external=2+4 undefined=6+3
+symbol 0 "_big_zero.0" name@75 type=0x0e sect=6 desc=0x0000 value=0x1dc
+symbol 1 "_counter" name@15 type=0x0e sect=4 desc=0x0000 value=0x128
+symbol 2 "_callback" name@50 type=0x0f sect=4 desc=0x0000 value=0x124
+symbol 3 "_custom" name@36 type=0x0f sect=3 desc=0x0000 value=0x120
+symbol 4 "_pick" name@44 type=0x0f sect=1 desc=0x0000 value=0x0
+symbol 5 "_scale" name@68 type=0x0f sect=1 desc=0x0000 value=0xe0
+symbol 6 "_common_array" name@1 type=0x01 sect=0 desc=0x0200 value=0x100
+symbol 7 "_common_sym" name@24 type=0x01 sect=0 desc=0x0200 value=0x4
+symbol 8 "_printf" name@60 type=0x01 sect=0 desc=0x0000 value=0x0
+indirect symbols 0x6,0x7

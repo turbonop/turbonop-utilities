@@ -14,15 +14,6 @@ fn testdata(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn leb_len(mut n: u64) -> u64 {
-    let mut k = 1;
-    while n >= 0x80 {
-        n >>= 7;
-        k += 1;
-    }
-    k
-}
-
 #[test]
 fn sections_match_llvm_readobj() {
     let data = std::fs::read(testdata("module.wasm")).unwrap();
@@ -61,7 +52,9 @@ fn sections_match_llvm_readobj() {
             // readobj sizes a custom section's payload after its name (but
             // gives the offset of its contents).
             let size = if s.id == 0 {
-                s.contents_size - s.name.len() as u64 - leb_len(s.name.len() as u64)
+                s.contents_size
+                    - s.name.len() as u64
+                    - turbonop_core::leb128::unsigned_len(s.name.len() as u64) as u64
             } else {
                 s.contents_size
             };

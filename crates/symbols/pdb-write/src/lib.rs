@@ -799,6 +799,20 @@ pub(crate) fn timing() -> bool {
     TIMING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A function that prints the time since its last call, and what it was
+/// (a step of `what`), if [`set_timing`] asked for the times.
+pub(crate) fn laps(what: &'static str) -> impl FnMut(&str) {
+    let timing = timing();
+    let mut last = std::time::Instant::now();
+    move |step: &str| {
+        if timing {
+            let ms = last.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("{what}: {step}: {ms:.1} ms");
+        }
+        last = std::time::Instant::now();
+    }
+}
+
 /// Fixed streams' numbers.
 mod stream {
     pub const INFO: usize = 1;

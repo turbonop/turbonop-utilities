@@ -187,6 +187,7 @@ pub mod leaf {
     pub const LF_IVBCLASS: u16 = 0x1402;
     pub const LF_INDEX: u16 = 0x1404;
     pub const LF_VFUNCTAB: u16 = 0x1409;
+    pub const LF_TYPESERVER: u16 = 0x1501;
     pub const LF_ENUMERATE: u16 = 0x1502;
     pub const LF_ARRAY: u16 = 0x1503;
     pub const LF_CLASS: u16 = 0x1504;

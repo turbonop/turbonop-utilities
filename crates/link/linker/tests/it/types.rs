@@ -1,12 +1,15 @@
 //! The PDB's types, with those of type servers and precompiled headers.
 
+#[cfg(windows)]
 use std::path::Path;
 
 use crate::common::{
     Section, Symbol, archive, code, coff, debug_link, defining, link_outcome, patched_apart,
-    procedures_with_types, response_lines, returned_types, run, run_with_warnings, scratch,
-    typed_procedures, with_directives, write_all,
+    procedures_with_types, returned_types, run, scratch, typed_procedures, with_directives,
+    write_all,
 };
+#[cfg(windows)]
+use crate::common::{response_lines, run_with_warnings};
 
 /// A `/Zi` object's type server, in a repro case: copied, and mapped to
 /// its copy by `/PDBMAP:from=to` (`from` where it was found, a full path

@@ -628,9 +628,10 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
             out.diagnostics.push(w);
         }
     }
-    // `/GUARD:CF` without a load configuration: LNK4266, as link.exe
-    // warns (the image is made, its tables unreachable).
-    if resolved.config.guard_cf {
+    // `/GUARD` without a load configuration: LNK4266, as link.exe
+    // warns (the image is made, its tables unreachable), but of an image
+    // without an entry point.
+    if resolved.config.guard_tables() && resolved.entry.is_some() {
         let name = resolved.config.symbol(b"_load_config_used");
         let defined = resolved
             .names
@@ -1446,6 +1447,8 @@ fn link_reporting_all(mut config: Config, ltcg: Box<dyn resolve::Ltcg>) -> Outco
     // link.exe's, the image's hash never taken). (Found now: it reads the
     // inputs.)
     let unordered = image.unordered_function_table();
+    out.diagnostics
+        .extend(continuation_diagnostics(&resolved, &layout.guard));
     lap("write (and PDB)", &mut out);
     let mut gsi_saving: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     // What ends the link without an image: known before the PDB is put in
@@ -2047,4 +2050,50 @@ fn write_pdb_by_parts(
             Err(e)
         }
     }
+}
+
+/// What `/GUARD:EHCONT` says of the objects not compiled for it: LNK4291 of
+/// each whose table the linker makes out of its unwind information, LNK2047
+/// of each it can't, for which no image is made (LNK1386), or with
+/// `/FORCE:GUARDEHCONT` one whose table lacks them (LNK4088).
+fn continuation_diagnostics(
+    resolved: &resolve::Resolved,
+    tables: &crate::guard::Tables,
+) -> Vec<LinkError> {
+    let of = |f: &u32, mut e: LinkError| {
+        e.source = Some(resolved.files[*f as usize].name.clone());
+        e
+    };
+    let mut out: Vec<LinkError> = tables
+        .eh_perhaps
+        .iter()
+        .map(|f| {
+            let message = "its `__except` blocks weren't compiled with /guard:ehcont, so every code address in their tables is allowed as an exception's continuation";
+            of(f, LinkError::warning(4291, message.to_owned()))
+        })
+        .collect();
+    if tables.eh_unknown.is_empty() {
+        return out;
+    }
+    let forced = resolved.config.force_guard_ehcont;
+    out.extend(tables.eh_unknown.iter().map(|f| {
+        let message = "its exception handling wasn't compiled with /guard:ehcont, and where its exceptions continue can't be told".to_owned();
+        let mut e = LinkError::error(2047, message);
+        e.warning = forced;
+        of(f, e)
+    }));
+    let mut last = if forced {
+        LinkError::warning(
+            4088,
+            "the image is made in spite of the errors, as /FORCE asks; it may not work".to_owned(),
+        )
+    } else {
+        LinkError::error(
+            1386,
+            "no image made, as the objects above need compiling with /guard:ehcont (or /FORCE:GUARDEHCONT here, and their exceptions may end the program)".to_owned(),
+        )
+    };
+    last.source = output_path(&resolved.config).map(|p| p.display().to_string());
+    out.push(last);
+    out
 }

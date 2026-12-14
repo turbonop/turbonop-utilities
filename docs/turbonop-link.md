@@ -292,8 +292,10 @@ lists every COFF group with its address and size) and by experiment:
   external or a static), then the section's alignment; and before
   import thunks, delay-load thunks, and tail merges. None before an
   assembler's code (its symbols have no type), nor before a section
-  whose function isn't at its start. A group starts before its first
-  section's padding (aligned).
+  whose function isn't at its start. A group starts as aligned as its
+  sections; the padding before its first counts from the end of what is
+  before it, so that section is at the group's start or past the padding,
+  aligned only as it asks.
 - **Imports:** built from the import libraries' own pieces (each short
   import's slots, the import descriptors, the null thunks), which sort
   by member name (the DLL's: byte order, upper case first): the IAT, the
@@ -523,6 +525,13 @@ lists every COFF group with its address and size) and by experiment:
   rotated left by their offsets (`e_lfanew` zero), and each entry's ID
   rotated left by its count; then `(checksum >> 5) % 3 + 1` empty
   entries, as many as fit in the headers without enlarging them.
+  `/EMITTOOLVERSIONINFO:NO` leaves the header out: the PE header is right
+  after the stub.
+- **The debug directory's entries**, in order: CodeView and VC feature with
+  `/DEBUG` (the second not with `/NOVCFEATURE` or `/PROFILE`), the COFF
+  groups (POGO; not with `/NOCOFFGRPINFO` or `/EMITPOGOPHASEINFO`),
+  `/Brepro`'s, the extended DLL characteristics. With none, there is no
+  directory.
 - **Delay loading** (`/DELAYLOAD`, x64), as link.exe lays it out (but the DLLs
   a program is always loaded with, `kernel32.dll` and 16 others, which it
   refuses: LNK4194): a
@@ -575,7 +584,7 @@ lists every COFF group with its address and size) and by experiment:
   the same in every import library lib.exe or link.exe makes; an import
   object given on the command line goes by its DLL. A `/DELAYLOAD` name
   no import goes by is LNK4199.
-- **`/GUARD:CF`'s tables**, groups of `.rdata` after `.CRT`'s: `.gfids`
+- **`/GUARD`'s tables**, groups of `.rdata` after `.CRT`'s: `.gfids`
   (the function table: what the kept `.gfids$y` sections name, the entry
   point, `__delayLoadHelper2` with delay loading, and each exported
   function not otherwise there with metadata flag 2, export suppressed),
@@ -596,16 +605,34 @@ lists every COFF group with its address and size) and by experiment:
   function "suppressed" (flag 1), and that marking alone gives the table
   its metadata byte, though no table lists `__C_specific_handler`.
   `/GUARDSYM` takes only the letter `S` (link.exe: LNK1117), and a name
-  nothing defines does nothing. Every function in the
-  table starts on 16 bytes (an import thunk, packed otherwise, too).
-  `__guard_flags` is 0x17500 (instrumented, function table, delay-load
-  IAT protected and in its own section, export suppression information,
-  long-jump table), with 0x400000 for `/GUARD:EHCONT` and 0x02000000 for
-  `/GUARD:MEMCPY` (guarded memcpy; `/GUARD:DELAYLOADSIGNRET` changes
-  nothing link.exe 14.52 writes); `/GUARD:NOLONGJMP`
-  (the last of it and `LONGJMP` counts) writes no long-jump table and
-  clears 0x10000; the delay-load
-  address tables go to a `.didat` section of their own (read-write).
+  nothing defines does nothing. A section with functions in the
+  table is put where they all start on 16 bytes, if one place does that and
+  its own alignment allows it (an import thunk, packed otherwise, too); if
+  not, where its alignment has it.
+  - The kinds are each their own, alone or together: `CF`, `EHCONT` and
+    `LONGJMP` each give the function table, put the delay-load address
+    tables in a `.didat` section of their own (read-write), and mark the
+    image `GUARD_CF`. With `LONGJMP` alone only what the objects list (and
+    the entry point) is in the function table; exported functions are only
+    with `CF`. `CF` gives `LONGJMP` too, until `NOLONGJMP`; `NO` takes back
+    them all.
+  - `__guard_flags`: 0x100 instrumented; 0x3400 for the function table and
+    the delay-load IAT, protected and in its own section; 0x4000 export
+    suppression information (`CF`); 0x10000 the long-jump table; 0x400000
+    the EH continuation table; 0x02000000 guarded memcpy.
+  - `MEMCPY` alone gives no tables: the flag and the mark only, and the
+    objects' `.gfids$y` and the like stay in `.rdata`, unread (even those
+    of functions nothing refers to). On x86 it is LNK1246, as `EHCONT` is.
+    `DELAYLOADSIGNRET` changes nothing link.exe 14.52 writes.
+  - `EHCONT` and an object not compiled for it (`@feat.00` without
+    0x4000), by its unwind information in the image: a function's of its own
+    section (`/Gy`) with `__except` blocks has every address its scope table
+    gives in the object's code listed (LNK4291, once for the object), with
+    `__finally` alone none; C++ tables that give such addresses, and several
+    functions' unwind information in one section (unless their handlers are
+    only `__C_specific_handler` and `__GSHandlerCheck`, without tables), are
+    LNK2047, and there is no image (LNK1386). `/FORCE:GUARDEHCONT` (not
+    `/FORCE`) makes one without those (LNK4088).
 - **x64's rarer relocations.** `SECREL7`: the byte, signed, plus the
   target's offset in its section, which must come to 0..127 (otherwise
   LNK2014, and the link fails, LNK1165).
@@ -668,13 +695,15 @@ lists every COFF group with its address and size) and by experiment:
     from 4096 to 32768 LNK1399; one that is, the PDB's block size (an
     incremental link's last PDB of another written anew).
   - `/ALIGN` not a power of 2: LNK4043, the default; one that is,
-    LNK4108 (without `/DRIVER`), and LNK1164 for the first input section
-    aligned more. The file alignment then defaults to the smaller of
-    0x200 and it.
+    LNK4108 (without `/DRIVER`; with it, LNK4226 for one above a page), and
+    LNK1164 for the first input section aligned more. Below a page, the file
+    is laid out as memory is: the file alignment is the section alignment,
+    and a section's uninitialized data is in the file, if anything else is in
+    the section.
   - `/SECTION`'s letters are `DEKNPRSW` and `!`, either case; another is
-    LNK1137 if the image has the section (LNK4039 if not), as is any
-    `ALIGN=` (after the letters, with LNK4108 first). `S` with no `W` in
-    the result is LNK4223.
+    LNK1137 if the image has the section (LNK4039 if not). `S` with no `W`
+    in the result is LNK4223. `ALIGN=` after them takes a power of 2 from
+    4096 to 65536 (LNK4226 above a page); another is LNK1137.
   - `/VERBOSE` takes `CLR`, `ICF`, `INCR`, `LIB`, `REF`, `SAFESEH`,
     `TELEMETRY`, `UNUSEDDELAYLOAD` and `UNUSEDLIBS` (a list); `/TIME`
     only `:NO`. A `/WHOLEARCHIVE` library not found is LNK1356.
@@ -709,12 +738,12 @@ lists every COFF group with its address and size) and by experiment:
     subsystem's).
   - The default output is `.sys`; with no `/SUBSYSTEM`, LNK1221.
     `/DYNAMICBASE:NO` and `/MANIFEST` are LNK1295 (about the image);
-    `/ALIGN` and `/SECTION`'s `ALIGN=` give no LNK4108. A driver isn't
+    `/ALIGN` gives no LNK4108. A driver isn't
     linked incrementally (LNK4075, as `/RELEASE`).
   - `/NOENTRY` without `/DLL` is LNK1325, driver or not.
 - **The checksum** (CheckSumMappedFile's: 16-bit words summed with their
   carries, then the file's length) is written for `/RELEASE` and for a
-  native image (a driver's), not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:
+  native, EFI or boot application's image, not otherwise (`/DRIVER /SUBSYSTEM:CONSOLE`:
   0). A native image's `.rsrc` is discardable.
 - **A native image without `/DRIVER`** that imports from a DLL of the
   Windows subsystems (KERNEL32, USER32, MSVCRT...) is LNK4237, once for

@@ -73,6 +73,8 @@ fn refused_by_machine(c: &Config) -> Option<LinkError> {
         "/HIGHENTROPYVA"
     } else if machine.is_x86() && c.guard_ehcont {
         "/GUARD:EHCONT"
+    } else if machine.is_x86() && c.guard_memcpy {
+        "/GUARD:MEMCPY"
     } else if machine.is_arm64() && c.cet_compat {
         "/CETCOMPAT"
     } else {
@@ -154,7 +156,7 @@ fn rules_out_small_addresses(c: &Config) -> Option<&'static str> {
         Some("/DLL")
     } else if c.driver.is_some() {
         Some("/DRIVER")
-    } else if c.guard_cf || c.guard_ehcont {
+    } else if c.guarded() {
         Some("/GUARD")
     } else {
         machine.is_arm64().then_some("/ARM64")
@@ -292,6 +294,7 @@ mod tests {
         let code = |machine, line| checked(machine, line).1.first().map(|s| s.0);
         assert_eq!(code(Machine::X86, "/HIGHENTROPYVA:NO"), Some(1246));
         assert_eq!(code(Machine::X86, "/GUARD:EHCONT"), Some(1246));
+        assert_eq!(code(Machine::X86, "/GUARD:CF,MEMCPY"), Some(1246));
         assert_eq!(code(Machine::Arm64, "/CETCOMPAT"), Some(1246));
         assert_eq!(code(Machine::Arm64, "/CETCOMPAT:NO"), None);
         assert_eq!(code(Machine::X86, "/CETCOMPAT"), None);

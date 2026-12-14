@@ -2354,7 +2354,7 @@ impl Linker {
                 // configuration (a last round, if a library has it); with
                 // /GL objects, once their code is generated. Only for an
                 // image with a security cookie (`__security_cookie`
-                // defined) or `/GUARD:CF`, as link.exe looks: a DLL of
+                // defined) or `/GUARD`, as link.exe looks: a DLL of
                 // plain C code with /NOENTRY has none, from LIBCMT or not,
                 // on x86 and x64.
                 let cookie = self
@@ -2363,7 +2363,7 @@ impl Linker {
                     .is_some_and(|g| self.globals[g as usize].def != Def::Undefined);
                 if !self.load_config_wanted
                     && self.stand_ins.is_empty()
-                    && (cookie || self.config.guard_cf)
+                    && (cookie || self.config.guarded())
                 {
                     self.load_config_wanted = true;
                     let g = self.intern_symbol(b"_load_config_used");
@@ -3315,15 +3315,19 @@ pub fn resolve_with(
         if let Some(g) = l.names.get(&l.config.symbol(name)[..])
             && l.globals[g as usize].def == Def::Undefined
         {
-            // (With /GUARD:CF, the tables the layout builds.)
-            let guard = crate::guard::Symbol::of(name).filter(|_| l.config.guard_cf);
+            // (With /GUARD's kinds, the flags, and the tables the layout
+            // builds.)
+            let guard = crate::guard::Symbol::of(name).filter(|symbol| {
+                l.config.guard_tables()
+                    || (l.config.guarded() && *symbol == crate::guard::Symbol::Flags)
+            });
             l.globals[g as usize].def =
                 Def::Synthetic(guard.map_or(Synthetic::Zero, Synthetic::Guard));
         }
     }
-    // __guard_flags without /GUARD:CF: "instrumented" (0x100) if an
+    // __guard_flags without /GUARD: "instrumented" (0x100) if an
     // object was compiled for it, as link.exe sets it.
-    if !l.config.guard_cf
+    if !l.config.guarded()
         && let Some(g) = l.names.get(&l.config.symbol(b"__guard_flags")[..])
         && l.globals[g as usize].def == Def::Synthetic(Synthetic::Zero)
         && crate::guard::instrumented(&l.config, &l.files)

@@ -203,7 +203,7 @@ pub enum ChunkKind {
     /// A delay-loaded import's `__imp_load_x`: `lea rax, [__imp_x]`, then a
     /// jump to its DLL's tail merge (the import's file).
     DelayThunk(u32),
-    /// One of `/GUARD:CF`'s tables (as `guard::Symbol::Table` numbers them).
+    /// One of `/GUARD`'s tables (as `guard::Symbol::Table` numbers them).
     GuardTable(u8),
 }
 
@@ -312,6 +312,10 @@ pub struct Layout {
     /// width): link.exe never lets one cross a page, but moves the chunk
     /// on by its alignment until none does ([`page_crossers`]).
     pub page_crossers: Map<u32, Vec<(u32, u32)>>,
+    /// The sections moved on from where their alignment puts them, for the
+    /// guard targets in them to be on [`GUARD_TARGET_ALIGN`]: how far past
+    /// it each target is in its section ([`align_guard_targets`]).
+    target_offsets: Map<u32, u32>,
     /// The headers' size (file-aligned).
     pub headers_size: u32,
     /// The optional header's size (240 for PE32+, 224 for PE32).
@@ -409,15 +413,29 @@ pub(crate) fn output_section(name: &[u8], config: &Config) -> Vec<u8> {
     output_name(name, &crate::merge::usual(config))
 }
 
-/// Sections that are never in the image (`/GUARD`'s tables, which the
-/// link reads instead, and the objects' debug information: `.debug`,
-/// `.debug$S`...; DWARF's `.debug_info` and the like are in it).
-fn dropped(name: &[u8]) -> bool {
+/// Whether a section is one of `/GUARD`'s tables, as objects have them.
+fn is_guard_table(name: &[u8]) -> bool {
     matches!(
         name,
-        b".gfids$y" | b".gfids$x" | b".giats$y" | b".gljmp$y" | b".gehcont$y" | b".chks64"
-    ) || name == b".debug"
+        b".gfids$y" | b".gfids$x" | b".giats$y" | b".gljmp$y" | b".gehcont$y"
+    )
+}
+
+/// Whether the objects' `/GUARD` tables are left in the image: with
+/// `/GUARD:MEMCPY` alone, when nothing reads them. (link.exe 14.52's
+/// omission: they tell the program nothing.)
+fn guard_tables_left_in(config: &Config) -> bool {
+    config.guard_memcpy && !config.guard_tables()
+}
+
+/// Sections that are never in the image: `/GUARD`'s tables, which the link
+/// reads instead (unless they are left in), and the objects' debug
+/// information: `.debug`, `.debug$S`...; DWARF's `.debug_info` and the like
+/// are in it.
+fn dropped(config: &Config, name: &[u8]) -> bool {
+    matches!(name, b".chks64" | b".debug")
         || name.starts_with(b".debug$")
+        || (is_guard_table(name) && !guard_tables_left_in(config))
 }
 
 /// What is live: input sections, commons, imports, thunks.
@@ -491,6 +509,7 @@ impl MarkGraph {
                 (e, c, x) = (e2, c2, x2);
             }
         }
+        let guard_left_in = guard_tables_left_in(&r.config);
         turbonop_par::for_each_chunk_mut(&mut pieces, 64, |part| {
             for (f, eligible, first_child, next_sibling, frontier) in part.iter_mut() {
                 let f = *f;
@@ -499,11 +518,22 @@ impl MarkGraph {
                 };
                 let m = object.sections.len();
                 for (s, sec) in object.sections.iter().enumerate() {
-                    if !kept[s] || !sec.is_image(object) || dropped(sec.name(object)) {
+                    if !kept[s] || !sec.is_image(object) || dropped(&r.config, sec.name(object)) {
                         continue;
                     }
                     let i = base[f] + s;
                     eligible[s] = true;
+                    // (Even one of a function nothing refers to; not of
+                    // one another object's copy replaced.)
+                    if guard_left_in
+                        && is_guard_table(sec.name(object))
+                        && let Some(Selection::Associative(parent)) = sec.comdat
+                    {
+                        if kept.get(parent as usize) == Some(&true) {
+                            frontier.push(crate::n32(i));
+                        }
+                        continue;
+                    }
                     match sec.comdat {
                         Some(Selection::Associative(parent)) => {
                             let p = parent as usize;
@@ -840,7 +870,7 @@ pub fn layout(
     // name's groups of other characteristics stay a section of their own.
     let mut first_chars: Map<Vec<u8>, u32> = Map::default();
     let user_merges: Vec<&[u8]> = config.merges.iter().map(|m| m.from.as_bytes()).collect();
-    let guard_cf = config.guard_cf;
+    let guard_tables = config.guard_tables();
     // (The input sections' names' hashes, found in parallel with their
     // fates: `hint` gives the next call's, and `hashed` finds its partial
     // section by it, without hashing the name again.)
@@ -866,9 +896,9 @@ pub fn layout(
             // goes to .data as link.exe puts it, the rest of .didat to
             // .rdata.)
             let out = if name.starts_with(b".didat") && chars & scn::MEM_WRITE != 0 {
-                // (With /GUARD:CF, in a section of its own, which the
+                // (With /GUARD's tables, in a section of its own, which the
                 // loader can protect once the DLLs load.)
-                if guard_cf {
+                if guard_tables {
                     b".didat".to_vec()
                 } else {
                     output_name(b".data", &merges)
@@ -951,7 +981,7 @@ pub fn layout(
                 // 64 bytes when a discarded copy of one of its COMDATs
                 // wants 64, the copy kept 1).
                 if (kept_section(r, f, s) || sec.comdat.is_some()) && sec.is_image(object) {
-                    if dropped(sec.name(object)) {
+                    if dropped(config, sec.name(object)) {
                         fates.push(Fate::EmptyGroup(sec.name(object), sec.characteristics));
                     } else {
                         fates.push(Fate::Discarded(
@@ -1259,13 +1289,13 @@ pub fn layout(
                                     &mut chunks,
                                 );
                             }
-                            // (With /GUARD:CF the address tables are a
+                            // (With /GUARD's the address tables are a
                             // section of their own, .didat, which link.exe
                             // places as the first delay-loaded import
                             // loads, before sections later files bring
                             // (the CRT's .fptable): its group begun here,
                             // empty, the tables added to it later.)
-                            if d == 0 && config.guard_cf {
+                            if d == 0 && config.guard_tables() {
                                 add(
                                     b".didat$5",
                                     data | scn::MEM_WRITE,
@@ -1331,10 +1361,10 @@ pub fn layout(
     // The incremental layout's stubs: one for each global defined in code
     // that's kept, in the globals' order, and room for more (as after each
     // contribution). First in .text (`.text$il` before `.text$mn`), as
-    // link.exe's incremental linking table. (Not with /GUARD:CF yet: its
+    // link.exe's incremental linking table. (Not with /GUARD yet: its
     // tables would list the stubs.)
     let mut stubs: Map<u32, u32> = Map::default();
-    if config.turbonop.incremental && !config.guard_cf {
+    if config.turbonop.incremental && !config.guard_tables() {
         for (g, global) in r.globals.iter().enumerate() {
             if let Def::Section { file, section, .. } = global.def
                 && section_chunks
@@ -1676,8 +1706,8 @@ pub fn layout(
         );
     }
 
-    // /GUARD:CF's tables, in link.exe's groups (merged into .rdata).
-    let guard = if config.guard_cf {
+    // /GUARD's tables, in link.exe's groups (merged into .rdata).
+    let guard = if config.guard_tables() {
         let chunk_of = |f: u32, s: u32| {
             section_chunks
                 .get(f as usize)
@@ -1696,20 +1726,7 @@ pub fn layout(
     } else {
         crate::guard::Tables::default()
     };
-    // A function that is a valid target starts on 16 bytes, as control-flow
-    // guard's targets must: link.exe aligns its section so (an import thunk,
-    // packed otherwise; delayimp.lib's __delayLoadHelper2).
-    for p in &guard.functions {
-        if let crate::guard::Place::Chunk(c, 0) = *p
-            && matches!(
-                chunks[c as usize].kind,
-                ChunkKind::Thunk(_) | ChunkKind::Input(..)
-            )
-        {
-            let a = &mut chunks[c as usize].align;
-            *a = (*a).max(16);
-        }
-    }
+    let target_offsets = align_guard_targets(&guard, &mut chunks);
     for (i, group) in crate::guard::GROUPS.into_iter().enumerate() {
         let n = guard.count(u8::try_from(i).unwrap_or(0));
         let entry = crate::guard::entry_size(&guard);
@@ -2483,6 +2500,7 @@ pub fn layout(
         pointer,
         safe_seh,
         page_crossers,
+        target_offsets,
         sections,
         section_chunks,
         common_chunks,
@@ -3135,6 +3153,50 @@ const IMPORT_NAMES_ROOM: u32 = 1024;
 /// a few variables' worth.
 const TLS_ROOM: u32 = 64;
 
+/// What control-flow guard's targets are aligned to: it checks a call's
+/// target by the 16 bytes it starts.
+const GUARD_TARGET_ALIGN: u32 = 16;
+
+/// Aligns the sections (and import thunks) with guard targets in them, as
+/// link.exe does: for all of one's targets to be on [`GUARD_TARGET_ALIGN`],
+/// if one place does it for all and its own alignment allows that. (A
+/// compiler aligns the functions in a section of several itself.) A target
+/// at its start is a matter of its alignment; for others, how far past
+/// [`GUARD_TARGET_ALIGN`] they are, by chunk.
+fn align_guard_targets(guard: &crate::guard::Tables, chunks: &mut [Chunk]) -> Map<u32, u32> {
+    const NONE: u8 = u8::MAX;
+    const SEVERAL: u8 = NONE - 1;
+    let mut offsets = Map::default();
+    if guard.functions.is_empty() {
+        return offsets;
+    }
+    // (Each chunk's targets' offsets, less what's a whole alignment.)
+    let mut past = vec![NONE; chunks.len()];
+    for p in &guard.functions {
+        if let crate::guard::Place::Chunk(c, offset) = *p {
+            let mine = (offset % GUARD_TARGET_ALIGN) as u8;
+            let all = &mut past[c as usize];
+            *all = match *all {
+                NONE => mine,
+                others if others == mine => mine,
+                _ => SEVERAL,
+            };
+        }
+    }
+    for (c, chunk) in chunks.iter_mut().enumerate() {
+        let past = past[c];
+        if past >= SEVERAL || !matches!(chunk.kind, ChunkKind::Thunk(_) | ChunkKind::Input(..)) {
+            continue;
+        }
+        if past == 0 {
+            chunk.align = chunk.align.max(GUARD_TARGET_ALIGN);
+        } else if chunk.align < GUARD_TARGET_ALIGN && u32::from(past) % chunk.align == 0 {
+            offsets.insert(crate::n32(c), u32::from(past));
+        }
+    }
+    offsets
+}
+
 /// Each input chunk's places that a base relocation patches (an address,
 /// `DIR32`/`ADDR32` or `ADDR64`) and that could cross a page, by its
 /// alignment, wherever it is placed: offsets and widths. (None with
@@ -3567,6 +3629,13 @@ impl Layout {
                     align = chunk.align;
                 }
                 at = align_up(at, align);
+                if let Some(&past) = self.target_offsets.get(&c) {
+                    // (A group starts before that.)
+                    if group_start.contains_key(&c) {
+                        self.group_starts.entry(c).or_insert(rva + at);
+                    }
+                    at = align_up(at + past, GUARD_TARGET_ALIGN) - past;
+                }
                 if let Some(places) = self.page_crossers.get(&c) {
                     at = uncrossed(rva, at, align, places);
                 }

@@ -3091,7 +3091,7 @@ impl<'a> Image<'a> {
         if self.l.safe_seh.as_ref().is_some_and(Vec::is_empty) {
             dll |= 0x0400;
         }
-        if c.guard_cf {
+        if c.guarded() {
             dll |= 0x4000;
         }
         if c.driver.is_some_and(|d| d.wdm) {

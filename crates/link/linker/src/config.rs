@@ -725,10 +725,10 @@ pub struct Config {
     pub guard_cf: bool,
     /// `/GUARD:EHCONT`.
     pub guard_ehcont: bool,
-    /// The long-jump table with `/GUARD:CF` (not with `/GUARD:NOLONGJMP`).
+    /// `/GUARD:LONGJMP`, the long-jump table, which `/GUARD:CF` gives too
+    /// (until `/GUARD:NOLONGJMP`).
     pub guard_longjmp: bool,
-    /// `/GUARD:MEMCPY`: guarded memcpy (with `/GUARD:CF`, `__guard_flags`'
-    /// 0x02000000).
+    /// `/GUARD:MEMCPY`: guarded memcpy (`__guard_flags`' 0x02000000).
     pub guard_memcpy: bool,
     /// `/GUARDSYM:name,S` (a directive: the CRT's `__C_specific_handler`):
     /// functions whose guard metadata says "suppressed" (flag 1).
@@ -905,6 +905,9 @@ pub struct Config {
     pub whole_archive: Vec<Option<String>>,
     /// `/FORCE:MULTIPLE`.
     pub force_multiple: bool,
+    /// `/FORCE:GUARDEHCONT`: an image though `/GUARD:EHCONT`'s table lacks
+    /// what an object should have listed.
+    pub force_guard_ehcont: bool,
     /// `/FORCE:UNRESOLVED`.
     pub force_unresolved: bool,
     /// `/MANIFEST`.
@@ -1009,7 +1012,7 @@ impl Default for Config {
             cet_ip_validation_relaxed: false,
             guard_cf: false,
             guard_ehcont: false,
-            guard_longjmp: true,
+            guard_longjmp: false,
             guard_memcpy: false,
             guard_symbols: Vec::new(),
             allow_bind: true,
@@ -1084,6 +1087,7 @@ impl Default for Config {
             repro: false,
             whole_archive: Vec::new(),
             force_multiple: false,
+            force_guard_ehcont: false,
             force_unresolved: false,
             manifest: Manifest::No,
             manifest_given: false,
@@ -1151,6 +1155,17 @@ impl Config {
     /// default for what Windows loads), and has relocations to be.
     pub fn dynamic_base(&self) -> bool {
         self.dynamic_base.unwrap_or(!self.is_before_windows()) && !self.fixed()
+    }
+
+    /// Whether the image has `/GUARD`'s tables: the functions an indirect
+    /// call may reach, and with them what each of `/GUARD`'s kinds lists.
+    pub fn guard_tables(&self) -> bool {
+        self.guard_cf || self.guard_ehcont || self.guard_longjmp
+    }
+
+    /// Whether the image is marked guarded.
+    pub fn guarded(&self) -> bool {
+        self.guard_tables() || self.guard_memcpy
     }
 
     /// Whether the image's data may be made not executable (`/NXCOMPAT`, the
@@ -1244,8 +1259,8 @@ impl Config {
 
     /// `/SUBSYSTEM`'s version as link.exe 14.52 takes it: for a console,
     /// GUI or native image at least 5.01 on x86, 5.02 on x64, 6.02 on ARM64
-    /// and with `/APPCONTAINER`, for the others a major version of at least
-    /// 1. One below is dropped (the default assumed) and LNK4010's message
+    /// and with `/APPCONTAINER`, for the others at least 1.0.
+    /// One below is dropped (the default assumed) and LNK4010's message
     /// returned: the version as given, but a native image's of major 1 or
     /// more, and any 5.x, as `major.minor` with two digits (`4.00`, `5.01`).
     pub fn settle_subsystem_version(&mut self) -> Option<String> {
@@ -2102,13 +2117,6 @@ pub fn parse(args: &[Arg], diags: &mut Vec<Diagnostic>) -> Config {
             "'/FIXED' has no effect together with '/PROFILE'".to_owned(),
         ));
     }
-    // (`/GUARD:MEMCPY` without `/GUARD:CF`: link.exe's image of instrumented
-    // memcpy alone, no tables; not yet.)
-    if c.guard_memcpy && !c.guard_cf {
-        diags.push(Diagnostic::NotYet(
-            "/GUARD:MEMCPY without /GUARD:CF".to_owned(),
-        ));
-    }
     // (`/DEBUGTYPE:FIXUP` lists the relocations of an image whose code
     // doesn't move: as link.exe's, not incremental.)
     if c.debug_fixup {
@@ -2445,8 +2453,11 @@ pub(crate) fn apply(
         "guard" => {
             for p in need(d).unwrap_or_default().split(',') {
                 match p.to_ascii_lowercase().as_str() {
-                    "cf" => c.guard_cf = true,
-                    "no" => (c.guard_cf, c.guard_ehcont) = (false, false),
+                    "cf" => (c.guard_cf, c.guard_longjmp) = (true, true),
+                    "no" => {
+                        (c.guard_cf, c.guard_ehcont) = (false, false);
+                        (c.guard_longjmp, c.guard_memcpy) = (false, false);
+                    }
                     "ehcont" => c.guard_ehcont = true,
                     "noehcont" => c.guard_ehcont = false,
                     "longjmp" => c.guard_longjmp = true,
@@ -2742,6 +2753,8 @@ pub(crate) fn apply(
             }
             Some("multiple") => c.force_multiple = true,
             Some("unresolved") => c.force_unresolved = true,
+            // (Not a plain /FORCE's: link.exe 14.52's.)
+            Some("guardehcont") => c.force_guard_ehcont = true,
             Some("pgorepro") => d.push(Diagnostic::Ignored(arg.to_string())),
             Some(_) => bad(d),
         },

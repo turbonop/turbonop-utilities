@@ -3444,6 +3444,366 @@ fn guard_cf_takes_the_targets_of_objects_compiled_without_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An object whose section `.facts` holds what the linker gives a load
+/// configuration of `/GUARD`: `__guard_flags`, and the function and EH
+/// continuation tables' addresses and counts ([`guard_facts`]).
+fn asks_for_guard_facts() -> Vec<u8> {
+    let names = [
+        "__guard_flags",
+        "__guard_fids_table",
+        "__guard_fids_count",
+        "__guard_eh_cont_table",
+        "__guard_eh_cont_count",
+    ];
+    let facts = Section {
+        name: ".facts",
+        characteristics: 0x4040_0040,
+        data: vec![0; 8 * names.len()],
+        relocations: (0..n32(names.len())).map(|k| (8 * k, 2 + k, 1)).collect(),
+        comdat: None,
+    };
+    coff(&[facts], &names.map(|name| Symbol(name, 0, 0, 0, 2)))
+}
+
+/// What an image [`asks_for_guard_facts`] is in has: the flags, and the two
+/// tables' entries (of 4 bytes).
+fn guard_facts(image: &[u8]) -> (u64, Vec<u32>, Vec<u32>) {
+    let facts = sections(image).into_iter().find(|s| s.0 == ".facts");
+    let facts = at_rva(image, facts.expect(".facts").2, 40).to_vec();
+    let fact = |i: usize| u64::from_le_bytes(facts[8 * i..8 * i + 8].try_into().unwrap());
+    let table = |at: u64, count: u64| -> Vec<u32> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let at = u32::try_from(at - 0x1_4000_0000).unwrap();
+        let bytes = at_rva(image, at, 4 * usize::try_from(count).unwrap());
+        bytes.chunks(4).map(|e| u32_at(e, 0)).collect()
+    };
+    (fact(0), table(fact(1), fact(2)), table(fact(3), fact(4)))
+}
+
+/// Each of `/GUARD`'s kinds is taken, with another or alone, as link.exe
+/// 14.52 takes it: any marks the image guarded, and `__guard_flags` says
+/// which; all but `MEMCPY` give the function table. `CF` gives `LONGJMP`
+/// too; `NO` takes back them all.
+#[test]
+fn each_kind_of_guard_is_its_own() {
+    let dir = scratch("guard-kinds");
+    let main = coff(
+        &[code(&[0xC3; 16], &[], false)],
+        &[Symbol("main", 0, 1, 0x20, 2)],
+    );
+    std::fs::write(dir.join("main.obj"), main).unwrap();
+    std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+    for (kinds, flags) in [
+        ("CF", 0x0001_7400),
+        ("CF,NOLONGJMP", 0x0000_7400),
+        ("NOLONGJMP,CF", 0x0001_7400),
+        ("LONGJMP", 0x0001_3400),
+        ("LONGJMP,NOLONGJMP", 0),
+        ("EHCONT", 0x0040_3400),
+        ("EHCONT,LONGJMP", 0x0041_3400),
+        ("CF,EHCONT", 0x0041_7400),
+        ("CF,EHCONT,NOEHCONT", 0x0001_7400),
+        ("MEMCPY", 0x0200_0000),
+        ("MEMCPY,EHCONT", 0x0240_3400),
+        ("CF,EHCONT,MEMCPY,NO", 0),
+    ] {
+        let guard = format!("/GUARD:{kinds}");
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            &guard,
+            "main.obj",
+            "facts.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let (found, functions, _) = guard_facts(&image);
+        assert_eq!(found, flags, "{kinds}");
+        let marked = u16_at(&image, optional_header(&image) + 70) & 0x4000 != 0;
+        assert_eq!(marked, flags != 0, "{kinds}");
+        assert_eq!(functions.is_empty(), flags & 0x400 == 0, "{kinds}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `/GUARD:EHCONT` and an object not compiled for it, as link.exe 14.52
+/// takes it: an `__except` block's function in a section of its own has
+/// every address in its scope table allowed (LNK4291); `__finally` needs
+/// none. Where the linker can't tell (several functions' unwind information
+/// in one section, C++ exception handling), it makes no image (LNK2047,
+/// LNK1386), or with `/FORCE:GUARDEHCONT` one without them (LNK4088).
+#[test]
+fn continuations_of_objects_not_compiled_for_them() {
+    /// What the function's unwind information is.
+    struct Case {
+        handler: &'static str,
+        own_section: bool,
+        except: bool,
+        features: u32,
+    }
+    let object = |case: &Case| {
+        // After the unwind codes: the handler, the count of scopes, and one:
+        // its beginning, end, handler (a filter, always 1, or the `__finally`
+        // block), and target (the `__except` block).
+        let mut unwind = vec![0; 0x20];
+        let fields = [(0, 0x19), (12, 1), (16, 4), (20, 0x10)];
+        let last = if case.except {
+            [(24, 1), (28, 0x20)]
+        } else {
+            [(24, 0x28), (28, 0)]
+        };
+        for (at, value) in fields.into_iter().chain(last) {
+            unwind[at] = value;
+        }
+        let (handler, main) = (5, 4);
+        let block = if case.except { 28 } else { 24 };
+        let nb32 = 3;
+        let unwind = Section {
+            name: ".xdata",
+            characteristics: 0x4030_0040,
+            data: unwind,
+            relocations: vec![
+                (8, handler, nb32),
+                (16, main, nb32),
+                (20, main, nb32),
+                (block, main, nb32),
+            ],
+            comdat: case.own_section.then_some((5, 1)),
+        };
+        coff(
+            &[code(&[0xC3; 0x30], &[], case.own_section), unwind],
+            &[
+                Symbol("main", 0, 1, 0x20, 2),
+                Symbol(case.handler, 0, 0, 0x20, 2),
+                Symbol("@feat.00", case.features, -1, 0, 3),
+            ],
+        )
+    };
+    let c = |except| Case {
+        handler: "__C_specific_handler",
+        own_section: true,
+        except,
+        features: 0,
+    };
+    let refused = (&[][..], &[2047, 1386][..]);
+    for (what, case, (warnings, errors), listed) in [
+        (
+            "__except",
+            c(true),
+            (&[4291][..], &[][..]),
+            &[4, 0x10, 0x20][..],
+        ),
+        ("__finally", c(false), (&[], &[]), &[]),
+        (
+            "compiled for it",
+            Case {
+                features: 0x4000,
+                ..c(true)
+            },
+            (&[], &[]),
+            &[],
+        ),
+        (
+            "with the stack's check",
+            Case {
+                handler: "__GSHandlerCheck_SEH",
+                ..c(true)
+            },
+            (&[4291], &[]),
+            &[4, 0x10, 0x20],
+        ),
+        (
+            "in one section",
+            Case {
+                own_section: false,
+                ..c(true)
+            },
+            refused,
+            &[],
+        ),
+        (
+            "__finally in one section",
+            Case {
+                own_section: false,
+                ..c(false)
+            },
+            refused,
+            &[],
+        ),
+        (
+            "C++",
+            Case {
+                handler: "__CxxFrameHandler3",
+                ..c(true)
+            },
+            refused,
+            &[],
+        ),
+    ] {
+        let dir = scratch(&format!(
+            "guard-continuations-{}",
+            what.replace([' ', '+'], "-")
+        ));
+        std::fs::write(dir.join("main.obj"), object(&case)).unwrap();
+        std::fs::write(dir.join("facts.obj"), asks_for_guard_facts()).unwrap();
+        let handler = coff(
+            &[code(&[0xC3; 16], &[], false)],
+            &[Symbol(case.handler, 0, 1, 0x20, 2)],
+        );
+        std::fs::write(dir.join("handler.obj"), handler).unwrap();
+        let link = |more: &[&str]| {
+            let mut words = vec![
+                "/NODEFAULTLIB",
+                "/ENTRY:main",
+                "/SUBSYSTEM:CONSOLE",
+                "/GUARD:EHCONT",
+                "main.obj",
+                "handler.obj",
+                "facts.obj",
+            ];
+            words.extend_from_slice(more);
+            run_with_warnings(&dir, &words)
+        };
+        let (image, said) = link(&[]);
+        // (Nothing here defines a load configuration: LNK4266.)
+        let said: Vec<u32> = said.into_iter().filter(|&code| code != 4266).collect();
+        assert_eq!(said, warnings, "{what}");
+        match image {
+            Ok(image) => {
+                assert!(errors.is_empty(), "{what}");
+                let (_, _, continuations) = guard_facts(&image);
+                let main = u32_at(&image, optional_header(&image) + 16);
+                let listed: Vec<u32> = listed.iter().map(|at| main + at).collect();
+                assert_eq!(continuations, listed, "{what}");
+            }
+            Err(found) => {
+                assert_eq!(found, errors, "{what}");
+                let (image, said) = link(&["/FORCE:GUARDEHCONT"]);
+                let (_, _, continuations) = guard_facts(&image.expect("forced"));
+                assert!(continuations.is_empty(), "{what}");
+                assert!(said.ends_with(&[2047, 4088]), "{what}: {said:?}");
+                // (Not for a plain /FORCE.)
+                assert_eq!(link(&["/FORCE"]).0.unwrap_err(), errors, "{what}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A section with guard targets is put where all of them are on 16 bytes, if
+/// one place does that and its alignment allows it, as link.exe 14.52 puts
+/// it; else it stays where its alignment has it.
+#[test]
+fn guard_targets_are_aligned_in_their_section() {
+    const ON_1: u32 = 0x6010_0020;
+    const ON_4: u32 = 0x6030_0020;
+    const ON_8: u32 = 0x6040_0020;
+    let function = |characteristics, size| Section {
+        name: ".text$mn",
+        characteristics,
+        data: vec![0xC3; size],
+        relocations: Vec::new(),
+        comdat: None,
+    };
+    // `before` is at 0x1000 to 0x1014.
+    for (alignment, entry, another, at) in [
+        (ON_4, 0, None, 0x1020),
+        (ON_4, 4, None, 0x1020),
+        (ON_4, 8, None, 0x1020),
+        (ON_8, 8, None, 0x1020),
+        // (Both 8 past 16 bytes.)
+        (ON_4, 8, Some(0x18), 0x1020),
+        // (One place for each, or none its alignment allows.)
+        (ON_4, 8, Some(0x10), 0x101C),
+        (ON_4, 0, Some(8), 0x1014),
+        (ON_8, 4, None, 0x101C),
+        (ON_4, 1, None, 0x1015),
+        (ON_1, 1, None, 0x1020),
+    ] {
+        let dir = scratch(
+            &format!("guard-alignment-{alignment:X}-{entry}-{another:?}").replace(['(', ')'], ""),
+        );
+        let before = coff(&[function(ON_4, 0x14)], &[Symbol("before", 0, 1, 0x20, 2)]);
+        std::fs::write(dir.join("before.obj"), before).unwrap();
+        // (What takes `another`'s address.)
+        let pointer = Section {
+            name: ".data",
+            characteristics: 0xC040_0040,
+            data: vec![0; 8],
+            relocations: another.map(|_| (0, 5, 1)).into_iter().collect(),
+            comdat: None,
+        };
+        let object = coff(
+            &[function(alignment, 0x20), pointer],
+            &[
+                Symbol("main", entry, 1, 0x20, 2),
+                Symbol("another", another.unwrap_or(0), 1, 0x20, 2),
+            ],
+        );
+        std::fs::write(dir.join("main.obj"), object).unwrap();
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/GUARD:CF",
+            "before.obj",
+            "main.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        let found = u32_at(&image, optional_header(&image) + 16);
+        assert_eq!(found, at, "{alignment:X} {entry:X} {another:X?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// With `/GUARD:MEMCPY` alone, nothing reads the objects' guard tables, and
+/// link.exe 14.52 leaves them in the image: those of functions nothing
+/// refers to, too.
+#[test]
+fn guard_memcpy_alone_leaves_the_objects_tables() {
+    let dir = scratch("guard-memcpy-alone");
+    let table = |of: u16, index: [u8; 4]| Section {
+        name: ".gfids$y",
+        characteristics: 0x4030_0040,
+        data: index.to_vec(),
+        relocations: Vec::new(),
+        comdat: Some((5, of)),
+    };
+    let (used, unused) = ([0xA1, 0xB2, 0xC3, 0x74], [0xA5, 0xB6, 0xC7, 0x78]);
+    let object = coff(
+        &[
+            code(&[0xC3; 16], &[], true),
+            code(&[0xC3; 16], &[], true),
+            table(1, used),
+            table(2, unused),
+        ],
+        &[
+            Symbol("main", 0, 1, 0x20, 2),
+            Symbol("nothing_calls_it", 0, 2, 0x20, 2),
+        ],
+    );
+    std::fs::write(dir.join("main.obj"), object).unwrap();
+    for (guard, left) in [("MEMCPY", true), ("MEMCPY,CF", false), ("NO", false)] {
+        let guard = format!("/GUARD:{guard}");
+        let words = [
+            "/NODEFAULTLIB",
+            "/ENTRY:main",
+            "/SUBSYSTEM:CONSOLE",
+            "/OPT:REF",
+            &guard,
+            "main.obj",
+        ];
+        let image = run(&dir, &words).expect("links");
+        for index in [used, unused] {
+            let there = image.windows(4).any(|w| w == index);
+            assert_eq!(there, left, "{guard} {index:X?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The Rich header lists the command line's objects' tools as link.exe
 /// walks them, from the last object to the first, each tool new to it put
 /// at the front (so a tool used first and last is listed after one used

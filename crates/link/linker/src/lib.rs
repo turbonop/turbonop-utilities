@@ -15,6 +15,7 @@ mod base_address;
 pub mod c2;
 pub mod config;
 pub mod directives;
+mod eh_continuation;
 pub mod exp;
 pub mod exports;
 pub mod fixed_tie_sort;

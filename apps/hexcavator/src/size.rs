@@ -1780,7 +1780,8 @@ fn found_debug(path: &Path, data: &[u8], slice: turbonop_macho::SliceChoice) -> 
     (found != path).then_some(map)
 }
 
-/// Whether `data` is a COFF object, an import object, or an archive.
+/// Whether `data` is a COFF object (a `/GL` one included), an import
+/// object, or an archive.
 pub(crate) fn is_object_input(data: &[u8]) -> bool {
     // (A COFF object's header has no magic: an ELF, Mach-O, or WebAssembly
     // file's start can read as one, and isn't.)
@@ -1789,6 +1790,7 @@ pub(crate) fn is_object_input(data: &[u8]) -> bool {
         || turbonop_size::wasm::is_wasm_input(data);
     turbonop_archive::Archive::is_archive(data)
         || turbonop_coff_object::import_object::ImportObject::is_import_object(data)
+        || turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data)
         || (!other
             && !data.starts_with(b"MZ")
             && turbonop_coff_object::ObjectFile::parse(data).is_ok())

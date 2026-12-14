@@ -44,7 +44,7 @@
 //!   by hand, `every_framework_assembly_matches_the_oracle`, ignored).
 //!   (private: 4,420 managed files of the .NET SDK, the shared framework,
 //!   and .NET Framework 4, dumped the same before and after the CIL split;
-//!   see TODO.md's step 8.)
+//!   see #141.)
 //! - What the oracle checks only as bytes (resources, marshalling
 //!   descriptors, permission sets) and the image-level readers:
 //!   `tests/image.rs` (CI), against what the fixtures' sources say.

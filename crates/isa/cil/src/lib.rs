@@ -51,8 +51,7 @@
 //!   `tests/oracle.rs` (CI) dumps testdata/clr's fixtures, every method's
 //!   IL as this crate writes it, line for line against ClrDump's committed
 //!   output (private: the IL of 4,420 managed files dumped the same before
-//!   and after this crate was split from turbonop-clr; see TODO.md's step
-//!   8).
+//!   and after this crate was split from turbonop-clr; see #141).
 //! - The unit tests (CI): operands, damage, IL text, flow and `switch`
 //!   tables, and the table's consistency.
 //! - Round trips (`tests/it/encode.rs`, CI): every opcode with

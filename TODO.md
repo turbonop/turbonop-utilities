@@ -28,102 +28,44 @@ leave this list when they ship.
     /GUARD:RETPOLINE (a dynamic value relocation table in .reloc, of the
     objects' indirect control transfers; LNK4287 for an object without
     /guard:retpoline metadata) and /GUARD:XFG (the function hashes);
-    ODR checking, done well (link.exe's /ODR is noisy: a design first).
-    Done: /WX; /DEBUGTYPE:PDATA and FIXUP; /ILK; /ERRORREPORT (accepted,
-    never sends); the CET options; /BASE:@file,key and /BASE's size
-    (LNK4013, LNK4198, LNK4281, LNK1224); a link of no objects (LNK4001,
-    LNK4068); /GUARD:MEMCPY and DELAYLOADSIGNRET; /EMITVOLATILEMETADATA, /EXPORTPADMIN, /FASTFAIL (no change
-    found), /PDBINJECT:MAPFILE (the map, zstd, as /CompressedMapFile);
-    /LINKREPRO and its family, /PDBMAP, LINK_REPRO
-    (docs/turbonop-link.md; left: env.setting in the ANSI code page,
-    /PDBSTRIPPED's GUID name, a case of a command line rejected before
-    linking). Also: warnings link.exe gives that we don't (to find; LNK4075 is done).
+    ODR checking, done well (link.exe's /ODR is noisy): the design,
+    docs/turbonop-link-odr.md, awaits review. Of /LINKREPRO:
+    env.setting in the ANSI code page, /PDBSTRIPPED's GUID name, a case
+    of a command line rejected before linking. And the warnings link.exe
+    gives that we don't (to find).
   - Incremental speed on a large program (the user's: 12,349 modules, 869
-    libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there.
-    Done (2026-12-08): the references appended (TNREF014), the GSI's
-    publics kept in place, regions read whole touched on every core, the
-    full link's symbol table and references written while its PDB is
-    made; the state's overlay (places added and removed, kept bits
-    changed) written apart, the state whole only past an eighth. Left:
-    the user's "hashes and
-    globals kept" (9.8 s, now split by /TIME+). Done too: the inputs
-    given back before the worker says it's done (lib.exe rewriting one
-    failed, LNK1104, and deleted it).
+    libraries, 3.57M sections, a 4 GB PDB): a patch took ~18 s there
+    (before 2026-12-08's changes). Left: the user's "hashes and
+    globals kept" (9.8 s, now split by /TIME+).
     Repro: X:\scale\gen.py and scale.cmd on the ThreadRipper.
   - CI's `web` job (editors/web/test/run.py, the runtime page) fails
     intermittently: `hexcavator serve` in WebAssembly ends with no exit code
     and nothing on stderr before info, size and xref answer (3 of 4 runs on
     PRs #205 and #218, which don't touch it; main passed). Likely a race in
     the wasm runtime's threads or its memory: find and fix.
-  - the patch relink, coverage (2026-12-07, after #268): about 91% of
-    fuzzed steps patch (256 sequences × 30 steps, 0 failed; 93% in 100-step
-    sequences). Left, per 7,936 steps: a library member's name referred to
-    anew or no longer ~115, a DLL's first import ~100, a new import's
-    reference ~70, an object removed ~65; the first link's 256 have no
-    state. Done: an object added after the others (#268).
-    - Next, the library walk (the user's priority: projects with many
-      intermediate libraries): where a changed object refers anew or no
-      longer to a library member's name, or to a DLL's first import, run
-      the resolver itself on the link's inputs (only then: about 1.5% of
-      steps; a resolve, 0.9 s on clang), and compare with the state: the
-      members taken, their order, and the DLLs' order. The same: patch.
-      A member taken anew: patch it in as an added object (#268's), at the
-      libraries' end. A member no longer taken: free it as a removed one.
-      Measured (reverted attempts): a full link's DLL order follows when
-      the walk first pulls each DLL's import member (kernel32.lib on the
-      command line before the default libraries: KERNEL32 first if an
+  - the patch relink, coverage (2026-12-07): about 7,530 of 7,936 fuzzed
+    steps patch, 0 failed. What still links in full, a run:
+    - a library member taken anew: patch it in as an added object, at the
+      libraries' end;
+    - library members no longer taken, where several go at once or with
+      another removal (~30), and a removal that leaves a library member
+      nothing refers to (~3);
+    - imports of a DLL new to the image, or that reorder the DLLs (~25),
+      and removing an import. Measured: a full link's DLL order follows
+      when the walk first pulls each DLL's import member (kernel32.lib on
+      the command line before the default libraries: KERNEL32 first if an
       object imports from it, last if only the CRT's members do), not the
-      first importer's place, and not fixed.
-    - New imports, done (2026-12-07): 16 null slots after each DLL's
-      lookup and address entries and 1 KB after the hint/names; a patch
-      writes an import the walk adds to a DLL the image imports from, its
-      thunk in `.text`'s tail and its `Import:` module's records; the Rich
-      header recounted, the PE header moved if the padding changes. Fuzz:
-      7,431/7,436 of 7,936 steps patched (7,360/7,378 before), 0 failed.
-      Left: imports of a DLL new to the image, or that reorder the DLLs
-      (~25 a run); removing an import (declined: the walk checks it).
-    - An object removed from the command line (2026-12-07): patched; the
-      next object's COMDAT copies take over the removed one's; its weak
-      names (TNREF013) taken out; the walk checked; sections the link never
-      places (directives, .chks64) don't hold it. Fuzz: 7,470/7,478 of
-      7,936 patched (7,431/7,436 before), 0 failed.
-    - A library member the walk no longer takes (2026-12-07): removed as
-      a command-line object is (one at a time; its PDB module by its key;
-      the Rich header a full link's, from the walk). Fuzz: 7,530/7,527
-      patched, 0 failed. Left: ~30 a run still "no longer takes members"
-      (several at once, or with another removal: being measured), and a
-      removal that leaves a library member nothing refers to (~3).
-  - the patch relink, coverage (2026-12-05, PRs #203-#212): of 672 fuzzed
-    steps, 410 patch with /Gy and 381 without (175 and 167 before), all
-    equivalent. Left, and what was learned:
-    - `.rdata`/`.data` "layout changed": a data section whose alignment
-      grew with its size. Done: alignment out of the section's form, the
-      place checked to have it (else moved), and the PDB contribution's
-      characteristics updated (the stale alignment was what the tester
-      flagged): 435 of 672 with /Gy, 405 without;
-    - re-relocating the objects that refer to a datum that moved (built on
-      branch incremental-dependents, dropped): never needed by the fuzzer's
-      edits; worth it once data moves are;
-    - `.tls$` added, grown or removed: done (2026-12-06: placed in the template's room before `_tls_end`; a removed one's place left; fuzz /Gy 583/672, no /Gy 576); and an
-      object becoming a library member name's first referrer (the
+      first importer's place, and not fixed;
+    - an object becoming a library member name's first referrer (the
       members' order would change).
-  - the patch relink (`/TURBONOP:patch`): clang's one-object edit 0.57 s
-    (link.exe's `/INCREMENTAL` relink of it 4.7-5.1 s). Next: a type
-    server's records' indices in the last PDB kept beside its hashes (the
-    known-table lookups, 50 ms: done, 0.525 s); reference changes patched
-    when /OPT:REF is off and no library member's name is referred to anew
-    or no longer (`<out>.refs`; members are pulled in in first-reference
-    order); fuzz with `--compile-options /Gy` too (most debug builds have
-    it): 244 of 672 steps patch with /Gy, 179 without. Next: a function that
-    outgrows its room or moves within its section, moved and its stub
-    rewritten (as link.exe does; the largest group left); `/OPT:REF` in the
-    incremental layout (options for the user); the patch the default once
-    proven; a thread pool
-    for turbonop-par (338 threads a patch, 27 ms; needs unsafe or rayon,
-    the user to decide);
+    Re-relocating the objects that refer to a datum that moved (built on
+    branch incremental-dependents, dropped) was never needed by the
+    fuzzer's edits; worth it once data moves are.
+  - `/OPT:REF` in the incremental layout, which prunes nothing now
+    (options for the user);
   - the tester on clang's pair: the PDB half is too slow on its 1.3 and
     1.7 GB PDBs (hours), so find the part that is superlinear;
-  - shrinking a failing sequence, and keeping it as a regression test;
+  - keeping a failing sequence the fuzzer shrank as a regression test;
   - the robustness edits (a link killed, the state file damaged);
   - edits to libraries: the fuzzer archives units in lib.exe libraries
     (`--library-units N|FRACTION`, `--library-update rebuild|replace`),
@@ -134,50 +76,20 @@ leave this list when they ship.
     fuzzer's libraries archived by turbonop-lib `compact` too;
   - COMDAT copies: an equivalence rule for the same code kept from
     another object (link.exe's incremental-mode full links do it);
-  - the in-place PDB: done (relinks and patches update the last PDB in
-    place: types and ids appended, changed modules' streams rewritten into
-    free blocks, the GUID kept and the age on). What follows is its
-    history and what's left of it (docs: "What stands in the way"):
-    append-only type/id numbering done (the last PDB the merge's
-    first source; source lines left out; S_FILESTATIC remapped). Next:
-    1. done: the merge keeps each kept record's ghash (number(): a hash beside
-       each winner; finish(): filtered by keep) in `Merged`; the linker
-       saves them in the state; a relink builds the last PDB's source as
-       `Prehashed` from them (not hashed again);
-    2. done and on (equivalent in 672 fuzzed steps): a relink's merge
-       sources only the last PDB and the changed objects, and unchanged
-       modules' streams are copied from the last PDB (`/names` append-only
-       is done and on). What's missing: a copied module's globals. Its
-       stream doesn't hold its typedefs, constants and data (they're only
-       in the globals), so each module's globals buffer must be kept beside
-       the PDB (`<pdb>.globals`, with its GUID, like `<pdb>.hashes`), and,
-       copied, its S_PROCREF/S_LPROCREF/S_DATAREF module index set to the
-       new one: done. Small win left: gather type records only for the
-       objects not copied (0.9 s on clang).
-    3. done: the MSF updated in place (types and ids appended, unchanged
-       modules' streams kept, the old file's free blocks reused, the GUID
-       kept and the age on; side files appended to, keyed by GUID and age).
-       Equivalent in 672 fuzzed steps; clang's no-change relink 8.5 to
-       6.0 s, then 3.9 s (branch incremental-next: the known records a
-       table, copied modules' globals restored on every core, the state
-       written last). Next, by size (docs: "Measured on clang"):
-       a. the layout's incremental part (1.0 s): pinned 0.19, pins 0.13
-          (a copy of the chunks), identities 0.16, state read, found and
-          plan 0.1 each; the contents' hash 0.31 (an option: file size and
-          time instead, as link.exe; not taken without the user);
-       b. the GSI rebuilt whole (0.41 s);
-       c. the front half shared with full links: resolve 0.92 s, mark and
-          chunks 0.33 s; or the state-based relink, (A);
-       d. the fuzzer: a link killed mid-update leaving a PDB the next link
-          reads or replaces;
-       e. x86: modules aren't copied (their FRAMEDATA, the DBI's new FPO,
-          is made each link from the relocated debug sections); carrying it
-          over would let them be.
-  - the incremental layout (branch incremental-layout,
-    `/TURBONOP:incremental`): done as a full link (sections apart, slack,
-    stubs), equivalent under the fuzzer; next, a regression test for
-    `_tls_start`'s PDB address (the SECREL fix), the state file, then the
-    relink.
+  - the in-place PDB (docs/turbonop-link-incremental.md, "Measured on
+    clang"), what's left, by size:
+    - the front half shared with full links: resolve 0.92 s, mark and
+      chunks 0.33 s; or the state-based relink, (A);
+    - the layout's incremental part (1.0 s): pinned 0.19, pins 0.13
+      (a copy of the chunks), identities 0.16, state read, found and
+      plan 0.1 each; the contents' hash 0.31 (an option: file size and
+      time instead, as link.exe; not taken without the user);
+    - type records gathered only for the objects not copied (0.9 s);
+    - the fuzzer: a link killed mid-update leaving a PDB the next link
+      reads or replaces;
+    - x86: modules aren't copied (their FRAMEDATA, the DBI's new FPO,
+      is made each link from the relocated debug sections); carrying it
+      over would let them be.
 
 - **`hexcavator diff`, what's still to do.**
   - Code is compared by its instructions, decoded (x64, ARM64: branches,
@@ -383,17 +295,14 @@ until the extension is mostly done. What's left, roughly in order:
   `record-corpus.cmd large` as administrator.
 - **M5 tables left**: hardware counters (PMC samples); then TCP/IP, UI
   delays, boot phases, working sets, battery and energy. Each needs a new
-  recording. Done: CPU idle states, frequency, GPU, .NET.
+  recording.
 - **M6, the Profile Explorer ideas, left**: source servers and
   SourceLink; annotations by call path or thread; time per branch arm
   (needs LBR or branch counters: samples alone can't say which way a
-  branch went). Done: annotated assembly with time per instruction,
-  blocks and loops, time by inlinee, sampled call targets, source lines
-  over the instructions, and a CodeLens per loop. Gap: no end-to-end
-  engine test of `assembly` (it needs a trace naming an image file that
+  branch went). Gap: no end-to-end engine test of `assembly` (it needs a trace naming an image file that
   is here: patch a synthetic trace's image path, size and timestamp to
   testdata's lines.exe).
-- **Robustness**: fuzz the ETL reader, the index, saved names and WPA
+- **Robustness**: fuzz the index, saved names and WPA
   profiles; peak memory on the largest traces; 32-bit, ARM64 and
   unmerged traces end to end; the Edge harness on corpus traces, not only
   synthetic ones.
@@ -414,67 +323,37 @@ ELF, Mach-O, and WebAssembly, with a PDB or DWARF. What's left:
 
 ## Instruction sets alike
 
-Every decoder on `turbonop-isa`'s interface (docs/isa.md), so that tools
-are written once over any instruction set. ARM64, x86, and the TableGen
-four are on it. Next, in this order (the review of 2026-11-28):
+Every decoder is on `turbonop-isa`'s interface (docs/isa.md), so that tools
+are written once over any instruction set. Left, in this order (the review
+of 2026-11-28):
 
-1. ~~PC-relative addresses typed~~ (done: each target's `pc_relative`
-   hook; branch targets by LLVM's operand types). Left: PowerPC's
-   `paddis` (how its immediate is shifted, confirmed against the ISA
+1. **PC-relative addresses.** PowerPC's `paddis` (how its immediate is shifted, confirmed against the ISA
    book, then typed); and addresses on 32-bit targets wrap at 32 bits
    nowhere (targets, PC-relative addresses): an `Isa`'s address width,
    asked once, so that tools don't each mask.
-2. **What an instruction computes** (a capability: the first slice of
-   the IR). `turbonop_isa::Assignments` is in, for the TableGen four
-   (generated: each target's hooks), ARM64, and x86; `turbonop-xref`'s
-   scanners are one sweep over it (`sweep.rs`, with each ABI's facts in
-   `generic.rs`), which on a corpus of every target finds every edge the
-   seven did and 266 true ones they missed. Left: `turbonop-fingerprint`
-   over it, and wider coverage (PowerPC's rotates, x86's shifts and
-   `movzx` of a register); and the sweep's cost
-   (about 20% over the seven's, its register sets': item 4). Each write's value as a small expression over registers,
-   the PC, immediates, and loads (`pc + imm`, `imm << k`, `reg + imm`,
-   `reg | imm`, `[reg + imm]`): the sources of what it writes. Then
-   `turbonop-xref`'s seven scanners (1,100 lines) and
-   `turbonop-fingerprint`'s per-ISA tables become one generic path.
-3. **`turbonop-isa-any`: the right decoder, made once.** One enum over
-   every ISA, made from an image's header (architecture, byte order,
-   ELF flags, RISC-V's attributes, MIPS's `$gp`): today five tools make
-   their own (`turbonop-size` reads RISC-V's attributes, `xref`,
-   `fingerprint`, and `code` don't), so one function decodes two ways.
-4. **Performance** (per instruction, 2026-11-28, release). Done: register
-   sets built directly, cheaper than the accesses (x64 145 ns to 48,
-   ARM64 85 to 40, the TableGen four ~50 to 15-23); RISC-V's `flow`
-   without its compressed form's expansion (36 to 15). Left: the TableGen
-   four's and x86's 160-byte instructions (operands decoded eagerly): no
-   tool holds many at once (the sweeps one, the listings a function's),
-   and reading operands when asked would decode them once per query (an
-   instruction is asked several things): to measure before choosing; and
-   xref's sweep, about 15% over the seven scanners' (assignments, memory
-   accesses, and sets per instruction).
-5. **One API, the same names.** Done: `memory_accesses` everywhere;
-   `big_endian`; `RiscV`; `Features::standard(bool)` and `is_64_bit()`
-   alike (LoongArch's `la32`/`la64`, PowerPC's `ppc64`, RISC-V's `rv64`
-   gone; `contains(&str)` input's alone: the formatters ask by number);
-   `Immediate::bits`. Left: `flow(address)` alone (RISC-V's and
+2. **What an instruction computes** (`turbonop_isa::Assignments`):
+   `turbonop-fingerprint` over it, as `turbonop-xref`'s sweep is, and
+   wider coverage (PowerPC's rotates, x86's shifts and `movzx` of a
+   register).
+3. **`turbonop-isa-any`, the right decoder made once, everywhere.**
+   `turbonop-size`'s listings still make each instruction set's features
+   themselves (`disasm.rs`: RISC-V's attributes, MIPS's flags).
+4. **xref's sweep**, about 15% slower than the seven scanners it
+   replaced (assignments, memory accesses, and sets per instruction).
+5. **One API, the same names.** `flow(address)` alone (RISC-V's and
    PowerPC's take `&Features`: RISC-V's for a compressed form's
    expansion, PowerPC's for 32-bit targets' wrap) and `branch_target` a
-   method in every crate; addresses on 32-bit targets wrapped at 32 bits
-   by the decoders (an `Isa`'s address width), not each tool; jump tables
-   (`table_targets`) where an ISA has them.
-6. **Provenance**: each generated file names its source's version (the
-   TableGen four's don't name LLVM's); every crate's documentation
+   method in every crate; jump tables (`table_targets`) where an ISA has
+   them.
+6. **Provenance and evidence**: every instruction set's documentation
    names what it borrows from (LLVM, Arm's AARCHMRS, Intel's XED or
-   its tables, objdump), its license, and its oracle; `NOTICE` files
-   where a license asks for them.
+   its tables, objdump), its license, and its oracle, in an Evidence
+   section as the formats' crates have (only CIL's and WebAssembly's do).
 
 Then, and in parallel where they don't touch the same files:
 
-- **ARM64's operands without text.** Its operand evaluator reads its
-  templates' text as it runs (`"<cond>"`, `"M"`, `Cond::parse`,
-  `ShiftKind::parse`): the generator should write typed operand specs
-  (kinds, fields, register files, enumerations as numbers), and the
-  formatter classify its tokens (`TokenKind`s, not one `Text`).
+- **ARM64's formatter** should classify its tokens (`TokenKind`s, not one
+  `Text` after the mnemonic).
 - **ARM64's memory access sizes.** `MemoryAccess::size` is `None`:
   each encoding's size (`datasize`, element counts) is in the
   architecture's decode pseudocode, if AARCHMRS's open release has it
@@ -482,30 +361,20 @@ Then, and in parallel where they don't touch the same files:
 - **ARM64's register accesses, faster.** `register_accesses` costs ~60
   ns an instruction (the write set alone, ~20): a table of each record's
   accesses, made as the tables are generated, would make it a lookup.
-- **x86's representation**: its instruction (152 bytes, 62 ns to
-  decode) as its bytes and a small decode header, operands read when
-  asked: measured against today's eager decode.
 - **x86's MXCSR reads.** The access data has no MXCSR read (its rounding
   mode) for SSE and AVX floating-point arithmetic, nor writes of its
   sticky flags: `Attributes::FP_EXCEPTION` over-approximates (every
   instruction with an x87 or vector register) until it does.
-- **RISC-V, MIPS, PowerPC, LoongArch' formatters.** They are on the
-  interface (opcode, operand-name, feature, and system-register
-  constants; no caller matches names). Their formatters still choose
-  aliases by `match i.name()` and features by name
-  (`features.contains("booke")`), and write one `Text` token: aliases
-  by opcode, and tokens classified. The engine's own names (`Reg`,
-  `Inst`, `Op`, `Operand::Reg`/`Imm`) want their full names.
-- **32-bit ARM**: `field("imm12")` and its encodings' names as numbers;
-  an IT block as a function's `Context`.
-- **WebAssembly and CIL**: `turbonop-wasm` (the format crate becoming
-  `turbonop-wasm-module`) and a new `turbonop-cil` (from
-  `turbonop-clr`'s `il.rs`, its tokens resolved by `turbonop-clr`
-  through a `Resolver`), with stack effects as a capability.
-- **The tools, once**: `turbonop-flow`, `turbonop-size`'s listings,
-  `turbonop-fingerprint`, `turbonop-xref`, and `hexcavator diff` each
-  one generic path over the traits (their `match arch` gone), with one
-  dispatch per buffer (`turbonop-isa-any`). Fingerprints' ARM64 shape
+- **RISC-V, MIPS, PowerPC, LoongArch' formatters.** MIPS's and PowerPC's
+  still choose aliases by `match i.name()` (by opcode instead), and all
+  write one `Text` token (tokens classified). The engine's own names
+  (`Operand::Reg`/`Imm`) want their full names.
+- **32-bit ARM**: the formatter's `field("Rn")` and its encodings' names as
+  numbers.
+- **WebAssembly and CIL**: stack effects as a capability.
+- **The tools, once**: `turbonop-size`'s listings and `hexcavator diff`
+  each one generic path over the traits (their `match arch` gone), with
+  one dispatch per buffer (`turbonop-isa-any`). Fingerprints' ARM64 shape
   still hashes encoding names' parts: an opcode's class (its encoding
   less its width) should be a generated number.
 - **ARM64's compile time.** Its 8 MB of generated tables take 9 s to
@@ -514,103 +383,12 @@ Then, and in parallel where they don't touch the same files:
 
 ## Formats alike
 
-Every format family read and edited the same way, so that tools are
-written once over any of them (the review of 2026-11-28; the checklist
-is docs/architecture-review.md). The layout agreed for each family
-(COFF/PE, ELF, Mach-O):
+Every format family is read and edited the same way, so that tools are
+written once over any of them (the review of 2026-11-28, #130 to #144; the
+checklist is docs/architecture-review.md). What its steps left, by their
+numbers:
 
-- a **shared crate** (`turbonop-coff`, `turbonop-elf`, `turbonop-macho`):
-  the spec's definitions, and zero-copy reading of what objects and
-  images share (Mach-O's also reads universal files);
-- an **objects crate** (`turbonop-coff-object`, `turbonop-elf-object`,
-  `turbonop-macho-object`) and an **images crate** (`turbonop-pe-image`,
-  `turbonop-elf-image`, `turbonop-macho-image`; core files go with
-  images), each with a zero-copy, memory-mapped file type
-  (`ObjectFile<'data>`, `ImageFile<'data>`) and a model that reads,
-  modifies, and writes (`Object`, `Image`);
-- WebAssembly one crate (`turbonop-wasm-module`);
-- the common views as traits in `turbonop-object` and `turbonop-image`,
-  dispatched by `turbonop-object-any` and `turbonop-image-any`, as
-  `turbonop-isa` and `turbonop-isa-any` are;
-- one `turbonop-archive`, its dialects peers (COFF, GNU, BSD/Darwin),
-  generic over the `Object` traits: members can be opened as models,
-  edited, and replaced, and the index is computed from the members'
-  models; the container itself knows no object format;
-- CIL to `turbonop-cil` under isa, and LLVM bitcode split: its container
-  stays a format (and an `Object`), its IR becomes `turbonop-llvm-ir`
-  under isa, decoded from the record stream.
-
-In this order:
-
-1. **Provenance.** Done (2026-11-29): every port of LLVM's code and every
-   table generated from its sources names the files and the LLVM version
-   (LLVM 24, llvm-project `c74b358f44c3`), with LICENSE-LLVM in the
-   crate and an entry in THIRD_PARTY_NOTICES.md. GNU's archive code was
-   rewritten in a clean room (#127), and its texts and messages replaced
-   by turbonop-lib's own (#127, #129).
-2. **Base primitives** in `turbonop-core`. Done (2026-11-29): LEB128
-   (lenient, bounded, and WebAssembly's strict rules) and reads in either
-   byte order, replacing about 27 decoders and 20 helpers (#131); CRC-32,
-   sliced and parallel, replacing three; one tail-merged string-table
-   builder for COFF, ELF, and Mach-O, replacing three, byte-identical and
-   5-20x faster.
-3. **The family layout above.** COFF/PE done (2026-11-29):
-   `turbonop-coff` holds COFF's definitions once (a typed `Machine` with
-   its name, short name, and `Arch`; `StorageClass` and
-   `ComdatSelection`, complete, the model's lists winning over pe's
-   four storage classes and `NEWEST`-less selections; the flags; each
-   machine's relocation types), the on-disk structures, `Coff` (what
-   images and objects share, read in place), and `file_kind`;
-   `turbonop-coff-object` the zero-copy `ObjectFile`, the model, import
-   objects, and LTCG objects; `turbonop-pe-image` the zero-copy
-   `ImageFile` and the image-only tables; `turbonop-pe` is gone, and
-   `turbonop-image`'s `Image` has `Pe` and `CoffObject` (its section
-   layout made once at parse). The linker's, hexcavator's, and
-   turbonop-lib's own copies of the constants, and the machine mappings above
-   formats, are `turbonop-coff`'s (but turbonop-process's, a peer of the
-   formats layer).
-   ELF done (2026-11-29): `turbonop-elf` holds ELF's definitions once (a
-   typed `Machine` with its readobj name and `Arch`; `FileKind`, `OsAbi`,
-   `SectionType`, `SegmentType`, `SymbolBinding`, `SymbolType`,
-   `SymbolVisibility`, `DynamicTag`, `CompressionType`; the flags,
-   section indexes (the gABI's `SHN_*`, `u32`, winning over
-   elf-object's mixed `u32` and `u16` and elf's `u16`), note types; every
-   machine's relocation types, generated from LLVM's `ELFRelocs/*.def`,
-   whose `R_386_JUMP_SLOT` won over the hand-written `R_386_JMP_SLOT`),
-   the on-disk structures, `Elf` (what every kind shares, read in
-   place), and `file_kind`; `turbonop-elf-object` the zero-copy
-   `ObjectFile` (images refused; the object layout, `OBJECT_BASE`) and
-   the model, on those definitions; `turbonop-elf-image` the zero-copy
-   `ImageFile` (objects refused: segments, dynamic section, RELR,
-   address mapping, versions) and core files. `ElfFile` is gone, and
-   `Image` has `Elf` and `ElfObject` (its section layout made once at
-   parse). The archive's, fold's, verify's, size's, the image crate's,
-   and hexcavator's own copies of the constants and machine numbers are
-   `turbonop-elf`'s.
-   Mach-O done (2026-11-29), and with it the family layout:
-   `turbonop-macho` holds Mach-O's definitions once (a typed `CpuType`
-   and `CpuSubtype` with readobj's names, `Arch`, and Apple's
-   architecture names; `FileType` and `file_kind`, `LoadCommandType`,
-   `SectionType`, `SymbolType`, `StabType`, `Platform`, `Tool`; the flags
-   and masks, `header_flags` LLVM's complete list; each CPU's relocation
-   types, generated from LLVM's `MachO.h` by tools/macho/names.py, which
-   checks the rest against `MachO.h` and `MachO.def`), the on-disk
-   structures, `MachO` (load commands, segments, and sections read once
-   at parse), and universal files; `turbonop-macho-object` the
-   zero-copy `ObjectFile` (images refused) and the model, on those
-   definitions; `turbonop-macho-image` the zero-copy `ImageFile` (objects
-   refused: dylibs, fixups, exports, the entry point, function starts,
-   the code signature, compact unwind, the debug map, Objective-C,
-   address mapping) and core files. `Image` has `MachO` and
-   `MachOObject`. Where copies disagreed, the complete one won:
-   hexcavator's readobj relocation names (x86, x86-64, and ARM64's only)
-   gave way to LLVM's `getRelocationTypeName` (ARM's and PowerPC's now
-   named, as llvm-readobj names them); `Tool` has LLVM's `TOOL_DSYMUTIL`;
-   turbonop-lib's `-arch_only` table is TextAPI's (`armv8m.main` is
-   `CPU_SUBTYPE_ARM_V8M_BASE`, `arm64e.x1` `CPU_SUBTYPE_ARM64E_X1`, as
-   llvm-libtool-darwin has them). fold's, verify's, size's, deps',
-   archive's, hexcavator's, and turbonop-lib's own copies of the constants
-   and CPU numbers are `turbonop-macho`'s. Left:
+3. **The family layout.**
    - The flag sets are constants everywhere (COFF's
      `file_characteristics` and `section_characteristics`, ELF's
      `section_flags` and `segment_flags`, Mach-O's `header_flags`,
@@ -620,244 +398,23 @@ In this order:
    - CodeView's CPU for each machine (`CV_CFL_*`) is mapped in moduledef
      and the linker (five places), which formats can't take from
      `turbonop-codeview`.
-   - Dialects and formats peers everywhere: fold's and verify's are since
-     step 6 (`coff/` beside `elf/` and `macho/`).
-4. **Readers alike.** Done (2026-11-29): one shape, each shared crate
-   documenting it. `parse(data) -> Result<Self>`; the section table (and
-   ELF's program headers, Mach-O's load commands and segments) decoded
-   once at parse, through the `raw` structures: `Elf` decodes its section
-   headers (names resolved) and the ELF `ImageFile` its program headers,
-   so `sections()` and `segments()` are slices everywhere and
-   `Image::bytes_at` and `address_to_offset` no longer decode every
-   header per call (`MachO::command` already found in the decoded list);
-   coff-object's model reader and `MachO` (header, segments, sections,
-   symbols, relocations, universal files' archs) read the `raw`
-   structures instead of field by field. One name per concept:
-   `symbols()` the file's symbol table (ELF's was `all_symbols`), ELF's
-   per-table reads `symbols_in(table)`, `relocations_in(table)`,
-   `notes_in(data)`; `relocations(section)` (COFF's was
-   `section_relocations`); `section_by_name` and `section_data` on
-   `Coff`, `Elf`, and `MachO` (Mach-O's by segment and section);
-   `address_to_offset`, `word_at_address`, `bytes_at_address` (ELF's and
-   Mach-O's were `vaddr_`/`vmaddr_`; PE keeps RVA and VA, its own two
-   kinds of address); `build_id` and `uuid` stay, being different. The
-   error rule: `parse` is `Result`, a lookup `Option`, a table read on
-   demand the entries before any damage (as they were: no output
-   changed). One parser per table: ELF's EXIDX (`arm::Elf::arm_exidx`
-   gone; `Elf::arm_exidx` gives `arm_exidx::Exidx`), Mach-O's compact
-   unwind (`info::unwind_info` gone; `ImageFile::unwind_info` gives
-   `unwind_info::UnwindInfo`, with `functions(base)`), the CodeView
-   record (minidump's parser gone; `turbonop_pe_image::CodeView`, with
-   Breakpad's `LEpB`), and `LF_TYPESERVER2` (the linker's and
-   debuginfo's by-hand reads: `TypeRecord::type_server`). A universal
-   file's image passed in: `SliceChoice` and `fat_slice` replace
-   `set_preferred_arch`/`preferred_slice` and their statics;
-   `Image::parse_with`, `DebugInfo::parse_with`, `Opened::open_with`,
-   `find_debug`, the cache's keys, and deps' `Options` take it, and
-   hexcavator passes `--arch`'s to every command. hexcavator old and new
-   gave byte-identical stdout, stderr, and exit codes over the corpus
-   (testdata, System32, MSVC's libraries, WSL's ELF files, tlcorpus's
-   Mach-O outputs; every command, and `--arch`: 26,542 runs) but for one
-   fix: `info` on a dSYM no longer reports compact unwind information
-   read from the Mach-O header (a dSYM's `__unwind_info` has no contents;
-   the old parser took any version). Left:
+4. **Readers alike.**
    - Kinds still numbers where their set is open or the owner's: PE's
      base relocation and debug directory types, ELF's note types,
      relocation types (typed bit sets for the flags, above).
-   - (Done in step 7: turbonop-archive reads no member itself, its own
-     ELF reader, `unix/symbols.rs`'s `RawSection`, gone.)
    - The debugger, trace analysis, and stackrabbit read a universal
      file's host image (`AnyImage::parse`): their modules are a process's,
      which should say (the process's architecture).
-5. **The common views.** Done (2026-11-29). `turbonop-image`'s
-   `ImageView` is what every kind of file has alike, a method each (a new
-   kind that misses one is a compile error): what it is (`format`, `kind`,
-   `arch`, `hybrid`, `endian`), `symbol_prefix` (Mach-O's `_`, which
-   `macho().is_some()` stood for in six places, the demangler's
-   `source_name` taking the prefix, not a flag), sections (`sections`, a
-   slice; `section_by_name`; `section_data`, a PE section's padding left
-   out; `Section` has its segment's name), addresses and load layout
-   (`image_base`, `shown_address`, `pointer_base`, `bytes_at`,
-   `address_to_offset`, `entry`, `segments`: what the loader maps, PE's
-   headers and sections, ELF's `PT_LOAD`, Mach-O's segments; `mapping`:
-   where the file's first byte goes and what it spans; `extent`), code
-   identity (`code_id`: PE's time stamp, size, and checksum, a build ID, a
-   UUID) beside `debug_ids`, `symbols`, `libraries` (`LibraryKind`: needed,
-   delay-load, weak, re-export, lazy, upward, a WebAssembly import's
-   module), `exports` (an address, a PE forwarder, a Mach-O re-export, a
-   WebAssembly index), `import_slots`, `pointer_slots`, `initializers`
-   (size's loader lists, moved down: ELF's init and fini arrays, `.ctors`,
-   `DT_INIT`; Mach-O's initializer sections; `relocated_words` with them),
-   `tls_callbacks`, and `unwind_tables` (PE's exception directory, compact
-   unwind, `.ARM.exidx`, `.eh_frame`, `.debug_frame`, in the order an
-   unwinder tries them). Each kind's view is a type of `turbonop-image`
-   (`PeImage`, `CoffObject`, `ElfImage`, `ElfObject`, `MachOImage`,
-   `MachOObject`, `WasmModule`): its format's reader and what the view
-   makes of it once, when first asked (its sections in the common form,
-   segments, unwind tables, in `OnceLock`s: `Image::parse` reads no more
-   than before). `Image` holds the kinds' views and dispatches to them,
-   and `Image::visit` runs generic code on the kind's (as isa-any's does).
-   There is no `turbonop-image-any`: the kinds' views hold what the view
-   makes of the readers, which the readers' own users (dumps, linkers,
-   archivers) don't make, so they live beside the enum, not in the format
-   crates; generic code depends on `turbonop-image` either way.
-   `ImageFile::of(&Elf)` is `ImageFile::from_elf(Elf)`, which gives the
-   `Elf` back for an object: nothing is copied; readers of either kind
-   (hexcavator's info and ELF dump, size's ELF units, exports,
-   relocations, startup) take the image so.
-   Callers on the view where the concept is common: the unwinder tries the
-   view's unwind tables (no format matched), the debugger loads an image by
-   its segments and mapping (no format matched), the image locator, trace
-   analysis, and stackrabbit match `code_id`, debuginfo's DWARF sections
-   are `section_data`, size's startup and graph roots take
-   `initializers`, its importers' check `libraries`, its section names a
-   Mach-O section's segment (about 42 sites, the twelve `ImageFile::of`
-   among them). What stays on the accessors is format-specific (about 95
-   sites): size's per-format tables and their costs (the export table's
-   entries, ELF's `DT_NEEDED` and Mach-O's load commands, the loader's
-   relocation tables, CRT groups, `.eh_frame`'s FDEs and LSDAs), its
-   per-format reference graphs and toolchains, PE-only analyses (RTTI,
-   C++ EH, the PDB model, map files), MIPS's flags, hexcavator's
-   per-format reports (dump, resources, checksec's records, Mach-O's
-   architecture names with subtypes).
-   `turbonop-deps` is on the view: its own `Format` gone
-   (`turbonop_image::Format`, with `Format::name`), its own detection gone
-   (one `Image::parse` per file gives the format, the architecture, and
-   hybrid-ness; before, three parses), and nothing re-parsed per call: what
-   the search asks more than once (ELF's needed libraries, rpath, runpath,
-   interpreter, executable-ness, dynamic symbols and versions; Mach-O's run
-   paths and exports) read when first asked for and kept with the module
-   (before, each library's resolution parsed its loader and the loader's
-   loaders again), what it asks once read when it asks (a system library
-   that stays a leaf has only its exports read). Its output was the same
-   over testdata's deps trees and System32, in the same time.
-   The `Any` enums exhaustive: `Image`, `Format`, and `Kind` lost
-   `#[non_exhaustive]`, and the `_` arms that hid a format, a file kind,
-   or a dependency kind name them (checksec, info, size's section
-   descriptions, deps, archive's member formats per archiver, turbonop-lib's
-   Unix fold, COFF's `FileKind` in bitcode, coff-object, fold, and
-   verify, ELF's in the view and info).
-   `turbonop-object` holds the object view, `ObjectView` (sections,
-   symbols with binding, definition, and kind, each section's relocations,
-   COMDAT groups, the machine as its format numbers it; sections numbered
-   as each format's symbols number them, symbols as its relocations do),
-   depending on `turbonop-core` alone, so that the archive can be generic
-   over it; COFF's, ELF's, and Mach-O's `ObjectFile`s implement it in
-   their crates, reading in place; `turbonop-object-any`'s `AnyObject`
-   detects and dispatches (its iterators once, as made: `AnyIter`), with
-   `visit`. Its tests check it against the readers over every object in
-   testdata. hexcavator old and new gave byte-identical stdout, stderr,
-   and exit codes over testdata, System32, MSVC's libraries, WSL's ELF
-   files, and tlcorpus's Mach-O objects and archives (every command,
-   `--arch` too: 27,888 runs), once a Mach-O object's section segment names
-   were fixed (the comparison found them); the round-trip examples gave the
-   same summaries, and turbonop-lib the same libraries and analyses. Left:
-   - (Done in step 9: the enum is `AnyImage`; the trait stays
-     `ImageView`, `Image` being the images crates' models' name.)
+5. **The common views.**
    - size's loader relocations (`relocations`: each table, its type names,
      its share) are the view's `pointer_slots` and the formats' tables read
      again; a view of the loader's relocations, typed (not the names as
      strings it keeps now), would serve it, the debugger, and hexcavator's
      `relocations`.
-   - (Done in step 7: what the archive's index builders need is on the
-     view, bitcode with it; WebAssembly objects aren't yet: see step 7.)
    - The object view's section kinds are its formats' flags read (code,
      data, read-only data, zero-fill, debug, linker information,
      metadata), not what each section's name says beyond them.
-6. **Models alike.** Done (2026-11-29) for the object models, and fold's
-   driver begun. One edit rule in COFF's, ELF's, and Mach-O's models, each
-   crate's `edit` module saying it: a removed section takes with it the
-   symbols defined in it and its relocations (ELF: its relocation sections,
-   whatever the caller says of them; Mach-O: its data-in-code entries and
-   optimization hints); something that stays never refers to something that
-   goes, or the edit is refused (`EditError`) and the object is unchanged
-   (a kept symbol of a removed section, a relocation or ELF group signature
-   naming a removed symbol, an `sh_link`/`sh_info` or a Mach-O local
-   relocation naming a removed section, a section of a removed ELF group,
-   a Mach-O indirect symbol naming a removed symbol); a group loses its
-   removed members. COFF's rule won: ELF made a kept symbol of a removed
-   section undefined (its `shndx` alone) and pointed relocations and group
-   signatures of removed symbols at symbol 0, set links to removed sections
-   to 0, and kept a removed section's relocation sections (`sh_info` 0);
-   Mach-O made such symbols undefined, set local relocations of removed
-   sections to `R_ABS`, external ones of removed symbols to symbol 0, and
-   their indirect entries to `INDIRECT_SYMBOL_LOCAL`. No caller relied on
-   the rewriting: fold makes moved names undefined first in every format
-   (COFF's weak externals, ELF's weak references, Mach-O's `N_WEAK_REF`s)
-   and removes only locals nothing kept names; only the models' own tests
-   and Mach-O's `remove_section` example used it (they remove the symbols
-   with their sections now, or show the refusal). The operations and their
-   names are COFF's in all three: `retain` (by section and symbol),
-   `remove_sections` (with their symbols), `remove_symbols`,
-   `reorder_symbols` (ELF's anchors-first and Mach-O's `move_last` and
-   `sort_symbols` on it; COFF has it too), each giving a `Renumbering`
-   (`section(old)`, `symbol(old)`); `forget_layout` (ELF's and Mach-O's
-   `relayout`). ELF's relocations are renumbered in place, as before, and
-   put back if one names a removed symbol (no extra pass over them).
-   Typed ids in every model's API: `SectionId` and `SymbolId` (`index()`;
-   `SectionId::number()`, the number the format's symbols use, and
-   `from_number`): COFF's as they were, ELF's section header and symbol
-   table indexes (section 0 and symbol 0 always stay), Mach-O's sections in
-   file order (their ordinals one more); `reloc_symbol`, `symtab`,
-   `Group::members`, `Symbol::section`, Mach-O's `section`, `local_address`,
-   `cut` and its `Cut` and `Unadjusted` are typed. Raw fields (`shndx`,
-   `n_sect`, `symbolnum`, `link`, `info`) stay the format's numbers. One
-   error model: reading and writing fail with `turbonop_core::Error` (its
-   kind, offset, and what), as COFF's model and every reader since step 4
-   (ELF's and Mach-O's `ReadError` and `WriteError` gone: `NotElf` and
-   `NotMachO` are `BadMagic`, `TooLarge` `Overflow`, `BadReference`
-   `Malformed`; an error's text is `what: kind at offset`, which the
-   round-trip examples' unread-object lines show), and editing with each
-   crate's `EditError`, kinds with the offending ids (Mach-O's `CutError`
-   is its `NoSuchSection` and `BadRanges`).
-   The models are on the object view: `&Object` implements
-   `turbonop_object::ObjectView` in each crate (names borrowed from the
-   model), so a tool takes an object read in place or one being edited
-   alike; each crate's two views share one mapping. The view's `data` went
-   (a model has no file bytes once edited; nothing used it) and a section's
-   `file_range` is its `contents`. object-any's tests check every model of
-   testdata's objects against its file's view (sections, contents, symbols,
-   relocations, groups; an ELF model's decoded tables hold no bytes).
-   Fold's and verify's formats are peers: `turbonop_fold::coff` (`rewrite`,
-   `member`, `analyze`) beside `elf` and `macho`; `turbonop_verify::coff`
-   (`library`, `image`, `pdb`), `elf` (`library`, `program`), and `macho`
-   (`library`, `image`, which was `macho_image`), with what they share at
-   the top (verify's byte comparison, `bytes`, which was COFF's
-   `image::bytes`; its `Options`, `Pull`, `Fold`, `Depth`, which were COFF's
-   library's). One `Input`, `Pull`, and `Options` for fold's three engines
-   (`turbonop_fold::{Input, Pull, Options}`, with `Fold`, `Pick`, `Locals`,
-   `MIN_SAVING`; `Options` holds what any engine reads, each documented as
-   reading its own, and `Options::DEFAULT`), and one driver:
-   `turbonop_fold::fold::<E>` over a format's `Engine` (`Coff`, `Elf`,
-   `MachO`), which turbonop-lib's `lib` and `ar` personalities call. The engines
-   behind it: COFF's 9,776 lines to 9,685, ELF's 2,713 to 2,698, Mach-O's
-   5,086 to 5,083 (outside tests), and 207 shared.
-   Nothing folded changed: turbonop-lib old (c479e7d1) and new made the same
-   libraries, byte for byte, with the same output text and exit codes, of
-   MSVC 14.52's 477 libraries (every architecture) under `--compact`,
-   `--compact --verify=links`, and `--fold=select-any --locals=merge`
-   (1,431 runs), and of tlcorpus's 530 ELF libraries (build-clang,
-   build-gcc) and 160 Mach-O archives (`llvm-ar`, `libtool`, universal), by
-   the builds' own archiver commands, under `--fold=identical` with
-   `verify=full` and `verify=links` and `--strict` (every self-check
-   passed). The round-trip examples gave the same summaries (COFF: testdata
-   and MSVC's libraries, 93,922 objects; ELF: testdata and the two builds'
-   libraries, 11,770 objects, with `-relayout`; Mach-O: testdata and the
-   corpus's archives and objects, 5,732), but the order of COFF's parallel
-   `e.g.` lines; hexcavator old and new gave byte-identical stdout,
-   stderr, and exit codes over testdata's 277 objects and archives (info,
-   dump with each of its views, size, ltcg: 2,216 runs). Folding took the
-   same time: `perflib.py single` (median of 5, `--fold=identical
-   --precomp=library`), `clangSema.lib` 2.22 s to 2.23 s wall with 8
-   threads (7.05 s to 6.94 s user), 9.49 s to 9.34 s with one,
-   `LLVMCore.lib` 0.68 s to 0.67 s and 2.76 s to 2.73 s; against
-   `lib.exe`'s 2.39 s and 0.56 s. ELF's `libclangSema.a` with one thread
-   (`--stats`, three runs each) 12.5-13.0 s before, 12.4-12.6 s after, its
-   fold phase 10.3-10.5 s in both; Mach-O's `libLLVMCore.a` 2.57 s to
-   2.62 s with every thread, 8.44 s to 8.49 s with one (within the WSL
-   machine's noise). `cargo xtask test`: 155 binaries, 2,280 passed (six
-   new), 8 ignored.
-   Left:
+6. **Models alike.**
    - **One engine behind the driver.** The phases are alike in the three
      (read every member on every core, its units hashed; group by
      identity; decide; lay out synthesized members by the set of givers and
@@ -895,110 +452,11 @@ In this order:
    - The models' raw fields (`shndx`, `n_sect`, `symbolnum`, ELF's
      `link`/`info`) are numbers beside typed accessors; Mach-O's
      `move_sections` and the fold engines' internal indexes are `usize`.
-   - Then the image models.
-7. **Archives over objects.** Done (2026-11-29). `turbonop-archive`'s
-   container (reading, laying out, and writing archives) names no object
-   format: it is given its members' bytes and the index's symbols. Its
-   dialects are peers, each a module: `coff` (Microsoft's, which was
-   `write`; `lib.exe`'s and `llvm-lib`'s index rules `coff::symbols`, which
-   was `symbols`), `gnu`, `bsd`, and `darwin` (which were under `unix`);
-   `unix` is GNU `ar`'s and `llvm-ar`'s way of writing any of them (theirs
-   of COFF's, `coff::unix`), with the symbols those tools index
-   (`unix::symbols`); what every dialect's members have (`Fields`,
-   `IndexSymbol`) is at the top with the reader. The indexes are computed
-   from the members through the object view, generic over it:
-   `unix::symbols::lists` says whether GNU `ar` or `llvm-ar` lists a symbol
-   of an object of a format, `object_symbols` applies it to any
-   `ObjectView` (a file read in place or a model being edited; a GCC LTO
-   object's LTO symbols for GNU `ar`), `member_symbols` reads a member
-   through `AnyObject::parse_any` (any ELF or Mach-O file, as LLVM's
-   `ObjectFile` reads every one); `coff::symbols::lists` and
-   `object_symbols` are `lib.exe`'s and `llvm-lib`'s (a skeleton's object
-   from `ObjectFile::parse_at`, which was `skeleton_symbols`). The archive's
-   own readers are gone: its ELF reader (`RawElf`, `RawSection`), its
-   Mach-O, COFF, and bitcode readings, `ElfSymbol`, `elf_symbols`,
-   `gnu_lists`, `llvm_lists`, `coff_symbols`. It depends on
-   `turbonop-object` and `-object-any`, and on COFF's crates for the
-   Microsoft dialect's own members (import and LTCG objects), no longer on
-   `turbonop-elf`, `-macho`, or `-bitcode`.
-   The object view gained what the rules read, typed: a COFF weak
-   external's record (`WeakExternal`: its default and `WeakSearch`),
-   `ObjectSymbol::format_specific` (LLVM's `SF_FormatSpecific`: ELF
-   machines' mapping symbols and the rest, `turbonop_elf::Machine::
-   is_format_specific`; bitcode's flag), `Binding::Other` (an OS's or a
-   processor's binding, which was `Local`), `Definition::Indirect` (Mach-O's
-   `N_INDR`, which was `Undefined`) and `Definition::Intermediate` (bitcode's
-   and GCC LTO symbols' definitions), `ObjectView::lto_symbols` (GCC's
-   `.gnu.lto_.symtab`, `turbonop_elf_object::lto`, from the clean-room
-   specification's F36a), and `ObjectView::external_symbols` (the symbols
-   seen beyond the object; COFF's view reads no local's name, which
-   reading made `lib.exe`'s index of `clangSema.lib`'s members take twice
-   as long and touch 140 MB more of the inputs). The views say what the
-   rules read: an ELF symbol's extended index is a section's whatever its
-   number (`turbonop_elf::Symbol::xindex`), x86-64's large commons are
-   commons, an
-   ELF view's symbols are `.symtab`'s alone (not `.dynsym`'s), COFF's
-   section numbers below -2 and Mach-O's `N_PBUD` and unspecified types are
-   absolute (defined, as LLVM takes them), not undefined. LLVM bitcode is an
-   object on the view (`turbonop_bitcode::ObjectFile`, its symbol table;
-   `ObjectFormat::Bitcode`, `Machine::Bitcode`), and `AnyObject::Bitcode`;
-   `turbonop_object_any::file_format` tells a file's format by its
-   signature alone.
-   Members are opened as models, edited, and replaced: `AnyModel` (COFF's,
-   ELF's, or Mach-O's model; `write`, and its view through `visit`), and
-   both dialects' `Contents::reindex` (the index made again from the members
-   through the view) and `set_index` (the members' symbols given, as a
-   caller computes them on every core or from a model it edited); the tests
-   rename a member's symbol in its model, write it in its place, and find
-   the index made again, and reindex every library of objects in testdata
-   byte for byte.
-   ARM64EC's manglings are `turbonop_coff::arm64ec`'s, once: `lib.exe`'s
-   (`mangle`, `demangle`, from the archive's symbols), LLVM's
-   (`llvm_mangle`, `llvm_demangle`, `Mangler.cpp`'s port, from moduledef's
-   `llvm`), where `$$h` goes (`insertion`), and `is_ec_machine`;
-   turbonop-coff carries LICENSE-LLVM for them.
-   Bitcode depends on `turbonop-core`, `-par`, and `-object` alone: its
-   embedded-bitcode search moved to `turbonop-bitcode-embedded`, above
-   `turbonop-archive` and the object crates (objects' and ELF and Mach-O
-   images' sections through the object view, archives' members by
-   `turbonop-archive`; bitcode's own archive reader gone); `split` stays,
-   `turbonop_bitcode::split`. The graph: archive -> object-any -> {the
-   object crates, bitcode, wasm}; bitcode-embedded -> {archive, object-any,
-   bitcode, wasm, macho}; nothing in the formats layer depends on
-   bitcode-embedded.
-   Nothing changed: turbonop-lib old (6d24633b) and new made the same
-   libraries, byte for byte, with the same output and exit codes, of MSVC
-   14.52's 477 libraries (every architecture) as `lib.exe` (`/OUT`, `/LIST`,
-   `--compact`, `--fold=select-any --locals=merge`, and for the 146 ARM64
-   and ARM64EC libraries `/MACHINE:ARM64X`, the `/<ECSYMBOLS>/` path) and as
-   `llvm-lib` (2,531 comparisons); of tlcorpus's 564 ELF libraries
-   (build-gcc, build-clang) and 160 Mach-O archives (`llvm-ar`, `libtool`,
-   universal), each archive's `ar t`, `ar s`, `ranlib`, `llvm-ar t`,
-   `llvm-ar s`, `llvm-ranlib`, and `x` then `rcs` and `qcT` of its members
-   with both tools' personalities, and `llvm-libtool-darwin -static` of a
-   Mach-O archive's (every file left compared: 5,196 comparisons, 17,824
-   runs). The clean-room comparison (tools/clean-room/ar/compare.py: 29
-   format experiments, 89 command experiments, 5 scenarios, bitcode and
-   GCC LTO objects among them) found 0 differences. hexcavator old and new gave byte-identical
-   stdout, stderr, and exit codes over testdata's 141 archives and bitcode
-   fixtures (info, dump with five views, size, relocations, ltcg: 1,269
-   runs). The same time: `perflib.py single` (median of 5,
-   `--fold=identical --precomp=library`) `clangSema.lib` 1.70 s to 1.70 s
-   wall with 8 threads, 5.13 s to 5.16 s with one, `LLVMCore.lib` 0.51 s to
-   0.51 s and 1.50 s to 1.46 s; archiving alone (the index computed from
-   the members) 0.38 s to 0.38 s and 0.96 s to 0.95 s, `LLVMCore.lib` 0.12 s
-   and 0.24 s in both (`lib.exe` 1.45 s and 0.35 s). In WSL (median of 5 to
-   21): GNU `ar rcs` of gcc's `libclangSema.a`'s members (1.4 GB) 0.46 s to
-   0.47 s, one thread 0.49 s to 0.47 s, folding 8.48 s to 8.57 s and
-   15.63 s to 15.76 s; GNU `ranlib`'s index of `libLLVMCodeGen.a` (236
-   members) 26 ms to 24 ms, one thread 88 ms to 60 ms; `llvm-ar rcs` and
-   `llvm-ranlib` of Mach-O's `libLLVMCore.a` 0.07 s and 0.09 s in both (one
-   thread too), folding 4.02 s to 3.98 s and 8.70 s to 8.62 s. `cargo xtask
-   test`: 156 binaries (the new crate's), 2,286 passed, 8 ignored.
-   Left:
-   - **WebAssembly objects on the view**: their symbols are their
-     `linking` section's (by kind and index, not by section), which
-     `turbonop-wasm` doesn't read yet, and `llvm-ar`'s rules for them
+   - Then ELF's and Mach-O's image models (PE's is in, #351).
+7. **Archives over objects.**
+   - **WebAssembly objects on the view**: `turbonop-wasm` reads their
+     `linking` section's symbols (by kind and index, not by section), but
+     there is no object view of them, and `llvm-ar`'s rules for them
      (`WasmObjectFile`'s flags) aren't modeled: `llvm-ar`'s index of a
      WebAssembly member is still refused ("not modeled").
    - The archive still names COFF's member kinds for the Microsoft dialect
@@ -1029,69 +487,7 @@ In this order:
      turbonop-archive (dev-dependencies), which depends on them through
      object-any: a cycle cargo allows for tests, which the container as a
      crate of its own (below the object crates) would break.
-8. **CIL and LLVM IR under isa**, on `turbonop-isa`'s interface. Done
-   (2026-11-29). `turbonop-cil` (crates/isa/cil) is CIL's decoder, moved
-   out of turbonop-clr's `il`: `Opcode` (the 219 opcodes, dense, a
-   `turbonop_isa::Opcode`; `OperandKind`), `decode` (an `Instruction`, a
-   small `Copy` value, its `Operand` read from its bytes when asked),
-   `instructions` (a body's code, as `il::decode` was), and `Cil` on
-   `Isa` (control flow: branches, `leave`, `switch`'s table, calls by
-   token and `calli`, `jmp`, returns from methods and handlers, throws)
-   and `Format` (the IL text `instruction_text` wrote). A `switch` is
-   longer than any other instruction: its `Instruction` holds its head,
-   `Isa::len` its whole length, and the method's `Context` (the scan of
-   its code) its targets, which turbonop-isa now says of an instruction
-   longer than `MAX_LENGTH`. Tokens are named through turbonop-isa's
-   `Resolver`, `ldtoken`'s by its one new `Reference::TokenWithKind` (named
-   with `field` or `method`). turbonop-clr keeps the metadata, method
-   bodies' headers and exception clauses, and what a token names
-   (`Metadata::token_text`, which was `token_operand`); it can't implement
-   an isa crate's trait (isa is the later layer) and the decoder needs no
-   metadata, so the `Resolver` over it is turbonop-cil's `metadata`
-   feature's (`MetadataNames`). The opcode table's oracle test is
-   turbonop-cil's.
-   LLVM bitcode split: `turbonop-bitcode` is the container (the bitstream
-   reader and, promoted from the tests, its `Writer`; the wrapper; `dump`;
-   LLVM's record codes, `tables`; the identification, string, and symbol
-   tables, `Identification`, `top_level_blob`, `read_symtab`; bitcode as an
-   object), depending on `turbonop-core` and `-object` alone (no longer
-   `-par`); `turbonop-llvm-ir` (crates/isa/llvm-ir) the IR decoded from its
-   record stream (`Bitcode`, modules, types, constants, metadata, function
-   bodies on every core), depending on `turbonop-bitcode`, `-core`, `-par`,
-   and `-isa`. In turbonop-isa's vocabulary as far as it fits: `Opcode` is
-   a `turbonop_isa::Opcode`, `FunctionBody::flow` a `ControlFlow` (blocks
-   as addresses; `successors`, `table_targets`), `attributes` turbonop-
-   isa's. `Isa` itself doesn't fit: it decodes an instruction from bytes at
-   an address, and an IR instruction is a bitstream record read with its
-   block's abbreviations, its function's value numbering, and its module's
-   types (a body is decoded whole); and a terminator has successors, not a
-   next instruction (an `invoke` is a call that goes on at one of its
-   successors, which `FlowKind::Call`'s "returns to the next instruction"
-   doesn't say).
-   Users moved: hexcavator's info, fuzz, bitcode-embedded's example and
-   tests, clr's tests; the notices, README.
-   Nothing changed: hexcavator old (46848f63) and new gave byte-identical
-   stdout, stderr, and exit codes over testdata (every file) and 594
-   bitcode files clang made of LLVM's sources (tlcorpus's build-clang
-   commands: `-emit-llvm -O2 -g`, `-flto=thin -O2`, `-flto -O0`; info,
-   dump, `dump /headers`, `dump /all`, size, batch, relocations: 9,394
-   runs) and over 4,540 .NET files (the SDK's and shared framework's,
-   .NET Framework 4's, testdata's; info, dump, `dump /headers`, size,
-   checksec, resources, relocations: 31,780 runs). turbonop-clr's dump
-   (ClrDump's text, every method's IL) of the 4,420 managed ones was the
-   same, 5.25 GB of it, and everything the IR reader decodes (`{:#?}` of
-   each module, its blocks and symbol table) of the 609 bitcode modules
-   in those files and embedded in testdata's (24 GB of it). The same time
-   (median of 21): the dump of `System.Private.CoreLib.dll` 201 ms to
-   200 ms and 207 ms to 206 ms (once a method with no `switch` byte
-   skips the scan for switch tables; 4% slower before), the IR of the
-   largest bitcode (28.6 MB, `-O2 -g`) 106-110 ms to 98-99 ms (the
-   bitstream reader's small functions `#[inline]` across the crates'
-   boundary: 2-7% slower before), `hexcavator info` of it 169 ms to 164 ms
-   wall, 578 ms CPU in both. `cargo xtask test`: 160 binaries (the new
-   crates' four, the container's symbol-table oracle), 2,293 passed, 8
-   ignored.
-   Left:
+8. **CIL and LLVM IR under isa.**
    - **The instructions trait without bytes.** The smallest extension of
      turbonop-isa that would put the IR on the interface: the queries
      that need no bytes (`Instruction`, `Opcode`, `opcode`, `flow`,
@@ -1109,56 +505,7 @@ In this order:
      CLI header does.)
    - hexcavator prints no IL (`dump`, `symbols`, disassembly of managed
      code: above, `.NET`), nor LLVM IR as text (llvm-dis's).
-9. **Names.** Done (2026-11-29). One term, one meaning; what mirrors a
-   spec's record keeps the spec's names (ELF's `addr`, `vaddr`, `shndx`,
-   `si_addr`; Mach-O's `addr`, `vmaddr`, `n_sect`; load commands' `cmd`,
-   `nsyms`), our own types full words. "Image" is a linked file:
-   turbonop-image's enum of every kind's view is `AnyImage` (was `Image`,
-   as `AnyObject` and `AnyIsa`), the trait stays `ImageView`, and `Image`
-   is left to the images crates' models to come (beside `ImageFile`, as
-   `Object` beside `ObjectFile`). "Kind": a field `kind` is the spec's
-   "type" (`type` a keyword), its type named as the spec names it
-   (`*Type`); ELF's `e_type` is `FileType` (was `FileKind`, as Mach-O's
-   `filetype` is `FileType`; `from_value`, `value`), turbonop-image's
-   `Kind` the general `FileType`; `FileKind` and `file_kind` say what a
-   file is by its signature (COFF's, Mach-O's, and object-any's, which was
-   `FileFormat` and `file_format`). `address` (was `addr`) in
-   turbonop-image's `Section`, `Segment`, `UnwindTable`, `ImportSlot`,
-   `PointerSlot`, `ImageSymbol` (and the view's parameters), the GNU map's
-   records, Mach-O's debug map, fixups, and Objective-C records; Mach-O's
-   `ImageFile::base_address` is `image_base`, as every image's. `relocation`
-   (was `reloc`, `relocs`): PE's `relocation` module (base relocations and
-   the DVRT: `RelocationBlock`, `relocation_blocks`,
-   `base_relocation_blocks`, `BaseRelocation`, `base_relocations`,
-   `base_relocation_type`), Mach-O's object model's `relocation`, ELF's
-   codec module, ELF's model's `relocation_symbol`, `relocation_type`,
-   `set_relocation_symbol`. The strings heaps' `get_str` is `string`
-   (CLR's `#Strings`, the PDB's names). No aliases on re-export:
-   `coff_section_flags`, `WASM_MEMORY`, `skeleton_parts` are their
-   definitions' names. One spelling each: PE's header values at the crate's
-   top (`magic`, `subsystem`, `dll_characteristics`, `directory`,
-   `debug_type`; were `consts::*`) as the other formats' definitions are;
-   Mach-O's `eh_frame` module (was `ehframe`); the object view's
-   `SectionNumber` and `ObjectSection::number` (were `SectionIndex` and
-   `index`: the number a format's symbols give a section, which the
-   models' `SectionId::number()` calls a number). Kept as terms of art:
-   `rva`, `va`, `vm_*`, `len`, `id`, `Symtab` (`LC_SYMTAB`, `.symtab`,
-   LLVM's irsymtab), `eh_frame_hdr`, `Exidx`, MSVC's `FuncInfo` and
-   `ip_to_state_map`, ECMA-335's `TypeDef`, `MethodSig`, `rid`, `cb`,
-   LLVM's `Abbrev`, `DebugLoc`, `calling_conv`; no format crate chooses
-   anything by a name at run time. Nothing changed: hexcavator old and new
-   gave byte-identical stdout, stderr, and exit codes over testdata (every
-   file; info, dump with seven views, size, relocations, checksec, batch,
-   resources, init, signature, ltcg: 13,958 runs) and a sample of the
-   corpus (353 of System32's images, 40 of MSVC 14.52's libraries, 254 of
-   WSL's and tlcorpus's ELF files, 191 of its Mach-O files: 8,380 runs),
-   and turbonop-lib old and new the same libraries, output, and exit codes
-   over those 40 libraries (`/LIST`, `/OUT`, `/TURBONOP:compact`, as
-   `llvm-lib`) and 73 ELF and Mach-O archives (`ar t`, `llvm-ar t`,
-   `ranlib`, `llvm-ranlib`, `ar s` under `--compact`): 525 comparisons,
-   the compacted libraries' members' time stamps aside (the clock's); the extension's tests and harness passed, the wasm targets
-   built. `cargo xtask test`: 160 binaries, 2,293 passed, 8 ignored.
-   Left:
+9. **Names.**
    - turbonop-image's `SymbolKind` (function, data, other) beside
      turbonop-object's (with sections, files, TLS, debug entries): one
      concept, two enums; merging them changes what image symbols say.
@@ -1168,55 +515,9 @@ In this order:
    - Two `SectionNumber`s: the object view's (a section's number) and COFF
      model's (a symbol's section number field, with its special values);
      coff-object's view names the view's by its path.
-10. **Evidence.** Done (2026-11-30). Fuzz targets that call the format
-    crates directly (apps/fuzz's `models.rs`): `coff-model`, `elf-model`,
-    `macho-model` (read; written back unchanged, the same bytes; laid out
-    afresh, read back the same and written the same again; COFF's skeleton
-    and header conversion and import objects, ELF's parts and relocation
-    codec, Mach-O's LLVM addresses), `object-view` (each model's view says
-    what its file's says), `images` (PE, ELF, Mach-O, and WebAssembly
-    readers, every table), `archive-write` (archives taken apart and
-    written again; archives built from a recipe in every dialect and
-    convention, thin, with and without an index, read back to the same
-    members and index), `moduledef` (both grammars, the import libraries
-    each tool makes read back, the export file). The harness gained
-    `minimize`; every fixed finding is under testdata/fuzz/<target>/,
-    shrunk, replayed by apps/fuzz's `regressions` test (72 inputs). Run
-    about three hours at Idle priority on 8 cores (three runs,
-    coverage-guided, after a few minutes blind), they found and this step
-    fixed: COFF skeletons' holes overlapping other parts (a panic, or
-    wrong bytes), a raw section definition's conversion between headers;
-    ELF fresh layouts' alignment overflow (a capacity panic, runaway
-    allocation), `SHT_NULL` sections' sizes lost (an unchanged object
-    written back differently), string tables linked to no section of
-    bytes (an index panic in `write_parts`, wrong names), a damaged name
-    offset not found in a kept table (written back differently), a file of
-    no sections at all; moduledef's NUL in a line (lib.exe ends the line
-    there, measured; the writers panicked); an index-less Darwin archive's
-    mode lost, an empty member name written as a linker member's `/`, a
-    Microsoft member's name with a newline (read back cut), a BSD archive
-    whose members are padded as Darwin's read as Darwin's; and
-    the object view of each file and of its model disagreeing on damaged
-    objects (COFF section numbers above 0xFEFF,
-    strings to a table's end, `HighNumber` in regular records, relocations
-    at pointer 0, uninitialized data's contents, raw section definitions
-    and weak externals; ELF names from an `SHT_NULL` table, names past
-    their table, tables of a size the model doesn't decode; Mach-O's
-    scattered relocations, now LLVM's rule, x86-64 alone never scattered,
-    and contents at offset 0). The goldens found one more: Mach-O's view
-    took ARM64's `ADDEND` (and pairs') `r_symbolnum` for a section. Golden
-    fixtures in CI: testdata/elf/model
-    (23 objects: GCC, GNU `as`, LLVM 24, clang 21; 16 machines; CREL, GCC
-    LTO, compressed debug sections, groups, symbol versions;
-    tools/elf/model.sh) and testdata/macho/model (15 objects: x86-64,
-    ARM64, arm64_32, i386, ARMv7; tools/macho/model.sh), each with its
-    model's dump and fresh layout as goldens (`tests/golden.rs` in each
-    object crate), checked privately against llvm-readobj (LLVM 24): 0
-    differences, the fresh layouts' too. Every crate of crates/formats, and
-    cil and llvm-ir, has an Evidence section: what it covers, leaves out,
-    which oracle, and which test (CI or private). Left:
-    - Images have no model, so no round trip; their goldens are the
-      readers' (elf-image's `readobj.rs`, macho-image's `tests/it`), not
+10. **Evidence.**
+    - ELF and Mach-O images have no model, so no round trip; their goldens
+      are the readers' (elf-image's `readobj.rs`, macho-image's `tests/it`), not
       new ones: no new image fixtures (dynamic sections, versions, chained
       fixups) were built for this step.
     - The fixture scripts run in WSL by hand; tools/fixtures.py (Windows,
@@ -1228,80 +529,22 @@ In this order:
     - Rustdoc's broken links (pre-existing): moduledef's
       `ModuleDefinition::directives`, pe-image's `ScopeTable`, clr's
       `<int32>`, cil's `MetadataNames` without its feature.
-11. **Test layout.** Done (2026-11-30). One layout (README's Testing,
-    docs/architecture-review.md's Layout): tests that reach what they test
-    from outside are the crate's integration tests, one binary,
-    `tests/it/main.rs` with a module per file; tests of private items are
-    a module file `foo.rs`'s sibling `foo_tests.rs` (`#[cfg(test)]
-    #[path = "foo_tests.rs"] mod tests;`, the form size's, dwarf's, and a
-    few others already had), a crate root's or a `mod.rs`'s `tests.rs`. A
-    test module's own child is `foo_bar_tests.rs` (turbonop-lib's
-    `run_links_tests.rs`, verify's `image_equiv_tests.rs` and
-    `library_links_tests.rs`). Each file was compiled against its crate's
-    public items alone (its module's imports beside them) to tell which:
-    of the 43 directories that held only a `tests.rs`, 17 went to
-    `tests/it` (coff-object's import objects; moduledef's descriptors,
-    exp, exports, imports, option; wasm-isa's code; archive's COFF
-    symbols; fold's COFF analysis and units; the linker's argument words;
-    verify's report; codeview's C13, remap, type references, writing;
-    pdb-write's merge) and 26 became siblings (turbonop-lib's nine: a program
-    has no public API); the 4 directories of test files beneath others
-    (turbonop-lib's `msvc/run/` and `run/tests/`, verify's `image/tests/` and
-    `library/tests/`) went too. For one layout, the 10 `foo/tests.rs` in
-    directories of foo's other submodules moved as well: 8 siblings
-    (hexcavator's diff, turbonop-lib's unix, archive's COFF, fold's rewrite,
-    precomp, DWARF, ELF, verify's COFF PDB; the rewrite's `loose_tests`
-    is `rewrite_loose_tests.rs`), 2 to `tests/it` (fold's Mach-O, verify's
-    ELF). Each move by `git mv`; only `use` lines changed (and a module's
-    `clippy::cast_possible_truncation` allowance where its crate's root had
-    allowed it); wasm-isa's tests, all outside it now, let it be
-    `[lib] test = false`, as the isa crates are. The crates with a binary
-    per integration test file have one (core, bitcode, clr, macho-object,
-    pe-image, symbolize, trace-analysis, archive: 25 binaries made 8).
-    `cargo xtask test`: 163 binaries to 149, 2,297 passed and 8 ignored
-    in both; a clean build 363 s to 346 s, a run (warm, three each)
-    22.4-23.1 s to 21.2-22.5 s. Left:
+11. **Test layout.**
     - The linker's `config/tests.rs` (alone in `config/`) and its
-      `tests/rules.rs` (a binary of its own) wait for #92, which changes
-      both: then the same (a sibling or `tests/it`, by what it reaches),
-      and `rules` into `tests/it`.
+      `tests/rules.rs` (a binary of its own): a sibling or `tests/it`, by
+      what each reaches.
     - Many crates' unit-test binaries hold a few tests each: a crate whose
       tests could all be outside (`[lib] test = false`) would save a
       binary; not looked for beyond the moved files.
-
-The formats review's eleven steps are done (2026-11-30). What's left of
-it is each step's "Left" above; the larger pieces: typed bit sets for
-the flag sets (3, 4); the image models, and with them the images' round
-trip (6, 10); one fold engine behind the driver, and COFF's fold units
-found once (6); WebAssembly objects on the object view (7); the
-instructions trait without bytes, for LLVM IR, and CIL and WebAssembly
-on the isa interface (8); one `SymbolKind` (9).
 
 ## Managed and other non-native binaries
 
 Binary analysis and size analysis for code that runs on a virtual
 machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 
-- **.NET assemblies.** The parser is done: `turbonop-clr` reads a PE
-  image's CLI header, the metadata root and every stream (`#~` and `#-`
-  with its `Ptr` tables, `#Strings`, `#US`, `#GUID`, `#Blob`, `#Pdb`),
-  every table of ECMA-335 II.22 and of the portable PDB with typed rows
-  and the lookups between them, every signature kind, names as IL spells
-  them, method bodies (tiny and fat, exception clauses) and their IL
-  (every opcode, tokens resolved), custom attribute values, permission
-  sets, marshalling descriptors, `.resources` files and their entries'
-  sizes, the strong-name signature, v-table fixups, document names and
-  sequence points, and the ReadyToRun header. Tested against
-  System.Reflection.Metadata (tools/clr/ClrDump.cs) on its fixtures and,
-  where there's a `dotnet`, on the framework's assemblies, every one. Left:
-  - **`size`**: done for every data source (`turbonop_size::clr`): each
-    type is a compiland in its namespace's library, owning its methods'
-    IL bodies, its fields' initial data, its metadata rows, and the heap
-    entries only it refers to (`[metadata] <member>` symbols, charged to
-    the member); what no type owns is named for what it is (a table's
-    rows, a heap's shared entries, the headers, each resource, the
-    strong-name signature, ReadyToRun's header and sections). `crates`
-    gives namespaces; `-disassemble` lists a method's IL. Left:
+- **.NET assemblies.** (`turbonop-clr` reads the metadata, and `size`
+  weighs it.) Left:
+  - **`size`**:
     - `-findings` and `-sizebench` on a managed image (they read
       `DebugInfo`: findings could take it optionally, and find duplicate
       field data and generic instantiations' bloat from the symbols);
@@ -1338,24 +581,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **C++/CLI mixed images**: the v-table fixups' native thunks, native
     method bodies (code type native, not IL), field-kind stand-alone
     signatures; and edit-and-continue deltas (ENCLog, ENCMap applied).
-- **Java.** The parsers are done: `turbonop-java` reads class files of
-  every version (Java 1.1's to 27's, preview features), the whole
-  constant pool (dynamic constants, modules, packages, method handles and
-  types), every standard attribute and the JDK's own (ModuleHashes,
-  ModuleTarget, ModuleResolution, CharacterRangeTable), annotations of
-  every kind with type annotations and defaults, StackMapTable frames,
-  descriptors and generic signatures written as Java writes them, and
-  every JVM instruction; `javap` writes a class as JDK 21's `javap -v -p`
-  does. JARs on `turbonop-zip` (a general ZIP reader: ZIP64, data
-  descriptors, extra fields, stored and deflated entries, data before the
-  archive, encryption named, multi-disk refused): the manifest, the
-  multi-release layout, signature files, each class's sizes. Tested
-  against javap: every fixture class (tools/java, built by build.cmd)
-  line for line, hand-built classes (jsr/ret, goto_w, condy, reserved
-  opcodes, rare attributes) and a sample of the JDK's classes live where
-  there's a JDK 21; every class of the machine's JDK reads with no
-  errors. `hexcavator info` shows a class's declaration and members, and
-  a JAR's main class, classes, packages, versions, and signatures. Left:
+- **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs;
+  `hexcavator info` describes them.) Left:
   - **`size`**: a JAR by package, class, and method (the class files'
     parts from `ClassFile::layout` and `Member::size`, each entry's
     compressed size and ZIP overhead from `Jar::classes`, the compression
@@ -1376,22 +603,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
   - **The extension's pages** for all of it.
-- **Android DEX files.** The parser is done: `turbonop-dex` reads DEX
-  files of versions 035 to 041 and 041's containers of several: the
-  header (Adler-32 checksum and SHA-1 signature verified), the map, every
-  id table (strings decoded from MUTF-8), type lists, class data, code
-  items with tries and catch handlers, debug information run to
-  positions and locals, annotations and every kind of encoded value,
-  static values, call sites, method handles, hidden-API flags, Dalvik
-  bytecode (every opcode and format, the payloads) rendered as dexdump
-  writes it with indices resolved, Java type names, and each class's and
-  method's bytes (`size::class_sizes`, `package_totals`). Tested against
-  dexdump byte for byte on d8's output for each version
-  (tools/dex/build.cmd), on hand-written files with every opcode, debug
-  opcode, value kind and hidden-API flag (tests/it/writer), and live
-  (hexcavator-private's `dex`) on a two-file container and on d8's own
-  jar. `hexcavator info` shows each file's version, checksum and
-  signature, and counts. Left:
+- **Android DEX files.** (`turbonop-dex` reads them; `hexcavator info`
+  describes them.) Left:
   - **APKs and AABs**: the `classes*.dex` in them (the archive is
     `turbonop-zip`'s to read); and their resources and native libraries, as a container's members for `size`.
   - **`size`**: classes, methods, and packages as compilands (the
@@ -1528,13 +741,6 @@ file and an object's embedded bitcode. What's left:
 Every command should be as fast as the hardware allows (on clang.exe,
 175 MB with a 1.1 GB PDB, as measured). What's left:
 
-- **x86 decoding** (60 ns an instruction, on clang.exe's code): building
-  the instruction is half of it (`Decoder::build`: its operands, and the
-  instruction returned), finding the entry among an opcode's candidates
-  a sixth. (Building the operands in the instruction returned, rather
-  than gathering them and copying them in, was slower.) What would pay:
-  operands built lazily, or a decode for cross-references and
-  fingerprints that builds only memory operands and branch targets.
 - **A program's symbols** (1.1 s under most commands on clang.exe): the
   PDB's symbols read (0.43 s, on every core), then named (0.15 s, on
   every core) and resolved (0.45 s); what is left is a few sequential
@@ -1646,10 +852,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - a check in CI that the `lib` personality writes an rlib rustc made
     back byte for byte (the defaults test has no rustc archive).
 - **Sections of your own (`sections=`, the plan's "Sections of your
-  own").** Done 2026-11-30: `data` and `initializers` by name or prefix,
-  in every personality, the self-check, `turbonop-lib verify`, and `turbonop-lib
-  analyze`; `stats` lists the names that kept members from folding.
-  Open:
+  own").** Open:
   - not tried on real ELF or Mach-O objects with sections of their own
     (the rules are applied and unit-tested through the COFF engine's
     tests only: ELF's C-identifier tables and Mach-O's unknown sections);
@@ -1665,13 +868,8 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     addresses lld-link `/OPT:NOREF` images "differ" in line blocks
     (`tools/turbonop-lib/sections/run.py`); likely a pairing to fix in
     compare-images, not shown.
-- (Done 2026-11-30: `--pull=preserve`'s side-effects rule is gone on
-  COFF, with the weak-external technique's remains (the `weak_externals`
-  option, renamed copies, their accounting); the self-check now requires
-  every index entry where it was. The plan's "`--pull=relaxed` on LLVM"
-  has the evidence, `tools/turbonop-lib/preserve/run.py` the adversarial
-  links. Open: ELF and Mach-O keep the rule, having no aliases; and
-  whether `relaxed` is still worth having, for 0.2% more saving.)
+- **Whether `--pull=relaxed` is still worth having**, for 0.2% more saving
+  (the plan's "`--pull=relaxed` on LLVM").
 - **`preserve` doesn't survive archiving a folded library with other
   inputs unfolded** (`lib.exe`, or turbonop-lib without `compact`): the
   synthesized members' definitions take the givers' aliases' index
@@ -1691,24 +889,16 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   were enforced when `tools/turbonop-lib/tables` ran (CET shadow stacks); the
   ARM64 programs, linked but not run; `.voltbl` and `.retplne` from
   compilers other than cl 14.52.
-- **Hardening (docs/turbonop-lib-guide.md).** Done: a failed fold (panic,
-  layout, self-check) writes the unfolded library with one warning;
-  `verify` (`full` by default; `links`, `off`), `strict`, `inject-failure`; output retries and
-  cleanup; `tools/turbonop-lib/incremental` (incremental, FASTLINK, LTCG,
-  lld-link; x64, x86, ARM64); `tools/turbonop-lib/corpus/everylib.py`. Open:
-  - the self-check, made cheaper (the plan's "The self-check"), still
-    adds about 0.65-0.70x folding's CPU (`clangSema.lib`, `LLVMCore.lib`,
-    loaded machine) and a quarter more peak working set. Left: a third of
-    what remains is kernel time, mostly faulting in the mapping of the
-    library just written (prefetching the view would need new unsafe
-    FFI); the compare stage's name hashing (interning names once per
-    library would make its maps integer-keyed). `verify=links` is done
-    (opt-in; `full` stays the default): every check but the contents'
-    fingerprints, about a quarter cheaper with 8 threads (clangSema 3.57 s
-    to 2.64 s, LLVMCore 0.94 s to 0.74 s; loaded machine), no commit
-    saved. Most of what either mode costs now is reading the members and
-    faulting in the written library; profile the read stage next (not
-    yet done);
+- **Hardening (docs/turbonop-lib-guide.md).** Open:
+  - the self-check (the plan's "The self-check") adds about 0.65-0.70x
+    folding's CPU (`clangSema.lib`, `LLVMCore.lib`, loaded machine) and a
+    quarter more peak working set. A third of its CPU is kernel time,
+    mostly faulting in the mapping of the library just written
+    (prefetching the view would need new unsafe FFI); the compare stage
+    hashes names (interning names once per library would make its maps
+    integer-keyed). Most of what it costs, with `verify=links` too, is
+    reading the members and faulting in the written library; profile the
+    read stage next;
   - **Bug: `verify=links` refuses 20 of MSVC 14.52's libraries that
     `verify=full` passes** (found in the formats review's step 6, e.g.
     `libcpmt.lib`): "moved COMDATs that no synthesized member holds (in
@@ -1725,17 +915,9 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     likely libtool's own (its order, or a member's symbols it lists
     otherwise); step 7's indexes from the members' views didn't change
     what is computed, so not fixed by it;
-  - (Found: the 305 SDK libraries whose `--fold=none /Brepro` output
-    wasn't lib.exe's were lib.exe copying a lone library input byte for
-    byte; turbonop-lib now copies it too, also when folding leaves it
-    unchanged or falls back.) (Done: ARM64X libraries archived again as
-    lib.exe 14.52 does: for ARM64, ARM64EC and x64 members left out; the
-    machine inferred from the first member in output order;
-    `/<ECSYMBOLS>/` only for `/MACHINE:ARM64EC|ARM64X`; import objects
-    listed with `__imp_aux_`, `__auximpcopy_`, `__impchk_`; see
-    `tools/coff/arm64x.cmd`.) Left: of the SDK's and MSVC's 477 ARM64
-    libraries archived again (`tools/turbonop-lib/corpus/rearchive.py`, the
-    threadripper's VS 2026 Professional), 47 differ in bytes and 4 in
+  - of the SDK's and MSVC's 477 ARM64 libraries archived again
+    (`tools/turbonop-lib/corpus/rearchive.py`, the ThreadRipper's VS 2026
+    Professional), 47 differ in bytes and 4 in
     messages only without `/MACHINE`, 63 and 44 with `/MACHINE:ARM64X`
     (the rest are lib.exe's bytes and messages);
     mostly libraries with ARM64EC objects beside ARM64 ones (lib.exe's
@@ -1746,20 +928,12 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     no LNK4006 in `/<ECSYMBOLS>/`), and doesn't warn about x64 and ARM64
     descriptor objects' common names (turbonop-lib does). Not yet tested:
     whether any of it changes a link (link.exe on the differing pairs);
-  - (Done: `libucrt.lib`'s and `Uuid.lib`'s fallbacks were cl's C and C++
-    front ends' copies of one COMDAT, kept apart by the environment's
-    `@comp.id`/`S_COMPILE3`: verify allows them now; `BufferOverflow.lib`'s,
-    verify comparing `.retplne` as bytes: its records are entries now.)
   - `turbonop-lib verify` (not the self-check, which skips index checks the
     original fails too) reports Microsoft's ARM64X libraries' EC
     definitions as missing from the index: it doesn't read
     `/<ECSYMBOLS>/`;
-  - folding a folded library works (the plan's "Folding a folded
-    library"; `tools/turbonop-lib/refold/run.py`). Done: `lib.exe` (/WX)
-    combines folded libraries without LNK4006: the aliases' default is now
-    `__ImageBase`, which the linkers define, not `__turbonop$alias`, which
-    every synthesized member defined (the alias technique has the options
-    measured); libraries in the old form fold again into the new. Open:
+  - folding a folded library (the plan's "Folding a folded
+    library"; `tools/turbonop-lib/refold/run.py`):
     a link of an old-form and a new-form library of the same code fails
     with lld-link (duplicate symbols; could the new form keep the name
     `__turbonop$alias`, as a NOLIBRARY weak external defaulting to
@@ -1774,20 +948,16 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     image-relative words (`$ip2state$`, `$stateUnwindMap$`) and `.pdata`
     COMDATs' as bytes, not by what they name, so any two links of code
     with them differ;
-  - (Done: `/GL` objects' index: the IL's compressed fields (a body's
-    length, the reference count, each reference's use count) were read as
-    bytes, losing every reference after a large body; `tools/coff/ltcg-refs.cpp`.)
   - link.exe's incremental relink after a `/Yu` library member changes
     fails with lib.exe's library too (LNK1235; LNK1236 folded).
 - **Phase 1: what is left of the writers.**
-  - CodeView: done (`symbol_refs`, `c13`, `write`, `remap`; checked on
-    both corpora by `turbonop-codeview`'s `corpus` example). Still open:
+  - CodeView:
     rewriting a record whose binary annotations' file offsets change
     length (`remap` reports it; `annotations::rewrite_files` does the
     bytes), and the kinds whose layouts nobody documents (S_FRAMEREG,
     S_FASTLINK, S_GPROC32EX and the rest `symbol_refs` lists as unknown)
     if a compiler is found writing them.
-  - `/DEF`: done (plan 1.2). Left: `lib.exe`'s ARM64EC hints (memory it
+  - `/DEF`: `lib.exe`'s ARM64EC hints (memory it
     didn't set: not reproducible); LLVM's demangler's `$$h` place for
     template and special C++ names; `/DEF` with `/GL` objects, and
     ARM64EC objects' exports (untested); and the `Hint on symbols that
@@ -1807,10 +977,8 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   (aliases, plain records, anchors, unresolved names) didn't. Knowing the
   rule would show whether some other shape of input can still end a sweep
   early.
-- **Link equivalence (phase 2.6).** `turbonop-lib verify` and
-  `turbonop-lib compare-images` are done (`turbonop-verify`; see the plan's
-  "The tools"), and `relink.py` runs compare-images over link.exe and
-  lld-link, /OPT:REF and NOREF, /DEBUG:FULL and GHASH. Still open:
+- **Link equivalence (phase 2.6)**, in `turbonop-lib verify` and
+  `turbonop-lib compare-images` (the plan's "The tools"):
   - compare-images on x86 (32-bit) images: decode x86 code, so relative
     calls between moved functions don't show as differences; and on an
     ARM64 image (only synthesized instructions are tested);
@@ -1856,33 +1024,14 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     `min-saving=4096` links them all. Left: link.exe's exact limits
     (incremental and not) on a synthetic library, and a guard that keeps
     a link's synthesized members well below them whatever the option.
-  - The proof run (the plan's "The proof run"): done. With turbonop-lib
-    `3079a7f6`, `fold=identical` and `compact`, `check-llvm`, `check-lld`
-    and the full `check-clang` have every test's outcome the same as
-    lib.exe's build. Left: each library archived alone
+  - The proof run (the plan's "The proof run"): each library archived alone
     (`proof.py archive-times`) for turbonop-lib's time against lib.exe's on a
     quiet machine; the proof again on ARM64 and x86 builds, `/Zi`, and
     clang-cl.
 - **Phase 2.4's open ends** (folded units' CodeView, done for x64 MSVC
   and clang-cl).
-  - (Done: lld-link loaded members link.exe didn't, 2.8 MiB more code in
-    `llvm-nm`, because a member that gave up a copy had the name
-    undefined. With [the alias technique](docs/turbonop-lib.md#the-alias-technique),
-    lld-link's images against folded libraries have the original's
-    sections to the byte in size.)
-  - (Done 2026-11-30: the self-check reads `.llvm_addrsig`, a side table
-    of ULEB128 symbol indices, as the engine splits it; before, every
-    fold of clang-cl objects with one failed the self-check and was
-    written unfolded. Older fixtures still use `-fno-addrsig`;
-    `testdata/turbonop-lib/sections`' clang-cl objects have the table.)
-  - (Done 2026-11-30: turbonop-lib's index of clang-cl objects is
-    `lib.exe`'s. `lib.exe` lets a later member take an alias's entry (any
-    definer) and a common symbol's (a definition or common one); the
-    writer, the self-check's and verify's index model follow it, and the
-    defaults test has clang-cl objects whose `??_E` is an alias in three
-    members. Folding keeps every entry (turbonop-lib indexes its own aliases
-    as definitions). Open: `lib.exe` refuses two aliases of one name with
-    different defaults (LNK1227), turbonop-lib's `lib` takes them.)
+  - `lib.exe` refuses two aliases of one name with
+    different defaults (LNK1227); turbonop-lib's `lib` takes them.
   - Untested: x86 frame data and cross-scope imports and exports in a
     COMDAT's `.debug$S` (renumbered, but no compiler seen writing them
     there), `/Zi` objects in a link, and clang-cl's PCHs.
@@ -1935,19 +1084,15 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     (`--min-saving=0`, main's behavior), and not at 4096: find what it is
     (a compare-images gap, or a real difference in which imports a link
     has).
-- **Phase 3: shared types.** 3.1 to 3.4 are done (`--precomp=library`;
-  see the plan's "Phase 3 results"). Still open:
-  - 3.5, `--precomp=clustered[=<n>]`, is done (the plan's "Phase 3.5
-    results"). Open: an option for its weight (16) and the numbers of
+- **Phase 3: shared types** (the plan's "Phase 3 results"). Still open:
+  - 3.5, `--precomp=clustered[=<n>]`: an option for its weight (16) and the numbers of
     groups tried; seeds that model real links (several members' closures
     at once) rather than one member's; the same groups when a clustered
     library is compacted again; and its 0.1 to 0.25 s a library, mostly
     finding the first definers and closures again (reuse the engine's
     definers).
-  - (Found: folding's 2.47× `lib.exe` on `build-z7` came from inserting a
-    member's anchors one at a time, each renumbering the whole object;
-    fixed in 863ae3d6, `clangSema`'s rewriting 11 to 15 s back to 0.3 s.
-    Measure the 20 largest libraries again on a quiet machine.)
+  - Folding's time against `lib.exe`'s on `build-z7`'s 20 largest
+    libraries, measured again on a quiet machine (since 863ae3d6).
   - Prove `library` (part of `compact`) in more links: the test
     programs' own suites, clang-cl's PCHs, `/Zi` neighbors, ARM64 and
     x86 objects (all untested), and incremental linking with the kept
@@ -1998,9 +1143,8 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     (one PCH member loads). A signature of 0 isn't a way out (lld-link
     registers no PCH whose signature is 0). So the risk is a loud lld-link
     failure, never wrong debug information; not handled further.
-- **Phase 4: less conservative folding.** `--fold=select-any`, `--pick`,
-  `--locals=copy` and `merge`, and `--report odr` are done (see the plan's
-  "Phase 4 results"). Still open:
+- **Phase 4: less conservative folding** (the plan's "Phase 4 results").
+  Still open:
   - Synthesized members that name a compiler PCH object's symbol for a
     member that didn't (a PCH user's copy of a unit non-users gave up too;
     phase 2.4's key is the survivor's): under `preserve`, a link loading
@@ -2027,11 +1171,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - lld-link's `.tls` is 8 bytes larger against folded libraries in
     `llvm-nm` (`/OPT:NOREF`, `build-z7`), with `--fold=identical` as with
     phase 4's modes: not explained yet.
-- **Phase 6: ELF** (see the plan's "Phase 6 results"). Done: the GNU and
-  BSD archive writers and the `ar`, `llvm-ar`, and `ranlib` personalities
-  (6.1), the ELF object model (6.2), a first `--fold=identical` for ELF
-  (6.3), ELF `verify` and `compare-images` (6.4), and folded functions'
-  DWARF in synthesized members, split DWARF 5 included (6.5). Still open:
+- **Phase 6: ELF** (see the plan's "Phase 6 results"). Still open:
   - **DWARF (6.5)**: not read (the folded functions get none): 64-bit
     DWARF, REL machines (i386,
     ARM), compressed debug sections (`-gz`), or `DW_FORM_ref_addr` to
@@ -2060,7 +1200,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     instead (AND-type properties by OR over a unit's copies, OR-type by
     AND), so objects with different `ISA_1_USED` notes fold together.
   - `--fold=select-any` for ELF.
-  - ELF `verify` and `compare-images` are done (the plan's 6.4). Open:
+  - ELF `verify` and `compare-images` (the plan's 6.4):
     the older folded index of 4 libraries of the gcc corpus listed 1 or 2
     empty names for a rewritten member with extended section numbering
     (`SLPVectorizer.cpp.o` of `libLLVMVectorize.a`); this build's output of
@@ -2169,16 +1309,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   (more memory, no gain measured), mimalloc's 32 MiB at start (a
   single-architecture `llvm-ar` peaks at 10 MiB private, turbonop-lib 26 MiB);
   Apple's `libtool` format (`__.SYMDEF SORTED`) isn't written.
-- **Phase 7: Mach-O** (see the plan's "Phase 7 results"). Done: Darwin
-  archives and the `libtool -static` personality (7.1), the object model
-  (7.2), `--fold=identical` with `verify` (7.3), x86-64's FDEs and LSDAs
-  moving with their units, givers' DWARF moving with their code,
-  synthesized members' DWARF, and a Rust `compare-images` for Mach-O with
-  dSYMs (7.4), givers' DWARF without the moved copies' DIEs (7.5),
-  dsymutil's keeping rules read and applied: givers without named types
-  no keepable DIE reaches, synthesized members declaring the classes
-  their givers define (opt-in: `--debug-types=shared`), single-use strings inline (7.6), and the corpus
-  scripts (`tools/turbonop-lib/macho-corpus`). Still open:
+- **Phase 7: Mach-O** (see the plan's "Phase 7 results"). Still open:
   - **The size DWARF costs, and class versions** (7.6): by default
     (`--debug-types=complete`, 7.5's classes and dSYMs) the folded `llvm-ar`
     archives are still 5.0% larger (7.5: 5.9%). `--debug-types=shared`
@@ -2239,31 +1370,15 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     files with `--fold` (untested); `ar` (GNU) on Mach-O members (its index
     isn't modeled); `verify` doesn't read universal files.
 - **COFF speed and memory (the plan's Phase 5, "Memory and many
-  processes").** Done: compact members, objects read one at a time when
-  folding identical copies, a bounded writer, mimalloc's eager commit off,
-  slots shared among turbonop-lib processes. Left:
-  - Done (2026-11-28, the plan's "Speed on a 16-core Threadripper"): the
-    matrix on a quiet machine, both LLVM builds (PCH and not), against
-    `lib.exe` and llvm-lib, and links against compact libraries; an ETW
-    profile (Stackrabbit); mapped output written on 8 threads, members read
-    from their files; parallel open, index sorts and one-of-each, fold's
-    definers; balanced per-member maps; slots capped at 16; the end left to
-    the process.
-  - Left, from that profile: on 32 threads, page faults and unmappings
+  processes").** Left:
+  - From the profile on the ThreadRipper (the plan's "Speed on a 16-core
+    Threadripper"): on 32 threads, page faults and unmappings
     wait on the kernel's page-list and working-set locks (compaction uses
     2 to 3 times the CPU on 32 threads that it does on one, and doesn't get
-    faster past 12 to 16). Fewer fresh pages would help most: a thread
-    pool that keeps its threads' heaps (turbonop-par makes new threads for
-    every step, and exited threads' memory isn't all reused), a smaller
-    object model, the self-check reading the written library through the
-    views it was written by rather than mapping it again.
-  - Done: links against compact libraries. Before the member budget
-    (#125) they were slower on the PCH build (link.exe up to 9%, lld-link
-    0.64x on clang.exe with 4 times the commit); with it, every link of
-    both builds is faster than against `lib.exe`'s libraries (1.04 to
-    1.34x with PCH, 1.10 to 2.19x without), lld-link's commit as
-    `lib.exe`'s libraries' (the plan's "Linking against compact
-    libraries").
+    faster past 12 to 16). Measure again now that turbonop-par keeps its
+    threads (and their heaps). Fewer fresh pages would help most: a
+    smaller object model, the self-check reading the written library
+    through the views it was written by rather than mapping it again.
   - mimalloc commits the main thread's first segment whole (32 MiB) during
     its own process start, before any initializer of turbonop-lib's can turn
     eager commit off (tried `.CRT$XCU`, `XCB`, `XIAA`); only
@@ -2273,10 +1388,6 @@ compaction is opt-in, with `compact` (the plan's "Settings").
   - The output's old file is deleted when the new one replaces it (0.1 s
     for a 1 GiB library, in a rebuild): could be renamed away first and
     deleted while the library is made.
-  - Done (2026-11-28, the plan's "Memory, round 2"): every mode reads
-    its objects one at a time, shared types, select-any, `--locals`, and
-    `--report odr` included; `strip` edits the object in place; unit facts
-    are 176 bytes (from 288), their names borrowed.
   - Per-thread memory is still about 60 MiB a thread on clangSema.lib
     (from 91): the 8 largest members' objects at once, and what is made of
     them. Freed memory is reused across steps (mimalloc reclaims the
@@ -2285,7 +1396,7 @@ compaction is opt-in, with `compact` (the plan's "Settings").
     once, `MIMALLOC_PURGE_DELAY=0`: 330 MiB less commit, 23% more CPU).
     Left: a smaller object model (96 bytes a symbol, 128 a section, in
     `turbonop-coff-object`), writing members as they are made rather than holding
-    them all (222 + 58 MiB on clangSema.lib), maybe a scoped thread pool.
+    them all (222 + 58 MiB on clangSema.lib).
   - Slots for the `ar` and `libtool` personalities (only `lib` takes them).
 - **The analyzer's speed.** It reads 13.7 GiB in 14.7 s on 8 threads, and
   scales 3.2× from 1 thread to 8 on this PC. Its shards now read only
@@ -2518,9 +1629,8 @@ same but for the PDB's GUID, age, and name.
     function table leaves out what isn't in an executable section.
   - x86 with few relocations: link.exe's `.reloc` is padded with zeros to
     a provisional size in some layouts (`/FILEALIGN:8192`).
-- **Not yet, for native x64 images:** delay loading on other machines;
-  `/GUARD:XFG`; `/INCREMENTAL`'s padding (it links
-  fully),
+- **Not yet, for native x64 images:** `/GUARD:XFG`; `/INCREMENTAL`'s
+  padding (it links fully),
   the rest of link.exe's messages' wording
   (checked: LNK2001, 2019, 2005, 1120, 1169, 1181, 4006, 4037, 4044, 4078,
   4088, "Creating library"; unresolved symbols' order and every referring
@@ -2638,9 +1748,7 @@ same but for the PDB's GUID, age, and name.
     `LF_UDT_MOD_SRC_LINE`s), three more `KERNEL32.dll` modules, no module
     of the `.exp` (link.exe has one, named for it), and globals
     (`S_CONSTANT`s link.exe leaves out, `S_LPROCREF`s it has).
-  - **Not written:** `/LinkInfo`, `/TMCache`, `/UDTSRCLINEUNDONE`; x86
-    FPO (only `FRAMEDATA`); incremental PDBs; page sizes over 4 KB (a PDB
-    whose directory needs more than one block's list).
+  - **Not written:** `/LinkInfo`, `/TMCache`, `/UDTSRCLINEUNDONE`.
 - **Large pages, as an option:** link with large (2 MB) pages for the
   linker's own memory, where page faults are a fifth to a third of a large
   link's CPU time (docs/turbonop-link-speed.md). Off unless asked for
@@ -2656,8 +1764,7 @@ same but for the PDB's GUID, age, and name.
   was at fault: several runs, `/rad_workers`, large pages, a profile.
 - **lld's COFF tests** ([the results](docs/turbonop-link-lldtests.md),
   `apps/turbonop-link-lldtests`): the images that differ, compared with
-  link.exe's; `/GUARD:NOLONGJMP` (no longjmp table; not supported yet);
-  run ARM64 and 32-bit x86 tests once those machines link.
+  link.exe's; and the ARM64 and 32-bit x86 tests, not run yet.
 - **hexcavator diff, sections of one name:** two `.foo` sections pair by
   name, so their contents are reported as differing when the images are
   the same.
